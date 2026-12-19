@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
+from urllib.request import urlopen
+from concurrent.futures import ThreadPoolExecutor
+from xml.sax.saxutils import quoteattr
 import zipfile
 
 SOURCE = "46bc1b754664910e7ac35e8784a36d4c11ec3650"
@@ -30,6 +33,37 @@ def digest(path):
 def require(condition, label):
     if not condition:
         raise RuntimeError(label)
+
+
+def package_identities(manifest):
+    # NuGet IDs are case-insensitive; the content hash detects repackaging
+    # independently of the runtime manifest's informational metadata.
+    return {name.casefold(): metadata["sha512"] for name, metadata in manifest["libraries"].items()
+            if metadata["type"] == "package"}
+
+
+def prepare_feed(rc, build, feed):
+    require(digest(rc) == RC_SHA, "Published RC archive does not match its pinned digest")
+    member = f"{OLD_ROOT}/host/{PurePosixPath(DLL).with_suffix('.deps.json')}"
+    with zipfile.ZipFile(rc) as archive:
+        baseline = package_identities(json.loads(archive.read(member)))
+    # SDK and analyzer only; the game's shipped package closure is the RC's.
+    packages = sorted(set(baseline) | {"godot.net.sdk/4.7.0", "godot.sourcegenerators/4.7.0"})
+    feed.mkdir(parents=True, exist_ok=False)
+
+    def download(identity):
+        name, version = identity.split("/")
+        filename = f"{name}.{version}.nupkg"
+        url = f"https://api.nuget.org/v3-flatcontainer/{identity}/{filename}"
+        with urlopen(url, timeout=45) as response, (feed / filename).open("xb") as target:
+            shutil.copyfileobj(response, target)
+        print(f"Restored source: {identity}", flush=True)
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(download, packages))
+    (build / "NuGet.Config").write_text(
+        '<configuration><packageSources><clear/><add key="rc" value=' + quoteattr(str(feed))
+        + '/></packageSources></configuration>\n', encoding="utf-8")
 
 
 def main():
@@ -65,11 +99,12 @@ def main():
         bin_dir = Path(DLL).parent
         deps = bin_dir / Path(DLL).with_suffix(".deps.json").name
         old_deps, new_deps = (json.loads((root / deps).read_bytes()) for root in (host, build))
-        def package_ids(manifest):
-            return {name for name, metadata in manifest["libraries"].items()
-                    if metadata["type"] == "package"}
-        require(package_ids(old_deps) == package_ids(new_deps),
-                "Host package identities changed; existing redistributable inventory no longer applies")
+        expected, actual = package_identities(old_deps), package_identities(new_deps)
+        require(expected == actual, "Resolved NuGet closure differs from RC: "
+                + json.dumps({"missing": sorted(expected.keys() - actual.keys()),
+                              "additional": sorted(actual.keys() - expected.keys()),
+                              "changed_content": sorted(k for k in expected.keys() & actual.keys()
+                                                        if expected[k] != actual[k])}))
         shipped = {p.relative_to(host) for p in (host / bin_dir).rglob("*") if p.is_file()}
         built = {p.relative_to(build) for p in (build / bin_dir).rglob("*")
                  if p.is_file() and (p.suffix in (".dll", ".so", ".dylib", ".a")
@@ -105,6 +140,7 @@ def main():
             encoding="utf-8-sig")
         stamp.update(revision=SOURCE, host_sha256=digest(host / DLL),
                      previous_rc_sha256=RC_SHA, bgm_tracks=55,
+                     managed_deps_sha256=digest(host / deps),
                      acceptance="windows-x64-launcher-check-and-headless-native-fixture-no-audio-device")
         stamp_path.write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
 
@@ -155,4 +191,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--prepare-feed"]:
+        prepare_feed(*(Path(arg).resolve() for arg in sys.argv[2:]))
+    else:
+        main()

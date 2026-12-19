@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 40
     env:
       PYTHONUTF8: '1'
+      NUGET_PACKAGES: ${{ runner.temp }}/eratw-021-nuget-cache
     steps:
       - name: Read one-off packaging recipe
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -50,18 +51,36 @@ jobs:
       - name: Compose exact native host
         working-directory: product-source
         run: python tools/compose_gemuera.py ../build-host
-      - name: Build linked Windows host
+      - name: Prepare the published RC dependency set
+        run: |
+          $rc = Join-Path $env:RUNNER_TEMP 'old-rc.zip'
+          $feed = Join-Path $env:RUNNER_TEMP 'eratw-021-feed'
+          curl.exe --fail --location --retry 2 --max-time 780 --output $rc $env:OLD_RC
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .github/release-021/package.py --prepare-feed $rc build-host $feed
+      - name: Restore pinned dependencies and build Windows host
         working-directory: build-host
         run: |
           dotnet new globaljson --sdk-version 9.0.100 --roll-forward latestFeature
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          dotnet build 'gemuera-c#.csproj' -c Debug
+          dotnet restore 'gemuera-c#.csproj' --configfile NuGet.Config -p:Configuration=Debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build 'gemuera-c#.csproj' -c Debug --no-restore
       - name: Assemble and check playable Windows ZIP
         run: |
           $rc = Join-Path $env:RUNNER_TEMP 'old-rc.zip'
-          curl.exe --fail --location --retry 2 --max-time 780 --output $rc $env:OLD_RC
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python .github/release-021/package.py $rc build-host product-source dist
+      - name: Preserve dependency receipt on packaging failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: restore-receipt-021
+          path: |
+            build-host/.godot/mono/temp/bin/Debug/gemuera-c#.deps.json
+            build-host/.godot/mono/temp/bin/Debug/gemuera-c#.runtimeconfig.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Preserve verified candidate and SHA256
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
