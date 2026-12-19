@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import os
 from pathlib import Path
 import re
@@ -14,7 +14,7 @@ from tools.authoring.document import AuthoringError
 from tools.authoring.publication import publish_new
 from tools.content.catalog import Catalog
 from .budget import SharedBudget
-from .context import Context, Slot, canonical, parse_json
+from .context import Context, Slot, canonical, digest, parse_json
 from .library import make_draft, verify_draft
 from .providers import Provider, ProviderConfig, ProviderFailure
 from .runtime import HybridRuntime, Policy
@@ -25,7 +25,11 @@ def add_author_batch(commands):
         help="Preview or draft explicit author slots; never approve or edit sources.",
         description='UTF-8 JSON array: [{"id":"tea","profile":"profile.json","frame":"frame.json",'
                     '"prepared":"text.json"}]. Paths are relative to the jobs file. Use a serve profile '
-                    'with slot.bake=true and empty/sparse coverage. Save only SessionId, DecisionId, '
+                    'with slot.bake=true and empty/sparse coverage. Optional job field operation '
+                    '(expand or rewrite) also allows authored coverage, requires slot.references '
+                    'as exact [start,end) source byte spans, and reuses only a matching pending '
+                    'draft for the same job. Network requests are capped at 20000 UTF-8 bytes. '
+                    'Save only SessionId, DecisionId, '
                     'RequestId, Revision, SourceFile, SourceLine, FunctionName, Ended=false, Error=null '
                     'and optional World.Values (declared Key, Available=true, Value). Prepared files '
                     'contain text and cues. Missing prepared means preview unless --network is explicit.')
@@ -54,12 +58,13 @@ def _input(root, name):
     return load(path)
 
 
-def _capture(catalog, profile, frame):
+def _capture(catalog, profile, frame, operation=None):
     if not isinstance(profile, dict) or set(profile) - {"namespace", "slot", "character_notes"}:
         raise ValueError("Use an installed author profile without private memory.")
     slot = Slot(**profile["slot"])
-    if not slot.bake or slot.coverage not in {"empty", "sparse"}:
-        raise AuthoringError("protected_slot", "Only declared, bake-enabled gaps are eligible.")
+    coverage = {"empty", "sparse", "authored"} if operation else {"empty", "sparse"}
+    if not slot.bake or slot.coverage not in coverage or (operation and not slot.references):
+        raise AuthoringError("protected_slot", "This slot is not authorized for the requested authoring task.")
     fields = {"SessionId", "DecisionId", "RequestId", "Revision", "SourceFile", "SourceLine",
               "FunctionName", "Ended", "Error"}
     if (not isinstance(frame, dict) or not fields <= set(frame) <= fields | {"World"} or
@@ -79,6 +84,8 @@ def _capture(catalog, profile, frame):
         raise AuthoringError("scope", "Only declared reusable observations are accepted.")
     context = Context.capture(catalog, frame, slot, namespace=profile["namespace"],
                               character_notes=profile.get("character_notes", ""))
+    if operation and not any(ref["text"].strip() for ref in parse_json(context.stable)["references"]):
+        raise AuthoringError("protected_slot", "The selected source spans contain no text.")
     # The final function has no following definition to bound a saved line number.
     doc = catalog.document(slot.path, slot.revision)
     if not any(n == frame["SourceLine"] for n, _ in enumerate(doc.lines(), 1)):
@@ -94,6 +101,28 @@ class _SavedFrame:
         return {"ok": True, "frame": self.frame}
 
 
+def _compact(context, operation):
+    stable = parse_json(context.stable)
+    return replace(context, stable=canonical({
+        "operation": operation,
+        "instruction": ("Expand the referenced dialogue with presentation detail." if operation == "expand"
+                        else "Rephrase the referenced dialogue in the character's voice.") +
+                       " Preserve speakers, meaning and outcomes. Use only the listed cues.",
+        "character_notes": stable["character_notes"], "references": stable["references"],
+        "cues": context.slot.cues,
+    }))
+
+
+class _BatchRuntime(HybridRuntime):
+    operation: str | None = None
+
+    def _ask(self, context, task, cancel=None):
+        # Project only the wire prompt. step() still bakes against the original installed profile.
+        if self.operation and task == "authoring":
+            context = _compact(context, self.operation)
+        return super()._ask(context, task, cancel)
+
+
 def _publish(path, draft):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
@@ -105,25 +134,57 @@ def _publish(path, draft):
         publish_new(stage, path)
 
 
+def _previous(out, prefix, filename, context, operation):
+    previous = _input(out, filename)
+    verify_draft(previous)
+    if (filename != prefix + previous["draft_id"] + ".json" or previous["kind"] != "baked" or
+            previous["key"] != context.reuse_key or previous["namespace"] != context.namespace or
+            canonical(previous["slot"]) != canonical(asdict(context.slot)) or
+            not isinstance(previous["provenance"], dict) or previous["provenance"].get("operation") != operation):
+        raise AuthoringError("conflict", "The previous draft does not match this job.")
+    return previous
+
+
 def _draft(args, job, context, root, out, runtime, result):
     prefix = "draft-" + job["id"] + "."
+    operation = job.get("operation")
+    prepared = "prepared" in job
     if args.revise:
-        previous = _input(out, prefix + args.reviewed_id + ".json")
-        verify_draft(previous)
-        if (previous["draft_id"] != args.reviewed_id or previous["kind"] != "baked" or
-                previous["key"] != context.reuse_key or previous["namespace"] != context.namespace or
-                canonical(previous["slot"]) != canonical(asdict(context.slot))):
-            raise AuthoringError("conflict", "The reviewed draft does not match this job.")
+        _previous(out, prefix, prefix + args.reviewed_id + ".json", context, operation)
         result["revises"] = args.reviewed_id
         output = load(args.replacement)
-    elif any(out.glob(prefix + "*.json")):
-        raise AuthoringError("conflict", "Job already drafted; use explicit revision.")
-    elif "prepared" in job:
-        output = _input(root, job["prepared"])
-    elif runtime is None:
-        result.update(status="preview", coverage=context.slot.coverage, revision=context.slot.revision)
-        return None
     else:
+        existing = list(out.glob(prefix + "*.json"))
+        if existing and (not operation or len(existing) != 1 or (not prepared and runtime is None)):
+            raise AuthoringError("conflict", "Job already drafted; use explicit revision.")
+        if prepared:
+            output = _input(root, job["prepared"])
+        elif runtime is None:
+            result.update(status="preview", coverage=context.slot.coverage, revision=context.slot.revision)
+            return None
+        if operation:
+            # A generation request is stricter than a playback binding. Never persist the prompt/config.
+            inputs = {"prepared": output} if prepared else {
+                "provider": asdict(runtime.provider.config), "prompt": _compact(context, operation).prompt("authoring")}
+            request_id = digest([context.reuse_key, operation, inputs])
+            if existing:
+                cached = _previous(out, prefix, existing[0].name, context, operation)
+                provenance = cached["provenance"]
+                model, wire = ("local-prepared", "offline") if prepared else (
+                    runtime.provider.config.model, runtime.provider.config.wire)
+                if (provenance.get("author_request") != request_id or
+                        provenance.get("source_revision") != context.slot.revision or
+                        (provenance.get("model"), provenance.get("wire")) != (model, wire) or
+                        (prepared and cached["output"] != output)):
+                    raise AuthoringError("conflict", "A different request occupies this job.")
+                result.update(status="cached", artifact=existing[0].name, draft_id=cached["draft_id"])
+                return None
+
+    if args.revise or prepared:
+        draft = make_draft(context, output, model="local-revision" if args.revise else "local-prepared",
+                           wire="offline", baked=True)
+    else:
+        runtime.operation = operation
         runtime.native.frame = context.frame
         reply = runtime.step(context.slot, namespace=context.namespace, manual=True, bake=True,
                              character_notes=parse_json(context.stable)["character_notes"])
@@ -132,9 +193,13 @@ def _draft(args, job, context, root, out, runtime, result):
             result["billing_state"] = reply["budget"]["state"]
         if reply["status"] != "draft":
             raise AuthoringError(reply.get("error", reply["status"]), "Authoring did not produce a draft.")
-        return reply["draft"]
-    return make_draft(context, output, model="local-revision" if args.revise else "local-prepared",
-                      wire="offline", baked=True)
+        draft = reply["draft"]
+    if operation:
+        draft["provenance"]["operation"] = operation
+        if not args.revise:
+            draft["provenance"]["author_request"] = request_id
+        draft["draft_id"] = digest({k: v for k, v in draft.items() if k != "draft_id"})
+    return draft
 
 
 def author_batch(args):
@@ -164,8 +229,9 @@ def author_batch(args):
             budget = SharedBudget(args.budget_database, args.budget_account)
             if budget.path.is_relative_to(catalog.bundle.location):
                 raise ValueError("The budget must be separate from the game.")
-            provider = Provider(ProviderConfig(**load(args.provider)))
-            runtime = HybridRuntime(_SavedFrame(), catalog, Policy("manual", network=True), provider, budget=budget)
+            config = ProviderConfig(**load(args.provider))
+            provider = Provider(replace(config, max_input_bytes=min(config.max_input_bytes, 20_000)))
+            runtime = _BatchRuntime(_SavedFrame(), catalog, Policy("manual", network=True), provider, budget=budget)
         seen = set()
         for row, (job, name) in enumerate(zip(jobs, ids), 1):
             if args.revise and name != args.revise:
@@ -177,9 +243,14 @@ def author_batch(args):
                 result["id"] = name
                 if counts[name.casefold()] != 1:
                     raise AuthoringError("conflict", "Ambiguous job ID.")
-                if set(job) - {"id", "profile", "frame", "prepared"}:
+                if set(job) - {"id", "profile", "frame", "prepared", "operation"}:
                     raise ValueError("Unknown job field.")
-                context = _capture(catalog, _input(root, job["profile"]), _input(root, job["frame"]))
+                if "operation" in job:
+                    if job["operation"] not in ("expand", "rewrite"):
+                        raise ValueError("Unknown authoring operation.")
+                    result["operation"] = job["operation"]
+                context = _capture(catalog, _input(root, job["profile"]), _input(root, job["frame"]),
+                                   job.get("operation"))
                 result["key"] = context.reuse_key
                 if context.reuse_key in seen:
                     raise AuthoringError("conflict", "Duplicate author binding.")

@@ -84,3 +84,75 @@ class AuthorBatchTests(unittest.TestCase):
         self.assertNotIn("local-only", canonical(prompt))
         self.assertEqual((result["error"], result["billing_state"]), ("transport", "unknown"))
         self.assertFalse(self.out.exists())
+
+    def test_compact_expand_reuses_pending_draft_and_original_profile(self):
+        from contextlib import closing
+        from tools.ai.context import Context, Slot
+        from tools.ai.library import approve, lookup
+        from tools.content.catalog import Catalog
+
+        del self.job["prepared"]
+        self.job["operation"] = "expand"
+        self.profile["slot"].update(coverage="authored", references=[[1, 4]])
+        self.profile["character_notes"] = "语气轻柔。"
+        self.write("profile.json", self.profile)
+        ledger = self.root / "budget.sqlite"
+        SharedBudget(ledger, "test").configure(Limits(max_calls=1), expected_revision=0)
+        config = self.write("provider.json", {"model": "test", "endpoint": "https://example.invalid/test"})
+        options = ("--network", "--provider", config, "--budget-database", str(ledger), "--budget-account", "test")
+        output = {"text": "茶香轻轻散开。", "cues": ["smile"]}
+        with patch.object(Provider, "generate", return_value=(output, {"input": 500, "output": 20})) as generate:
+            first = self.batch(*options)
+            cached = self.batch(*options)
+        generate.assert_called_once()
+        prompt, _ = generate.call_args.args
+        stable = parse_json(prompt[1])
+        self.assertEqual((stable["operation"], stable["character_notes"], stable["cues"]),
+                         ("expand", "语气轻柔。", ["smile"]))
+        self.assertEqual(stable["references"], [{"start": 1, "end": 4, "text": "TEA"}])
+        self.assertEqual(parse_json(prompt[2]), {"task": "authoring", "observation": {"branch": 2}})
+        self.assertNotIn("local-only", canonical(prompt))
+        self.assertNotIn("PRINTL", canonical(prompt))
+        self.assertNotIn("ERB/MAIN.ERB", canonical(prompt))
+        self.assertEqual((first["status"], first["billing_state"]), ("draft", "settled"))
+        self.assertEqual((cached["status"], cached["artifact"]), ("cached", first["artifact"]))
+        self.assertNotIn("reservation", cached)
+        with closing(Catalog(self.root / "catalog.sqlite")) as catalog:
+            context = Context.capture(catalog, load(self.root / "frame.json"), Slot(**self.profile["slot"]),
+                                      namespace="tea", character_notes=self.profile["character_notes"])
+        self.assertIsNone(lookup(context, self.out))
+        library = self.root / "approved"
+        approve(load(self.out / first["artifact"]), first["draft_id"], library)
+        self.assertEqual(lookup(context, library), output)
+        self.assertEqual(self.source.read_bytes(), self.original)
+
+    def test_compact_rewrite_requires_references_and_never_caches_revisions(self):
+        self.job["operation"] = "rewrite"
+        self.profile["slot"]["coverage"] = "authored"
+        self.write("profile.json", self.profile)
+        self.assertEqual(self.batch()["error"], "protected_slot")
+        self.profile["slot"]["references"] = [[1, 4]]
+        self.write("profile.json", self.profile)
+        first = self.batch()
+        edit = self.write("edit.json", {"text": "茶香渐浓。", "cues": ["smile"]})
+        revised = self.batch("--revise", "tea", "--reviewed-id", first["draft_id"], "--replacement", edit)
+        self.assertEqual((revised["status"], revised["revises"]), ("draft", first["draft_id"]))
+        self.assertNotEqual(first["draft_id"], revised["draft_id"])
+        self.assertEqual(self.batch()["error"], "conflict")
+
+    def test_compact_utf8_request_limit_precedes_reservation(self):
+        del self.job["prepared"]
+        self.job["operation"] = "rewrite"
+        self.profile["slot"].update(coverage="sparse", references=[[1, 4]])
+        self.profile["character_notes"] = "茶" * 6500
+        self.write("profile.json", self.profile)
+        ledger = self.root / "budget.sqlite"
+        SharedBudget(ledger, "test").configure(Limits(max_calls=1), expected_revision=0)
+        config = self.write("provider.json", {"model": "test", "endpoint": "https://example.invalid/test"})
+        with patch.object(Provider, "generate") as generate:
+            result = self.batch("--network", "--provider", config, "--budget-database", str(ledger),
+                                "--budget-account", "test")
+        generate.assert_not_called()
+        self.assertEqual(result["error"], "input_budget")
+        self.assertNotIn("reservation", result)
+        self.assertFalse(self.out.exists())
