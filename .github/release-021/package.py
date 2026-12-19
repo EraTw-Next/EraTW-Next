@@ -1,0 +1,143 @@
+"""Build the 0.2.1 incremental Windows trial from a pinned, published RC."""
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path, PurePosixPath
+import zipfile
+
+SOURCE = "46bc1b754664910e7ac35e8784a36d4c11ec3650"
+BASE = "c35bd7b2d6512483ad76f77e8b86099d99d4500b"
+RC_SHA = "282b6a028329b5ef0f255c9baa4e1efee1e3db46445476bf63cf686b56ea6578"
+OLD_ROOT = "EraTW-Next-v0.2.0-candidate-c35bd7b-win-x64"
+NAME = "EraTW-Next-v0.2.1-win-x64"
+DLL = ".godot/mono/temp/bin/Debug/gemuera-c#.dll"
+ENGINE = "engine/Godot_v4.7-stable_mono_win64.exe"
+FILES = ("GameAudio", "MediaPanel", "MediaRuntime", "")
+AUDIO = {f"{n:02d}-{mode}.ogg" for n in range(11)
+         for mode in ("day", "dusk", "night", "lively", "tense")}
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def require(condition, label):
+    if not condition:
+        raise RuntimeError(label)
+
+
+def main():
+    rc, build, source, output = map(lambda s: Path(s).resolve(), sys.argv[1:])
+    require(digest(rc) == RC_SHA, "Published RC archive does not match its pinned digest")
+    revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    require(revision == SOURCE, "Wrong source checkout")
+    output.mkdir(exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="eratw-021-") as scratch:
+        scratch = Path(scratch)
+        with zipfile.ZipFile(rc) as archive:
+            seen = set()
+            for member in archive.infolist():
+                name = member.filename
+                parts = PurePosixPath(name).parts
+                require(parts and parts[0] == OLD_ROOT and ".." not in parts and
+                        "\\" not in name and ":" not in name and
+                        name.casefold() not in seen and
+                        not stat.S_ISLNK(member.external_attr >> 16), "Unexpected RC archive member")
+                seen.add(name.casefold())
+            archive.extractall(scratch)
+        previous = scratch / OLD_ROOT
+        bundle = previous.rename(scratch / NAME)
+        host = bundle / "host"
+        stamp_path = bundle / "candidate.json"
+        stamp = json.loads(stamp_path.read_bytes())
+        require(stamp["revision"] == BASE and digest(host / DLL) == stamp["host_sha256"] and
+                digest(bundle / ENGINE) == stamp["engine_sha256"] and
+                digest(bundle / "mount/n01/native.json") == stamp["pack_sha256"], "RC component receipt mismatch")
+
+        # No scene, project setting, engine, interpreter dependency or original game content is replaced.
+        for suffix in (".deps.json", ".runtimeconfig.json"):
+            side = Path(DLL).with_suffix(suffix)
+            require(json.loads((host / side).read_bytes()) == json.loads((build / side).read_bytes()),
+                    f"Runtime dependencies changed: {side}")
+        desired = build / "Next/media/bgm"
+        require({p.name for p in desired.glob("*.ogg")} == AUDIO, "Incomplete 55-track BGM set")
+        for name in AUDIO:
+            p = desired / name
+            with p.open("rb") as stream:
+                header = stream.read(128)
+            require(p.stat().st_size <= 2 * 1024 * 1024 and header.startswith(b"OggS") and
+                    b"\x01vorbis" in header, f"Music does not meet runtime reader limits: {name}")
+        shutil.copytree(desired, host / "Next/media/bgm")
+        for suffix in FILES:
+            file = "NextWorkbench" + ("." + suffix if suffix else "") + ".cs"
+            shutil.copy2(build / "Next" / file, host / "Next" / file)
+        shutil.copy2(build / ".next-overlay.json", host / ".next-overlay.json")
+        shutil.copy2(build / DLL, host / DLL)
+        shutil.copy2(source / "docs/reports/SCENE_BGM.md", bundle / "notices/SCENE_BGM.md")
+        instructions = bundle / "试玩说明.txt"
+        previous_notes = instructions.read_text(encoding="utf-8-sig")
+        instructions.write_text(
+            "EraTW-Next 0.2.1 · Windows x64 试玩版\n"
+            "新增 55 首区域配乐：日间、黄昏、夜间自动；热闹、紧张可在美术面板手选。\n"
+            "请完整解压到新目录，双击 EraTW-Next.exe，不覆盖旧安装。\n\n"
+            "--- 0.2.0-rc.1 的基础使用说明（其中验证描述仅适用于旧包）---\n" + previous_notes,
+            encoding="utf-8-sig")
+        stamp.update(revision=SOURCE, host_sha256=digest(host / DLL),
+                     previous_rc_sha256=RC_SHA, bgm_tracks=55,
+                     acceptance="windows-x64-launcher-check-and-headless-native-fixture-no-audio-device")
+        stamp_path.write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
+
+        # Run the existing packaged launcher in check-only mode against the retained staged mount.
+        env = {**os.environ, "APPDATA": str(scratch / "roaming"), "LOCALAPPDATA": str(scratch / "local")}
+        subprocess.run([str(bundle / "EraTW-Next.exe"), "--check"], cwd=bundle, env=env, check=True, timeout=180)
+
+        # Run the new assembled host, with the actual packaged engine and an isolated upstream fixture.
+        sys.path.insert(0, str(source))
+        from tools.ci.native import validate_run, write_backdrop_probe
+        probe = scratch / "native-probe"
+        probe.mkdir()
+        shutil.copytree(host / "Next/fixture", probe / "game")
+        profile, watch = write_backdrop_probe(probe)
+        log = probe / "native.log"
+        runtime = bundle / "runtime/dotnet"
+        smoke_env = {**env, "DOTNET_ROOT": str(runtime), "DOTNET_ROOT_X64": str(runtime),
+                     "DOTNET_MULTILEVEL_LOOKUP": "0"}
+        run = subprocess.run([str(bundle / ENGINE), "--headless", "--path", str(host), "--log-file", str(log),
+                              "res://Next/NextWorkbench.tscn", "--", "--next-self-test",
+                              f"--game-root={probe / 'game'}", "--expected-welcome=NEXT_READY",
+                              f"--next-watch={watch}", f"--next-background-map={profile}",
+                              f"--next-appearance-test-file={probe / 'appearance.json'}",
+                              "--next-appearance-test-mode=write"],
+                             cwd=host, env=smoke_env, timeout=180)
+        evidence = log.read_text(encoding="utf-8", errors="replace")
+        print(evidence)
+        validate_run(subprocess.CompletedProcess(run.args, run.returncode, evidence, ""))
+        require({p.name for p in (host / "Next/media/bgm").glob("*.ogg")} == AUDIO and
+                all(digest(desired / n) == digest(host / "Next/media/bgm" / n) for n in AUDIO),
+                "Packaged audio bytes differ from main")
+        require(digest(host / DLL) == stamp["host_sha256"], "Packaged host changed during smoke")
+
+        # Copy only members already in the public RC and those added above, never test outputs.
+        with zipfile.ZipFile(rc) as archive:
+            members = {PurePosixPath(n.filename).relative_to(OLD_ROOT).as_posix()
+                       for n in archive.infolist() if not n.is_dir()}
+        members.update({f"host/Next/media/bgm/{n}" for n in AUDIO | {".gdignore"}})
+        members.add("notices/SCENE_BGM.md")
+        artifact = output / (NAME + ".zip")
+        with zipfile.ZipFile(artifact, "x", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
+            for name in sorted(members):
+                archive.write(bundle / name, NAME + "/" + name)
+        with zipfile.ZipFile(artifact) as archive:
+            require(archive.testzip() is None and len(archive.namelist()) == len(members), "Final ZIP integrity")
+        (output / (artifact.name + ".sha256")).write_text(f"{digest(artifact)}  {artifact.name}\n", encoding="ascii")
+        print(f"ERATW_021_PASS {artifact.name} bytes={artifact.stat().st_size}")
+
+
+if __name__ == "__main__":
+    main()
