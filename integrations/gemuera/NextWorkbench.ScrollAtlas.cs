@@ -141,22 +141,45 @@ public partial class NextWorkbench
                 foreach(var tile in region.Tiles.Where(t=>t.Area==here.Area))
                 {
                     bool current=tile.Room==here.Room;
-                    var candidates=region.Candidates.Where(c=>c.Kind=="exit" && c.Area==tile.Area && c.Room==tile.Room).Take(2).ToArray();
+                    var candidates=region.Candidates.Where(c=>c.Kind=="exit" && c.Area==tile.Area && c.Room==tile.Room).ToArray();
                     NativeChoice? choice=null;
-                    if (travel && !current && candidates is [{Unambiguous:true} exit] && (exit.Availability is "not-evaluated" or "gate-accepted-at-sample") &&
-                        ObservedExitPlace(region,exit)!=null && exit.Value==tile.Value &&
+                    bool nativeOnly=false;
+                    if (travel && !current && tile.Row>=0 && tile.Column>=0 &&
                         region.Tiles.Count(t=>t.Row==tile.Row && t.Column==tile.Column)==1 &&
-                        (uint)exit.ChoiceIndex<(uint)f.Choices.Length && f.Choices[exit.ChoiceIndex].Value==exit.Value && f.Choices[exit.ChoiceIndex].Label==exit.Label && NativeDecision.Allows(f,f.DecisionId!,exit.Value))
-                        choice=f.Choices[exit.ChoiceIndex];
+                        candidates.Length>0 && candidates.All(c=>c.Value==tile.Value &&
+                            (c.Availability is "not-evaluated" or "gate-accepted-at-sample") &&
+                            (uint)c.ChoiceIndex<(uint)f.Choices.Length && f.Choices[c.ChoiceIndex].Value==c.Value &&
+                            f.Choices[c.ChoiceIndex].Label==c.Label) && NativeDecision.Allows(f,f.DecisionId!,tile.Value))
+                    {
+                        int matches=f.Choices.Count(c=>c.Value==tile.Value);
+                        if (matches==1 && candidates is [{Unambiguous:true} exit] && ObservedExitPlace(region,exit)!=null)
+                            choice=f.Choices[exit.ChoiceIndex];
+                        // A shared input can identify a single map cell, never a choice to submit.
+                        nativeOnly=matches>1 && region.Tiles.Count(t=>t.Value==tile.Value)==1 &&
+                            tile.Name is { } place && SafeTravelLabel(place.Trim()) && !string.IsNullOrEmpty(tile.Source.Revision) &&
+                            candidates.All(c=>!c.Unambiguous && c.Source.File==tile.Source.File && c.Source.Revision==tile.Source.Revision &&
+                                MapOutput(c.Source.Function) && f.Choices[c.ChoiceIndex].Source?.Function==c.Source.Function);
+                    }
                     string name=tile.Name??"未命名";
-                    var pin=Make(_chart,current?"此处 · "+name:name,()=>{if (choice!=null) _owner.SendTravel(f,choice);});
+                    if (nativeOnly) _atlasNote.Text="点选地点出发。标有「原生」的地点编号重复，只打开原生菜单，请自行确认。";
+                    Button? pin=null;
+                    pin=Make(_chart,current?"此处 · "+name:nativeOnly?"原生 · "+name:name,()=>{
+                        if (pin==null || !_mapKeys.Contains(pin) || pin.Disabled) return;
+                        if (choice!=null) _owner.SendTravel(f,choice);
+                        else if (nativeOnly && _owner.TravelReady(f))
+                        {
+                            GetViewport().SetInputAsHandled();
+                            CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative,true); _owner.SyncScrollView();
+                        }
+                    });
                     if (choice is not null)
                     {
                         pin.Name = "ScrollExit_" + candidates[0].ChoiceIndex;
                         pin.SetMeta("native_value",choice.Value);
                     }
-                    pin.Disabled=choice==null;
-                    pin.TooltipText=current?"当前位置":pin.Disabled?"没有唯一可用出口":"按原生脚本前往 · "+name;
+                    pin.Disabled=choice==null && !nativeOnly;
+                    pin.TooltipText=nativeOnly?$"{name} · 编号 {tile.Value} 重复，请在原生菜单中确认":
+                        current?"当前位置":pin.Disabled?"没有唯一可用出口":"按原生脚本前往 · "+name;
                     _pins.Add((pin,new Vector2(tile.Column,tile.Row)));
                 }
             }
