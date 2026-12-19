@@ -11,6 +11,7 @@ import sqlite3
 from tools.authoring.document import AuthoringError
 from tools.authoring.workspace import Workspace
 from .authoring import propose_literal
+from .author_batch import add_author_batch, author_batch, load
 from tools.content.catalog import Catalog
 from tools.native_client import NativeClient
 from .context import Slot, canonical, parse_json
@@ -19,10 +20,6 @@ from .library import approve
 from .providers import Provider, ProviderConfig, ProviderFailure
 from .budget import SharedBudget, Limits
 from .runtime import HybridRuntime, Policy
-
-
-def load(path: Path):
-    return parse_json(path.read_text(encoding="utf-8"))
 
 
 def serve(args) -> int:
@@ -99,6 +96,7 @@ def main() -> int:
     run.add_argument("--allow-player-choices", action="store_true")
     run.add_argument("--max-calls", type=int, default=20)
     run.add_argument("--max-output-budget", type=int, default=8192)
+    add_author_batch(commands)
     accept = commands.add_parser("approve", help="Local author review, never exposed as a model operation.")
     accept.add_argument("--draft", type=Path, required=True)
     accept.add_argument("--reviewed-id", required=True)
@@ -145,6 +143,12 @@ def main() -> int:
             return 0
         if args.command == "serve":
             return serve(args)
+        if args.command == "author-batch":
+            failed = False
+            for result in author_batch(args):
+                print(canonical(result), flush=True)
+                failed |= result["status"] == "error"
+            return int(failed)
         if args.command == "propose-kojo":
             result = propose_literal(Workspace(args.workspace), load(args.draft), args.reviewed_id,
                                      start=args.start, end=args.end, encoding=args.encoding)
