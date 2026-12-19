@@ -164,7 +164,7 @@ public partial class NextWorkbench
             if (!_owner.ScrollReady() || BetaBlocked || !_reading.Visible || Passage.GetSelectedText().Length>0) return;
             if (DialogueInput.Text.Length>0)
             {
-                ShowBetaMessage("意图中还有草稿。按 Tab 展开，发送或清空后再继续。");
+                ShowBetaMessage("意图中还有草稿。" + (_useTab ? "按 Tab" : "点意图") + " 展开，发送或清空后再继续。");
                 return;
             }
             if (_localWords.Length>0) { ShowOriginal(); return; }

@@ -95,7 +95,7 @@ public partial class EmueraThread
         return true;
     }
 
-    internal bool TrySubmitNextAgent(string context, string value, Guid permit)
+    internal bool TrySubmitNextAgent(string context, string value, Guid permit, long? deadline = null)
     {
         lock (inputGate)
         {
@@ -109,6 +109,7 @@ public partial class EmueraThread
             pendingInput.NextIntent = permission.Id; // Reconcile even when the transport reply is lost.
             pendingInput.NextPermit = permission.Id;
             pendingInput.NextEpoch = permission.Epoch;
+            pendingInput.NextDeadline = deadline;
         }
         SignalInputEvent();
         return true;
@@ -153,9 +154,14 @@ public partial class EmueraThread
             // This is the final authorization point, on the VM owner thread.
             // After it returns true the operation has begun; revocation cannot
             // retroactively roll back game rules or authorize a resend.
-            return input.NextPermit is { } permit
-                ? NativeInputRoles.IsCurrent(frame) && _nextAuthority.BeginConsume(NextBridge.Latest, permit, input.NextEpoch)
-                : _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+            if (input.NextPermit is not { } permit) return _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+            if (!NativeInputRoles.IsCurrent(frame) ||
+                input.NextDeadline is long deadline && System.Environment.TickCount64 >= deadline)
+            {
+                _nextAuthority.Revoke(frame.SessionId, permit);
+                return false;
+            }
+            return _nextAuthority.BeginConsume(NextBridge.Latest, permit, input.NextEpoch);
         }
     }
 
@@ -172,5 +178,6 @@ public partial class EmueraThread
         internal string NextOrigin = "native-ui";
         internal Guid? NextPermit;
         internal long NextEpoch;
+        internal long? NextDeadline;
     }
 }

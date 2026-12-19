@@ -16,9 +16,10 @@ public partial class NextWorkbench
         private readonly List<Recall> _recall = [];
         private (Guid Session, long Content, long Load) _recallBranch;
         private bool _keepRecall, _saveRecall;
+        private string? _recallConsentActor;
         private Button _localRecall = null!, _slotRecall = null!, _seeRecall = null!;
         private Label _recallNote = null!;
-        private int? _recallSlot;
+        private (int Slot, string Path)? _attachedRecall;
 
         private void BuildAiMemoryPage(Control page)
         {
@@ -50,7 +51,7 @@ public partial class NextWorkbench
             _slotRecall.Disabled = !_keepRecall || !EmueraThread.instance.NextHasCheckpointProfile;
             _slotRecall.Text = _saveRecall ? "随手动档保留 · 开" : "随手动档保留 · 关";
             _seeRecall.Disabled = _frame is null || !ActorRecalls(_frame).Any();
-            _recallNote.Text = $"本分支 {_recall.Count} / 40 轮 · " + (_recallSlot is int slot ? $"关联槽 {slot:00}" : "未关联手动槽") +
+            _recallNote.Text = $"本分支 {_recall.Count} / 40 轮 · " + (_attachedRecall is { } attached ? $"关联槽 {attached.Slot:00}" : "未关联手动槽") +
                 " · 关闭本地记忆清空会话，不删除已保存的副本。";
         }
 
@@ -62,7 +63,8 @@ public partial class NextWorkbench
             CancelAiDialogue();
             _recallBranch = RecallBranch(frame);
             _recall.Clear();
-            _recallSlot = null;
+            _attachedRecall = null;
+            _recallConsentActor = null;
             _aiCarry = false;
             RefreshAiConnectionPage();
         }
@@ -81,7 +83,8 @@ public partial class NextWorkbench
 
         private string AiMemoryContext(NativeFrame frame)
         {
-            if (!_aiCarry || !_aiShare || !_aiEnabled) return "";
+            if (!_aiCarry || !_aiShare || !_aiEnabled || _recallConsentActor is null ||
+                MemoryActor(frame) != _recallConsentActor) return "";
             return string.Join("\n", ActorRecalls(frame).TakeLast(3).Select(t => $"{DayOf(t)} 我：{t.Player} AI：{t.Reply}"));
         }
 
@@ -93,8 +96,6 @@ public partial class NextWorkbench
             if (_recall.Count > 40) _recall.RemoveAt(0);
         }
 
-        private static string RecallPath(int slot) => ProjectSettings.GlobalizePath(PlayerSettingPath($"conversation-{slot}.json"));
-
         private void ClearAiMemory()
         {
             CancelAiDialogue();
@@ -102,8 +103,8 @@ public partial class NextWorkbench
             _recall.Clear();
             try
             {
-                if (_recallSlot is int slot) File.Delete(RecallPath(slot));
-                _recallSlot = null;
+                if (_attachedRecall is { } attached) File.Delete(attached.Path);
+                _attachedRecall = null;
                 ShowBetaMessage("本局与当前关联槽的私人记忆已清空，游戏存档不变。");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -121,11 +122,15 @@ public partial class NextWorkbench
                 if (NextBridge.Latest is not { } live || live.LastLoadedSlot != slot) return;
                 ObserveAiMemory(live);
             }
-            if (!_saveRecall || !_keepRecall) return;
-            _recallSlot = slot;
-            string path = RecallPath(slot);
+            if (!_saveRecall || !_keepRecall || node.Branch == Guid.Empty ||
+                node.ContentRevision.Length != 64 || !node.ContentRevision.All(Uri.IsHexDigit)) return;
+            // Two different content builds or independent save branches can both have slot 01.
+            // A failed read must never attach the other branch's file to the clear button.
+            string name = $"conversation-{node.ContentRevision}-{node.Branch:N}-{slot}.json";
             try
             {
+                string path = ProjectSettings.GlobalizePath(PlayerSettingPath(name));
+                if (new FileInfo(path).LinkTarget is not null) return;
                 if (reading)
                 {
                     var file = new FileInfo(path);
@@ -135,7 +140,9 @@ public partial class NextWorkbench
                         saved.Ordinal != node.Ordinal || saved.Revision != node.ContentRevision ||
                         saved.Written != written.Ticks || saved.Lines.Any(t => t is not {
                             Actor.Length: > 0 and <= 128, Player.Length: <= 120, Reply.Length: <= 120 })) return;
+                    _recall.Clear();
                     _recall.AddRange(saved.Lines);
+                    _attachedRecall = (slot, path);
                     return;
                 }
                 var data = new SavedRecall(node.Branch, node.Ordinal, node.ContentRevision, written.Ticks, _recall.ToArray());
@@ -145,6 +152,7 @@ public partial class NextWorkbench
                     using (var stream = File.Open(temp, FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.None))
                         JsonSerializer.Serialize(stream, data);
                     File.Move(temp, path, true);
+                    _attachedRecall = (slot, path);
                 }
                 finally { File.Delete(temp); }
             }

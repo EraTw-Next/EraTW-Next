@@ -29,15 +29,12 @@ public partial class NextWorkbench
             _narrationLine = AddLabel(page, "", 0, 24, 858, 27, 18, _inkLabels);
             _narrate = KeyButton(page, "手动丰富这一段 · 同意发送", 0, 55, 236, 38, () => _ = RequestNarration());
             _narrate.ButtonDown += () => _narrationPress = _narrationPreview;
-            _approveNote = KeyButton(page, "个人认可 · 覆盖本地一条", 244, 55, 222, 38, () => _ = PersonalNarration(true));
+            _approveNote = KeyButton(page, "个人认可 · 覆盖本地一条", 244, 55, 222, 38, () => PersonalNarration(true));
             _approveNote.TooltipText = "仅在本机保存此 AI 附注和匹配指纹，不是作者审核或公共稿件。";
-            _reuseNote = KeyButton(page, "离线复用已认可附注", 474, 55, 206, 38, () => _ = PersonalNarration(false));
+            _reuseNote = KeyButton(page, "离线复用已认可附注", 474, 55, 206, 38, () => PersonalNarration(false));
             _reuseNote.TooltipText = "仅手动复用。原文、人物和版本化打印来源必须精确相同；不自动补缺。";
             KeyButton(page, "清除个人附注", 688, 55, 168, 38, ClearPersonalNote);
             page.VisibilityChanged += RefreshAiNarration;
-            _aiConnect.Pressed += () => { _narrationDraft = null; RefreshAiNarration(); };
-            foreach (var field in new[] { _aiUrl, _aiModel, _aiSecret, _aiLimit })
-                field.TextChanged += _ => RefreshAiNarration();
         }
 
         private void ObserveAiNarration(NativeFrame frame)
@@ -68,22 +65,54 @@ public partial class NextWorkbench
             return new(_frame, access, _original, clip, _focusPerson?.Id, _owner._scrollLine?.Sequence);
         }
 
+        private string? _narrationMatch;
+
         private void RefreshAiNarration()
         {
             if (_narrationLine is null) return;
-            ++_noteRead;
-            _narrationPress = null;
-            _narrationPreview = null;
+            int read = ++_noteRead;
+            _narrationPress = _narrationPreview = null;
+            _narrationMatch = null;
             if (!_narrationLine.IsVisibleInTree()) return;
             var view = _narrationPreview = CurrentNarration();
             if (!_aiEnabled || _narrationDraft?.View != view) _narrationDraft = null;
-            _approveNote.Disabled = _narrationDraft is null;
-            _reuseNote.Disabled = view is null;
-            bool sent = view is not null && _aiAdviceSent.Contains("narration:" + view.Frame.DecisionId);
-            _narrate.Disabled = view is null || sent;
-            _narrationLine.Text = _narrationDraft is { } draft ? "AI 附注 · 待个人认可：" + draft.Text :
-                view is null ? "请回到剧情，等原文显示完并滚至顶部。答题、私聊和限时等待不外发。" :
-                sent ? "本次等待已请求过附注，不重复计费。" : "将发送：「" + view.Clip + "」";
+            _narrate.Disabled = _approveNote.Disabled = _reuseNote.Disabled = true;
+            if (view is null)
+            {
+                _narrationLine.Text = "请回到剧情，等原文显示完并滚至顶部。答题、私聊和限时等待不外发。";
+                return;
+            }
+            _narrationLine.Text = "正在本机确认本段能否保存附注…";
+            _ = CheckNarrationSource(view, read);
+        }
+
+        // Inspect exactly one already displayed event before enabling paid requests.
+        private async Task CheckNarrationSource(NarrationView view, int read)
+        {
+            string? match = null;
+            if (_owner._scrollLine is { } line && line.Sequence == view.Sequence && line.Sequence > 0 &&
+                ScrollText(line.Raw) == view.Original && _owner._stream is { } journal && journal.SessionId == view.Frame.SessionId)
+            {
+                try
+                {
+                    var entry = await Task.Run(() => journal.ReadPage(line.Sequence - 1, 1).FirstOrDefault());
+                    if (!GodotObject.IsInstanceValid(this) || read != _noteRead || view != CurrentNarration() ||
+                        !ReferenceEquals(journal, _owner._stream)) return;
+                    match = NarrationMatch(view, line, entry);
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                    JsonException or InvalidOperationException or ArgumentException) { /* temporary display only */ }
+            }
+            if (!GodotObject.IsInstanceValid(this) || read != _noteRead || !_narrationLine.IsVisibleInTree() ||
+                view != CurrentNarration()) return;
+            _narrationMatch = match;
+            _approveNote.Disabled = match is null || _narrationDraft is null;
+            _reuseNote.Disabled = match is null;
+            bool sent = _aiAdviceSent.Contains("narration:" + view.Frame.DecisionId);
+            _narrate.Disabled = sent;
+            string mode = match is null ? "仅临时展示，不可保存" : "可个人认可保存";
+            _narrationLine.Text = mode + " · " + (_narrationDraft is { } draft ? "AI 附注：" + draft.Text :
+                sent ? "本次等待已请求过附注，不重复计费。" : "将发送：「" + view.Clip + "」");
         }
 
         private async Task RequestNarration()
@@ -99,6 +128,7 @@ public partial class NextWorkbench
             }
             // The settings veil blocks BetaCurrent. Return to the original first;
             // reopening it, changing focus or revoking the connection cancels this ticket.
+            bool canSave = _narrationMatch is not null;
             CloseOverlay();
             if (CaptureBetaAdvice(dialogue: true) is not { } ticket || !BetaTicketLive(ticket) ||
                 view != CurrentNarration() || !_aiEnabled) return;
@@ -116,8 +146,8 @@ public partial class NextWorkbench
                 ShowBetaMessage("没有收到可用的 AI 附注，原文不变。");
                 return;
             }
-            _narrationDraft = (view, text);
-            ShowBetaMessage("AI 附注 · " + text + "\n可在 AI 连接页认可并保存在本机。 ");
+            if (canSave) _narrationDraft = (view, text);
+            ShowBetaMessage("AI 附注 · " + text + (canSave ? "\n可在 AI 连接页认可并保存在本机。" : "\n仅临时展示，原文不变。"));
             if (!_still && render.Overlay is "vignette_pulse" or "gloom_filter") PlayBetaEffect(render.Overlay);
         }
 
@@ -125,29 +155,12 @@ public partial class NextWorkbench
             !string.IsNullOrWhiteSpace(text) && !text.Any(c => char.IsControl(c) ||
                 char.GetUnicodeCategory(c) == UnicodeCategory.Format || c is '[' or ']' or '<' or '>' or '\uFFFD' or '\u2028' or '\u2029');
 
-        // Lookup is user-initiated. Read only the actual append record for a
-        // single displayed line, never a range of past (or future) dialogue.
-        private async Task PersonalNarration(bool approve)
+        private void PersonalNarration(bool approve)
         {
             if (_narrationPreview is not { } view || view != CurrentNarration() ||
-                !_narrationLine.IsVisibleInTree() || approve && (_narrationDraft is null || !_aiEnabled)) return;
-            if (_owner._scrollLine is not { } line || line.Sequence != view.Sequence || ScrollText(line.Raw) != view.Original ||
-                _owner._stream is not { } journal || journal.SessionId != view.Frame.SessionId || line.Sequence <= 0)
-            {
-                ShowBetaMessage("无法确认单一原文来源，不保存或复用附注。");
-                return;
-            }
-            int read = ++_noteRead;
+                !_narrationLine.IsVisibleInTree() || _narrationMatch is not { } match) return;
             try
             {
-                var entry = await Task.Run(() => journal.ReadPage(line.Sequence - 1, 1).FirstOrDefault());
-                if (!GodotObject.IsInstanceValid(this) || read != _noteRead || !_narrationLine.IsVisibleInTree() ||
-                    view != CurrentNarration() || !ReferenceEquals(journal, _owner._stream)) return;
-                if (NarrationMatch(view, line, entry) is not { } match)
-                {
-                    ShowBetaMessage("人物或原生打印来源未核实，不能保存或套用个人附注。");
-                    return;
-                }
                 string path = PersonalNotePath();
                 if (approve)
                 {
@@ -171,7 +184,7 @@ public partial class NextWorkbench
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or
                 JsonException or InvalidOperationException or ArgumentException)
             {
-                if (GodotObject.IsInstanceValid(this) && read == _noteRead) ShowBetaMessage("个人附注读写失败，原文不变。");
+                ShowBetaMessage("个人附注读写失败，原文不变。");
             }
         }
 

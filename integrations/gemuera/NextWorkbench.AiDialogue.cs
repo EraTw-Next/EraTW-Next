@@ -79,7 +79,7 @@ public partial class NextWorkbench
             _aiTurns.Add(new("assistant", reply));
             if (_aiTurns.Count > 4) _aiTurns.RemoveRange(0, 2);
             _mode.Text = "AI 闲聊 · 非游戏事实";
-            _hint.Text = "Tab 继续发言\n未提交游戏输入";
+            _hint.Text = (_useTab ? "Tab" : "点意图") + " 继续发言\n未提交游戏输入";
             // ScrollBody disables BBCode. Never insert into the native transcript or the story string.
             Passage.Text = "我　" + player + "\nAI　" + reply;
             RememberAiTurn(frame, player, reply);

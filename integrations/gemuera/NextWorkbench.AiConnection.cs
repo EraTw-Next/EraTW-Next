@@ -58,9 +58,11 @@ public partial class NextWorkbench
                 RefreshAiConnectionPage();
             });
             _aiMemorySend = KeyButton(page, "记忆", 622, 88, 236, 38, () => {
-                if (!_aiShare) return;
+                if (!_aiShare || !_keepRecall) return;
                 CancelAiDialogue();
-                _aiCarry = !_aiCarry;
+                _recallConsentActor = _aiCarry ? null : MemoryActor(_frame);
+                if (!_aiCarry && _recallConsentActor is null) ShowBetaMessage("请先选择可确认身份的在场角色。");
+                _aiCarry = _recallConsentActor is not null;
                 RefreshAiConnectionPage();
             });
             AddLabel(page, "建议发候选编号及互动标记（CLI 含角色编号）；测试发 OK 探针。可能计费，不发原文、答案或存档。", 0, 132, 858, 28, 18, _mutedLabels);
@@ -89,6 +91,12 @@ public partial class NextWorkbench
         {
             _aiEnabled = _aiShare = _aiCarry = _aiSendTitles = false;
             CancelAiDialogue();
+            if (_plan is { Npc: false }) TakeOverPlan();
+            if (_narrationDraft is not null)
+            {
+                _narrationDraft = null;
+                RefreshAiNarration();
+            }
             _aiNotice = "未测试";
             RefreshAiConnectionPage();
         }

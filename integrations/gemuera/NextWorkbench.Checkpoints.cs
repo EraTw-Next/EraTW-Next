@@ -134,14 +134,35 @@ public partial class NextWorkbench
         button.Pressed += () =>
         {
             if (_checkpointAction is not null || _shown is not { } frame || button.Disabled || !_checkpointPanel.Visible) return;
-            _checkpointReading = load;
-            _readingPrevious = previous;
-            foreach (var tile in _manualSlots) tile.Disabled = true;
-            _pendingSlot = automatic ? null : (int)_checkpointSlot.Value;
-            if (load) _scroll?.PlayBetaEffect("clear");
-            _checkpointStatus.Text = load ? "正在读取…" : "正在保存…";
-            _checkpointAction = EmueraThread.instance.NextRequestCheckpoint(
-                frame, _pendingSlot, load, previous);
+            int slot = (int)_checkpointSlot.Value;
+            void SubmitCheckpoint()
+            {
+                if (_checkpointAction is not null || !ReferenceEquals(frame, _shown) || button.Disabled ||
+                    !_checkpointPanel.Visible || slot != (int)_checkpointSlot.Value) return;
+                _checkpointReading = load;
+                _readingPrevious = previous;
+                foreach (var tile in _manualSlots) tile.Disabled = true;
+                _pendingSlot = automatic ? null : slot;
+                if (load) _scroll?.PlayBetaEffect("clear");
+                _checkpointStatus.Text = load ? "正在读取…" : "正在保存…";
+                _checkpointAction = EmueraThread.instance.NextRequestCheckpoint(frame, _pendingSlot, load, previous);
+            }
+            if (!previous) { SubmitCheckpoint(); return; }
+            if (EmueraThread.instance.NextManualTime(slot, true) is not { } stamp) return;
+            var confirm = new ConfirmationDialog {
+                Title = "读取上一版", OkButtonText = "放弃进度并读取", CancelButtonText = "取消",
+                DialogText = $"手动槽 {slot:00} · 上一版 {stamp.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n" +
+                    "未保存进度和当前会话记忆将丢失。不会覆盖当前手动档。",
+                Exclusive = true, Transient = true
+            };
+            _checkpointPanel.AddChild(confirm);
+            confirm.Confirmed += () => {
+                if (EmueraThread.instance.NextManualTime(slot, true) == stamp) SubmitCheckpoint();
+                else _checkpointStatus.Text = "备份已变化，请重新选择。";
+            };
+            confirm.VisibilityChanged += () => { if (!confirm.Visible) confirm.QueueFree(); };
+            confirm.PopupCentered();
+            confirm.GetCancelButton().GrabFocus();
         };
         return button;
     }

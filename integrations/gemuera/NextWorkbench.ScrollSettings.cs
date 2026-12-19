@@ -68,7 +68,7 @@ public partial class NextWorkbench
             _pageTitle.Text = PageTitles[_settingIndex];
             _pageHint.Text = PageHints[_settingIndex];
             _settingTabs[_settingIndex].GrabFocus();
-            if (_settingIndex == 4) { RefreshAiConnectionPage(); RefreshAiNarration(); }
+            if (_settingIndex == 4) RefreshAiConnectionPage();
             if (_settingIndex == 5) { RefreshAiPlanPage(); RefreshAiMemoryPage(); }
             Refresh();
         }

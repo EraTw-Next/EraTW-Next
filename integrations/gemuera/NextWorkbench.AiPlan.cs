@@ -21,7 +21,7 @@ public partial class NextWorkbench
             internal int Index;
             internal NativeChoice Current => Choices[Index];
             internal bool Npc => Wait.InputActor.Kind == "npc";
-            internal readonly ulong Deadline = Time.GetTicksMsec() + 120_000;
+            internal readonly long Deadline = System.Environment.TickCount64 + 120_000;
             internal NativeAgentPermit? Pending;
             internal bool StopAfterReceipt;
         }
@@ -70,8 +70,7 @@ public partial class NextWorkbench
             // regional command projection. Player prompts must never become actions.
             if (candidate is null) return frame.InputActor.Kind == "npc";
             return candidate.Unambiguous && candidate.Label == choice.Label && candidate.Value == choice.Value &&
-                candidate.Kind == "command" && (candidate.Availability == "advertised" ||
-                    frame.InputActor.Kind == "player" && candidate.Availability == "not-evaluated");
+                candidate.Kind == "command" && candidate.Availability == "advertised";
         }
 
         private void OfferAiPlan(NativeFrame frame, int[] indices)
@@ -117,7 +116,7 @@ public partial class NextWorkbench
             if (_plan is not { Pending: null } p || p.Npc != npc || press is not { } down ||
                 !ReferenceEquals(down.Wait, p.Wait) || down.Choice != p.Current || OutsideDialog ||
                 !(npc ? _npcConfirm : _planConfirm).IsVisibleInTree() || (npc ? _veil.Visible : !_owner.ScrollReady())) return;
-            if (Time.GetTicksMsec() >= p.Deadline || p.Focus != _focusPerson?.Id || !_owner.ScrollSafe(_frame) ||
+            if (System.Environment.TickCount64 >= p.Deadline || p.Focus != _focusPerson?.Id || !_owner.ScrollSafe(_frame) ||
                 !ReferenceEquals(_owner._boundScroll, _frame) || !ReferenceEquals(_owner._shown, _frame) ||
                 !SamePlanWait(p.Wait, _frame) || NextBridge.Observe() is not { } live ||
                 !SamePlanWait(p.Wait, live) || !FreePlanWait(live, npc) ||
@@ -135,10 +134,10 @@ public partial class NextWorkbench
                 return;
             }
             if (permit.Actor != live.InputActor || permit.SessionId != live.SessionId || permit.DecisionId != decision ||
-                permit.Epoch != live.InputControl!.Epoch + 1 || Time.GetTicksMsec() >= p.Deadline ||
+                permit.Epoch != live.InputControl!.Epoch + 1 || System.Environment.TickCount64 >= p.Deadline ||
                 NextBridge.Observe() is not { } granted || !SamePlanWait(live, granted) ||
                 granted.InputControl is not { Owner: "agent", Pending: false } access || access.Permit != permit ||
-                !NextBridge.ChooseAgent(decision, p.Current.Value, permit.Id))
+                !NextBridge.ChooseAgent(decision, p.Current.Value, permit.Id, p.Deadline))
             {
                 NextBridge.RevokeAgent(permit.SessionId, permit.Id);
                 EndPlan("原生入口拒绝提交，计划已停止。");
@@ -161,7 +160,7 @@ public partial class NextWorkbench
                 return;
             }
             var before = p.Wait;
-            if (Time.GetTicksMsec() >= p.Deadline || _owner._closing || _owner._transitioning ||
+            if (System.Environment.TickCount64 >= p.Deadline || _owner._closing || _owner._transitioning ||
                 NextBridge.Observe() is not { Ended: false, Error: null } live || live.SessionId != before.SessionId ||
                 live.LoadEpoch != before.LoadEpoch || live.ContentEpoch != before.ContentEpoch)
             {
@@ -307,7 +306,7 @@ public partial class NextWorkbench
             AddLabel(page, "每步单独确认，计划限时 2 分钟。已消费的输入不能撤回。", 390, 142, 470, 38, 17, _mutedLabels);
             AddRule(page, 0, 192, 854);
             _npcNote = AddLabel(page, "", 0, 198, 860, 30, 18, _inkLabels);
-            AddLabel(page, "仅在已注册的角色决策点显示独立许可条。许可限该角色和所选项一次，不代答玩家。", 0, 228, 860, 30, 17, _mutedLabels);
+            AddLabel(page, "不把玩家的选择菜单作为 NPC 决策点。门禁未核实的行动只显示建议。", 0, 228, 860, 30, 17, _mutedLabels);
             RefreshAiPlanPage();
         }
 
@@ -332,7 +331,7 @@ public partial class NextWorkbench
             }
             if (_planBody is null) return;
             _planBody.AddThemeColorOverride("default_color", CurrentLook.Ink);
-            _npcNote.Text = npc ? "NPC · 仅限顶部所示角色与当次选项" : "NPC · 当前无可用的可信角色决策点，许可不生效";
+            _npcNote.Text = npc ? "NPC · 仅限顶部所示角色与当次选项" : "NPC 自主未接通 · 当前挂载没有可信角色决策声明";
             _planConfirm.Disabled = p is null || npc || pending || !PlanChoiceAllowed(p.Wait, p.Current);
             _planCancel.Disabled = p is null || p.StopAfterReceipt;
             _planHeading.Text = status;
