@@ -98,7 +98,7 @@ public partial class NextWorkbench
             if (_owner.Submit(frame, value)) { LeaveScrollWait(); _answer.Clear(); }
         }
 
-        // Local speech and lookup never enter the VM input mailbox.
+        // Speech and offline lookup never enter the VM input mailbox.
         private void SendDialogue(bool search)
         {
             if (!_owner.ScrollReady() || _veil.Visible || !DialogueInput.IsVisibleInTree() ||
@@ -121,6 +121,8 @@ public partial class NextWorkbench
             DialogueInput.Clear();
             DisplayPassage();
             ToggleIntent(false);
+            // Capture only after releasing the editor, never while composing or searching.
+            if (_aiEnabled && _aiShare) _ = RequestAiDialogue(text);
         }
 
         internal void FocusWait()
@@ -132,7 +134,9 @@ public partial class NextWorkbench
 
         private void ResetReading(string name, string raw)
         {
-            _original = raw;
+            if (_aiDialogueFrame is { } previous && !SameBetaWait(previous, _frame)) CancelAiDialogue();
+            else CancelBetaAdvice();
+            _original=raw;
             _reading.Show(); _showText.Hide(); _audioKey.Show();
             _intentKey.Visible = !Menu;
             Speaker.Text = name;
@@ -161,7 +165,8 @@ public partial class NextWorkbench
 
         private void ShowOriginal()
         {
-            _localWords = "";
+            _localWords="";
+            if (_aiDialogueFrame is not null) CancelAiDialogue();
             ToggleIntent(false);
             DisplayPassage(); RevealPassage(); FocusWait();
         }
@@ -170,7 +175,7 @@ public partial class NextWorkbench
         internal void LeaveScrollWait()
         {
             CancelGesture();
-            CancelBetaAdvice();
+            CancelAiDialogue();
             PlayBetaEffect("clear");
         }
 
@@ -181,7 +186,7 @@ public partial class NextWorkbench
             if (!_owner.ScrollReady() || BetaBlocked || !_reading.Visible || Passage.GetSelectedText().Length > 0) return;
             if (DialogueInput.Text.Length > 0)
             {
-                ShowBetaMessage("意图中还有草稿。按 Tab 展开，发送或清空后再继续。");
+                ShowBetaMessage("意图中还有草稿。" + (_useTab ? "按 Tab" : "点意图") + " 展开，发送或清空后再继续。");
                 return;
             }
             if (_localWords.Length > 0) { ShowOriginal(); return; }

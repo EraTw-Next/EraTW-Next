@@ -6,13 +6,17 @@ catch foreign/mixed files, not a malicious owner rewriting both files and receip
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import errno
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
+import subprocess
 import tempfile
 
 from tools.authoring.document import AuthoringError
@@ -22,8 +26,8 @@ from tools.compose_gemuera import PIN
 
 SLOT = re.compile(r'(?:sav/)?save[0-9]{2}\.sav')
 DIGEST = re.compile('[0-9a-f]{64}')
-# CPython TemporaryDirectory names from this and previous launches. Never descend
-# into abandoned workspaces: only a digest partition's current pointer is live.
+# CPython workspace names from this and previous launches. Only explicit recovery
+# inspects these directories; ordinary continuation reads the current pointer.
 WORKSPACE = re.compile('session-[a-z0-9_]{8}')
 
 
@@ -146,15 +150,15 @@ def _tables(directory: Path) -> dict[str, bytes]:
 
 
 @contextmanager
-def exclusive(path: Path):
+def exclusive(path: Path, *, read_only_ok: bool = False):
     try:
-        with document_lock(_local(path)):
+        with document_lock(_local(path), read_only_ok=read_only_ok):
             yield
     except AuthoringError as error:
         raise ValueError('Native launch is busy or lock path is invalid') from error
 
 
-def _slots(root: Path) -> dict[str, bytes]:
+def _slots(root: Path, *, allowed_dirs: tuple[str, ...] | None = None) -> dict[str, bytes]:
     result = {}
     for folder in (root, root / 'sav'):
         if _local(folder).is_dir():
@@ -162,6 +166,14 @@ def _slots(root: Path) -> dict[str, bytes]:
                 name = path.relative_to(root).as_posix()
                 if SLOT.fullmatch(name):
                     result[name] = _read(path)
+                elif allowed_dirs and 'CSV' in allowed_dirs and name == 'setting.json':
+                    # The host creates this beside CSV on startup. It is never a save.
+                    info = _local(path).stat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise ValueError('Invalid N01 host settings file')
+                elif allowed_dirs is not None:
+                    if name not in allowed_dirs or not _local(path).is_dir():
+                        raise ValueError('Unexpected file in N01 recovery source')
                 elif path.suffix.lower() in {'.sav', '.erb', '.erh', '.story'}:
                     raise ValueError('Unexpected native output')
     if len({Path(k).name for k in result}) != len(result) or not all(result.values()):
@@ -182,10 +194,13 @@ def _restore(vault: Path) -> dict[str, bytes]:
     for item in vault.iterdir():
         if item.name != 'current' and not (DIGEST.fullmatch(item.name) and _local(item).is_dir()):
             raise ValueError('Unbound file in N01 save partition')
-    generation = _read(vault / 'current').decode('ascii')
+    return _generation_slots(vault, _read(vault / 'current').decode('ascii'))
+
+
+def _generation_slots(vault: Path, generation: str) -> dict[str, bytes]:
     if not DIGEST.fullmatch(generation):
         raise ValueError('Invalid save generation')
-    slots = _slots(vault / generation)
+    slots = _slots(vault / generation, allowed_dirs=('sav',))
     if not slots or _generation(vault.name, slots) != generation:
         raise ValueError('Foreign or damaged N01 save generation')
     return slots
@@ -203,25 +218,54 @@ def _identity(digest: str, files: dict[str, bytes]) -> str:
     return _hash(json.dumps([PIN, digest, {k: _hash(v) for k, v in files.items()}], sort_keys=True).encode())
 
 
+def _check_snapshot(root: Path, digest: str, identity: str) -> None:
+    if (_hash(_read(root.parent / 'native.json')) != digest or any(_local(root / 'ERB').iterdir())
+            or _identity(digest, _tables(root / 'CSV')) != identity):
+        raise ValueError('N01 snapshot changed')
+
+
+@dataclass
+class _Lifetime:
+    locked: bool = False
+    retain: bool = False
+
+    def protect(self) -> None:
+        if not self.locked:
+            raise ValueError('N01 session is outside its store lock')
+        self.retain = True
+
+
 @dataclass(frozen=True)
 class Session:
     game: Path
     env: dict[str, str]
     vault: Path
+    _lifetime: _Lifetime = field(default_factory=_Lifetime, repr=False, compare=False)
+
+    def run(self, command, *, cwd, env) -> int:
+        """Run inside prepare's lock. Only a completed publication permits cleanup."""
+        self._lifetime.protect()
+        code = subprocess.call(command, cwd=cwd, env=env)
+        if code == 0:
+            self.publish()
+        return code
 
     def verify(self) -> None:
         """Recheck the private snapshot, never reselect the original inputs after build."""
-        digest = _hash(_read(Path(self.env['ERATW_N01_PACK'])))
-        if (digest != self.env['ERATW_N01_SHA256'] or any(_local(self.game / 'ERB').iterdir())
-                or _identity(digest, _tables(self.game / 'CSV')) != self.vault.name):
+        if Path(self.env['ERATW_N01_PACK']) != self.game.parent / 'native.json':
             raise ValueError('N01 snapshot changed')
+        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name)
         if _slots(self.game) != _restore(self.vault):
             raise ValueError('N01 slots changed before launch')
 
     def publish(self) -> None:
         """Called only after clean process exit. Never overwrite native slot bytes."""
-        if any(_local(self.game / 'ERB').iterdir()):
-            raise ValueError('Unexpected scripts in N01 session')
+        self._lifetime.protect()
+        self._publish()
+        self._lifetime.retain = False
+
+    def _publish(self) -> None:
+        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name)
         slots = _slots(self.game)
         if not slots:
             return
@@ -231,27 +275,30 @@ class Session:
             # Under the store lock, expose both the first generation and its pointer
             # in one same-volume rename. A crash before it leaves only session debris.
             staged = work / 'vault'
-            staged.mkdir()
-            _write_slots(staged / generation, slots)
-            (staged / 'current').write_text(generation, encoding='ascii')
+            _first_generation(staged, generation, slots)
             staged.rename(self.vault)
             return
         _restore(self.vault)  # Never repair/adopt an unbound partition during publication.
         destination = self.vault / generation
         if not destination.exists():
+            (work / 'new').mkdir()
             _write_slots(work / 'new', slots)
             (work / 'new').rename(destination)
-        elif _slots(destination) != slots:
+        elif _generation_slots(self.vault, generation) != slots:
             raise ValueError('Existing save generation was modified')
         pointer = work / 'current'
-        pointer.write_text(generation, encoding='ascii')
+        with pointer.open('x', encoding='ascii') as output:
+            output.write(generation)
         pointer.replace(self.vault / 'current')
 
 
-@contextmanager
-def prepare(game: Path, pack: Path, store: Path):
-    """Freeze selection before build. Hold the lock through native exit and publication."""
-    game, pack, store = map(_local, (game, pack, store))
+def _first_generation(root: Path, generation: str, slots: dict[str, bytes]) -> None:
+    root.mkdir()
+    _write_slots(root / generation, slots)
+    (root / 'current').write_text(generation, encoding='ascii')
+
+
+def _selection(game: Path, pack: Path, store: Path):
     if (store.is_relative_to(game) or game.is_relative_to(store) or pack.is_relative_to(store)
             or pack.is_relative_to(game) or pack.suffix.lower() in {'.erb', '.erh', '.story', '.sav'}):
         raise ValueError('Separate game, native pack and N01 save paths required')
@@ -260,22 +307,49 @@ def prepare(game: Path, pack: Path, store: Path):
     digest = _hash(raw)
     files = _csv(game)
     _check_tables(sources, files)
-    identity = _identity(digest, files)
-    store.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Never create a lock inside a pre-existing game, legacy save folder or unrelated directory.
-    lock = store / 'session.lock'
-    if not lock.exists() and any(store.iterdir()):
+    return store / _identity(digest, files), raw, digest, files
+
+
+@contextmanager
+def _locked_store(store: Path, *, create: bool = False):
+    if create:
+        store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Recovery must not initialize a missing store or leave a lock in an unrelated directory.
+    lock = _local(store / 'session.lock')
+    if lock.exists():
+        info = lock.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('Invalid N01 save store lock')
+    elif not create or any(store.iterdir()):
         raise ValueError('Expected an empty or previously initialized N01 save store')
-    with exclusive(lock):
+    with exclusive(lock, read_only_ok=not create):
         for item in store.iterdir():
             if item.name == 'session.lock':
                 continue
             if not (DIGEST.fullmatch(item.name) or WORKSPACE.fullmatch(item.name)) or not _local(item).is_dir():
                 raise ValueError('Expected a dedicated N01 save store')
-        vault = store / identity
+        yield
+
+
+def _require_space(folder: Path, required: int) -> None:
+    # A lower bound for the bytes about to be staged, not an estimate of future gameplay.
+    free = shutil.disk_usage(folder).free
+    if free < required:
+        raise OSError(errno.ENOSPC, f'空间不足：本次副本至少需要 {required:,} 字节，当前可用 {free:,} 字节', str(folder))
+
+
+@contextmanager
+def prepare(game: Path, pack: Path, store: Path):
+    """Freeze selection before build. Hold the lock through native exit and publication."""
+    game, pack, store = map(_local, (game, pack, store))
+    vault, raw, digest, files = _selection(game, pack, store)
+    with _locked_store(store, create=True):
         slots = _restore(vault)
-        with tempfile.TemporaryDirectory(dir=store, prefix='session-') as tmp:
-            work = Path(tmp)
+        _require_space(store, len(raw) + sum(map(len, files.values())) + sum(map(len, slots.values())))
+        # No TemporaryDirectory finalizer may reclaim a failed or interrupted run.
+        work = Path(tempfile.mkdtemp(dir=store, prefix='session-'))
+        lifetime = _Lifetime(locked=True)
+        try:
             root = work / 'game'
             (root / 'CSV').mkdir(parents=True)
             # FirstWindow and Program check directory existence before loader selection.
@@ -293,4 +367,74 @@ def prepare(game: Path, pack: Path, store: Path):
             for key in ('APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):
                 (work / key).mkdir()
                 env[key] = str(work / key)
-            yield Session(root, env, vault)
+            yield Session(root, env, vault, lifetime)
+        finally:
+            lifetime.locked = False
+            if not lifetime.retain:
+                shutil.rmtree(work)
+
+
+def _recovery_slots(vault: Path, digest: str, source_id: str) -> dict[str, bytes]:
+    # IDs are single native basenames, never caller-supplied paths or a moving 'current'.
+    if not isinstance(source_id, str):
+        raise ValueError('Invalid N01 recovery source')
+    if DIGEST.fullmatch(source_id):
+        return _generation_slots(vault, source_id)
+    if not WORKSPACE.fullmatch(source_id):
+        raise ValueError('Invalid N01 recovery source')
+    root = vault.parent / source_id / 'game'
+    _check_snapshot(root, digest, vault.name)
+    slots = _slots(root, allowed_dirs=('CSV', 'ERB', 'sav'))
+    if not slots:
+        raise ValueError('No native slots to recover')
+    return slots
+
+
+def recovery_sources(game: Path, pack: Path, store: Path) -> list[dict]:
+    """List verifiable candidates, not a claim that an interrupted save is playable."""
+    game, pack, store = map(_local, (game, pack, store))
+    vault, _, digest, _ = _selection(game, pack, store)
+    result = []
+    with _locked_store(store):
+        ids = [p.name for p in store.iterdir() if WORKSPACE.fullmatch(p.name)]
+        current = None
+        if vault.is_dir():
+            ids.extend(p.name for p in vault.iterdir() if DIGEST.fullmatch(p.name))
+            try:
+                current = _read(vault / 'current').decode('ascii')
+            except (OSError, ValueError):
+                pass  # A missing or damaged pointer cannot invalidate independent generations.
+        for source_id in sorted(ids):
+            session = bool(WORKSPACE.fullmatch(source_id))
+            root = store / source_id / 'game' if session else vault / source_id
+            try:
+                slots = _recovery_slots(vault, digest, source_id)
+                modified = max(_local(root / name).stat().st_mtime for name in slots)
+            except (OSError, ValueError):
+                continue  # Foreign snapshots and partial writes are not selectable.
+            result.append(dict(id=source_id, kind='session' if session else 'generation',
+                               current=not session and source_id == current, slots=sorted(slots),
+                               modified_utc=datetime.fromtimestamp(modified, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                               size_bytes=sum(map(len, slots.values()))))
+    return sorted(result, key=lambda item: item['modified_utc'], reverse=True)
+
+
+def recover_to(game: Path, pack: Path, store: Path, source_id: str, destination: Path) -> None:
+    """Revalidate one explicit choice under lock; export only its slots to a fresh store."""
+    game, pack, store, destination = map(_local, (game, pack, store, destination))
+    if destination.exists() or any(destination.is_relative_to(p) for p in (game, pack, store)):
+        raise ValueError('Expected a new, separate N01 recovery destination')
+    vault, _, digest, _ = _selection(game, pack, store)
+    with _locked_store(store):
+        slots = _recovery_slots(vault, digest, source_id)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _require_space(destination.parent, sum(map(len, slots.values())) + 64)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+            staged = Path(tmp) / vault.name
+            _first_generation(staged, _generation(vault.name, slots), slots)
+            if _restore(staged) != slots:
+                raise ValueError('N01 recovery verification failed')
+            # mkdir, not rename-over-directory: even an existing empty target must win.
+            destination.mkdir(mode=0o700)
+            with exclusive(destination / 'session.lock'):
+                staged.rename(destination / vault.name)

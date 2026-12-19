@@ -37,6 +37,7 @@ public partial class NextRegionMap : VBoxContainer
     private Label? _atlasLegend, _selectedLandmark;
     private PanelContainer? _landmarkPaper;
     private bool _nearby;
+    private static readonly Vector2 NativeMarkerMinimum = new(42, 41);
     private readonly HashSet<MapPlace> _crowded = new();
     private readonly record struct ProjectedMarker(MapPlace Place, Button Button, Rect2 Bounds, bool InView);
     private readonly Dictionary<MapPlace, int> _mapNumbers = new();
@@ -212,7 +213,7 @@ public partial class NextRegionMap : VBoxContainer
                 count == 1 ? first.Name : $"{first.Name}  ·  {count} 条路线", first);
             if (view.NativeGeometry)
             {
-                marker.CustomMinimumSize = new Vector2(42, 41);
+                marker.CustomMinimumSize = NativeMarkerMinimum;
                 marker.Alignment = HorizontalAlignment.Center;
                 marker.TooltipText = count == 1 ? first.Name : $"{first.Name} · 多个原生候选，查看列表";
             }
@@ -411,7 +412,10 @@ public partial class NextRegionMap : VBoxContainer
         var size = _chart.Size;
         if (_plot is not { } plot) return coordinate * size;
         var bounds = plot.CellBounds;
-        var drawable = new Vector2(Math.Max(1, size.X - 148), Math.Max(1, size.Y - 76));
+        // The nearby view clips off-screen markers instead of fitting every
+        // label. Overview gutters would waste space between adjacent exits.
+        var padding = _nearby ? 2 * NativeMarkerMinimum : new Vector2(148, 76);
+        var drawable = new Vector2(Math.Max(1, size.X - padding.X), Math.Max(1, size.Y - padding.Y));
         float scale = Math.Min(drawable.X / Math.Max(1, bounds.Size.X),
             drawable.Y / Math.Max(1, bounds.Size.Y));
         if (_nearby && _origin is { } origin)
@@ -423,13 +427,27 @@ public partial class NextRegionMap : VBoxContainer
     {
         var placements = new ProjectedMarker[_destinations.Length];
         var viewport = new Rect2(Vector2.Zero, _chart.Size);
+        // Keep the authored centers. Fit nearby number pins to their closest cell
+        // spacing; if even a readable pin overlaps, keep the list-only fallback.
+        var centers = _destinations.Select(p => ChartPoint(p.First().Marker!.Value)).ToArray();
         for (int i = 0; i < placements.Length; i++)
         {
             var place = _destinations[i];
             var button = _markers[place.Key];
             button.Size = button.GetCombinedMinimumSize();
-            var projected = ChartPoint(place.First().Marker!.Value) - button.Size / 2;
-            var bounds = new Rect2(_nearby ? projected : ClipToChart(projected, button.Size), button.Size);
+            float factor = 1f;
+            if (_nearby && _nativeGeometry && centers.Length <= 256)
+                for (int j = 0; j < centers.Length; ++j)
+                {
+                    if (i == j) continue;
+                    var gap = (centers[i] - centers[j]).Abs();
+                    float fit = Math.Max((gap.X - 2) / button.Size.X, (gap.Y - 2) / button.Size.Y);
+                    factor = Math.Min(factor, Math.Max(.7f, fit));
+                }
+            button.Scale = Vector2.One * factor;
+            var hitSize = button.Size * factor;
+            var projected = centers[i] - hitSize / 2;
+            var bounds = new Rect2(_nearby ? projected : ClipToChart(projected, hitSize), hitSize);
             placements[i] = new(place.Key, button, bounds, !_nearby || viewport.Encloses(bounds));
         }
 
@@ -503,7 +521,7 @@ public partial class NextRegionMap : VBoxContainer
         }
         label.Text = name;
         var size = paper.GetCombinedMinimumSize();
-        var pin = marker.GetRect();
+        var pin = new Rect2(marker.Position, marker.Size * marker.Scale);
         const float gap = 5;
         var center = pin.GetCenter();
         Vector2[] positions =
@@ -519,7 +537,7 @@ public partial class NextRegionMap : VBoxContainer
             var bounds = new Rect2(position, size);
             if (!chartBounds.Encloses(bounds) ||
                 (_currentLocation is { Visible: true } current && bounds.Intersects(current.GetRect().Grow(3))) ||
-                _markers.Values.Any(other => other.Visible && bounds.Intersects(other.GetRect().Grow(3))))
+                _markers.Values.Any(other => other.Visible && bounds.Intersects(new Rect2(other.Position, other.Size * other.Scale).Grow(3))))
                 continue;
             paper.Position = position;
             paper.Size = size;

@@ -121,8 +121,8 @@ internal static class NextBridge
         global::EmueraThread.instance.GrantNextAgent(context, role);
     public static bool RevokeAgent(Guid session, Guid permit) =>
         global::EmueraThread.instance.RevokeNextAgent(session, permit);
-    public static bool ChooseAgent(string context, string value, Guid permit) =>
-        global::EmueraThread.instance.TrySubmitNextAgent(context, value, permit);
+    public static bool ChooseAgent(string context, string value, Guid permit, long? deadline = null) =>
+        global::EmueraThread.instance.TrySubmitNextAgent(context, value, permit, deadline);
 
     public static bool Submit(Guid session, long request, long revision, string value)
     {

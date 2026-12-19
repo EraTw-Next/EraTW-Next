@@ -11,6 +11,7 @@ import sqlite3
 from tools.authoring.document import AuthoringError
 from tools.authoring.workspace import Workspace
 from .authoring import propose_literal
+from .author_batch import add_author_batch, author_batch, load
 from tools.content.catalog import Catalog
 from tools.native_client import NativeClient
 from .context import Slot, canonical, parse_json
@@ -19,10 +20,6 @@ from .library import approve
 from .providers import Provider, ProviderConfig, ProviderFailure
 from .budget import SharedBudget, Limits
 from .runtime import HybridRuntime, Policy
-
-
-def load(path: Path):
-    return parse_json(path.read_text(encoding="utf-8"))
 
 
 def serve(args) -> int:
@@ -49,6 +46,13 @@ def serve(args) -> int:
                 if args.budget_database is not None:
                     budget = SharedBudget(args.budget_database, args.budget_account)
         runtime = HybridRuntime(NativeClient(args.native_endpoint), catalog, policy, provider, args.library, budget)
+        director = None
+        if args.director is not None and policy.mode not in {"classic", "offline"}:
+            from .director import Director
+            if not policy.network or provider is None or budget is None:
+                raise ValueError("Director needs an explicitly enabled provider and shared budget.")
+            director = Director(runtime, slot, namespace=profile["namespace"],
+                                character_notes=profile.get("character_notes", ""), config=load(args.director))
         for line in sys.stdin:
             try:
                 request = parse_json(line)
@@ -58,6 +62,16 @@ def serve(args) -> int:
                 if operation == "status" and set(request) == {"operation"}:
                     result = {"status": "ready", "policy": asdict(policy), "ledger": asdict(runtime.ledger),
                               "shared_budget": budget.status() if budget is not None else None}
+                    if director is not None:
+                        result["director"] = director.status()
+                elif operation in {"arm", "tick", "stop"} and set(request) == {"operation"}:
+                    if director is None:
+                        result = {"status": "director_disabled", "effects": "none"}
+                    else:
+                        result = {"arm": director.arm, "tick": director.tick, "stop": director.stop}[operation]()
+                elif operation == "decide" and director is not None:
+                    # Direct requests cannot bypass a stopped or exhausted delegation.
+                    result = {"status": "use_director_tick", "effects": "none"}
                 else:
                     if (operation not in {"narrate", "decide", "bake"} or
                             set(request) - {"operation", "manual", "retry", "memory", "execution"}):
@@ -92,6 +106,8 @@ def main() -> int:
     run.add_argument("--profile", type=Path)
     run.add_argument("--provider", type=Path)
     run.add_argument("--library", type=Path)
+    run.add_argument("--director", type=Path,
+                     help="Local delegation policy for arm/tick/stop; no native grants are created.")
     run.add_argument("--budget-database", type=Path, help="Existing local shared allowance ledger; never a save file.")
     run.add_argument("--budget-account", help="Trusted non-secret account label shared by creation and play.")
     run.add_argument("--network", action="store_true", help="Permit sending selected source and state to this endpoint.")
@@ -99,6 +115,7 @@ def main() -> int:
     run.add_argument("--allow-player-choices", action="store_true")
     run.add_argument("--max-calls", type=int, default=20)
     run.add_argument("--max-output-budget", type=int, default=8192)
+    add_author_batch(commands)
     accept = commands.add_parser("approve", help="Local author review, never exposed as a model operation.")
     accept.add_argument("--draft", type=Path, required=True)
     accept.add_argument("--reviewed-id", required=True)
@@ -145,6 +162,12 @@ def main() -> int:
             return 0
         if args.command == "serve":
             return serve(args)
+        if args.command == "author-batch":
+            failed = False
+            for result in author_batch(args):
+                print(canonical(result), flush=True)
+                failed |= result["status"] == "error"
+            return int(failed)
         if args.command == "propose-kojo":
             result = propose_literal(Workspace(args.workspace), load(args.draft), args.reviewed_id,
                                      start=args.start, end=args.end, encoding=args.encoding)

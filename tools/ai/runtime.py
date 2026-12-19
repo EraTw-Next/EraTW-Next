@@ -1,7 +1,7 @@
 """Optional sidecar orchestration; ERB remains the only state and timer authority."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import threading
 import sqlite3
@@ -58,6 +58,7 @@ class HybridRuntime:
         self._lock = threading.Lock()
         self._last: tuple[str, str, dict] | None = None
         self._attempted: dict[str, str] = {}
+        self._spent_permits: set[tuple[str, str]] = set()
 
     def _observe(self) -> dict:
         response = self.native.observe()
@@ -113,6 +114,9 @@ class HybridRuntime:
             raise ProviderFailure("no_key")
         prompt = context.prompt(task)
         body = request_body(provider.config, prompt, context.namespace)  # Preflight; no network.
+        size = len(canonical(body).encode("utf-8"))
+        if size > 20_000:
+            raise ProviderFailure("input_budget")
         reserved = provider.config.max_output_tokens
         if (self.ledger.attempts >= self.policy.max_calls or
                 self.ledger.reserved_or_used_output + reserved > self.policy.max_total_output_tokens):
@@ -120,7 +124,7 @@ class HybridRuntime:
         if self.budget is not None:
             self._receipt = self.budget.reserve(
                 task=task, scope=digest([context.namespace, context.frame["SessionId"]]),
-                input_bytes=len(canonical(body).encode("utf-8")), output_tokens=reserved)
+                input_bytes=size, output_tokens=reserved)
         try:
             valid, _ = self._current(context, cancel)
             if not valid:
@@ -136,6 +140,8 @@ class HybridRuntime:
         # Only an actually attempted request consumes the one-shot decision.
         # Missing credentials / preflight budgets did not send anything.
         self._attempted[task] = context.guard
+        if task == "decision":
+            self._spent_permits.add((context.frame["SessionId"], context.frame["InputControl"]["Permit"]["Id"]))
         try:
             value, usage = provider.generate(prompt, context.namespace)
         except ProviderFailure as exc:
@@ -159,7 +165,8 @@ class HybridRuntime:
     def step(self, slot: Slot | None = None, *, namespace: str = "", character_notes: str = "",
              memory: str = "", manual: bool = False, action: bool = False,
              bake: bool = False, retry: bool = False, cancel=None,
-             execution: ExecutionSelection | None = None) -> dict:
+             execution: ExecutionSelection | None = None, delegated_choices: tuple[str, ...] | None = None,
+             expected_guard: str | None = None) -> dict:
         if not self._lock.acquire(blocking=False):
             return {"status": "busy", "overlay": None, "effects": "none"}
         frame = {}
@@ -178,6 +185,14 @@ class HybridRuntime:
                 return self._result(frame, "unbound_slot")
             if execution is not None and (action or bake):
                 return self._result(frame, "execution_is_narration_only")
+            delegated = delegated_choices is not None
+            if delegated != (expected_guard is not None) or (delegated and (
+                    not action or manual or retry or type(delegated_choices) is not tuple or not delegated_choices or
+                    not all(type(v) is str and v for v in delegated_choices) or
+                    len(set(delegated_choices)) != len(delegated_choices))):
+                return self._result(frame, "control_not_authorized")
+            if delegated and expected_guard != live_guard(frame):
+                return self._result(frame, "stale")
             if execution is None:
                 context = Context.capture(self.catalog, frame, slot, namespace=namespace,
                                           character_notes=character_notes, memory=memory)
@@ -207,11 +222,23 @@ class HybridRuntime:
                 if self.policy.mode == "offline":
                     return finish(frame, "offline")
                 allowed = ((slot.actor == "npc" and self.policy.npc_choices) or
-                           (slot.actor == "player" and self.policy.player_choices and manual))
+                           (slot.actor == "player" and self.policy.player_choices and (manual or delegated)))
                 permit = self._permit(frame, slot)
                 if not allowed or not frame.get("Choices") or permit is None:
                     return finish(frame, "control_not_authorized")
-                if permit.get("Submitted") or permit.get("Started") or frame["InputControl"].get("Pending"):
+                if delegated:
+                    # Intersect the trusted policy at the last snapshot. Both the request and
+                    # validation use this smaller choice set; the adoption guard stays complete.
+                    access = frame["InputControl"]
+                    if (not permit["Id"] or access.get("Actor") != frame.get("InputActor") or
+                            type(permit.get("Epoch")) is not int or permit["Epoch"] != access.get("Epoch")):
+                        return finish(frame, "control_not_authorized")
+                    selected = [c for c in frame["Choices"] if c["Value"] in delegated_choices]
+                    if sorted(c["Value"] for c in selected) != sorted(delegated_choices):
+                        return finish(frame, "control_not_authorized")
+                    context = replace(context, frame={**context.frame, "Choices": selected})
+                if ((frame["SessionId"], permit["Id"]) in self._spent_permits or
+                        permit.get("Submitted") or permit.get("Started") or frame["InputControl"].get("Pending")):
                     return finish(frame, "already_attempted")
             elif not bake:
                 if context.execution is None and slot.coverage == "silent" and not manual:
@@ -245,6 +272,9 @@ class HybridRuntime:
             if action:
                 if output["choice"] is None:
                     return finish(current, "native_default", usage=usage)
+                # Recheck a director deadline after source verification and network latency.
+                if cancel is not None and cancel.is_set():
+                    return finish(current, "cancelled", usage=usage)
                 # Marked attempted before sending. A lost reply is not permission to retry.
                 try:
                     result = self.native.request("agent_choose", context=frame["DecisionId"],

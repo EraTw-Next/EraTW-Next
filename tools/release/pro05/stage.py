@@ -329,7 +329,7 @@ def check_project(source: Path, files: dict, errors: list[dict], build_notes: li
                 generated.add(name)
         elif name.endswith(".import") and name[:-7] in expected:
             original = name[:-7]
-            importer = {".png": "texture", ".svg": "texture", ".csv": "csv_translation"}.get(
+            importer = {".jpg": "texture", ".png": "texture", ".svg": "texture", ".csv": "csv_translation"}.get(
                 PurePosixPath(original).suffix.casefold())
             metadata = (source / name).read_text(encoding="utf-8-sig")
             if (importer and re.search(r'^importer="' + importer + r'"$', metadata, re.M)

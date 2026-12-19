@@ -98,7 +98,8 @@ public partial class NextWorkbench
             {
                 var choice = _mediaChoices[index];
                 var file = "scenes/thumbs/" + System.IO.Path.GetFileName(choice.File);
-                thumbnail = LoadMediaPicture(new MediaPicture(file, choice.Label));
+                thumbnail = choice.External ? LoadMediaPicture(choice) :
+                    LoadMediaPicture(new MediaPicture(file, choice.Label)) ?? LoadMediaPicture(choice);
             }
             preview.Texture = thumbnail ?? _mediaBackground?.Texture;
             target.Texture = _mediaPortrait?.Texture;

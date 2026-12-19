@@ -21,22 +21,27 @@ public partial class EmueraThread
     private long nextCheckpointRequest = -1;
     private CheckpointNode? nextCheckpointNode;
 
-    private sealed record PendingCheckpoint(NativeFrame Frame, int? Slot, bool Load)
+    internal DateTime? NextManualTime(int slot, bool previous = false) =>
+        nextCheckpointStore?.ManualTime(slot, previous);
+
+    internal CheckpointNode? LastManualNode { get; private set; }
+
+    private sealed record PendingCheckpoint(NativeFrame Frame, int? Slot, bool Load, bool Previous)
     {
         public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private PendingCheckpoint? nextPendingCheckpoint;
 
-    internal Task<bool> NextRequestCheckpoint(NativeFrame frame, int? slot, bool load)
+    internal Task<bool> NextRequestCheckpoint(NativeFrame frame, int? slot, bool load, bool previous = false)
     {
         PendingCheckpoint request;
         lock (inputGate)
         {
-            if (!running || nextCheckpointStore is null || slot is < 0 || (!load && slot is null) ||
+            if (!running || nextCheckpointStore is null || slot is < 0 || (!load && slot is null) || (previous && (!load || slot is null)) ||
                 NextMailboxBusy || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
                 !_nextAuthority.PlayerMaySubmit(NextBridge.Latest))
                 return Task.FromResult(false);
-            nextPendingCheckpoint = request = new(frame, slot, load);
+            nextPendingCheckpoint = request = new(frame, slot, load, previous);
         }
         SignalInputEvent();
         return request.Result.Task;
@@ -57,7 +62,7 @@ public partial class EmueraThread
             if (console is null || !console.NextAccepts(frame.RequestId) ||
                 MinorShift.Emuera.GlobalStatic.Process is not { } process) return;
             success = request.Load
-                ? NextReadTextCheckpoint(process, console, request.Slot)
+                ? NextReadTextCheckpoint(process, console, request.Slot, request.Previous)
                 : NextSaveManualCheckpoint(process, console, request.Slot!.Value);
         }
         finally { NextFinishCheckpoint(success); }
@@ -193,6 +198,7 @@ public partial class EmueraThread
         try
         {
             store.SaveManual(slot, node, JsonSerializer.SerializeToUtf8Bytes(saved));
+            LastManualNode = node;
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -201,7 +207,7 @@ public partial class EmueraThread
         }
     }
 
-    internal bool NextReadTextCheckpoint(Process process, EmueraConsole console, int? slot)
+    internal bool NextReadTextCheckpoint(Process process, EmueraConsole console, int? slot, bool previous = false)
     {
         if (slot is < 0 || nextCheckpointStore is not { } store ||
             !NextBridge.IsRecording || !NextBridge.IsOwnerThread) return false;
@@ -209,7 +215,9 @@ public partial class EmueraThread
         NextTextCheckpoint? saved;
         try
         {
-            record = store.Read(slot, nextCheckpointContent);
+            if (previous && slot is null) return false;
+            record = previous ? store.ReadPreviousManual(slot!.Value, nextCheckpointContent)
+                              : store.Read(slot, nextCheckpointContent);
             saved = JsonSerializer.Deserialize<NextTextCheckpoint>(record.Payload);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
@@ -219,6 +227,7 @@ public partial class EmueraThread
         if (saved is not { Vm.Execution.Stack: not null, Screen: not null } || saved.Vm.ContinuationKey() is not { } continuation ||
             continuation != record.Node.Continuation ||
             !NextRestoreTextCheckpoint(process, console, saved, slot)) return false;
+        LastManualNode = !previous && slot.HasValue ? record.Node : null;
         nextCheckpointRequest = nextObservedWait;
         nextCheckpointNode = record.Node; // manual copy of the restored node retains its identity
         return true;

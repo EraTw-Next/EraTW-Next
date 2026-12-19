@@ -24,8 +24,33 @@ public partial class NextWorkbench
                 Region:{ Status:"observed", ProfileId:"n01-tw-a-4910", Current:{Area:not null, Room:not null} } region }) return false;
         if (f.FunctionName=="SKIP_MOVE") return region.Movement is { Progress:"in-progress", Destination:not null } &&
             f.Choices.Length==2 && f.Choices.All(c=>UniqueTravelChoice(f,"SKIP_MOVE",c.Label)!=null);
-        return f.FunctionName=="COM400" && region.MapMode=="LOCAL" && !region.Tiles.IsDefaultOrEmpty &&
-            region.Candidates.Any(c=>c.Kind=="exit");
+        // Only LOCAL map markers become RegionCandidate exits. The native text
+        // navigator, outing and region menus also have real, non-tile choices.
+        return (f.FunctionName is "COM400" or "COM604" or "OTHERREGIONS") &&
+            f.Choices.Any(c=>c.Source?.Function==f.FunctionName || MapOutput(c.Source?.Function));
+    }
+
+    private static string? TravelRow(NativeFrame frame, NativeChoice choice)
+    {
+        if (choice.Source is not { } source || source.Function!=frame.FunctionName ||
+            source.File!=frame.SourceFile || string.IsNullOrEmpty(source.File)) return null;
+        string label=choice.Label.Trim();
+        if (!SafeTravelLabel(label)) return null;
+        bool local=frame.FunctionName=="COM400" && frame.InputType=="StrValue";
+        if (local && choice.Value=="C" && label=="[C] - 移動先表示切替") return "切换目的地显示";
+        if (choice.Value.Length==0 || !choice.Value.All(char.IsAsciiDigit)) return null;
+        if (label=="返回") return label;
+        // v17's centre and right buttons can share an input. Never deduplicate them.
+        if (local && (label is "＜]" or "[＞" or "地圖切換"))
+            return label=="＜]" ? "上一页" : label=="[＞" ? "下一页" : label;
+        // Native labels are [n] - name, [n]name, or name[n] in the text navigator.
+        // The label is presentation only; never use its number as input.
+        int start=label.IndexOf('['), end=label.IndexOf(']');
+        if (start<0 || end<=start+1 || label[(start+1)..end].Trim()!=choice.Value ||
+            label.LastIndexOf('[')!=start || label.LastIndexOf(']')!=end) return null;
+        string name=start==0 ? label[(end+1)..].Trim().TrimStart('-').Trim() :
+            end==label.Length-1 && frame.FunctionName=="COM400" && frame.InputType=="IntValue" ? label[..start].Trim() : "";
+        return name.Length==0 ? null : name;
     }
 
     // COM400 can print the same destination as a map number and a named shortcut.
@@ -58,11 +83,34 @@ public partial class NextWorkbench
         private readonly List<Button> _mapKeys=[];
         private readonly List<(Button Button, Vector2 Cell)> _pins=[];
         private Button? _returnKey;
+        private ScrollContainer _travelList=null!;
+        private VBoxContainer _travelRows=null!;
+        private string? _listDecision;
+        private Button _atlasArtChoice = null!;
+        private TextureRect _atlasPaper = null!;
+        private ImageTexture? _atlasOriginal, _atlasAlternate;
+        private string _atlasOriginalName = "";
+        private long? _atlasArea, _atlasArtId;
+        private int _atlasArtMode;
         internal Panel AtlasPanel=>_atlas;
         internal Button[] MapKeys=>_mapKeys.ToArray();
 
+        private Button _tripKey=null!;
+
+        private IEnumerable<Option> TripCommands() => _options.Where(o=>
+            o.Choice.Source?.Function=="SHOW_USERCOM" && (o.Choice.Value is "405" or "464" or "604") &&
+            _frame.DecisionId is { } id && NativeDecision.Allows(_frame,id,o.Choice.Value) && SafeTravelLabel(o.Choice.Label.Trim()) &&
+            ReferenceEquals(UniqueTravelChoice(_frame,"SHOW_USERCOM",o.Choice.Label),o.Choice) &&
+            ScrollOptionAllowed(_frame,o.Choice));
+
         private void BuildAtlas(string? folder)
         {
+            // Outing, special transit and walking are separate training commands,
+            // not destinations in COM400. Use the existing live command drawer.
+            _tripKey=KeyButton(_locPanel,"出行",0,0,76,42,()=>{
+                if (_tripKey.IsVisibleInTree()) ShowOptions("出行","仅显示当前可选的出行指令。",TripCommands());
+            });
+            _tripKey.Hide();
             _atlas=CreateChrome(_veil,428,126,1064,724,out _atlasRim);
             _atlas.Hide(); _atlas.MouseForcePassScrollEvents=false;
             _atlasTitle=At(_atlas,new Control {MouseDefaultCursorShape=CursorShape.Move},14,8,850,55);
@@ -77,27 +125,63 @@ public partial class NextWorkbench
                 using var image=Image.LoadFromFile(path);
                 if (image is { } && !image.IsEmpty())
                 {
-                    var paper=new TextureRect { Name="AtlasIllustratedPaper",Texture=ImageTexture.CreateFromImage(image),
-                        MouseFilter=MouseFilterEnum.Ignore, ExpandMode=TextureRect.ExpandModeEnum.IgnoreSize,
-                        StretchMode=TextureRect.StretchModeEnum.KeepAspectCovered };
-                    paper.SetMeta("map_source", Path.GetFileName(path));
-                    _chart.AddChild(paper); paper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+                    _atlasOriginal=ImageTexture.CreateFromImage(image);
+                    _atlasOriginalName=Path.GetFileName(path);
                 }
             }
+            _atlasPaper=new TextureRect { Name="AtlasIllustratedPaper",Texture=_atlasOriginal,
+                MouseFilter=MouseFilterEnum.Ignore, ExpandMode=TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode=TextureRect.StretchModeEnum.KeepAspectCovered };
+            _atlasPaper.SetMeta("map_source", _atlasOriginalName);
+            _chart.AddChild(_atlasPaper); _atlasPaper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            _atlasArtChoice=AddButton(_atlas,"插画：原样",0,14,120,42,()=>{
+                if (!_atlas.IsVisibleInTree() || !_owner.ScrollReady()) return;
+                _atlasArtMode=(_atlasArtMode+1)%3;
+                if (_atlasArtMode==1 && _atlasArea is not (>=0 and <=10)) _atlasArtMode=2;
+                UpdateAtlasArt(_atlasArea);
+            },16);
+            _atlasArtChoice.Name="AtlasArtChoice";
+            _atlasArtChoice.Visible=File.Exists(AtlasArtPath(99));
             var rim=new Panel { MouseFilter=MouseFilterEnum.Ignore };
             rim.AddThemeStyleboxOverride("panel",Box(Colors.Transparent,new Color("#be9b66"),2));
             _chart.AddChild(rim); rim.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            _travelList=At(_chart,new ScrollContainer { Visible=false, FollowFocus=true, MouseForcePassScrollEvents=false,
+                HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled },8,8,0,0);
+            _travelRows=new VBoxContainer { SizeFlagsHorizontal=SizeFlags.ExpandFill };
+            _travelList.AddChild(_travelRows);
             _atlasGrip=At(_atlas,new Control {MouseDefaultCursorShape=CursorShape.Fdiagsize},0,0,40,40);
             AddLabel(_atlasGrip,"◢",0,0,32,32,22,_accentLabels,align:HorizontalAlignment.Center);
             BindFloating(_atlas,_atlasTitle,_atlasGrip,new Vector2(690,420),LayoutAtlas);
         }
 
+        private static string AtlasArtPath(long area) =>
+            Path.Combine(GensokyoArtRoot,"scroll","variants",FormattableString.Invariant($"{area:00}.jpg"));
+
+        private void UpdateAtlasArt(long? area)
+        {
+            _atlasArea=area;
+            long? id=_atlasArtMode==2 ? 99L : _atlasArtMode==1 && area is >=0 and <=10 ? area : null;
+            if (id!=_atlasArtId)
+            {
+                var previous=_atlasAlternate;
+                _atlasAlternate=id is long choice
+                    ? _owner.LoadMediaPicture(new MediaPicture(AtlasArtPath(choice),"绘卷插画",true)) : null;
+                _atlasPaper.Texture=_atlasAlternate ?? _atlasOriginal;
+                _atlasPaper.SetMeta("map_source", _atlasAlternate is not null && id is long loaded
+                    ? Path.GetFileName(AtlasArtPath(loaded)) : _atlasOriginalName);
+                _atlasArtId=id;
+                previous?.Dispose();
+            }
+            _atlasArtChoice.Text=_atlasAlternate is null ? "插画：原样" : id==99 ? "插画：全图" : "插画：本区";
+        }
+
         private void OpenAtlas()
         {
             if (!_owner.ScrollReady()) return;
-            if (!_owner.TravelReady(_frame) && _frame.Choices.Where(c => c.Source?.Function == "SHOW_USERCOM" &&
-                c.Value == "400").Take(2).ToArray() is [var move] && _frame.Choices.Count(c => c.Value == move.Value) == 1 &&
-                ScrollOptionAllowed(_frame, move))
+            if (!_owner.TravelReady(_frame) && Menu && _frame.DecisionId is { } id &&
+                _frame.Choices.Where(c=>c.Source?.Function=="SHOW_USERCOM" && c.Value=="400").Take(2).ToArray() is [var move] &&
+                ReferenceEquals(UniqueTravelChoice(_frame,"SHOW_USERCOM",move.Label),move) &&
+                NativeDecision.Allows(_frame,id,move.Value) && ScrollOptionAllowed(_frame,move))
             {
                 // Only a player click on the location may open the native travel menu.
                 _owner.DispatchScroll(_frame, move);
@@ -111,24 +195,42 @@ public partial class NextWorkbench
         {
             CancelGesture();
             var region=f.Region!; var here=region.Current!;
+            UpdateAtlasArt(here.Area);
             bool encounter=travel && f.FunctionName=="SKIP_MOVE";
             ShowLayer(_atlas); _showingAdvice=false;
-            _atlasHeadline.Text=encounter?"途中  ·  尚未到达":"绘卷  ·  "+ObservedTravelPlace(here);
+            string heading=f.FunctionName switch { "COM604"=>"散步", "OTHERREGIONS"=>"跨区", _=>"绘卷" };
+            _atlasHeadline.Text=encounter?"途中  ·  尚未到达":heading+"  ·  "+ObservedTravelPlace(here);
             _atlasNote.Text=!travel?"只读 · 当前没有移动菜单，合卷后仍在此处。":encounter?
-                "途中 · 请选取原生脚本提供的下一步。":"点选地点出发，通行和抵达由原生脚本结算。";
+                "途中 · 请选取原生脚本提供的下一步。":"通行和抵达由原生脚本判定。";
             foreach (var old in _mapKeys) old.Name="Retired_"+old.GetInstanceId();
             ClearButtons(_mapKeys); _pins.Clear(); _returnKey=null;
+            _travelList.Hide();
+            if (_listDecision!=f.DecisionId) _travelList.ScrollVertical=0;
             Button Make(Control parent,string text,Action action)
             {
-                var button=AddButton(parent,ScrollText(text),0,0,154,50,()=>{
-                    if (_atlas.IsVisibleInTree() && !OutsideDialog && ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
+                Button? button=null;
+                button=AddButton(parent,ScrollText(text),0,0,154,50,()=>{
+                    if (button!=null && _mapKeys.Contains(button) && button.IsVisibleInTree() && !button.Disabled &&
+                        !OutsideDialog && ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
                 },18);
-                button.ClipText=true;
-                button.MouseForcePassScrollEvents=false;
+                button.MouseForcePassScrollEvents=parent==_travelRows;
                 _mapKeys.Add(button);
                 return button;
             }
+            void NativeMenu()
+            {
+                GetViewport().SetInputAsHandled();
+                CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative,true); _owner.SyncScrollView();
+            }
             _atlasNote.Position = new Vector2(28, 65);
+            Button Tool(string title,Action action)
+            {
+                var key=Make(_atlas,title,action);
+                key.Position=_atlasNote.Position-new Vector2(10,1);
+                key.Size=new Vector2(108,40);
+                _atlasNote.Position+=new Vector2(116,0);
+                return key;
+            }
             if (encounter)
             {
                 foreach(var c in f.Choices)
@@ -137,22 +239,23 @@ public partial class NextWorkbench
             }
             else
             {
-                var backRows = f.Choices.Where(option => option.Value == "70" &&
-                    option.Source?.Function == "COM400" && option.Label.Trim().EndsWith("返回", StringComparison.Ordinal)).Take(2).ToArray();
-                var back = backRows is [var nativeBack] && f.Choices.Count(c=>c.Value==nativeBack.Value)==1 ? nativeBack : UniqueTravelChoice(f,"COM400","返回");
-                _returnKey=Make(_atlas,travel && back!=null?"返回":"关闭",()=>{
-                    if (travel && back!=null) _owner.SendTravel(f,back);
-                    else if (_owner.ScrollReady()) CloseOverlay();
+                var rows=f.Choices.Select((choice,index)=>(choice,index,title:travel ? TravelRow(f,choice) : null))
+                    .Where(row=>row.title!=null).ToArray();
+                bool Allowed(NativeChoice c)=>ReferenceEquals(UniqueTravelChoice(f,f.FunctionName,c.Label),c) && ScrollOptionAllowed(f,c);
+                var returns=rows.Where(row=>row.title=="返回").ToArray();
+                var back=returns is [var only] && Allowed(only.choice) ? only.choice : null;
+                _returnKey=Make(_atlas,back!=null?"返回":"关闭",()=>{
+                    if (back!=null) _owner.SendTravel(f,back);
+                    else CloseOverlay();
                 });
-                if (travel && back!=null) _returnKey.SetMeta("native_value",back.Value);
-                if (travel && back != null)
+                if (back!=null)
                 {
-                    var close = Make(_atlas, "关闭", CloseOverlay);
-                    close.Size = new Vector2(84, 40);
-                    close.Position = new Vector2(14, 64);
-                    _atlasNote.Position = new Vector2(106, 65);
+                    _returnKey.SetMeta("native_value",back.Value);
+                    Tool("关闭",CloseOverlay);
                 }
-                foreach(var tile in region.Tiles.Where(t=>t.Area==here.Area))
+                // An outing marker and a region number are not local room coordinates.
+                bool localMap=f.FunctionName=="COM400" && f.InputType=="StrValue" && region.MapMode=="LOCAL";
+                foreach(var tile in region.Tiles.Where(t=>t.Area==here.Area && (!travel || localMap)))
                 {
                     bool current=tile.Room==here.Room;
                     var candidates=region.Candidates.Where(c=>c.Kind=="exit" && c.Area==tile.Area && c.Room==tile.Room).ToArray();
@@ -182,15 +285,9 @@ public partial class NextWorkbench
                     }
                     string name=tile.Name??"未命名";
                     if (nativeOnly) _atlasNote.Text="点选地点出发。标有「原生」的地点编号重复，只打开原生菜单，请自行确认。";
-                    Button? pin=null;
-                    pin=Make(_chart,current?"此处 · "+name:nativeOnly?"原生 · "+name:name,()=>{
-                        if (pin==null || !_mapKeys.Contains(pin) || pin.Disabled) return;
+                    var pin=Make(_chart,current?"此处 · "+name:nativeOnly?"原生 · "+name:name,()=>{
                         if (choice!=null) _owner.SendTravel(f,choice,candidates[0].Unambiguous ? null : tile);
-                        else if (nativeOnly && _owner.TravelReady(f))
-                        {
-                            GetViewport().SetInputAsHandled();
-                            CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative,true); _owner.SyncScrollView();
-                        }
+                        else if (nativeOnly && _owner.TravelReady(f)) NativeMenu();
                     });
                     if (choice is not null)
                     {
@@ -202,6 +299,45 @@ public partial class NextWorkbench
                         current?"当前位置":pin.Disabled?"没有唯一可用出口":"按原生脚本前往 · "+name;
                     _pins.Add((pin,new Vector2(tile.Column,tile.Row)));
                 }
+                Tool("原生选项",NativeMenu);
+                int count=0;
+                foreach (var (choice,index,title) in rows)
+                {
+                    // A validated map shortcut stays owned by its pin (#159).
+                    if (ReferenceEquals(choice,back) || _pins.Any(p=>p.Button.HasMeta("native_value") &&
+                        p.Button.GetMeta("native_value").AsString()==choice.Value)) continue;
+                    bool direct=Allowed(choice) && rows.Count(row=>row.title==title)==1;
+                    var key=Make(_travelRows,(direct?"":"原生确认 · ")+title,()=>{
+                        if (direct) _owner.SendTravel(f,choice);
+                        else NativeMenu();
+                    });
+                    key.CustomMinimumSize=new Vector2(0,44);
+                    key.TooltipText=choice.Label.Trim();
+                    if (direct)
+                    {
+                        key.SetMeta("native_index",index);
+                        key.SetMeta("native_value",choice.Value);
+                    }
+                    count++;
+                }
+                if (travel && count>0)
+                {
+                    Button? toggle=null;
+                    void ShowRows(bool show)
+                    {
+                        _listDecision=show ? f.DecisionId : null;
+                        _travelList.Visible=show;
+                        foreach (var (pin,_) in _pins) pin.Visible=!show;
+                        if (toggle!=null) toggle.Text=show ? "回到地图" : "列表 / 翻页";
+                    }
+                    if (_pins.Count>0)
+                    {
+                        toggle=Tool("列表 / 翻页",()=>ShowRows(!_travelList.Visible));
+                        if (region.MapPage is long page) _atlasHeadline.Text+=$"  ·  第 {page} 页";
+                    }
+                    ShowRows(_pins.Count==0 || _listDecision==f.DecisionId);
+                }
+                else if (travel && _pins.Count==0) _atlasNote.Text="没有可确认的地点，请打开原生选项。";
             }
             LayoutAtlas(); Refresh();
             if (IsVisibleInTree()) FocusOverlay(false);
@@ -211,10 +347,13 @@ public partial class NextWorkbench
         {
             var size=_atlas.Size;
             _atlasRim.Size=size; _atlasRim.QueueRedraw();
-            _atlasTitle.Size=new Vector2(size.X-200,55);
+            _atlasTitle.Size=new Vector2(size.X-320,55);
+            _atlasHeadline.Size=new Vector2(_atlasTitle.Size.X-12,52);
+            _atlasArtChoice.Position=new Vector2(size.X-300,14);
             _atlasNote.Size=new Vector2(size.X-_atlasNote.Position.X-28,34);
             _atlasGrip.Position=size-new Vector2(40,40);
             _chart.Size=size-new Vector2(40,150);
+            _travelList.Size=_chart.Size-new Vector2(16,16);
             if (_returnKey!=null) _returnKey.Position=new Vector2(size.X-176,14);
             if (_pins.Count == 0)
             {
@@ -248,6 +387,8 @@ public partial class NextWorkbench
 
         private void TintAtlas()
         {
+            _tripKey.Position=new Vector2(_locPanel.Size.X+8,0);
+            _tripKey.Visible=Menu && TripCommands().Any();
             var p=CurrentLook;
             foreach(var key in _mapKeys)
             {

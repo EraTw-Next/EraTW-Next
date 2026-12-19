@@ -18,7 +18,7 @@ public partial class NextWorkbench
         private RichTextLabel _profileText = null!, _reportText = null!;
         private readonly ColorRect[] _profileBars = new ColorRect[4];
         private readonly Label[] _metrics = new Label[4];
-        private const string ScrollPrefs = "user://next-scroll.cfg";
+        private static string ScrollPrefs => PlayerSettingPath("next-scroll.cfg");
 
         private void LoadScrollPreferences()
         {
@@ -30,6 +30,21 @@ public partial class NextWorkbench
                 _type = Math.Clamp(prefs.GetValue("appearance", "size", 21).AsInt32(), 16, 42);
                 _rate = Math.Clamp(prefs.GetValue("appearance", "rate", 36).AsInt32(), 0, 90);
                 _still = prefs.GetValue("appearance", "still", _still).AsBool();
+                _useTab = prefs.GetValue("control", "tab", true).AsBool();
+                _useRightClick = prefs.GetValue("control", "right_click", true).AsBool();
+                _sansReading = prefs.GetValue("appearance", "sans", false).AsBool();
+                _autoPace = Math.Clamp(prefs.GetValue("appearance", "pace", 30).AsInt32(), 15, 60);
+                int bus = AudioServer.GetBusIndex("Master");
+                if (bus >= 0 && prefs.HasSectionKey("sound", "volume"))
+                {
+                    int level = Math.Clamp(prefs.GetValue("sound", "volume").AsInt32(), 0, 100);
+                    AudioServer.SetBusVolumeDb(bus, level == 0 ? -80f : Mathf.LinearToDb(level / 100f));
+                }
+                if (prefs.HasSectionKey("sound", "mute"))
+                {
+                    _rememberedMute = prefs.GetValue("sound", "mute").AsBool();
+                    _owner.TrySetGameMute(_rememberedMute.Value);
+                }
             }
             (_locale, _night) = (BetaThemes[_themeIndex].Locale, BetaThemes[_themeIndex].Night);
         }
@@ -45,7 +60,14 @@ public partial class NextWorkbench
             prefs.SetValue("appearance", "size", _type);
             prefs.SetValue("appearance", "rate", _rate);
             prefs.SetValue("appearance", "still", _still);
-            if (prefs.Save(ScrollPrefs) != Error.Ok) ShowBetaMessage("外观仅在本次游戏生效，未能保存偏好。");
+            prefs.SetValue("control", "tab", _useTab);
+            prefs.SetValue("control", "right_click", _useRightClick);
+            prefs.SetValue("appearance", "sans", _sansReading);
+            prefs.SetValue("appearance", "pace", _autoPace);
+            int bus = AudioServer.GetBusIndex("Master");
+            if (bus >= 0) prefs.SetValue("sound", "volume", MasterLevel(bus));
+            if (_rememberedMute is bool mute) prefs.SetValue("sound", "mute", mute);
+            if (prefs.Save(ScrollPrefs) != Error.Ok) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
         }
 
         private RichTextLabel ScrollBody(Control parent, float x, float y, float w, float h)
@@ -59,53 +81,63 @@ public partial class NextWorkbench
             return body;
         }
 
+        private Panel _quickSettings = null!;
+        private Button _quickSize = null!, _quickMotion = null!, _quickSpeed = null!, _quickCheckpoint = null!;
+
         private void BuildBetaPanels()
         {
-            _settings = CreateChrome(_veil, 490, 230, 940, 620, out _);
-            _settings.Name = "BetaSettings";
-            AddLabel(_settings, "阅读与外观", 32, 22, 330, 42, 26, _inkLabels);
-            KeyButton(_settings, "关闭", 818, 20, 90, 42, CloseOverlay);
-            AddRule(_settings, 32, 82, 876);
+            _quickSettings = CreateChrome(_veil, 490, 230, 940, 620, out _);
+            _quickSettings.Name = "BetaSettings";
+            AddLabel(_quickSettings, "阅读与外观", 32, 22, 330, 42, 26, _inkLabels);
+            KeyButton(_quickSettings, "关闭", 818, 20, 90, 42, CloseOverlay);
+            AddRule(_quickSettings, 32, 82, 876);
             float stride = 876f / BetaThemes.Length;
             float btnW = stride - 10f;
             for (int i = 0; i < BetaThemes.Length; i++)
             {
                 int index = i;
-                var key = KeyButton(_settings, BetaThemes[i].Name, 32 + i * stride, 106, btnW, 48,
+                var key = KeyButton(_quickSettings, BetaThemes[i].Name, 32 + i * stride, 106, btnW, 48,
                     () => ApplyScrollPreferences(index), 19);
                 key.Name = BetaThemes[i].Id;
             }
-            KeyButton(_settings, "－", 32, 194, 55, 44, () => ChangeSize(-1));
-            _size = KeyButton(_settings, "字号", 92, 194, 160, 44, () => ChangeSize(21 - _type));
-            KeyButton(_settings, "＋", 257, 194, 55, 44, () => ChangeSize(1));
-            _motion = KeyButton(_settings, "减少动态", 340, 194, 185, 44, () => {
+            KeyButton(_quickSettings, "－", 32, 194, 55, 44, () => ChangeSize(-1));
+            _quickSize = KeyButton(_quickSettings, "字号", 92, 194, 160, 44, () => ChangeSize(21 - _type));
+            KeyButton(_quickSettings, "＋", 257, 194, 55, 44, () => ChangeSize(1));
+            _quickMotion = KeyButton(_quickSettings, "减少动态", 340, 194, 185, 44, () => {
                 _still = !_still; ApplyScrollPreferences(_themeIndex);
             });
-            _speed = KeyButton(_settings, "速度", 537, 194, 185, 44, () => {
+            _quickSpeed = KeyButton(_quickSettings, "速度", 537, 194, 185, 44, () => {
                 _rate = _rate switch { 18 => 36, 36 => 72, 72 => 0, _ => 18 };
                 if (_rate == 0) RevealPassage();
                 ApplyScrollPreferences(_themeIndex);
             });
-            KeyButton(_settings, "还原阅读设置", 734, 194, 174, 44, () => {
+            KeyButton(_quickSettings, "还原阅读设置", 734, 194, 174, 44, () => {
                 _type = 21; _rate = 36; _still = _owner.ReduceMotion; ApplyScrollPreferences(0);
             });
-            AddRule(_settings, 32, 265, 876);
-            AddLabel(_settings, "临时演出 · 预览只改变舞台画面", 32, 284, 600, 32, 19, _accentLabels);
+            AddRule(_quickSettings, 32, 265, 876);
+            AddLabel(_quickSettings, "临时演出 · 预览只改变舞台画面", 32, 284, 600, 32, 19, _accentLabels);
             string[] effects = ["gloom_filter", "vignette_pulse", "blood_splash", "screen_shake", "clear"];
             string[] titles = ["阴沉", "心跳", "冲击", "震屏", "清空演出"];
             for (int i = 0; i < effects.Length; ++i)
             {
                 string effect = effects[i];
-                var key = KeyButton(_settings, titles[i], 32 + i * 177, 334, 166, 46, () => PlayBetaEffect(effect));
+                var key = KeyButton(_quickSettings, titles[i], 32 + i * 177, 334, 166, 46, () => PlayBetaEffect(effect));
                 key.Name = effect;
             }
-            AddRule(_settings, 32, 412, 876);
-            KeyButton(_settings, "Mod 外观", 32, 446, 180, 48, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
-            _checkpointSettings = KeyButton(_settings, "存读档", 230, 446, 180, 48, OpenGallery);
-            KeyButton(_settings, "兼容模式  ·  原生全视图", 436, 446, 267, 48, () => {
+            AddRule(_quickSettings, 32, 412, 876);
+            KeyButton(_quickSettings, "Mod 外观", 32, 446, 180, 48, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
+            _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
+            KeyButton(_quickSettings, "兼容模式  ·  原生全视图", 436, 446, 267, 48, () => {
                 CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative, true); _owner.SyncScrollView();
             });
-            AddLabel(_settings, "Tab 展开意图　·　右键或 Esc 收起浮层　·　自动只滚动正文，不代替确认", 32, 539, 876, 38, 17, _mutedLabels, true);
+            AddLabel(_quickSettings, "Tab 展开意图　·　右键或 Esc 收起浮层　·　自动只滚动正文，不代替确认", 32, 539, 876, 38, 17, _mutedLabels, true);
+            KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {
+                ShowLayer(_settings);
+                _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+                SelectSettingsPage(0);
+            });
+            BuildScrollSettings();
+            _settings.Name = "AdvancedSettings";
 
             _report = CreateChrome(_veil, 535, 215, 850, 650, out _);
             _report.Name = "BetaReport";
@@ -150,9 +182,9 @@ public partial class NextWorkbench
 
         private void OpenSettings()
         {
-            ShowLayer(_settings);
-            _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
-            _size.GrabFocus();
+            ShowLayer(_quickSettings);
+            _quickCheckpoint.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+            _quickSize.GrabFocus();
         }
 
         private void OpenGallery()

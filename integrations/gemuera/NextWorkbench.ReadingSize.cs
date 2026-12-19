@@ -47,7 +47,7 @@ public partial class NextWorkbench
             CustomMinimumSize = new Vector2(300, 100)
         };
         _previewMargins.AddChild(_readingSample);
-        const string path = "user://next-reading.cfg";
+        string path = PlayerSettingPath("next-reading.cfg");
         var settings = new ConfigFile();
         if (settings.Load(path) == Error.Ok)
         {

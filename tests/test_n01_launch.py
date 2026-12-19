@@ -251,6 +251,70 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Foreign'), self.select():
             self.fail('Substituted slot accepted')
 
+    def test_recovery_nonzero_keeps_session_and_exports_only_explicit_choice(self):
+        inputs = self.game, self.pack, self.store
+        with self.select() as first:
+            (first.game / 'save00.sav').write_bytes(b'published')
+            first.publish()
+        with self.select() as session:
+            (session.game / 'setting.json').write_bytes(b'{}')
+            command = [sys.executable, '-B', '-c',
+                       'from pathlib import Path; Path("save00.sav").write_bytes(b"interrupted"); raise SystemExit(17)']
+            self.assertEqual(session.run(command, cwd=session.game, env=session.env), 17)
+        sources = json.loads(json.dumps(launch.recovery_sources(*inputs)))
+        source, = (s for s in sources if s['id'] == session.game.parent.name)
+        self.assertEqual(source['slots'], ['save00.sav'])
+        destination = self.root / 'copy/n01-saves'
+        launch.recover_to(*inputs, source['id'], destination)
+        with launch.prepare(self.game, self.pack, destination) as recovered:
+            recovered.verify()
+            self.assertEqual((recovered.game / 'save00.sav').read_bytes(), b'interrupted')
+        with self.assertRaises(ValueError):
+            launch.recover_to(*inputs, source['id'], destination)
+        with self.select() as fresh:
+            self.assertEqual((fresh.game / 'save00.sav').read_bytes(), b'published')
+        self.assertEqual((session.game / 'save00.sav').read_bytes(), b'interrupted')
+
+    def test_recovery_publish_failure_retains_but_rechecks_snapshot_under_lock(self):
+        from unittest.mock import patch
+        inputs = self.game, self.pack, self.store
+        with self.select() as session:
+            (session.game / 'save00.sav').write_bytes(b'candidate')
+            with patch.object(Path, 'rename', side_effect=OSError('interrupted')):
+                with self.assertRaisesRegex(OSError, 'interrupted'):
+                    session.run([sys.executable, '-B', '-c', 'pass'], cwd=self.root, env=session.env)
+        self.assertFalse(session.vault.exists())
+        source, = launch.recovery_sources(*inputs)
+        destination = self.root / 'n01-saves'
+        with self.select(), self.assertRaisesRegex(ValueError, 'busy'):
+            launch.recover_to(*inputs, source['id'], destination)
+        (session.game / 'CSV/GAMEBASE.CSV').write_bytes(b'foreign')
+        with self.assertRaises(ValueError):
+            launch.recover_to(*inputs, source['id'], destination)
+        self.assertFalse(destination.exists())
+
+    def test_recovery_valid_history_survives_broken_current(self):
+        inputs = self.game, self.pack, self.store
+        with self.select() as first:
+            (first.game / 'sav').mkdir()
+            (first.game / 'sav/save01.sav').write_bytes(b'first')
+            first.publish()
+        pointer = first.vault / 'current'
+        previous = pointer.read_text(encoding='ascii')
+        with self.select() as second:
+            (second.game / 'sav/save01.sav').write_bytes(b'second')
+            self.assertEqual(second.run([sys.executable, '-B', '-c', 'pass'], cwd=self.root, env=second.env), 0)
+        self.assertFalse(second.game.parent.exists())
+        self.assertEqual({s['id']: s['current'] for s in launch.recovery_sources(*inputs)},
+                         {previous: False, pointer.read_text(encoding='ascii'): True})
+        pointer.write_bytes(b'broken')
+        self.assertIn(previous, [s['id'] for s in launch.recovery_sources(*inputs)])
+        destination = self.root / 'n01-saves'
+        launch.recover_to(*inputs, previous, destination)
+        with launch.prepare(self.game, self.pack, destination) as recovered:
+            self.assertEqual((recovered.game / 'sav/save01.sav').read_bytes(), b'first')
+        self.assertEqual(pointer.read_bytes(), b'broken')
+
 
 if __name__ == '__main__':
     unittest.main()

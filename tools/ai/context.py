@@ -207,15 +207,33 @@ class Context:
     def prompt(self, task: str) -> tuple[str, str, str]:
         if task not in {"narration", "decision", "authoring"}:
             raise ValueError("Unknown AI task.")
+        # Local identity and guard still include the complete frame. The wire only
+        # needs relevant observations, not script paths or an entire save snapshot.
         data = parse_json(self.reuse_facts) if task == "authoring" else parse_json(self.dynamic)
-        return RULES, self.stable, canonical({"task": task, "observation": data})
+        if task == "authoring" or self.execution is not None:
+            return RULES, self.stable, canonical({"task": task, "observation": data})
+        profile = parse_json(self.stable)
+        stable = {"actor": self.slot.actor, "character_notes": profile["character_notes"],
+                  "references": [ref["text"] for ref in profile["references"]]}
+        keys = set(self.slot.reuse_keys) | {"day", "time", "weather", "masterLocation", "target"}
+        if self.slot.actor == "npc":
+            keys.add(self.slot.actor_key)
+        visible = {v["Key"]: v["Value"] for v in data["world"].get("Values", [])
+                   if v.get("Key") in keys and v.get("Available") is True and type(v.get("Value")) in (str, int)}
+        observation = {"facts": visible, "memory": data["memory"]}
+        if task == "decision":
+            observation["choices"] = [{"Value": c["Value"], "Label": c["Label"]} for c in self.frame["Choices"]]
+        else:
+            stable["cues"] = self.slot.cues
+            observation["native_text"] = data["native_text"]
+        return RULES, canonical(stable), canonical({"task": task, "observation": observation})
 
 
 def live_guard(frame: dict) -> str:
     return digest({k: frame.get(k) for k in (
         "SessionId", "DecisionId", "Lines", "World", "Receipt", "SourceFile",
         "SourceLine", "FunctionName", "Ended", "Error", "InputActor", "InputControl",
-        "Region", "Kojo")})
+        "Region", "Kojo", "Choices", "InputType", "TimeoutMs", "LoadEpoch", "ContentEpoch")})
 
 
 def validate_output(value: Any, task: str, context: Context) -> dict:

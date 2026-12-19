@@ -312,7 +312,11 @@ public partial class NextWorkbench
         for (int i = 0; i < 2; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(river.IsVisibleInTree() && reed.IsVisibleInTree() &&
             !river.GetGlobalRect().Intersects(reed.GetGlobalRect()),
-            "The actual cell centers did not recover separate hit targets in the nearby view.");
+            $"The actual cell centers did not recover separate hit targets in the nearby view. " +
+            $"zoom={zoom.ButtonPressed}, focus={zoom.HasFocus()}, " +
+            $"chart={((Control)river.GetParent()).GetGlobalRect()}, " +
+            $"river={river.GetGlobalRect()}/{river.IsVisibleInTree()}, " +
+            $"reed={reed.GetGlobalRect()}/{reed.IsVisibleInTree()}.");
         PressW1Button(zoom);
         AssertNative(!river.IsVisibleInTree() && !reed.IsVisibleInTree() && reedRow.IsVisibleInTree() &&
             NextBridge.Latest?.DecisionId == map.DecisionId && NextBridge.Latest?.Receipt == map.Receipt &&

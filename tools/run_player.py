@@ -271,10 +271,9 @@ def main() -> int:
         if session is not None:
             session.verify()
         command = host_command(project, godot, session.game if session else game, render, options)
-        code = subprocess.call(command, cwd=project, env=session.env if session else launch.clean_environment())
-        if session is not None and code == 0:
-            session.publish()
-        return code
+        if session is not None:
+            return session.run(command, cwd=project, env=session.env)
+        return subprocess.call(command, cwd=project, env=launch.clean_environment())
 
 
 if __name__ == "__main__":

@@ -382,9 +382,12 @@ exit $code
         self.assert_code(self.run_stage(), 2, "overlay-mismatch")
 
     def test_original_asset_imports_and_declared_translation_are_retained(self):
-        # Actual fixed Godot import produces sidecars for the original SVG/PNG
-        # assets, and treats GAMEBASE's numeric second header as a CSV locale.
-        for relative in ("reading-scene.svg", "w1-original-portrait/sprite-8dc024605abc4782594bf1a37c0ed95ba66db58d6292b1f41cc98b9a237d3953.png"):
+        # The fixed Godot importer also emits texture sidecars for managed JPEGs.
+        for relative in (
+            "reading-scene.svg",
+            "w1-original-portrait/sprite-8dc024605abc4782594bf1a37c0ed95ba66db58d6292b1f41cc98b9a237d3953.png",
+            "media/gensokyo/scenes/generic/generic_01_japanese_room_day.jpg",
+        ):
             asset = "Next/" + relative
             self.put("project", asset + ".import", (
                 '[remap]\nimporter="texture"\n[deps]\nsource_file="res://' + asset + '"\n').encode())

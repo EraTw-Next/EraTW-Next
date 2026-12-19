@@ -100,7 +100,17 @@ public partial class NextWorkbench : Control
         const string n01CheckpointPrefix = "--next-n01-checkpoint-root=";
         if (!_test && explicitGameRoot && OS.GetCmdlineUserArgs().FirstOrDefault(
                 arg => arg.StartsWith(n01CheckpointPrefix, StringComparison.Ordinal)) is { } n01CheckpointArg)
-            EmueraThread.instance.NextConfigureN01Checkpoints(_gameRoot, n01CheckpointArg[n01CheckpointPrefix.Length..]);
+        {
+            string checkpoints = n01CheckpointArg[n01CheckpointPrefix.Length..];
+            EmueraThread.instance.NextConfigureN01Checkpoints(_gameRoot, checkpoints);
+            // Mounted launcher opt-in only. Never redirect the VM profile or the save vault.
+            if (System.Environment.GetEnvironmentVariable("ERATW_N01_HISTORY") is { Length: > 0 } history &&
+                Path.IsPathFullyQualified(history) && Directory.Exists(history) &&
+                Path.GetFileName(history) is { Length: 64 } key && key.All(Uri.IsHexDigit) &&
+                new DirectoryInfo(history) is { LinkTarget: null, Parent: { Name: "history", LinkTarget: null } parent } &&
+                parent.Parent?.FullName == Directory.GetParent(checkpoints)?.FullName)
+                NextBridge.HistoryDirectory = history;
+        }
         else if (!_test && OS.GetCmdlineUserArgs().Contains("--next-fixture-checkpoints"))
             EmueraThread.instance.NextConfigureFixtureCheckpoints(
                 ProjectSettings.GlobalizePath("res://"), _gameRoot,
@@ -118,6 +128,9 @@ public partial class NextWorkbench : Control
         const string mediaPrefix = "--next-media=";
         if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(mediaPrefix, StringComparison.Ordinal)) is { } mediaArg)
             ConfigureMedia(mediaArg[mediaPrefix.Length..]);
+        // Optional atlas art alone must not replace the original inline dialogue rail.
+        else if (OS.GetCmdlineUserArgs().Contains("--next-scroll") && Directory.Exists(GensokyoArtRoot))
+            ConfigureMedia(GensokyoArtRoot);
         BuildSceneToolbar(layout);
         BuildCheckpointPanel(_sceneToolbar);
         BuildInfoPanels(_sceneToolbar);
@@ -380,6 +393,7 @@ public partial class NextWorkbench : Control
             PumpBackdrop();
             PumpOfflineReview();
             SyncScrollView();
+            TickNpcPlan(_shown);
             RenderStage();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
