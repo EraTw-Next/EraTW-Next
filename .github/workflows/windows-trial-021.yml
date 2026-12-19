@@ -50,14 +50,14 @@ jobs:
       - name: Compose exact native host
         working-directory: product-source
         run: python tools/compose_gemuera.py ../build-host
-      - name: Prepare the published RC dependency set
+      - name: Prepare Godot packages from the matching official editor
         run: |
           $rc = Join-Path $env:RUNNER_TEMP 'old-rc.zip'
           $feed = Join-Path $env:RUNNER_TEMP 'eratw-021-feed'
           curl.exe --fail --location --retry 2 --max-time 780 --output $rc $env:OLD_RC
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python .github/release-021/package.py --prepare-feed $rc build-host $feed
-      - name: Restore pinned dependencies and build Windows host
+      - name: Restore project dependencies and build Windows host
         working-directory: build-host
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/eratw-021-nuget-cache
@@ -71,14 +71,14 @@ jobs:
         run: |
           $rc = Join-Path $env:RUNNER_TEMP 'old-rc.zip'
           python .github/release-021/package.py $rc build-host product-source dist
-      - name: Preserve dependency receipt on packaging failure
+      - name: Preserve compiled host and dependency receipt on packaging failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: restore-receipt-021
+          name: windows-host-021-recovery
           path: |
-            build-host/.godot/mono/temp/bin/Debug/gemuera-c#.deps.json
-            build-host/.godot/mono/temp/bin/Debug/gemuera-c#.runtimeconfig.json
+            build-host/.godot/mono/temp/bin/Debug/**
+            build-host/.next-overlay.json
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 3

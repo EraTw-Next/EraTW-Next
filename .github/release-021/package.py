@@ -1,4 +1,5 @@
 """Build the 0.2.1 incremental Windows trial from a pinned, published RC."""
+import base64
 import hashlib
 import json
 import os
@@ -9,7 +10,6 @@ import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 from urllib.request import urlopen
-from concurrent.futures import ThreadPoolExecutor
 from xml.sax.saxutils import quoteattr
 import zipfile
 
@@ -21,7 +21,8 @@ NAME = "EraTW-Next-v0.2.1-win-x64"
 DLL = ".godot/mono/temp/bin/Debug/gemuera-c#.dll"
 ENGINE = "engine/Godot_v4.7-stable_mono_win64.exe"
 FILES = ("GameAudio", "MediaPanel", "MediaRuntime", "")
-SYSTEM_MEMORY = "system.memory/4.5.3"
+GODOT_ZIP_URL = "https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_mono_win64.zip"
+GODOT_ZIP_SHA = "73087f2ef4940be2c0bff358280053912182aca82b85891d6e42d9ebc5c26880"
 AUDIO = {f"{n:02d}-{mode}.ogg" for n in range(11)
          for mode in ("day", "dusk", "night", "lively", "tense")}
 
@@ -48,23 +49,33 @@ def prepare_feed(rc, build, feed):
     member = f"{OLD_ROOT}/host/{PurePosixPath(DLL).with_suffix('.deps.json')}"
     with zipfile.ZipFile(rc) as archive:
         baseline = package_identities(json.loads(archive.read(member)))
-    # SDK and analyzer only; the game's shipped package closure is the RC's.
-    packages = sorted(set(baseline) | {"godot.net.sdk/4.7.0", "godot.sourcegenerators/4.7.0", SYSTEM_MEMORY})
+    # Restore non-Godot packages from normal NuGet.org using project references.
+    # Godot's build-time packages must come from the same editor as the bundled engine.
     feed.mkdir(parents=True, exist_ok=False)
-
-    def download(identity):
+    engine_archive = feed.parent / "godot-mono-4.7-official.zip"
+    with urlopen(GODOT_ZIP_URL, timeout=90) as response, engine_archive.open("xb") as target:
+        shutil.copyfileobj(response, target)
+    require(digest(engine_archive) == GODOT_ZIP_SHA, "Official Godot Windows Mono archive SHA mismatch")
+    with zipfile.ZipFile(engine_archive) as archive:
+        entries = {PurePosixPath(member.filename).name.casefold(): member for member in archive.infolist()
+                   if "/GodotSharp/Tools/nupkgs/" in member.filename and member.filename.endswith(".nupkg")}
+        require(entries, "Official editor archive contains no build packages")
+        for filename, member in entries.items():
+            (feed / filename).write_bytes(archive.read(member))
+    for identity, content_hash in baseline.items():
+        if not identity.startswith(("godotsharp/", "godotsharpeditor/")):
+            continue
         name, version = identity.split("/")
-        filename = f"{name}.{version}.nupkg"
-        url = f"https://api.nuget.org/v3-flatcontainer/{identity}/{filename}"
-        with urlopen(url, timeout=45) as response, (feed / filename).open("xb") as target:
-            shutil.copyfileobj(response, target)
-        print(f"Restored source: {identity}", flush=True)
-
-    with ThreadPoolExecutor(max_workers=4) as workers:
-        list(workers.map(download, packages))
+        with (feed / f"{name}.{version}.nupkg").open("rb") as stream:
+            actual = "sha512-" + base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode("ascii")
+        require(actual == content_hash, f"Official Godot package does not match RC: {identity}")
     (build / "NuGet.Config").write_text(
-        '<configuration><packageSources><clear/><add key="rc" value=' + quoteattr(str(feed))
-        + '/></packageSources></configuration>\n', encoding="utf-8")
+        '<configuration><packageSources><clear/><add key="engine" value=' + quoteattr(str(feed))
+        + '/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/>'
+        '</packageSources><packageSourceMapping>'
+        '<packageSource key="engine"><package pattern="Godot*"/></packageSource>'
+        '<packageSource key="nuget.org"><package pattern="*"/></packageSource>'
+        '</packageSourceMapping></configuration>\n', encoding="utf-8")
 
 
 def main():
@@ -101,17 +112,19 @@ def main():
         deps = bin_dir / Path(DLL).with_suffix(".deps.json").name
         old_deps, new_deps = (json.loads((root / deps).read_bytes()) for root in (host, build))
         expected, actual = package_identities(old_deps), package_identities(new_deps)
-        # SQLitePCLRaw needs System.Memory to restore. For net8 its NuGet
-        # entry uses the framework's assembly, already carried by the RC.
-        if SYSTEM_MEMORY in actual and SYSTEM_MEMORY not in expected:
+        # Build-only generator metadata or System.Memory metadata may exist
+        # in the new manifest without introducing any redistributable assets.
+        metadata_only = {"godot.sourcegenerators", "system.memory"}
+        for identity in actual.keys() - expected.keys():
+            if identity.split("/")[0] not in metadata_only:
+                continue
             nodes = [entry for target in new_deps["targets"].values()
-                     for name, entry in target.items() if name.casefold() == SYSTEM_MEMORY]
-            require(nodes and all(Path(file).name == "_._" for entry in nodes
+                     for name, entry in target.items() if name.casefold() == identity]
+            require(nodes and all(PurePosixPath(file).name == "_._" for entry in nodes
                                   for kind in ("runtime", "runtimeTargets", "native", "resources")
-                                  for file in entry.get(kind, {}))
-                    and (bundle / "runtime/dotnet/shared/Microsoft.NETCore.App/8.0.31/System.Memory.dll").is_file(),
-                    "Restored System.Memory must use the bundled framework, not add redistributable files")
-            del actual[SYSTEM_MEMORY]
+                                  for file in entry.get(kind, {})),
+                    f"New runtime assets need separate release review: {identity}")
+            del actual[identity]
         require(expected == actual, "Resolved NuGet closure differs from RC: "
                 + json.dumps({"missing": sorted(expected.keys() - actual.keys()),
                               "additional": sorted(actual.keys() - expected.keys()),
