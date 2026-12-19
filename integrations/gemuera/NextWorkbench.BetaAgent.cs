@@ -119,10 +119,8 @@ public partial class NextWorkbench
                 return;
             }
 
-            // Deterministic on-device ranking: prefer advertised interactions, then menu order.
-            var advertised = ticket.Observed.Region!.Candidates
-                .Where(c => c.Availability == "advertised" && c.Unambiguous).Select(c => c.ChoiceIndex).ToHashSet();
-            var actions = ticket.Choices.OrderByDescending(i => advertised.Contains(i))
+            // Prefer a step the player can actually review; ranking never grants authority.
+            var actions = ticket.Choices.OrderByDescending(i => PlanChoiceAllowed(ticket.Observed, ticket.Observed.Choices[i]))
                 .ThenByDescending(i => BetaOption(i).Interaction).Take(3).ToArray();
             string json = actions.Length > 0 ? JsonSerializer.Serialize(new { suggested_actions = actions }) :
                 JsonSerializer.Serialize(new { suggested_actions = actions, overlay = "vignette_pulse",

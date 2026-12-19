@@ -106,8 +106,8 @@ public partial class NextWorkbench
         internal bool TrialOpenCheckpoint()
         {
             OpenSettings();
-            if (_checkpointSettings.Disabled || !_checkpointSettings.IsVisibleInTree()) return false;
-            _checkpointSettings.EmitSignal(BaseButton.SignalName.Pressed);
+            if (_quickCheckpoint.Disabled || !_quickCheckpoint.IsVisibleInTree()) return false;
+            _quickCheckpoint.EmitSignal(BaseButton.SignalName.Pressed);
             return _owner._checkpointPanel.Visible;
         }
 
@@ -115,7 +115,7 @@ public partial class NextWorkbench
         {
             CancelGesture();
             if (_intent.Visible) ToggleIntent(false);
-            foreach (var panel in new[] { _settings, _windowPanel, _atlas, _actorMenu, _profile, _report })
+            foreach (var panel in new[] { _quickSettings, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report })
                 panel.Visible = panel == page;
             _veil.Show();
             if (IsVisibleInTree()) FocusOverlay(false);
@@ -189,9 +189,9 @@ public partial class NextWorkbench
             var p = CurrentLook;
             var token = BetaThemes[_themeIndex];
             ApplyStageLight();
-            _size.Text = $"字号   {_type}  ·  复位";
-            _motion.Text = _still ? "减少动态 · 开" : "减少动态 · 关";
-            _speed.Text = _rate == 0 ? "正文 · 瞬显" : $"正文 · 每秒 {_rate} 字";
+            _quickSize.Text = _size.Text = $"字号   {_type}  ·  复位";
+            _quickMotion.Text = _motion.Text = _still ? "减少动态 · 开" : "减少动态 · 关";
+            _quickSpeed.Text = _speed.Text = _rate == 0 ? "正文 · 瞬显" : $"正文 · 每秒 {_rate} 字";
             Paper.SetScene(_locale, _emblem);
             Paper.UseScrim(p.AccentBar, p.AccentText, p.ChromeInner, p.ChromeShadow);
             Paper.SetLook(_night, _still, Speaker.Visible);
@@ -207,7 +207,7 @@ public partial class NextWorkbench
             TintAtlas();
             // 保留 StyleBoxFlat 与真实 BgColor.A，确保 HudSnapshot().opacity 等测试探针兼容
             var style = Box(p.ChromeBg, p.ChromeBorder, token.Width, token.Radius, 0, 0, p.ChromeShadow, 8);
-            foreach (var panel in new[] { _left, _right, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report, _notice, _intent })
+            foreach (var panel in new[] { _left, _right, _quickSettings, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report, _notice, _intent })
             {
                 panel.AddThemeStyleboxOverride("panel", style);
                 ApplyReliefChrome(panel, p, token);
@@ -231,7 +231,8 @@ public partial class NextWorkbench
             foreach (var b in _buttons.Concat(_rows).Concat(_items))
             {
                 bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
-                    b == _auto && BetaAutoEnabled || b == _agent && _suggestions is { Length: > 0 };
+                    b == _auto && BetaAutoEnabled || b == _agent && _suggestions is { Length: > 0 } ||
+                    b == _answerToggle && _manualAnswerExpanded;
                 StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
             }
             foreach (var input in new[] { _answer, DialogueInput, _aiUrl, _aiModel, _aiSecret, _aiLimit })

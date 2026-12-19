@@ -138,8 +138,8 @@ public partial class NextWorkbench
             {
                 CancelGesture();
                 // Give the focused overlay button its own press/release, never a story advance.
-                return !_settings.IsVisibleInTree() || GetViewport().GuiGetFocusOwner() is not Button focusedButton ||
-                    !_settings.IsAncestorOf(focusedButton) || !focusedButton.IsVisibleInTree();
+                return !_veil.IsVisibleInTree() || GetViewport().GuiGetFocusOwner() is not Button focusedButton ||
+                    !_veil.IsAncestorOf(focusedButton) || focusedButton.Disabled || !focusedButton.IsVisibleInTree();
             }
             if (_answer.HasFocus() || DialogueInput.HasFocus())
             {

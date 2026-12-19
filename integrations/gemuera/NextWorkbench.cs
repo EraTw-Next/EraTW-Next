@@ -100,7 +100,17 @@ public partial class NextWorkbench : Control
         const string n01CheckpointPrefix = "--next-n01-checkpoint-root=";
         if (!_test && explicitGameRoot && OS.GetCmdlineUserArgs().FirstOrDefault(
                 arg => arg.StartsWith(n01CheckpointPrefix, StringComparison.Ordinal)) is { } n01CheckpointArg)
-            EmueraThread.instance.NextConfigureN01Checkpoints(_gameRoot, n01CheckpointArg[n01CheckpointPrefix.Length..]);
+        {
+            string checkpoints = n01CheckpointArg[n01CheckpointPrefix.Length..];
+            EmueraThread.instance.NextConfigureN01Checkpoints(_gameRoot, checkpoints);
+            // Mounted launcher opt-in only. Never redirect the VM profile or the save vault.
+            if (System.Environment.GetEnvironmentVariable("ERATW_N01_HISTORY") is { Length: > 0 } history &&
+                Path.IsPathFullyQualified(history) && Directory.Exists(history) &&
+                Path.GetFileName(history) is { Length: 64 } key && key.All(Uri.IsHexDigit) &&
+                new DirectoryInfo(history) is { LinkTarget: null, Parent: { Name: "history", LinkTarget: null } parent } &&
+                parent.Parent?.FullName == Directory.GetParent(checkpoints)?.FullName)
+                NextBridge.HistoryDirectory = history;
+        }
         else if (!_test && OS.GetCmdlineUserArgs().Contains("--next-fixture-checkpoints"))
             EmueraThread.instance.NextConfigureFixtureCheckpoints(
                 ProjectSettings.GlobalizePath("res://"), _gameRoot,

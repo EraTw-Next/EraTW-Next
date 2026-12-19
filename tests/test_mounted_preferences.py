@@ -58,10 +58,35 @@ class MountedPreferencesTests(unittest.TestCase):
             path = mount / 'media' / item
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'NextWorkbench.tscn'):
+            main(args + ['--check'])
+        for component in ('host/Next/NextWorkbench.tscn', 'host/project.godot',
+                          'host/.godot/mono/temp/bin/Debug/gemuera-c#.deps.json',
+                          'host/.godot/mono/temp/bin/Debug/gemuera-c#.runtimeconfig.json'):
+            (host / component).parent.mkdir(parents=True, exist_ok=True)
+            (host / component).write_bytes(b'{}')
+        from unittest.mock import patch
+        import errno
+        with patch('tools.n01.launch.shutil.disk_usage') as volume:
+            volume.return_value.free = 0
+            with self.assertRaises(OSError) as full:
+                main(args + ['--check'])
+            self.assertEqual(full.exception.errno, errno.ENOSPC)
+            self.assertFalse(list((root / 'data/n01-saves').glob('session-*')))
         with redirect_stdout(StringIO()) as output:
             self.assertEqual(main(args + ['--check']), 0)
         self.assertIn(str(root / 'data'), output.getvalue())
+        self.assertIn('History: temporary', output.getvalue())
+        with redirect_stdout(StringIO()) as opted_in:
+            self.assertEqual(main(args + ['--check', '--keep-history']), 0)
+        self.assertIn(str(root / 'data/history'), opted_in.getvalue())
+        self.assertFalse((root / 'data/history').exists())
         self.assertFalse((host / 'host/.next-player.lock').exists())
+        blocked = root / 'data/n01-checkpoints'
+        blocked.write_bytes(b'preserve')
+        with self.assertRaisesRegex(ValueError, '不是目录'):
+            main(args + ['--check'])
+        self.assertEqual(blocked.read_bytes(), b'preserve')
         (mount.parent / 'candidate.json').write_text('{"host_sha256":"wrong"}', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'Incompatible'):
             main(args + ['--check'])
@@ -81,7 +106,12 @@ class MountedPreferencesTests(unittest.TestCase):
         self.assertFalse((root / 'data/n01-saves/n01-saves').exists())
         with redirect_stdout(StringIO()) as report:
             main(args + ['--list-recovery'])
-        source, = json.loads(report.getvalue())['sources']
+        listing = json.loads(report.getvalue())
+        source, = listing['sources']
+        self.assertEqual(listing['checkpoints'], str(root / 'data/n01-checkpoints'))
+        self.assertTrue(source['current'])
+        self.assertEqual(source['size_bytes'], len(b'preserve'))
+        self.assertTrue(source['modified_utc'].endswith('Z'))
         restore = args + ['--recover', source['id'], '--recover-to', str(target)]
         with redirect_stdout(StringIO()):
             self.assertEqual(main(restore), 0)

@@ -132,6 +132,7 @@ public partial class NextWorkbench
         header.AddChild(sep);
         _galleryTitle = new Label { Text = "手动存档 · 01", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _galleryTitle.AddThemeFontSizeOverride("font_size", 18);
+        _galleryTitle.MouseFilter = MouseFilterEnum.Pass;
         header.AddChild(_galleryTitle);
         _galleryClose = new Button
         {
@@ -164,6 +165,11 @@ public partial class NextWorkbench
             _galleryPages[page] = btn;
             pageRow.AddChild(btn);
         }
+        // 仅在当前槽有备份时使用分页行右侧空位，不挤占底部主操作。
+        _readPrevious = AddCheckpointAction(pageRow, "读取上一版", true, false, previous: true);
+        _readPrevious.CustomMinimumSize = new Vector2(108, 32);
+        _readPrevious.AddThemeFontSizeOverride("font_size", 14);
+        _readPrevious.Visible = false;
 
         // 槽位网格（每页显示 5×4 = 20 格，全部 100 节点保留在场景树内兼容测试探针）
         var grid = new GridContainer { Columns = 5, SizeFlagsVertical = SizeFlags.ExpandFill };
@@ -200,23 +206,6 @@ public partial class NextWorkbench
             for (int i = 0; i < _manualSlots.Length; ++i) _manualSlots[i].SetPressedNoSignal(i == (int)value);
             if (value is >= 0 and < 100 && (int)value / 20 != _galleryPage) SelectGalleryPage((int)value / 20);
         };
-        var legacy = new HBoxContainer();
-        controls.AddChild(legacy);
-        _legacyLabel = new Label { Text = "手动槽编号（兼容 99 以上旧档）" };
-        legacy.AddChild(_legacyLabel);
-        legacy.AddChild(_checkpointSlot);
-        _checkpointPanel.FirstFocus = _galleryClose;
-        _checkpointPanel.LastFocus = _checkpointSlot.GetLineEdit();
-        _checkpointPanel.VisibilityChanged += () => {
-            if (_checkpointPanel.Visible)
-            {
-                for (int slot = 0; slot < _manualSlots.Length; slot++) RefreshManualTile(slot);
-                RefreshSelectedSlot();
-            }
-            if (_scroll is not { Visible: true } ui || _closing || !IsInsideTree()) return;
-            ui.CancelGesture();
-            if (!_checkpointPanel.Visible) ui.GrabFocus();
-        };
 
         _galleryFooterRule = new ColorRect { CustomMinimumSize = new Vector2(0, 1), MouseFilter = MouseFilterEnum.Ignore };
         controls.AddChild(_galleryFooterRule);
@@ -228,12 +217,31 @@ public partial class NextWorkbench
         _saveCheckpoint = AddCheckpointAction(actions, "保存到手动槽", false, false);
         _readCheckpoint = AddCheckpointAction(actions, "读取手动槽", true, false);
         _readAutomatic = AddCheckpointAction(actions, "读回滚动档", true, true);
-        _readPrevious = AddCheckpointAction(actions, "读取上一版", true, false, previous: true);
-        _readPrevious.TooltipText = "读取本槽覆盖前的备份，不会替换当前存档。";
-        _checkpointStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            CustomMinimumSize = new Vector2(586, 46) };
+        actions.AddSpacer(false);
+        _legacyLabel = new Label { Text = "指定槽号（兼容 99+）" };
+        _legacyLabel.AddThemeFontSizeOverride("font_size", 14);
+        actions.AddChild(_legacyLabel);
+        actions.AddChild(_checkpointSlot);
+        _checkpointPanel.FirstFocus = _galleryClose;
+        _checkpointPanel.LastFocus = _checkpointSlot.GetLineEdit();
+
+        _checkpointStatus = new Label
+        {
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            CustomMinimumSize = new Vector2(680, 38)
+        };
         controls.AddChild(_checkpointStatus);
 
+        _checkpointPanel.VisibilityChanged += () => {
+            if (_checkpointPanel.Visible)
+            {
+                for (int slot = 0; slot < _manualSlots.Length; slot++) RefreshManualTile(slot);
+                RefreshSelectedSlot();
+            }
+            if (_scroll is not { Visible: true } ui || _closing || !IsInsideTree()) return;
+            ui.CancelGesture();
+            if (!_checkpointPanel.Visible) ui.GrabFocus();
+        };
         _checkpoints.Pressed += OpenCheckpointModal;
     }
 
@@ -349,7 +357,6 @@ public partial class NextWorkbench
     {
         var when = EmueraThread.instance.NextManualTime(slot)?.ToLocalTime();
         var tile = _manualSlots[slot];
-        tile.Text = when is null ? $"{slot:00}" : $"{slot:00} ●";
         tile.TooltipText = tile.AccessibilityName = when is null ? $"手动槽 {slot:00} · 空" :
             $"手动槽 {slot:00} · {when:yyyy-MM-dd HH:mm:ss}";
     }
@@ -359,9 +366,11 @@ public partial class NextWorkbench
         int slot = (int)_checkpointSlot.Value;
         var primary = EmueraThread.instance.NextManualTime(slot)?.ToLocalTime();
         var previous = EmueraThread.instance.NextManualTime(slot, true)?.ToLocalTime();
-        _hasPrevious = previous.HasValue;
-        _galleryTitle.Text = $"手动存档 · {slot:00}　" + (primary is null ? "空槽" : $"{primary:yyyy-MM-dd HH:mm}") +
-            (_hasPrevious ? $"　上一版 {previous:MM-dd HH:mm}" : "");
+        _readPrevious.Visible = _hasPrevious = previous.HasValue;
+        _readPrevious.TooltipText = $"读取手动槽 {slot:00} 上一版 {previous:yyyy-MM-dd HH:mm:ss}，不会替换当前存档。";
+        _galleryTitle.Text = $"手动存档 · {slot:00}";
+        _galleryTitle.TooltipText = (primary is null ? "空槽" : $"当前存档 {primary:yyyy-MM-dd HH:mm:ss}") +
+            (_hasPrevious ? $"\n上一版 {previous:yyyy-MM-dd HH:mm:ss}" : "");
     }
 
     private Button AddCheckpointAction(HBoxContainer parent, string text, bool load, bool automatic, bool previous = false)
@@ -418,7 +427,11 @@ public partial class NextWorkbench
             bool success = action.IsCompletedSuccessfully && action.Result;
             if (success && _pendingSlot is int slot)
             {
-                if (slot < _manualSlots.Length) RefreshManualTile(slot);
+                if (slot < _manualSlots.Length)
+                {
+                    if (!_readingPrevious) _manualSlots[slot].Text = $"槽位 {slot:00} ✓";
+                    RefreshManualTile(slot);
+                }
                 RefreshSelectedSlot();
                 if (!_readingPrevious && EmueraThread.instance.LastManualNode is { } node &&
                     EmueraThread.instance.NextManualTime(slot) is { } written)

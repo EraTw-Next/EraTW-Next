@@ -81,9 +81,63 @@ public partial class NextWorkbench
             return body;
         }
 
+        private Panel _quickSettings = null!;
+        private Button _quickSize = null!, _quickMotion = null!, _quickSpeed = null!, _quickCheckpoint = null!;
+
         private void BuildBetaPanels()
         {
+            _quickSettings = CreateChrome(_veil, 490, 230, 940, 620, out _);
+            _quickSettings.Name = "BetaSettings";
+            AddLabel(_quickSettings, "阅读与外观", 32, 22, 330, 42, 26, _inkLabels);
+            KeyButton(_quickSettings, "关闭", 818, 20, 90, 42, CloseOverlay);
+            AddRule(_quickSettings, 32, 82, 876);
+            float stride = 876f / BetaThemes.Length;
+            float btnW = stride - 10f;
+            for (int i = 0; i < BetaThemes.Length; i++)
+            {
+                int index = i;
+                var key = KeyButton(_quickSettings, BetaThemes[i].Name, 32 + i * stride, 106, btnW, 48,
+                    () => ApplyScrollPreferences(index), 19);
+                key.Name = BetaThemes[i].Id;
+            }
+            KeyButton(_quickSettings, "－", 32, 194, 55, 44, () => ChangeSize(-1));
+            _quickSize = KeyButton(_quickSettings, "字号", 92, 194, 160, 44, () => ChangeSize(21 - _type));
+            KeyButton(_quickSettings, "＋", 257, 194, 55, 44, () => ChangeSize(1));
+            _quickMotion = KeyButton(_quickSettings, "减少动态", 340, 194, 185, 44, () => {
+                _still = !_still; ApplyScrollPreferences(_themeIndex);
+            });
+            _quickSpeed = KeyButton(_quickSettings, "速度", 537, 194, 185, 44, () => {
+                _rate = _rate switch { 18 => 36, 36 => 72, 72 => 0, _ => 18 };
+                if (_rate == 0) RevealPassage();
+                ApplyScrollPreferences(_themeIndex);
+            });
+            KeyButton(_quickSettings, "还原阅读设置", 734, 194, 174, 44, () => {
+                _type = 21; _rate = 36; _still = _owner.ReduceMotion; ApplyScrollPreferences(0);
+            });
+            AddRule(_quickSettings, 32, 265, 876);
+            AddLabel(_quickSettings, "临时演出 · 预览只改变舞台画面", 32, 284, 600, 32, 19, _accentLabels);
+            string[] effects = ["gloom_filter", "vignette_pulse", "blood_splash", "screen_shake", "clear"];
+            string[] titles = ["阴沉", "心跳", "冲击", "震屏", "清空演出"];
+            for (int i = 0; i < effects.Length; ++i)
+            {
+                string effect = effects[i];
+                var key = KeyButton(_quickSettings, titles[i], 32 + i * 177, 334, 166, 46, () => PlayBetaEffect(effect));
+                key.Name = effect;
+            }
+            AddRule(_quickSettings, 32, 412, 876);
+            KeyButton(_quickSettings, "Mod 外观", 32, 446, 180, 48, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
+            _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
+            KeyButton(_quickSettings, "兼容模式  ·  原生全视图", 436, 446, 267, 48, () => {
+                CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative, true); _owner.SyncScrollView();
+            });
+            AddLabel(_quickSettings, "Tab 展开意图　·　右键或 Esc 收起浮层　·　自动只滚动正文，不代替确认", 32, 539, 876, 38, 17, _mutedLabels, true);
+            KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {
+                ShowLayer(_settings);
+                _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+                SelectSettingsPage(0);
+            });
             BuildScrollSettings();
+            _settings.Name = "AdvancedSettings";
 
             _report = CreateChrome(_veil, 535, 215, 850, 650, out _);
             _report.Name = "BetaReport";
@@ -128,9 +182,9 @@ public partial class NextWorkbench
 
         private void OpenSettings()
         {
-            ShowLayer(_settings);
-            _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
-            SelectSettingsPage(0);
+            ShowLayer(_quickSettings);
+            _quickCheckpoint.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+            _quickSize.GrabFocus();
         }
 
         private void OpenGallery()

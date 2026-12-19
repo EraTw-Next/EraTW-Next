@@ -110,6 +110,13 @@ $log.ScrollBars = 'Vertical'
 $log.SetBounds(16, 418, 768, 132)
 $form.Controls.Add($log)
 
+$keepHistory = Add-Control ([CheckBox]::new()) '保留历史' 686 158 107 34
+$keepHistory.AccessibleDescription = '在玩家目录按内容版本保留本机明文日志，可能含个人输入。默认关闭。'
+$keepHistory.Add_Click({
+    if ($keepHistory.Checked -and [MessageBox]::Show($form, $keepHistory.AccessibleDescription,
+            '确认保留本机历史', 'YesNo', 'Question', 'Button2') -ne 'Yes') { $keepHistory.Checked = $false }
+})
+
 function Clear-Snapshots {
     $snapshots.Items.Clear()
     $snapshots.Tag = $null
@@ -124,11 +131,23 @@ function Show-Snapshots([string]$text) {
     $result = ConvertFrom-Json -InputObject $text
     if (-not $result.store -or $result.sources -isnot [array]) { throw '无法识别快照列表，请核对启动脚本版本。' }
     foreach ($source in $result.sources) {
-        [void]$snapshots.Items.Add(('{0}    |    {1}' -f $source.id, ($source.slots -join '、')))
+        $state = if ($source.kind -eq 'session') { '中断' } elseif ($source.current -eq $true) { '当前' } else { '历史' }
+        $meta = @()
+        if ($source.modified_utc) {
+            try {
+                $local = [DateTimeOffset]::Parse([string]$source.modified_utc, [Globalization.CultureInfo]::InvariantCulture).ToLocalTime()
+                $meta += $local.ToString('yyyy-MM-dd HH:mm:ss')
+            } catch { }
+        }
+        if ($null -ne $source.size_bytes) { $meta += ('{0:0} KiB' -f ([double]$source.size_bytes / 1KB)) }
+        $head = "[$state]"
+        if ($meta.Count -gt 0) { $head += ' ' + ($meta -join ' · ') }
+        [void]$snapshots.Items.Add(($head + ' | ' + ($source.slots -join '、') + ' | ' + $source.id))
     }
     $snapshots.Tag = $result
     $snapshots.SelectedIndex = -1
     $log.Text = "存档库：$($result.store)`r`n可恢复快照：$($result.sources.Count) 个。"
+    if ($result.checkpoints) { $log.Text += "`r`n绘卷等待点（单独保存）：$($result.checkpoints)" }
 }
 
 $timer = [Windows.Forms.Timer]::new()
@@ -146,7 +165,7 @@ function Start-TrialAction($mode) {
         if ($data.Text.Trim()) { $player = Get-LocalPath $data.Text; $options += @('--data-root', $player) }
         $target = $null
         switch ($mode) {
-            '校验' { $options += '--check' }
+            '校验' { $options += '--check'; if ($keepHistory.Checked) { $options += '--keep-history' } }
             '列出快照' { $options += '--list-recovery' }
             '恢复' {
                 $index = $snapshots.SelectedIndex
@@ -161,7 +180,7 @@ function Start-TrialAction($mode) {
                 if ([MessageBox]::Show($form, $message, '确认恢复副本', 'YesNo', 'Question', 'Button2') -ne 'Yes') { return }
                 $options += @('--recover', $id, '--recover-to', $target)
             }
-            '试玩' { }
+            '试玩' { if ($keepHistory.Checked) { $options += '--keep-history' } }
             default { throw '未知操作。' }
         }
         $python = Get-TrialPython $install $media $player

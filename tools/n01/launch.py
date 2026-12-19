@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import errno
 from hashlib import sha256
 import json
 import os
@@ -329,6 +331,13 @@ def _locked_store(store: Path, *, create: bool = False):
         yield
 
 
+def _require_space(folder: Path, required: int) -> None:
+    # A lower bound for the bytes about to be staged, not an estimate of future gameplay.
+    free = shutil.disk_usage(folder).free
+    if free < required:
+        raise OSError(errno.ENOSPC, f'空间不足：本次副本至少需要 {required:,} 字节，当前可用 {free:,} 字节', str(folder))
+
+
 @contextmanager
 def prepare(game: Path, pack: Path, store: Path):
     """Freeze selection before build. Hold the lock through native exit and publication."""
@@ -336,6 +345,7 @@ def prepare(game: Path, pack: Path, store: Path):
     vault, raw, digest, files = _selection(game, pack, store)
     with _locked_store(store, create=True):
         slots = _restore(vault)
+        _require_space(store, len(raw) + sum(map(len, files.values())) + sum(map(len, slots.values())))
         # No TemporaryDirectory finalizer may reclaim a failed or interrupted run.
         work = Path(tempfile.mkdtemp(dir=store, prefix='session-'))
         lifetime = _Lifetime(locked=True)
@@ -395,14 +405,18 @@ def recovery_sources(game: Path, pack: Path, store: Path) -> list[dict]:
             except (OSError, ValueError):
                 pass  # A missing or damaged pointer cannot invalidate independent generations.
         for source_id in sorted(ids):
+            session = bool(WORKSPACE.fullmatch(source_id))
+            root = store / source_id / 'game' if session else vault / source_id
             try:
                 slots = _recovery_slots(vault, digest, source_id)
+                modified = max(_local(root / name).stat().st_mtime for name in slots)
             except (OSError, ValueError):
                 continue  # Foreign snapshots and partial writes are not selectable.
-            session = bool(WORKSPACE.fullmatch(source_id))
             result.append(dict(id=source_id, kind='session' if session else 'generation',
-                               current=not session and source_id == current, slots=sorted(slots)))
-    return result
+                               current=not session and source_id == current, slots=sorted(slots),
+                               modified_utc=datetime.fromtimestamp(modified, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                               size_bytes=sum(map(len, slots.values()))))
+    return sorted(result, key=lambda item: item['modified_utc'], reverse=True)
 
 
 def recover_to(game: Path, pack: Path, store: Path, source_id: str, destination: Path) -> None:
@@ -414,6 +428,7 @@ def recover_to(game: Path, pack: Path, store: Path, source_id: str, destination:
     with _locked_store(store):
         slots = _recovery_slots(vault, digest, source_id)
         destination.parent.mkdir(parents=True, exist_ok=True)
+        _require_space(destination.parent, sum(map(len, slots.values())) + 64)
         with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
             staged = Path(tmp) / vault.name
             _first_generation(staged, _generation(vault.name, slots), slots)

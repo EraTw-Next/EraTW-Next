@@ -427,13 +427,27 @@ public partial class NextRegionMap : VBoxContainer
     {
         var placements = new ProjectedMarker[_destinations.Length];
         var viewport = new Rect2(Vector2.Zero, _chart.Size);
+        // Keep the authored centers. Fit nearby number pins to their closest cell
+        // spacing; if even a readable pin overlaps, keep the list-only fallback.
+        var centers = _destinations.Select(p => ChartPoint(p.First().Marker!.Value)).ToArray();
         for (int i = 0; i < placements.Length; i++)
         {
             var place = _destinations[i];
             var button = _markers[place.Key];
             button.Size = button.GetCombinedMinimumSize();
-            var projected = ChartPoint(place.First().Marker!.Value) - button.Size / 2;
-            var bounds = new Rect2(_nearby ? projected : ClipToChart(projected, button.Size), button.Size);
+            float factor = 1f;
+            if (_nearby && _nativeGeometry && centers.Length <= 256)
+                for (int j = 0; j < centers.Length; ++j)
+                {
+                    if (i == j) continue;
+                    var gap = (centers[i] - centers[j]).Abs();
+                    float fit = Math.Max((gap.X - 2) / button.Size.X, (gap.Y - 2) / button.Size.Y);
+                    factor = Math.Min(factor, Math.Max(.7f, fit));
+                }
+            button.Scale = Vector2.One * factor;
+            var hitSize = button.Size * factor;
+            var projected = centers[i] - hitSize / 2;
+            var bounds = new Rect2(_nearby ? projected : ClipToChart(projected, hitSize), hitSize);
             placements[i] = new(place.Key, button, bounds, !_nearby || viewport.Encloses(bounds));
         }
 
@@ -507,7 +521,7 @@ public partial class NextRegionMap : VBoxContainer
         }
         label.Text = name;
         var size = paper.GetCombinedMinimumSize();
-        var pin = marker.GetRect();
+        var pin = new Rect2(marker.Position, marker.Size * marker.Scale);
         const float gap = 5;
         var center = pin.GetCenter();
         Vector2[] positions =
@@ -523,7 +537,7 @@ public partial class NextRegionMap : VBoxContainer
             var bounds = new Rect2(position, size);
             if (!chartBounds.Encloses(bounds) ||
                 (_currentLocation is { Visible: true } current && bounds.Intersects(current.GetRect().Grow(3))) ||
-                _markers.Values.Any(other => other.Visible && bounds.Intersects(other.GetRect().Grow(3))))
+                _markers.Values.Any(other => other.Visible && bounds.Intersects(new Rect2(other.Position, other.Size * other.Scale).Grow(3))))
                 continue;
             paper.Position = position;
             paper.Size = size;

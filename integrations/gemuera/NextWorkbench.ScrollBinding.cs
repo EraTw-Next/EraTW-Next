@@ -160,6 +160,9 @@ public partial class NextWorkbench
 
     private static bool ScrollChoiceAllowed(NativeFrame frame, string value)
     {
+        // Only the atlas may resolve a verified duplicate map marker and its text shortcut.
+        if (frame.FunctionName is "COM400" or "COM604" or "OTHERREGIONS" or "SKIP_MOVE" &&
+            frame.Choices.Count(c => c.Value == value) != 1) return false;
         var region = frame.Region!;
         foreach (var candidate in region.Candidates.Where(c => c.Value == value))
         {

@@ -87,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     cli.add_argument("--content-bundle", type=Path,
                      help="Use mount/ from this trusted local bundle; engine and code always come from --bundle.")
     cli.add_argument("--data-root", type=Path, help="Absolute player directory containing n01-saves/ and n01-checkpoints/.")
+    cli.add_argument("--keep-history", action="store_true",
+                     help="Keep plaintext game history locally per content version (default: off).")
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Check binding and print data paths without starting Godot.")
     mode.add_argument("--list-recovery", action="store_true", help="List same-content recovery sources, without loading them.")
@@ -143,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     checkpoints = launch._local(data / "n01-checkpoints")
     if args.list_recovery:
         sources = launch.recovery_sources(game, pack, store) if store.exists() else []
-        print(json.dumps({"store": str(store), "sources": sources}, ensure_ascii=False))
+        print(json.dumps({"store": str(store), "checkpoints": str(checkpoints), "sources": sources}, ensure_ascii=False))
         return 0
     if args.recover is not None:
         if not args.recover_to.is_absolute():
@@ -165,7 +167,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f'Native save copy only, not play-verified. Use --data-root "{target}" to try it.')
         return 0
 
-    # Recovery never runs code from the installation. Playing still requires all receipts.
+    if checkpoints.exists() and not checkpoints.is_dir():
+        raise ValueError(f"绘卷等待点路径不是目录：{checkpoints}。保留现有文件，另选玩家目录。")
+    # Only startup needs executable components. Missing binaries must not prevent rescue.
+    required = ("host/project.godot", "host/Next/NextWorkbench.tscn",
+                "host/.godot/mono/temp/bin/Debug/gemuera-c#.dll",
+                "host/.godot/mono/temp/bin/Debug/gemuera-c#.runtimeconfig.json",
+                "host/.godot/mono/temp/bin/Debug/gemuera-c#.deps.json",
+                "engine/Godot_v4.7-stable_mono_win64.exe")
+    missing = [name for name in required if not launch._local(root / name).is_file()]
+    if missing:
+        raise ValueError("启动组件不完整：" + ", ".join(missing) + "。请将同版完整包解压到新目录，保留原玩家数据。")
     host = checked(root, root / "host")
     binary = checked(root, host / ".godot/mono/temp/bin/Debug/gemuera-c#.dll")
     exe = checked(root, root / "engine/Godot_v4.7-stable_mono_win64.exe")
@@ -179,11 +191,16 @@ def main(argv: list[str] | None = None) -> int:
     with ExitStack() as stack:
         session = stack.enter_context(launch.prepare(game, pack, store))
         session.verify()
+        history = launch._local(data / "history" / session.vault.name) if args.keep_history else None
         if args.check:
             print(f"Verified native pack and matching tables; Godot was not launched.\n"
-                  f"Content: {content}\nData: {data}\nNative: {session.vault}\nCheckpoints: {checkpoints}")
+                  f"Content: {content}\nData: {data}\nNative: {session.vault}\nCheckpoints: {checkpoints}\n"
+                  f"History: {history or 'temporary'}")
             return 0
         env = {**session.env, "ERATW_N01_LOCAL_LARGE_PACK": "384"}
+        if history is not None:
+            history.mkdir(mode=0o700, parents=True, exist_ok=True)
+            env["ERATW_N01_HISTORY"] = str(checked(data, history))
         # The source-side Windows panel does not pass through the bundled EXE.
         dotnet = root / "runtime/dotnet"
         if dotnet.is_dir():
@@ -225,6 +242,12 @@ if __name__ == "__main__":
     except PermissionError as error:
         print(f"Access denied: {error.filename}. Close other instances or choose a writable --data-root.", file=sys.stderr)
         raise SystemExit(1)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except OSError as error:
+        if error.errno == errno.ENOSPC:
+            print(f"磁盘空间不足：{error}。请释放空间后再试；若刚退出游戏，先列出可恢复快照，勿删除会话。", file=sys.stderr)
+        else:
+            print(f"Native trial: {error}. For preserved slots use --list-recovery.", file=sys.stderr)
+        raise SystemExit(1)
+    except (ValueError, subprocess.CalledProcessError) as error:
         print(f"Native trial: {error}. For preserved slots use --list-recovery.", file=sys.stderr)
         raise SystemExit(1)
