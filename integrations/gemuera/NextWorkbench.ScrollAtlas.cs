@@ -28,11 +28,25 @@ public partial class NextWorkbench
             region.Candidates.Any(c=>c.Kind=="exit");
     }
 
-    private void SendTravel(NativeFrame frame,NativeChoice selected)
+    // COM400 can print the same destination as a map number and a named shortcut.
+    // Only the already validated map cell can own the click, never the shortcut.
+    private static bool IsMapShortcut(NativeFrame frame, NativeChoice marker, RegionTile tile)
+    {
+        if (frame.FunctionName != "COM400" || !MapOutput(marker.Source?.Function) ||
+            frame.Choices.Where(c => c.Value == marker.Value && !ReferenceEquals(c, marker)).Take(2).ToArray()
+                is not [{ Source.Function: "COM400" } row]) return false;
+        var label = row.Label.Trim();
+        int end = label.IndexOf(']');
+        return end > 1 && label[0] == '[' && label[1..end].Trim() == tile.Value &&
+            label[(end + 1)..].Trim() == "- " + tile.Name!.Trim();
+    }
+
+    private void SendTravel(NativeFrame frame,NativeChoice selected,RegionTile? shortcutTile=null)
     {
         if (!ReferenceEquals(_boundScroll,frame) || !ScrollReady() || !TravelReady(frame) ||
-            !frame.Choices.Any(c=>ReferenceEquals(c,selected)) || frame.Choices.Count(c=>c.Value==selected.Value)!=1 ||
-            !ScrollChoiceAllowed(frame,selected.Value) || !NativeDecision.Allows(frame,frame.DecisionId!,selected.Value)) return;
+            !frame.Choices.Any(c=>ReferenceEquals(c,selected)) || !NativeDecision.Allows(frame,frame.DecisionId!,selected.Value)) return;
+        if (shortcutTile is null ? frame.Choices.Count(c=>c.Value==selected.Value)!=1 || !ScrollChoiceAllowed(frame,selected.Value)
+            : !IsMapShortcut(frame,selected,shortcutTile)) return;
         if (Submit(frame,selected.Value)) _scroll!.LeaveScrollWait();
     }
 
@@ -154,18 +168,24 @@ public partial class NextWorkbench
                         int matches=f.Choices.Count(c=>c.Value==tile.Value);
                         if (matches==1 && candidates is [{Unambiguous:true} exit] && ObservedExitPlace(region,exit)!=null)
                             choice=f.Choices[exit.ChoiceIndex];
-                        // A shared input can identify a single map cell, never a choice to submit.
                         nativeOnly=matches>1 && region.Tiles.Count(t=>t.Value==tile.Value)==1 &&
                             tile.Name is { } place && SafeTravelLabel(place.Trim()) && !string.IsNullOrEmpty(tile.Source.Revision) &&
                             candidates.All(c=>!c.Unambiguous && c.Source.File==tile.Source.File && c.Source.Revision==tile.Source.Revision &&
                                 MapOutput(c.Source.Function) && f.Choices[c.ChoiceIndex].Source?.Function==c.Source.Function);
+                        if (nativeOnly && matches==2 && candidates is [var marker] &&
+                            region.Candidates.Count(c=>c.Value==tile.Value)==1 &&
+                            IsMapShortcut(f,f.Choices[marker.ChoiceIndex],tile))
+                        {
+                            choice=f.Choices[marker.ChoiceIndex];
+                            nativeOnly=false;
+                        }
                     }
                     string name=tile.Name??"未命名";
                     if (nativeOnly) _atlasNote.Text="点选地点出发。标有「原生」的地点编号重复，只打开原生菜单，请自行确认。";
                     Button? pin=null;
                     pin=Make(_chart,current?"此处 · "+name:nativeOnly?"原生 · "+name:name,()=>{
                         if (pin==null || !_mapKeys.Contains(pin) || pin.Disabled) return;
-                        if (choice!=null) _owner.SendTravel(f,choice);
+                        if (choice!=null) _owner.SendTravel(f,choice,candidates[0].Unambiguous ? null : tile);
                         else if (nativeOnly && _owner.TravelReady(f))
                         {
                             GetViewport().SetInputAsHandled();
