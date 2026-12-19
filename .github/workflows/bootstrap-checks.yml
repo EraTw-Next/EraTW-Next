@@ -24,6 +24,46 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, verified 2026-12-11
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Verify candidate identity
+        id: identity
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ runner.temp }}
+        shell: python -I -S {0}
+        run: |
+          import json, os, re, subprocess
+
+          def require(condition, detail='invalid object ID'):
+              if not condition:
+                  raise SystemExit(f'Unexpected candidate identity: {detail}')
+
+          def oid(value):
+              require(re.fullmatch('[0-9a-f]{40}', value) and value != '0' * 40)
+              return value
+
+          env = os.environ
+          with open(env['GITHUB_EVENT_PATH'], encoding='utf-8') as source:
+              event = json.load(source)
+          require(str(event['repository']['id']) == env['GITHUB_REPOSITORY_ID'], 'repository mismatch')
+          # Resolve tools from the runner, not the checked-out directory. Read only HEAD metadata.
+          raw = subprocess.check_output(['git', '-C', env['GITHUB_WORKSPACE'], '--no-replace-objects',
+                                         'show', '-s', '--format=%H %T %P', 'HEAD'], encoding='ascii')
+          checkout, tree, *parents = map(oid, raw.split())
+          require(checkout == env['GITHUB_SHA'], 'checkout does not match the event commit')
+          pr = event['pull_request']
+          require(env['GITHUB_REF'] == f"refs/pull/{pr['number']}/merge", 'not the PR merge ref')
+          # Fork heads are valid inputs; only the base must belong to this repository.
+          require(pr['base']['repo']['id'] == event['repository']['id'], 'PR base repository mismatch')
+          require(pr['base']['ref'] == env['GITHUB_BASE_REF'], 'PR base ref mismatch')
+          expected = [oid(pr['base']['sha']), oid(pr['head']['sha'])]
+          require(parents == expected, f'PR parents: observed={parents}; event={expected}')
+          with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'checkout={checkout}', f'tree={tree}', sep='\n', file=output)
+      - name: Candidate ${{ steps.identity.outputs.checkout }} tree ${{ steps.identity.outputs.tree }}
+        if: steps.identity.outcome == 'success'
+        working-directory: ${{ runner.temp }}
+        shell: python -I -S {0}
+        run: pass
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6, verified 2026-12-11
         with:
           python-version: "3.11"
