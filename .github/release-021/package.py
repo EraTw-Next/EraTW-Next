@@ -21,6 +21,7 @@ NAME = "EraTW-Next-v0.2.1-win-x64"
 DLL = ".godot/mono/temp/bin/Debug/gemuera-c#.dll"
 ENGINE = "engine/Godot_v4.7-stable_mono_win64.exe"
 FILES = ("GameAudio", "MediaPanel", "MediaRuntime", "")
+SYSTEM_MEMORY = "system.memory/4.5.3"
 AUDIO = {f"{n:02d}-{mode}.ogg" for n in range(11)
          for mode in ("day", "dusk", "night", "lively", "tense")}
 
@@ -48,7 +49,7 @@ def prepare_feed(rc, build, feed):
     with zipfile.ZipFile(rc) as archive:
         baseline = package_identities(json.loads(archive.read(member)))
     # SDK and analyzer only; the game's shipped package closure is the RC's.
-    packages = sorted(set(baseline) | {"godot.net.sdk/4.7.0", "godot.sourcegenerators/4.7.0"})
+    packages = sorted(set(baseline) | {"godot.net.sdk/4.7.0", "godot.sourcegenerators/4.7.0", SYSTEM_MEMORY})
     feed.mkdir(parents=True, exist_ok=False)
 
     def download(identity):
@@ -100,6 +101,17 @@ def main():
         deps = bin_dir / Path(DLL).with_suffix(".deps.json").name
         old_deps, new_deps = (json.loads((root / deps).read_bytes()) for root in (host, build))
         expected, actual = package_identities(old_deps), package_identities(new_deps)
+        # SQLitePCLRaw needs System.Memory to restore. For net8 its NuGet
+        # entry uses the framework's assembly, already carried by the RC.
+        if SYSTEM_MEMORY in actual and SYSTEM_MEMORY not in expected:
+            nodes = [entry for target in new_deps["targets"].values()
+                     for name, entry in target.items() if name.casefold() == SYSTEM_MEMORY]
+            require(nodes and all(Path(file).name == "_._" for entry in nodes
+                                  for kind in ("runtime", "runtimeTargets", "native", "resources")
+                                  for file in entry.get(kind, {}))
+                    and (bundle / "runtime/dotnet/shared/Microsoft.NETCore.App/8.0.31/System.Memory.dll").is_file(),
+                    "Restored System.Memory must use the bundled framework, not add redistributable files")
+            del actual[SYSTEM_MEMORY]
         require(expected == actual, "Resolved NuGet closure differs from RC: "
                 + json.dumps({"missing": sorted(expected.keys() - actual.keys()),
                               "additional": sorted(actual.keys() - expected.keys()),
