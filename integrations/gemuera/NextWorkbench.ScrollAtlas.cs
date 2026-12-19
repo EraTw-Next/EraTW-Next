@@ -58,6 +58,12 @@ public partial class NextWorkbench
         private readonly List<Button> _mapKeys=[];
         private readonly List<(Button Button, Vector2 Cell)> _pins=[];
         private Button? _returnKey;
+        private Button _atlasArtChoice = null!;
+        private TextureRect _atlasPaper = null!;
+        private ImageTexture? _atlasOriginal, _atlasAlternate;
+        private string _atlasOriginalName = "";
+        private long? _atlasArea, _atlasArtId;
+        private int _atlasArtMode;
         internal Panel AtlasPanel=>_atlas;
         internal Button[] MapKeys=>_mapKeys.ToArray();
 
@@ -77,19 +83,50 @@ public partial class NextWorkbench
                 using var image=Image.LoadFromFile(path);
                 if (image is { } && !image.IsEmpty())
                 {
-                    var paper=new TextureRect { Name="AtlasIllustratedPaper",Texture=ImageTexture.CreateFromImage(image),
-                        MouseFilter=MouseFilterEnum.Ignore, ExpandMode=TextureRect.ExpandModeEnum.IgnoreSize,
-                        StretchMode=TextureRect.StretchModeEnum.KeepAspectCovered };
-                    paper.SetMeta("map_source", Path.GetFileName(path));
-                    _chart.AddChild(paper); paper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+                    _atlasOriginal=ImageTexture.CreateFromImage(image);
+                    _atlasOriginalName=Path.GetFileName(path);
                 }
             }
+            _atlasPaper=new TextureRect { Name="AtlasIllustratedPaper",Texture=_atlasOriginal,
+                MouseFilter=MouseFilterEnum.Ignore, ExpandMode=TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode=TextureRect.StretchModeEnum.KeepAspectCovered };
+            _atlasPaper.SetMeta("map_source", _atlasOriginalName);
+            _chart.AddChild(_atlasPaper); _atlasPaper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            _atlasArtChoice=AddButton(_atlas,"插画：原样",0,14,120,42,()=>{
+                if (!_atlas.IsVisibleInTree() || !_owner.ScrollReady()) return;
+                _atlasArtMode=(_atlasArtMode+1)%3;
+                if (_atlasArtMode==1 && _atlasArea is not (>=0 and <=10)) _atlasArtMode=2;
+                UpdateAtlasArt(_atlasArea);
+            },16);
+            _atlasArtChoice.Name="AtlasArtChoice";
+            _atlasArtChoice.Visible=File.Exists(AtlasArtPath(99));
             var rim=new Panel { MouseFilter=MouseFilterEnum.Ignore };
             rim.AddThemeStyleboxOverride("panel",Box(Colors.Transparent,new Color("#be9b66"),2));
             _chart.AddChild(rim); rim.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             _atlasGrip=At(_atlas,new Control {MouseDefaultCursorShape=CursorShape.Fdiagsize},0,0,40,40);
             AddLabel(_atlasGrip,"◢",0,0,32,32,22,_accentLabels,align:HorizontalAlignment.Center);
             BindFloating(_atlas,_atlasTitle,_atlasGrip,new Vector2(690,420),LayoutAtlas);
+        }
+
+        private static string AtlasArtPath(long area) =>
+            Path.Combine(GensokyoArtRoot,"scroll","variants",FormattableString.Invariant($"{area:00}.jpg"));
+
+        private void UpdateAtlasArt(long? area)
+        {
+            _atlasArea=area;
+            long? id=_atlasArtMode==2 ? 99L : _atlasArtMode==1 && area is >=0 and <=10 ? area : null;
+            if (id!=_atlasArtId)
+            {
+                var previous=_atlasAlternate;
+                _atlasAlternate=id is long choice
+                    ? _owner.LoadMediaPicture(new MediaPicture(AtlasArtPath(choice),"绘卷插画",true)) : null;
+                _atlasPaper.Texture=_atlasAlternate ?? _atlasOriginal;
+                _atlasPaper.SetMeta("map_source", _atlasAlternate is not null && id is long loaded
+                    ? Path.GetFileName(AtlasArtPath(loaded)) : _atlasOriginalName);
+                _atlasArtId=id;
+                previous?.Dispose();
+            }
+            _atlasArtChoice.Text=_atlasAlternate is null ? "插画：原样" : id==99 ? "插画：全图" : "插画：本区";
         }
 
         private void OpenAtlas()
@@ -111,6 +148,7 @@ public partial class NextWorkbench
         {
             CancelGesture();
             var region=f.Region!; var here=region.Current!;
+            UpdateAtlasArt(here.Area);
             bool encounter=travel && f.FunctionName=="SKIP_MOVE";
             ShowLayer(_atlas); _showingAdvice=false;
             _atlasHeadline.Text=encounter?"途中  ·  尚未到达":"绘卷  ·  "+ObservedTravelPlace(here);
@@ -211,7 +249,8 @@ public partial class NextWorkbench
         {
             var size=_atlas.Size;
             _atlasRim.Size=size; _atlasRim.QueueRedraw();
-            _atlasTitle.Size=new Vector2(size.X-200,55);
+            _atlasTitle.Size=new Vector2(size.X-320,55);
+            _atlasArtChoice.Position=new Vector2(size.X-300,14);
             _atlasNote.Size=new Vector2(size.X-_atlasNote.Position.X-28,34);
             _atlasGrip.Position=size-new Vector2(40,40);
             _chart.Size=size-new Vector2(40,150);
