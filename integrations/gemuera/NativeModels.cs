@@ -28,6 +28,8 @@ internal sealed record NativeFrame(
     // UI-only observation. Preserve the wire and journal contracts.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool AuthorShowsTimer { get; init; }
+    [JsonIgnore]
+    internal int? AcceptedQuestCount { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TrialTextInputComplete { get; init; }
     // Captured on the console owner. Unlike RequiresLegacy, this describes the

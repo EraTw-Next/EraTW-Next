@@ -13,6 +13,7 @@ public partial class NextWorkbench
         private NativeFrame _frame = null!;
         private Panel _settings = null!;
         private Control _veil = null!, _sceneList = null!, _targetList = null!;
+        private Button? _profileReturn;
         private Button _size = null!, _motion = null!, _speed = null!, _checkpointSettings = null!;
         internal bool Menu { get; private set; }
         private sealed record Option(NativeChoice Choice, string Title, bool Interaction, int Index, string Group);
@@ -57,6 +58,7 @@ public partial class NextWorkbench
                 MouseForcePassScrollEvents = false, Visible = false }, 0, 0, 1920, 1080);
             _veil.VisibilityChanged += () => {
                 CancelGesture();
+                if (!_veil.IsVisibleInTree()) _profileReturn = null;
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
                 DialogueInput.Editable = _answer.Editable = !_veil.Visible;
                 DialogueSend.Disabled = _commandSearch.Disabled = _sendAnswer.Disabled = _returnStory.Disabled = _veil.Visible;
@@ -111,9 +113,11 @@ public partial class NextWorkbench
             return _owner._checkpointPanel.Visible;
         }
 
-        private void ShowLayer(Panel page)
+        private void ShowLayer(Panel page, Button? profileEntry = null)
         {
             CancelGesture();
+            // A portrait's secondary menu has no direct toolbar entry to return to.
+            _profileReturn = _veil.Visible ? null : profileEntry;
             if (_intent.Visible) ToggleIntent(false);
             foreach (var panel in new[] { _quickSettings, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report })
                 panel.Visible = panel == page;
@@ -130,12 +134,19 @@ public partial class NextWorkbench
             else GrabFocus();
         }
 
-        internal void CloseOverlay()
+        internal void CloseOverlay() => CloseOverlay(false);
+
+        private void CloseOverlay(bool restoreProfileFocus)
         {
+            var entry = restoreProfileFocus && _profile.IsVisibleInTree() ? _profileReturn : null;
             _atlas.Hide();
             _veil.Hide();
             CancelGesture();
-            GrabFocus();
+            if (entry is not null && _owner.ScrollReady() && GodotObject.IsInstanceValid(entry) &&
+                !entry.IsQueuedForDeletion() && entry.IsVisibleInTree() && !entry.Disabled &&
+                entry.FocusMode == FocusModeEnum.All && (entry == _playerKey || entry == _actorKey))
+                entry.GrabFocus();
+            else GrabFocus();
         }
 
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)

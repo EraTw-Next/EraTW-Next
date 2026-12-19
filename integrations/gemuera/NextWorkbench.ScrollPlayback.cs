@@ -108,7 +108,8 @@ public partial class NextWorkbench
             bool cancel = IsReadingPanelCancel(input) || _useRightClick && input is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true };
             if (cancel && !input.IsEcho())
             {
-                if (_veil.Visible) CloseOverlay();
+                if (_questPage.IsVisibleInTree()) SetQuestPage(false);
+                else if (_veil.Visible) CloseOverlay(input is InputEventKey { Keycode: Key.Escape });
                 else if (_answer.HasImeText() || DialogueInput.HasImeText()) return false;
                 else if (_intent.Visible) ToggleIntent(false);
                 else if (!_reading.Visible) SetReadingVisible(true);
@@ -119,6 +120,9 @@ public partial class NextWorkbench
             if (input is not InputEventKey key) return false;
             if (_useTab && key.Keycode == Key.Tab && !key.CtrlPressed && !key.AltPressed && !_veil.Visible)
             {
+                // Let Godot continue Tab / Shift+Tab from the profile keys.
+                var focused = GetViewport().GuiGetFocusOwner();
+                if (focused == _playerKey || focused == _actorKey) return false;
                 if (key.Pressed && !key.Echo && !_answer.HasImeText() && !DialogueInput.HasImeText()) ToggleIntent(!_intent.Visible);
                 return true;
             }

@@ -43,6 +43,24 @@ internal static class NativeObservation
         _watches = watches.ToImmutableArray();
     }
 
+    internal static int? CaptureAcceptedQuestCount()
+    {
+        if (!NextBridge.IsOwnerThread)
+            throw new InvalidOperationException("World observations belong to the VM safe point.");
+        const int lastSlot = 9;
+        if (GlobalStatic.IdentifierDictionary?.GetVariableToken("IRAI_SLOT", null, false)
+                is not UserDefinedVariableToken { IsStatic: true, IsPrivate: false, IsArray1D: true,
+                    IsCharacterData: false, IsInteger: true, IsReference: false, IsForbid: false } slots
+            || slots.GetLength() <= lastSlot)
+            return null;
+        // COUNT_IRAI_SLOT counts only the prefix before the first empty slot.
+        long[] index = [1];
+        for (; index[0] <= lastSlot; index[0]++)
+            if (slots.GetIntValue(null, index) == 0)
+                return (int)index[0] - 1;
+        return lastSlot;
+    }
+
     public static NativeWorld Capture()
     {
         if (!NextBridge.IsOwnerThread)
