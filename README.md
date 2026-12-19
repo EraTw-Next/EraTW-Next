@@ -6,16 +6,16 @@
 
 ## Windows x64 试玩版
 
-**[下载 v0.1.0-beta.1 试玩包（约 1.09 GB）](https://github.com/EraTw-Next/EraTW-Next/releases/download/v0.1.0-beta.1/EraTW-Next-v0.1.0-beta.1-win-x64.zip)** · [预发行说明](https://github.com/EraTw-Next/EraTW-Next/releases/tag/v0.1.0-beta.1)
+**[下载 v0.2.0-rc.1 试玩候选包（约 1.19 GB）](https://github.com/EraTw-Next/EraTW-Next/releases/download/v0.2.0-rc.1/EraTW-Next-v0.2.0-candidate-c35bd7b-win-x64.zip)** · [更新说明与 SHA-256](https://github.com/EraTw-Next/EraTW-Next/releases/tag/v0.2.0-rc.1) · [旧版 Beta 1](https://github.com/EraTw-Next/EraTW-Next/releases/tag/v0.1.0-beta.1)
 
-请在 Windows 10/11 x64 上完整解压到新的可写目录，双击 `EraTW-Next.exe`。不要单独移动 EXE 或覆盖旧目录。无需 Git、开发 SDK 或模型密钥。GitHub 的 Source code 压缩包不含试玩运行环境。
+请在 Windows 10/11 x64 上完整解压到新的可写目录，双击 `EraTW-Next.exe`。不要单独移动 EXE 或覆盖旧目录。无需 Git、开发 SDK 或模型密钥。GitHub 的 Source code 压缩包不含试玩运行环境。升级前请分别备份 `n01-saves/` 和 `n01-checkpoints/`。
 
-- **已验证**：从仓库出发，点击绘卷可直达参道。首日路线还覆盖相遇、对话、保存、同一时间地点的选项恢复和跨日。打开日志时回车不会推进剧情，自动阅读暂停；读档前发出的建议即使迟到也不会生效。
-- **未验证**：测试环境曾出现 WASAPI 初始化失败，未确认实际出声；本次路线不覆盖所有剧情、地点或在线模型。
+- **本版新增**：48 张可选背景、12 张地图、出行与跨区列表。绘卷沿用「阅读与外观」布局，从「更多设置」进入六页设置；有备份的手动存档可读取上一版。
+- **验证范围**：构建提交 `c35bd7b` 的[原生集成已通过](https://github.com/EraTw-Next/EraTW-Next/actions/runs/50533232724)。ZIP 已核对运行入口、宿主、引擎、内容和美术清单，尚未在本机解压试玩。Beta 1 的首日路线实测不代表本版实测；音频输出、在线模型和跨版本读档仍待验证。
 
-## 开发版：选包和找回原生存档
+## 选包和找回原生存档
 
-在 Windows 上从可信源码目录运行 `tools/Start-MountedTrial.ps1`（源码模式需 Python 3.11+），选择解压好的试玩目录。它不会替换已发布的 EXE。另选内容包时，只使用与当前宿主、引擎匹配的本机 `mount/` 数据；不运行内容包内的程序。请选择可信内容。
+需要选包或恢复时，运行候选包内的 `runtime/tools/Start-MountedTrial.ps1`，选择解压好的试玩目录。源码模式使用 `tools/Start-MountedTrial.ps1`（需 Python 3.11+）。它不会替换已发布的 EXE。另选内容包时，只使用与当前宿主、引擎匹配的本机 `mount/` 数据；不运行内容包内的程序。请选择可信内容。
 
 旧安装已有 `n01-saves/` 或 `n01-checkpoints/` 时默认继续原位使用。新安装默认用 `%LOCALAPPDATA%\EraTW-Next\player`。可指定独立的可写玩家目录；切换目录不迁移旧档，回到原目录即可找回。`--check` 可查看实际位置，并检查启动组件和本次会话副本所需的最低磁盘空间。勾选「保留历史」或使用 `--keep-history` 时，新版挂载宿主按内容版本把本局明文日志保存在玩家目录的 `history/` 下，可能包含私人输入，请勿分享。默认不额外保留。
 
@@ -33,11 +33,11 @@ python -I -B -X utf8 tools/run_mounted_trial.py --bundle $bundle --recover $id -
 if ($LASTEXITCODE -eq 0) { python -I -B -X utf8 tools/run_mounted_trial.py --bundle $bundle --data-root $copy }
 ```
 
-开发版地图按原生菜单办理出行。当前位置旁的「出行」列出当前可选指令；「列表 / 翻页」可查文字目的地和跨区选项。出现歧义请用原生菜单，不自动连续移动。
+地图上的「出行」只列出当前原生菜单的可选指令；「列表 / 翻页」可查文字目的地和跨区选项。出现歧义请用原生菜单，不自动连续移动。
 
-## 开发版：绘卷设置与可选 AI
+## 绘卷设置与可选 AI
 
-以下入口在 `dev` 源码中，不在上面的 Beta 1 压缩包里。
+以下绘卷入口已随 RC 1 提供，旧版 Beta 1 不包含这些功能。作者批量工具和控制端命令需另用源码运行。
 
 - 绘卷右上角齿轮先打开「阅读与外观」。点「更多设置」进入画面、阅读、控制、声音、AI 连接、委托与记忆。挂载启动时，Windows 阅读、主题与声音偏好保存在 `%LOCALAPPDATA%\EraTW-Next\preferences`，不依赖临时游戏目录。手动槽显示写入时间；有备份时可用「读取上一版」，不会覆盖当前槽。
 - 默认离线。若需要联网，填入兼容 Chat Completions 的完整 HTTPS 端点（本机回环可用 HTTP）、模型和可选会话密钥，设次数上限后启用。连接测试也会消耗一次。密钥与外发授权不随存档保存。没有接入服务时，✧ 仍可做本地排序。
@@ -63,12 +63,13 @@ if ($LASTEXITCODE -eq 0) { python -I -B -X utf8 tools/run_mounted_trial.py --bun
 }
 ```
 
-本机控制端发送一行 `{"operation":"arm"}` 启用；在原生决策事件到达时发 `{"operation":"tick"}`，每次最多提交一个明确许可的选项。`status` 查询剩余步数，`stop` 停止后续委托。已经排队的输入由宿主撤权，不视为已发生的剧情。角色变化、读档或过期会中止委托；费用、结果未知的玩家命令不自动执行。这不是 Beta 1 的全自动开关，不能替代未接入的 NPC 决策点或原生日程登记。
+本机控制端发送一行 `{"operation":"arm"}` 启用；在原生决策事件到达时发 `{"operation":"tick"}`，每次最多提交一个明确许可的选项。`status` 查询剩余步数，`stop` 停止后续委托。已经排队的输入由宿主撤权，不视为已发生的剧情。角色变化、读档或过期会中止委托；费用、结果未知的玩家命令不自动执行。这不是试玩包内的全自动开关，不能替代未接入的 NPC 决策点或原生日程登记。
 
 ## 分支和版本
 
 - `dev` 是唯一长期开发分支，日常开发从这里接续。`main` 是发布主线。
-- [PR #159](https://github.com/EraTw-Next/EraTW-Next/pull/159) 已合入 `main` 并同步到 `dev`。复现试玩版请使用 [v0.1.0-beta.1 源码](https://github.com/EraTw-Next/EraTW-Next/tree/v0.1.0-beta.1)（合并提交 `7e658c4`），不要依赖临时集成分支。
+- 本次候选包对应 [v0.2.0-rc.1 源码](https://github.com/EraTw-Next/EraTW-Next/tree/v0.2.0-rc.1)（`c35bd7b`），与持续更新的 `dev` 分开标识。
+- [PR #159](https://github.com/EraTw-Next/EraTW-Next/pull/159) 已合入 `main` 并同步到 `dev`。复现旧版请使用 [v0.1.0-beta.1 源码](https://github.com/EraTw-Next/EraTW-Next/tree/v0.1.0-beta.1)（合并提交 `7e658c4`），不要依赖临时集成分支。
 - `feat/T17-admission-main` 为 [PR #243](https://github.com/EraTw-Next/EraTW-Next/pull/243) 保留，不作为日常开发入口。
 
 ## 从这里开始
