@@ -30,6 +30,7 @@ public partial class NextWorkbench
     private Guid _mediaSession;
     private long _mediaEpoch;
 
+    private static string GensokyoArtRoot => ProjectSettings.GlobalizePath("res://Next/media/gensokyo");
     private bool MediaEnabled => _mediaRoot is not null;
     private string MediaSceneKey { get; set; } = "";
     private string MediaActorKey { get; set; } = "";
@@ -59,6 +60,8 @@ public partial class NextWorkbench
 
         ReadMediaIndex("scenes");
         ReadMediaIndex("actors");
+        if (!string.Equals(_mediaRoot, Path.GetFullPath(GensokyoArtRoot), StringComparison.OrdinalIgnoreCase))
+            ReadGensokyoPresets();
         try
         {
             string path = Path.GetFullPath(ProjectSettings.GlobalizePath("user://next/media-v1.json"));
@@ -100,6 +103,19 @@ public partial class NextWorkbench
             if (label.Length > 0 && MediaRelative(file, folder) && seen.Add(file)) results.Add(new(file, label));
         }
         return results;
+    }
+
+    private void ReadGensokyoPresets()
+    {
+        try
+        {
+            string path = Path.Combine(GensokyoArtRoot, "scenes", "index.json");
+            if (!File.Exists(path) || !MediaLocalPath(path)) return;
+            using var document = JsonDocument.Parse(ReadBackdropFile(path, MediaPreferenceLimit));
+            foreach (var picture in MediaPictures(document.RootElement, "backgrounds", "scenes"))
+                _mediaChoices.Add(picture with { File = Path.Combine(GensokyoArtRoot, picture.File), External = true });
+        }
+        catch (Exception error) when (MediaFileFailure(error)) { }
     }
 
     private void ReadMediaIndex(string folder)
@@ -247,8 +263,8 @@ public partial class NextWorkbench
         }
         if (selected is not null)
         {
-            if (Path.IsPathFullyQualified(selected)) yield return new(selected, "自选背景", true);
-            else if (_mediaChoices.Find(v => v.File == selected) is { } chosen) yield return chosen;
+            if (_mediaChoices.Find(v => v.File == selected) is { } chosen) yield return chosen;
+            else if (Path.IsPathFullyQualified(selected)) yield return new(selected, "自选背景", true);
         }
         int split = MediaSceneKey.IndexOf(':');
         // Region keys use the literal prefix "map:". Room zero remains a distinct exact location.
