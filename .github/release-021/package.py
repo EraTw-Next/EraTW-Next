@@ -60,11 +60,27 @@ def main():
                 digest(bundle / ENGINE) == stamp["engine_sha256"] and
                 digest(bundle / "mount/n01/native.json") == stamp["pack_sha256"], "RC component receipt mismatch")
 
-        # No scene, project setting, engine, interpreter dependency or original game content is replaced.
-        for suffix in (".deps.json", ".runtimeconfig.json"):
-            side = Path(DLL).with_suffix(suffix)
-            require(json.loads((host / side).read_bytes()) == json.loads((build / side).read_bytes()),
-                    f"Runtime dependencies changed: {side}")
+        # Keep the launcher, engine, .NET runtime and content unchanged.  Stage
+        # the managed host and its dependency metadata from the same build.
+        bin_dir = Path(DLL).parent
+        deps = bin_dir / Path(DLL).with_suffix(".deps.json").name
+        old_deps, new_deps = (json.loads((root / deps).read_bytes()) for root in (host, build))
+        def package_ids(manifest):
+            return {name for name, metadata in manifest["libraries"].items()
+                    if metadata["type"] == "package"}
+        require(package_ids(old_deps) == package_ids(new_deps),
+                "Host package identities changed; existing redistributable inventory no longer applies")
+        shipped = {p.relative_to(host) for p in (host / bin_dir).rglob("*") if p.is_file()}
+        built = {p.relative_to(build) for p in (build / bin_dir).rglob("*")
+                 if p.is_file() and (p.suffix in (".dll", ".so", ".dylib", ".a")
+                                     or p.name.endswith((".deps.json", ".runtimeconfig.json")))}
+        require(shipped <= built, f"Managed build missing shipped files: {sorted(shipped - built)}")
+        new_runtime_files = built - shipped
+        require(all(p.parent == bin_dir and p.name.startswith("GEmuera.Core.")
+                    and p.suffix == ".json" for p in new_runtime_files),
+                f"Unexpected additional runtime files: {sorted(new_runtime_files)}")
+        for relative in shipped:
+            shutil.copy2(build / relative, host / relative)
         desired = build / "Next/media/bgm"
         require({p.name for p in desired.glob("*.ogg")} == AUDIO, "Incomplete 55-track BGM set")
         for name in AUDIO:
@@ -78,7 +94,6 @@ def main():
             file = "NextWorkbench" + ("." + suffix if suffix else "") + ".cs"
             shutil.copy2(build / "Next" / file, host / "Next" / file)
         shutil.copy2(build / ".next-overlay.json", host / ".next-overlay.json")
-        shutil.copy2(build / DLL, host / DLL)
         shutil.copy2(source / "docs/reports/SCENE_BGM.md", bundle / "notices/SCENE_BGM.md")
         instructions = bundle / "试玩说明.txt"
         previous_notes = instructions.read_text(encoding="utf-8-sig")
