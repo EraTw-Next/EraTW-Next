@@ -37,6 +37,7 @@ public partial class NextRegionMap : VBoxContainer
     private Label? _atlasLegend, _selectedLandmark;
     private PanelContainer? _landmarkPaper;
     private bool _nearby;
+    private static readonly Vector2 NativeMarkerMinimum = new(42, 41);
     private readonly HashSet<MapPlace> _crowded = new();
     private readonly record struct ProjectedMarker(MapPlace Place, Button Button, Rect2 Bounds, bool InView);
     private readonly Dictionary<MapPlace, int> _mapNumbers = new();
@@ -212,7 +213,7 @@ public partial class NextRegionMap : VBoxContainer
                 count == 1 ? first.Name : $"{first.Name}  ·  {count} 条路线", first);
             if (view.NativeGeometry)
             {
-                marker.CustomMinimumSize = new Vector2(42, 41);
+                marker.CustomMinimumSize = NativeMarkerMinimum;
                 marker.Alignment = HorizontalAlignment.Center;
                 marker.TooltipText = count == 1 ? first.Name : $"{first.Name} · 多个原生候选，查看列表";
             }
@@ -411,7 +412,10 @@ public partial class NextRegionMap : VBoxContainer
         var size = _chart.Size;
         if (_plot is not { } plot) return coordinate * size;
         var bounds = plot.CellBounds;
-        var drawable = new Vector2(Math.Max(1, size.X - 148), Math.Max(1, size.Y - 76));
+        // The nearby view clips off-screen markers instead of fitting every
+        // label. Overview gutters would waste space between adjacent exits.
+        var padding = _nearby ? 2 * NativeMarkerMinimum : new Vector2(148, 76);
+        var drawable = new Vector2(Math.Max(1, size.X - padding.X), Math.Max(1, size.Y - padding.Y));
         float scale = Math.Min(drawable.X / Math.Max(1, bounds.Size.X),
             drawable.Y / Math.Max(1, bounds.Size.Y));
         if (_nearby && _origin is { } origin)

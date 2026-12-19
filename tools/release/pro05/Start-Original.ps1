@@ -61,7 +61,7 @@ function Get-LocalPath([string]$relative, [string]$base = $root) {
 }
 
 function Assert-File([string]$path, $expected) {
-    Assert-NoRedirect $path
+    # Callers have already resolved and checked this path with Get-LocalPath.
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
         $expected.sha256 -notmatch '^[0-9a-f]{64}$' -or
         (Get-Item -LiteralPath $path).Length -ne $expected.bytes -or
@@ -113,9 +113,8 @@ function Assert-Data([string]$data, $ready) {
     $pending.Push($data)
     while ($pending.Count -gt 0) {
         foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($pending.Pop())) {
-            Assert-NoRedirect $path
             $relative = $path.Substring($data.Length + 1).Replace('\','/')
-            $null = Get-LocalPath $relative $data
+            $path = Get-LocalPath $relative $data
             $mutable = $relative -cmatch '^(userdata|game/sav|game/dat)/'
             if (Test-Path -LiteralPath $path -PathType Container) {
                 if (-not $mutable -and -not $directories.ContainsKey($relative) -and
