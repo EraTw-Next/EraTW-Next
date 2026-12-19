@@ -40,6 +40,18 @@ def checked(root: Path, path: Path) -> Path:
     return result
 
 
+def preference_directory(home: Path) -> Path:
+    """Keep only player preferences out of the disposable VM profile."""
+    if not home.is_absolute():
+        raise ValueError("Expected an absolute user profile path.")
+    base = local(home)
+    for part in ("EraTW-Next", "preferences"):
+        folder = base / part
+        folder.mkdir(mode=0o700, exist_ok=True)
+        base = local(folder)
+    return base
+
+
 def main() -> int:
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--bundle", type=Path, required=True,
@@ -101,11 +113,17 @@ def main() -> int:
         if args.check:
             print("Verified native pack and matching tables; Godot was not launched.")
             return 0
+        env = {**session.env, "ERATW_N01_LOCAL_LARGE_PACK": "384"}
+        try:
+            home = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home()
+            env["ERATW_N01_PREFERENCES"] = str(preference_directory(Path(home)))
+        except (OSError, ValueError, RuntimeError):
+            print("User preferences unavailable; using session defaults.", file=sys.stderr)
         result = subprocess.call([str(exe), "--path", str(host), "res://Next/NextWorkbench.tscn",
                                   "--", f"--game-root={session.game}", f"--next-media={media}",
                                   f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
                                   "--next-h07-live-preview", "--next-scroll", f"--next-n01-checkpoint-root={checkpoints}"],
-                                 cwd=host, env={**session.env, "ERATW_N01_LOCAL_LARGE_PACK": "384"})
+                                 cwd=host, env=env)
         if result == 0:
             session.publish()
         return result

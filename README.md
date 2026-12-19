@@ -4,33 +4,49 @@
 
 我们希望承接「画蛇又添足」生态，而不是让社区从零重写内容：保留 ERB／ERH／CSV 的兼容路径，提供现代地图、对话、立绘和演出，以及可独立使用的口上创作工具。
 
-> 本页区分主线和开发分支。主线提供[产品设计](docs/product/README.md)、研究记录和管理工具；原生联调、Godot 工作台和作者工具的复现入口见[候选接续手册](docs/product/CANDIDATES.md)。原型验证不等于完整兼容或发版。
+## Windows x64 试玩版
 
-> 当前开发分支已提供可构建的 Godot 联调客户端、固定 gEmuera 的真实 ERB 接入、作者工具与真实预览闭环。**这是经过实跑的集成原型，不是完整画蛇又添足移植或正式发行版。** 已验证范围、运行方法和仍阻塞的验收见 [基础框架状态](docs/FOUNDATION_STATUS.md)。
+**[下载 v0.1.0-beta.1 试玩包（约 1.09 GB）](https://github.com/EraTw-Next/EraTW-Next/releases/download/v0.1.0-beta.1/EraTW-Next-v0.1.0-beta.1-win-x64.zip)** · [预发行说明](https://github.com/EraTw-Next/EraTW-Next/releases/tag/v0.1.0-beta.1)
+
+请在 Windows 10/11 x64 上完整解压到新的可写目录，双击 `EraTW-Next.exe`。不要单独移动 EXE 或覆盖旧目录。无需 Git、开发 SDK 或模型密钥。GitHub 的 Source code 压缩包不含试玩运行环境。
+
+- **已验证**：从仓库出发，点击绘卷可直达参道。首日路线还覆盖相遇、对话、保存、同一时间地点的选项恢复和跨日。打开日志时回车不会推进剧情，自动阅读暂停；读档前发出的建议即使迟到也不会生效。
+- **未验证**：测试环境曾出现 WASAPI 初始化失败，未确认实际出声；本次路线不覆盖所有剧情、地点或在线模型。
+
+## 开发版：绘卷设置与可选 AI
+
+以下入口在 `dev` 源码中，不在上面的 Beta 1 压缩包里。
+
+- 绘卷右上角齿轮打开「画面、阅读、控制、声音、AI 连接、委托与记忆」。挂载启动时，Windows 阅读、主题与声音偏好保存在 `%LOCALAPPDATA%\EraTW-Next\preferences`，不依赖临时游戏目录。手动槽显示写入时间；有备份时可用「读取上一版」，不会覆盖当前槽。
+- 默认离线。若需要联网，填入兼容 Chat Completions 的完整 HTTPS 端点（本机回环可用 HTTP）、模型和可选会话密钥，设次数上限后启用。连接测试也会消耗一次。密钥与外发授权不随存档保存。没有接入服务时，✧ 仍可做本地排序。
+- 通过「意图」输入发言，只有开启私密发言授权才发送给模型。`/` 检索仍离线，原生问题用「提交答案」。角色闲聊与游戏事实分开。行动名与记忆外发分别授权；切换角色后，记忆外发需要重新开启。计划每步都须玩家确认，原生未核实的行动仅供参考。当前 v17 挂载版没有可信 NPC 决策声明，**未接通 NPC 自主行动**。
+- 「委托与记忆」默认不记录。开启后，同一存档分支总共保留最近 40 轮简短对话，查看和使用时按角色分开。保存和读取前都要开启「随手动档保留」才会关联记忆。私人摘要另存为本机明文，不要分享偏好目录。读滚动档、上一版或其他不匹配的档案时不载入这些摘要。
+- 原文显示完毕并滚至页首后，可在 AI 连接页预览将要发送的短片段，点「手动丰富这一段」才会发送。附注不替换原文；仅能个人认可并保存一条，人物及版本化来源完全匹配时可手动离线复用。
+- 作者可用 `python -m tools.ai author-batch --help` 查看本地批量制稿和单条退修格式。只有明确允许复用的空缺或稀疏槽位可制稿；未提供预制稿时默认只预览。联网制稿需另配供应商与共享预算，草稿不自动批准、不直接改写 ERB。
+
+## 分支和版本
+
+- `dev` 是唯一长期开发分支，日常开发从这里接续。`main` 是发布主线。
+- [PR #159](https://github.com/EraTw-Next/EraTW-Next/pull/159) 已合入 `main` 并同步到 `dev`。复现试玩版请使用 [v0.1.0-beta.1 源码](https://github.com/EraTw-Next/EraTW-Next/tree/v0.1.0-beta.1)（合并提交 `7e658c4`），不要依赖临时集成分支。
+- `feat/T17-admission-main` 为 [PR #243](https://github.com/EraTw-Next/EraTW-Next/pull/243) 保留，不作为日常开发入口。
 
 ## 从这里开始
 
-- **运行或接手原型**：[实际运行与验证](docs/FOUNDATION_STATUS.md) → [接入 Plan](docs/plans/NATIVE_INTEGRATION.md) → [代码复核与证据](docs/reports/FOUNDATION_INTEGRATION_REVIEW.md)。
+- **运行或接手原型**：[实际运行与验证](docs/FOUNDATION_STATUS.md) → [接入计划](docs/plans/NATIVE_INTEGRATION.md) → [代码复核与证据](docs/reports/FOUNDATION_INTEGRATION_REVIEW.md)。
 - **想加入开发**：[新人入口](docs/ONBOARDING.md) → [工作卡与依赖](docs/product/WORK.md) → [协作 SOP](docs/COLLABORATION_SOP.md) → [测试治理](docs/TESTING_GOVERNANCE.md)（先定最低证据和共享硬上限，验够即停）。
-- **想了解方向**：[项目定位](docs/PROJECT_CHARTER.md) → [全周期总案](docs/product/README.md) → [实施计划](docs/IMPLEMENTATION_PLAN.md)。
+- **想了解方向**：[项目定位](docs/PROJECT_CHARTER.md) → [架构建议](docs/ARCHITECTURE.md) → [全周期总案](docs/product/README.md) → [实施计划](docs/IMPLEMENTATION_PLAN.md)。
 - **主要靠 AI 编程**：[AI 协作指南](docs/AI_WORKFLOW.md)；仓库内置六个轻量 Skill，支持按文件读取，不要求购买某一模型。
 - **负责维护与招募**：[维护者手册](docs/MAINTAINER_GUIDE.md) → [路线图](docs/ROADMAP.md) → [全部文档](docs/README.md)。
 
-[GitHub Issues](https://github.com/EraTw-Next/EraTW-Next/issues) 是任务、认领和交接的唯一实时记录。聊天讨论的结论要回填 Issue／PR；无需大家同时在线。
-
-## 接手已有工作
-
-先查[既有移植与组合顺序](docs/product/BASELINE.md)，用[验收手册](docs/product/VERIFY.md)核对目标版本和未覆盖项；不要从主线缺少某个目录推断需要重做整个模块。
-
-**4.910／CH2024.01** 是历史样本，不代表目标发行基准。沙盒首次副本截断，后续完整副本已做只读核查；可读取不代表已获素材使用或再分发许可。见[材料审计](docs/research/SOURCE_AUDIT.md)。
-
 ## 开发和验证怎么做
 
-1. 在已有 Issue 查认领、基线和改动范围，从最新适用基线建自己的任务分支。接手候选时先确认入口在哪棵树。
-2. 在原 Issue／PR 写清验收结果。**同因口上成批修，复用现有 CI、Lean 和相关结果，只补尚未覆盖的行为。** 不把逐件实机、宿主回编或多轮联审当常规步骤。
-3. 核对 diff 后提 PR，说明实际命令或复用的证据，以及未验证项。仓库的必需 CI 和人工审批照旧。
+接手已有工作时，先查[既有移植与组合顺序](docs/product/BASELINE.md)，用[验收手册](docs/product/VERIFY.md)核对目标版本和未覆盖项。
 
-只改文档时，从仓库根目录用 Python 3.11+ 运行 `python tools/check_repo.py`（Windows 可用 `py -3 tools/check_repo.py`）。改到管理工具再选定向单测。管理检查通过不代表游戏跑过；运行时按所选候选的入口验证。
+1. 在 [GitHub Issues](https://github.com/EraTw-Next/EraTW-Next/issues) 确认认领与改动范围。日常开发从 `dev` 接续；复现旧候选时，先按[候选接续手册](docs/product/CANDIDATES.md)核对提交和入口。
+2. 在原 Issue／PR 写清验收结果。**同因口上成批修，复用现有 CI、Lean 和相关结果，只补尚未覆盖的行为。** 不把逐件实机、宿主回编或多轮联审当常规步骤。
+3. 核对差分后提交审查，说明实际命令或复用的证据，以及未验证项。仓库的必需 CI 和人工审批照旧。
+
+只改文档时，从仓库根目录用 Python 3.11+ 运行 `python tools/check_repo.py`（Windows 可用 `py -3 tools/check_repo.py`）。文档检查不能代替游戏实测。历史样本 **4.910／CH2024.01** 的识别信息见[材料审计](docs/research/SOURCE_AUDIT.md)，不代表试玩版的兼容范围。
 
 ## 许可与素材
 

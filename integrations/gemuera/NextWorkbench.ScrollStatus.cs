@@ -237,6 +237,7 @@ public partial class NextWorkbench
             }
             BindFloating(_notice, header, grip, new Vector2(410, 156), LayoutNotice);
             LayoutNotice();
+            BuildAiPlanStrip();
         }
 
         private void SyncStatusTools(NativeFrame frame)

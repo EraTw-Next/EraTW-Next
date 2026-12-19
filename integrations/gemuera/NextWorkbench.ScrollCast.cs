@@ -40,10 +40,12 @@ public partial class NextWorkbench
         {
             if (_focusPerson != actor)
             {
-                CancelBetaAdvice();
+                CancelAiDialogue();
+                _aiCarry = false;
                 _suggestions = null;
                 _focusPerson = actor;
                 if (!_cast.ContainsValue(actor)) BindCast(_frame);
+                RefreshAiConnectionPage();
                 ApplyStageLight();
                 FillSides();
                 Refresh();
@@ -111,6 +113,12 @@ public partial class NextWorkbench
                 ?? lead ?? _cast.Values.FirstOrDefault();
             if (_focusPerson is not null && _focusPerson.Index != focus?.Index) CancelBetaAdvice();
             _focusPerson = focus;
+            if (_aiCarry && (_recallConsentActor is null || MemoryActor(frame) != _recallConsentActor))
+            {
+                _aiCarry = false;
+                CancelAiDialogue();
+                RefreshAiConnectionPage();
+            }
         }
 
         private void ApplyStageLight()

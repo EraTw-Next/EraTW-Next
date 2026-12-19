@@ -118,6 +118,8 @@ public partial class NextWorkbench : Control
         const string mediaPrefix = "--next-media=";
         if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(mediaPrefix, StringComparison.Ordinal)) is { } mediaArg)
             ConfigureMedia(mediaArg[mediaPrefix.Length..]);
+        else if (System.IO.Directory.Exists(GensokyoArtRoot))
+            ConfigureMedia(GensokyoArtRoot);
         BuildSceneToolbar(layout);
         BuildCheckpointPanel(_sceneToolbar);
         BuildInfoPanels(_sceneToolbar);
@@ -380,6 +382,7 @@ public partial class NextWorkbench : Control
             PumpBackdrop();
             PumpOfflineReview();
             SyncScrollView();
+            TickNpcPlan(_shown);
             RenderStage();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)

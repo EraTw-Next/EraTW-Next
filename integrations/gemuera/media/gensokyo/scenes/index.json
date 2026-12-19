@@ -1,0 +1,197 @@
+{
+  "backgrounds": [
+    {
+      "file": "scenes/iconic/bg_01_hakurei_shrine_day.jpg",
+      "label": "幻想乡 · 00 博丽神社境内 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_01_hakurei_shrine_dusk.jpg",
+      "label": "幻想乡 · 00 博丽神社境内 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_01_hakurei_shrine_night.jpg",
+      "label": "幻想乡 · 00 博丽神社境内 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_02_myouren_temple_day.jpg",
+      "label": "幻想乡 · 01 命莲寺境内 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_02_myouren_temple_dusk.jpg",
+      "label": "幻想乡 · 01 命莲寺境内 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_02_myouren_temple_night.jpg",
+      "label": "幻想乡 · 01 命莲寺境内 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_03_human_village_plaza_day.jpg",
+      "label": "幻想乡 · 02 人间之里广场 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_03_human_village_plaza_dusk.jpg",
+      "label": "幻想乡 · 02 人间之里广场 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_03_human_village_plaza_night.jpg",
+      "label": "幻想乡 · 02 人间之里广场 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_04_misty_lake_day.jpg",
+      "label": "幻想乡 · 03 雾之湖畔 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_04_misty_lake_dusk.jpg",
+      "label": "幻想乡 · 03 雾之湖畔 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_04_misty_lake_night.jpg",
+      "label": "幻想乡 · 03 雾之湖畔 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_05_sdm_gate_day.jpg",
+      "label": "幻想乡 · 03 红魔馆正门 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_05_sdm_gate_dusk.jpg",
+      "label": "幻想乡 · 03 红魔馆正门 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_05_sdm_gate_night.jpg",
+      "label": "幻想乡 · 03 红魔馆正门 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_06_sdm_library_day.jpg",
+      "label": "幻想乡 · 03 红魔馆大图书馆 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_06_sdm_library_dusk.jpg",
+      "label": "幻想乡 · 03 红魔馆大图书馆 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_06_sdm_library_night.jpg",
+      "label": "幻想乡 · 03 红魔馆大图书馆 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_07_eientei_bamboo_day.jpg",
+      "label": "幻想乡 · 04 迷途竹林与永远亭 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_07_eientei_bamboo_dusk.jpg",
+      "label": "幻想乡 · 04 迷途竹林与永远亭 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_07_eientei_bamboo_night.jpg",
+      "label": "幻想乡 · 04 迷途竹林与永远亭 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_08_forest_of_magic_day.jpg",
+      "label": "幻想乡 · 05 魔法之森与雾雨魔法店 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_08_forest_of_magic_dusk.jpg",
+      "label": "幻想乡 · 05 魔法之森与雾雨魔法店 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_08_forest_of_magic_night.jpg",
+      "label": "幻想乡 · 05 魔法之森与雾雨魔法店 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_09_hakugyokurou_day.jpg",
+      "label": "幻想乡 · 06 冥界白玉楼与西行妖 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_09_hakugyokurou_dusk.jpg",
+      "label": "幻想乡 · 06 冥界白玉楼与西行妖 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_09_hakugyokurou_night.jpg",
+      "label": "幻想乡 · 06 冥界白玉楼与西行妖 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_10_moriya_shrine_day.jpg",
+      "label": "幻想乡 · 08 妖怪之山山顶～守矢神社 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_10_moriya_shrine_dusk.jpg",
+      "label": "幻想乡 · 08 妖怪之山山顶～守矢神社 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_10_moriya_shrine_night.jpg",
+      "label": "幻想乡 · 08 妖怪之山山顶～守矢神社 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_11_chireiden_underworld_day.jpg",
+      "label": "幻想乡 · 09 地底旧都与地灵殿 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_11_chireiden_underworld_dusk.jpg",
+      "label": "幻想乡 · 09 地底旧都与地灵殿 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_11_chireiden_underworld_night.jpg",
+      "label": "幻想乡 · 09 地底旧都与地灵殿 · 夜间"
+    },
+    {
+      "file": "scenes/iconic/bg_12_lunar_capital_day.jpg",
+      "label": "幻想乡 · 10 月之都与静海 · 白天"
+    },
+    {
+      "file": "scenes/iconic/bg_12_lunar_capital_dusk.jpg",
+      "label": "幻想乡 · 10 月之都与静海 · 黄昏"
+    },
+    {
+      "file": "scenes/iconic/bg_12_lunar_capital_night.jpg",
+      "label": "幻想乡 · 10 月之都与静海 · 夜间"
+    },
+    {
+      "file": "scenes/generic/generic_01_japanese_room_day.jpg",
+      "label": "幻想乡 · 通用 通用和室房间 · 白天"
+    },
+    {
+      "file": "scenes/generic/generic_01_japanese_room_dusk.jpg",
+      "label": "幻想乡 · 通用 通用和室房间 · 黄昏"
+    },
+    {
+      "file": "scenes/generic/generic_01_japanese_room_night.jpg",
+      "label": "幻想乡 · 通用 通用和室房间 · 夜间"
+    },
+    {
+      "file": "scenes/generic/generic_02_western_room_day.jpg",
+      "label": "幻想乡 · 通用 通用欧式洋馆房间 · 白天"
+    },
+    {
+      "file": "scenes/generic/generic_02_western_room_dusk.jpg",
+      "label": "幻想乡 · 通用 通用欧式洋馆房间 · 黄昏"
+    },
+    {
+      "file": "scenes/generic/generic_02_western_room_night.jpg",
+      "label": "幻想乡 · 通用 通用欧式洋馆房间 · 夜间"
+    },
+    {
+      "file": "scenes/generic/generic_03_japanese_corridor_day.jpg",
+      "label": "幻想乡 · 通用 通用和风走廊与缘侧 · 白天"
+    },
+    {
+      "file": "scenes/generic/generic_03_japanese_corridor_dusk.jpg",
+      "label": "幻想乡 · 通用 通用和风走廊与缘侧 · 黄昏"
+    },
+    {
+      "file": "scenes/generic/generic_03_japanese_corridor_night.jpg",
+      "label": "幻想乡 · 通用 通用和风走廊与缘侧 · 夜间"
+    },
+    {
+      "file": "scenes/generic/generic_04_forest_mountain_path_day.jpg",
+      "label": "幻想乡 · 通用 通用林间山道 · 白天"
+    },
+    {
+      "file": "scenes/generic/generic_04_forest_mountain_path_dusk.jpg",
+      "label": "幻想乡 · 通用 通用林间山道 · 黄昏"
+    },
+    {
+      "file": "scenes/generic/generic_04_forest_mountain_path_night.jpg",
+      "label": "幻想乡 · 通用 通用林间山道 · 夜间"
+    }
+  ],
+  "scenes": {}
+}

@@ -1,0 +1,196 @@
+#nullable enable
+using System;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private sealed partial class ScrollView
+    {
+        private readonly Button[] _settingTabs = new Button[6];
+        private readonly Control[] _settingPages = new Control[6];
+        private int _settingIndex;
+        private Label _pageTitle = null!, _pageHint = null!, _typeSample = null!, _levelCaption = null!;
+        private Button _fullScreen = null!, _tabShortcut = null!, _rightClick = null!, _muteMaster = null!;
+        private Button _scrollPace = null!, _readFont = null!;
+        private bool _useTab = true, _useRightClick = true, _sansReading;
+        private int _autoPace = 30;
+        private static readonly string[] PageTitles = ["画面", "阅读", "控制", "声音", "AI 连接", "委托与记忆"];
+        private static readonly string[] PageHints = [
+            "主题随选随换。试放只影响舞台，不会改变游戏。",
+            "示例随字号与字体更新，原文和游戏进度不变。",
+            "即使关掉快捷键，仍可用「意图」按钮与 Esc。",
+            "仅调整游戏主声道，不修改系统音量。",
+            "默认离线。连通服务不等于授权外发发言。",
+            "一次只确认一步。记忆是对话参考，不是已发生的事件。"
+        ];
+
+        private void BuildScrollSettings()
+        {
+            _settings = CreateChrome(_veil, 364, 192, 1192, 696, out _);
+            _settings.Name = "BetaSettings";
+            AddLabel(_settings, "设  置", 42, 24, 178, 52, 32, _accentLabels);
+            _pageTitle = AddLabel(_settings, "", 278, 28, 578, 46, 28, _inkLabels);
+            KeyButton(_settings, "关闭", 1056, 26, 100, 44, CloseOverlay, 20);
+            AddRule(_settings, 34, 88, 1124);
+            AddRule(_settings, 236, 112, 1, 454);
+            for (int i = 0; i < PageTitles.Length; ++i)
+            {
+                int page = i;
+                var tab = _settingTabs[i] = KeyButton(_settings, PageTitles[i], 34, 120 + 71*i, 174, 52,
+                    () => SelectSettingsPage(page), 21);
+                tab.Name = $"SettingsTab{i}";
+                _settingPages[i] = At(_settings, new Control { Visible = false, MouseFilter = MouseFilterEnum.Stop },
+                    278, 126, 860, 424);
+            }
+            BuildDisplayPage(_settingPages[0]);
+            BuildReadingPage(_settingPages[1]);
+            BuildControlsPage(_settingPages[2]);
+            BuildSoundPage(_settingPages[3]);
+            BuildAiConnectionPage(_settingPages[4]);
+            BuildAiNarration(At(_settingPages[4], new Control(), 0, 328, 860, 96));
+            BuildAiPlanPage(_settingPages[5]);
+            AddRule(_settingPages[5], 0, 269, 856);
+            BuildAiMemoryPage(At(_settingPages[5], new Control(), 0, 284, 860, 138));
+            _pageHint = AddLabel(_settings, "", 278, 555, 860, 32, 18, _mutedLabels);
+            AddRule(_settings, 34, 600, 1124);
+            AddLabel(_settings, "Ctrl + ← / →   切换页面", 40, 621, 302, 48, 18, _mutedLabels, true);
+            KeyButton(_settings, "Mod 外观", 547, 621, 153, 46, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
+            _checkpointSettings = KeyButton(_settings, "存读档", 714, 621, 140, 46, OpenGallery);
+            KeyButton(_settings, "兼容模式  ·  原生全视图", 872, 621, 278, 46, () => {
+                CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative, true); _owner.SyncScrollView();
+            });
+        }
+
+        private void SelectSettingsPage(int page)
+        {
+            _settingIndex = (page + _settingPages.Length) % _settingPages.Length;
+            for (int i = 0; i < _settingPages.Length; i++) _settingPages[i].Visible = _settingIndex == i;
+            _pageTitle.Text = PageTitles[_settingIndex];
+            _pageHint.Text = PageHints[_settingIndex];
+            _settingTabs[_settingIndex].GrabFocus();
+            if (_settingIndex == 4) RefreshAiConnectionPage();
+            if (_settingIndex == 5) { RefreshAiPlanPage(); RefreshAiMemoryPage(); }
+            Refresh();
+        }
+
+        private void BuildDisplayPage(Control page)
+        {
+            AddLabel(page, "绘卷主题", 0, 0, 450, 38, 21, _accentLabels);
+            for (int i = 0; i < BetaThemes.Length; ++i)
+            {
+                int index = i;
+                var key = KeyButton(page, BetaThemes[i].Name, i * 217, 48, 204, 55,
+                    () => ApplyScrollPreferences(index), 22);
+                key.Name = BetaThemes[i].Id;
+            }
+            AddRule(page, 0, 133, 854);
+            _fullScreen = KeyButton(page, "全屏", 0, 163, 204, 46, () => {
+                var window = GetWindow();
+                window.Mode = IsFullscreen() ? Window.ModeEnum.Windowed : Window.ModeEnum.Fullscreen;
+                RefreshSettingsLabels();
+            });
+            _motion = KeyButton(page, "减少动态", 217, 163, 204, 46, () => {
+                _still = !_still; ApplyScrollPreferences(_themeIndex);
+            });
+            AddLabel(page, "全屏仅本次生效，减少动态可抑制震屏。", 442, 163, 412, 46, 18, _mutedLabels);
+            AddRule(page, 0, 244, 854);
+            AddLabel(page, "临时演出预览", 0, 267, 420, 40, 21, _accentLabels);
+            string[] effects = ["gloom_filter", "vignette_pulse", "blood_splash", "screen_shake", "clear"];
+            string[] titles = ["阴沉", "心跳", "冲击", "震屏", "清空演出"];
+            for (int i = 0; i < effects.Length; ++i)
+            {
+                string effect = effects[i];
+                var key = KeyButton(page, titles[i], i * 173, 320, 160, 50, () => PlayBetaEffect(effect));
+                key.Name = effect;
+            }
+        }
+
+        private bool IsFullscreen() => GetWindow().Mode is Window.ModeEnum.Fullscreen or Window.ModeEnum.ExclusiveFullscreen;
+
+        private void BuildReadingPage(Control page)
+        {
+            _typeSample = AddLabel(page, "暮色渐深，参道尽头亮起了灯。", 0, 8, 854, 108, 24, _inkLabels);
+            AddRule(page, 0, 125, 854);
+            KeyButton(page, "－", 0, 154, 54, 46, () => ChangeSize(-1));
+            _size = KeyButton(page, "字号", 62, 154, 168, 46, () => ChangeSize(21 - _type));
+            KeyButton(page, "＋", 238, 154, 54, 46, () => ChangeSize(1));
+            _readFont = KeyButton(page, "字体", 314, 154, 215, 46, () => {
+                _sansReading = !_sansReading; ApplyScrollPreferences(_themeIndex);
+            });
+            _speed = KeyButton(page, "速度", 548, 154, 300, 46, () => {
+                _rate = _rate switch { 18 => 36, 36 => 72, 72 => 0, _ => 18 };
+                if (_rate == 0) RevealPassage();
+                ApplyScrollPreferences(_themeIndex);
+            });
+            _scrollPace = KeyButton(page, "自动滚动", 0, 237, 292, 46, () => {
+                _autoPace = _autoPace switch { 15 => 30, 30 => 60, _ => 15 };
+                ApplyScrollPreferences(_themeIndex);
+            });
+            AddLabel(page, "自动模式只滚动当前页，不会自动作答。", 318, 237, 528, 46, 18, _mutedLabels);
+            KeyButton(page, "还原阅读设置", 0, 331, 200, 45, () => {
+                _type = 21; _rate = 36; _autoPace = 30; _sansReading = false;
+                ApplyScrollPreferences(_themeIndex);
+            });
+        }
+
+        private void BuildControlsPage(Control page)
+        {
+            _tabShortcut = KeyButton(page, "Tab 意图", 0, 6, 280, 48, () => {
+                _useTab = !_useTab; ApplyScrollPreferences(_themeIndex);
+            });
+            _rightClick = KeyButton(page, "右键收起", 0, 84, 280, 48, () => {
+                _useRightClick = !_useRightClick; ApplyScrollPreferences(_themeIndex);
+            });
+            AddLabel(page, "关闭后 Tab 只用于移动焦点。", 312, 6, 544, 48, 19, _mutedLabels);
+            AddLabel(page, "关闭后用 Esc 或浮层的关闭按钮返回。", 312, 84, 544, 48, 19, _mutedLabels);
+            AddRule(page, 0, 166, 854);
+            AddLabel(page, "阅读时", 0, 202, 240, 38, 21, _accentLabels);
+            AddLabel(page, "单击或回车：先瞬显，再翻页　　上滚：回看", 0, 256, 854, 38, 20, _inkLabels);
+            AddLabel(page, "输入时由编辑框接管按键。游戏答案与 AI 发言使用不同入口。", 0, 309, 854, 38, 19, _inkLabels);
+        }
+
+        private bool? _rememberedMute;
+
+        private void BuildSoundPage(Control page)
+        {
+            AddLabel(page, "主声道", 0, 8, 260, 42, 21, _accentLabels);
+            _levelCaption = AddLabel(page, "", 0, 68, 290, 66, 32, _inkLabels);
+            int bus = AudioServer.GetBusIndex("Master");
+            void Adjust(int amount)
+            {
+                int level = Math.Clamp(MasterLevel(bus) + amount, 0, 100);
+                AudioServer.SetBusVolumeDb(bus, level == 0 ? -80f : Mathf.LinearToDb(level / 100f));
+                ApplyScrollPreferences(_themeIndex);
+            }
+            var quieter = KeyButton(page, "音量 －", 284, 78, 153, 46, () => Adjust(-5));
+            var louder = KeyButton(page, "音量 ＋", 452, 78, 153, 46, () => Adjust(5));
+            _muteMaster = KeyButton(page, "静音", 620, 78, 221, 46, () => {
+                if (ReadGameMute() is not bool previous || !_owner.TrySetGameMute(!previous)) return;
+                _rememberedMute = !previous;
+                _audioKey.AccessibilityName = previous ? "静音" : "开声";
+                _audioKey.TooltipText = previous ? "声音已开启" : "声音已关闭";
+                ApplyScrollPreferences(_themeIndex);
+            });
+            quieter.Disabled = louder.Disabled = _muteMaster.Disabled = bus < 0;
+            AddRule(page, 0, 174, 854);
+            AddLabel(page, "这里保存主声道偏好。正文工具条上的静音开关只影响本次运行。", 0, 202, 850, 46, 19, _mutedLabels);
+        }
+
+        private static int MasterLevel(int bus) => Math.Clamp((int)Math.Round(Mathf.DbToLinear(AudioServer.GetBusVolumeDb(bus)) * 100), 0, 100);
+
+        private void RefreshSettingsLabels()
+        {
+            if (_fullScreen is null) return;
+            _fullScreen.Text = IsFullscreen() ? "切换至窗口" : "切换至全屏";
+            _tabShortcut.Text = "Tab 展开意图 · " + (_useTab ? "开" : "关");
+            _rightClick.Text = "右键收起 · " + (_useRightClick ? "开" : "关");
+            _readFont.Text = _sansReading ? "字体 · 黑体" : "字体 · 宋体";
+            _scrollPace.Text = $"自动滚动 · {_autoPace} 像素 / 秒";
+            _typeSample.AddThemeFontOverride("font", _sansReading ? _sans : _song);
+            _typeSample.AddThemeFontSizeOverride("font_size", _type);
+            int bus = AudioServer.GetBusIndex("Master");
+            _levelCaption.Text = bus < 0 ? "无主声道" : $"音量  {MasterLevel(bus)}%";
+            _muteMaster.Text = ReadGameMute() == true ? "解除静音" : "静音";
+        }
+    }
+}

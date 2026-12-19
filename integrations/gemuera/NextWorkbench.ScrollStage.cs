@@ -170,6 +170,9 @@ public partial class NextWorkbench
             BindOptions(frame);
             ResetReading(speaker, raw);
             SyncStatusTools(frame);
+            ObserveAiMemory(frame);
+            ObserveAiPlan(frame);
+            ObserveAiNarration(frame);
             FillSides(); Refresh();
             if (IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus()))) FocusWait();
         }
@@ -211,11 +214,11 @@ public partial class NextWorkbench
             foreach (var l in _mutedLabels) l.AddThemeColorOverride("font_color", p.Muted);
             foreach (var b in _buttons.Concat(_rows).Concat(_items))
             {
-                bool marked = b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
+                bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
                     b == _auto && BetaAutoEnabled || b == _agent && _suggestions is { Length: > 0 };
                 StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
             }
-            foreach (var input in new[] { _answer, DialogueInput })
+            foreach (var input in new[] { _answer, DialogueInput, _aiUrl, _aiModel, _aiSecret, _aiLimit })
             {
                 input.AddThemeStyleboxOverride("normal", Box(p.InputBg, p.InputBorder, 1, token.Radius, 12));
                 input.AddThemeStyleboxOverride("read_only", Box(p.InputBg, p.InputBorder, 1, token.Radius, 12));
@@ -226,8 +229,11 @@ public partial class NextWorkbench
                 input.AddThemeColorOverride("caret_color", p.Ink);
             }
             Speaker.AddThemeColorOverride("font_color", p.SpeakerInk);
+            RefreshSettingsLabels();
+            var readingFont = _sansReading ? _sans : _song;
+            Passage.AddThemeFontOverride("normal_font", readingFont);
             Passage.AddThemeFontSizeOverride("normal_font_size", _type);
-            Passage.AddThemeConstantOverride("line_separation", Mathf.RoundToInt(_type * 1.65f - _song.GetHeight(_type)));
+            Passage.AddThemeConstantOverride("line_separation", Mathf.RoundToInt(_type * 1.65f - readingFont.GetHeight(_type)));
             foreach (var body in new[] { Passage, _noticeBody, _reportText, _profileText })
                 body.AddThemeColorOverride("default_color", p.Ink);
             _noticeBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
