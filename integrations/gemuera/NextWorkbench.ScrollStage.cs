@@ -153,6 +153,7 @@ public partial class NextWorkbench
                 PlayBetaEffect("clear");
                 _message.Hide();
                 _focusPerson = null;
+                _manualAnswerExpanded = false;
                 if (_answer.HasImeText()) _answer.CancelIme();
                 if (DialogueInput.HasImeText()) DialogueInput.CancelIme();
                 _answer.Clear(); DialogueInput.Clear(); _localWords = "";
@@ -189,21 +190,36 @@ public partial class NextWorkbench
             _motion.Text = _still ? "减少动态 · 开" : "减少动态 · 关";
             _speed.Text = _rate == 0 ? "正文 · 瞬显" : $"正文 · 每秒 {_rate} 字";
             Paper.SetScene(_locale, _emblem);
-            Paper.UseScrim(p.AccentBar);
+            Paper.UseScrim(p.AccentBar, p.AccentText, p.ChromeInner, p.ChromeShadow);
             Paper.SetLook(_night, _still, Speaker.Visible);
+            if (_scrimRect?.Material is ShaderMaterial scrimMat)
+            {
+                var sCol = new Color(token.ScrimRgb);
+                var aCol = new Color(token.Secondary);
+                scrimMat.SetShaderParameter("scrim_rgb", new Vector3(sCol.R, sCol.G, sCol.B));
+                scrimMat.SetShaderParameter("accent_rgb", new Vector3(aCol.R, aCol.G, aCol.B));
+                scrimMat.SetShaderParameter("pattern_mode", token.Pattern);
+                scrimMat.SetShaderParameter("panel_size", _scrimRect.Size);
+            }
             TintAtlas();
-            var style = Box(p.ChromeBg, p.ChromeBorder, token.Width, token.Radius, 0, 0);
+            // 保留 StyleBoxFlat 与真实 BgColor.A，确保 HudSnapshot().opacity 等测试探针兼容
+            var style = Box(p.ChromeBg, p.ChromeBorder, token.Width, token.Radius, 0, 0, p.ChromeShadow, 8);
             foreach (var panel in new[] { _left, _right, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report, _notice, _intent })
             {
                 panel.AddThemeStyleboxOverride("panel", style);
+                ApplyReliefChrome(panel, p, token);
                 panel.GetChild<Control>(0).QueueRedraw();
             }
-            var island = Box(p.ChromeBg, p.ChromeBorder, 0, token.Radius, 0, 0);
+            var island = Box(p.ChromeBg, p.ChromeBorder, 0, token.Radius, 0, 0, p.ChromeShadow, 6);
             island.BorderColor = p.ChromeBorder;
             island.BorderWidthBottom = token.Width;
             _locPanel.AddThemeStyleboxOverride("panel", island);
             _topPanel.AddThemeStyleboxOverride("panel", island);
-            _message.AddThemeStyleboxOverride("normal", Box(new Color(p.ChromeBg, .95f), radius: token.Radius));
+            ApplyReliefChrome(_locPanel, p, token);
+            ApplyReliefChrome(_topPanel, p, token);
+            _locDeco.QueueRedraw();
+            _topDeco.QueueRedraw();
+            _message.AddThemeStyleboxOverride("normal", Box(new Color(p.ChromeBg, .95f), p.ChromeBorder, 1, token.Radius, 12, 6, p.ChromeShadow, 6));
             _message.AddThemeColorOverride("font_color", p.Ink);
             foreach (var r in _rules) r.Color = p.Rule;
             foreach (var l in _inkLabels) l.AddThemeColorOverride("font_color", p.Ink);
@@ -212,13 +228,17 @@ public partial class NextWorkbench
             foreach (var b in _buttons.Concat(_rows).Concat(_items))
             {
                 bool marked = b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
-                    b == _auto && BetaAutoEnabled || b == _agent && _suggestions is { Length: > 0 };
+                    b == _auto && BetaAutoEnabled || b == _agent && _suggestions is { Length: > 0 } ||
+                    b == _answerToggle && _manualAnswerExpanded;
                 StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
             }
             foreach (var input in new[] { _answer, DialogueInput })
             {
-                input.AddThemeStyleboxOverride("normal", Box(p.InputBg, p.InputBorder, 1, token.Radius, 12));
-                input.AddThemeStyleboxOverride("read_only", Box(p.InputBg, p.InputBorder, 1, token.Radius, 12));
+                var inputNormal = Box(p.InputBg, p.InputBorder, 1, token.Radius, 12);
+                inputNormal.BorderWidthTop = 2;
+                inputNormal.BorderColor = p.ChromeShadow;
+                input.AddThemeStyleboxOverride("normal", inputNormal);
+                input.AddThemeStyleboxOverride("read_only", inputNormal);
                 input.AddThemeStyleboxOverride("focus", Box(p.InputBg, p.FocusBorder, 1, token.Radius, 12));
                 input.AddThemeColorOverride("font_color", p.Ink);
                 input.AddThemeColorOverride("font_uneditable_color", p.Muted);
@@ -232,7 +252,8 @@ public partial class NextWorkbench
                 body.AddThemeColorOverride("default_color", p.Ink);
             _noticeBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             TintProfile();
-            _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder, token.Radius);
+            _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder,
+                p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);
         }
     }
 }
