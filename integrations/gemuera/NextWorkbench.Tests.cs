@@ -164,7 +164,7 @@ public partial class NextWorkbench
         AssertNative(FindChild("InlineNativeToggle", true, false) is Button,
             "Reading shell lacks inline native interaction.");
         var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
-        var sizeControl = (Button)FindChild("ReadingSize", true, false)!;
+        var details = (Button)_toolbarShell.FindChild("DiagnosticsToggle", true, false)!;
         frame = await Act(frame, "82", "NEXT_INLINE_WAIT");
         AssertNative(frame.InputType == "EnterKey", "Fixture did not enter native keyboard wait.");
         await WaitForPresentationAsync(frame);
@@ -175,11 +175,17 @@ public partial class NextWorkbench
             !_viewport.GuiDisableInput && _send.Disabled, "Inline native did not isolate modern game controls.");
         AssertNative(NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
             "Opening the inline surface leaked Enter to the VM.");
-        sizeControl.GrabFocus();
+        bool before = _diagnostics.Visible;
+        details.GrabFocus();
+        PushEnter();
+        AssertNative(details.HasFocus() && _diagnostics.Visible != before && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Modern toolbar Enter reached the VM or missed Diagnostics.");
         PushEnter();
         await ResizeReadingFixtureAsync(new Vector2I(720, 600));
-        AssertNative(sizeControl.HasFocus() && NextBridge.Latest?.Receipt == frame.Receipt,
-            "Modern toolbar Enter leaked to the embedded surface.");
+        AssertNative(details.HasFocus() && _diagnostics.Visible == before &&
+            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.Receipt == frame.Receipt,
+            "Modern toolbar Enter did not restore Diagnostics or leaked to the embedded surface.");
         AssertNative(_native.GetGlobalRect().IsEqualApprox(_sceneStage.GetGlobalRect()),
             $"Native surface did not follow the resized stage: {_native.GetGlobalRect()} / {_sceneStage.GetGlobalRect()}");
         AssertNative(_native.GetChildCount() == 1 && ReferenceEquals(_viewport.GetChild(0), _nativeMain),
@@ -255,16 +261,20 @@ public partial class NextWorkbench
     private async Task<NativeFrame> TestNativePointerAsync(NativeFrame frame)
     {
         var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
-        var type = (Button)FindChild("ReadingSize", true, false)!;
+        var details = (Button)_toolbarShell.FindChild("DiagnosticsToggle", true, false)!;
         await WaitForPresentationAsync(frame);
         PushClick(toggle.GetGlobalRect().GetCenter());
         await ResizeReadingFixtureAsync(new Vector2I(720, 600));
         AssertNative(_native.IsVisibleInTree() && _modern.IsVisibleInTree(),
             "A routed click did not open inline native mode.");
-        bool sizeBefore = type.ButtonPressed;
-        PushClick(type.GetGlobalRect().GetCenter());
-        AssertNative(type.ButtonPressed != sizeBefore && NextBridge.Latest?.Receipt == frame.Receipt,
+        bool before = _diagnostics.Visible;
+        PushClick(details.GetGlobalRect().GetCenter());
+        AssertNative(_diagnostics.Visible != before && NextBridge.Latest?.Receipt == frame.Receipt,
             "A toolbar mouse click reached the VM or missed its own target.");
+        PushClick(details.GetGlobalRect().GetCenter());
+        AssertNative(_diagnostics.Visible == before && NextBridge.Latest?.SessionId == frame.SessionId &&
+            NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "A second toolbar click did not restore Diagnostics or consumed a VM decision.");
         // Ask the existing native renderer for the hit geometry. This works for
         // both its canvas-backed buttons and the optional control backend.
         // Only the ensuing root mouse event is allowed to submit the choice.

@@ -23,6 +23,10 @@ public partial class NextWorkbench
             Title = "阅读设置", OkButtonText = "应用", CancelButtonText = "取消"
         };
         AddChild(_readingDialog);
+        _readingDialog.VisibilityChanged += () =>
+        {
+            if (!_readingDialog.Visible && _readingSize.IsVisibleInTree()) _readingSize.GrabFocus();
+        };
         var controls = new VBoxContainer();
         _readingDialog.AddChild(controls);
         _readingPicker = AddReadingPicker(controls, "字号", ReadingSizes);

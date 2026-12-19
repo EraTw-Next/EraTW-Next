@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -37,7 +38,9 @@ class PlayerDemoSourceTests(unittest.TestCase):
 
     def test_native_launch_passes_explicit_npc_points(self):
         points = str(run_player.ROOT / "tests" / "test_player_demo_source.py")
-        args = ["run_player", "--upstream", str(run_player.ROOT), "--control", "endpoint.json",
+        # The launcher retains its host lock; keep it out of the source checkout.
+        upstream = self.enterContext(tempfile.TemporaryDirectory())
+        args = ["run_player", "--upstream", upstream, "--control", "endpoint.json",
                 "--watch", points, "--npc-points", points, "--trace-function", "SCENE",
                 "--route-map", points, "--stage-score", points]
         with patch("sys.argv", args), patch.object(run_player.shutil, "which", side_effect=lambda name: name), patch.object(

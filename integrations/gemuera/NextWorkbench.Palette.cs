@@ -131,6 +131,14 @@ public partial class NextWorkbench
         GetWindow().SizeChanged += ReflowAppearancePreview;
         var actions = new HBoxContainer();
         column.AddChild(actions);
+        // Keep the short-screen preview's editor width and row count unchanged.
+        var large = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
+        large.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
+        actions.AddChild(large);
+        _readingSize = new Button { Name = "PaletteReadingLayout", Text = "排版" };
+        _readingSize.Pressed += OpenReadingSize;
+        actions.AddChild(_readingSize);
+        actions.AddSpacer(false);
         _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
         _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null,
             TooltipText = "保存配色、阅读字体和动态偏好，下次打开时使用" };
@@ -142,7 +150,7 @@ public partial class NextWorkbench
         actions.AddChild(_paletteSave);
         actions.AddChild(cancel);
         _paletteTabOrder = [_themePaper, _themeNight, _motionToggle, _gameMute, _accentInput, _accentReset,
-            _fontSans, _fontSerif, _paletteApply, _paletteSave, cancel];
+            _fontSans, _fontSerif, large, _readingSize, _paletteApply, _paletteSave, cancel];
     }
 
     private void BuildCompactPreview(HBoxContainer body)
@@ -336,7 +344,7 @@ public partial class NextWorkbench
 
     public override void _Input(InputEvent @event)
     {
-        if (MediaPanelOpen) return;
+        if (MediaPanelOpen || _readingDialog is { Visible: true }) return;
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
         if (_scroll?.RouteBetaInput(@event) == true)
         {

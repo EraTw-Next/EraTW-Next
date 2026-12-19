@@ -88,17 +88,11 @@ public partial class NextWorkbench
         var readingTools = new HBoxContainer { Name = "ReadingTools" };
         readingTools.AddThemeConstantOverride("separation", 6);
         toolbar.AddChild(readingTools);
-        var type = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
-        type.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
-        readingTools.AddChild(type);
-        _readingSize = new Button { Text = "排版" };
-        _readingSize.Pressed += OpenReadingSize;
-        readingTools.AddChild(_readingSize);
+        if (MediaEnabled) BuildMediaPanel(readingTools);
         _historyOpen = new Button { Name = "HistoryOpen", Text = "历史" };
         _historyOpen.Pressed += ShowHistory;
         readingTools.AddChild(_historyOpen);
         BuildPaletteDrawer(layout, readingTools);
-        if (MediaEnabled) BuildMediaPanel(readingTools);
 
         toolbar.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
         var compatibility = new HBoxContainer { Name = "CompatibilityTools" };
@@ -116,7 +110,7 @@ public partial class NextWorkbench
                 SetSurfaceMode(SurfaceMode.FullNative, focusNative: true);
         };
         compatibility.AddChild(_viewToggle);
-        var details = new Button { Text = "诊断", Flat = true };
+        var details = new Button { Name = "DiagnosticsToggle", Text = "诊断", Flat = true };
         details.Pressed += () => _diagnostics.Visible = !_diagnostics.Visible;
         compatibility.AddChild(details);
 
