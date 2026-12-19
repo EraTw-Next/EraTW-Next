@@ -25,7 +25,7 @@ public partial class NextWorkbench
     private bool LiveRolesAvailable => _shown is { Ended: false, Kojo.Status: "observed" };
     private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
     private Label _authoredShopNote = null!;
-    private (Guid Session, string File)? _authoredShopSource;
+    private (Guid Session, string File, long MenuRequest, long? ReadingRequest)? _authoredShopSource;
     private VBoxContainer _diagnostics = null!;
     private HBoxContainer _sceneToolbar = null!;
     private Button _viewToggle = null!, _inlineToggle = null!;
@@ -358,17 +358,24 @@ public partial class NextWorkbench
     // Console state alone never identifies the built-in shop lifecycle.
     private bool ObserveAuthoredShopWait(NativeFrame? frame)
     {
-        if (frame is { Ended: false, RequestId: >= 0, FunctionName: "SHOW_SHOP", SourceFile: { Length: > 0 } file })
+        if (frame is { Ended: false, Error: null, RequestId: >= 0, FunctionName: "SHOW_SHOP", SourceFile: { Length: > 0 } file })
         {
-            var source = (frame.SessionId, file);
             if (frame.Choices.Any(choice => choice.Source is { Function: "SHOW_SHOP" } origin &&
                 origin.File == file && !string.IsNullOrWhiteSpace(choice.Label)))
             {
-                _authoredShopSource = source;
+                _authoredShopSource = (frame.SessionId, file, frame.RequestId, null);
                 return true;
             }
-            if (frame is { InputType: "EnterKey", Choices.Length: 0 } && _authoredShopSource == source)
+            if (frame is { InputType: "EnterKey", Choices.Length: 0 } &&
+                _authoredShopSource is { } shop && shop.Session == frame.SessionId && shop.File == file &&
+                (shop.ReadingRequest == frame.RequestId ||
+                 (shop.ReadingRequest is null && frame.RequestId != shop.MenuRequest &&
+                  frame.Receipt is { Outcome: "handled" } receipt &&
+                  receipt.SessionId == shop.Session && receipt.RequestId == shop.MenuRequest)))
+            {
+                _authoredShopSource = (shop.Session, shop.File, shop.MenuRequest, frame.RequestId);
                 return true;
+            }
         }
         _authoredShopSource = null;
         return false;
