@@ -1,49 +1,194 @@
 #nullable enable
+using System;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
 
 public partial class NextWorkbench
 {
-    private Button _checkpoints = null!, _saveCheckpoint = null!, _readCheckpoint = null!, _readAutomatic = null!;
-    private AcceptDialog _checkpointPanel = null!;
+    private sealed partial class GalleryBackdrop : Control
+    {
+        internal Control FirstFocus { get; set; } = null!;
+        internal Control LastFocus { get; set; } = null!;
+        public override void _Input(InputEvent e)
+        {
+            if (!Visible || !IsVisibleInTree() || e.IsEcho()) return;
+            if (IsReadingPanelCancel(e) || e is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true })
+            {
+                Hide();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            var viewport = GetViewport();
+            var focused = viewport.GuiGetFocusOwner();
+            if (focused is not null && !IsAncestorOf(focused)) focused = null;
+            if (e is InputEventKey { Keycode: Key.Tab } tab && !tab.CtrlPressed && !tab.AltPressed)
+            {
+                if (tab.Pressed)
+                {
+                    var next = tab.ShiftPressed ? focused?.FindPrevValidFocus() : focused?.FindNextValidFocus();
+                    if (next is not null && IsAncestorOf(next)) next.GrabFocus();
+                    else (tab.ShiftPressed ? LastFocus : FirstFocus).GrabFocus();
+                }
+                viewport.SetInputAsHandled();
+            }
+            else if (focused is null && e is InputEventKey or InputEventJoypadButton)
+                viewport.SetInputAsHandled();
+        }
+    }
+
+    private Button _checkpoints = null!, _saveCheckpoint = null!, _readCheckpoint = null!, _readAutomatic = null!, _galleryClose = null!;
+    private GalleryBackdrop _checkpointPanel = null!;
     private SpinBox _checkpointSlot = null!;
-    private Label _checkpointStatus = null!;
+    private Label _checkpointStatus = null!, _galleryHeading = null!, _galleryTitle = null!, _legacyLabel = null!;
     private Task<bool>? _checkpointAction;
     private bool _checkpointReading, _readingPrevious, _hasPrevious;
     private Button _readPrevious = null!;
     private readonly Button[] _manualSlots = new Button[100];
-    private PanelContainer _gallerySurface = null!;
-    private Label _galleryTitle = null!;
-    private Color? _galleryAccent;
+    private readonly Button[] _galleryPages = new Button[5];
+    private int _galleryPage;
+    private Panel _gallerySurface = null!;
+    private Control _galleryDeco = null!;
+    private ColorRect _galleryRule = null!, _galleryFooterRule = null!;
+    private (Color Panel, Color Accent, TouhouLocale Locale, int Cut, int Pattern)? _galleryStyleKey;
+    private Color _galleryFoil = new("#DFC08366"), _galleryHi = new("#FFF0CE52"), _galleryLo = new("#09040399"), _galleryAccentCol = new("#C93B2B");
+    private TouhouLocale _galleryLocale = TouhouLocale.Shrine;
     private int? _pendingSlot;
-
 
     private void BuildCheckpointPanel(HBoxContainer toolbar)
     {
         _checkpoints = new Button { Text = "存读档", Disabled = true, Visible = false };
         toolbar.AddChild(_checkpoints);
-        _checkpointPanel = new AcceptDialog { Name = "BetaGallery", Title = "等待点存档", OkButtonText = "关闭",
-            Exclusive = true, Transient = true };
+
+        _checkpointPanel = new GalleryBackdrop
+        {
+            Name = "BetaGallery",
+            Visible = false,
+            MouseFilter = MouseFilterEnum.Stop,
+            ZIndex = 120
+        };
+        _checkpointPanel.SetAnchorsPreset(LayoutPreset.FullRect);
         AddChild(_checkpointPanel);
+
+        var dim = new ColorRect { Color = new Color(0, 0, 0, .58f), MouseFilter = MouseFilterEnum.Stop };
+        dim.SetAnchorsPreset(LayoutPreset.FullRect);
+        dim.GuiInput += e =>
+        {
+            if (e is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true })
+            {
+                _checkpointPanel.Hide();
+                dim.AcceptEvent();
+            }
+        };
+        _checkpointPanel.AddChild(dim);
+
+        var center = new CenterContainer { MouseFilter = MouseFilterEnum.Ignore };
+        center.SetAnchorsPreset(LayoutPreset.FullRect);
+        _checkpointPanel.AddChild(center);
+
+        _gallerySurface = new Panel
+        {
+            CustomMinimumSize = new Vector2(760, 536),
+            MouseFilter = MouseFilterEnum.Stop
+        };
+        center.AddChild(_gallerySurface);
+
+        _galleryDeco = new Control
+        {
+            MouseFilter = MouseFilterEnum.Ignore,
+            FocusMode = FocusModeEnum.None,
+            Size = new Vector2(760, 536)
+        };
+        _galleryDeco.Draw += () => FactionChrome.DrawOrnament(
+            _galleryDeco, _galleryLocale, _galleryFoil, _galleryHi, _galleryLo, _galleryAccentCol, true);
+        _gallerySurface.AddChild(_galleryDeco);
+        _gallerySurface.Resized += () =>
+        {
+            _galleryDeco.Size = _gallerySurface.Size;
+            _galleryDeco.QueueRedraw();
+            if (_gallerySurface.Material is ShaderMaterial mat)
+                mat.SetShaderParameter("panel_size", _gallerySurface.Size);
+        };
+
+        var pad = new MarginContainer { MouseFilter = MouseFilterEnum.Ignore };
+        pad.SetAnchorsPreset(LayoutPreset.FullRect);
+        pad.AddThemeConstantOverride("margin_left", 28);
+        pad.AddThemeConstantOverride("margin_right", 28);
+        pad.AddThemeConstantOverride("margin_top", 22);
+        pad.AddThemeConstantOverride("margin_bottom", 20);
+        _gallerySurface.AddChild(pad);
+
         var controls = new VBoxContainer();
-        _gallerySurface = new PanelContainer();
-        _checkpointPanel.AddChild(_gallerySurface);
-        _gallerySurface.AddChild(controls);
         controls.AddThemeConstantOverride("separation", 10);
-        _galleryTitle = new Label { Text = "手动存档 · 01" };
-        controls.AddChild(_galleryTitle);
-        var grid = new GridContainer { Columns = 10 };
-        grid.AddThemeConstantOverride("h_separation", 6);
-        grid.AddThemeConstantOverride("v_separation", 6);
+        pad.AddChild(controls);
+
+        // 标题栏
+        var header = new HBoxContainer();
+        controls.AddChild(header);
+        _galleryHeading = new Label { Text = "等待点存档" };
+        _galleryHeading.AddThemeFontSizeOverride("font_size", 22);
+        header.AddChild(_galleryHeading);
+        var sep = new Label { Text = "　·　" };
+        header.AddChild(sep);
+        _galleryTitle = new Label { Text = "手动存档 · 01", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _galleryTitle.AddThemeFontSizeOverride("font_size", 18);
+        header.AddChild(_galleryTitle);
+        _galleryClose = new Button
+        {
+            Text = "关闭",
+            CustomMinimumSize = new Vector2(80, 34),
+            MouseDefaultCursorShape = CursorShape.PointingHand
+        };
+        _galleryClose.Pressed += () => _checkpointPanel.Hide();
+        header.AddChild(_galleryClose);
+
+        _galleryRule = new ColorRect { CustomMinimumSize = new Vector2(0, 1), MouseFilter = MouseFilterEnum.Ignore };
+        controls.AddChild(_galleryRule);
+
+        // 5 页分页导航（00-19 ... 80-99）
+        var pageRow = new HBoxContainer();
+        pageRow.AddThemeConstantOverride("separation", 8);
+        controls.AddChild(pageRow);
+        for (int p = 0; p < 5; p++)
+        {
+            int page = p;
+            var btn = new Button
+            {
+                Text = $"{page * 20:00}–{page * 20 + 19:00}",
+                ToggleMode = true,
+                ButtonPressed = page == 0,
+                CustomMinimumSize = new Vector2(108, 32),
+                MouseDefaultCursorShape = CursorShape.PointingHand
+            };
+            btn.Pressed += () => SelectGalleryPage(page);
+            _galleryPages[page] = btn;
+            pageRow.AddChild(btn);
+        }
+
+        // 槽位网格（每页显示 5×4 = 20 格，全部 100 节点保留在场景树内兼容测试探针）
+        var grid = new GridContainer { Columns = 5, SizeFlagsVertical = SizeFlags.ExpandFill };
+        grid.AddThemeConstantOverride("h_separation", 10);
+        grid.AddThemeConstantOverride("v_separation", 10);
         controls.AddChild(grid);
-        _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = 0, MaxValue = int.MaxValue, Step = 1, Value = 1 };
+
+        _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = 0, MaxValue = int.MaxValue, Step = 1, Value = 1, CustomMinimumSize = new Vector2(96, 32) };
         for (int index = 0; index < _manualSlots.Length; index++)
         {
             int slot = index;
-            var tile = new Button { Name = $"BetaSlot{slot:00}", Text = $"{slot:00}", AccessibilityName = $"手动槽 {slot:00}",
-                CustomMinimumSize = new Vector2(57, 31), ToggleMode = true, ButtonPressed = slot == 1 };
-            tile.Pressed += () => {
+            var tile = new Button
+            {
+                Name = $"BetaSlot{slot:00}",
+                Text = $"槽位 {slot:00}",
+                AccessibilityName = $"手动槽 {slot:00}",
+                CustomMinimumSize = new Vector2(130, 50),
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                ToggleMode = true,
+                ButtonPressed = slot == 1,
+                Visible = slot < 20,
+                MouseDefaultCursorShape = CursorShape.PointingHand
+            };
+            tile.Pressed += () =>
+            {
                 _checkpointSlot.Value = slot;
                 tile.SetPressedNoSignal(true);
             };
@@ -53,15 +198,15 @@ public partial class NextWorkbench
         _checkpointSlot.ValueChanged += value => {
             RefreshSelectedSlot();
             for (int i = 0; i < _manualSlots.Length; ++i) _manualSlots[i].SetPressedNoSignal(i == (int)value);
+            if (value is >= 0 and < 100 && (int)value / 20 != _galleryPage) SelectGalleryPage((int)value / 20);
         };
         var legacy = new HBoxContainer();
         controls.AddChild(legacy);
-        legacy.AddChild(new Label { Text = "手动槽编号（兼容 99 以上旧档）" });
+        _legacyLabel = new Label { Text = "手动槽编号（兼容 99 以上旧档）" };
+        legacy.AddChild(_legacyLabel);
         legacy.AddChild(_checkpointSlot);
-        _checkpointPanel.WindowInput += e => {
-            if (e is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true } || IsReadingPanelCancel(e))
-                _checkpointPanel.Hide();
-        };
+        _checkpointPanel.FirstFocus = _galleryClose;
+        _checkpointPanel.LastFocus = _checkpointSlot.GetLineEdit();
         _checkpointPanel.VisibilityChanged += () => {
             if (_checkpointPanel.Visible)
             {
@@ -72,7 +217,13 @@ public partial class NextWorkbench
             ui.CancelGesture();
             if (!_checkpointPanel.Visible) ui.GrabFocus();
         };
+
+        _galleryFooterRule = new ColorRect { CustomMinimumSize = new Vector2(0, 1), MouseFilter = MouseFilterEnum.Ignore };
+        controls.AddChild(_galleryFooterRule);
+
+        // 动作按钮 + 99+ 旧档兼容槽号同行排列
         var actions = new HBoxContainer();
+        actions.AddThemeConstantOverride("separation", 10);
         controls.AddChild(actions);
         _saveCheckpoint = AddCheckpointAction(actions, "保存到手动槽", false, false);
         _readCheckpoint = AddCheckpointAction(actions, "读取手动槽", true, false);
@@ -82,29 +233,115 @@ public partial class NextWorkbench
         _checkpointStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart,
             CustomMinimumSize = new Vector2(586, 46) };
         controls.AddChild(_checkpointStatus);
-        _checkpoints.Pressed += () => _checkpointPanel.PopupCentered();
+
+        _checkpoints.Pressed += OpenCheckpointModal;
     }
 
-    private void TintGallery(Color ink, Color muted, Color panel, Color accent, Color border, int radius)
+    private void SelectGalleryPage(int page)
     {
-        if (_galleryAccent == accent) return;
-        _galleryAccent = accent;
-        var surface = Surface(new Color(panel, 1), 14, 12);
+        _galleryPage = Math.Clamp(page, 0, 4);
+        for (int p = 0; p < _galleryPages.Length; p++)
+            _galleryPages[p].SetPressedNoSignal(p == _galleryPage);
+        for (int i = 0; i < _manualSlots.Length; i++)
+            _manualSlots[i].Visible = i / 20 == _galleryPage;
+    }
+
+    private void OpenCheckpointModal()
+    {
+        int slot = (int)_checkpointSlot.Value;
+        if (slot is >= 0 and < 100) SelectGalleryPage(slot / 20);
+        MoveChild(_checkpointPanel, -1);
+        _checkpointPanel.Show();
+        _galleryClose.GrabFocus();
+    }
+
+    private void TintGallery(Color ink, Color muted, Color panel, Color accent, Color border,
+        Color bevelHi, Color bevelLo, TouhouLocale locale, int cutProfile, int patternMode, int radius)
+    {
+        var key = (panel, accent, locale, cutProfile, patternMode);
+        if (_galleryStyleKey == key) return;
+        _galleryStyleKey = key;
+        _galleryFoil = border;
+        _galleryHi = bevelHi;
+        _galleryLo = bevelLo;
+        _galleryAccentCol = accent;
+        _galleryLocale = locale;
+
+        var surface = Surface(new Color(panel, 0.96f), 0, 0);
         surface.SetCornerRadiusAll(radius);
+        surface.ShadowColor = bevelLo;
+        surface.ShadowSize = 14;
         _gallerySurface.AddThemeStyleboxOverride("panel", surface);
-        _galleryTitle.AddThemeColorOverride("font_color", ink);
+        if (_gallerySurface.Material is ShaderMaterial existing)
+            FactionChrome.UpdateReliefMaterial(existing, _gallerySurface.Size, new Color(panel, 0.96f),
+                border, bevelHi, bevelLo, accent, cutProfile, patternMode);
+        else
+            _gallerySurface.Material = FactionChrome.CreateReliefMaterial(_gallerySurface.Size, new Color(panel, 0.96f),
+                border, bevelHi, bevelLo, accent, cutProfile, patternMode);
+        _galleryDeco.QueueRedraw();
+
+        _galleryHeading.AddThemeColorOverride("font_color", ink);
+        _galleryTitle.AddThemeColorOverride("font_color", border.Lightened(0.25f));
+        _legacyLabel.AddThemeColorOverride("font_color", muted);
         _checkpointStatus.AddThemeColorOverride("font_color", muted);
-        var choice = Surface(new Color(accent, .12f), 8, 3);
-        choice.SetCornerRadiusAll(radius);
-        choice.SetBorderWidthAll(1);
-        choice.BorderColor = border;
-        var current = Surface(new Color(accent, .62f), 8, 3);
-        current.SetCornerRadiusAll(radius);
+        _galleryRule.Color = border;
+        _galleryFooterRule.Color = new Color(border, 0.55f);
+
+        // 空槽：压凹暗槽；选中槽：浮雕金边凸起卡片
+        var recessed = Surface(new Color(bevelLo, 0.52f), 8, 4);
+        recessed.SetCornerRadiusAll(radius);
+        recessed.BorderWidthTop = 2;
+        recessed.BorderWidthLeft = 1;
+        recessed.BorderWidthBottom = 1;
+        recessed.BorderWidthRight = 1;
+        recessed.BorderColor = new Color(border, 0.35f);
+
+        var hovered = Surface(new Color(accent, 0.22f), 8, 4);
+        hovered.SetCornerRadiusAll(radius);
+        hovered.SetBorderWidthAll(1);
+        hovered.BorderColor = bevelHi;
+
+        var raised = Surface(new Color(accent, 0.42f), 8, 4);
+        raised.SetCornerRadiusAll(radius);
+        raised.BorderWidthTop = 2;
+        raised.BorderWidthLeft = 1;
+        raised.BorderWidthRight = 1;
+        raised.BorderWidthBottom = 2;
+        raised.BorderColor = bevelHi;
+
         foreach (var tile in _manualSlots)
         {
-            tile.AddThemeStyleboxOverride("normal", choice);
-            tile.AddThemeStyleboxOverride("pressed", current);
+            tile.AddThemeStyleboxOverride("normal", recessed);
+            tile.AddThemeStyleboxOverride("hover", hovered);
+            tile.AddThemeStyleboxOverride("pressed", raised);
+            tile.AddThemeStyleboxOverride("hover_pressed", raised);
             tile.AddThemeColorOverride("font_color", ink);
+            tile.AddThemeColorOverride("font_hover_color", ink);
+            tile.AddThemeColorOverride("font_pressed_color", ink);
+        }
+
+        foreach (var btn in new[] { _galleryClose, _saveCheckpoint, _readCheckpoint, _readAutomatic, _readPrevious })
+        {
+            var act = Surface(new Color(accent, 0.24f), 12, 6);
+            act.SetCornerRadiusAll(radius);
+            act.SetBorderWidthAll(1);
+            act.BorderColor = border;
+            btn.AddThemeStyleboxOverride("normal", act);
+            btn.AddThemeStyleboxOverride("hover", hovered);
+            btn.AddThemeStyleboxOverride("pressed", raised);
+            btn.AddThemeColorOverride("font_color", ink);
+            btn.AddThemeColorOverride("font_hover_color", ink);
+            btn.AddThemeColorOverride("font_disabled_color", muted);
+        }
+
+        foreach (var pageBtn in _galleryPages)
+        {
+            pageBtn.AddThemeStyleboxOverride("normal", recessed);
+            pageBtn.AddThemeStyleboxOverride("hover", hovered);
+            pageBtn.AddThemeStyleboxOverride("pressed", raised);
+            pageBtn.AddThemeColorOverride("font_color", muted);
+            pageBtn.AddThemeColorOverride("font_hover_color", ink);
+            pageBtn.AddThemeColorOverride("font_pressed_color", ink);
         }
     }
 
@@ -129,7 +366,13 @@ public partial class NextWorkbench
 
     private Button AddCheckpointAction(HBoxContainer parent, string text, bool load, bool automatic, bool previous = false)
     {
-        var button = new Button { Text = text, Disabled = true };
+        var button = new Button
+        {
+            Text = text,
+            Disabled = true,
+            CustomMinimumSize = new Vector2(118, 36),
+            MouseDefaultCursorShape = CursorShape.PointingHand
+        };
         parent.AddChild(button);
         button.Pressed += () =>
         {

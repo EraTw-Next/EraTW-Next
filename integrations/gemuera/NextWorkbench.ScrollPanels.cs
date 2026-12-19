@@ -138,7 +138,7 @@ public partial class NextWorkbench
             if (!EmueraThread.instance.NextHasCheckpointProfile) return;
             CloseOverlay();
             CancelBetaAdvice();
-            _owner._checkpointPanel.PopupCentered();
+            _owner.OpenCheckpointModal();
         }
 
         private void OpenReport(string title, string text)
@@ -180,7 +180,7 @@ public partial class NextWorkbench
                 _metrics[i].Text = $"{name}　{value?.ToString() ?? "—"}" + (max is > 0 ? $" / {max}" : "");
                 // Do not invent a maximum or a fraction for unbounded relationship values.
                 _profileBars[i].Size = new Vector2(value.HasValue && max is > 0
-                    ? 380 * Math.Clamp((float)value.Value / max.Value, 0, 1) : 0, 4);
+                    ? 380 * Math.Clamp((float)value.Value / max.Value, 0, 1) : 0, 3);
             }
             Metric(0, "体力", Vital(0, "health"), player ? NativeStatus.ReadNumber(_frame, "healthMax") : null);
             Metric(1, "气力", Vital(1, "spirit"), player ? NativeStatus.ReadNumber(_frame, "spiritMax") : null);

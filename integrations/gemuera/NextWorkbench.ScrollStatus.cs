@@ -29,12 +29,15 @@ public partial class NextWorkbench
 
         private ColorRect Meter(Control parent, float x, float y, float width)
         {
-            var track = At(parent, new ColorRect { Color = new Color(1, 1, 1, .13f),
-                MouseFilter = MouseFilterEnum.Ignore }, x, y, width, 4);
-            var fill = At(track, new ColorRect { MouseFilter = MouseFilterEnum.Ignore }, 0, 0, 0, 4);
-            for (int i = 1; i <= 3; i++)
-                At(track, new ColorRect { Color = new Color(1, 1, 1, .25f),
-                    MouseFilter = MouseFilterEnum.Ignore }, width * i / 4, 0, 1, 4);
+            var track = At(parent, new ColorRect { Color = new Color(0, 0, 0, .42f),
+                MouseFilter = MouseFilterEnum.Ignore }, x, y, width, 5);
+            // 压凹暗槽框（上暗下亮）
+            At(track, new ColorRect { Color = new Color(0, 0, 0, .58f), MouseFilter = MouseFilterEnum.Ignore }, 0, 0, width, 1);
+            At(track, new ColorRect { Color = new Color(1, 1, 1, .16f), MouseFilter = MouseFilterEnum.Ignore }, 0, 4, width, 1);
+            var fill = At(track, new ColorRect { MouseFilter = MouseFilterEnum.Ignore }, 0, 1, 0, 3);
+            for (int i = 1; i <= 4; i++)
+                At(track, new ColorRect { Color = new Color(0, 0, 0, .46f),
+                    MouseFilter = MouseFilterEnum.Ignore }, width * i / 5f, 1, 1, 3);
             return fill;
         }
 
@@ -153,7 +156,7 @@ public partial class NextWorkbench
                     var fill = _vitalBars[i];
                     fill.GetParent<Control>().Visible = value.HasValue && limit is > 0;
                     if (value is long v && limit is > 0)
-                        fill.Size = new Vector2(112 * Math.Clamp((float)v / limit.Value, 0f, 1f), 4);
+                        fill.Size = new Vector2(112 * Math.Clamp((float)v / limit.Value, 0f, 1f), 3);
                 }
                 var states = new System.Collections.Generic.List<string>();
                 if (Get("masterBound") > 0) states.Add("玩家受限");

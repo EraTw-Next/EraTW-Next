@@ -607,7 +607,7 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (MediaPanelOpen || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {

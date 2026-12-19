@@ -4,12 +4,42 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
-        private static readonly (string Name, TouhouLocale Locale, bool Night, string Accent, string Id, string Secondary, string Panel, string Border, string Ink, string Muted, int Radius, int Width)[] BetaThemes =
+        private readonly record struct BetaThemeSpec(
+            string Name,
+            TouhouLocale Locale,
+            bool Night,
+            string Id,
+            string Accent,
+            string Secondary,
+            string Panel,
+            string Border,
+            string BevelHi,
+            string BevelLo,
+            string ScrimRgb,
+            string Ink,
+            string Muted,
+            int Radius,
+            int Width,
+            int CutProfile,
+            int Pattern);
+
+        private static readonly BetaThemeSpec[] BetaThemes =
         [
-            ("博丽神社", TouhouLocale.Shrine, false, "#C84B31", "hakurei_shrine", "#D9A760", "#1E1714B8", "#D9A76055", "#F5EFE6", "#B8AA99", 2, 1),
-            ("红魔馆", TouhouLocale.Scarlet, true, "#A8283B", "scarlet_mansion", "#C9A45C", "#1A1216C7", "#C9A45C52", "#F4ECEE", "#B5A0A6", 0, 1),
-            ("永远亭", TouhouLocale.Bamboo, false, "#4BA3A3", "eientei", "#CFE6E0", "#121C1EB3", "#8FD1CA4D", "#EDF5F3", "#9CB5B0", 4, 1),
-            ("地灵殿", TouhouLocale.Underground, true, "#9B6BFF", "chireiden", "#5EC2E6", "#161224C2", "#9B6BFF59", "#F0ECFA", "#A9A0C4", 6, 1)
+            new("博丽神社", TouhouLocale.Shrine, false, "hakurei_shrine",
+                "#C93B2B", "#DFC083", "#1A100DCF", "#DFC08366", "#FFF0CE52", "#09040399", "#100908",
+                "#F8F0E3", "#C2B09A", 0, 1, 0, 0),
+            new("红魔馆", TouhouLocale.Scarlet, true, "scarlet_mansion",
+                "#A61B34", "#CAA463", "#180A0FD6", "#CAA4635C", "#FFE2B248", "#070204AA", "#0E0509",
+                "#F3E8EB", "#B59BA4", 0, 1, 1, 1),
+            new("永远亭", TouhouLocale.Bamboo, false, "eientei",
+                "#4AA89C", "#B8DFD0", "#0B181CC9", "#B8DFD052", "#E6FFF645", "#040B0E99", "#060F13",
+                "#EBF6F3", "#8FB2AD", 2, 1, 2, 2),
+            new("守矢神社", TouhouLocale.Mountain, false, "moriya_shrine",
+                "#1D9A6C", "#DFC15B", "#0D1916D4", "#24AD7A66", "#F7E49E48", "#050B09A0", "#07100E",
+                "#EFF7F3", "#93B0A6", 0, 1, 3, 3),
+            new("地灵殿", TouhouLocale.Underground, true, "chireiden",
+                "#9D4EDD", "#80D8EA", "#140B1DD4", "#9D4EDD6B", "#9CF0FF4A", "#08030EAA", "#0B0512",
+                "#F3EBFA", "#AE98C4", 0, 1, 4, 4)
         ];
 
         private static string? BetaDecoration(string label)

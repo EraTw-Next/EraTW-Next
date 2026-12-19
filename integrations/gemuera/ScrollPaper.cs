@@ -216,19 +216,30 @@ internal partial class ScrollPaper : Control
         QueueRedraw();
     }
 
-    private void SyncMotion() => SetProcess(!_scrim && !_reduced && IsVisibleInTree() && _seal is not null);
+    private void SyncMotion() => SetProcess(!_reduced && IsVisibleInTree() && _seal is not null);
 
     // CanvasItem caches the drawing commands. No repaint or texture upload per tick.
     public override void _Process(double delta) =>
         _seal.Rotation = (_seal.Rotation + (float)delta * (Mathf.Tau / 56f)) % Mathf.Tau;
 
     private bool _scrim;
-    private Color _line;
-    internal void UseScrim(Color line)
+    private Color _line, _scrimFoil, _scrimHi, _scrimLo;
+
+    internal void UseScrim(Color line) =>
+        UseScrim(line, line.Lightened(.28f), new Color(1, .95f, .85f, .55f), new Color(.04f, .02f, .02f, .78f));
+
+    internal void UseScrim(Color accent, Color foil, Color hi, Color lo)
     {
         _scrim = true;
-        _line = line;
-        _window.Hide();
+        _line = accent;
+        _scrimFoil = foil;
+        _scrimHi = hi;
+        _scrimLo = lo;
+        if (_window is not null)
+        {
+            _window.Show();
+            _window.Modulate = new Color(1, 1, 1, .28f);
+        }
         SyncMotion();
         QueueRedraw();
     }
@@ -239,13 +250,41 @@ internal partial class ScrollPaper : Control
         if (w < 400 || h < 120) return;
         if (_scrim)
         {
-            float left = w * .11f, right = w - left;
-            var air = new Color(_line, 0);
-            DrawPolygon([new(left,0),new(left+90,0),new(left+90,1),new(left,1)], [air,_line,_line,air]);
-            DrawLine(new(left+90,.5f), new(right-90,.5f), _line, 1);
-            DrawPolygon([new(right-90,0),new(right,0),new(right,1),new(right-90,1)], [_line,air,air,_line]);
-            if (_named) DrawColoredPolygon([new(left,-32),new(left+198,-32),new(left+206,0),new(left,0)],
-                new Color(_line.Darkened(.52f), .96f));
+            float left = w * .11f, right = w - left, mid = w * .5f;
+            var air = new Color(_scrimFoil, 0);
+            var groove = new Color(_scrimLo, .75f);
+
+            // 1. 阴刻凹槽底线（下移 1.6px）
+            DrawLine(new(left + 72, 1.8f), new(right - 72, 1.8f), groove, 1.2f);
+            // 2. 渐变雕刻金脊（中央为 45° 浮雕节点留空）
+            DrawPolygon([new(left, 0), new(left + 90, 0), new(left + 90, 1.4f), new(left, 1.4f)],
+                [air, _scrimFoil, _scrimFoil, air]);
+            DrawLine(new(left + 90, .7f), new(mid - 16, .7f), _scrimFoil, 1.4f);
+            DrawLine(new(mid + 16, .7f), new(right - 90, .7f), _scrimFoil, 1.4f);
+            DrawPolygon([new(right - 90, 0), new(right, 0), new(right, 1.4f), new(right - 90, 1.4f)],
+                [_scrimFoil, air, air, _scrimFoil]);
+            // 3. 中央立体切面菱形节点
+            FactionChrome.DrawFacetedDiamond(this, new(mid, .7f), 5.5f, _line, _scrimHi, _scrimLo);
+
+            // 4. 立体斜切说话人铭牌 + 9 种角色家纹徽章
+            if (_named)
+            {
+                Vector2[] plaque = [new(left, -36), new(left + 218, -36), new(left + 230, 0), new(left, 0)];
+                DrawColoredPolygon([new(left + 2, -34), new(left + 221, -34), new(left + 234, 3), new(left + 2, 3)],
+                    new Color(_scrimLo, .55f));
+                DrawPolygon(plaque, [
+                    new Color(_line.Darkened(.45f), .96f),
+                    new Color(_scrimLo, .94f),
+                    new Color(_scrimLo, .96f),
+                    new Color(_line.Darkened(.55f), .96f)
+                ]);
+                DrawPolyline([new(left, 0), new(left, -36), new(left + 218, -36), new(left + 230, 0)], _scrimHi, 1.4f, true);
+                DrawLine(new(left + 2, -35), new(left + 2, -1), _line, 3.0f);
+                var emblemCenter = new Vector2(left + 24, -18);
+                DrawCircle(emblemCenter, 12.5f, _scrimHi, false, 1.1f, true);
+                DrawCircle(emblemCenter, 11.0f, new Color(_scrimLo, .85f), true, -1, true);
+                DrawSpeakerEmblem(this, emblemCenter, 8.8f, _emblem, _scrimHi, _line.Darkened(.4f));
+            }
             return;
         }
         DrawElevation(w, h);
@@ -764,6 +803,260 @@ internal partial class ScrollPaper : Control
             _seal.DrawColoredPolygon(fish, pigment);
             _seal.DrawCircle(Vector2.Down * 15.5f, 4.8f, new Color(PaperColor, .85f), true, -1, true);
             _seal.DrawCircle(Vector2.Up * 15.5f, 4.8f, pigment, true, -1, true);
+        }
+    }
+}
+
+internal static class FactionChrome
+{
+    private static Shader? _reliefShader;
+    private static Shader? _scrimShader;
+
+    internal static Shader ReliefShader => _reliefShader ??= new Shader
+    {
+        Code = """
+        shader_type canvas_item;
+
+        uniform vec2 panel_size = vec2(280.0, 480.0);
+        uniform vec4 bg_color : source_color = vec4(0.10, 0.06, 0.05, 0.82);
+        uniform vec4 border_color : source_color = vec4(0.87, 0.75, 0.51, 0.42);
+        uniform vec4 bevel_hi : source_color = vec4(1.0, 0.94, 0.80, 0.30);
+        uniform vec4 bevel_lo : source_color = vec4(0.03, 0.01, 0.01, 0.62);
+        uniform vec4 accent_color : source_color = vec4(0.79, 0.23, 0.17, 1.0);
+        uniform int cut_profile = 0;
+        uniform int pattern_mode = 0;
+
+        float sd_box(vec2 p, vec2 b) {
+            vec2 d = abs(p) - b;
+            return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+        }
+
+        float sd_panel(vec2 px, vec2 sz, int profile) {
+            vec2 half_sz = sz * 0.5;
+            vec2 p = px - half_sz;
+            float base_d = sd_box(p, half_sz);
+            if (profile == 1) {
+                float cut = (abs(p.x) + abs(p.y) - (half_sz.x + half_sz.y - 8.0)) * 0.70710678;
+                return max(base_d, cut);
+            } else if (profile == 2) {
+                vec2 q = abs(p) - (half_sz - vec2(2.0));
+                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 2.0;
+            } else if (profile == 3) {
+                float tr = ((p.x - p.y) - (half_sz.x + half_sz.y - 12.0)) * 0.70710678;
+                float bl = ((-p.x + p.y) - (half_sz.x + half_sz.y - 12.0)) * 0.70710678;
+                return max(base_d, max(tr, bl));
+            } else if (profile == 4) {
+                float tl = ((-p.x - p.y) - (half_sz.x + half_sz.y - 12.0)) * 0.70710678;
+                float br = ((p.x + p.y) - (half_sz.x + half_sz.y - 14.0)) * 0.70710678;
+                return max(base_d, max(tl, br));
+            }
+            return base_d;
+        }
+
+        void fragment() {
+            vec2 px = UV * panel_size;
+            float d = sd_panel(px, panel_size, cut_profile);
+            float mask = 1.0 - smoothstep(-0.75, 0.75, d);
+            if (mask <= 0.001) discard;
+
+            vec4 col = bg_color;
+            col.rgb += mix(vec3(0.035), vec3(-0.025), UV.y);
+
+            if (pattern_mode == 0) {
+                float h = step(0.84, fract(px.y / 6.0));
+                float v = step(0.88, fract(px.x / 9.0));
+                col.rgb += bevel_hi.rgb * (h * 0.022 + v * 0.016);
+            } else if (pattern_mode == 1) {
+                float d1 = step(0.91, fract((px.x + px.y) / 14.0));
+                float d2 = step(0.91, fract((px.x - px.y) / 14.0));
+                col.rgb += border_color.rgb * (d1 * 0.035) + accent_color.rgb * (d2 * 0.045);
+            } else if (pattern_mode == 2) {
+                float sheen = exp(-pow((UV.y - 0.18) * 3.2, 2.0)) * 0.055;
+                col.rgb += bevel_hi.rgb * sheen;
+            } else if (pattern_mode == 3) {
+                float gx = step(0.95, fract(px.x / 20.0));
+                float gy = step(0.95, fract(px.y / 20.0));
+                col.rgb += accent_color.rgb * max(gx, gy) * 0.045;
+            } else if (pattern_mode == 4) {
+                float diag = clamp((UV.x + UV.y) * 0.5, 0.0, 1.0);
+                col.rgb += mix(accent_color.rgb * 0.08, bevel_hi.rgb * 0.05, diag);
+            }
+
+            vec2 eps = vec2(1.2, 0.0);
+            vec2 grad = normalize(vec2(
+                sd_panel(px + eps.xy, panel_size, cut_profile) - sd_panel(px - eps.xy, panel_size, cut_profile),
+                sd_panel(px + eps.yx, panel_size, cut_profile) - sd_panel(px - eps.yx, panel_size, cut_profile)
+            ) + vec2(0.0001));
+            float light_dir = dot(grad, normalize(vec2(-0.707, -0.707)));
+
+            float bevel_band = smoothstep(-3.8, -0.8, d) * (1.0 - smoothstep(-0.8, 0.0, d));
+            col.rgb = mix(col.rgb, bevel_hi.rgb, bevel_band * max(light_dir, 0.0) * bevel_hi.a);
+            col.rgb = mix(col.rgb, bevel_lo.rgb, bevel_band * max(-light_dir, 0.0) * bevel_lo.a);
+
+            float outer_rim = 1.0 - smoothstep(0.0, 1.25, abs(d + 0.6));
+            col.rgb = mix(col.rgb, border_color.rgb, outer_rim * border_color.a);
+
+            float groove_dark = 1.0 - smoothstep(0.0, 0.85, abs(d + 4.3));
+            float groove_lite = 1.0 - smoothstep(0.0, 0.85, abs(d + 5.3));
+            col.rgb = mix(col.rgb, bevel_lo.rgb, groove_dark * 0.45);
+            col.rgb = mix(col.rgb, bevel_hi.rgb, groove_lite * 0.22);
+
+            COLOR = vec4(col.rgb, col.a * mask);
+        }
+        """
+    };
+
+    internal static Shader ScrimShader => _scrimShader ??= new Shader
+    {
+        Code = """
+        shader_type canvas_item;
+        uniform vec3 scrim_rgb = vec3(0.063, 0.035, 0.031);
+        uniform vec3 accent_rgb = vec3(0.87, 0.75, 0.51);
+        uniform int pattern_mode = 0;
+        uniform vec2 panel_size = vec2(1920.0, 294.0);
+
+        void fragment() {
+            float alpha = 0.90 * (1.0 - pow(1.0 - UV.y, 3.6));
+            vec3 col = scrim_rgb;
+            float tex_fade = smoothstep(0.60, 1.0, UV.y) * 0.04;
+            vec2 px = UV * panel_size;
+            if (pattern_mode == 1) {
+                float d1 = step(0.92, fract((px.x + px.y) / 16.0));
+                col += accent_rgb * d1 * tex_fade;
+            } else if (pattern_mode == 3) {
+                float g = max(step(0.95, fract(px.x / 22.0)), step(0.95, fract(px.y / 22.0)));
+                col += accent_rgb * g * tex_fade;
+            } else if (pattern_mode == 4) {
+                col += accent_rgb * UV.x * tex_fade;
+            }
+            COLOR = vec4(col, alpha);
+        }
+        """
+    };
+
+    internal static ShaderMaterial CreateReliefMaterial(
+        Vector2 size, Color bg, Color border, Color bevelHi, Color bevelLo, Color accent,
+        int cutProfile, int patternMode)
+    {
+        var mat = new ShaderMaterial { Shader = ReliefShader };
+        UpdateReliefMaterial(mat, size, bg, border, bevelHi, bevelLo, accent, cutProfile, patternMode);
+        return mat;
+    }
+
+    internal static void UpdateReliefMaterial(
+        ShaderMaterial mat, Vector2 size, Color bg, Color border, Color bevelHi, Color bevelLo, Color accent,
+        int cutProfile, int patternMode)
+    {
+        mat.SetShaderParameter("panel_size", size);
+        mat.SetShaderParameter("bg_color", bg);
+        mat.SetShaderParameter("border_color", border);
+        mat.SetShaderParameter("bevel_hi", bevelHi);
+        mat.SetShaderParameter("bevel_lo", bevelLo);
+        mat.SetShaderParameter("accent_color", accent);
+        mat.SetShaderParameter("cut_profile", cutProfile);
+        mat.SetShaderParameter("pattern_mode", patternMode);
+    }
+
+    private static void DrawEmbossedPolyline(CanvasItem c, Vector2[] pts, Color color, Color shadow, float width)
+    {
+        var shifted = new Vector2[pts.Length];
+        for (int i = 0; i < pts.Length; i++) shifted[i] = pts[i] + new Vector2(1f, 1.2f);
+        c.DrawPolyline(shifted, shadow, width, true);
+        c.DrawPolyline(pts, color, width, true);
+    }
+
+    internal static void DrawFacetedDiamond(CanvasItem c, Vector2 o, float r, Color body, Color hi, Color lo)
+    {
+        Vector2 top = o + new Vector2(0, -r), right = o + new Vector2(r, 0),
+                bot = o + new Vector2(0, r), left = o + new Vector2(-r, 0);
+        c.DrawColoredPolygon([top, right, o], body.Lightened(0.18f));
+        c.DrawColoredPolygon([top, o, left], hi);
+        c.DrawColoredPolygon([right, bot, o], lo);
+        c.DrawColoredPolygon([o, bot, left], body.Darkened(0.28f));
+        c.DrawCircle(o + new Vector2(-r * 0.26f, -r * 0.26f), MathF.Max(1.1f, r * 0.18f), new Color(1, 1, 1, 0.85f));
+    }
+
+    internal static void DrawOrnament(
+        Control canvas, TouhouLocale locale, Color foil, Color hi, Color lo, Color accent, bool fullMode)
+    {
+        float w = canvas.Size.X, h = canvas.Size.Y;
+        if (w < 80 || h < 36) return;
+
+        float arm = fullMode ? MathF.Min(54f, w * 0.12f) : MathF.Min(26f, w * 0.14f);
+        float drop = fullMode ? MathF.Min(38f, h * 0.14f) : MathF.Min(20f, h * 0.18f);
+        var shadow = new Color(lo, 0.72f);
+
+        for (int i = 0; i < 4; i++)
+        {
+            bool right = (i & 1) == 1, bottom = i >= 2;
+            if (!fullMode && bottom && h < 60) continue;
+            Vector2 At(float x, float y) => new(right ? w - x : x, bottom ? h - y : y);
+
+            switch (locale)
+            {
+                case TouhouLocale.Shrine:
+                    DrawEmbossedPolyline(canvas,
+                        [At(6, drop), At(6, 14), At(13, 14), At(13, 6), At(arm, 6)], foil, shadow, 1.5f);
+                    DrawFacetedDiamond(canvas, At(9.5f, 9.5f), fullMode ? 3.8f : 2.6f, accent, hi, lo);
+                    break;
+
+                case TouhouLocale.Scarlet:
+                    DrawEmbossedPolyline(canvas,
+                        [At(5, drop), At(5, 11), At(11, 5), At(arm, 5)], foil, shadow, 1.6f);
+                    if (fullMode)
+                    {
+                        DrawEmbossedPolyline(canvas,
+                            [At(11, drop * 0.72f), At(11, 16), At(16, 11), At(arm * 0.72f, 11)],
+                            new Color(foil, 0.65f), shadow, 1f);
+                        DrawFacetedDiamond(canvas, At(12, 12), 4.2f, accent, hi, lo);
+                    }
+                    break;
+
+                case TouhouLocale.Bamboo:
+                    if (!bottom)
+                    {
+                        float x = right ? w - 4 : 4;
+                        float y1 = h * 0.26f, y2 = h * 0.74f;
+                        canvas.DrawLine(new(x - 3, y1), new(x + 3, y1), hi, 1.5f);
+                        canvas.DrawLine(new(x - 3, y1 + 1.5f), new(x + 3, y1 + 1.5f), shadow, 1.2f);
+                        if (h > 90)
+                        {
+                            canvas.DrawLine(new(x - 3, y2), new(x + 3, y2), hi, 1.5f);
+                            canvas.DrawLine(new(x - 3, y2 + 1.5f), new(x + 3, y2 + 1.5f), shadow, 1.2f);
+                        }
+                    }
+                    DrawEmbossedPolyline(canvas, [At(5, drop * 0.7f), At(5, 5), At(arm * 0.7f, 5)],
+                        new Color(foil, 0.78f), shadow, 1.2f);
+                    break;
+
+                case TouhouLocale.Mountain:
+                    bool chamfered = (right && !bottom) || (!right && bottom);
+                    if (chamfered)
+                        DrawEmbossedPolyline(canvas,
+                            [At(5, drop), At(5, 15), At(15, 5), At(arm, 5)], foil, shadow, 1.6f);
+                    else
+                        DrawEmbossedPolyline(canvas,
+                            [At(5, drop * 0.8f), At(5, 5), At(arm * 0.8f, 5)], new Color(accent, 0.85f), shadow, 1.5f);
+                    break;
+
+                case TouhouLocale.Underground:
+                    bool prismCut = (!right && !bottom) || (right && bottom);
+                    Color edgeCol = (!right && !bottom) ? hi : accent;
+                    if (prismCut)
+                        DrawEmbossedPolyline(canvas,
+                            [At(5, drop), At(5, 15), At(15, 5), At(arm, 5)], edgeCol, shadow, 1.5f);
+                    if (fullMode && prismCut)
+                        DrawFacetedDiamond(canvas, At(13, 13), 3.6f, accent, hi, lo);
+                    break;
+            }
+        }
+
+        if (fullMode && w >= 420)
+        {
+            float mid = w * 0.5f;
+            canvas.DrawLine(new(mid - 72, 1.5f), new(mid - 14, 1.5f), new Color(foil, 0.7f), 1.4f);
+            canvas.DrawLine(new(mid + 14, 1.5f), new(mid + 72, 1.5f), new Color(foil, 0.7f), 1.4f);
+            DrawFacetedDiamond(canvas, new(mid, 2f), 5.2f, accent, hi, lo);
         }
     }
 }
