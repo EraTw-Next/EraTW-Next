@@ -18,7 +18,7 @@ public partial class NextWorkbench
         private RichTextLabel _profileText = null!, _reportText = null!;
         private readonly ColorRect[] _profileBars = new ColorRect[4];
         private readonly Label[] _metrics = new Label[4];
-        private const string ScrollPrefs = "user://next-scroll.cfg";
+        private static string ScrollPrefs => PlayerSettingPath("next-scroll.cfg");
 
         private void LoadScrollPreferences()
         {
