@@ -131,6 +131,14 @@ public partial class NextWorkbench
         GetWindow().SizeChanged += ReflowAppearancePreview;
         var actions = new HBoxContainer();
         column.AddChild(actions);
+        // Keep the short-screen preview's editor width and row count unchanged.
+        var large = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
+        large.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
+        actions.AddChild(large);
+        _readingSize = new Button { Name = "PaletteReadingLayout", Text = "排版" };
+        _readingSize.Pressed += OpenReadingSize;
+        actions.AddChild(_readingSize);
+        actions.AddSpacer(false);
         _paletteApply = new Button { Name = "PaletteApply", Text = "应用本次" };
         _paletteSave = new Button { Name = "PaletteSave", Text = "设为默认", Disabled = _appearancePath is null,
             TooltipText = "保存配色、阅读字体和动态偏好，下次打开时使用" };
@@ -142,7 +150,7 @@ public partial class NextWorkbench
         actions.AddChild(_paletteSave);
         actions.AddChild(cancel);
         _paletteTabOrder = [_themePaper, _themeNight, _motionToggle, _gameMute, _accentInput, _accentReset,
-            _fontSans, _fontSerif, _paletteApply, _paletteSave, cancel];
+            _fontSans, _fontSerif, large, _readingSize, _paletteApply, _paletteSave, cancel];
     }
 
     private void BuildCompactPreview(HBoxContainer body)
@@ -171,7 +179,7 @@ public partial class NextWorkbench
 
     private void ReflowAppearancePreview()
     {
-        var size = GetWindow().Size;
+        var size = GetViewportRect().Size;
         // Decide from actual editor and preview widths in the active theme,
         // rather than dropping the choice sample at an arbitrary pixel width.
         float requiredWidth = _appearanceEditors.GetCombinedMinimumSize().X +
@@ -261,11 +269,12 @@ public partial class NextWorkbench
 
     private void PaintReadingRail()
     {
+        PaintDialoguePaper();
         bool narrow = _sceneLayout.Vertical;
         int side = narrow ? 22 : 34;
         int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 :
             26 - WideRailInsetTrim(WideReadingTrim);
-        if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600)
+        if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600 && !ArtFirstReading)
         {
             var font = _transcript.GetThemeFont("normal_font");
             if (font is not null)
@@ -280,10 +289,25 @@ public partial class NextWorkbench
         }
 
         var color = CurrentPalette.Rail;
+        if (ArtFirstReading)
+        {
+            // A translucent jacket around the contrast-safe dialogue paper,
+            // not a second full-height pane competing with the landscape.
+            side = 22;
+            vertical = 14;
+            color.A = .96f;
+        }
         if (_readingRail.GetThemeStylebox("panel") is StyleBoxFlat current &&
             current.BgColor == color && current.ContentMarginLeft == side && current.ContentMarginTop == vertical)
             return;
-        _readingRail.AddThemeStyleboxOverride("panel", Surface(color, side, vertical));
+        var style = Surface(color, side, vertical);
+        if (ArtFirstReading)
+        {
+            style.SetCornerRadiusAll(12);
+            style.SetBorderWidthAll(1);
+            style.BorderColor = color.Lerp(ChosenAccent ?? CurrentPalette.FrameAccent, .32f);
+        }
+        _readingRail.AddThemeStyleboxOverride("panel", style);
     }
 
     private void PaintStageCaption()
@@ -318,9 +342,37 @@ public partial class NextWorkbench
         return true;
     }
 
+    private Key? _inlineActivation;
+
     public override void _Input(InputEvent @event)
     {
+        // The gesture belongs to the opener, not to the viewport it brings into focus.
+        // Consume both halves before giving the native surface ownership of the next key.
+        if (@event is InputEventKey { Keycode: Key.Enter or Key.KpEnter } activation)
+        {
+            bool onToggle = _inlineToggle is { Disabled: false } && _inlineToggle.HasFocus() &&
+                _inlineToggle.IsVisibleInTree() && !EditingPalette && !ReadingHistory && !MediaPanelOpen &&
+                !_readingDialog.Visible && !_checkpointPanel.Visible && !_closing && !_transitioning;
+            if (activation.Pressed && !activation.Echo)
+                _inlineActivation = onToggle && activation.IsActionPressed("ui_accept", false, true) ? activation.Keycode : null;
+            if (_inlineActivation == activation.Keycode)
+            {
+                GetViewport().SetInputAsHandled();
+                if (!activation.Pressed)
+                {
+                    _inlineActivation = null;
+                    if (onToggle) _inlineToggle.EmitSignal(BaseButton.SignalName.Pressed);
+                }
+                return;
+            }
+        }
+        if (MediaPanelOpen || _readingDialog is { Visible: true }) return;
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
+        if (_scroll?.RouteBetaInput(@event) == true)
+        {
+            GetViewport().SetInputAsHandled();
+            return;
+        }
         if (!EditingPalette)
         {
             if (Exploring && IsReadingPanelCancel(@event))

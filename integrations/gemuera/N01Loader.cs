@@ -118,7 +118,8 @@ namespace MinorShift.Emuera.GameProc
             }
             if (method && !s.Contains('？')) return Id(x);
             Require(s.Length is > 0 and <= 512 && !char.IsDigit(s[0]) && s[0] != '＆' && s[^1] != '＆'
-                    && s[0] != '？' && !s.Contains("＆＆") && s.All(c => char.IsLetterOrDigit(c) || c is '_' or '？' || !method && c == '＆'), "procedure identifier");
+                    && s[0] != '？' && !s.Contains("＆＆") && s.All(c => char.IsLetterOrDigit(c) || c is '_' or '？'
+                        || !method && (c == '＆' || orderedHeader && c is >= '①' and <= '⑳')), "procedure identifier");
             return s;
         }
         private static int Number(J x, int max, int min = 0)
@@ -874,22 +875,52 @@ namespace MinorShift.Emuera.GameProc
             }
         }
 
+        private int packageOpIndex = -1;
+        private readonly HashSet<Argument> n01DeferredMissing = new();
+
+        private bool LinkN01DeferredMissing(InstructionLine line)
+        {
+            if (!n01DeferredMissing.Contains(line.Argument)) return false;
+            Require(line.FunctionCode == FunctionCode.CALL && line.Argument is SpCallArgment
+            {
+                IsConst: true, CallFunc: null, UDFArgument: null, SubNames.Length: 0, RowArgs.Length: 0
+            } && line.JumpTo == null, "deferred CALL link shape");
+            var missing = (SpCallArgment)line.Argument;
+            string key = Config.ICFunction ? missing.ConstStr.ToUpper() : missing.ConstStr;
+            Require(labelDic.GetNonEventLabel(key) == null && labelDic.GetEventLabels(key) == null,
+                "deferred CALL target unexpectedly bound");
+            // The native CALL instruction raises its missing-target error when actually reached.
+            return true;
+        }
+
         internal bool LoadN01(LabelDictionary dictionary)
         {
             string stage = "digest";
+            int unitIndex = -1;
+            const int normalLimit = 128 * 1024 * 1024;
+            const int orderedLimit = 384 * 1024 * 1024;
             try
             {
                 Require(N01Selected && Hex(PackHash) && !string.IsNullOrWhiteSpace(PackPath)
                         && Path.IsPathFullyQualified(PackPath) && Path.GetExtension(PackPath).ToLowerInvariant() == ".json", "digest/path");
                 using var file = new FileStream(PackPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                Require(file.Length is > 0 and <= 134217728, "packet size");
-                var bytes = new byte[(int)file.Length];
+                long length = file.Length;
+                Require(length is > 0 and <= orderedLimit, "packet size");
+                if (length > normalLimit)
+                {
+                    Require(Environment.GetEnvironmentVariable("ERATW_N01_LOCAL_LARGE_PACK") == "384"
+                            && Environment.Is64BitProcess && !new Uri(PackPath).IsUnc
+                            && new DriveInfo(Path.GetPathRoot(PackPath)).DriveType == DriveType.Fixed,
+                            "large packet requires local 64-bit host");
+                }
+                var bytes = new byte[(int)length];
                 file.ReadExactly(bytes);
                 Require(file.ReadByte() == -1 && SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(PackHash)), "digest");
                 stage = "packet";
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
                 bool hasOrder = root.TryGetProperty("engineOrder", out J orderRoot);
+                Require(length <= normalLimit || hasOrder, "packet size");
                 if (hasOrder)
                     Fields(root, "format", "compiler", "ir", "sources", "units", "shared", "engineOrder");
                 else
@@ -957,6 +988,7 @@ namespace MinorShift.Emuera.GameProc
                 var unitSources = new int[units.Length];
                 for (int i = 0; i < units.Length; ++i)
                 {
+                    unitIndex = i;
                     J u = units[i];
                     Fields(u, "source", "name", "header", "params", "private", "method", "returns", "origins", "placeholders", "localSize", "localsSize", "ops");
                     int src = Number(u.GetProperty("source"), sources.Length - 1);
@@ -1059,6 +1091,7 @@ namespace MinorShift.Emuera.GameProc
                             labelDic.AddLabel(item.Label);
                     }
                 }
+                unitIndex = -1;
                 // A later method must not shadow any bank in a fixed-cell signature.
                 Require(!cellBanks.Overlaps(packageMethods.Keys) && !cellBanks.Overlaps(builtins), "parameter conflict");
                 Require(names.Contains("SYSTEM_TITLE"), "missing title");
@@ -1109,6 +1142,7 @@ namespace MinorShift.Emuera.GameProc
                     }
                 for (int i = 0; i < units.Length; ++i)
                 {
+                    unitIndex = i;
                     var label = labels[i];
                     if (label.IsEvent)
                         Require(label.IsPri ? labelDic.GetEventLabels(label.LabelName)?[1].Contains(label) == true
@@ -1120,11 +1154,14 @@ namespace MinorShift.Emuera.GameProc
                                 && firstLabel.CompareTo(label) < 0, "label conflict");
                     }
                     Assemble(units[i], label, hasOrder);
+                    packageOpIndex = -1;
                 }
+                unitIndex = -1;
                 stage = "link";
                 bool hasDynamicCall = false;
                 foreach (var label in labels)
                 {
+                    unitIndex++;
                     nestCheck(label);
                     // CALLF.SetJumpTo requires a complete dictionary. Do not publish it on failed validation.
                     labelDic.Initialized = true;
@@ -1190,21 +1227,28 @@ namespace MinorShift.Emuera.GameProc
                             Require(missing.UDFArgument == null && op.JumpTo == null && labelDic.GetNonEventLabel(key) == null
                                     && labelDic.GetEventLabels(key) == null, "missing TRY target");
                         }
+                        else if (LinkN01DeferredMissing(op)) { }
                         else if (op.Argument is SpCallArgment call)
                             Require(call.IsConst && call.CallFunc != null && call.UDFArgument != null && op.JumpTo == call.CallFunc.TopLabel
                                     && call.CallFunc.TopLabel.LabelName == call.ConstStr, "target mismatch");
                     }
                 }
                 Require(useCallForm == hasDynamicCall, "unexpected dynamic link");
-                Require(noError && !ParserMediator.HasWarning, "native validation");
+                if (!noError || ParserMediator.HasWarning)
+                {
+                    Console.Error.WriteLine($"N01 validation flags: noError={noError}; warning={ParserMediator.HasWarning}");
+                    foreach (var warning in ParserMediator.N01Warnings()) Console.Error.WriteLine($"N01 parser: {warning}");
+                    throw Reject("native validation");
+                }
                 labelDic.Initialized = true;
+                EraTW.Next.GEmuera.NativeRegion.BindVerifiedN01(executable.Select(SourceKey), PackHash);
                 Console.WriteLine("N01: verified native package");
                 return true;
             }
             catch (Exception e)
             {
                 // A selected package is a process boundary. No interactive legacy error menu or retry.
-                Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}");
+                Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}; unit={unitIndex}; op={packageOpIndex}");
                 // The loader can run on the native worker. Only the scene owner may stop it.
                 Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
                 return false;

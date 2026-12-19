@@ -18,10 +18,62 @@ public partial class NextWorkbench
     private const float InlinePortraitMinimumWindowHeight = 560;
     private Control? _inlinePlaceStrip;
     private TextureRect _inlinePlaceArtwork = null!;
+    private TextureRect? _inlineTargetArt;
     private Label _inlinePlaceTitle = null!;
+    private PanelContainer _dialoguePaper = null!, _speakerSeal = null!;
+    private TextureRect _dialogueImprint = null!;
+    private ColorRect _dialogueVellum = null!;
+    private Label _speakerSealText = null!;
+    private readonly NextPortraitStage.OriginalAssets _originalPortraitAssets = new();
     private NextPortraitStage? _inlineSpeakingPortrait;
     private (System.Guid Session, long Request, long Line)? _speakingWait;
     private long _speakingThrough;
+
+    private void BuildDialoguePaper(VBoxContainer column)
+    {
+        _dialoguePaper = new PanelContainer
+        {
+            Name = "DialoguePaper", SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Pass
+        };
+        _dialogueImprint = new TextureRect
+        {
+            Name = "DialogueSceneImprint", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered
+        };
+        _dialogueVellum = new ColorRect { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        _dialoguePaper.AddChild(_dialogueImprint);
+        _dialoguePaper.AddChild(_dialogueVellum);
+        _readingMargins = new MarginContainer { MouseFilter = MouseFilterEnum.Pass };
+        _readingMargins.AddChild(_transcript);
+        _dialoguePaper.AddChild(_readingMargins);
+        column.AddChild(_dialoguePaper);
+    }
+
+    private void PaintDialoguePaper()
+    {
+        if (_dialoguePaper is null) return;
+        var palette = CurrentPalette;
+        bool darkPaper = WorkbenchSurface.Contrast(palette.Text, Colors.White) < 4.5;
+        var paperColor = darkPaper ? palette.Rail.Darkened(.08f) : palette.Rail.Lerp(new Color("#fff3db"), .65f);
+        var edge = paperColor.Lerp(palette.Accent, darkPaper ? .38f : .44f);
+        int xPad = _sceneLayout.Vertical ? 9 : 12;
+        int yPad = ShortModernReading ? 2 : _sceneLayout.Vertical ? 5 : 9;
+        var glaze = paperColor;
+        glaze.A = .95f; // The scene is a faint imprint, never the text's contrast surface.
+        _dialogueVellum.Color = glaze;
+        if (_dialoguePaper.GetThemeStylebox("panel") is StyleBoxFlat current &&
+            current.BgColor == paperColor && current.BorderColor == edge && current.ContentMarginTop == yPad &&
+            current.ContentMarginLeft == xPad)
+            return;
+        var paper = Surface(paperColor, xPad, yPad);
+        paper.BorderColor = edge;
+        paper.SetBorderWidthAll(1);
+        paper.BorderWidthLeft = 2;
+        paper.SetCornerRadiusAll(ShortModernReading ? 6 : 11);
+        _dialoguePaper.AddThemeStyleboxOverride("panel", paper);
+    }
 
     private void BuildInlinePlaceStrip(VBoxContainer column)
     {
@@ -39,11 +91,27 @@ public partial class NextWorkbench
         };
         _inlinePlaceStrip.AddChild(_inlinePlaceArtwork);
         _inlinePlaceArtwork.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        if (MediaEnabled)
+        {
+            // A legacy input surface owns the stage. Show art in the reading rail
+            // rather than obscuring the native controls or stealing their focus.
+            _inlineTargetArt = new TextureRect
+            {
+                Name = "InlineTargetArt", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered
+            };
+            _inlinePlaceStrip.AddChild(_inlineTargetArt);
+            _inlineTargetArt.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            _inlineTargetArt.AnchorLeft = .55f;
+            _inlineTargetArt.OffsetLeft = 0;
+        }
         if (_previewOriginalW1Portrait)
         {
             _inlineSpeakingPortrait = new NextPortraitStage
             {
-                Name = "InlineSpeakingPortrait", Visible = false, MouseFilter = MouseFilterEnum.Ignore,
+                Name = "InlineSpeakingPortrait", Assets = _originalPortraitAssets,
+                Visible = false, MouseFilter = MouseFilterEnum.Ignore,
             };
             _inlinePlaceStrip.AddChild(_inlineSpeakingPortrait);
             _inlineSpeakingPortrait.SetAnchorsAndOffsetsPreset(LayoutPreset.RightWide);
@@ -73,6 +141,27 @@ public partial class NextWorkbench
         _inlinePlaceTitle.AddThemeFontSizeOverride("font_size", 17);
         _frameTextLabels.Add(_inlinePlaceTitle);
         caption.AddChild(_inlinePlaceTitle);
+
+        _speakerSeal = new PanelContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        var sealPaper = Surface(new Color("#7c362d"), 8, 3);
+        sealPaper.SetCornerRadiusAll(6);
+        sealPaper.SetBorderWidthAll(1);
+        sealPaper.BorderColor = new Color("#c59e69");
+        _speakerSeal.AddThemeStyleboxOverride("panel", sealPaper);
+        _inlinePlaceStrip.AddChild(_speakerSeal);
+        _speakerSeal.SetAnchorsAndOffsetsPreset(LayoutPreset.BottomLeft);
+        _speakerSeal.OffsetLeft = 8;
+        _speakerSeal.OffsetRight = 189;
+        _speakerSeal.OffsetTop = -66;
+        _speakerSeal.OffsetBottom = -39;
+        _speakerSealText = new Label
+        {
+            Name = "DialogueSpeakerSeal", Visible = false, ClipText = true,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, MouseFilter = MouseFilterEnum.Ignore
+        };
+        _speakerSealText.AddThemeColorOverride("font_color", new Color("#fff4da"));
+        _speakerSealText.AddThemeFontSizeOverride("font_size", 15);
+        _speakerSeal.AddChild(_speakerSealText);
     }
 
     private void ObserveSpeakingWait(NativeFrame frame)
@@ -129,8 +218,27 @@ public partial class NextWorkbench
     private void SyncInlinePlaceStrip()
     {
         if (_inlinePlaceStrip is null) return;
+        PresentArtFirstSpeaker();
         var shown = _shown;
         var latest = EraTW.Next.GEmuera.NextBridge.Latest;
+        if (_inlineTargetArt is not null)
+        {
+            bool current = shown is { Ended: false, RequestId: >= 0 } && latest is not null &&
+                latest.SessionId == shown.SessionId && latest.ContentEpoch == shown.ContentEpoch &&
+                latest.RequestId == shown.RequestId;
+            bool narrow = _sceneLayout.Vertical;
+            bool display = current && _surfaceMode == SurfaceMode.InlineNative &&
+                _modern.Size.Y >= (narrow ? 510 : 400) && _mediaBackground?.Texture is not null;
+            _inlinePlaceArtwork.Texture = display ? _mediaBackground!.Texture : null;
+            _inlineTargetArt.Texture = display ? _mediaPortrait?.Texture : null;
+            _inlineTargetArt.Visible = _inlineTargetArt.Texture is not null;
+            _inlinePlaceTitle.Text = display ? MediaSceneLabel : "";
+            float height = narrow ? 72 : Mathf.Clamp(_modern.Size.Y * .34f, 116, 248);
+            var desired = new Vector2(0, height);
+            if (_inlinePlaceStrip.CustomMinimumSize != desired) _inlinePlaceStrip.CustomMinimumSize = desired;
+            _inlinePlaceStrip.Visible = display;
+            return;
+        }
         var title = shown?.Region?.Current?.Name?.Trim();
         // This decorative strip shares the decoder's already validated image.
         // Never hold onto an old place across a redraw, transit, or restart.
@@ -153,6 +261,12 @@ public partial class NextWorkbench
         _inlinePlaceArtwork.Texture = hasArt ? _localBackdrop.Texture : null;
         _inlinePlaceTitle.Text = hasArt ? title! : "";
         _inlinePlaceStrip.Visible = hasArt;
+        if (_dialogueImprint is not null)
+        {
+            var ink = hasArt && !compact && !ReadingHistory && !EditingPalette ? _localBackdrop.Texture : null;
+            if (!ReferenceEquals(_dialogueImprint.Texture, ink)) _dialogueImprint.Texture = ink;
+            _dialogueImprint.Visible = _dialogueVellum.Visible = ink is not null;
+        }
         float stageHeight = compact ? CompactLandscapeHeight : InlineLandscapeHeight;
         if (_inlineSpeakingPortrait is { } portrait)
         {
@@ -174,6 +288,10 @@ public partial class NextWorkbench
                 portrait.OffsetLeft = -InlinePortraitRightInset - portraitWidth;
             }
         }
+        string? name = hasArt && !compact && _showLiveRoles && stageHeight >= 128 &&
+            _screen.Last?.Value is { } latestLine ? LiveSpeakerName(latestLine) : null;
+        _speakerSeal.Visible = _speakerSealText.Visible = name is not null;
+        _speakerSealText.Text = name ?? "";
         var size = new Vector2(0, stageHeight);
         if (_inlinePlaceStrip.CustomMinimumSize != size) _inlinePlaceStrip.CustomMinimumSize = size;
     }

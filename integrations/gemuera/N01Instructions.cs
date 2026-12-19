@@ -79,9 +79,11 @@ internal sealed partial class ErbLoader
         var label = nativeLabels[index];
         Require(!label.IsEvent && label.IsMethod == method && (!method || label.MethodType == result), "dispatch");
         Require(labelDic.GetNonEventLabel(label.LabelName) == label, "static label target");
-        string spelling = LabelId(nativeUnits[index].GetProperty("name"), method);
-        Require(LabelId(value.GetProperty("name"), method) == spelling.ToLowerInvariant()
-                && (method || Nil(exact) || LabelId(exact, false) == spelling), "call spelling");
+        // A resolved call must use the same identifier grammar as its target.
+        bool orderedName = orderedWriters != null;
+        string spelling = LabelId(nativeUnits[index].GetProperty("name"), method, orderedName);
+        Require(LabelId(value.GetProperty("name"), method, orderedName) == spelling.ToLowerInvariant()
+                && (method || Nil(exact) || LabelId(exact, false, orderedName) == spelling), "call spelling");
         var raw = Items(value.GetProperty("args"), label.Arg.Length);
         Require(!method || raw.Length == label.Arg.Length, "method arity");
         bool byRef = ReferenceMethod(label);
@@ -89,7 +91,12 @@ internal sealed partial class ErbLoader
         Require(!mixed || label.Arg.Length != 1 || allowLeaf, "leaf return position");
         bool ordered = OrderedWriter(label) || OrderedReferenceMethod(label);
         if (ordered)
-            Require((Nil(exact) || OrderedWriter(label)) && label.Def.Skip(raw.Length).All(v => v != null), "reference arity");
+        {
+            // Method operands have no exact-target field and Bind receives the default JsonElement.
+            // Procedure instructions still require an explicit null or an approved writer target.
+            bool unqualified = Nil(exact) || (method && exact.ValueKind == JsonValueKind.Undefined);
+            Require((unqualified || OrderedWriter(label)) && label.Def.Skip(raw.Length).All(v => v != null), "reference arity");
+        }
         if (byRef && !method && !ordered)
         {
             Require(Nil(exact) && raw.Length == label.Arg.Length, "writer arity");
@@ -221,8 +228,10 @@ internal sealed partial class ErbLoader
                         && !IdentifierDictionary.IsEventLabelName(key) && !IdentifierDictionary.IsSystemLabelName(key),
                         "missing procedure shape");
             var terms = Items(value.GetProperty("args"), 256).Select(Operand).ToArray();
-            return new SpCallArgment(new SingleTerm(spelling), Array.Empty<IOperandTerm>(), terms)
+            var missing = new SpCallArgment(new SingleTerm(spelling), Array.Empty<IOperandTerm>(), terms)
                 { IsConst = true, ConstStr = spelling };
+            if (kind == "call") n01DeferredMissing.Add(missing);
+            return missing;
         }
         if (kind is "trycall" or "tryjump") Require(!Nil(exact), "missing static TRY spelling");
         bool firstForm = kind == "call" && Nil(exact);
@@ -1019,7 +1028,9 @@ internal sealed partial class ErbLoader
         string op = Text(value.GetProperty("operator"));
         bool nativeUpdate = orderedWriters != null && (op is "+=" or "-=" or "&=")
             && !target.GetProperty("bank").ValueEquals("EXP") && !target.GetProperty("bank").ValueEquals("STAIN");
-        var dest = Slot(target, true, plainSet: op == "=", nativeUpdate: nativeUpdate);
+        bool ablKeywordAdd = nativeUpdate && op is ("+=" or "-=")
+            && source.ValueKind == JsonValueKind.Number && source.TryGetInt64(out long deltaValue) && deltaValue >= 0;
+        var dest = Slot(target, true, plainSet: op == "=", nativeUpdate: nativeUpdate, ablKeywordAdd: ablKeywordAdd);
         var rhs = orderedWriters != null ? (op == "=" ? OrderedInteger(source) : Integer(source))
             : op == "+=" && dest.Identifier.Code == VariableCode.MONEY
                 && target.GetProperty("indices")[0] is { ValueKind: JsonValueKind.Number } first && first.GetInt32() == 0
@@ -1333,6 +1344,26 @@ internal sealed partial class ErbLoader
         internal int Arm;
         internal bool HasCase, Fallback;
         internal VariableTerm Counter;
+        private HashSet<object> constantCases;
+
+        internal CaseArgument BindCases(CaseExpression[] predicates, bool engineOrder)
+        {
+            if (engineOrder)
+                foreach (var predicate in predicates)
+                {
+                    if (predicate.CaseType != CaseExpressionType.Normal ||
+                        predicate.LeftTerm is not SingleTerm literal ||
+                        !(literal.IsInteger || literal.IsString)) continue;
+                    object key = literal.IsInteger ? literal.Int : literal.Str;
+                    if (!(constantCases ??= new()).Add(key))
+                    {
+                        // Duplicate selectors require the native ordered scan, not a jump table.
+                        // Keep the arm, its predicate and its local jump anchors intact.
+                        predicate.LeftTerm = new LiveCase(literal);
+                    }
+                }
+            return new CaseArgument(predicates);
+        }
     }
 
     private void CheckIntegerVectorBody(J unit, FunctionLabelLine label)
@@ -2257,6 +2288,7 @@ internal sealed partial class ErbLoader
         static string Anchor(int index) => "N01_" + index;
         for (int index = 0; index < ops.Length; index++)
         {
+            packageOpIndex = index;
             J op = ops[index];
             Fields(op, "kind", "value", "at", "exact_target");
             string kind = Text(op.GetProperty("kind"));
@@ -2764,7 +2796,7 @@ internal sealed partial class ErbLoader
                 }
                 case "sprite-dispose":
                 {
-                    var name = Operand(v);
+                    var name = Operand(v.ValueKind == JsonValueKind.Array ? Items(v, 1, 1)[0] : v);
                     Require(name.IsString, "sprite dispose argument");
                     Emit("SPRITEDISPOSE", MethodInstruction("SPRITEDISPOSE",
                         new[] { name }, EraType.Integer)); break;
@@ -2967,9 +2999,9 @@ internal sealed partial class ErbLoader
                             var debugArm = Program.DebugMode ? new CaseExpression { LeftTerm = new SingleTerm(debugKey) }
                                 : new CaseExpression { CaseType = CaseExpressionType.Is, Operator = Binary(">"),
                                     LeftTerm = new SingleTerm(long.MaxValue) };
-                            Emit("CASE", new CaseArgument(new[] { debugArm }));
+                            Emit("CASE", top.BindCases(new[] { debugArm }, engineOrder));
                         }
-                        else Emit("CASE", new CaseArgument(tests.Select(x => Test(x, top.Numeric)).ToArray()));
+                        else Emit("CASE", top.BindCases(tests.Select(x => Test(x, top.Numeric)).ToArray(), engineOrder));
                     }
                     break;
                 case "end-select": Require(blocks.Pop().Kind == "select"); Emit("ENDSELECT"); break;

@@ -14,14 +14,38 @@ namespace EraTW.Next.GEmuera;
 public partial class NextPortraitStage : Control
 {
     private const string Folder = "res://Next/w1-original-portrait/";
-    private static readonly string[] LayerOrder = ["coat", "head", "scarf"];
-    private sealed record SpriteFrame(Texture2D Texture, Rect2 Bounds, int DurationMs);
+    private static readonly string[] OriginalLayerOrder = ["coat", "head", "scarf"];
+    internal sealed record SpriteFrame(Texture2D Texture, Rect2 Bounds, int DurationMs);
+    internal sealed record VerifiedPortrait(Rect2 Bounds, SpriteFrame[][] Layers, int[][] Durations);
+
+    // One lazy package per workbench. Views share verified, read-only frame
+    // data and textures, never their playback or visibility state.
+    internal sealed class OriginalAssets(string? packagePath = null, string[]? layerOrder = null)
+    {
+        private bool _attempted;
+        private VerifiedPortrait? _portrait;
+
+        internal VerifiedPortrait? LoadOnce()
+        {
+            if (_attempted) return _portrait;
+            _attempted = true;
+            try { _portrait = LoadPackage(packagePath, layerOrder ?? OriginalLayerOrder); }
+            catch (Exception error) when (error is InvalidDataException or JsonException or IOException or
+                InvalidOperationException or KeyNotFoundException or FormatException or OverflowException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Missing or corrupt exported layers restore the landscape.
+            }
+            return _portrait;
+        }
+    }
+
+    internal OriginalAssets Assets { get; init; } = new();
     private SpriteFrame[][]? _layers;
     private Rect2 _bounds;
     private int[] _shown = [];
     private int[][] _durations = [];
     private ulong _started;
-    private bool _loadAttempted, _reducedMotion;
+    private bool _reducedMotion;
 
     public override void _Ready()
     {
@@ -46,16 +70,12 @@ public partial class NextPortraitStage : Control
 
     internal bool ShowOriginal(bool bound)
     {
-        if (bound && !_loadAttempted)
+        if (bound && _layers is null && Assets.LoadOnce() is { } portrait)
         {
-            _loadAttempted = true;
-            try { LoadPackage(); }
-            catch (Exception error) when (error is InvalidDataException or JsonException or IOException or
-                InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
-            {
-                // Missing or corrupt exported layers restore the landscape, never a stale person.
-                _layers = null;
-            }
+            _layers = portrait.Layers;
+            _bounds = portrait.Bounds;
+            _durations = portrait.Durations;
+            _shown = new int[_layers.Length];
         }
 
         bool playing = bound && _layers is not null;
@@ -69,8 +89,17 @@ public partial class NextPortraitStage : Control
         return playing;
     }
 
-    private static byte[] ReadAsset(string name, ulong maximum)
+    private static byte[] ReadAsset(string? directory, string name, ulong maximum)
     {
+        if (directory is not null)
+        {
+            using var stream = new FileStream(Path.Combine(directory, name), FileMode.Open, System.IO.FileAccess.Read);
+            if (stream.Length <= 0 || (ulong)stream.Length > maximum)
+                throw new InvalidDataException("Missing or oversized portrait export.");
+            var bytes = new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            return bytes;
+        }
         using var file = GodotFile.Open(Folder + name, GodotFile.ModeFlags.Read);
         if (file is null || file.GetLength() is 0 || file.GetLength() > maximum)
             throw new InvalidDataException("Missing or oversized portrait export.");
@@ -86,9 +115,15 @@ public partial class NextPortraitStage : Control
         return new(x, y);
     }
 
-    private void LoadPackage()
+    private static VerifiedPortrait LoadPackage(string? path, string[] layerOrder)
     {
-        using var manifest = JsonDocument.Parse(ReadAsset("sprites.json", 256 * 1024));
+        string? directory = path is null ? null : Path.GetDirectoryName(Path.GetFullPath(path));
+        var export = ReadAsset(directory, path is null ? "sprites.json" : Path.GetFileName(path), 256 * 1024);
+        // Only the built-in W1 export is pinned. Local portraits bind their own manifest and layers.
+        const string manifestSha256 = "C9E7E9DD0AD737CF30CB2627EFD61054A98F9B0513E591089058F32400A8B982";
+        if (path is null && Convert.ToHexString(SHA256.HashData(export)) != manifestSha256)
+            throw new InvalidDataException("Unexpected W1 portrait set revision.");
+        using var manifest = JsonDocument.Parse(export);
         var root = manifest.RootElement;
         if (root.GetProperty("format").GetString() != "eratw-local-sprites-experimental-1")
             throw new InvalidDataException("Unsupported sprite export.");
@@ -96,10 +131,17 @@ public partial class NextPortraitStage : Control
         var textures = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
         var result = new List<SpriteFrame[]>();
         Rect2? bounds = null;
-        foreach (var alias in LayerOrder)
+        foreach (var alias in layerOrder)
         {
             var definition = sprites.GetProperty(alias);
             bool animated = definition.GetProperty("animated").GetBoolean();
+            if (animated)
+            {
+                // Keep transparent margins stable across frames. Signed offsets may
+                // extend beyond this canvas, so union rather than clip the slices.
+                var canvas = new Rect2(Vector2.Zero, ReadPair(definition.GetProperty("canvas"), 1, 4096));
+                bounds = bounds is { } prior ? prior.Merge(canvas) : canvas;
+            }
             var frames = definition.GetProperty("frames");
             if (frames.GetArrayLength() is < 1 or > 8 || (!animated && frames.GetArrayLength() != 1))
                 throw new InvalidDataException("Unsupported frame count.");
@@ -112,7 +154,7 @@ public partial class NextPortraitStage : Control
                     throw new InvalidDataException("Unexpected exported sprite basename.");
                 if (!textures.TryGetValue(file, out var texture))
                 {
-                    var bytes = ReadAsset(file, 2 * 1024 * 1024);
+                    var bytes = ReadAsset(directory, file, 2 * 1024 * 1024);
                     if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), hash, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Portrait slice digest mismatch.");
                     using var image = new Image();
@@ -130,13 +172,15 @@ public partial class NextPortraitStage : Control
             }
             result.Add(track.ToArray());
         }
-        _bounds = bounds ?? throw new InvalidDataException("Empty portrait composition.");
-        _shown = new int[result.Count];
-        _layers = result.ToArray();
-        _durations = _layers.Select(track => track.Select(frame => frame.DurationMs).ToArray()).ToArray();
+        var layers = result.ToArray();
+        return new(bounds ?? throw new InvalidDataException("Empty portrait composition."), layers,
+            layers.Select(track => track.Select(frame => frame.DurationMs).ToArray()).ToArray());
     }
 
     internal Rect2 CompositionBounds => _bounds;
+
+    internal bool SharesLoadedOriginalWith(NextPortraitStage other) =>
+        _layers is not null && ReferenceEquals(_layers, other._layers);
 
     internal int FrameAt(int layer, ulong milliseconds)
     {

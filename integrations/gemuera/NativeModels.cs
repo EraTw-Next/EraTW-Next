@@ -28,8 +28,20 @@ internal sealed record NativeFrame(
     // UI-only observation. Preserve the wire and journal contracts.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool AuthorShowsTimer { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TrialTextInputComplete { get; init; }
+    // Captured on the console owner. Unlike RequiresLegacy, this describes the
+    // current input targets, not historical decoration in the display list.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TrialScrollInput { get; init; }
+    public bool AtBuiltInTitle { get; init; }
+    public long LoadEpoch { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public NativeCallSite[]? WaitCallPath { get; init; }
+    public int? LastLoadedSlot { get; init; }
 }
 internal sealed record NativeSource(string File, int Line, string Function);
+internal sealed record NativeCallSite(NativeSource Callee, NativeSource? ReturnSite);
 internal sealed record NativeEvent(
     Guid SessionId, long Sequence, string Kind, string Text, int Count,
     NativeSource? Source = null, NativeFrame? State = null)
