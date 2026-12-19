@@ -8,6 +8,7 @@ public partial class NextWorkbench
     {
         private Button _auto = null!, _intentKey = null!, _showText = null!;
         private Control _reading = null!;
+        private ColorRect _scrimRect = null!;
         private Panel _intent = null!;
         private float _letters, _rest;
         private int _rate = 36;
@@ -22,15 +23,11 @@ public partial class NextWorkbench
         private void BuildPlayback()
         {
             _reading = At(this, new Control { Name = "BetaReading", MouseFilter = MouseFilterEnum.Ignore }, 0, 786, 1920, 294);
-            var scrim = At(_reading, new ColorRect { Name = "BetaScrim", MouseFilter = MouseFilterEnum.Ignore }, 0, 0, 1920, 294);
-            scrim.Material = new ShaderMaterial { Shader = new Shader { Code = """
-                shader_type canvas_item;
-                void fragment() {
-                    COLOR = vec4(0.035, 0.029, 0.052, 0.88 * (1.0 - pow(1.0 - UV.y, 4.0)));
-                }
-                """ } };
+            _scrimRect = At(_reading, new ColorRect { Name = "BetaScrim", MouseFilter = MouseFilterEnum.Ignore }, 0, 0, 1920, 294);
+            _scrimRect.Material = new ShaderMaterial { Shader = FactionChrome.ScrimShader };
             Paper = At(_reading, new ScrollPaper(), 0, 0, 1920, 294);
-            Speaker = AddLabel(_reading, "", 223, -32, 180, 32, 20, _inkLabels);
+            // 为左侧家纹圆形徽章留出 34px 空间
+            Speaker = AddLabel(_reading, "", 256, -35, 178, 34, 20, _inkLabels);
             Speaker.AddThemeFontOverride("font", _bold);
             KeyButton(_reading, "回顾", 1366, -36, 67, 36, History).AccessibilityName = "历史";
             _auto = KeyButton(_reading, "自动", 1435, -36, 67, 36, () => {
@@ -64,6 +61,7 @@ public partial class NextWorkbench
         {
             CancelGesture();
             _intent.Visible = open;
+            SyncSideDimming();
             if (open) DialogueInput.GrabFocus();
             else if (IsVisibleInTree()) GrabFocus();
         }

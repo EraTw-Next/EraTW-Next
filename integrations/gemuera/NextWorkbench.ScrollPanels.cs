@@ -66,11 +66,13 @@ public partial class NextWorkbench
             AddLabel(_settings, "阅读与外观", 32, 22, 330, 42, 26, _inkLabels);
             KeyButton(_settings, "关闭", 818, 20, 90, 42, CloseOverlay);
             AddRule(_settings, 32, 82, 876);
+            float stride = 876f / BetaThemes.Length;
+            float btnW = stride - 10f;
             for (int i = 0; i < BetaThemes.Length; i++)
             {
                 int index = i;
-                var key = KeyButton(_settings, BetaThemes[i].Name, 32 + i * 222, 106, 210, 48,
-                    () => ApplyScrollPreferences(index), 20);
+                var key = KeyButton(_settings, BetaThemes[i].Name, 32 + i * stride, 106, btnW, 48,
+                    () => ApplyScrollPreferences(index), 19);
                 key.Name = BetaThemes[i].Id;
             }
             KeyButton(_settings, "－", 32, 194, 55, 44, () => ChangeSize(-1));
@@ -158,7 +160,7 @@ public partial class NextWorkbench
             if (!EmueraThread.instance.NextHasCheckpointProfile) return;
             CloseOverlay();
             CancelBetaAdvice();
-            _owner._checkpointPanel.PopupCentered();
+            _owner.OpenCheckpointModal();
         }
 
         private void OpenReport(string title, string text)
@@ -200,7 +202,7 @@ public partial class NextWorkbench
                 _metrics[i].Text = $"{name}　{value?.ToString() ?? "—"}" + (max is > 0 ? $" / {max}" : "");
                 // Do not invent a maximum or a fraction for unbounded relationship values.
                 _profileBars[i].Size = new Vector2(value.HasValue && max is > 0
-                    ? 380 * Math.Clamp((float)value.Value / max.Value, 0, 1) : 0, 4);
+                    ? 380 * Math.Clamp((float)value.Value / max.Value, 0, 1) : 0, 3);
             }
             Metric(0, "体力", Vital(0, "health"), player ? NativeStatus.ReadNumber(_frame, "healthMax") : null);
             Metric(1, "气力", Vital(1, "spirit"), player ? NativeStatus.ReadNumber(_frame, "spiritMax") : null);

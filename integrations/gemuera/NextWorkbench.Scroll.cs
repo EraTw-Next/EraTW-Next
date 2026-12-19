@@ -205,15 +205,18 @@ public partial class NextWorkbench
                 var secondary = new Color(token.Secondary);
                 var panel = new Color(token.Panel);
                 var border = new Color(token.Border);
+                var bevelHi = new Color(token.BevelHi);
+                var bevelLo = new Color(token.BevelLo);
                 var ink = new Color(token.Ink);
                 var muted = new Color(token.Muted);
-                return ResolvePalette(_locale, _night) with {
-                    ChromeBg = panel, ChromeBorder = border, ChromeInner = Colors.Transparent,
-                    ChromeShadow = Colors.Transparent, AccentBar = accent, Rule = border,
+                return ResolvePalette(_locale, _night) with
+                {
+                    ChromeBg = panel, ChromeBorder = border, ChromeInner = bevelHi,
+                    ChromeShadow = bevelLo, AccentBar = accent, Rule = border,
                     Ink = ink, Muted = muted, AccentText = secondary, ActiveText = ink,
                     PrimaryBtnBg = new Color(accent, .28f), PrimaryBtnBorder = accent,
                     SecondaryBtnBg = Colors.Transparent, SecondaryBtnBorder = Colors.Transparent,
-                    HoverBg = new Color(secondary, .15f), PressedBg = new Color(accent, .36f),
+                    HoverBg = new Color(secondary, .16f), PressedBg = new Color(accent, .36f),
                     FocusBorder = secondary, PassageInk = ink, SpeakerInk = ink,
                     InputBg = new Color(panel, .88f), InputBorder = border, InputPlaceholder = muted,
                     ActiveSealBg = panel
@@ -235,14 +238,34 @@ public partial class NextWorkbench
             deco = At(panel, new Control { MouseFilter = MouseFilterEnum.Ignore, FocusMode = FocusModeEnum.None }, 0, 0, w, h);
             var canvas = deco;
             deco.Draw += () => DrawChromeDeco(canvas, cornerTicks);
+            panel.Resized += () =>
+            {
+                canvas.Size = panel.Size;
+                canvas.QueueRedraw();
+                if (panel.Material is ShaderMaterial mat)
+                    mat.SetShaderParameter("panel_size", panel.Size);
+            };
             return panel;
+        }
+
+        private void ApplyReliefChrome(Panel panel, Palette p, BetaThemeSpec token)
+        {
+            if (panel.Material is ShaderMaterial existing)
+            {
+                FactionChrome.UpdateReliefMaterial(existing, panel.Size, p.ChromeBg, p.ChromeBorder,
+                    p.ChromeInner, p.ChromeShadow, p.AccentBar, token.CutProfile, token.Pattern);
+            }
+            else
+            {
+                panel.Material = FactionChrome.CreateReliefMaterial(panel.Size, p.ChromeBg, p.ChromeBorder,
+                    p.ChromeInner, p.ChromeShadow, p.AccentBar, token.CutProfile, token.Pattern);
+            }
         }
 
         private void DrawChromeDeco(Control canvas, bool cornerTicks)
         {
-            if (!cornerTicks) return;
             var p = CurrentLook;
-            canvas.DrawLine(new(12, 0), new(54, 0), p.AccentBar, 2);
+            FactionChrome.DrawOrnament(canvas, _locale, p.ChromeBorder, p.ChromeInner, p.ChromeShadow, p.AccentBar, cornerTicks);
         }
 
         private ColorRect AddRule(Control parent, float x, float y, float w, float h = 1f)
@@ -305,6 +328,7 @@ public partial class NextWorkbench
             }
             return s;
         }
+
         private void ChangeSize(int change)
         {
             _type = Math.Clamp(_type + change, 16, 42);
@@ -319,11 +343,29 @@ public partial class NextWorkbench
             var normal = Box(bg, border, borderWidth, radius, padX: 6, padY: 3);
             if (underlineReset)
             {
+                normal.BgColor = new Color(p.AccentBar, .14f);
+                normal.BorderWidthTop = 1;
                 normal.BorderWidthBottom = 2;
-                normal.BorderColor = p.AccentBar;
+                normal.BorderColor = p.AccentText;
             }
-            var hover = Box(p.HoverBg, p.FocusBorder, 1, radius, padX: 6, padY: 3);
-            var pressed = Box(p.PressedBg, p.FocusBorder, 1, radius, padX: 6, padY: 3);
+
+            // 悬停态：金属微亮顶边 + 柔光底色
+            var hover = Box(p.HoverBg, p.ChromeInner, 0, radius, padX: 6, padY: 3);
+            hover.BorderWidthTop = 1;
+            hover.BorderWidthLeft = 1;
+            hover.BorderWidthBottom = 1;
+            hover.BorderWidthRight = 1;
+            hover.BorderColor = new Color(p.FocusBorder, .72f);
+
+            // 按下态：内凹压陷感（深色顶边 + 文字视觉下沉 1px）
+            var pressed = Box(p.PressedBg, p.ChromeShadow, 0, radius, padX: 6, padY: 3);
+            pressed.BorderWidthTop = 2;
+            pressed.BorderWidthLeft = 1;
+            pressed.BorderWidthBottom = 1;
+            pressed.BorderColor = p.ChromeShadow;
+            pressed.ContentMarginTop = 4;
+            pressed.ContentMarginBottom = 2;
+
             var focus = Box(Colors.Transparent, p.FocusBorder, 2, radius, padX: 6, padY: 3);
 
             if (b.HasMeta("cost_label"))

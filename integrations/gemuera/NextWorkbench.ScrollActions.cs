@@ -41,11 +41,27 @@ public partial class NextWorkbench
             }
         }
 
+        private void SyncSideDimming()
+        {
+            if (!Menu || (!_left.Visible && !_right.Visible)) return;
+            float target = (_intent.Visible || _answer.HasFocus()) ? 0.56f : 1f;
+            if (_still)
+            {
+                _left.Modulate = new Color(1, 1, 1, target);
+                _right.Modulate = new Color(1, 1, 1, target);
+                return;
+            }
+            _sideFade?.Kill();
+            _sideFade = CreateTween().SetParallel(true);
+            foreach (var side in new[] { _left, _right })
+                if (side.Visible) _sideFade.TweenProperty(side, "modulate:a", target, .18);
+        }
+
         private void BuildSides()
         {
-            _left = CreateChrome(this, 16, 76, 196, 486, out _leftDeco);
+            _left = CreateChrome(this, 16, 76, 196, 486, out _leftDeco, false);
             _left.Name = "BetaPeople";
-            _right = CreateChrome(this, 1624, 76, 280, 582, out _rightDeco);
+            _right = CreateChrome(this, 1624, 76, 280, 582, out _rightDeco, false);
             _right.Name = "BetaActions";
             _left.Hide(); _right.Hide();
             Control ListArea(Panel panel, float x, float y, float width, float height)
@@ -198,7 +214,10 @@ public partial class NextWorkbench
                         "休憩" => look.Muted,
                         _ => look.AccentBar
                     };
-                    key.DrawRect(new Rect2(0, 5, 2, 30), tint);
+                    // 3px 立体立柱：左高光 + 主色 + 右暗边
+                    key.DrawRect(new Rect2(0, 5, 1, 30), tint.Lightened(.32f));
+                    key.DrawRect(new Rect2(1, 5, 1.5f, 30), tint);
+                    key.DrawRect(new Rect2(2.5f, 5, 1, 30), new Color(look.ChromeShadow, .72f));
                     if (note.Length > 0)
                         key.DrawString(_sans, new Vector2(146, 25), note, HorizontalAlignment.Right, 80, 12, look.Muted);
                 };
@@ -225,6 +244,7 @@ public partial class NextWorkbench
             }
             _targetList.CustomMinimumSize = new Vector2(0, y);
             _targetList.GetParent<ScrollContainer>().ScrollVertical = 0;
+            SyncSideDimming();
         }
     }
 }
