@@ -395,6 +395,7 @@ public partial class NextWorkbench : Control
             SyncScrollView();
             TickNpcPlan(_shown);
             RenderStage();
+            TickSceneMusic();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {

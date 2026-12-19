@@ -36,7 +36,8 @@ public partial class NextWorkbench
     private string MediaActorKey { get; set; } = "";
     private string MediaSceneLabel { get; set; } = "等待场景";
     private string MediaActorLabel => _mediaPerson?.Label ?? "无可确认角色";
-    private string MediaMusicLabel => _stagePlaying.ContainsKey(StageTrack.Music) ? "演出配乐中" : "暂无场景配乐";
+    private string MediaMusicLabel => _stagePlaying.ContainsKey(StageTrack.Music) ? "演出配乐中" :
+        _sceneMusic?.Stream is not null ? "场景配乐" : "暂无场景配乐";
     private string MediaBackgroundLabel => _mediaBackdropChoice?.Label ?? "原生背景";
     private string MediaPortraitLabel => _mediaPortraitChoice?.Label ?? "无立绘";
     private int MediaPortraitCount => _mediaPerson?.Variants.Count ?? 0;
@@ -239,8 +240,10 @@ public partial class NextWorkbench
         }
         if (reload || scene != MediaSceneKey || light != _mediaLight)
         {
+            if (reload || scene != MediaSceneKey) _sceneMusicMode = 0;
             MediaSceneKey = scene;
             _mediaLight = light;
+            RefreshSceneMusic(restart: reload);
             MediaSceneLabel = scene.Length == 0 ? "等待场景" : _mediaPlaces.GetValueOrDefault(scene)?.Label ??
                 (scene == "title" ? "标题" : "未映射地点 · " + scene);
             ApplyMediaDefault(portrait: false, usePreference: true);
