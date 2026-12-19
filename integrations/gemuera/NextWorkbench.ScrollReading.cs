@@ -72,7 +72,7 @@ public partial class NextWorkbench
             if (_owner.Submit(frame,value)) { LeaveScrollWait(); _answer.Clear(); }
         }
 
-        // Local speech and lookup never enter the VM input mailbox.
+        // Speech and offline lookup never enter the VM input mailbox.
         private void SendDialogue(bool search)
         {
             if (!_owner.ScrollReady() || _veil.Visible || !DialogueInput.IsVisibleInTree() ||
@@ -95,6 +95,8 @@ public partial class NextWorkbench
             DialogueInput.Clear();
             DisplayPassage();
             ToggleIntent(false);
+            // Capture only after releasing the editor, never while composing or searching.
+            if (_aiEnabled && _aiShare) _ = RequestAiDialogue(text);
         }
 
         internal void FocusWait()
@@ -106,6 +108,8 @@ public partial class NextWorkbench
 
         private void ResetReading(string name,string raw)
         {
+            if (_aiDialogueFrame is { } previous && !SameBetaWait(previous, _frame)) CancelAiDialogue();
+            else CancelBetaAdvice();
             _original=raw;
             _reading.Show(); _showText.Hide(); _audioKey.Show();
             _intentKey.Visible = !Menu;
@@ -140,6 +144,7 @@ public partial class NextWorkbench
         private void ShowOriginal()
         {
             _localWords="";
+            if (_aiDialogueFrame is not null) CancelAiDialogue();
             ToggleIntent(false);
             DisplayPassage(); RevealPassage(); FocusWait();
         }
@@ -148,7 +153,7 @@ public partial class NextWorkbench
         internal void LeaveScrollWait()
         {
             CancelGesture();
-            CancelBetaAdvice();
+            CancelAiDialogue();
             PlayBetaEffect("clear");
         }
 

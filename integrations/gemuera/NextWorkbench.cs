@@ -380,6 +380,7 @@ public partial class NextWorkbench : Control
             PumpBackdrop();
             PumpOfflineReview();
             SyncScrollView();
+            TickNpcPlan(_shown);
             RenderStage();
             // Disk failures have an independent terminal path, even if no event could be written.
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)

@@ -91,13 +91,23 @@ public partial class NextWorkbench
             _rest += dt;
             if (_rest < 1.2f) return;
             var bar = Passage.GetVScrollBar();
-            if (bar.Value + bar.Page < bar.MaxValue) bar.Value += dt * 30;
+            if (bar.Value + bar.Page < bar.MaxValue) bar.Value += dt * _autoPace;
         }
 
         internal bool RouteBetaInput(InputEvent input)
         {
             if (!IsVisibleInTree() || OutsideDialog || !_owner.ScrollReady()) return false;
-            bool cancel = IsReadingPanelCancel(input) || input is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true };
+            if (_settings.IsVisibleInTree() && input is InputEventKey shortcut)
+            {
+                if (GetViewport().GuiGetFocusOwner() is LineEdit editor && _settings.IsAncestorOf(editor) &&
+                    (editor.HasImeText() || shortcut.Keycode is not (Key.Tab or Key.Escape))) return false;
+                if (shortcut.CtrlPressed && shortcut.Keycode is Key.Left or Key.Right)
+                {
+                    if (shortcut.Pressed && !shortcut.Echo) SelectSettingsPage(_settingIndex + (shortcut.Keycode == Key.Left ? -1 : 1));
+                    return true;
+                }
+            }
+            bool cancel = IsReadingPanelCancel(input) || _useRightClick && input is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true };
             if (cancel && !input.IsEcho())
             {
                 if (_veil.Visible) CloseOverlay();
@@ -109,7 +119,7 @@ public partial class NextWorkbench
                 return true;
             }
             if (input is not InputEventKey key) return false;
-            if (key.Keycode == Key.Tab && !key.CtrlPressed && !key.AltPressed && !_veil.Visible)
+            if (_useTab && key.Keycode == Key.Tab && !key.CtrlPressed && !key.AltPressed && !_veil.Visible)
             {
                 if (key.Pressed && !key.Echo && !_answer.HasImeText() && !DialogueInput.HasImeText()) ToggleIntent(!_intent.Visible);
                 return true;
@@ -126,7 +136,13 @@ public partial class NextWorkbench
                 return true;
             }
             if (key.Keycode is not (Key.Enter or Key.KpEnter or Key.Space)) return false;
-            if (_veil.Visible || !_reading.Visible) { CancelGesture(); return true; }
+            if (_veil.Visible || !_reading.Visible)
+            {
+                CancelGesture();
+                // Give the focused overlay button its own press/release, never a story advance.
+                return !_settings.IsVisibleInTree() || GetViewport().GuiGetFocusOwner() is not Button focusedButton ||
+                    !_settings.IsAncestorOf(focusedButton) || !focusedButton.IsVisibleInTree();
+            }
             if (_answer.HasFocus() || DialogueInput.HasFocus())
             {
                 CancelGesture();

@@ -156,6 +156,9 @@ public partial class NextWorkbench
             {
                 if (slot < _manualSlots.Length) RefreshManualTile(slot);
                 RefreshSelectedSlot();
+                if (!_readingPrevious && EmueraThread.instance.LastManualNode is { } node &&
+                    EmueraThread.instance.NextManualTime(slot) is { } written)
+                    _scroll?.CompleteRecall(slot, _checkpointReading, node, written);
             }
             _checkpointStatus.Text = success
                 ? (_readingPrevious ? "已读回上一版，当前手动档未覆盖。" : _checkpointReading ? "已恢复到存档等待点。" : "已保存。")
