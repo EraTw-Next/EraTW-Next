@@ -128,7 +128,8 @@ public partial class NextWorkbench : Control
         const string mediaPrefix = "--next-media=";
         if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(mediaPrefix, StringComparison.Ordinal)) is { } mediaArg)
             ConfigureMedia(mediaArg[mediaPrefix.Length..]);
-        else if (System.IO.Directory.Exists(GensokyoArtRoot))
+        // Optional atlas art alone must not replace the original inline dialogue rail.
+        else if (OS.GetCmdlineUserArgs().Contains("--next-scroll") && Directory.Exists(GensokyoArtRoot))
             ConfigureMedia(GensokyoArtRoot);
         BuildSceneToolbar(layout);
         BuildCheckpointPanel(_sceneToolbar);
