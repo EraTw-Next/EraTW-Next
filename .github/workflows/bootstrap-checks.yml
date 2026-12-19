@@ -35,9 +35,9 @@ jobs:
         run: |
           import json, os, re, subprocess
 
-          def require(condition):
+          def require(condition, detail='invalid object ID'):
               if not condition:
-                  raise SystemExit('Unexpected candidate identity')
+                  raise SystemExit(f'Unexpected candidate identity: {detail}')
 
           def oid(value):
               require(re.fullmatch('[0-9a-f]{40}', value) and value != '0' * 40)
@@ -46,28 +46,30 @@ jobs:
           env = os.environ
           with open(env['GITHUB_EVENT_PATH'], encoding='utf-8') as source:
               event = json.load(source)
-          require(str(event['repository']['id']) == env['GITHUB_REPOSITORY_ID'])
+          require(str(event['repository']['id']) == env['GITHUB_REPOSITORY_ID'], 'repository mismatch')
           # Resolve tools from the runner, not the checked-out directory. Read only HEAD metadata.
           raw = subprocess.check_output(['git', '-C', env['GITHUB_WORKSPACE'], '--no-replace-objects',
                                          'show', '-s', '--format=%H %T %P', 'HEAD'], encoding='ascii')
           checkout, tree, *parents = map(oid, raw.split())
-          require(checkout == env['GITHUB_SHA'])
+          require(checkout == env['GITHUB_SHA'], 'checkout does not match the event commit')
           if env['GITHUB_EVENT_NAME'] == 'pull_request':
               pr = event['pull_request']
-              require(env['GITHUB_REF'] == f"refs/pull/{pr['number']}/merge")
+              require(env['GITHUB_REF'] == f"refs/pull/{pr['number']}/merge", 'not the PR merge ref')
               # Fork heads are valid inputs; only the base must belong to this repository.
-              require(pr['base']['repo']['id'] == event['repository']['id'])
-              require(pr['base']['ref'] == env['GITHUB_BASE_REF'])
-              require(parents == [oid(pr['base']['sha']), oid(pr['head']['sha'])])
+              require(pr['base']['repo']['id'] == event['repository']['id'], 'PR base repository mismatch')
+              require(pr['base']['ref'] == env['GITHUB_BASE_REF'], 'PR base ref mismatch')
+              expected = [oid(pr['base']['sha']), oid(pr['head']['sha'])]
+              require(parents == expected, f'PR parents: observed={parents}; event={expected}')
           else:
-              require(env['GITHUB_EVENT_NAME'] == 'merge_group')
+              require(env['GITHUB_EVENT_NAME'] == 'merge_group', 'not a merge group event')
               group = event['merge_group']
               branch = group['base_ref'].removeprefix('refs/heads/')
-              require(branch and group['base_ref'] == 'refs/heads/' + branch)
-              require(group['head_ref'] == env['GITHUB_REF'])
-              require(group['head_ref'].startswith('refs/heads/gh-readonly-queue/' + branch + '/'))
-              require(checkout == group['head_sha'])
-              require(len(parents) in (1, 2) and parents[0] == oid(group['base_sha']))
+              require(branch and group['base_ref'] == 'refs/heads/' + branch, 'invalid merge group base ref')
+              require(group['head_ref'] == env['GITHUB_REF'], 'merge group head ref mismatch')
+              require(group['head_ref'].startswith('refs/heads/gh-readonly-queue/' + branch + '/'), 'not the target merge queue ref')
+              require(checkout == group['head_sha'], 'merge group head commit mismatch')
+              require(len(parents) in (1, 2) and parents[0] == oid(group['base_sha']),
+                      'merge group first parent mismatch')
           with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print(f'checkout={checkout}', f'tree={tree}', sep='\n', file=output)
       - name: Candidate ${{ steps.identity.outputs.checkout }} tree ${{ steps.identity.outputs.tree }}
