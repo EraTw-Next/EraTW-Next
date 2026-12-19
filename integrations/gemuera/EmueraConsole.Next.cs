@@ -165,6 +165,9 @@ internal sealed partial class EmueraConsole
             World: NativeObservation.Capture())
         {
             ButtonGeneration = LastButtonGeneration,
+            AcceptedQuestCount = mounted && identity.RequestId >= 0 &&
+                process is not null && process.SystemState != GameProc.SystemStateCode.Openning
+                ? NativeObservation.CaptureAcceptedQuestCount() : null,
             TrialTextInputComplete = textInputComplete,
             TrialScrollInput = mounted && identity.RequestId >= 0 && !visualTarget && !graphicalInput &&
                 inputReq is { EnablePointerInputMetadata: false, MouseInput: false } &&
