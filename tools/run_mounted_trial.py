@@ -7,6 +7,8 @@ reference game if inputs are missing.
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
+import errno
 import hashlib
 import json
 import os
@@ -52,15 +54,49 @@ def preference_directory(home: Path) -> Path:
     return base
 
 
-def main() -> int:
+def player_directory(bundle: Path, home: Path, requested: Path | None) -> Path:
+    if requested is not None:
+        if not requested.is_absolute():
+            raise ValueError("--data-root must be an absolute private directory.")
+        return requested
+    # An older portable installation must not silently appear to have lost saves.
+    if any(os.path.lexists(bundle / name) for name in ("n01-saves", "n01-checkpoints")):
+        return bundle
+    if not home.is_absolute():
+        raise ValueError("No absolute user directory; specify --data-root.")
+    return home / "EraTW-Next" / "player"
+
+
+def manifest(root: Path, relative: str) -> dict:
+    path = checked(root, root / relative)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Damaged {relative}; restore it from the same release.") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a JSON object in {relative}.")
+    return data
+
+
+def main(argv: list[str] | None = None) -> int:
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--bundle", type=Path, required=True,
                      help="Private trial root containing candidate.json, host/ and engine/.")
     cli.add_argument("--integration-root", type=Path,
                      help="Optional trusted local integration tree outside the bundle; defaults to this script's runtime.")
-    cli.add_argument("--check", action="store_true", help="Validate inputs without launching Godot.")
-    args = cli.parse_args()
+    cli.add_argument("--content-bundle", type=Path,
+                     help="Use mount/ from this trusted local bundle; engine and code always come from --bundle.")
+    cli.add_argument("--data-root", type=Path, help="Absolute player directory containing n01-saves/ and n01-checkpoints/.")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="Check binding and print data paths without starting Godot.")
+    mode.add_argument("--list-recovery", action="store_true", help="List same-content recovery sources, without loading them.")
+    mode.add_argument("--recover", metavar="ID", help="Export a selected native snapshot into a new private directory.")
+    cli.add_argument("--recover-to", type=Path, help="New absolute player directory for --recover; never an existing profile.")
+    args = cli.parse_args(argv)
+    if (args.recover is None) != (args.recover_to is None) or args.recover == "":
+        cli.error("Specify --recover ID and --recover-to together.")
     root = local(args.bundle)
+    content = local(args.content_bundle) if args.content_bundle else root
     runtime = Path(__file__).resolve().parents[1]
     source = local(args.integration_root if args.integration_root is not None else runtime).resolve()
     # The only in-bundle import root is the runtime containing this launcher.
@@ -75,63 +111,120 @@ def main() -> int:
         if init.exists():
             checked(source, init)
 
-    # Revision is provenance only. The receipts bind the actual binaries and pack.
-    stamp_path = checked(root, root / "candidate.json")
-    stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
-    binary = checked(root, root / "host/.godot/mono/temp/bin/Debug/gemuera-c#.dll")
-    exe = checked(root, root / "engine/Godot_v4.7-stable_mono_win64.exe")
-    host = checked(root, root / "host")
-    if sha256(binary) != stamp.get("host_sha256") or sha256(exe) != stamp.get("engine_sha256"):
-        raise ValueError("Staged binaries do not match the candidate receipt.")
-
-    pack = checked(root, root / "mount/n01/native.json")
-    receipt = checked(root, root / "mount/n01/receipt.json")
-    game = checked(root, root / "mount/tables")
-    media = checked(root, root / "mount/media")
-    watch = checked(root, media / "watch.json")
-    for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
-        if not checked(root, media / index).is_file():
-            raise ValueError(f"Missing mounted playtest artwork index: {index}")
-    handoff = json.loads(receipt.read_text(encoding="utf-8"))
-    declared = handoff.get("pack_sha256")
-    if not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{64}", declared) or declared != stamp.get('pack_sha256') or sha256(pack) != declared:
-        raise ValueError("The native pack does not match Astra's handoff receipt.")
-    store = root / "n01-saves"
-    if store.exists():
-        checked(root, store)
-
-    checkpoints = root / "n01-checkpoints"
-    if checkpoints.exists():
-        checked(root, checkpoints)
-
-    # Isolated Python (-I) needs the runtime root explicitly. Keep the existing
-    # launcher responsible for pack ABI, tables, session isolation and saves.
+    if content != root and (content.is_relative_to(source) or source.is_relative_to(content)):
+        raise ValueError("The content bundle must be separate from the trusted runtime.")
     sys.path.insert(0, str(source))
     from tools.n01 import launch
-    with launch.prepare(game, pack, store) as session, launch.exclusive(host / ".next-player.lock"):
+
+    # A second bundle contributes data only. Never use its runtime, host or EXE.
+    stamp = manifest(root, "candidate.json")
+    selected = stamp if content == root else manifest(content, "candidate.json")
+    if any(selected.get(key) != stamp.get(key) for key in ("host_sha256", "engine_sha256")):
+        raise ValueError("Incompatible content bundle: select the matching engine and host release.")
+    pack = checked(content, content / "mount/n01/native.json")
+    game = checked(content, content / "mount/tables")
+    declared = manifest(content, "mount/n01/receipt.json").get("pack_sha256")
+    if (not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{64}", declared)
+            or declared != selected.get("pack_sha256") or sha256(pack) != declared):
+        raise ValueError("Content receipt mismatch. Restore mount/ and candidate.json from the same bundle.")
+
+    home = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home())
+    data = launch._local(player_directory(root, home, args.data_root))
+    portable = data == root and args.data_root is None
+    if not portable and any(data.is_relative_to(p) or p.is_relative_to(data) for p in (root, content, source)):
+        raise ValueError("Choose --data-root outside the installation, runtime and content trees.")
+    def reject_nested_store(path: Path) -> None:
+        if any(p.name.casefold() in {"n01-saves", "n01-checkpoints"} or (p / "session.lock").is_file()
+               for p in (path, *path.parents)):
+            raise ValueError("Choose the player directory above n01-saves, not a save store or its contents.")
+
+    reject_nested_store(data)
+    store = launch._local(data / "n01-saves")
+    checkpoints = launch._local(data / "n01-checkpoints")
+    if args.list_recovery:
+        sources = launch.recovery_sources(game, pack, store) if store.exists() else []
+        print(json.dumps({"store": str(store), "sources": sources}, ensure_ascii=False))
+        return 0
+    if args.recover is not None:
+        if not args.recover_to.is_absolute():
+            cli.error("--recover-to must be absolute.")
+        target = launch._local(args.recover_to)
+        if any(target.is_relative_to(p) for p in (data, root, content, source)):
+            raise ValueError("Choose a new recovery directory outside the installation and the current profile.")
+        reject_nested_store(target)
+        target.mkdir(mode=0o700, exist_ok=False)
+        try:
+            launch.recover_to(game, pack, store, args.recover, target / "n01-saves")
+        except Exception:
+            # Only remove the empty directory we just created. Never touch partial evidence.
+            try:
+                target.rmdir()
+            except OSError:
+                pass
+            raise
+        print(f'Native save copy only, not play-verified. Use --data-root "{target}" to try it.')
+        return 0
+
+    # Recovery never runs code from the installation. Playing still requires all receipts.
+    host = checked(root, root / "host")
+    binary = checked(root, host / ".godot/mono/temp/bin/Debug/gemuera-c#.dll")
+    exe = checked(root, root / "engine/Godot_v4.7-stable_mono_win64.exe")
+    if sha256(binary) != stamp.get("host_sha256") or sha256(exe) != stamp.get("engine_sha256"):
+        raise ValueError("Staged binaries do not match the candidate receipt. Re-extract the original host and engine.")
+    media = checked(content, content / "mount/media")
+    watch = checked(content, media / "watch.json")
+    for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
+        if not checked(media, media / index).is_file():
+            raise ValueError(f"Missing mounted playtest artwork index: {index}")
+    with ExitStack() as stack:
+        session = stack.enter_context(launch.prepare(game, pack, store))
         session.verify()
         if args.check:
-            print("Verified native pack and matching tables; Godot was not launched.")
+            print(f"Verified native pack and matching tables; Godot was not launched.\n"
+                  f"Content: {content}\nData: {data}\nNative: {session.vault}\nCheckpoints: {checkpoints}")
             return 0
         env = {**session.env, "ERATW_N01_LOCAL_LARGE_PACK": "384"}
+        # The source-side Windows panel does not pass through the bundled EXE.
+        dotnet = root / "runtime/dotnet"
+        if dotnet.is_dir():
+            dotnet = checked(root, dotnet)
+            env.update(DOTNET_ROOT=str(dotnet), DOTNET_ROOT_X64=str(dotnet), DOTNET_MULTILEVEL_LOOKUP="0")
         try:
-            home = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home()
-            env["ERATW_N01_PREFERENCES"] = str(preference_directory(Path(home)))
-        except (OSError, ValueError, RuntimeError):
+            prefs = preference_directory(home)
+        except (OSError, ValueError):
+            prefs = None
             print("User preferences unavailable; using session defaults.", file=sys.stderr)
-        result = subprocess.call([str(exe), "--path", str(host), "res://Next/NextWorkbench.tscn",
-                                  "--", f"--game-root={session.game}", f"--next-media={media}",
-                                  f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
-                                  "--next-h07-live-preview", "--next-scroll", f"--next-n01-checkpoint-root={checkpoints}"],
-                                 cwd=host, env=env)
-        if result == 0:
-            session.publish()
+        if prefs is not None:
+            env["ERATW_N01_PREFERENCES"] = str(prefs)
+        # The normal host lock still protects interoperability with older launchers.
+        # A read-only installation without a lock file also needs a common, writable lock.
+        host_lock = host / ".next-player.lock"
+        if prefs is not None:
+            stack.enter_context(launch.exclusive(prefs.parent / "mounted-player.lock"))
+        try:
+            stack.enter_context(launch.exclusive(host_lock, read_only_ok=True))
+        except OSError as error:
+            if prefs is None or os.path.lexists(host_lock) or error.errno not in (errno.EROFS, errno.EACCES):
+                raise
+        command = [str(exe), "--path", str(host), "res://Next/NextWorkbench.tscn",
+                   "--", f"--game-root={session.game}", f"--next-media={media}",
+                   f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
+                   "--next-h07-live-preview", "--next-scroll", f"--next-n01-checkpoint-root={checkpoints}"]
+        result = session.run(command, cwd=host, env=env)
+        if result:
+            print("Game exited abnormally. Use --list-recovery with the same bundle and data root.", file=sys.stderr)
         return result
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except FileNotFoundError as error:
+        print(f"Missing path: {error.filename}. Check --bundle, --content-bundle or the recovery destination parent.", file=sys.stderr)
+        raise SystemExit(1)
+    except PermissionError as error:
+        print(f"Access denied: {error.filename}. Close other instances or choose a writable --data-root.", file=sys.stderr)
+        raise SystemExit(1)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"Native trial not started: {error}", file=sys.stderr)
+        print(f"Native trial: {error}. For preserved slots use --list-recovery.", file=sys.stderr)
         raise SystemExit(1)

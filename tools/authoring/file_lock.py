@@ -13,12 +13,18 @@ from .document import AuthoringError
 
 
 @contextmanager
-def document_lock(path: Path):
+def document_lock(path: Path, *, read_only_ok: bool = False):
     if path.is_symlink():
         raise AuthoringError("path", "Lock file is a symlink.")
     if path.is_dir():
         raise AuthoringError("legacy_lock", "Stop old author-service instances and confirm migration of this legacy directory lock.")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as error:
+        if not read_only_ok or error.errno not in (errno.EACCES, errno.EROFS) or not path.is_file():
+            raise
+        # Acquire exactly the same exclusive OS lock. Never bypass a busy holder.
+        fd = os.open(path, os.O_RDONLY)
     try:
         if os.name == "nt":
             import msvcrt

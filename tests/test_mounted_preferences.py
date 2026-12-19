@@ -1,8 +1,12 @@
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from tools.run_mounted_trial import preference_directory
+from tools.run_mounted_trial import main, player_directory, preference_directory
 
 
 class MountedPreferencesTests(unittest.TestCase):
@@ -17,3 +21,72 @@ class MountedPreferencesTests(unittest.TestCase):
     def test_relative_profile_never_writes_into_running_directory(self):
         with self.assertRaises(ValueError):
             preference_directory(Path('.'))
+
+    def test_launch_prefers_existing_portable_saves_unless_explicit(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        bundle = home / '安装'
+        bundle.mkdir()
+        self.assertEqual(player_directory(bundle, home, None), home / 'EraTW-Next/player')
+        (bundle / 'n01-checkpoints').mkdir()
+        self.assertEqual(player_directory(bundle, home, None), bundle)
+        self.assertEqual(player_directory(bundle, home, home / '独立'), home / '独立')
+
+    def make_bundles(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        host, content = root / 'host-bundle', root / '内容'
+        host.mkdir()
+        mount = content / 'mount'
+        (mount / 'tables/CSV').mkdir(parents=True)
+        (mount / 'tables/CSV/GAMEBASE.CSV').write_bytes(b'base')
+        (mount / 'n01').mkdir()
+        pack = json.dumps(dict(format='n01-native-1', compiler='n01.77', ir=66, shared=[],
+                               sources=[dict(path='sample.story')], units=[dict(name='SYSTEM_TITLE')])).encode()
+        (mount / 'n01/native.json').write_bytes(pack)
+        stamp = dict(pack_sha256=sha256(pack).hexdigest(), host_sha256=sha256(b'host').hexdigest(),
+                     engine_sha256=sha256(b'engine').hexdigest())
+        for path in (host / 'candidate.json', content / 'candidate.json', mount / 'n01/receipt.json'):
+            path.write_text(json.dumps(stamp), encoding='utf-8')
+        return root, host, mount, ['--bundle', str(host), '--content-bundle', str(content), '--data-root', str(root / 'data')]
+
+    def test_launch_check_reads_content_only_and_rejects_mixed_host(self):
+        root, host, mount, args = self.make_bundles()
+        for path, payload in [('host/.godot/mono/temp/bin/Debug/gemuera-c#.dll', b'host'),
+                              ('engine/Godot_v4.7-stable_mono_win64.exe', b'engine')]:
+            (host / path).parent.mkdir(parents=True)
+            (host / path).write_bytes(payload)
+        for item in ('watch.json', 'actors/index.json', 'scenes/index.json', 'scenes/bindings.json', 'scroll/gensokyo_map.png'):
+            path = mount / 'media' / item
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'{}')
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(main(args + ['--check']), 0)
+        self.assertIn(str(root / 'data'), output.getvalue())
+        self.assertFalse((host / 'host/.next-player.lock').exists())
+        (mount.parent / 'candidate.json').write_text('{"host_sha256":"wrong"}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'Incompatible'):
+            main(args + ['--check'])
+
+    def test_launch_recover_exports_into_fresh_profile_without_engine(self):
+        from tools.n01 import launch
+        root, _, mount, args = self.make_bundles()
+        game, pack = mount / 'tables', mount / 'n01/native.json'
+        with launch.prepare(game, pack, root / 'data/n01-saves') as session:
+            (session.game / 'save04.sav').write_bytes(b'preserve')
+            session.publish()
+            pointer = session.vault / 'current'
+            original = pointer.read_bytes()
+        target = root / '恢复副本'
+        with self.assertRaisesRegex(ValueError, 'above n01-saves'):
+            main(args[:-1] + [str(root / 'data/n01-saves'), '--list-recovery'])
+        self.assertFalse((root / 'data/n01-saves/n01-saves').exists())
+        with redirect_stdout(StringIO()) as report:
+            main(args + ['--list-recovery'])
+        source, = json.loads(report.getvalue())['sources']
+        restore = args + ['--recover', source['id'], '--recover-to', str(target)]
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(restore), 0)
+        with launch.prepare(game, pack, target / 'n01-saves') as fresh:
+            self.assertEqual((fresh.game / 'save04.sav').read_bytes(), b'preserve')
+        with self.assertRaises(FileExistsError):
+            main(restore)
+        self.assertEqual(pointer.read_bytes(), original)

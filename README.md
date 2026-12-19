@@ -13,6 +13,26 @@
 - **已验证**：从仓库出发，点击绘卷可直达参道。首日路线还覆盖相遇、对话、保存、同一时间地点的选项恢复和跨日。打开日志时回车不会推进剧情，自动阅读暂停；读档前发出的建议即使迟到也不会生效。
 - **未验证**：测试环境曾出现 WASAPI 初始化失败，未确认实际出声；本次路线不覆盖所有剧情、地点或在线模型。
 
+## 开发版：选包和找回原生存档
+
+在 Windows 上从可信源码目录运行 `tools/Start-MountedTrial.ps1`（源码模式需 Python 3.11+），选择解压好的试玩目录。它不会替换已发布的 EXE。另选内容包时，只使用与当前宿主、引擎匹配的本机 `mount/` 数据；不运行内容包内的程序。请选择可信内容。
+
+旧安装已有 `n01-saves/` 或 `n01-checkpoints/` 时默认继续原位使用。新安装默认用 `%LOCALAPPDATA%\EraTW-Next\player`。可指定独立的可写玩家目录；切换目录不迁移旧档，回到原目录即可找回。`--check` 可查看实际位置。
+
+异常退出或发布失败后，先关闭游戏，选同一内容和原数据目录，列出可恢复的原生槽。**恢复只复制到全新目录，不替换当前档。** 断电可能留下未写完的文件，能列出不代表一定可以读回。原生槽与 H05 等待点是两套档案；这里不导出 H05、设置、私聊或历史。请保留旧目录，直到在新目录确认能读档。
+
+也可在源码根目录使用 PowerShell：
+
+```powershell
+$bundle = Read-Host '可信试玩包绝对路径'
+python -I -B -X utf8 tools/run_mounted_trial.py --bundle $bundle --check
+python -I -B -X utf8 tools/run_mounted_trial.py --bundle $bundle --list-recovery
+$id = Read-Host '从上面列表复制完整 id'
+$copy = Read-Host '新玩家目录绝对路径（父目录须存在）'
+python -I -B -X utf8 tools/run_mounted_trial.py --bundle $bundle --recover $id --recover-to $copy
+if ($LASTEXITCODE -eq 0) { python -I -B -X utf8 tools/run_mounted_trial.py --bundle $bundle --data-root $copy }
+```
+
 ## 开发版：绘卷设置与可选 AI
 
 以下入口在 `dev` 源码中，不在上面的 Beta 1 压缩包里。
