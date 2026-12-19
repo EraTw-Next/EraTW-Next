@@ -45,6 +45,24 @@ if ($LASTEXITCODE -eq 0) { python -I -B -X utf8 tools/run_mounted_trial.py --bun
 - 作者可用 `python -m tools.ai author-batch --help` 查看批量预制和退修格式。默认只补允许复用的空缺或稀疏槽。要扩写或转写已有台词，可在任务中明确指定 `"operation":"expand"` 或 `"operation":"rewrite"`，并在 `slot` 内配置 `bake: true` 和准确的原文字节区间 `references`。刻意沉默和未知覆盖不处理。未提供本地稿时默认只预览；联网另需供应商、共享预算及明确授权。
 - 扩写、转写只发引用、必要设定、声明的原生绑定和演出白名单。单次服务请求按序列化后的 UTF-8 字节计算，上限 20,000 字节或供应商配置的更低值；超出时请拆分原文。相同任务在同一输出目录精确命中时返回 `cached`，不重发。退修不覆盖旧稿，生成后仍需审核才可离线复用，不改写 ERB。
 
+### 原生受托服务（开发接口）
+
+`python -m tools.ai serve --help` 中的 `--director` 指定本机可信策略文件。须同时提供带版本的口上档案、原生观察端点、共享预算、模型和联网授权；按角色单独开启 `--allow-npc-choices` 或 `--allow-player-choices`。由可信宿主为每个等待点发放一次性许可，模型不能给自己授权。
+
+例如，下面的策略只在角色为 7、原生已记录会面且为第 2 天时考虑指定回复。示例键名、行号、值和标签必须对应实际原生脚本及观察项，不能直接用于任意内容包。
+
+```json
+{
+  "target_key": "npc", "target": 7, "source_line": 3, "day_key": "day",
+  "max_steps": 2, "ttl_seconds": 60,
+  "actions": [{"value": "1", "label": "Follow up", "cost": 0,
+    "side_effects": false, "irreversible": false,
+    "when": {"day": 2, "meeting_recorded": 1}}]
+}
+```
+
+本机控制端发送一行 `{"operation":"arm"}` 启用；在原生决策事件到达时发 `{"operation":"tick"}`，每次最多提交一个明确许可的选项。`status` 查询剩余步数，`stop` 停止后续委托。已经排队的输入由宿主撤权，不视为已发生的剧情。角色变化、读档或过期会中止委托；费用、结果未知的玩家命令不自动执行。这不是 Beta 1 的全自动开关，不能替代未接入的 NPC 决策点或原生日程登记。
+
 ## 分支和版本
 
 - `dev` 是唯一长期开发分支，日常开发从这里接续。`main` 是发布主线。

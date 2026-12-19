@@ -46,6 +46,13 @@ def serve(args) -> int:
                 if args.budget_database is not None:
                     budget = SharedBudget(args.budget_database, args.budget_account)
         runtime = HybridRuntime(NativeClient(args.native_endpoint), catalog, policy, provider, args.library, budget)
+        director = None
+        if args.director is not None and policy.mode not in {"classic", "offline"}:
+            from .director import Director
+            if not policy.network or provider is None or budget is None:
+                raise ValueError("Director needs an explicitly enabled provider and shared budget.")
+            director = Director(runtime, slot, namespace=profile["namespace"],
+                                character_notes=profile.get("character_notes", ""), config=load(args.director))
         for line in sys.stdin:
             try:
                 request = parse_json(line)
@@ -55,6 +62,16 @@ def serve(args) -> int:
                 if operation == "status" and set(request) == {"operation"}:
                     result = {"status": "ready", "policy": asdict(policy), "ledger": asdict(runtime.ledger),
                               "shared_budget": budget.status() if budget is not None else None}
+                    if director is not None:
+                        result["director"] = director.status()
+                elif operation in {"arm", "tick", "stop"} and set(request) == {"operation"}:
+                    if director is None:
+                        result = {"status": "director_disabled", "effects": "none"}
+                    else:
+                        result = {"arm": director.arm, "tick": director.tick, "stop": director.stop}[operation]()
+                elif operation == "decide" and director is not None:
+                    # Direct requests cannot bypass a stopped or exhausted delegation.
+                    result = {"status": "use_director_tick", "effects": "none"}
                 else:
                     if (operation not in {"narrate", "decide", "bake"} or
                             set(request) - {"operation", "manual", "retry", "memory", "execution"}):
@@ -89,6 +106,8 @@ def main() -> int:
     run.add_argument("--profile", type=Path)
     run.add_argument("--provider", type=Path)
     run.add_argument("--library", type=Path)
+    run.add_argument("--director", type=Path,
+                     help="Local delegation policy for arm/tick/stop; no native grants are created.")
     run.add_argument("--budget-database", type=Path, help="Existing local shared allowance ledger; never a save file.")
     run.add_argument("--budget-account", help="Trusted non-secret account label shared by creation and play.")
     run.add_argument("--network", action="store_true", help="Permit sending selected source and state to this endpoint.")

@@ -402,6 +402,48 @@ class HybridTests(unittest.TestCase):
         self.assertEqual(self.step(runtime, manual=True, retry=True)["status"], "session_budget")
         self.assertEqual(runtime.ledger.usage[0]["cached"], 50)
 
+    def test_compact_delegate_sends_only_permitted_choice_and_rejects_replay(self):
+        self.native.frame["World"]["Values"].append({"Key": "private", "Available": True, "Value": "secret" * 6000})
+        self.native.frame["Lines"] = ["other dialogue"]
+        self.generator.value = {"choice": "0"}
+        slot = replace(self.slot, actor="npc", actor_key="npc")
+        from tools.ai.director import Director
+        self.native.frame.update(LoadEpoch=1, TimeoutMs=0, Region=None)
+        self.native.frame["World"]["Values"].append({"Key": "day", "Available": True, "Value": 2})
+        runtime = self.runtime(npc_choices=True)
+        director = Director(runtime, slot, namespace="save-A", character_notes="Quiet", config={
+            "target_key": "npc", "target": 7, "day_key": "day", "source_line": 3,
+            "max_steps": 1, "ttl_seconds": 60, "actions": [{"label": "Rest", "value": "0",
+                "cost": 0, "irreversible": False, "side_effects": False, "when": {"day": 2}}]})
+        self.assertTrue(director.arm()["armed"])
+        self.assertEqual(director.tick()["status"], "queued")
+        params = dict(action=True, delegated_choices=("0",), expected_guard=live_guard(self.native.frame))
+        prompt, _ = self.generator.calls[0]
+        self.assertEqual(parse_json(prompt[2])["observation"]["choices"], [{"Label": "Rest", "Value": "0"}])
+        self.assertNotIn("secret", canonical(prompt))
+        self.assertNotIn("other dialogue", canonical(prompt))
+        self.native.frame["Lines"] = ["prompt refreshed"]
+        params["expected_guard"] = live_guard(self.native.frame)
+        self.assertEqual(self.step(runtime, slot, **params)["status"], "already_attempted")
+        self.assertEqual(len(self.native.sent), 1)
+
+    def test_compact_rejects_changed_candidates_after_generation(self):
+        self.native.grant("player")
+        slot = replace(self.slot, actor="player")
+        self.generator.value = {"choice": "0"}
+        self.generator.during = lambda: self.native.frame["Choices"][0].update(Label="Changed")
+        reply = self.step(self.runtime(player_choices=True), slot, action=True, delegated_choices=("0",),
+                          expected_guard=live_guard(self.native.frame))
+        self.assertEqual(reply["status"], "stale")
+        self.assertFalse(self.native.sent)
+
+    def test_compact_wire_bound_is_checked_before_spending(self):
+        runtime = self.runtime()
+        reply = self.step(runtime, manual=True, character_notes="雪" * 7000)
+        self.assertEqual(reply["status"], "input_budget")
+        self.assertEqual(runtime.ledger.attempts, 0)
+        self.assertFalse(self.generator.calls)
+
     def test_over_budget_input_does_not_truncate_or_bill(self):
         self.generator.config = replace(self.generator.config, max_input_bytes=100)
         runtime = self.runtime()
