@@ -31,6 +31,16 @@ internal sealed class WaitCheckpointStore(string folder)
     internal WaitCheckpoint ReadPreviousManual(int slot, string contentRevision) =>
         ReadVersion(PathFor(slot) + ".previous", contentRevision);
 
+    internal DateTime? ManualTime(int slot, bool previous = false)
+    {
+        try
+        {
+            var info = new FileInfo(PathFor(slot) + (previous ? ".previous" : ""));
+            return info.Exists && info.LinkTarget is null ? info.LastWriteTimeUtc : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     private static WaitCheckpoint ReadVersion(string path, string contentRevision)
     {
         using var stream = File.OpenRead(path);
