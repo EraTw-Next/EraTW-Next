@@ -191,8 +191,22 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
 def run(project: Path) -> None:
     executable = os.environ['GODOT_BIN']
     project = project.resolve()
-    subprocess.run([executable, '--headless', '--path', str(project), '--editor', '--import', '--quit'],
-                   cwd=project, check=True, timeout=240)
+    editor_args = ['--headless', '--path', str(project), '--editor', '--import', '--quit']
+    console = Path(executable)
+    if os.name == 'nt' and console.name.endswith('_console.exe'):
+        # The Windows console shim can outlive an editor that finished importing.
+        # Import through the sibling editor, preserving its exit code and deadline.
+        editor = console.with_name(console.name.removesuffix('_console.exe') + '.exe')
+        with tempfile.TemporaryDirectory(prefix='eratw-native-import-') as directory:
+            log = Path(directory) / 'editor.log'
+            try:
+                subprocess.run([str(editor), *editor_args, '--log-file', str(log)],
+                               cwd=project, check=True, timeout=240)
+            finally:
+                if log.is_file():
+                    print(log.read_text(encoding='utf-8', errors='replace'), end='')
+    else:
+        subprocess.run([executable, *editor_args], cwd=project, check=True, timeout=240)
     # Each run gets a separate game directory. Saves/config cannot escape into a
     # user's installation or pollute the following preview's starting state.
     with tempfile.TemporaryDirectory(prefix='eratw-native-preview-') as temporary:
