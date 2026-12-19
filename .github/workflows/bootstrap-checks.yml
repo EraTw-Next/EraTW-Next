@@ -3,8 +3,6 @@ on:
   push:
     branches: [main, "docs/**"]
   pull_request:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -29,7 +27,7 @@ jobs:
           fetch-depth: 2
       - name: Verify candidate identity
         id: identity
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request'
         working-directory: ${{ runner.temp }}
         shell: python -I -S {0}
         run: |
@@ -52,24 +50,13 @@ jobs:
                                          'show', '-s', '--format=%H %T %P', 'HEAD'], encoding='ascii')
           checkout, tree, *parents = map(oid, raw.split())
           require(checkout == env['GITHUB_SHA'], 'checkout does not match the event commit')
-          if env['GITHUB_EVENT_NAME'] == 'pull_request':
-              pr = event['pull_request']
-              require(env['GITHUB_REF'] == f"refs/pull/{pr['number']}/merge", 'not the PR merge ref')
-              # Fork heads are valid inputs; only the base must belong to this repository.
-              require(pr['base']['repo']['id'] == event['repository']['id'], 'PR base repository mismatch')
-              require(pr['base']['ref'] == env['GITHUB_BASE_REF'], 'PR base ref mismatch')
-              expected = [oid(pr['base']['sha']), oid(pr['head']['sha'])]
-              require(parents == expected, f'PR parents: observed={parents}; event={expected}')
-          else:
-              require(env['GITHUB_EVENT_NAME'] == 'merge_group', 'not a merge group event')
-              group = event['merge_group']
-              branch = group['base_ref'].removeprefix('refs/heads/')
-              require(branch and group['base_ref'] == 'refs/heads/' + branch, 'invalid merge group base ref')
-              require(group['head_ref'] == env['GITHUB_REF'], 'merge group head ref mismatch')
-              require(group['head_ref'].startswith('refs/heads/gh-readonly-queue/' + branch + '/'), 'not the target merge queue ref')
-              require(checkout == group['head_sha'], 'merge group head commit mismatch')
-              require(len(parents) in (1, 2) and parents[0] == oid(group['base_sha']),
-                      'merge group first parent mismatch')
+          pr = event['pull_request']
+          require(env['GITHUB_REF'] == f"refs/pull/{pr['number']}/merge", 'not the PR merge ref')
+          # Fork heads are valid inputs; only the base must belong to this repository.
+          require(pr['base']['repo']['id'] == event['repository']['id'], 'PR base repository mismatch')
+          require(pr['base']['ref'] == env['GITHUB_BASE_REF'], 'PR base ref mismatch')
+          expected = [oid(pr['base']['sha']), oid(pr['head']['sha'])]
+          require(parents == expected, f'PR parents: observed={parents}; event={expected}')
           with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print(f'checkout={checkout}', f'tree={tree}', sep='\n', file=output)
       - name: Candidate ${{ steps.identity.outputs.checkout }} tree ${{ steps.identity.outputs.tree }}
