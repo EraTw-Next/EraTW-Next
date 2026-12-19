@@ -623,7 +623,7 @@ public partial class NextWorkbench : Control
     public override void _UnhandledKeyInput(InputEvent @event)
     {
         if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Enter or Key.KpEnter } &&
-            TryContinueReading())
+            GetViewport().GuiGetFocusOwner() is not (BaseButton or LineEdit) && TryContinueReading())
             GetViewport().SetInputAsHandled();
     }
 

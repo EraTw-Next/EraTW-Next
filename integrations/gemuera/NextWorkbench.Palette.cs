@@ -342,8 +342,30 @@ public partial class NextWorkbench
         return true;
     }
 
+    private Key? _inlineActivation;
+
     public override void _Input(InputEvent @event)
     {
+        // The gesture belongs to the opener, not to the viewport it brings into focus.
+        // Consume both halves before giving the native surface ownership of the next key.
+        if (@event is InputEventKey { Keycode: Key.Enter or Key.KpEnter } activation)
+        {
+            bool onToggle = _inlineToggle is { Disabled: false } && _inlineToggle.HasFocus() &&
+                _inlineToggle.IsVisibleInTree() && !EditingPalette && !ReadingHistory && !MediaPanelOpen &&
+                !_readingDialog.Visible && !_checkpointPanel.Visible && !_closing && !_transitioning;
+            if (activation.Pressed && !activation.Echo)
+                _inlineActivation = onToggle && activation.IsActionPressed("ui_accept", false, true) ? activation.Keycode : null;
+            if (_inlineActivation == activation.Keycode)
+            {
+                GetViewport().SetInputAsHandled();
+                if (!activation.Pressed)
+                {
+                    _inlineActivation = null;
+                    if (onToggle) _inlineToggle.EmitSignal(BaseButton.SignalName.Pressed);
+                }
+                return;
+            }
+        }
         if (MediaPanelOpen || _readingDialog is { Visible: true }) return;
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
         if (_scroll?.RouteBetaInput(@event) == true)
