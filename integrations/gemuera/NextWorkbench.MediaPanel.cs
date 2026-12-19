@@ -56,7 +56,14 @@ public partial class NextWorkbench
 
         var header = Row();
         var scene = Line(header);
-        header.AddChild(new Label { Text = "BGM · 待配乐" });
+        var music = new Label();
+        header.AddChild(music);
+        var musicMode = new OptionButton { Name = "SceneBgmMode", AccessibilityName = "选择当前地点配乐情景" };
+        musicMode.AddItem("按时段");
+        musicMode.AddItem("热闹");
+        musicMode.AddItem("紧张");
+        musicMode.Visible = SceneMusicAvailable;
+        header.AddChild(musicMode);
         var background = Line(column);
         var search = Row();
         var filter = new LineEdit
@@ -157,11 +164,14 @@ public partial class NextWorkbench
             previous.Disabled = next.Disabled = noActor || MediaPortraitCount < 2;
             resetPortrait.Disabled = noActor;
             close.Disabled = picking;
+            musicMode.Disabled = noScene || _sceneMusic?.Stream is null;
         }
 
         void RefreshLabels(string message)
         {
             scene.Text = scene.TooltipText = $"场景 · {MediaSceneLabel}";
+            music.Text = $"BGM · {MediaMusicLabel}";
+            musicMode.Select(_sceneMusicMode);
             background.Text = background.TooltipText = $"背景 · {MediaBackgroundLabel}";
             portrait.Text = portrait.TooltipText = actorKey.Length == 0 || MediaPortraitCount == 0
                 ? "立绘 · 暂无可用角色立绘"
@@ -191,6 +201,10 @@ public partial class NextWorkbench
             RefreshLabels(error.Length == 0 ? "已更新 · 仅本机生效" : error);
         }
 
+        musicMode.ItemSelected += index =>
+        {
+            if (CanEdit()) { SelectSceneMusic((int)index); RefreshLabels("配乐仅对当前地点生效。"); }
+        };
         filter.TextChanged += FilterPresets;
         presets.ItemSelected += selected =>
         {
