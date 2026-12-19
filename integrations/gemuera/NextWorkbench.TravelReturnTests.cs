@@ -106,11 +106,21 @@ public partial class NextWorkbench
             "The authored no-choice reading wait lost its shop context or offered a non-native choice.");
         await CaptureW1SurfaceAsync(capture, "shop", pauseNote!);
         PressW1Button(_send);
+        var second = await WaitFor(f => f.SessionId == session && f.FunctionName == "SHOW_SHOP" &&
+            f.InputType == "EnterKey" && f.Choices.Length == 0 && f.RequestId >= 0 &&
+            f.RequestId != viewed.RequestId && f.Receipt is { Outcome: "handled" } receipt &&
+            receipt.RequestId == viewed.RequestId);
+        await WaitForPresentationAsync(second);
+        AssertNative(_transcript.Text.Contains("河水轻轻拍岸。", StringComparison.Ordinal) &&
+            _stageEyebrow.Text != "原生商店" && !pauseNote!.IsVisibleInTree() &&
+            _send.IsVisibleInTree() && !_choiceScroll.IsVisibleInTree(),
+            "An independent prose wait retained the shop context instead of normal reading.");
+        PressW1Button(_send);
         var returned = await WaitFor(f => f.SessionId == session && f.FunctionName == "SHOW_SHOP" &&
             f.InputType == "IntValue" && f.Choices.Any(c => c.Label == "离开摊位") &&
             f.RequestId >= 0 && f.RequestId != viewed.RequestId);
         await WaitForPresentationAsync(returned);
-        AssertNative(_stageEyebrow.Text == "原生商店" && returned.Receipt?.RequestId == viewed.RequestId,
+        AssertNative(_stageEyebrow.Text == "原生商店" && returned.Receipt?.RequestId == second.RequestId,
             "Continuing the original prose did not return to the same authored shop menu.");
         PressW1Button(FindOriginal("离开摊位"));
         var left = await WaitFor(f => f.SessionId == session && f.FunctionName == "MENU" && f.RequestId >= 0 &&
