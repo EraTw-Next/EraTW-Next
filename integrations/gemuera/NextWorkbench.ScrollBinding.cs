@@ -157,7 +157,8 @@ public partial class NextWorkbench
         if (entry.State is { RequestId: >= 0 })
         {
             _reviewedDisplayStep = _displayEvidenceState is { } prior
-                ? NativeDisplayContinuation.ReviewedStep(prior, entry, _displayInterval, DisplayInvocation, _pauseOrigin) : null;
+                ? NativeDisplayContinuation.ReviewedStep(prior, entry, _displayInterval, DisplayInvocation,
+                    _pauseOrigin, _reviewedDisplayStep) : null;
             _pauseOrigin = NativeDisplayContinuation.TimedTransition(entry) ? _displayEvidenceState : null;
             _displayEvidenceState = entry;
             _displayInterval.Clear();

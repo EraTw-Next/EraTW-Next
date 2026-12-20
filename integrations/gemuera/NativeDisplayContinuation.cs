@@ -251,11 +251,18 @@ internal static class NativeDisplayContinuation
 
     // An interlude prefix is not independently readable. Require complete
     // coverage, with the reviewed terminal print in this very invocation.
-    private static bool InterludeLine(NativeEvent row, NativeSource definition, long epoch)
+    private static bool InterludeLine(NativeEvent row, NativeSource definition, long epoch, bool arrival)
     {
         if (row.KojoSpans is not { IsDefaultOrEmpty: false } spans) return false;
         var end = spans[^1].Context;
-        if (end.Voice != KojoVoice.Interlude || end.Source.Line != row.Source?.Line) return false;
+        // The arrival report closes its own print buffer at the same WAIT.
+        // Classify the whole sealed line only, never the individual lead.
+        bool closedArrival = arrival && end.Voice == KojoVoice.InterludeLead &&
+            row.Line is { IsLogicalLine: true, IsLineEnd: true } &&
+            spans.All(s => s.OriginOffset == 0 && s.Context.Source == end.Source &&
+                s.Context.Voice == KojoVoice.InterludeLead);
+        if (end.Source.Line != row.Source?.Line || end.Voice != KojoVoice.Interlude && !closedArrival)
+            return false;
         int offset = 0;
         foreach (var span in spans)
         {
@@ -275,8 +282,27 @@ internal static class NativeDisplayContinuation
         return offset == row.Text.Length;
     }
 
+    // Only an acknowledged encounter may leave a blank in its own
+    // invocation while returning. Never discard a visible character line.
+    private static bool EncounterTail(NativeEvent? consumed, NativeEvent row, NativeSource writer)
+    {
+        if (consumed is not { State: { InputType: "EnterKey" or "AnyKey", TimeoutMs: <= 0,
+                Choices.IsEmpty: true } prior, PresentationCall: { } read } ||
+            read.Id != row.PresentationCall?.Id || read.LoadEpoch != prior.LoadEpoch ||
+            row.KojoSpans is not { IsDefaultOrEmpty: false } spans) return false;
+        var first = spans[0].Context;
+        if (consumed.Kojo is { } previous && (previous.RootId != first.RootId || previous.CallId != first.CallId) ||
+            row.Kojo is { } trace && (trace.RootId != first.RootId || trace.CallId != first.CallId)) return false;
+        return spans.All(s => s.Length > 0 && s.Context.Voice == KojoVoice.Encounter &&
+            s.Context.Epoch == prior.ContentEpoch && s.Context.RootId == first.RootId &&
+            s.Context.CallId == first.CallId && s.Context.Answer is null &&
+            s.Context.Source.Revision == Pack && s.Context.Source.File == writer.File &&
+            s.Context.Source.Function == writer.Function && s.Context.Source.DefinitionLine == writer.Line);
+    }
+
     private static bool StatusBulletin(NativePresentationInvocation wait, long root, NativeFrame frame,
-        NativeSource stop, IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
+        NativeSource stop, IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup,
+        NativeEvent? consumed)
     {
         if (lookup(root) is not { TrainStatus: true, Entry.Function: "SHOW_STATUS" } ||
             wait.Entry is not { } entry || entry.File != stop.File || entry.Function != stop.Function)
@@ -290,14 +316,30 @@ internal static class NativeDisplayContinuation
         long? last = null;
         foreach (var row in rows)
         {
-            if (row.Kind != "append" || row.Kojo is not null || row.Line is not { PlainText: true, Reviewed: null } ||
+            if (row.Kind != "append" || row.Line is not { PlainText: true, Reviewed: null } ||
                 row.Source is not { } site || row.PresentationCall is not { } call ||
                 call.LoadEpoch != frame.LoadEpoch || ExecutionRoot(call.Id, lookup) != root ||
                 lookup(call.Id)?.Entry is not { } writer || writer.File != site.File ||
                 writer.Function != site.Function || site.Line <= writer.Line) return false;
             if (string.IsNullOrWhiteSpace(row.Text))
             {
-                if (row.KojoSpans is { IsDefaultOrEmpty: false }) return false;
+                if (row.Kojo is null && row.KojoSpans is not { IsDefaultOrEmpty: false }) continue;
+                if (weather || last.HasValue || call.Id == wait.Id || !EncounterTail(consumed, row, writer))
+                    return false;
+                continue;
+            }
+            if (row.Kojo is not null) return false;
+            // A seasonal report in the outgoing visit is supporting output,
+            // never permission to advance by itself. The incoming visit must
+            // still end in a fully covered interlude under the same renewal.
+            if (!weather && site is { Function: "SEASONAL", Line: 104 } &&
+                row.KojoSpans is not { IsDefaultOrEmpty: false } &&
+                wait.ParentId is long renewal && lookup(renewal)?.Entry?.Function == "INFO_RENEW_TARGET" &&
+                lookup(call.Id)?.ParentId is long meeting &&
+                lookup(meeting) is { Entry.Function: "FIRSTMEETTODAY", ParentId: long visit } &&
+                visit != wait.Id && lookup(visit)?.ParentId == renewal)
+            {
+                last = call.Id;
                 continue;
             }
             if (weather)
@@ -305,7 +347,13 @@ internal static class NativeDisplayContinuation
                 if (call.Id != wait.Id || site != stop || row.KojoSpans is { IsDefaultOrEmpty: false })
                     return false;
             }
-            else if (!InterludeLine(row, writer, frame.ContentEpoch)) return false;
+            else
+            {
+                bool arrival = last is null && ReferenceEquals(row, rows[^1]) && call.Id == wait.Id &&
+                    site == stop && site is { File: "N01-500.ir39", Function: "AFFAIR_DISCLOSURE", Line: 504 } &&
+                    wait.ParentId is long owner && lookup(owner)?.Entry?.Function == "INFO_RENEW_TARGET";
+                if (!InterludeLine(row, writer, frame.ContentEpoch, arrival)) return false;
+            }
             last = call.Id;
         }
         return last == wait.Id;
@@ -314,21 +362,36 @@ internal static class NativeDisplayContinuation
     // The movement indicator belongs to the enclosing execution. The
     // suspended writer itself must have printed only reviewed narration.
     private static bool NarratedActivity(NativePresentationInvocation wait, long root, NativeFrame frame,
-        IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
+        IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup, Step? prior)
     {
-        if (rows.Count < 3 || lookup(root)?.Entry?.Function != "SHOW_STATUS" ||
+        if (rows.Count == 0 || lookup(root)?.Entry?.Function != "SHOW_STATUS" ||
             wait.Entry is not { } writer || writer.Function != frame.FunctionName || writer.File != frame.SourceFile ||
-            rows[0].PresentationCall is not { } movement || !InScope(wait.Id, movement.Id, lookup) ||
-            lookup(movement.Id)?.Entry != new NativeSource("N01-258.ir39", 7, "CHARA_MOVEMENT")) return false;
+            rows[0].PresentationCall is not { } first) return false;
+        int header = first.Id == wait.Id ? 0 : 2;
+        long movement = first.Id;
+        if (header == 0)
+        {
+            // The loop prints its heading once. Only the next iteration of
+            // this same live loop can reuse the preceding page's provenance.
+            if (prior is not { Phase: Report.NarratedActivity } || prior.ParentForSuccessor != root ||
+                lookup(prior.OutputOwner) is not { ParentId: long last, Entry: { } old } || old != writer ||
+                lookup(last) is not { ParentId: long owner, Entry: { } handler } ||
+                wait.ParentId is not long current || current <= prior.OutputOwner ||
+                lookup(current) is not { ParentId: long loop, Entry: { } next } ||
+                loop != owner || handler != next) return false;
+            movement = owner;
+        }
+        if (rows.Count <= header || !InScope(wait.Id, movement, lookup) ||
+            lookup(movement)?.Entry != new NativeSource("N01-258.ir39", 7, "CHARA_MOVEMENT")) return false;
         for (int i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
             if (row.Kind != "append" || row.PresentationCall is not { } call || call.LoadEpoch != frame.LoadEpoch ||
                 row.Line is not { PlainText: true } line || row.Source is not { } at ||
-                string.IsNullOrWhiteSpace(row.Text) != (i == 0)) return false;
-            if (i < 2)
+                string.IsNullOrWhiteSpace(row.Text) != (header > 0 && i == 0)) return false;
+            if (i < header)
             {
-                if (call.Id != movement.Id || at is not { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 9 } ||
+                if (call.Id != movement || at is not { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 9 } ||
                     line.Reviewed is not null || row.Kojo is not null || row.KojoSpans is { IsDefaultOrEmpty: false })
                     return false;
                 continue;
@@ -606,7 +669,7 @@ internal static class NativeDisplayContinuation
     // No authorization is inferred from PRINTW, a blank value or a call name.
     internal static Step? ReviewedStep(NativeEvent previousState, NativeEvent currentState,
         IReadOnlyList<NativeEvent> between, Func<long, NativePresentationInvocation?> invocation,
-        NativeEvent? pauseOrigin = null)
+        NativeEvent? pauseOrigin = null, Step? priorReview = null)
     {
         if (previousState.State is not { } previous || currentState.State is not { } frame ||
             previousState.Sequence >= currentState.Sequence || previousState.SessionId != currentState.SessionId ||
@@ -620,7 +683,8 @@ internal static class NativeDisplayContinuation
         if (ExecutionRoot(call.Id, invocation) is long root)
         {
             if (barrier.Site is not null && barrier.LastWriter == call.Id && Continues(previous, frame) &&
-                NarratedActivity(current, root, frame, between, invocation))
+                NarratedActivity(current, root, frame, between, invocation,
+                    ReferenceEquals(priorReview?.Frame, previous) ? priorReview : null))
                 return new(frame, previous, root, null, null, false, Report.NarratedActivity, call.Id);
             if (barrier.Site is { } stop && barrier.LastWriter == call.Id &&
                 (stop == TodayPrint || invocation(root)?.TrainStatus == true) &&
@@ -630,7 +694,7 @@ internal static class NativeDisplayContinuation
                 if (stop == TodayPrint && frame.Region?.Action is null && continued &&
                     MorningBulletin(current, root, frame.LoadEpoch, visible, invocation))
                     return new(frame, previous, root, null, null, false, Report.SystemReport, call.Id);
-                if (StatusBulletin(current, root, frame, stop, visible, invocation) &&
+                if (StatusBulletin(current, root, frame, stop, visible, invocation, continued ? previousState : null) &&
                     (continued || AfterPause(pauseOrigin, previousState, frame, root, invocation)))
                     return new(frame, previous, root, null, null, false, Report.StatusBulletin, call.Id,
                         PauseOrigin: continued ? null : pauseOrigin?.State);
