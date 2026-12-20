@@ -10,12 +10,16 @@ namespace EraTW.Next.GEmuera;
 internal static class NativeDisplayContinuation
 {
     private const string Pack = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
-    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry }
+    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry, SystemReport }
     internal sealed record Step(NativeFrame Frame, NativeFrame Previous, long ParentForSuccessor, NativeSource? Successor,
         NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0,
         long EchoSequence = -1);
     private sealed record Rule(NativeSource Wait, NativeSource Definition, NativeSource Previous,
         NativeSource Parent, int[] PageLines, NativeSource Successor, NativeSource SuccessorDefinition, bool EntersQuestion);
+    // Reviewed root-owned print + WAIT and its preceding empty line. This
+    // shape is independent of which helper returned before the report.
+    private static readonly (NativeSource Definition, int Blank, NativeSource Print) MorningReport =
+        (new("N01-436.ir39", 12, "EVENTTRAIN"), 287, new("N01-436.ir39", 298, "EVENTTRAIN"));
     private static readonly Rule[] Rules =
     [
         new(new("N01-374.ir39", 192, "NEWGAME_VERUP"), new("N01-374.ir39", 184, "NEWGAME_VERUP"),
@@ -23,7 +27,7 @@ internal static class NativeDisplayContinuation
             [191, 192], new("N01-215.ir39", 1097, "ASK_YN"), new("N01-215.ir39", 1088, "ASK_YN"), true),
         new(new("N01-191.ir39", 357, "SHOW_CHARISMA"), new("N01-191.ir39", 335, "SHOW_CHARISMA"),
             new("N01-191.ir39", 195, "TODAYS_CHARISMA"), new("N01-191.ir39", 185, "TODAYS_CHARISMA"),
-            [355, 356, 357], new("N01-436.ir39", 298, "EVENTTRAIN"), new("N01-436.ir39", 12, "EVENTTRAIN"), false)
+            [355, 356, 357], MorningReport.Print, MorningReport.Definition, false)
     ];
 
     private static NativeSource WaitSource(NativeFrame f) => new(f.SourceFile, f.SourceLine, f.FunctionName);
@@ -90,6 +94,42 @@ internal static class NativeDisplayContinuation
         target.File == part.Source.File && target.Function == part.Source.Function &&
         target.DefinitionLine == part.Source.DefinitionLine;
 
+    // The shared activity printer describes the participants. Its unnamed
+    // command route is eligible only when the actual dispatcher, dynamically
+    // selected MESSAGE_COM and the entire printed span agree. No speaker is
+    // inferred. The ordinary Report.Result player-choice gate still applies.
+    private static bool GenericActionResult(NativeEvent row, RegionAction action, string submitted,
+        NativePresentationInvocation wait, long root, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (action.After is null || action.Function != "COM" + submitted ||
+            wait.Entry is not { File: "N01-1220.ir39", Function: "TRAIN_MESSAGE", Line: 2 } ||
+            wait.ParentId is not long dispatch || lookup(dispatch) is not { ParentId: long stage,
+                Entry: { Function: "KOJO_MESSAGE_SEND" } dispatcher } || stage != root ||
+            row.PresentationCall is not { } writer || lookup(writer.Id) is not { ParentId: long message,
+                Entry: { File: "N01-365.ir39", Function: "自由行動内容_5", Line: 26 } } ||
+            lookup(message) is not { ParentId: long train, Entry: { File: "N01-1221.ir39", Line: > 0 } handler } ||
+            train != wait.Id || handler.Function != "MESSAGE_" + action.Function ||
+            row.Source?.Line != 87 || row.Line?.Reviewed is not null ||
+            row.Kojo is not { Phase: "display", Boundary: "append", Event: "COMMAND", EventNumber: -1,
+                Route: "native-generic", Author: { Result: 1 } resolver, ParentCallId: long parent } trace ||
+            trace.CommandRequestId != action.RequestId || !string.IsNullOrEmpty(resolver.DisplayName) ||
+            parent <= resolver.CallId || parent >= trace.CallId ||
+            row.KojoSpans is not { IsDefaultOrEmpty: false } spans) return false;
+        int offset = 0;
+        foreach (var span in spans)
+        {
+            var part = span.Context;
+            if (span.Start != offset || span.Length <= 0 || span.Length > row.Text.Length - offset ||
+                !GenericCommand(part) || part.Answer is not null || part.Author != resolver ||
+                part.RootId != trace.RootId || part.CallId != trace.CallId || part.Source != trace.Source ||
+                part.SelectedBranch is not { } branch || branch.DispatcherId != trace.RootId ||
+                branch.Dispatcher.File != dispatcher.File || branch.Dispatcher.DefinitionLine != dispatcher.Line)
+                return false;
+            offset += span.Length;
+        }
+        return offset == row.Text.Length;
+    }
+
     // Prove the current no-value pause at creation. A callback can return
     // before Publish. Its output is still in (After, Through], in cursor order.
     // A later mutation, an incomplete interval or another request disqualifies it.
@@ -145,6 +185,14 @@ internal static class NativeDisplayContinuation
             outputOwner = completed;
             phase = Report.Settlement;
         }
+        else if (wait.Id == root && wait.ParentId is null && action is null &&
+            wait.Entry == MorningReport.Definition && barrier.Site == MorningReport.Print &&
+            rows.Count > 1 && rows[0].Source == (at with { Line = MorningReport.Blank }) &&
+            string.IsNullOrWhiteSpace(rows[0].Text) && rows.Skip(1).All(e => e.Source == barrier.Site) &&
+            rows.All(e => e.Kind == "append" && e.PresentationCall is { } writer &&
+                writer.LoadEpoch == frame.LoadEpoch && writer.Id == root && e.Kojo is null &&
+                e.KojoSpans is not { IsDefaultOrEmpty: false } && e.Line?.Reviewed is null))
+            phase = Report.SystemReport;
         else if (wait.Id == root && lookup(root)?.SourceCheck == true &&
             rows.Any(row => row.PresentationCall?.SkillBar is not null))
             phase = Report.Skill;
@@ -222,6 +270,12 @@ internal static class NativeDisplayContinuation
                         heading = true;
                         continue;
                     }
+                    if (opening && heading && !seen && action is not null && ack.Value is { } value &&
+                        GenericActionResult(e, action, value, wait, root, lookup))
+                    {
+                        outputOwner = call.Id;
+                        break;
+                    }
                     if (e.Line?.Reviewed is not { ResultCommand: int number, Statement: { Revision: Pack } print } ||
                         print.File != site.File || print.Function != site.Function || print.Line != site.Line ||
                         print.DefinitionLine != origin.Line || !InScope(call.Id, wait.Id, lookup) ||
@@ -236,6 +290,7 @@ internal static class NativeDisplayContinuation
                     if (e.Kojo is not null || e.Line.CommandRequest is not null ||
                         call.SkillBar is not null) return Report.None;
                     break;
+                case Report.SystemReport:
                 case Report.Activity:
                     if (call.Id != wait.Id || site != barrier.Site) return Report.None;
                     break;
