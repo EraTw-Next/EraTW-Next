@@ -51,14 +51,17 @@ public partial class NextWorkbench
             BuildAiPlanPage(_settingPages[5]);
             AddRule(_settingPages[5], 0, 269, 856);
             BuildAiMemoryPage(At(_settingPages[5], new Control(), 0, 284, 860, 138));
+            // Paint after the existing handlers finish, including revocations.
+            foreach (var edit in new[] { _aiUrl, _aiModel, _aiSecret, _aiLimit })
+                edit.TextChanged += _ => TintGrants();
+            foreach (var page in new[] { _settingPages[4], _settingPages[5] })
+                foreach (var node in page.FindChildren("*", "Button", true, false))
+                    if (node is Button key) key.Pressed += TintGrants;
             _pageHint = AddLabel(_settings, "", 278, 555, 860, 32, 18, _mutedLabels);
             AddRule(_settings, 34, 600, 1124);
             AddLabel(_settings, "Ctrl + ← / →   切换页面", 40, 621, 302, 48, 18, _mutedLabels, true);
             KeyButton(_settings, "Mod 外观", 547, 621, 153, 46, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
             _checkpointSettings = KeyButton(_settings, "存读档", 714, 621, 140, 46, OpenGallery);
-            KeyButton(_settings, "兼容模式  ·  原生全视图", 872, 621, 278, 46, () => {
-                CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative, true); _owner.SyncScrollView();
-            });
             BuildAgentSettings();
             BuildModSettings();
         }
@@ -66,6 +69,7 @@ public partial class NextWorkbench
         private void SelectSettingsPage(int page)
         {
             _settingIndex = (page + _settingPages.Length) % _settingPages.Length;
+            UpdateOverlayInput();
             for (int i = 0; i < _settingPages.Length; i++) _settingPages[i].Visible = _settingIndex == i;
             _pageTitle.Text = PageTitles[_settingIndex];
             _pageHint.Text = PageHints[_settingIndex];
@@ -78,10 +82,12 @@ public partial class NextWorkbench
         private void BuildDisplayPage(Control page)
         {
             AddLabel(page, "绘卷主题", 0, 0, 450, 38, 21, _accentLabels);
+            const float themeGap = 13, themeRowWidth = 854;
+            float themeWidth = Math.Min(204, (themeRowWidth - themeGap * (BetaThemes.Length - 1)) / BetaThemes.Length);
             for (int i = 0; i < BetaThemes.Length; ++i)
             {
                 int index = i;
-                var key = KeyButton(page, BetaThemes[i].Name, i * 217, 48, 204, 55,
+                var key = KeyButton(page, BetaThemes[i].Name, i * (themeWidth + themeGap), 48, themeWidth, 55,
                     () => ApplyScrollPreferences(index), 22);
                 key.Name = BetaThemes[i].Id;
             }
@@ -169,8 +175,6 @@ public partial class NextWorkbench
             _muteMaster = KeyButton(page, "静音", 620, 78, 221, 46, () => {
                 if (ReadGameMute() is not bool previous || !_owner.TrySetGameMute(!previous)) return;
                 _rememberedMute = !previous;
-                _audioKey.AccessibilityName = previous ? "静音" : "开声";
-                _audioKey.TooltipText = previous ? "声音已开启" : "声音已关闭";
                 ApplyScrollPreferences(_themeIndex);
             });
             quieter.Disabled = louder.Disabled = _muteMaster.Disabled = bus < 0;
@@ -180,19 +184,74 @@ public partial class NextWorkbench
 
         private static int MasterLevel(int bus) => Math.Clamp((int)Math.Round(Mathf.DbToLinear(AudioServer.GetBusVolumeDb(bus)) * 100), 0, 100);
 
+        private static string SwitchState(bool on) => on ? "已开启" : "已关闭";
+
+        private static void SwitchInk(Button key, Palette p, bool on)
+        {
+            // Only the supplied state selects inversion. Theme brightness selects the ink pair.
+            Color panel = new Color(p.ChromeBg, 1f);
+            bool dark = EraTW.Next.GEmuera.WorkbenchSurface.Contrast(Colors.White, panel) >
+                EraTW.Next.GEmuera.WorkbenchSurface.Contrast(Colors.Black, panel);
+            Color plainInk = dark ? Colors.White : Colors.Black;
+            Color fill = on ? plainInk : panel;
+            Color ink = on ? (dark ? Colors.Black : Colors.White) : plainInk;
+
+            int radius = (key.GetThemeStylebox("normal") as StyleBoxFlat)?.CornerRadiusTopLeft ?? 3;
+            var normal = Box(fill, radius: radius, padX: 6, padY: 3);
+            var hover = Box(fill, new Color(ink, .65f), 1, radius, 6, 3);
+            var pressed = Box(fill, ink, 1, radius, 6, 3);
+            pressed.BorderWidthTop = 2;
+            pressed.ContentMarginTop = 4;
+            pressed.ContentMarginBottom = 2;
+            if (key.HasMeta("cost_label"))
+                normal.ContentMarginRight = hover.ContentMarginRight = pressed.ContentMarginRight = 88;
+
+            key.AddThemeStyleboxOverride("normal", normal);
+            key.AddThemeStyleboxOverride("hover", hover);
+            key.AddThemeStyleboxOverride("pressed", pressed);
+            key.AddThemeStyleboxOverride("hover_pressed", pressed);
+            // Focus overlays a separate outline without painting over the state.
+            key.AddThemeStyleboxOverride("focus", Box(Colors.Transparent, ink, 3, radius, 6, 3));
+            key.AddThemeColorOverride("font_color", ink);
+            key.AddThemeColorOverride("font_focus_color", ink);
+            key.AddThemeColorOverride("font_hover_color", ink);
+            key.AddThemeColorOverride("font_pressed_color", ink);
+            key.AddThemeColorOverride("font_hover_pressed_color", ink);
+        }
+
+        private void TintGrants()
+        {
+            var p = CurrentLook;
+            SwitchInk(_aiConnect, p, _aiEnabled);
+            SwitchInk(_aiSpeech, p, _aiShare);
+            SwitchInk(_aiMemorySend, p, _aiCarry);
+            SwitchInk(_aiTitles, p, _aiSendTitles);
+            SwitchInk(_localRecall, p, _keepRecall);
+            SwitchInk(_slotRecall, p, _saveRecall);
+        }
+
         private void RefreshSettingsLabels()
         {
             if (_fullScreen is null) return;
-            _fullScreen.Text = IsFullscreen() ? "切换至窗口" : "切换至全屏";
-            _tabShortcut.Text = "Tab 展开意图 · " + (_useTab ? "开" : "关");
-            _rightClick.Text = "右键收起 · " + (_useRightClick ? "开" : "关");
+            var p = CurrentLook;
+            void Setting(Button key, string label, bool on)
+            {
+                key.Text = key.AccessibilityName = label + " · " + SwitchState(on);
+                SwitchInk(key, p, on);
+            }
+            Setting(_quickMotion, "减少动态", _still);
+            Setting(_motion, "减少动态", _still);
+            Setting(_fullScreen, "全屏", IsFullscreen());
+            Setting(_tabShortcut, "Tab 展开意图", _useTab);
+            Setting(_rightClick, "右键收起", _useRightClick);
+            TintGrants();
             _readFont.Text = _sansReading ? "字体 · 黑体" : "字体 · 宋体";
             _scrollPace.Text = $"自动滚动 · {_autoPace} 像素 / 秒";
             _typeSample.AddThemeFontOverride("font", _sansReading ? _sans : _song);
             _typeSample.AddThemeFontSizeOverride("font_size", _type);
             int bus = AudioServer.GetBusIndex("Master");
             _levelCaption.Text = bus < 0 ? "无主声道" : $"音量  {MasterLevel(bus)}%";
-            _muteMaster.Text = ReadGameMute() == true ? "解除静音" : "静音";
+            SyncMuteKey();
         }
     }
 }

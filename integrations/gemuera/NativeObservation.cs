@@ -21,6 +21,8 @@ internal static class NativeObservation
         new("selectedCommand", "SELECTCOM", [0])
     ];
 
+    internal static string? WatchDirectory { get; private set; }
+
     public static void Configure(string path)
     {
         var watches = JsonSerializer.Deserialize<NativeWatch[]>(File.ReadAllBytes(path))
@@ -28,11 +30,16 @@ internal static class NativeObservation
         var keys = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         foreach (var watch in watches)
         {
-            if (watch is null || string.IsNullOrWhiteSpace(watch.Key) || !keys.Add(watch.Key) ||
-                string.IsNullOrWhiteSpace(watch.Variable) || watch.Indices is null ||
-                watch.Indices.Length > 4 || watch.Indices.Any(i => i < 0) ||
-                watch.Character is not (null or "master" or "target"))
-                throw new InvalidDataException("Invalid or duplicate observation watch.");
+            if (watch is null || string.IsNullOrWhiteSpace(watch.Key))
+                throw new InvalidDataException("观察项缺少有效的 Key。");
+            if (!keys.Add(watch.Key))
+                throw new InvalidDataException($"观察项 Key 重复：{watch.Key}");
+            if (string.IsNullOrWhiteSpace(watch.Variable))
+                throw new InvalidDataException($"{watch.Key}：Variable 不能为空。");
+            if (watch.Indices is null || watch.Indices.Length > 4 || watch.Indices.Any(i => i < 0))
+                throw new InvalidDataException($"{watch.Key}：Indices 必须为最多四个非负整数。");
+            if (watch.Character is not (null or "master" or "target"))
+                throw new InvalidDataException($"{watch.Key}：Character 只支持 null、master 或 target。");
             // Resolving function locals can allocate a local array. This read-only
             // observer therefore admits ordinary global/character tokens only.
             string name = watch.Variable.ToUpperInvariant();
@@ -41,6 +48,7 @@ internal static class NativeObservation
                 throw new InvalidDataException("Watches are variable names, not expressions or locals.");
         }
         _watches = watches.ToImmutableArray();
+        WatchDirectory = Path.IsPathFullyQualified(path) ? Path.GetDirectoryName(path) : null;
     }
 
     internal static int? CaptureAcceptedQuestCount()

@@ -16,7 +16,7 @@ public partial class NextWorkbench
         private Button? _profileReturn;
         private Button _size = null!, _motion = null!, _speed = null!, _checkpointSettings = null!;
         internal bool Menu { get; private set; }
-        private sealed record Option(NativeChoice Choice, string Title, bool Interaction, int Index, string Group);
+        private sealed record Option(NativeChoice Choice, string Title, bool Interaction, int Index, string Group, bool Active, bool? IsOn);
         private readonly List<Option> _options = [];
         private readonly List<Button> _buttons = [];
         private readonly List<Button> _rows = [];
@@ -27,7 +27,7 @@ public partial class NextWorkbench
         {
             var button = AddButton(parent, label, x, y, w, h, () => {
                 if (!_owner.ScrollReady() || !parent.IsVisibleInTree() || OutsideDialog ||
-                    (_veil.Visible && !_veil.IsAncestorOf(parent))) return;
+                    ScrollModal && !_veil.IsAncestorOf(parent)) return;
                 click();
             }, size);
             button.AccessibilityName = label;
@@ -51,29 +51,24 @@ public partial class NextWorkbench
             BuildCast();
             BuildEffects();
             BuildLocationCard();
-            BuildSides();
             BuildReading();
+            BuildSides();
             BuildStatusTools();
-            _veil = At(this, new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Stop,
+            // The visible panel owns its rectangle. The layer itself has no hit area.
+            _veil = At(this, new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Ignore,
                 MouseForcePassScrollEvents = false, Visible = false }, 0, 0, 1920, 1080);
             _veil.VisibilityChanged += () => {
                 CancelGesture();
                 if (!_veil.IsVisibleInTree()) _profileReturn = null;
+                if (AtlasMenu(_frame)) _allActions.Visible = !_veil.Visible;
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
-                DialogueInput.Editable = _answer.Editable = !_veil.Visible;
-                DialogueSend.Disabled = _commandSearch.Disabled = _sendAnswer.Disabled = _returnStory.Disabled = _veil.Visible;
-            };
-            _veil.GuiInput += e => {
-                if (e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true }) return;
-                _veil.AcceptEvent();
-                CloseOverlay();
             };
             BuildWindow();
             BuildAtlas(folder);
             BuildBetaPanels();
             _message = At(this, new Label { Name = "BetaMessage", MouseFilter = MouseFilterEnum.Ignore,
                 Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }, 490, 76, 940, 66);
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }, 490, 118, 940, 66);
             _message.AddThemeFontOverride("font", _sans);
             _message.AddThemeFontSizeOverride("font_size", 17);
             VisibilityChanged += () => { if (!Visible) { CancelGesture(); PlayBetaEffect("clear"); } };
@@ -88,7 +83,19 @@ public partial class NextWorkbench
         internal void BindMedia(Texture2D? backdrop, Texture2D? target)
         {
             _sky.Texture = backdrop;
-            if (Lead.Texture == target) return;
+            var previous = Lead.Texture;
+            if (previous == target) return;
+            // A same-frame portrait edit must not reassign companions, camera or AI context.
+            if (_frame is not null && ReferenceEquals(_owner._shown, _frame) &&
+                previous is not null && target is not null && _cast.TryGetValue(Lead, out var actor) &&
+                actor.IsTarget && PortraitNumber(actor) == _owner.MediaActorKey)
+            {
+                Lead.Texture = target;
+                if (BetaProfileVisible && ReferenceEquals(_profilePerson, actor))
+                    SetProfilePortrait(target, _owner._mediaPortraitChoice, owned: false);
+                SyncPortraitRow(actor);
+                return;
+            }
             Lead.Texture = target;
             if (_frame is not null && ReferenceEquals(_owner._shown, _frame) && IsVisibleInTree())
             {
@@ -121,9 +128,13 @@ public partial class NextWorkbench
             if (_intent.Visible) ToggleIntent(false);
             foreach (var panel in new[] { _quickSettings, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report })
                 panel.Visible = panel == page;
+            page.MouseForcePassScrollEvents = false;
             _veil.Show();
+            UpdateOverlayInput();
             if (IsVisibleInTree()) FocusOverlay(false);
         }
+
+        private void UpdateOverlayInput() => _veil.MouseFilter = ScrollModal ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
 
         private void FocusOverlay(bool reverse)
         {
@@ -139,6 +150,7 @@ public partial class NextWorkbench
         private void CloseOverlay(bool restoreProfileFocus)
         {
             var entry = restoreProfileFocus && _profile.IsVisibleInTree() ? _profileReturn : null;
+            var focus = GetViewport().GuiGetFocusOwner();
             _atlas.Hide();
             _veil.Hide();
             CancelGesture();
@@ -146,7 +158,8 @@ public partial class NextWorkbench
                 !entry.IsQueuedForDeletion() && entry.IsVisibleInTree() && !entry.Disabled &&
                 entry.FocusMode == FocusModeEnum.All && (entry == _playerKey || entry == _actorKey))
                 entry.GrabFocus();
-            else GrabFocus();
+            else if (AtlasMenu(_frame) && _allActions.IsVisibleInTree() && _owner.ScrollReady()) _allActions.GrabFocus();
+            else if (focus is null || _veil.IsAncestorOf(focus)) GrabFocus();
         }
 
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
@@ -154,6 +167,7 @@ public partial class NextWorkbench
             CancelGesture();
             _veil.Hide(); _atlas.Hide();
             _items.Clear();
+            ClearButtons(_searchKeys);
             bool sameWait = _frame is not null && _frame.LoadEpoch == frame.LoadEpoch &&
                 _frame.ContentEpoch == frame.ContentEpoch && (NativeDecision.KeepsTextDraft(_frame, frame) ||
                 NativeDecision.KeepsChoicePage(_frame, frame));
@@ -164,12 +178,28 @@ public partial class NextWorkbench
                 PlayBetaEffect("clear");
                 _message.Hide();
                 _focusPerson = null;
+                _chosenPersonId = null;
+                ClearButtons(_rows);
+                _lastCommon = -1;
+                _group = "";
+                _folded = false;
+                _actorActions.GetParent<ScrollContainer>().ScrollVertical = 0;
+                _selfActions.GetParent<ScrollContainer>().ScrollVertical = 0;
+                _targetList.GetParent<ScrollContainer>().ScrollVertical = 0;
                 _manualAnswerExpanded = false;
                 if (_answer.HasImeText()) _answer.CancelIme();
                 if (DialogueInput.HasImeText()) DialogueInput.CancelIme();
                 _answer.Clear(); DialogueInput.Clear(); _localWords = "";
                 ToggleIntent(false);
             }
+            bool keepDirectory = sameWait && _directoryView.IsVisibleInTree() &&
+                _group is ("全部" or "交流" or "日常" or "休憩") && NativeDecision.KeepsChoicePage(_frame, frame) &&
+                !_intent.Visible && !_answer.HasFocus() && _inventoryStep is null;
+            string page = _group;
+            int offset = _directoryPort.ScrollVertical;
+            int selected = keepDirectory ? _catalogue.FindIndex(key => key.HasFocus()) : -1;
+            if (HomeMenu(frame)) PrepareHomeStep(frame);
+            ObserveChoice(frame);
             RecordChanges(_frame, frame);
             _frame = frame; Menu = menu; _suggestions = null; _showingAdvice = false; _searchNote = "";
             var place = frame.Region!.Current;
@@ -185,8 +215,21 @@ public partial class NextWorkbench
             ObserveAiMemory(frame);
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
-            FillSides(); Refresh();
-            if (IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus()))) FocusWait();
+            FillSides();
+            if (keepDirectory && _training && _owner.ScrollReady())
+            {
+                OpenList(false, page);
+                _directoryPort.ScrollVertical = offset;
+                if ((uint)selected < (uint)_catalogue.Count && !_catalogue[selected].Disabled &&
+                    _catalogue[selected].IsVisibleInTree()) _catalogue[selected].GrabFocus();
+                return;
+            }
+            Refresh();
+            if (IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
+            {
+                if (_training && !sameWait) _categories[0].GrabFocus();
+                else if (!sameWait || !_rows.Any(key => key.HasFocus())) FocusWait();
+            }
         }
 
         private static void ClearButtons(List<Button> group)
@@ -201,7 +244,7 @@ public partial class NextWorkbench
             var token = BetaThemes[_themeIndex];
             ApplyStageLight();
             _quickSize.Text = _size.Text = $"字号   {_type}  ·  复位";
-            _quickMotion.Text = _motion.Text = _still ? "减少动态 · 开" : "减少动态 · 关";
+            _auto.Text = BetaAutoEnabled ? "自动开" : "自动关";
             _quickSpeed.Text = _speed.Text = _rate == 0 ? "正文 · 瞬显" : $"正文 · 每秒 {_rate} 字";
             Paper.SetScene(_locale, _emblem);
             Paper.UseScrim(p.AccentBar, p.AccentText, p.ChromeInner, p.ChromeShadow);
@@ -216,9 +259,11 @@ public partial class NextWorkbench
                 scrimMat.SetShaderParameter("panel_size", _scrimRect.Size);
             }
             TintAtlas();
+            _baseBars[0].Color = p.AccentBar;
+            _baseBars[1].Color = p.AccentText;
             // 保留 StyleBoxFlat 与真实 BgColor.A，确保 HudSnapshot().opacity 等测试探针兼容
             var style = Box(p.ChromeBg, p.ChromeBorder, token.Width, token.Radius, 0, 0, p.ChromeShadow, 8);
-            foreach (var panel in new[] { _left, _right, _quickSettings, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report, _notice, _intent })
+            foreach (var panel in new[] { _left, _right, _quickSettings, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report, _notice, _confirm, _intent })
             {
                 panel.AddThemeStyleboxOverride("panel", style);
                 ApplyReliefChrome(panel, p, token);
@@ -239,12 +284,47 @@ public partial class NextWorkbench
             foreach (var l in _inkLabels) l.AddThemeColorOverride("font_color", p.Ink);
             foreach (var l in _accentLabels) l.AddThemeColorOverride("font_color", p.AccentText);
             foreach (var l in _mutedLabels) l.AddThemeColorOverride("font_color", p.Muted);
-            foreach (var b in _buttons.Concat(_rows).Concat(_items))
+            if (NativeStatus.ReadNumber(_frame, "timeStopped") is > 0)
+                _tspText.AddThemeColorOverride("font_color", p.AccentText);
+            // A translucent paper has no fixed luminance. Outline the headings
+            // against the illustration and give each tab its own opaque ink pair.
+            foreach (var label in new[] { _roleTitle, _selfTitle, _directoryTitle, _emptyGroup, _noInteraction })
             {
+                label.AddThemeColorOverride("font_color", Colors.White);
+                label.AddThemeColorOverride("font_outline_color", Colors.Black);
+                label.AddThemeConstantOverride("outline_size", 4);
+            }
+            if (_question is { } ask && _owner.ScrollReady() &&
+                _confirmButtons[0].GetThemeFontSize("font_size") != Math.Clamp(_type - 4, 19, 32))
+                BindConfirmation(ask, _questionText);
+            foreach (var b in _buttons.Concat(_rows).Concat(_items).Concat(_directoryItems).Concat(_confirmButtons))
+            {
+                bool? state = b == _auto ? BetaAutoEnabled :
+                    b.HasMeta("native_checked") ? b.GetMeta("native_checked").AsBool() : null;
                 bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
-                    b == _auto && BetaAutoEnabled || b == _agent && _suggestions is { Length: > 0 } ||
-                    b == _answerToggle && _manualAnswerExpanded;
+                    state == true || b == _agent && _suggestions is { Length: > 0 } ||
+                    b == _answerToggle && _manualAnswerExpanded || b.HasMeta("native_active");
                 StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
+                if (state is bool on) SwitchInk(b, p, on);
+                else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || _training && b == _allActions)
+                {
+                    Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
+                    Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
+                    b.AddThemeStyleboxOverride("normal", Box(fill, marked ? p.AccentBar : p.ChromeBorder,
+                        marked ? 2 : 1, token.Radius, 6, 3));
+                    b.AddThemeColorOverride("font_color", ink);
+                    b.AddThemeColorOverride("font_focus_color", ink);
+                    b.AddThemeColorOverride("font_hover_color", WorkbenchSurface.Legible(p.AccentText, p.HoverBg));
+                    b.AddThemeColorOverride("font_pressed_color", WorkbenchSurface.Legible(p.AccentText, p.PressedBg));
+                }
+            }
+            // These controls sit over illustrated scenery rather than on a panel.
+            foreach (var tab in new[] { _toolsKey, _itemLookup, _inventoryStop })
+            {
+                bool current = ReferenceEquals(tab, _itemLookup) && BrowsingItems;
+                StyleButton(tab, new Color(current ? p.ActiveSealBg : p.ChromeBg, 1),
+                    current ? p.AccentBar : p.ChromeBorder, current ? p.ActiveText : p.Ink,
+                    p.AccentText, 1, token.Radius);
             }
             foreach (var input in new[] { _answer, DialogueInput, _aiUrl, _aiModel, _aiSecret, _aiLimit })
             {
@@ -265,9 +345,10 @@ public partial class NextWorkbench
             Passage.AddThemeFontOverride("normal_font", readingFont);
             Passage.AddThemeFontSizeOverride("normal_font_size", _type);
             Passage.AddThemeConstantOverride("line_separation", Mathf.RoundToInt(_type * 1.65f - readingFont.GetHeight(_type)));
-            foreach (var body in new[] { Passage, _noticeBody, _reportText, _profileText })
+            foreach (var body in new[] { Passage, _noticeBody, _confirmBody, _reportText, _profileText })
                 body.AddThemeColorOverride("default_color", p.Ink);
             _noticeBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
+            _confirmBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             TintProfile();
             _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder,
                 p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);

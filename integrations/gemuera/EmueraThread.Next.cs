@@ -90,6 +90,7 @@ public partial class EmueraThread
             if (NextMailboxBusy || !NextBridge.Matches(session, request, revision) ||
                 !_nextAuthority.PlayerMaySubmit(frame)) return false;
             pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame!, "external");
+            TrialInteractionTiming.Queued(frame!, pendingInput.NextIntent, value);
         }
         SignalInputEvent();
         return true;
@@ -168,7 +169,10 @@ public partial class EmueraThread
     private static void NextCompleteInput(PendingInput input, string outcome)
     {
         if (input.NextFrame is { } frame)
+        {
             NextBridge.InputCompleted(frame, input.NextIntent, input.Value, input.NextOrigin, outcome);
+            TrialInteractionTiming.Receipt();
+        }
     }
 
     sealed partial class PendingInput

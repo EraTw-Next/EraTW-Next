@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 
 namespace EraTW.Next.GEmuera;
@@ -17,6 +18,23 @@ namespace EraTW.Next.GEmuera;
 /// </summary>
 internal sealed class PresentationJournal : IDisposable
 {
+    // Private on-disk fields do not become fields of NativeControl's public
+    // history replies. Old presentation records simply have no call marker.
+    private static readonly JsonSerializerOptions JournalJson = new()
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver
+        {
+            Modifiers = { type =>
+            {
+                if (type.Type != typeof(NativeEvent)) return;
+                var call = type.CreateJsonPropertyInfo(typeof(NativePresentationCall), "PresentationCall");
+                call.Get = entry => ((NativeEvent)entry).PresentationCall;
+                call.Set = (entry, value) => ((NativeEvent)entry).PresentationCall = (NativePresentationCall?)value;
+                call.ShouldSerialize = (_, value) => value is not null;
+                type.Properties.Add(call);
+            } }
+        }
+    };
     private const int Stride = 256;
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("ETNLOG01");
     private readonly object _gate = new();
@@ -70,15 +88,15 @@ internal sealed class PresentationJournal : IDisposable
     public NativeEvent Append(string kind, string text = "", int count = 0,
         NativeSource? source = null, NativeFrame? state = null, KojoTrace? kojo = null,
         System.Collections.Immutable.ImmutableArray<KojoSpan>? spans = null, NativeLineShape? line = null,
-        System.Collections.Immutable.ImmutableArray<int>? menuBreaks = null)
+        System.Collections.Immutable.ImmutableArray<int>? menuBreaks = null, NativePresentationCall? call = null)
     {
         lock (_gate)
         {
             if (_fault is not null) throw new IOException("Journal previously failed.", _fault);
             var writer = _writer ?? throw new InvalidOperationException("Journal is closed for writing.");
             var entry = new NativeEvent(SessionId, checked(_count + 1), kind, text, count, source, state)
-                { Kojo = kojo, KojoSpans = spans, Line = line, MenuBreaks = menuBreaks };
-            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(entry);
+                { Kojo = kojo, KojoSpans = spans, Line = line, MenuBreaks = menuBreaks, PresentationCall = call };
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(entry, JournalJson);
             long offset = writer.Position;
             try
             {
@@ -115,7 +133,7 @@ internal sealed class PresentationJournal : IDisposable
         var result = new List<NativeEvent>(checked((int)available));
         for (long i = 0; i < available; i++)
         {
-            var entry = JsonSerializer.Deserialize<NativeEvent>(reader.ReadBytes(ReadSize(reader)))
+            var entry = JsonSerializer.Deserialize<NativeEvent>(reader.ReadBytes(ReadSize(reader)), JournalJson)
                 ?? throw new InvalidDataException("Null presentation record.");
             if (entry.SessionId != SessionId || entry.Sequence != first + i + 1)
                 throw new InvalidDataException("Presentation session or sequence mismatch.");

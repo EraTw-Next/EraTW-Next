@@ -14,6 +14,7 @@ public partial class NextWorkbench
         private NativeFrame? _aiDialogueFrame;
         private RegionPerson? _aiDialogueActor;
         private bool _aiWaiting;
+        internal bool HasSessionNotes => _recall.Count != 0 || _aiTurns.Count != 0 || _localWords.Length != 0;
 
         private void CancelAiDialogue()
         {
@@ -34,9 +35,10 @@ public partial class NextWorkbench
         private RegionPerson? VisibleAiActor()
         {
             var people = _frame.Region!.People;
-            var actor = _focusPerson ?? people.FirstOrDefault(p => p.IsTarget);
-            if (actor is null || actor.Index == NativeStatus.ReadNumber(_frame, "master") ||
-                !people.Contains(actor) || actor.Name is not { Length: > 0 and <= 48 } ||
+            var actor = _focusPerson;
+            if (actor is null || NativeStatus.ReadNumber(_frame, "master") is not long master || actor.Index == master ||
+                !people.Contains(actor) || actor.Number is null || people.Count(p => p.Id == actor.Id) != 1 ||
+                actor.Name is not { Length: > 0 and <= 48 } ||
                 actor.Name.Any(char.IsControl)) return null;
             return Menu && _left.IsVisibleInTree() || _cast.ContainsValue(actor) ? actor : null;
         }
@@ -44,9 +46,10 @@ public partial class NextWorkbench
         // Only validated prose enters the private transcript. Commands have a separate authority gate.
         private async Task RequestAiDialogue(string player)
         {
-            if (!_aiEnabled || !_aiShare || CaptureBetaAdvice(dialogue: true) is not { } ticket) return;
-            var frame = ticket.Observed;
             var actor = VisibleAiActor();
+            if (!_aiEnabled || !_aiShare || actor is null || actor != _dialogueRecipient ||
+                CaptureBetaAdvice(dialogue: true) is not { } ticket) return;
+            var frame = ticket.Observed;
             if (_aiDialogueFrame is not { } previous || !SameBetaWait(frame, previous) ||
                 previous.InputControl != frame.InputControl || _aiDialogueActor != actor) _aiTurns.Clear();
             if (_aiDialogueActor != actor) _agentFeedback.Remove(AgentChannel.Dialogue);
@@ -57,7 +60,7 @@ public partial class NextWorkbench
                 new("system", "虚构闲聊，正文简短一句纯文本。不代答、不宣称游戏事实或行动结果。角色名和回忆仅供参考。")
             };
             string memory = _aiCarry ? AiMemoryContext(frame) : "";
-            string context = actor is null ? "无指定角色" : "当前角色：" + actor.Name;
+            string context = "当前角色：" + actor.Name;
             if (memory is { Length: > 0 and <= 512 }) context += "\n回忆：" + memory;
             messages.AddRange(_aiTurns);
             messages.Add(new("user", context + "\n玩家：" + player));

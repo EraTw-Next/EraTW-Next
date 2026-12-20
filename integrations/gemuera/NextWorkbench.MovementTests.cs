@@ -716,13 +716,13 @@ public partial class NextWorkbench
             AssertNative(_choiceScroll.IsVisibleInTree() && !_native.IsVisibleInTree(),
                 "W1_READING_MENU_FIXTURE: a modern action list must be present at the initial wait.");
             string originalText = _transcript.Text;
-            PressW1Button(_inlineToggle);
+            SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
             AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
                 _transcript.IsVisibleInTree() && _transcript.Text == originalText &&
                 !_choiceScroll.IsVisibleInTree() && !_actionHeading.IsVisibleInTree() && !_pager.IsVisibleInTree(),
                 "W1_DUPLICATE_ACTION_RAIL: the native pane owns input but disabled modern actions occupy the reading rail.");
             PressW1Button(_inlineToggle);
-            AssertNative(_choiceScroll.IsVisibleInTree() && _inlineToggle.HasFocus() &&
+            AssertNative(_choiceScroll.IsVisibleInTree() && _actionHeading.HasFocus() &&
                 NextBridge.Latest is { } unchanged && unchanged.SessionId == first.SessionId &&
                 unchanged.DecisionId == first.DecisionId && unchanged.Receipt == first.Receipt,
                 "Switching the native pane back did not restore the same modern actions and native wait.");

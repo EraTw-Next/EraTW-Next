@@ -10,9 +10,39 @@ internal sealed record KojoAuthor(long CallId, KojoSource Resolver, long? Result
 internal sealed record KojoVoice(string Kind, long? CharacterNumber, string Evidence);
 internal sealed record KojoContext(long Epoch, long RootId, long CallId, long FragmentId,
     long? CommandRequestId, KojoSource Source, long? Target, KojoAuthor? Author,
-    string Route, string Disposition, KojoVoice Voice);
+    string Route, string Disposition, KojoVoice Voice)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public KojoAnswer? Answer { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ResultCommand { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public KojoBranch? SelectedBranch { get; init; }
+}
+
+// Only a concrete call made after selection in this dispatcher qualifies. The
+// resolver identifies a branch, never a speaker or permission to show its text.
+internal sealed record KojoBranch(long DispatcherId, KojoSource Dispatcher, string Event,
+    long? Number, KojoSource Destination);
+internal sealed record KojoDispatch(NativeSource Dispatcher, string Event, long? Number,
+    NativeSource Resolver, long? Result);
+
+// A reviewed output can be conditional on a choice inside a specific caller.
+// A null request marks a conditional span whose live invocation was not proved.
+internal sealed record KojoInteraction(NativeSource Caller, int CallerDefinitionLine,
+    NativeSource Wait, int WaitDefinitionLine, NativeSource Choice, string Value);
+internal sealed record KojoAnswer(long? Request, long? Revision, NativeSource Choice, string Value);
 internal sealed record KojoSpan(int Start, int Length, int OriginOffset, KojoContext Context);
-internal sealed record NativeLineShape(int LineNo, bool IsLogicalLine, bool IsLineEnd);
+internal sealed record NativeLineShape(int LineNo, bool IsLogicalLine, bool IsLineEnd)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PlainText { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? CommandRequest { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReviewedOutput? Reviewed { get; init; }
+}
+internal sealed record ReviewedOutput(KojoSource Statement, int? ResultCommand);
 internal sealed record KojoTrace(string Phase, long Epoch, long RootId, long CallId,
     long? ParentCallId, long? CommandRequestId, KojoSource Source, long? Target,
     string? Event, long? EventNumber, KojoAuthor? Author, string Route, string Disposition,
@@ -23,5 +53,7 @@ internal sealed record KojoState(string Status, long Epoch, long? LastRootId, st
 // Optional, reviewed declarations on an exact statement of a hash-bound file.
 // They do NOT turn "no output" into silence and never derive a speaker from TARGET.
 internal sealed record KojoAnnotation(string File, string Function, int Line,
-    string Disposition = "unknown", string Voice = "unknown", long? CharacterNumber = null);
+    string Disposition = "unknown", string Voice = "unknown", long? CharacterNumber = null,
+    int? DefinitionLine = null, bool WholeLine = false, int? ResultCommand = null,
+    KojoInteraction? Interaction = null, int[]? AlsoLines = null, KojoDispatch? Dispatch = null);
 internal sealed record KojoProfile(KojoAnnotation[]? Annotations = null);

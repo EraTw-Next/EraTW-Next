@@ -64,7 +64,16 @@ internal sealed partial class EmueraConsole
             string text = LineText(line);
             var spans = NativeKojo.Enabled ? NextKojoSpans(line) : null;
             NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null
-                ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) : null,
+                ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) {
+                    // Preserve the original event. Reading evidence must survive even when
+                    // the buttons are gone by the next wait or a wrapped row spans pages.
+                    PlainText = !line.IsTemporary && line.Buttons.All(b => !b.IsButton &&
+                        b.StrArray.All(p => p is ConsoleStyledString)),
+                    Reviewed = NativeKojo.ReviewedLine(),
+                    CommandRequest = GlobalStatic.Process?.State?.NextRegionCalls
+                        .LastOrDefault(c => c.NextRegionCall is { CanSettle: true, Action: not null })
+                        ?.NextRegionCall?.Action?.RequestId
+                } : null,
                 menuBreaks: NextMenuBreaks(line));
             NativeRegion.Printed(text);
         }
@@ -95,12 +104,71 @@ internal sealed partial class EmueraConsole
         return breaks?.ToImmutable();
     }
 
+    // DLCOPTIONPRINT writes the status before its settings button. Bind only a
+    // complete, single-button row with matching status text and foreground.
+    private static int? NextDlcRgb(ConsoleDisplayLine line, long id)
+    {
+        if (!line.IsLogicalLine || !line.IsLineEnd || line.Buttons.Count(b => b.IsButton) != 1 ||
+            id is not (>= 1 and <= 4 or >= 7 and <= 10 or >= 12 and <= 21 or 23 or
+                >= 25 and <= 29 or >= 33 and <= 37)) return null;
+        string row = LineText(line).Trim();
+        int colon = row.IndexOf('：'), open = row.IndexOf('['), close = row.IndexOf(']');
+        if (colon <= 0 || open <= colon || close <= open || close == row.Length - 1 ||
+            row[(open + 1)..close].Trim() != id.ToString(CultureInfo.InvariantCulture)) return null;
+        string state = row[(colon + 1)..open].Trim();
+        int? expected = (id, state) switch {
+            (25, "已开启") => 0x00FF00, (25, "未开启") => 0x994C00,
+            (not 25, "已启动") => 0x00FF00, (not 25, "未启动") => 0x994C00,
+            _ => null
+        };
+        if (expected is null) return null;
+        int? observed = null;
+        foreach (var part in line.Buttons.SelectMany(b => b.StrArray))
+        {
+            if (part is not ConsoleStyledString span) return null;
+            if (span.Str?.Trim() != state) continue;
+            if (observed.HasValue || !span.StringStyle.ColorChanged) return null;
+            observed = span.StringStyle.Color.ToArgb() & 0xFFFFFF;
+        }
+        return observed == expected ? observed : null;
+    }
+
+    private static int? NextSettingRgb(ConsoleDisplayLine line, ConsoleButtonString button, string? wait)
+    {
+        if (!button.IsInteger || button.NextOrigin is not { File.Length: > 0, Line: > 0 } source) return null;
+        if (wait == "OPTION_DLC" && source.Function == "DLCOPTIONPRINT")
+            return NextDlcRgb(line, button.Input);
+        bool filter = source.Function == "PRINTBUTTON_EXC" &&
+            wait is ("OPTION_COMMAND_FILTER" or "OPTION_COUNTER_FILTER" or "SETUP_USERCOM_FILTER") ||
+            source.Function == "PRINTBUTTON_EX" && button.Input is (831 or 832 or >= 835 and <= 840);
+        if (!filter && (wait != "CUSTOM_MENU" || source.Function != "CUSTOM_TALENT_MENU" ||
+            button.Input is < 0 or 6 or >= 157)) return null;
+        int? rgb = null;
+        foreach (var part in button.StrArray)
+        {
+            if (part is not ConsoleStyledString span) return null;
+            if (string.IsNullOrWhiteSpace(span.Str)) continue;
+            int color = span.StringStyle.Color.ToArgb() & 0xFFFFFF;
+            // PRINTBUTTON_EX / EXC use explicit C_L_GRAY for excluded entries and
+            // RESETCOLOR for normal ones. Reject overrides and ambiguous defaults.
+            if (filter ? span.StringStyle.ColorChanged != (color == 0x777777) : !span.StringStyle.ColorChanged)
+                return null;
+            if (rgb.HasValue && rgb != color) return null;
+            rgb = color;
+        }
+        return rgb;
+    }
+
     internal NativeFrame NextCapture(Guid session, long revision)
     {
         var identity = NextIdentity();
+        var process = GlobalStatic.Process?.State;
+        var code = process?.CurrentLine;
+        string? wait = code?.ParentLabelLine?.LabelName;
         var lines = GetDisplayLinesSnapshotForuEmuera();
         var text = ImmutableArray.CreateBuilder<string>();
         var choices = ImmutableArray.CreateBuilder<NativeChoice>();
+        ImmutableDictionary<int, int>? settingColors = null;
         Dictionary<object, (int Index, StringBuilder Label)>? continuations = null;
         bool legacy = InputType == GameProc.InputType.PrimitiveMouseKey;
         bool mounted = GameProc.ErbLoader.N01Selected;
@@ -129,16 +197,24 @@ internal sealed partial class EmueraConsole
                 string value = button.IsInteger
                     ? button.Input.ToString(CultureInfo.InvariantCulture) : button.Inputs;
                 string label = string.Concat(button.StrArray.Select(p => p.Str ?? ""));
+                int? rgb = mounted ? NextSettingRgb(line, button, wait) : null;
                 if (button.NextFragmentGroup is { } group)
                 {
                     continuations ??= new();
                     if (continuations.TryGetValue(group, out var earlier))
                     {
+                        var first = choices[earlier.Index];
+                        if (settingColors is not null && settingColors.TryGetValue(earlier.Index, out int original) &&
+                            (first.Source != button.NextOrigin || first.Value != value ||
+                             !string.IsNullOrWhiteSpace(label) && original != rgb))
+                            settingColors = settingColors.Remove(earlier.Index);
                         earlier.Label.Append(label);
                         continue;
                     }
                     continuations.Add(group, (choices.Count, new StringBuilder(label)));
                 }
+                if (rgb is int color)
+                    settingColors = (settingColors ?? ImmutableDictionary<int, int>.Empty).Add(choices.Count, color);
                 choices.Add(new NativeChoice(label, value) { Source = button.NextOrigin });
             }
         }
@@ -155,8 +231,6 @@ internal sealed partial class EmueraConsole
             (InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey ||
                 (InputType is GameProc.InputType.IntValue or GameProc.InputType.StrValue) &&
                 choices.Count > 0 && choices.All(choice => !string.IsNullOrWhiteSpace(choice.Label)));
-        var process = GlobalStatic.Process?.State;
-        var code = process?.CurrentLine;
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
@@ -168,6 +242,8 @@ internal sealed partial class EmueraConsole
             AcceptedQuestCount = mounted && identity.RequestId >= 0 &&
                 process is not null && process.SystemState != GameProc.SystemStateCode.Openning
                 ? NativeObservation.CaptureAcceptedQuestCount() : null,
+            // Existing non-serialized foreground map, indexed by this generation's choices.
+            TalentTextRgb = settingColors,
             TrialTextInputComplete = textInputComplete,
             TrialScrollInput = mounted && identity.RequestId >= 0 && !visualTarget && !graphicalInput &&
                 inputReq is { EnablePointerInputMetadata: false, MouseInput: false } &&

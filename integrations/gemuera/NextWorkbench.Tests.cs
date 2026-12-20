@@ -443,10 +443,10 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(pending);
         AssertNative(pending.SessionId == frame.SessionId && Named("InlineNativeToggle").Disabled &&
             _native.IsVisibleInTree(), "Manual world return hid a forced timed native wait.");
-        Activate(_viewToggle);
+        SetLegacy(true);
         AssertNative(_surfaceMode == SurfaceMode.FullNative && _native.IsVisibleInTree(),
-            "Forced native wait lost access to the full view.");
-        Activate(_viewToggle);
+            "Internal full-view access hid the forced native wait.");
+        SetLegacy(false);
         AssertNative(_surfaceMode == SurfaceMode.InlineNative && _native.IsVisibleInTree() &&
             !_viewport.GuiDisableInput && Named("InlineNativeToggle").Disabled &&
             NextBridge.Latest?.RequestId == pending.RequestId,

@@ -30,6 +30,8 @@ internal sealed record NativeFrame(
     internal bool AuthorShowsTimer { get; init; }
     [JsonIgnore]
     internal int? AcceptedQuestCount { get; init; }
+    // Indexed by this live frame's Choices. Keep NativeChoice equality unchanged across journal replay.
+    [JsonIgnore] internal ImmutableDictionary<int, int>? TalentTextRgb { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TrialTextInputComplete { get; init; }
     // Captured on the console owner. Unlike RequiresLegacy, this describes the
@@ -57,6 +59,7 @@ internal sealed record NativeEvent(
     // Optional UTF-16 offsets in Text; only the current modern reading surface uses them.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<int>? MenuBreaks { get; init; }
+    internal NativePresentationCall? PresentationCall { get; set; }
 }
 
 internal sealed record NativeInputReceipt(Guid SessionId, long RequestId, long Revision,

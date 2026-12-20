@@ -72,7 +72,7 @@ public partial class NextWorkbench
 
     private void ConfirmObservedConversation()
     {
-        if (_worldPage != WorldPage.People || _shownConversation is not { } intent ||
+        if (_worldSubmission is not null || _worldPage != WorldPage.People || _shownConversation is not { } intent ||
             _submittedConversation?.Decision == intent.Decision || _submittedTarget?.Decision == intent.Decision ||
             NativeSurfaceActive || ReadingHistory || EditingPalette || _closing || _transitioning) return;
 
@@ -84,7 +84,7 @@ public partial class NextWorkbench
         {
             _shownConversation = null;
             _confirmConversation.Disabled = true;
-            _worldStatus.Text = "对话未提交；请重新查看当前人物或使用原生菜单。";
+            _worldStatus.Text = "互动未提交，请重新查看当前人物。";
             _worldHeading.GrabFocus();
             return;
         }
@@ -93,9 +93,9 @@ public partial class NextWorkbench
         _recentConversationSubmission = new(intent, latest.RequestId, latest.Revision);
         _conversationBookmark = journal is null ? null : new(intent.Session, intent.Decision, journal, offset);
         _confirmConversation.Disabled = true;
-        _explorationReturn = new(WorldPage.People, latest.SessionId, latest.RequestId, latest.DecisionId,
-            ReviewConversation: true);
-        SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
-        _inlineNativeNotice.Text = "已提交互动 · 等待原生确认";
+        _worldSubmission = (latest, intent.Choice.Value);
+        _submittedRevision = latest.Revision;
+        _worldStatus.Text = "正在处理互动…";
+        _worldHeading.GrabFocus();
     }
 }

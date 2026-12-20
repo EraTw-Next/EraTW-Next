@@ -9,15 +9,15 @@ public partial class NextWorkbench
     {
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
         var readingTools = _historyOpen.GetParent<HBoxContainer>();
-        var compatibility = _viewToggle.GetParent<HBoxContainer>();
+        var utilities = _inlineToggle.GetParent<HBoxContainer>();
         int first = MediaEnabled ? 1 : 0;
         AssertNative(readingTools.GetParent() == _sceneToolbar && readingTools.GetChildCount() == first + 2 &&
             (!MediaEnabled || readingTools.GetChild(0).Name == "MediaOpen") &&
             readingTools.GetChild(first) == _historyOpen && readingTools.GetChild(first + 1) == _themeOpen &&
-            compatibility.GetParent() == _sceneToolbar && compatibility.GetChildCount() == 3 &&
-            compatibility.GetChild(0) == _inlineToggle && compatibility.GetChild(1) == _viewToggle &&
-            compatibility.GetChild(2) is Button { Text: "诊断" },
-            "Reading and compatibility tools do not match the modern toolbar.");
+            utilities.GetParent() == _sceneToolbar && utilities.GetChildCount() == 2 &&
+            utilities.GetChild(0) == _inlineToggle && !_inlineToggle.IsVisibleInTree() &&
+            utilities.GetChild(1) is Button { Text: "诊断" },
+            "Modern reading tools should not expose a native presentation switch.");
         AssertNative(_themeDrawer.FindChild("ReadingSize", true, false) is Button { Text: "大字", ToggleMode: true } &&
             _themeDrawer.FindChild("PaletteReadingLayout", true, false) == _readingSize && _readingSize.Text == "排版",
             "Reading size and layout must be available in Appearance.");
@@ -33,18 +33,14 @@ public partial class NextWorkbench
         }
 
         await Tab();
-        AssertNative(_themeOpen.HasFocus(), "Appearance was not grouped before the compatibility switches.");
+        AssertNative(_themeOpen.HasFocus(), "Appearance was not accessible after History.");
         await Tab();
-        AssertNative(_inlineToggle.HasFocus(), "Inline native was no longer accessible after the reading tools.");
-        await Tab();
-        AssertNative(_viewToggle.HasFocus(), "Full native was no longer accessible from the compatibility group.");
-        await Tab();
-        AssertNative(GetWindow().GuiGetFocusOwner() == compatibility.GetChild(2) && readingTools != compatibility,
-            "Diagnostics and focused compatibility controls were not separated from reading controls.");
+        AssertNative(GetWindow().GuiGetFocusOwner() == utilities.GetChild(1) && readingTools != utilities,
+            "Tab did not skip the native-return button while in modern reading.");
         var reading = readingTools.GetGlobalRect();
-        var compat = compatibility.GetGlobalRect();
+        var tools = utilities.GetGlobalRect();
         var host = _toolbarShell.GetGlobalRect().Grow(1);
-        AssertNative(reading.End.X < compat.Position.X && host.Encloses(reading) && host.Encloses(compat) &&
+        AssertNative(reading.End.X < tools.Position.X && host.Encloses(reading) && host.Encloses(tools) &&
             NextBridge.Latest?.SessionId == waiting.SessionId && NextBridge.Latest?.RequestId == waiting.RequestId &&
             NextBridge.Latest?.Receipt == waiting.Receipt,
             "Toolbar groups overlapped, escaped their host, or consumed a VM decision.");

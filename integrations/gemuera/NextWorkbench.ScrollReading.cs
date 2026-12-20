@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -9,12 +10,13 @@ public partial class NextWorkbench
     {
         private Label _hint = null!, _mode = null!, _answerLabel = null!;
         private LineEdit _answer = null!, DialogueInput = null!;
+        private RegionPerson? _dialogueRecipient;
+        private Label _recipientName = null!;
         private Button _sendAnswer = null!, DialogueSend = null!, _commandSearch = null!, _returnStory = null!, _answerToggle = null!;
         private bool _manualAnswerExpanded;
         private string _original = "", _localWords = "", _storyMode = "", _storyHint = "";
         private NativeFrame? _armed, _answerPress;
         private Vector2 _down;
-        private ulong _quietUntil;
         private Key? _advanceKey;
 
         private void BuildReading()
@@ -29,7 +31,8 @@ public partial class NextWorkbench
             Passage.AddThemeConstantOverride("shadow_offset_x", 1);
             Passage.AddThemeConstantOverride("shadow_offset_y", 1);
             Passage.GuiInput += e => {
-                if (e is InputEventMouseButton { ButtonIndex: MouseButton.Left } or InputEventKey) RoutePage(e, Passage);
+                if (e is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.WheelDown or MouseButton.WheelUp }
+                    or InputEventKey) RoutePage(e, Passage);
             };
             _mode = AddLabel(_reading, "", 738, 238, 250, 36, 16, _accentLabels, true);
             _hint = AddLabel(_reading, "", 1375, 228, 334, 52, 16, _mutedLabels, true, HorizontalAlignment.Right);
@@ -51,6 +54,7 @@ public partial class NextWorkbench
             DialogueInput = At(_intent, new LineEdit { Name = "DialogueInput", MaxLength = 220, ClearButtonEnabled = true,
                 PlaceholderText = "自由发言（本地） · /编号或名称查行动", AccessibilityName = "本地发言与离线指令检索",
                 MouseForcePassScrollEvents = false }, 12, 12, 412, 42);
+            _recipientName = AddLabel(_intent, "", 12, 12, 146, 42, 17, _accentLabels);
             DialogueInput.TextSubmitted += _ => SendDialogue(false);
             DialogueSend = KeyButton(_intent, "发送", 430, 12, 68, 42, () => SendDialogue(false));
             DialogueSend.Name = "DialogueSend";
@@ -77,31 +81,58 @@ public partial class NextWorkbench
         {
             bool needsInput = _frame is not null &&
                 _frame.InputType is "IntValue" or "StrValue" or "AnyValue" &&
-                _frame.FunctionName is not ("COM400" or "SKIP_MOVE") && !_frame.AtBuiltInTitle;
-            if (_frame is not null && _frame.Choices.Length == 0 && Menu) needsInput = true;
+                !AtlasMenu(_frame) && !IsNativeConfirmation(_frame) &&
+                (!_frame.AtBuiltInTitle || _frame.Choices.Length == 0 && Menu);
             bool autoShow = needsInput && (_frame!.Choices.Length == 0 || _frame.InputType is "StrValue" or "AnyValue");
             _answerToggle.Visible = needsInput && !autoShow;
             bool showAnswer = autoShow || (needsInput && _manualAnswerExpanded);
             _answer.Visible = _sendAnswer.Visible = _answerLabel.Visible = showAnswer;
-            Passage.Size = new Vector2(1498, showAnswer ? 132 : 194);
+            bool inline = _training && !_folded;
+            _hint.Visible = !inline;
+            Passage.Size = new Vector2(inline ? ActionStart - 211 - 18 : 1498, showAnswer ? 132 : 194);
         }
 
         private void SendAnswer(NativeFrame? frame)
         {
-            if (frame is null || !ReferenceEquals(frame, _frame) || !_owner.ScrollReady() || _veil.Visible ||
+            if (frame is null || AtlasMenu(frame) || IsNativeConfirmation(frame) ||
+                !ReferenceEquals(frame, _frame) || !_owner.ScrollReady() || ScrollModal ||
                 !_answer.IsVisibleInTree() || _answer.HasImeText() || OutsideDialog ||
                 frame.InputType is not ("IntValue" or "StrValue" or "AnyValue")) return;
             string value = _answer.Text;
-            if (frame.InputType == "IntValue" && value.Length > 0 && !long.TryParse(value, out _)) return;
+            if (frame.InputType == "IntValue" && value.Length > 0 && !long.TryParse(value, out _))
+            {
+                ShowBetaMessage("请填写有效的游戏编号。");
+                return;
+            }
             string input = long.TryParse(value, out var number) ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : value;
-            if (!ScrollChoiceAllowed(frame, value) || !ScrollChoiceAllowed(frame, input)) return;
-            if (_owner.Submit(frame, value)) { LeaveScrollWait(); _answer.Clear(); }
+            string key = frame.InputType == "IntValue" ? input : value;
+            var matches = frame.Choices.Where(c => c.Value == key).Take(2).ToArray();
+            var command = matches is [var choice] ? choice : null;
+            if (!ScrollChoiceAllowed(frame, value) || !ScrollChoiceAllowed(frame, input) ||
+                command is not null && !ScrollOptionAllowed(frame, command))
+            {
+                ShowBetaMessage("当前不能选择此项，请查看可用行动。");
+                return;
+            }
+            // A number in a training menu locates its owned action. Preserve genuine free answers.
+            if (frame.InputType == "IntValue" &&
+                _options.FirstOrDefault(o => o.Choice.Value == key && (OnActionPanel(o) ||
+                    ReferenceEquals(o.Choice, _moveEntry) || ReferenceEquals(o.Choice, _inventoryEdge) || o.Group == "工具" ||
+                    o.Group == "切换对象" &&
+                    frame.Region!.Candidates.Any(c => c.Kind == "target" && c.ChoiceIndex == o.Index &&
+                        c.Value == key && c.Label == o.Choice.Label))) is { } owned)
+            {
+                if (command is not null) LocateAction(frame, owned);
+                else ShowBetaMessage("请从当前列表选择对应操作。");
+                return;
+            }
+            if (SubmitChoice(frame, value, command: command)) _answer.Clear();
         }
 
         // Speech and offline lookup never enter the VM input mailbox.
         private void SendDialogue(bool search)
         {
-            if (!_owner.ScrollReady() || _veil.Visible || !DialogueInput.IsVisibleInTree() ||
+            if (!_owner.ScrollReady() || OutsideDialog || ScrollModal || !DialogueInput.IsVisibleInTree() ||
                 DialogueInput.HasImeText() || _answer.HasImeText()) return;
             CancelGesture();
             string text = DialogueInput.Text.Trim();
@@ -112,7 +143,8 @@ public partial class NextWorkbench
             }
             if (text.Length == 0)
             {
-                _hint.Text = "请输入发言或 /指令";
+                if (_hint.Visible) _hint.Text = "请输入发言或 /指令";
+                else ShowBetaMessage("请输入发言或 /指令");
                 DialogueInput.GrabFocus();
                 return;
             }
@@ -122,12 +154,19 @@ public partial class NextWorkbench
             DisplayPassage();
             ToggleIntent(false);
             // Capture only after releasing the editor, never while composing or searching.
-            if (_aiEnabled && _aiShare) _ = RequestAiDialogue(text);
+            if (_aiEnabled && _aiShare && !_veil.Visible)
+            {
+                if (_dialogueRecipient is not null && _dialogueRecipient == VisibleAiActor()) _ = RequestAiDialogue(text);
+                else ShowBetaMessage("未确认对话人物，本句仅留在本地。");
+            }
         }
 
         internal void FocusWait()
         {
             if (_veil.Visible) FocusOverlay(false);
+            else if (_notice.Visible) _noticeBody.GrabFocus();
+            else if (_readingNotice && _question is null) _confirmBody.GrabFocus();
+            else if (_question is not null) _confirmTitle.GrabFocus();
             else if (_answer.IsVisibleInTree() && _frame.Choices.Length == 0) _answer.GrabFocus();
             else GrabFocus();
         }
@@ -158,6 +197,8 @@ public partial class NextWorkbench
             _mode.Text = local ? "我的发言  ·  本地" : _storyMode;
             _hint.Text = local ? "仅当前等待可见\n未提交游戏输入" : _storyHint;
             Passage.Text = local ? "我　" + _localWords : _original;
+            if (_training && !local && string.IsNullOrWhiteSpace(_original))
+                _hint.Text = "展开「行动」查看常用选项";
             _letters = _rest = 0;
             Passage.VisibleCharacters = !Menu && !local && _original.Length > 0 && _rate > 0 ? 0 : -1;
             Passage.Deselect(); Passage.ScrollToLine(0);
@@ -179,24 +220,195 @@ public partial class NextWorkbench
             PlayBetaEffect("clear");
         }
 
-        internal void TrialAdvance() => TurnPage(false);
+        private (NativeFrame Frame, string Value, RegionTile? Tile, NativeChoice? Command)? _submittedChoice;
 
-        private void TurnPage(bool backwards)
+        internal bool SubmitChoice(NativeFrame frame, string value, RegionTile? tile = null, NativeChoice? command = null)
         {
-            if (!_owner.ScrollReady() || BetaBlocked || !_reading.Visible || Passage.GetSelectedText().Length > 0) return;
+            if (!_owner.Submit(frame, value))
+            {
+                if (ReferenceEquals(_question, frame)) _confirmTitle.Text = "当前操作已变化，请重新选择";
+                else ShowBetaMessage("当前操作已变化，请重新选择");
+                return false;
+            }
+            _displayWait = null;
+            _resumeNotice.Hide();
+            _submittedChoice = (frame, value, tile, command);
+            LeaveScrollWait();
+            foreach (var key in _rows) key.Disabled = true;
+            foreach (var key in _catalogue) key.Disabled = true;
+            foreach (var key in _mapKeys) key.Disabled = true;
+            _sendAnswer.Disabled = true;
+            _mode.Text = "等待处理…";
+            if (ReferenceEquals(_question, frame))
+            {
+                foreach (var answer in _confirmButtons) answer.Disabled = true;
+                _confirmTitle.Text = "等待回应…";
+                _confirmTitle.GrabFocus();
+            }
+            else if (_atlas.Visible) _atlasNote.Text = "正在等待选择结果…";
+            return true;
+        }
+
+        private static bool ReceiptBinds(NativeInputReceipt receipt, NativeFrame before, NativeFrame next) =>
+            receipt is { Origin: "external", IntentId: not null } &&
+            receipt.SessionId == before.SessionId && receipt.RequestId == before.RequestId &&
+            receipt.Revision == before.Revision && receipt.DecisionId == before.DecisionId &&
+            receipt.ObservedRevision == next.Revision && receipt.FollowingRequestId == next.RequestId &&
+            receipt.SubmittedAt == new NativeSource(before.SourceFile, before.SourceLine, before.FunctionName);
+
+        private void ObserveChoice(NativeFrame next)
+        {
+            // Present still holds the previous displayed wait here, before rebinding the card.
+            // Manual and automatic display advances use identical evidence for
+            // presentation. The successor never inherits automatic input authority.
+            if (_sentDisplay is null && !ReferenceEquals(_displayWait?.Frame, next)) BindDisplayWait(next);
+            _sentDisplay = null;
+            if (_submittedChoice is not { } sent) return;
+            _submittedChoice = null;
+            _sendAnswer.Disabled = false;
+            _message.Hide();
+            var before = sent.Frame;
+            if (before.SessionId != next.SessionId || before.LoadEpoch != next.LoadEpoch ||
+                before.ContentEpoch != next.ContentEpoch) return;
+
+            void DescribeChoiceResult(string text)
+            {
+                if (IsNativeConfirmation(before) && IsNativeConfirmation(next) &&
+                    before.RequestId == next.RequestId && before.SourceFile == next.SourceFile &&
+                    before.SourceLine == next.SourceLine)
+                    _questionResult = (next, text);
+                else ShowBetaMessage(text);
+            }
+            if (next.Receipt is not { } receipt || !ReceiptBinds(receipt, before, next) ||
+                receipt.Value != sent.Value)
+            {
+                DescribeChoiceResult("结果尚未确认");
+                return;
+            }
+            if (receipt.Outcome != "handled" || receipt.Progress != "next-wait")
+            {
+                DescribeChoiceResult(receipt.Outcome == "handled" ? "仍在此步" : "未能选择，请重新选择");
+                return;
+            }
+            if (IsNativeConfirmation(before)) return;
+            if (HomeMenu(before) && HomeMenu(next) && next.FunctionName == before.FunctionName && before.SourceFile == next.SourceFile)
+            {
+                if (sent.Value == "1997") return;
+                if (next.FunctionName != "SET_MAINHOME") ShowBetaMessage("尚未入住，请重新选择住处。");
+                else if (sent.Value == "1999") ShowBetaMessage("仍在预览地区，请重新确认。");
+                else if (PreviewArea(next.Region?.Current?.Area)?.Choice.Value != sent.Value)
+                    ShowBetaMessage("未切换到所选地区，请按绘卷中的当前地区确认。");
+                return;
+            }
+
+            // A continuation can finish the same SKIP_MOVE several requests after departure.
+            var prior = before.Region?.Movement;
+            if (next.Region is { Status: "observed", Current: { Area: { } area, Room: { } room } here,
+                    Movement: { Function: "SKIP_MOVE", Destination: { } destination } move } region &&
+                (move.RequestId == before.RequestId && move.Before.Position.Area == before.Region?.Current?.Area &&
+                    move.Before.Position.Room == before.Region?.Current?.Room ||
+                 prior is { Progress: "in-progress" } && move.RequestId == prior.RequestId &&
+                    destination == prior.Destination && move.Before.Position == prior.Before.Position))
+            {
+                if (move.Progress == "in-progress") ShowBetaMessage("途中 · 尚未到达");
+                else if (ObservedCurrentArrival(region) is not null &&
+                    (sent.Tile is null || sent.Tile.Area == area && sent.Tile.Room == room))
+                    return; // The observed location is already the persistent result.
+                else if (move.Progress == "interrupted-or-diverted" && move.After?.Position.Area == area &&
+                    move.After.Position.Room == room)
+                    ShowBetaMessage("行程中断或改道 · 当前在" + ObservedTravelPlace(here));
+                else ShowBetaMessage("行程结果尚未确认。");
+                return;
+            }
+            if (sent.Tile is { } target && next is { FunctionName: "COM400", InputType: "StrValue",
+                Region: { Status: "observed", MapMode: "LOCAL", Current: { } still } map } &&
+                still.Area == target.Area && still.Room == before.Region?.Current?.Room && RoomDenied(map,target))
+                ShowBetaMessage("无法通行，仍在原地点。");
+            else if (sent.Tile is not null)
+                ShowBetaMessage(next.Region?.Current is { } current && current.Area == sent.Tile.Area && current.Room == before.Region?.Current?.Room
+                    ? "仍在原地点，尚未确认抵达。" : "已受理，尚未确认抵达。");
+            else if (sent.Command is { } command)
+            {
+                string name = ScrollText(command.Label);
+                if (command.Value is "995" or "996" && LocationModeKey(before, command) is string modeWatch)
+                {
+                    long? was = NativeStatus.ReadNumber(before, modeWatch);
+                    long? now = NativeStatus.ReadNumber(next, modeWatch);
+                    if (was is null || now is null)
+                        ShowBetaMessage("结果尚未确认 · 查看当前状态");
+                    else if (was == now)
+                        ShowBetaMessage("设置未变化");
+                }
+                else if (command.Value is "355" or "999" && IsTrainingShortcut(command))
+                {
+                    long? was = NativeStatus.ReadNumber(before, "timeStopped");
+                    long? now = NativeStatus.ReadNumber(next, "timeStopped");
+                    if ((command.Value, was, now) is not (("355", 0, 1) or ("999", 1, 0)))
+                        ShowBetaMessage("结果尚未确认 · 查看当前状态");
+                }
+                else if (command.Value == "666" && IsTrainingShortcut(command))
+                    ShowBetaMessage(next is { FunctionName: "催眠発動", InputType: "IntValue" }
+                        ? "请选择催眠种类，消耗及条件见选项。" : "已受理，请查看本次提示，尚未确认催眠结果。");
+                else if (before.FunctionName == "催眠発動" && command.Value == "0" &&
+                    command.Source?.Function == before.FunctionName && command.Source.File == before.SourceFile &&
+                    before.SessionId == next.SessionId &&
+                    ObservedHypnosis(before) is { Active: 0 } priorEffect &&
+                    ObservedHypnosis(next) is { Active: > 0 } applied &&
+                    applied.Person.Id == priorEffect.Person.Id &&
+                    applied.Person.Index == priorEffect.Person.Index && applied.Person.Number == priorEffect.Person.Number)
+                {
+                    return; // The verified target effect is already shown in the HUD.
+                }
+                else if (before.FunctionName == "催眠発動" && command.Source?.Function == before.FunctionName &&
+                    command.Source.File == before.SourceFile && next.FunctionName == before.FunctionName &&
+                    next.SourceFile == before.SourceFile && next.SourceLine == before.SourceLine)
+                {
+                    int tag = name.IndexOf("(TSP", StringComparison.Ordinal);
+                    int end = tag < 0 ? -1 : name.IndexOf(' ', tag + 4);
+                    if (end > tag + 4 && long.TryParse(name.AsSpan(tag + 4, end - tag - 4), out long cost) &&
+                        NativeStatus.ReadNumber(before, "tsp") is long points && points < cost &&
+                        NativeStatus.ReadNumber(next, "tsp") == points)
+                        ShowBetaMessage($"TSP 不足 · 当前 {points}，该选项标注需要 {cost}。");
+                    else ShowBetaMessage("仍在催眠选单，请核对对象和选项条件。");
+                }
+                // A generic handled receipt is not a player-facing result.
+            }
+        }
+
+        internal void StyleHistory(Control overlay, PanelContainer panel, RichTextLabel body, Control[] controls)
+        {
+            var look = CurrentLook;
+            var theme = BetaThemes[_themeIndex];
+            if (overlay is ColorRect scrim) scrim.Color = new Color(look.ChromeShadow, .56f);
+            panel.AddThemeStyleboxOverride("panel",
+                Box(look.ChromeBg, look.ChromeBorder, theme.Width, theme.Radius, 18, 12));
+            body.AddThemeColorOverride("default_color", look.Ink);
+            body.AddThemeFontOverride("normal_font", _song);
+            body.AddThemeFontSizeOverride("normal_font_size", _type);
+            foreach (var label in panel.FindChildren("*", "Label", true, false).OfType<Label>())
+                label.AddThemeColorOverride("font_color", look.Ink);
+            foreach (var button in controls.OfType<Button>())
+                StyleButton(button, Colors.Transparent, null, look.Ink, look.AccentText);
+        }
+
+        internal void TrialAdvance() => TurnPage();
+
+        private void TurnPage(bool passageClick = false)
+        {
+            if (!_owner.ScrollReady() || (passageClick ? ReadingInputBlocked : BetaBlocked) ||
+                !_reading.Visible || Passage.GetSelectedText().Length > 0) return;
             if (DialogueInput.Text.Length > 0)
             {
                 ShowBetaMessage("意图中还有草稿。" + (_useTab ? "按 Tab" : "点意图") + " 展开，发送或清空后再继续。");
                 return;
             }
             if (_localWords.Length > 0) { ShowOriginal(); return; }
-            if (Menu || !backwards && RevealPassage()) return;
-            var bar = (_notice.Visible && Passage.Text.Length == 0 ? _noticeBody : Passage).GetVScrollBar();
-            if (backwards && bar.Value > 1 || !backwards && bar.Value + bar.Page + 1 < bar.MaxValue)
+            if (Menu || _question is not null || RevealPassage()) return;
+            var bar = Passage.GetVScrollBar();
+            if (bar.Value + bar.Page + 1 < bar.MaxValue)
             {
-                bar.Value += (backwards ? -1 : 1) * Math.Max(1, bar.Page - 32); return;
+                bar.Value += Math.Max(1, bar.Page - 32); return;
             }
-            if (backwards) { History(); return; }
             _owner.DispatchScroll(_frame, null);
         }
 
@@ -204,23 +416,36 @@ public partial class NextWorkbench
 
         private void RoutePage(InputEvent e, Control surface)
         {
-            if (!_owner.ScrollReady() || Menu || BetaBlocked || !_reading.Visible) { _armed = null; return; }
+            // An upward notch on the reading surface opens the log, not the previous page.
+            // Scroll containers in panels own their own input.
+            if (e is InputEventMouseButton { ButtonIndex: MouseButton.WheelUp, Pressed: true } up &&
+                new Rect2(Vector2.Zero, surface.Size).HasPoint(up.Position) &&
+                _owner.ScrollReady() && _question is null && !BetaBlocked)
+            {
+                History();
+                surface.AcceptEvent();
+                return;
+            }
+            bool passageClick = surface == Passage && e is InputEventMouseButton { ButtonIndex: MouseButton.Left };
+            if (!_owner.ScrollReady() || Menu || ReadingInputBlocked || !_reading.Visible ||
+                _veil.Visible && !passageClick) { _armed = null; return; }
             if (e is InputEventKey key && surface.HasFocus() && !key.Echo &&
                 (key.Keycode is Key.Space or Key.Enter or Key.KpEnter ||
                  _frame.InputType == "AnyKey" && (key.Pressed ? key.Unicode >= 32 && !key.CtrlPressed && !key.AltPressed
                      : key.Keycode == _advanceKey)))
             {
                 if (key.Pressed) { _armed = _frame; _advanceKey = key.Keycode; }
-                else { bool valid = _advanceKey == key.Keycode && ReferenceEquals(_armed, _frame); _armed = null; if (valid) TurnPage(false); }
+                else { bool valid = _advanceKey == key.Keycode && ReferenceEquals(_armed, _frame); _armed = null; if (valid) TurnPage(); }
                 surface.AcceptEvent(); return;
             }
             if (e is not InputEventMouseButton m) return;
             if (!new Rect2(Vector2.Zero, surface.Size).HasPoint(m.Position)) { _armed = null; return; }
-            ulong now = Time.GetTicksMsec();
-            if (m.ButtonIndex is MouseButton.WheelDown or MouseButton.WheelUp && m.Pressed)
+            if (m is { ButtonIndex: MouseButton.WheelDown, Pressed: true })
             {
-                bool ready = now >= _quietUntil; _quietUntil = now + 280; _armed = null;
-                if (ready) TurnPage(m.ButtonIndex == MouseButton.WheelUp);
+                _armed = null;
+                TurnPage();
+                surface.AcceptEvent();
+                return;
             }
             else if (m.ButtonIndex == MouseButton.Left)
             {
@@ -234,7 +459,7 @@ public partial class NextWorkbench
                 {
                     bool valid = _advanceKey is null && ReferenceEquals(_armed, _frame) && _down.DistanceTo(m.Position) < 7;
                     _armed = null;
-                    if (valid) TurnPage(false);
+                    if (valid) TurnPage(passageClick);
                 }
             }
             if (surface == this) AcceptEvent();

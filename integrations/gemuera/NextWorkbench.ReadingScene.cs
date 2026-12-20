@@ -28,7 +28,7 @@ public partial class NextWorkbench
     private (Guid Session, string File, long MenuRequest, long? ReadingRequest)? _authoredShopSource;
     private VBoxContainer _diagnostics = null!;
     private HBoxContainer _sceneToolbar = null!;
-    private Button _viewToggle = null!, _inlineToggle = null!;
+    private Button _inlineToggle = null!;
     private HBoxContainer _pager = null!;
     private Button _previousChoices = null!, _nextChoices = null!;
     private ScrollContainer _choiceScroll = null!;
@@ -95,24 +95,19 @@ public partial class NextWorkbench
         BuildPaletteDrawer(layout, readingTools);
 
         toolbar.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
-        var compatibility = new HBoxContainer { Name = "CompatibilityTools" };
-        compatibility.AddThemeConstantOverride("separation", 6);
-        toolbar.AddChild(compatibility);
-        _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "局部原生", Flat = true };
-        _inlineToggle.Pressed += ToggleInlineNative;
-        compatibility.AddChild(_inlineToggle);
-        _viewToggle = new Button { Text = "原生全视图", Flat = true };
-        _viewToggle.Pressed += () =>
+        var utilities = new HBoxContainer { Name = "ReadingUtilities" };
+        utilities.AddThemeConstantOverride("separation", 6);
+        toolbar.AddChild(utilities);
+        _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "返回阅读", Flat = true, Visible = false };
+        _inlineToggle.Pressed += () =>
         {
-            if (_surfaceMode == SurfaceMode.FullNative)
-                SetSurfaceMode(SurfaceMode.Reading);
-            else
-                SetSurfaceMode(SurfaceMode.FullNative, focusNative: true);
+            if (_surfaceMode == SurfaceMode.InlineNative)
+                ToggleInlineNative();
         };
-        compatibility.AddChild(_viewToggle);
+        utilities.AddChild(_inlineToggle);
         var details = new Button { Name = "DiagnosticsToggle", Text = "诊断", Flat = true };
         details.Pressed += () => _diagnostics.Visible = !_diagnostics.Visible;
-        compatibility.AddChild(details);
+        utilities.AddChild(details);
 
         _diagnostics = new VBoxContainer { Visible = false, Name = "Diagnostics", Theme = _readingTheme };
         layout.AddChild(_diagnostics);
@@ -439,6 +434,7 @@ public partial class NextWorkbench
     private void ReflowReadingScene()
     {
         PlaceReadingSurfaces();
+        _inlineToggle.Visible = _surfaceMode == SurfaceMode.InlineNative;
         bool narrow = _modern.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
         SyncInlinePlaceStrip();

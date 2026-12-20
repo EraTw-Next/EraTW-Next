@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -23,6 +24,12 @@ public partial class NextWorkbench
     private readonly Dictionary<string, MediaPlace> _mediaPlaces = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MediaPerson> _mediaPeople = new(StringComparer.Ordinal);
     private readonly List<MediaPicture> _mediaChoices = new();
+    private sealed record ScenePreset(MediaPicture Picture, string Path);
+    private ScenePreset[]? _scenePresets;
+    private Task<ScenePreset[]>? _checkingPresets;
+    private readonly Dictionary<string, Task<MediaPicture[]>> _portraitChecks = new(StringComparer.Ordinal);
+    private readonly System.Threading.SemaphoreSlim _portraitDecoder = new(1);
+    private bool _recheckScenePresets;
     private TextureRect? _mediaBackground, _mediaPortrait;
     private MediaPicture? _mediaBackdropChoice, _mediaPortraitChoice;
     private MediaPerson? _mediaPerson;
@@ -296,6 +303,70 @@ public partial class NextWorkbench
     private string MediaSelectBackground(int index) => (uint)index < (uint)MediaBackgroundCount
         ? ChooseMediaPicture(false, _mediaChoices[index]) : "背景选项无效。";
 
+    private static StringComparer ScenePathComparer =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static string MediaPicturePath(string root, MediaPicture picture) =>
+        Path.GetFullPath(picture.External ? picture.File : Path.Combine(root, picture.File));
+
+    private static IEnumerable<ScenePreset> ValidMediaPresets(string root, MediaPicture[] pictures)
+    {
+        var seen = new HashSet<string>(ScenePathComparer);
+        foreach (var picture in pictures)
+            if (DecodeMediaPicture(root, picture) is { } path && seen.Add(path))
+                yield return new(picture, path);
+    }
+
+    private Task<MediaPicture[]> PortraitPresets(string key, MediaPerson person)
+    {
+        if (_closing || _mediaRoot is not { } root) return Task.FromResult(Array.Empty<MediaPicture>());
+        if (_portraitChecks.TryGetValue(key, out var check)) return check;
+        var pictures = person.Variants.ToArray();
+        // A long roster must not start a full-sized image decode for every actor at once.
+        return _portraitChecks[key] = Task.Run(async () =>
+        {
+            await _portraitDecoder.WaitAsync().ConfigureAwait(false);
+            try { return ValidMediaPresets(root, pictures).Select(item => item.Picture).ToArray(); }
+            finally { _portraitDecoder.Release(); }
+        });
+    }
+
+    // The panel's ordered presets are shared by all rooms. Check them once per mount
+    // without creating textures or touching UI objects on the decoder thread.
+    private async Task CheckScenePresetsAsync()
+    {
+        if (_closing) return;
+        if (_recheckScenePresets)
+        {
+            _scenePresets = null;
+            _recheckScenePresets = false;
+            _scroll?.SyncScenePresets();
+        }
+        if (_scenePresets is not null || _checkingPresets is not null || _mediaRoot is not { } root) return;
+        var pictures = _mediaChoices.ToArray();
+        var pending = _checkingPresets = Task.Run(() => ValidMediaPresets(root, pictures).ToArray());
+        var validated = await pending;
+        if (_checkingPresets != pending || _mediaRoot != root || !GodotObject.IsInstanceValid(this)) return;
+        _checkingPresets = null;
+        if (_closing) return;
+        _scenePresets = validated;
+        _scroll?.SyncScenePresets();
+    }
+
+    private Task DrainMediaPresetChecksAsync()
+    {
+        IEnumerable<Task> workers = _portraitChecks.Values;
+        return Task.WhenAll(_checkingPresets is { } scene ? workers.Append(scene) : workers);
+    }
+
+    private int CurrentScenePreset(ScenePreset[] choices)
+    {
+        if (_mediaRoot is not { } root || _mediaBackdropChoice is not { } shown ||
+            _mediaBackground?.Texture is null) return -1;
+        string path = MediaPicturePath(root, shown);
+        return Array.FindIndex(choices, item => ScenePathComparer.Equals(item.Path, path));
+    }
+
     private string MediaChooseFile(string path, bool music)
     {
         if (music) return "配乐未启用。";
@@ -344,6 +415,7 @@ public partial class NextWorkbench
         // VM updates already sync both layers together. A panel edit may have no following VM frame.
         if (save) SyncInlinePlaceStrip();
         _scroll?.BindMedia(_mediaBackground?.Texture, _mediaPortrait?.Texture);
+        if (save && !portrait) _scroll?.SyncScenePresets();
         previous?.Dispose();
         return "";
     }
@@ -387,7 +459,12 @@ public partial class NextWorkbench
     // ReadBackdropFile additionally checks the final file and caps bytes before allocating.
     private static bool MediaLocalPath(string path)
     {
-        if (!OperatingSystem.IsWindows() || path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
+        if (OperatingSystem.IsLinux())
+        {
+            if (!Path.IsPathFullyQualified(path) ||
+                new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable)) return false;
+        }
+        else if (!OperatingSystem.IsWindows() || path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
             path[2] is not ('/' or '\\') || path.AsSpan(2).Contains(':') ||
             new DriveInfo(path[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable)) return false;
         for (var parent = Path.GetDirectoryName(path); parent != null; parent = Path.GetDirectoryName(parent))
@@ -397,9 +474,17 @@ public partial class NextWorkbench
 
     private ImageTexture? LoadMediaPicture(MediaPicture picture)
     {
+        ImageTexture? texture = null;
+        if (_mediaRoot is { } root)
+            DecodeMediaPicture(root, picture, image => texture = ImageTexture.CreateFromImage(image));
+        return texture;
+    }
+
+    private static string? DecodeMediaPicture(string root, MediaPicture picture, Action<Image>? use = null)
+    {
         try
         {
-            string path = Path.GetFullPath(picture.External ? picture.File : Path.Combine(_mediaRoot!, picture.File));
+            string path = MediaPicturePath(root, picture);
             string type = Path.GetExtension(path).ToLowerInvariant();
             if (type is not (".png" or ".jpg" or ".jpeg" or ".webp") || !MediaLocalPath(path)) return null;
             byte[] bytes = ReadBackdropFile(path, BackdropWorkingSet.MaxFileBytes);
@@ -412,7 +497,8 @@ public partial class NextWorkbench
                 _ => image.LoadJpgFromBuffer(bytes)
             };
             if (status != Error.Ok || image.IsEmpty() || image.GetWidth() != width || image.GetHeight() != height) return null;
-            return ImageTexture.CreateFromImage(image);
+            use?.Invoke(image);
+            return path;
         }
         catch (Exception error) when (MediaFileFailure(error)) { return null; }
     }
@@ -503,7 +589,11 @@ public partial class NextWorkbench
         _mediaPreferences.Clear();
         _mediaPlaces.Clear();
         _mediaPeople.Clear();
+        _portraitChecks.Clear();
         _mediaChoices.Clear();
+        _checkingPresets = null;
+        _scenePresets = null;
+        _recheckScenePresets = false;
         _mediaPerson = null;
         _mediaBackdropChoice = _mediaPortraitChoice = null;
         MediaActorKey = MediaSceneKey = "";

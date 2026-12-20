@@ -20,6 +20,8 @@ public partial class EmueraThread
     private long nextObservedWait = -1;
     private long nextCheckpointRequest = -1;
     private CheckpointNode? nextCheckpointNode;
+    private const long N01AutomaticIntervalMs = 10 * 60 * 1000;
+    private long? nextN01AutomaticAt, nextN01AutomaticDay, nextN01AutomaticLoadEpoch;
 
     internal DateTime? NextManualTime(int slot, bool previous = false) =>
         nextCheckpointStore?.ManualTime(slot, previous);
@@ -101,6 +103,7 @@ public partial class EmueraThread
     {
         if (nextLocalCheckpointProfile is not { } profile) return;
         nextCheckpointStore = null;
+        nextN01AutomaticAt = nextN01AutomaticDay = nextN01AutomaticLoadEpoch = null;
         if (before is null || MinorShift.Emuera.Program.ExeDir is not { } actualRoot ||
             !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(profile.Root)),
                 Path.TrimEndingDirectorySeparator(Path.GetFullPath(actualRoot)),
@@ -154,24 +157,60 @@ public partial class EmueraThread
         return nextCheckpointNode = node;
     }
 
+    private long? NextN01AutomaticDay(Process process, EmueraConsole console, long request)
+    {
+        if (NextMailboxBusy || NextBridge.Latest is not { } live || live.RequestId != request ||
+            !_nextAuthority.PlayerMaySubmit(live)) return null;
+        long now = Environment.TickCount64;
+        if (nextN01AutomaticLoadEpoch != live.LoadEpoch)
+        {
+            // A native or H05 load starts a new cadence from the loaded day;
+            // it must not immediately replace the previous rolling backup.
+            if (nextN01AutomaticLoadEpoch is not null || live.LastLoadedSlot is not null)
+            {
+                nextN01AutomaticAt = now;
+                nextN01AutomaticDay = NativeRegion.ReadValue("DAY", 0) as long?;
+            }
+            nextN01AutomaticLoadEpoch = live.LoadEpoch;
+        }
+        if (request == nextObservedWait || !process.NextIsRootTrainMenu ||
+            NativeRegion.ReadValue("DAY", 0) is not long day || day < 1) return null;
+        if (nextN01AutomaticAt is long last &&
+            !(nextN01AutomaticDay is long savedDay && day > savedDay) &&
+            now - last < N01AutomaticIntervalMs) return null;
+        return console.NextCaptureCheckpointWait(MinorShift._Library.WinmmTimer.TickCount) is
+            { IsSystemInput: true, Timelimit: <= 0, Type: InputType.IntValue or InputType.StrValue }
+            ? day : null;
+    }
+
     internal bool NextObserveCheckpointWait(EmueraConsole? console)
     {
         if (nextCheckpointStore is not { } store || console is null ||
             !NextBridge.IsRecording || !NextBridge.IsOwnerThread ||
             MinorShift.Emuera.GlobalStatic.Process is not { } process) return false;
         NextTextCheckpoint? saved;
+        long? n01Day = null;
         long id;
         lock (inputGate)
         {
             id = console.NextIdentity().RequestId;
-            if (id < 0 || id == nextObservedWait || pendingInput is not null) return false;
+            if (id < 0 || pendingInput is not null) return false;
+            if (nextLocalCheckpointProfile is { } profile && profile.N01 &&
+                (n01Day = NextN01AutomaticDay(process, console, id)) is null) return false;
+            if (id == nextObservedWait) return false;
             nextObservedWait = id; // process-local dedupe only; never persisted as progress
             saved = NextCaptureTextCheckpoint(process, console);
         }
         if (saved is null || NextNodeFor(id, saved) is not { } node) return false;
         try
         {
-            return store.SaveAutomatic(node, () => JsonSerializer.SerializeToUtf8Bytes(saved));
+            bool written = store.SaveAutomatic(node, () => JsonSerializer.SerializeToUtf8Bytes(saved));
+            if (written && n01Day is long day)
+            {
+                nextN01AutomaticAt = Environment.TickCount64;
+                nextN01AutomaticDay = day;
+            }
+            return written;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
