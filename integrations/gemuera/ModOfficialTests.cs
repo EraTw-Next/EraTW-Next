@@ -62,6 +62,6 @@ internal static class ModOfficialTests
         pipeline.State.Prepare(saved)();
         Require(ModMagic.ValidState(table, pipeline.State.Read(ModMagic.Id)) && pipeline.State.Read(ModMaster.Id).IsEmpty,
             "bound magic row did not restore independently");
-        return platform + "; six official packages, magic, master isolation and save activation";
+        return platform + $"; {mount.Ordered.Length} official packages, magic, master isolation and save activation";
     }
 }

@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.weighted-pants","name":"内裤选择权重","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.weighted-pants"}}

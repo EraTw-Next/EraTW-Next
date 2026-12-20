@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.eye-mask","name":"眼罩强化","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.eye-mask"}}

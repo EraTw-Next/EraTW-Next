@@ -51,7 +51,7 @@ public sealed class ModManifest
         if (root.GetProperty("schema").GetRawText() != "1") throw new InvalidDataException("Expected schema 1.");
         Official = official;
         Id = Identifier(Text(root.GetProperty("id")));
-        if (official ? !Registered(Id) && Id != ModMagic.Id : Id.StartsWith("snake.", StringComparison.Ordinal))
+        if (official ? !Registered(Id) && Id != ModMagic.Id && !Preset(Id) : Id.StartsWith("snake.", StringComparison.Ordinal))
             throw new InvalidDataException("Package ID does not match its trusted namespace.");
         Name = Text(root.GetProperty("name"));
         Version = VersionLabel(root.GetProperty("version"));
@@ -89,7 +89,7 @@ public sealed class ModManifest
         {
             Fields(entry, "adapter");
             Adapter = Text(entry.GetProperty("adapter"));
-            if (!Registered(Adapter) || (official ? Adapter != Id : Adapter == "snake.gensokyo-master"))
+            if (official ? Adapter != Id || !(Registered(Id) || Preset(Id)) : !Registered(Adapter) || Adapter == ModMaster.Id)
                 throw new InvalidDataException("Unknown, mismatched or privileged adapter.");
         }
         else if (!official && Kind == "resource" && SaveBinding == "none" && Capabilities is ["resource.table"])
@@ -115,6 +115,7 @@ public sealed class ModManifest
         else throw new InvalidDataException("Unsupported kind, save_binding or capabilities.");
     }
 
+    private static bool Preset(string id) => ModPresetCatalog.All.Any(row => row.Id == id);
     private static bool Registered(string id) => id is "snake.auto-sweep" or "snake.medicine" or
         "snake.magic-233" or "snake.self-pregnancy" or "snake.gensokyo-master";
 

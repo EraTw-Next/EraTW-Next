@@ -60,7 +60,8 @@ public partial class NextWorkbench
             actions.Add(new(step.Label, () =>
             {
                 if (ShownModChoice(observed, step.Choice) is not { } displayed) return "画面或输入权已变化，请刷新。";
-                DispatchScroll(_shown!, displayed);
+                var shown = _shown!;
+                DispatchScroll(shown, displayed, confirmation: ScrollView.IsNativeConfirmation(shown));
                 return _submittedRevision == observed.Revision ? "" : "原生输入未受理，请刷新。";
             }));
         }
@@ -73,9 +74,16 @@ public partial class NextWorkbench
         var now = NextBridge.Observe();
         if (now is not { InputControl: { Owner: "player", Permit: null, Pending: false }, DecisionId.Length: > 0 } ||
             now.InputControl != observed.InputControl || !ModNativeAdapter.SameWait(observed, now) ||
-            _scroll is not { Menu: true } || !ScrollReady() || !ScrollOptionAllowed(now, choice) ||
+            _scroll is not { Menu: true } || _shown is not { ButtonSurface: null } shown || now.ButtonSurface != null ||
+            !ScrollReady() || !ScrollOptionAllowed(now, choice) || !_scroll.ModChoiceReady(shown) ||
             !NativeDecision.Allows(now, now.DecisionId, choice.Value)) return null;
         return ModNativeAdapter.BindDisplayed(_shown, now, choice);
+    }
+
+    private sealed partial class ScrollView
+    {
+        internal bool ModChoiceReady(NativeFrame shown) => ReferenceEquals(_frame, shown) && _submittedChoice is null &&
+            (!IsNativeConfirmation(shown) || ReferenceEquals(_question, shown));
     }
 
     // RefreshMedia owns scene changes and preference restoration. Only reapply an explicit selection

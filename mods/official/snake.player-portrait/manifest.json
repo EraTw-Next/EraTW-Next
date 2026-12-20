@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.player-portrait","name":"自机立绘","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.player-portrait"}}

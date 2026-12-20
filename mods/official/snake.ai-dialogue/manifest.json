@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.ai-dialogue","name":"原生 AI 对话","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.ai-dialogue"}}

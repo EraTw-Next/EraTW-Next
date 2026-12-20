@@ -89,7 +89,11 @@ internal static class ModContractTests
             string.Join("; ", mount.Diagnostics.Select(d => d.Id + "/" + d.Code + "/" + d.Detail)));
         string[] officialIds = ["snake.auto-sweep", "snake.gensokyo-master", "snake.magic-233",
             "snake.magic-system", "snake.medicine", "snake.self-pregnancy"];
-        Require(mount.Ordered.Select(mod => mod.Id).SequenceEqual(officialIds), "official ids or ordinal order changed");
+        var presets = ModPresetCatalog.All;
+        Require(presets.Length == 64 && presets.Count(row => row.Legacy != ModPresetCatalog.Control.Absent) == 32,
+            "incomplete versioned preset catalog");
+        var expected = officialIds.Concat(presets.Select(row => row.Id)).OrderBy(id => id, StringComparer.Ordinal);
+        Require(mount.Ordered.Select(mod => mod.Id).SequenceEqual(expected), "official ids or ordinal order changed");
         foreach (var mod in mount.Ordered)
         {
             if (mod.Id == ModMagic.Id)
@@ -150,6 +154,12 @@ internal static class ModContractTests
                 property.PropertyType == typeof(NativeAgentPermit));
 
         var mount = CheckOfficial(officialRoot);
+        ModPresetTests.Run();
+        Throws(() => Community("demo.appeal", "snake.weather"), "community claimed official-only preset");
+        var weather = mount.Ordered.Single(m => m.Id == "snake.weather");
+        var challenge = ModRegistry.Resolve([weather, Community("demo.conflict", "snake.medicine", conflicts: "[\"snake.weather\"]")]);
+        Require(challenge.Ordered is [var survivor] && survivor == weather && Has(challenge, "demo.conflict", "conflict"),
+            "a community conflict displaced the official weather adapter");
         // Manifest boundaries: self-claimed trust, traversal, required saves and privileged adapters.
         Throws(() => ModManifest.Parse(NativeJson("snake.auto-sweep", "snake.auto-sweep")),
             "community package claimed an official namespace");
@@ -269,7 +279,7 @@ internal static class ModContractTests
         Require(fused.Code == AgentCode.Failed && patch.Dialogue == "第一句" && patch.Baseline == 1,
             "the fuse did not stop the next patch");
 
-        return "MOD_CHECKS PASS: official mount 6 (five native adapters and one magic module), manifest 4 rejects + background 1, " +
+        return $"MOD_CHECKS PASS: official mount {mount.Ordered.Length}, versioned presets, manifest rejections and background, " +
             "registry missing/cycle/conflict/order/slot, adapter 5 projections + 1 unprobed read, dialogue patch transaction";
     }
 }

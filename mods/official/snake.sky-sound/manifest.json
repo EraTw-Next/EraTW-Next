@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.sky-sound","name":"天声提示","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.sky-sound"}}

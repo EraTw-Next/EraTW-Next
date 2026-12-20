@@ -165,16 +165,43 @@ public partial class NextWorkbench
                 foreach (var old in list.GetChildren()) { list.RemoveChild(old); old.QueueFree(); }
             }
 
+            static int GroupOf(ModManifest mod) => mod.Id switch
+            {
+                ModMaster.Id => 2,
+                "snake.auto-sweep" => 1,
+                _ => ModPresetCatalog.All.FirstOrDefault(p => p.Id == mod.Id)?.Group ?? (mod.Official ? 0 : 1)
+            };
+            string[] groups = ["玩法扩展", "便捷功能", "调试与高风险"];
+            int selectedGroup = 0;
+            var tabs = new HBoxContainer();
+            body.AddChild(tabs);
+            body.MoveChild(tabs, scroll.GetIndex());
+
             void RefreshMods()
             {
                 int current = ++generation;
                 ClearList();
-                Developer(current);
+                foreach (var child in tabs.GetChildren()) { tabs.RemoveChild(child); child.QueueFree(); }
+                for (int i = 0; i < groups.Length; i++)
+                {
+                    int group = i;
+                    ButtonFor(tabs, groups[i], () => {
+                        if (current != generation) return;
+                        selectedGroup = group;
+                        scroll.ScrollVertical = 0;
+                        RefreshMods();
+                    }, selectedGroup == group);
+                }
+                if (selectedGroup == 2)
+                {
+                    Text(list, "调试项可能影响整份存档。请先另存，再按原生提示确认。", amber);
+                    Developer(current);
+                }
                 var frame = NextBridge.Observe();
                 var projection = frame is { InputControl: { Owner: "player", Permit: null, Pending: false } } &&
                     ModNativeAdapter.SameWait(_owner._shown, frame) ? ModHost.Display(frame) : null;
                 if (mount.Ordered.IsEmpty) Text(list, "没有可用模组。请检查安装目录和清单后重新启动。", amber);
-                foreach (var mod in mount.Ordered)
+                foreach (var mod in mount.Ordered.Where(m => GroupOf(m) == selectedGroup))
                 {
                     var view = _owner.DescribeMod(mod);
                     bool active = view.Status is "已启用" or "本场景已应用";
@@ -186,7 +213,11 @@ public partial class NextWorkbench
                     panel.AddChild(row);
                     var title = new HBoxContainer();
                     row.AddChild(title);
-                    Text(title, (mod.Official ? "官方  ·  " : "社区  ·  ") + mod.Name, ink, 20);
+                    var preset = ModPresetCatalog.All.FirstOrDefault(p => p.Id == mod.Id);
+                    string origin = preset is null ? (mod.Official ? "官方" : "社区") :
+                        preset.Legacy == ModPresetCatalog.Control.Absent ? $"新版 #{preset.Number}" :
+                        preset.Modern == ModPresetCatalog.Control.Absent ? $"旧版 #{preset.Number}" : $"官方 #{preset.Number}";
+                    Text(title, origin + "  ·  " + mod.Name, ink, 20);
                     var badge = new PanelContainer();
                     badge.AddThemeStyleboxOverride("panel", Box(active ? mint : off ? ink : rust, radius: 5));
                     title.AddChild(badge);

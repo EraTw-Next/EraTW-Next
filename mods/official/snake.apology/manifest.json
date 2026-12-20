@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.apology","name":"道歉扩展","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.apology"}}
