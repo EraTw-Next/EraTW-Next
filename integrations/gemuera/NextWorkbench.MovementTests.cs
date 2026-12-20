@@ -721,7 +721,7 @@ public partial class NextWorkbench
                 _transcript.IsVisibleInTree() && _transcript.Text == originalText &&
                 !_choiceScroll.IsVisibleInTree() && !_actionHeading.IsVisibleInTree() && !_pager.IsVisibleInTree(),
                 "W1_DUPLICATE_ACTION_RAIL: the native pane owns input but disabled modern actions occupy the reading rail.");
-            PressW1Button(_inlineToggle);
+            SetSurfaceMode(SurfaceMode.Reading);
             AssertNative(_choiceScroll.IsVisibleInTree() && _actionHeading.HasFocus() &&
                 NextBridge.Latest is { } unchanged && unchanged.SessionId == first.SessionId &&
                 unchanged.DecisionId == first.DecisionId && unchanged.Receipt == first.Receipt,
