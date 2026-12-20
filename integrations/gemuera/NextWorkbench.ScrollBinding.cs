@@ -23,7 +23,7 @@ public partial class NextWorkbench
 
     private static bool MapOutput(string? source) => source is "GETMAP" or "DRAW_MAP" or "DRAW_COLOREDMAP";
     private ScreenLine? _scrollLine;
-    private NativeEvent? _askEcho;
+    private (NativeEvent Entry, bool StartChoice)? _askEcho;
     private long _answeredSequence = -1;
     private int _askParagraph;
     private NativeFrame? _characterPrompt;
@@ -117,10 +117,16 @@ public partial class NextWorkbench
                 origin.File == source.File && origin.Function == source.Function ? call.Id : null;
             if (entry.Sequence > _scrollNoticeStart)
             {
+                // The title belongs to the nested printer. The next line is flushed
+                // by that very same SOURCE_CHECK invocation after both returns.
                 var bar = entry.PresentationCall?.SkillBar is { } skill && owner is long id &&
-                    DisplayInvocation(id) is { ParentId: long parent, Entry: { Function: "QOL_PRINTBAR", Line: 38 } } &&
-                    DisplayInvocation(parent)?.Entry is { File: "N01-430.ir39", Function: "QOL_SKILLPROGRESSBAR", Line: 11 }
-                    ? skill : null;
+                    entry.Source is { File: "N01-1190.ir39", Function: "SOURCE_CHECK", Line: 655 } &&
+                    _noticeLines.GetValueOrDefault(entry.Sequence - 1) is { Call: long title,
+                        Site: { File: "N01-430.ir39", Function: "QOL_PRINTBAR", Line: 45 } } &&
+                    DisplayInvocation(title) is { ParentId: long parent, Entry.Line: 38 } &&
+                    DisplayInvocation(parent) is { ParentId: long sourceId,
+                        Entry: { File: "N01-430.ir39", Function: "QOL_SKILLPROGRESSBAR", Line: 11 } } &&
+                    sourceId == id ? skill : null;
                 _noticeLines[entry.Sequence] = (owner, entry.Line, entry.Source, bar);
             }
         }
@@ -163,10 +169,23 @@ public partial class NextWorkbench
                 site == new NativeSource(wait.SourceFile, wait.SourceLine, wait.FunctionName) ||
              entry.Source is (null or { File: "", Line: <= 0 }) && entry.PresentationCall is null &&
                 entry.Line is { PlainText: true } && entry.Text.Length > 0 && entry.Text.All(char.IsAsciiDigit)))
-            _askEcho = entry;
+        {
+            // The final setup answer can enter EVENTFIRST before the receipt's
+            // successor is published. Prove the echo on the old invocation now.
+            bool start = entry.Source is { File: "N01-379.ir39", Function: "ASK_CHOICES", Line: 80 } &&
+                entry.Text.Trim() == "100";
+            if (!start || wait.InputType == "IntValue" && entry.Line is { PlainText: true } &&
+                _displayEvidenceState is { State: { } shown, PresentationCall: { } prior } &&
+                ReferenceEquals(wait, shown) && entry.PresentationCall is { } output &&
+                prior.Id == output.Id && prior.LoadEpoch == wait.LoadEpoch && output.LoadEpoch == wait.LoadEpoch &&
+                wait.Choices.Count(c => c.Value == "100") == 1 &&
+                NativeRegion.Resolve(entry.Source)?.Revision ==
+                    "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f")
+                _askEcho = (entry, start);
+        }
         if (entry.State is not { RequestId: >= 0 } frame || !MountedScroll(frame)) return;
-        long echo = _askEcho is { } printed && _scrollWait is { } before &&
-            printed.Sequence == _scrollThrough + 1 && _scroll.MatchesAskEcho(before, frame, printed.Text)
+        long echo = _askEcho is { Entry: var printed, StartChoice: var startChoice } && _scrollWait is { } before &&
+            printed.Sequence == _scrollThrough + 1 && _scroll.MatchesAskEcho(before, frame, printed.Text, startChoice)
             ? printed.Sequence : -1;
         _askEcho = null;
         bool same = (NativeDecision.KeepsTextDraft(_scrollWait, frame) || NativeDecision.KeepsChoicePage(_scrollWait, frame)) &&

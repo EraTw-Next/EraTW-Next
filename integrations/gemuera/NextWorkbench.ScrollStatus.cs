@@ -590,14 +590,17 @@ public partial class NextWorkbench
 
         // Called only for the first append from the precise preceding wait.
         // Travel supplies a validated tile/value rather than a command object.
-        internal bool MatchesAskEcho(NativeFrame before, NativeFrame next, string text)
+        internal bool MatchesAskEcho(NativeFrame before, NativeFrame next, string text, bool startChoice)
         {
             if (_submittedChoice is not { } sent || !ReferenceEquals(sent.Frame, before) ||
                 before.SessionId != next.SessionId || before.LoadEpoch != next.LoadEpoch ||
-                before.ContentEpoch != next.ContentEpoch || next.Receipt is not {
-                    Outcome: "handled", Progress: "next-wait" } receipt ||
+                before.ContentEpoch != next.ContentEpoch && !(startChoice && next.ContentEpoch == before.ContentEpoch + 1) ||
+                next.Receipt is not { Outcome: "handled", Progress: "next-wait" } receipt ||
                 !CardReceiptBinds(receipt, before, next) || receipt.Value != sent.Value ||
                 sent.Value != text.Trim() || sent.Value.Length == 0 || !sent.Value.All(char.IsAsciiDigit)) return false;
+            if (startChoice)
+                return sent.Command is { Value: "100" } selected &&
+                    before.Choices.Any(c => ReferenceEquals(c, selected));
             if (sent.Command is { } command)
                 return command.Value == sent.Value && command.Source is { File.Length: > 0, Line: > 0 } &&
                     before.Choices.Any(c => ReferenceEquals(c, command));

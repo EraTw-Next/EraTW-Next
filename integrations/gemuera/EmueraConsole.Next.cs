@@ -9,6 +9,14 @@ using EraTW.Next.GEmuera;
 
 namespace MinorShift.Emuera.GameView;
 
+// Travel with the actual styled parts. A split, removed or discarded buffer
+// cannot supply values to an unrelated line at a subsequent flush.
+abstract partial class AConsoleDisplayPart
+{
+    internal readonly GameProc.ExecutionContext.SkillPrint? NextSkillPrint =
+        GameProc.ExecutionContext.CaptureSkillPrint();
+}
+
 internal sealed partial class EmueraConsole
 {
     internal (long RequestId, string State) NextIdentity() =>
@@ -85,46 +93,61 @@ internal sealed partial class EmueraConsole
         }
     }
 
-    // Only project a two-tone QOL_PRINTBAR if the original styled runs
-    // establish an actual cell boundary. LineText alone loses that evidence.
+    // QOL_PRINTBAR:45 emits the gain title only. The level row is flushed
+    // after returning through PRINTLEVELBAR to SOURCE_CHECK:655.
     private static NativeSkillBar? NextSkillBar(ConsoleDisplayLine line, string text)
     {
-        if (!NextBridge.IsOwnerThread || GlobalStatic.Process?.State?.CurrentLine is not
-            { Position: { Filename: "N01-430.ir39", LineNo: 45 },
-              ParentLabelLine: { LabelName: "QOL_PRINTBAR", Position.LineNo: 38 } } ||
+        if (!NextBridge.IsOwnerThread || GlobalStatic.Process?.State is not
+            { CurrentLine: { Position: { Filename: "N01-1190.ir39", LineNo: 655 },
+                ParentLabelLine.LabelName: "SOURCE_CHECK" }, CurrentContext: { } owner } ||
             line.IsTemporary || !line.IsLogicalLine || !line.IsLineEnd ||
-            NativeRegion.Resolve(new("N01-430.ir39", 45, "QOL_PRINTBAR"))?.Revision !=
+            NativeRegion.Resolve(new("N01-1190.ir39", 655, "SOURCE_CHECK"))?.Revision !=
                 "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f") return null;
+
+        const char cell = '\u25AE';
         string row = text.Trim();
-        int start = row.IndexOf('■'), end = row.LastIndexOf('■');
-        if (start < 3 || end <= start) return null;
-        string left = row[..start].TrimEnd(), right = row[(end + 1)..].TrimStart();
+        int start = row.IndexOf(cell);
+        if (start < 3 || row.LastIndexOf(cell) != start + 19) return null;
+        string left = row[..start].TrimEnd(), right = row[(start + 20)..].TrimStart();
         static bool Level(string value) => value.Length > 2 && value.StartsWith("Lv", StringComparison.Ordinal) &&
             value[2..].All(char.IsAsciiDigit);
         if (!Level(left) || !Level(right)) return null;
-        int? ink = null;
-        int cells = 0, split = 0;
+
+        GameProc.ExecutionContext.SkillPrint? print = null;
+        int cells = 0, filled = 0;
+        bool gradient = true;
         foreach (var button in line.Buttons)
         {
             if (button.IsButton) return null;
             foreach (var part in button.StrArray)
             {
                 if (part is not ConsoleStyledString span) return null;
-                int count = span.Str?.Count(c => c == '■') ?? 0;
-                if (count == 0) continue;
-                int rgb = span.StringStyle.Color.ToArgb() & 0xFFFFFF;
-                if (ink.HasValue && ink != rgb)
+                if (span.NextSkillPrint is { } mark)
                 {
-                    if (split != 0) return null;
-                    split = cells;
+                    if (!owner.OwnsSkillPrint(mark) || print is not null && !ReferenceEquals(print, mark)) return null;
+                    print = mark;
                 }
-                ink = rgb;
-                cells += count;
+                int rgb = span.StringStyle.Color.ToArgb() & 0xFFFFFF;
+                foreach (char ch in span.Str ?? "")
+                {
+                    if (ch != cell) continue;
+                    if (rgb != 0x00415F)
+                    {
+                        // Only a contiguous two-cells-per-step authored gradient
+                        // followed by zero or more exact empty cells is a fallback.
+                        int step = cells / 2;
+                        int expected = ((109 - 10 * step) << 16) | ((225 - 18 * step) << 8) | (255 - 6 * step);
+                        if (filled != cells || rgb != expected) gradient = false;
+                        filled++;
+                    }
+                    cells++;
+                }
             }
         }
-        // A single colour cannot distinguish an empty gauge from a full one.
-        return split > 0 && cells == end - start + 1
-            ? new(row, $"{left} → {right}   {split} / {cells} 格", split, cells) : null;
+        if (cells != 20) return null;
+        if (print is not null)
+            return new(row, $"{left} → {right}   {print.Current} / {print.Maximum}", print.Current, print.Maximum);
+        return gradient ? new(row, $"{left} → {right}   {filled} / {cells} 格", filled, cells) : null;
     }
 
     private static string LineText(ConsoleDisplayLine line) =>

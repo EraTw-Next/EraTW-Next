@@ -11,6 +11,33 @@ namespace MinorShift.Emuera.GameProc
         private static long _nextPresentationId;
         private NativePresentationCall? _presentationCall;
 
+        // A colour change materializes the preceding print buffer as a styled
+        // part. Keep only the argument values and an opaque invocation identity,
+        // never a reference back into the VM or a "last bar" across rows.
+        internal sealed record SkillPrint(NativePresentationCall Owner, long Current, long Maximum);
+        private SkillPrint? _skillPrint;
+
+        internal static SkillPrint? CaptureSkillPrint()
+        {
+            if (!NextBridge.IsOwnerThread || !NextBridge.IsRecording ||
+                GlobalStatic.Process?.State is not { CurrentLine.ParentLabelLine: { LabelName: "COLOR_BAR",
+                    Position.LineNo: 101 } label, CurrentContext: { } color } ||
+                !ReferenceEquals(color.Function, label)) return null;
+            if (color._skillPrint is { } prior) return prior;
+            if (color.argIntegers is not [_, var current, var maximum, 20, ..] || current < 0 || maximum <= 0 ||
+                color.Parent is not { Function.LabelName: "PRINTLEVELBAR", Function.Position.LineNo: 1 } level ||
+                level.Parent is not { Function.LabelName: "QOL_PRINTBAR",
+                    Function.Position: { Filename: "N01-430.ir39", LineNo: 38 } } print ||
+                print.Parent is not { Function.LabelName: "QOL_SKILLPROGRESSBAR",
+                    Function.Position: { Filename: "N01-430.ir39", LineNo: 11 } } skill ||
+                skill.Parent is not { Function.LabelName: "SOURCE_CHECK",
+                    Function.Position.Filename: "N01-1190.ir39" } source ||
+                source._presentationCall is not { } owner) return null;
+            return color._skillPrint = new(owner, current, maximum);
+        }
+
+        internal bool OwnsSkillPrint(SkillPrint print) => ReferenceEquals(_presentationCall, print.Owner);
+
         internal static NativePresentationCall? CapturePresentationCall(long loadEpoch)
         {
             var state = GlobalStatic.Process?.State;
