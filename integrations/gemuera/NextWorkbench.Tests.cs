@@ -375,9 +375,21 @@ public partial class NextWorkbench
         AssertNative(Named("List_river_7").HasFocus() &&
             detail?.Text.Contains("岸边小路通行未确认", StringComparison.Ordinal) == true,
             "A multi-route map marker selected a route instead of exposing the list.");
-        var fallback = Page("WorldAtlas").FindChild("UnresolvedExit_3", true, false) as Label;
-        AssertNative(fallback?.Text.Contains("请用原生菜单", StringComparison.Ordinal) == true,
-            "Candidate without identity did not leave a native fallback.");
+        var beforeUnresolved = NextBridge.Latest;
+        var atlas = Page("WorldAtlas");
+        AssertNative(atlas.FindChild("UnresolvedExit_3", true, false) is Label { FocusMode: FocusModeEnum.None } unresolved &&
+            unresolved.IsVisibleInTree() && unresolved.GetChildCount() == 0 &&
+            unresolved.GetParent().GetChildren().OfType<Button>().Count() == 3,
+            "A route without identity must be visible as information, not as a fourth selectable action.");
+        var priorDetail = detail?.Text;
+        Activate(Named("Map_ridge_4"));
+        AssertNative(Named("List_ridge_4").HasFocus() && detail?.Text == priorDetail,
+            "A shared pin must focus the identifiable route without selecting the unresolved route.");
+        Activate(Named("List_ridge_4"));
+        AssertNative(detail?.Text.Contains("无原生通行观测", StringComparison.Ordinal) == true &&
+            NextBridge.Latest is { } afterUnresolved && afterUnresolved.RequestId == beforeUnresolved?.RequestId &&
+            afterUnresolved.SessionId == beforeUnresolved?.SessionId && afterUnresolved.Receipt == beforeUnresolved?.Receipt,
+            "The identifiable route did not remain reachable for preview, or its preview submitted a native input.");
         Activate(Named("WorldPeople"));
         AssertNative(Page("WorldPeopleView").IsVisibleInTree(), "People page did not open from the map.");
         var roster = (NextPeoplePanel)Page("WorldPeopleView");
