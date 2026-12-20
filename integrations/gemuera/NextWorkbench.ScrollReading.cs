@@ -117,7 +117,7 @@ public partial class NextWorkbench
             _answerLabel.Text = free ? "回答" : "查找";
             _answer.PlaceholderText = _answer.AccessibilityName = free ? AnswerHint(_frame) : "输入名称或编号定位选项";
             _answerRow.Visible = free || lookup && _manualAnswerExpanded;
-            bool inline = interaction || _training && !_folded;
+            bool inline = interaction || PaperMenu && !_folded;
             _hint.Visible = !inline;
             Passage.Size = new Vector2(inline ? ActionStart - 211 - 18 : 1498, !free && _answerRow.Visible ? 132 : 194);
         }
@@ -266,6 +266,7 @@ public partial class NextWorkbench
             else if (_question is { Choices.IsEmpty: true } && FreeAnswer(_question) && _answer.Editable) _answer.GrabFocus();
             else if (_question is not null) _confirmTitle.GrabFocus();
             else if (_answer.IsVisibleInTree() && _frame.Choices.Length == 0) _answer.GrabFocus();
+            else if (_shop && _directory.IsVisibleInTree()) _directory.GrabFocus();
             else GrabFocus();
         }
 
@@ -277,7 +278,7 @@ public partial class NextWorkbench
             _reading.Show(); _showText.Hide(); _audioKey.Show();
             _intentKey.Visible = !Menu && _frame.TimeoutMs <= 0;
             Speaker.Text = name;
-            string optionKind = _training ? "可选行动" : "可选项目";
+            string optionKind = PaperMenu ? "可选行动" : "可选项目";
             _storyMode = Menu ? _options.Count > 0 ? $"{optionKind}  ·  {_options.Count}" : "输入" :
                 name.Length > 0 ? "对白" : raw.Length > 0 ? "剧情" : "继续";
             if (_frame.Region is { Status: "observed", Movement: { Function: "SKIP_MOVE",
@@ -286,7 +287,7 @@ public partial class NextWorkbench
                 _storyMode = "途中 · " + _storyMode;
             if (_frame.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true } live &&
                 SameBetaWait(_frame, live)) _storyMode += "  ·  限时";
-            _storyHint = Menu ? _options.Count > 0 ? _training ? "点选行动" : "请选择" : "填写后点提交" :
+            _storyHint = Menu ? _options.Count > 0 ? PaperMenu ? "点选行动" : "请选择" : "填写后点提交" :
                 "点击 / 回车   翻页\n上滚   回看";
             if (_frame.InputType == "Void") { _storyMode = "播放中"; _storyHint = ""; }
             SyncAnswerBarVisibility();
@@ -302,7 +303,7 @@ public partial class NextWorkbench
             _mode.Text = local ? "我的发言  ·  本地" : _storyMode;
             _hint.Text = local ? "仅当前等待可见\n未提交游戏输入" : _storyHint;
             Passage.Text = local ? "我　" + _localWords : _original;
-            if (_training && !local && string.IsNullOrWhiteSpace(_original))
+            if (PaperMenu && !local && string.IsNullOrWhiteSpace(_original))
                 _hint.Text = "展开「行动」查看常用选项";
             _letters = _rest = 0;
             Passage.VisibleCharacters = _frame.TimeoutMs <= 0 && !Menu && !local && _original.Length > 0 && _rate > 0 ? 0 : -1;

@@ -206,11 +206,11 @@ public partial class NextWorkbench
                 !ReferenceEquals(sent.Command, choice)) return;
             _inventoryStep = (_frame, choice);
             AimInventoryTab(target);
-            if (_training)
+            if (PaperMenu)
             {
                 _inventoryTools = _toolsKey.Visible;
                 _inventoryMove = _moveEntry is not null;
-                _nav.Show();
+                if (_training) _nav.Show();
             }
         }
 
@@ -231,7 +231,7 @@ public partial class NextWorkbench
                 SelectTabStop(_categories[0]);
             }
             if (!BrowsingItems) return;
-            _toolsKey.Visible = fromActions && _inventoryTools;
+            _toolsKey.Visible = _inventoryTools && (fromActions || _inventoryCaller == "SHOW_SHOP");
             _allActions.Text = _allActions.AccessibilityName = fromActions ? "行动" :
                 _inventoryCaller == "SHOW_SHOP" ? "起床菜单" : "返回";
             _answerToggle.Hide();

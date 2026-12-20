@@ -12,11 +12,13 @@ public partial class NextWorkbench
         private static readonly string[] NativeMarks = ["[ON]", "[OFF]", "[√]", "☐", "☑"];
         private readonly List<Button> _categories = [];
         private string _group = "";
-        private Label _emptyGroup = null!;
+        private Label _emptyGroup = null!, _shopEnergy = null!;
+        private ColorRect _shopEnergyBar = null!;
         private Tween? _sideFade;
         private Button _allActions = null!, _moveTab = null!;
         private NativeChoice? _moveEntry, _timeEntry, _mindEntry;
-        private bool _training, _folded;
+        private bool _training, _shop, _folded;
+        private bool PaperMenu => _training || _shop;
         private Button _toolsKey = null!, _itemLookup = null!, _intentAction = null!, _changeTarget = null!, _directory = null!;
         private const int ActionStart = 1220;
         private Control _paperActions = null!, _actionKeys = null!, _actorActions = null!, _selfActions = null!;
@@ -46,7 +48,7 @@ public partial class NextWorkbench
                     int i = option.Index;
                     if ((uint)i >= (uint)_frame.Choices.Length || !ReferenceEquals(_frame.Choices[i], option.Choice) ||
                         !ScrollOptionAllowed(_frame, option.Choice)) continue;
-                    bool reachable = !_training || _paperActions.Visible || _folded;
+                    bool reachable = !PaperMenu || _paperActions.Visible || _folded;
                     if (ReferenceEquals(option.Choice, _inventoryEdge))
                         reachable &= BrowsingItems ? Wired(primary) : _itemLookup.IsVisibleInTree() && Wired(_itemLookup);
                     else if (ReferenceEquals(option.Choice, _moveEntry))
@@ -59,7 +61,7 @@ public partial class NextWorkbench
                             _catalogue[i].GetParent() == CardHost(option) && _catalogue[i].HasMeta("native_index") &&
                             _catalogue[i].GetMeta("native_index").AsInt32() == i &&
                             _catalogue[i].GetMeta("native_value").AsString() == option.Choice.Value &&
-                            (!_training || (option.Group == "工具" ? _toolsKey.IsVisibleInTree() && Wired(_toolsKey) :
+                            (!PaperMenu || (option.Group == "工具" ? _toolsKey.IsVisibleInTree() && Wired(_toolsKey) :
                                 _directory.Visible && Wired(_directory)));
                     if (reachable) covered++;
                 }
@@ -86,7 +88,7 @@ public partial class NextWorkbench
             Fade(_right);
             foreach (var row in _rows)
                 if (!row.HasMeta("native_checked") && !row.HasMeta("location_modes") &&
-                    (_training ? _paperActions : _right).IsAncestorOf(row))
+                    (PaperMenu ? _paperActions : _right).IsAncestorOf(row))
                     Fade(row);
         }
 
@@ -119,6 +121,8 @@ public partial class NextWorkbench
             _noInteraction = AddLabel(_actorActions, "当前没有可用互动", 0, 0, 146, 34, 17, _mutedLabels);
             _sectionLine = AddRule(_common, 16, 83, 473);
             _selfTitle = AddLabel(_common, "自己行动", 16, 88, 142, 34, 19, _accentLabels);
+            _shopEnergy = AddLabel(_common, "", 295, 0, 188, 28, 16, _inkLabels);
+            _shopEnergyBar = Meter(_common, 295, 29, 184);
             _selfActions = ListArea(_common, 16, 126, 473, 42);
             _emptyGroup = AddLabel(_selfActions, "暂无其他常用行动", 0, 0, 146, 34, 17, _mutedLabels);
             _emptyGroup.CustomMinimumSize = _noInteraction.CustomMinimumSize = new Vector2(146, 34);
@@ -129,7 +133,7 @@ public partial class NextWorkbench
             AddRule(_right, 12, 51, 256);
             _changeTarget = KeyButton(_actionKeys, "切换对象", 12, 486, 120, 36, () => OpenGroup("切换对象"));
             _directory = KeyButton(_actionKeys, "其他指令", 142, 486, 126, 36, () => {
-                if (_training) OpenList(false, _directoryView.Visible ? "行动" : "全部");
+                if (PaperMenu) OpenList(false, _directoryView.Visible ? "行动" : "全部");
                 else OpenGroup("其他指令");
             });
             _intentAction = KeyButton(_actionKeys, "意图", 12, 532, 256, 38, () => ToggleIntent(!_intent.Visible));
@@ -139,11 +143,30 @@ public partial class NextWorkbench
             (item.Title.Contains("道具") || item.Title.Contains("物品") ||
              item.Title.Contains("能力") || item.Title.Contains("装备"));
 
+        // SHOW_SHOP returns before the built-in wait. Bind the printed choices, not a guessed caller.
+        private static bool ShopPrinter(NativeChoice choice) =>
+            choice.Source is { Function: "SHOW_SHOP", File: "N01-415.ir39", Line: > 8 } && IsInventoryPacket(choice);
+
+        internal static bool ShopMenu(NativeFrame frame) =>
+            frame is { EngineState: "WaitInput", FunctionName: "" or "SHOW_SHOP", InputType: "IntValue",
+                AtBuiltInTitle: false, TimeoutMs: < 0, RequestId: >= 0, DecisionId.Length: > 0 } &&
+            frame.Choices.Any(ShopPrinter) && !AtlasMenu(frame);
+
         private string GroupOf(NativeFrame frame, NativeChoice choice, int index, bool decoration)
         {
             if (frame.Region!.Candidates.Any(c => c.Kind == "target" && c.ChoiceIndex == index) ||
                 choice.Source?.Function is "TARGET_CHANGE" or "INFO_TARGET_BUTTON") return "切换对象";
             if (decoration) return "其他指令";
+            if (_shop)
+            {
+                if (ReferenceEquals(choice, _inventoryEdge)) return "物品";
+                if (ShopPrinter(choice))
+                {
+                    if (choice.Value == "100") return "日常";
+                    if (ReferenceEquals(_owner._scrollWait, frame) && _owner._shopTools.Contains(index)) return "工具";
+                }
+                return "其他指令";
+            }
             if (!_training) return "其他指令";
             if (ReferenceEquals(choice, _moveEntry)) return "移动";
             if (LocationModeKey(frame, choice) is not null)
@@ -190,7 +213,7 @@ public partial class NextWorkbench
         private bool IsTimeEntry(NativeChoice choice) => ReferenceEquals(choice, _timeEntry) ||
             _timeEntry?.Value == "999" && choice.Value == "999" && IsTrainingShortcut(choice);
 
-        private bool OnActionPanel(Option option) => _training && (option.Group == "日常" ||
+        private bool OnActionPanel(Option option) => PaperMenu && (option.Group == "日常" ||
             IsTimeEntry(option.Choice) || _partner is not null && (option.Interaction || ReferenceEquals(option.Choice, _mindEntry)));
 
         private int PanelIndex(Option option) => IsTimeEntry(option.Choice)
@@ -200,7 +223,8 @@ public partial class NextWorkbench
         {
             _folded = fold;
             if (!fold && !_reading.Visible) SetReadingVisible(true);
-            _paperActions.Visible = _nav.Visible = !fold;
+            _paperActions.Visible = !fold;
+            _nav.Visible = _training && !fold;
             _allActions.Position = new Vector2(1236, 1024);
             _allActions.Size = new Vector2(104, 36);
             SyncAnswerBarVisibility();
@@ -422,11 +446,14 @@ public partial class NextWorkbench
                 if (NativeDecision.BuiltInTitleInput(frame, true) == choice.Value) return "读取存档";
             }
             if (choice.Source is not { File.Length: > 0, Line: > 0 } source ||
-                !text.Contains('[') || choice.Value.Length == 0 || !choice.Value.All(char.IsAsciiDigit) ||
-                frame.Choices.Count(c => c.Value == choice.Value) != 1) return text;
+                !text.Contains('[') || choice.Value.Length == 0 || !choice.Value.All(char.IsAsciiDigit)) return text;
+            // A printed key can be repeated at different sites. Strip its decoration
+            // on this button only. Never merge, look up or submit by the printed key.
+            bool shop = ShopMenu(frame) && IsInventoryPacket(choice);
+            if (!shop && frame.Choices.Count(c => c.Value == choice.Value) != 1) return text;
 
             bool own = source.File == frame.SourceFile && source.Function == frame.FunctionName;
-            bool command = source.Function == "SHOW_USERCOM" ||
+            bool command = shop || source.Function == "SHOW_USERCOM" ||
                 source.Function is ("SHOW_SHOP" or "SHOW_ALLITEM") && ReferenceEquals(choice, InventoryEdge(frame));
             bool answer = own && (source.Function is "ASK_YN" or "ASK_CHOICES" or "SKIP_MOVE" ||
                 IsAskMenu(frame) || frame.InputType is "IntButton" or "StrButton");
@@ -486,7 +513,8 @@ public partial class NextWorkbench
             _directoryView.Hide();
             _common.Show();
             BindInventory(frame);
-            _training = Menu && !AtlasMenu(frame) && !IsNativeConfirmation(frame) &&
+            _shop = Menu && ShopMenu(frame);
+            _training = !_shop && Menu && !AtlasMenu(frame) && !IsNativeConfirmation(frame) &&
                 frame.InputType is "IntValue" or "StrValue" && frame.DecisionId is not null &&
                 frame.Choices.Any(c => c.Source is { Function: "SHOW_USERCOM", File.Length: > 0, Line: > 0 });
             _partner = _training && NativeStatus.ReadNumber(frame, "master") is long master &&
@@ -526,6 +554,8 @@ public partial class NextWorkbench
                 }
                 if (frame.FunctionName == "ASK_CHOICES")
                     title = AskChoiceCaption(frame, choice, title, out active);
+                if (_shop && ReferenceEquals(_owner._scrollWait, frame) &&
+                    _owner._shopTitles.TryGetValue(index, out string? shopTitle)) title = shopTitle;
                 (switched, title) = ProjectChoiceSwitch(frame, index, title, switchContext);
                 title = BaseEditLabel(frame, choice) ?? title;
                 if (title.Length == 0) title = ScrollText(choice.Value);
@@ -636,7 +666,7 @@ public partial class NextWorkbench
             var people = frame.Region!.People.Where(p => p.Index != master).ToArray();
             _sideFade?.Kill();
             _sideFade = null;
-            _paperActions.Visible = _training && !_folded;
+            _paperActions.Visible = PaperMenu && !_folded;
             if (IsNativeConfirmation(frame) || AtlasMenu(frame)) { _left.Hide(); _right.Hide(); return; }
             if (!Menu)
             {
@@ -653,32 +683,43 @@ public partial class NextWorkbench
             _left.Modulate = _right.Modulate = Colors.White;
             _left.Visible = people.Length != 0;
             _changeTarget.Visible = true;
-            _right.Visible = !_training && !BrowsingItems && _options.Count > 0;
-            Control host = _training ? _paperActions : _right;
+            _right.Visible = !PaperMenu && !BrowsingItems && _options.Count > 0;
+            Control host = PaperMenu ? _paperActions : _right;
             if (_actionKeys.GetParent() != host) _actionKeys.Reparent(host, false);
             _actionKeys.Size = host.Size;
             bool paired = _partner is not null;
             _roleTitle.Visible = _sectionLine.Visible = _actorActions.GetParent<ScrollContainer>().Visible = paired;
-            _changeTarget.Position = !_training ? new Vector2(12, 486) : paired ? new Vector2(366, 0) : new Vector2(128, 220);
+            _changeTarget.Position = !PaperMenu ? new Vector2(12, 486) : paired ? new Vector2(366, 0) : new Vector2(128, 220);
             _changeTarget.Disabled = !_options.Any(o => o.Group == "切换对象" && ScrollOptionAllowed(frame, o.Choice));
-            _directory.Position = _training ? new Vector2(paired ? 128 : 256, 220) : new Vector2(142, 486);
-            _directory.Size = new Vector2(!_training ? 126 : paired ? 240 : 112, 36);
+            _directory.Position = PaperMenu ? new Vector2(paired ? 128 : 256, 220) : new Vector2(142, 486);
+            _directory.Size = new Vector2(!PaperMenu ? 126 : paired ? 240 : 112, 36);
             bool opening = IsNativeOpening(frame) || frame.AtBuiltInTitle;
             bool settings = frame.FunctionName is "OPTION" or "OPTION_画像表示詳細設定" or "OPTION_DLC" or
                 "OPTION_COMMAND_FILTER" or "OPTION_COUNTER_FILTER" or "SETUP_USERCOM_FILTER";
             _menuHeading.Text = opening ? "游戏标题" : settings ? "游戏设置" : "当前选项";
-            bool menuOnly = !_training && (opening || settings) && _changeTarget.Disabled;
+            bool menuOnly = !PaperMenu && (opening || settings) && _changeTarget.Disabled;
             _directory.Visible = _changeTarget.Visible = _intentAction.Visible = !menuOnly;
             _targetList.GetParent<ScrollContainer>().Size = new Vector2(256, menuOnly ? 510 : 418);
-            if (!_training) _directory.Text = _directory.AccessibilityName = "其他指令";
-            _intentAction.Position = _training ? new Vector2(376, 220) : new Vector2(12, 532);
-            _intentAction.Size = new Vector2(_training ? 110 : 256, 36);
+            if (!PaperMenu) _directory.Text = _directory.AccessibilityName = "其他指令";
+            _intentAction.Position = PaperMenu ? new Vector2(376, 220) : new Vector2(12, 532);
+            _intentAction.Size = new Vector2(PaperMenu ? 110 : 256, 36);
             int selfTop = paired ? 88 : 0;
-            if (_training)
+            if (PaperMenu)
             {
                 SyncDirectoryKeys();
                 _roleTitle.Text = _roleTitle.TooltipText = "角色互动 · " + _partner?.Name;
+                _selfTitle.Text = _shop ? "起床准备" : "自己行动";
                 _selfTitle.Position = new Vector2(16, selfTop);
+                _shopEnergy.Hide();
+                _shopEnergyBar.GetParent<Control>().Hide();
+                if (_shop && NativeStatus.ReadNumber(frame, "energy") is long energy &&
+                    NativeStatus.ReadNumber(frame, "energyMax") is long maximum && maximum > 0)
+                {
+                    _shopEnergy.Text = $"精力  {energy} / {maximum}";
+                    _shopEnergyBar.Size = new Vector2(184 * Math.Clamp((float)energy / maximum, 0f, 1f), 3);
+                    _shopEnergy.Show();
+                    _shopEnergyBar.GetParent<Control>().Show();
+                }
                 var port = _selfActions.GetParent<ScrollContainer>();
                 port.Position = new Vector2(16, selfTop + 38);
                 port.Size = new Vector2(473, 130 - selfTop);
@@ -699,7 +740,7 @@ public partial class NextWorkbench
                     key.TooltipText = option?.Title ?? key.Text;
                 }
                 if (paired) Shortcut(_mindEntry, "催眠", 0);
-                Shortcut(_timeEntry, _timeEntry?.Value switch {
+                if (_training) Shortcut(_timeEntry, _timeEntry?.Value switch {
                     "355" => "开启时停", "999" => "解除时停", _ => "时停" }, selfTop);
             }
             _left.Size = _leftDeco.Size = new Vector2(196, Math.Min(486, 24 + PersonRowHeight * people.Length));
@@ -733,7 +774,7 @@ public partial class NextWorkbench
             {
                 // Split only author-supplied cost annotations, never infer a cost from a command ID.
                 string title = option.Title;
-                if (_training)
+                if (PaperMenu)
                 {
                     var action = KeyButton(list, (suggested ? "★ " : "") + title, 0, 0, 146, 34,
                         () => _owner.DispatchScroll(frame, option.Choice), 17, _rows);
@@ -797,12 +838,12 @@ public partial class NextWorkbench
             foreach (var option in _options)
             {
                 if (ReferenceEquals(option.Choice, _inventoryEdge)) continue;
-                if (_training && (option.Group != "日常" || option.Interaction || IsTimeEntry(option.Choice) || ReferenceEquals(option.Choice, _mindEntry))) continue;
-                if (!_training && (option.Group == "切换对象" || ReferenceEquals(option.Choice, _moveEntry))) continue;
-                Row(_training ? _selfActions : _targetList, option, Suggested(option));
+                if (PaperMenu && (option.Group != "日常" || option.Interaction || IsTimeEntry(option.Choice) || ReferenceEquals(option.Choice, _mindEntry))) continue;
+                if (!PaperMenu && (option.Group == "切换对象" || ReferenceEquals(option.Choice, _moveEntry))) continue;
+                Row(PaperMenu ? _selfActions : _targetList, option, Suggested(option));
             }
-            _emptyGroup.Visible = _training && y == 0;
-            if (!_training) _targetList.CustomMinimumSize = new Vector2(0, y);
+            _emptyGroup.Visible = PaperMenu && y == 0;
+            if (!PaperMenu) _targetList.CustomMinimumSize = new Vector2(0, y);
             if (restore >= 0 && host.IsVisibleInTree() && !_directoryView.Visible)
             {
                 var replacement = _rows.FirstOrDefault(b => !b.Disabled && b.HasMeta("native_index") &&

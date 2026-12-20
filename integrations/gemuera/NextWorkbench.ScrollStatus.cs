@@ -405,7 +405,7 @@ public partial class NextWorkbench
             });
             _allActions = KeyButton(this, "行动", 421, 1024, 104, 36, () => {
                 if (AtlasMenu(_frame)) OpenAtlas();
-                else if (_training)
+                else if (PaperMenu)
                 {
                     FoldActions(!_folded);
                     if (!_folded) _directory.GrabFocus();
@@ -1546,7 +1546,7 @@ public partial class NextWorkbench
             _owner.RenderInfo(frame);
             bool home = HomeMenu(frame);
             bool atlas = AtlasMenu(frame);
-            _allActions.Text = _allActions.AccessibilityName = !atlas ? _training ? "行动" : "全部选项" :
+            _allActions.Text = _allActions.AccessibilityName = !atlas ? PaperMenu ? "行动" : "全部选项" :
                 !home ? "返回绘卷" :
                 frame.FunctionName == "SET_MAINHOME" ? "继续选择地区" : "继续选择住处";
             _allActions.Position = atlas ? new Vector2(home ? 351 : 421, 1024) : new Vector2(1721, 750);
@@ -1564,12 +1564,12 @@ public partial class NextWorkbench
             _agent.Disabled = timed || atlas || confirmation;
             _allActions.Visible = !confirmation && (atlas ? !_veil.Visible : Menu && _options.Count > 0);
             _allActions.Disabled = !atlas && (!Menu || _options.Count == 0);
-            _toolsKey.Visible = _training && _options.Any(o => o.Group == "工具");
+            _toolsKey.Visible = PaperMenu && _options.Any(o => o.Group == "工具");
             _itemLookup.Visible = _training && _options.Any(ItemText);
-            _intent.Position = new Vector2(_training ? 948 : 1236, 664);
-            _showText.Position = new Vector2(_training ? 1492 : 1580, 932);
-            _audioKey.Position = new Vector2(_training ? 1296 : 1642, 750);
-            if (_training)
+            _intent.Position = new Vector2(PaperMenu ? 948 : 1236, 664);
+            _showText.Position = new Vector2(PaperMenu ? 1492 : 1580, 932);
+            _audioKey.Position = new Vector2(PaperMenu ? 1296 : 1642, 750);
+            if (PaperMenu)
             {
                 _allActions.Position = new Vector2(1640, 588);
                 _allActions.Size = new Vector2(280, 40);

@@ -28,7 +28,7 @@ public partial class NextWorkbench
         private readonly List<Button> _directoryItems = [], _links = [];
         private int _lastCommon = -1, _actorOffset, _selfOffset;
 
-        private Control CardHost(Option option) => _training && option.Group is not ("工具" or "切换对象")
+        private Control CardHost(Option option) => PaperMenu && option.Group is not ("工具" or "切换对象")
             ? _directoryCards : _cards;
 
         private void BuildDirectory()
@@ -52,7 +52,7 @@ public partial class NextWorkbench
 
         private void SyncDirectoryKeys()
         {
-            _changeTarget.Visible = !_directoryView.Visible;
+            _changeTarget.Visible = !_directoryView.Visible && (!_shop || !_changeTarget.Disabled);
             _directory.Text = _directory.AccessibilityName = _directoryView.Visible ? "返回常用" : "其他指令";
             if (!_directoryView.Visible) _group = "行动";
             SelectTabStop(_categories.FirstOrDefault(tab => tab.Text == _group) ?? _categories[0]);
@@ -290,7 +290,7 @@ public partial class NextWorkbench
                     _ => false
                 });
             var rows = options.ToArray();
-            ShowOptions(suggest ? "行动建议" : _training ? category : "请选择",
+            ShowOptions(suggest ? "行动建议" : PaperMenu ? category : "请选择",
                 $"当前选项 · {rows.Length}", rows, locate: suggest);
             _showingAdvice = suggest;
         }
@@ -301,7 +301,7 @@ public partial class NextWorkbench
                 (uint)option.Index >= (uint)frame.Choices.Length ||
                 !ReferenceEquals(frame.Choices[option.Index], option.Choice)) return;
             CloseOverlay();
-            if (_training)
+            if (PaperMenu)
             {
                 FoldActions(false);
                 if (_directoryView.Visible && (OnActionPanel(option) || option.Group == "切换对象"))
@@ -317,7 +317,7 @@ public partial class NextWorkbench
                 if (_moveTab.IsVisibleInTree() && !_moveTab.Disabled) _moveTab.GrabFocus();
                 return;
             }
-            if (_training && !OnActionPanel(option))
+            if (PaperMenu && !OnActionPanel(option))
             {
                 if (option.Group is "工具" or "切换对象")
                 {
@@ -330,7 +330,7 @@ public partial class NextWorkbench
                     card.GrabFocus();
                 return;
             }
-            if (!_training)
+            if (!PaperMenu)
             {
                 FillSides();
                 Refresh();
@@ -339,7 +339,7 @@ public partial class NextWorkbench
             var key = _rows.FirstOrDefault(row => row.IsVisibleInTree() && !row.Disabled &&
                 row.HasMeta("native_index") && row.GetMeta("native_index").AsInt32() == panelIndex);
             if (key is not null) key.GrabFocus();
-            else if (_training) _directory.GrabFocus();
+            else if (PaperMenu) _directory.GrabFocus();
             else
             {
                 OpenGroup(option.Group);
@@ -355,9 +355,9 @@ public partial class NextWorkbench
             if (!_owner.ScrollReady() || IsNativeConfirmation(_frame)) return;
             if (AtlasMenu(_frame)) { OpenAtlas(); return; }
             _showingAdvice = false;
-            if (_training && !popup) { ShowDirectory(caption, options, locate); return; }
+            if (PaperMenu && !popup) { ShowDirectory(caption, options, locate); return; }
             ShowLayer(_windowPanel);
-            if (_training && caption is "工具" or "物品检索")
+            if (PaperMenu && caption is "工具" or "物品检索")
                 _windowPanel.Position = new Vector2(Math.Max(0, 1904 - _windowPanel.Size.X),
                     Math.Min(124, 1080 - _windowPanel.Size.Y));
 
@@ -384,7 +384,7 @@ public partial class NextWorkbench
                 _items.Add(card);
             }
             Refresh(); Zoom(0); _port.ScrollVertical = 0;
-            if (_training && caption == "工具")
+            if (PaperMenu && caption == "工具")
             {
                 _caption.FocusMode = FocusModeEnum.All;
                 _caption.FocusNext = _items.FirstOrDefault(key => !key.Disabled)?.GetPath() ?? _dismiss.GetPath();

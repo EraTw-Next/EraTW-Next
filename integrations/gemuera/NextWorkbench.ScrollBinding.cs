@@ -23,6 +23,8 @@ public partial class NextWorkbench
 
     private static bool MapOutput(string? source) => source is "GETMAP" or "DRAW_MAP" or "DRAW_COLOREDMAP";
     private ScreenLine? _scrollLine;
+    private readonly HashSet<int> _shopTools = [];
+    private readonly Dictionary<int, string> _shopTitles = [];
     private (NativeEvent Entry, bool StartChoice)? _askEcho;
     private long _answeredSequence = -1;
     private int _askParagraph;
@@ -253,6 +255,25 @@ public partial class NextWorkbench
         _scrollLine = null;
         bool atlas = AtlasMenu(frame);
         bool inventory = ScrollView.InventoryPage(frame);
+        bool shop = ScrollView.ShopMenu(frame);
+        _shopTools.Clear();
+        _shopTitles.Clear();
+        long? shopCall = null;
+        long toolsAfter = 0;
+        if (shop)
+        {
+            // The built-in wait has no active call. Recover the last surviving
+            // section heading and its actual invocation from this screen only.
+            for (var node = _screen.Last; node is not null && node.Value.Sequence > _scrollStart; node = node.Previous)
+            {
+                if (_noticeLines.GetValueOrDefault(node.Value.Sequence) is not { Call: long id,
+                    Site: { File: "N01-415.ir39", Function: "SHOW_SHOP", Line: 62 or 115 } heading } ||
+                    DisplayInvocation(id)?.Entry is not { File: "N01-415.ir39", Function: "SHOW_SHOP", Line: 8 }) continue;
+                shopCall = id;
+                if (heading.Line == 115) toolsAfter = node.Value.Sequence;
+                break;
+            }
+        }
         NativeChoice[] mapControls = atlas ? frame.Choices.Where(c => HomeChoice(frame, c) ||
             TravelRow(frame, c) is not null || frame.FunctionName == "SKIP_MOVE" &&
             c.Source is { } source && source.Function == frame.FunctionName && source.File == frame.SourceFile).ToArray() : [];
@@ -279,16 +300,128 @@ public partial class NextWorkbench
         var lines = new System.Collections.Generic.List<string>();
         var notices = new List<(string Text, NativeLineShape? Shape, NativeSkillBar? Bar)>();
         var characterQuestion = new List<string>();
+        // Button origin is the declaration, not the later line that flushes a row.
+        // Match an entire run of current choices in order, including mixed padding.
+        bool ShopControls(string raw, int flush, bool tools)
+        {
+            for (int start = 0; start < frame.Choices.Length; start++)
+            {
+                var rest = raw.AsSpan().Trim();
+                for (int i = start; i < frame.Choices.Length; i++)
+                {
+                    var choice = frame.Choices[i];
+                    if (choice.Source is not { File: "N01-415.ir39", Function: "SHOW_SHOP", Line: > 8 } source ||
+                        source.Line > flush || tools != (source.Line > 115)) break;
+                    var label = choice.Label.AsSpan().Trim();
+                    if (label.IsEmpty || !rest.StartsWith(label, StringComparison.Ordinal)) break;
+                    rest = rest[label.Length..].TrimStart();
+                    if (!rest.IsEmpty)
+                    {
+                        if (rest[0] is '│' or '┃' or '|' or '｜') rest = rest[1..].TrimStart();
+                        continue;
+                    }
+                    if (tools)
+                        for (int index = start; index <= i; index++) _shopTools.Add(index);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Bind the complete mixed row to one printed button. The instruction that
+        // flushes the row is distinct from the one that declared its live choice.
+        bool ShopDetail(string text, NativeSource site, long id, long menu)
+        {
+            bool kojo = site is { File: "N01-1246.ir39", Function: "SHOWKOJOSHOPBUTTON", Line: 1402 } &&
+                NativeDisplayContinuation.InScope(id, menu, DisplayInvocation);
+            if (!kojo && (id != menu || site.Line is not (52 or 55))) return false;
+            var declaration = site with { Line = kojo ? 1387 : site.Line == 52 ? 47 : 54 };
+            var indices = Enumerable.Range(0, frame.Choices.Length)
+                .Where(i => frame.Choices[i].Source == declaration).Take(2).ToArray();
+            if (indices is not [var index]) return false;
+            var choice = frame.Choices[index];
+            string label = choice.Label.Trim();
+            if (kojo)
+            {
+                if (choice.Value != "797" || label.Length <= 2 || label[0] != '【' || label[^1] != '】' ||
+                    text != "【口上菜单】【＜】" + label + "【＞】") return false;
+                return _shopTitles.TryAdd(index, "口上菜单 · " + label[1..^1]);
+            }
+
+            if (label != (site.Line == 52 ? "[自宅位置]" : "[起床時間]") ||
+                !text.StartsWith(label, StringComparison.Ordinal)) return false;
+            string rest = text[label.Length..].TrimStart();
+            if (rest.Length == 0 || rest[0] is not ('：' or ':')) return false;
+            string value = rest[1..].Trim();
+            return value.Length > 0 && value.IndexOfAny(['[', '【', '\r', '\n']) < 0 &&
+                _shopTitles.TryAdd(index, (site.Line == 52 ? "自宅位置 · " : "起床时间 · ") + value);
+        }
+
+        bool ShopText(ScreenLine line) => line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
+            !_roleRows.Contains(line.Sequence) && line.Sequence > _scrollStart;
+        LinkedListNode<ScreenLine>? ShopChrome(LinkedListNode<ScreenLine> tail)
+        {
+            var line = tail.Value;
+            if (shopCall is not long menu || !ShopText(line) ||
+                _noticeLines.GetValueOrDefault(line.Sequence) is not
+                    { Call: long id, Site: { } site, Bar: null } row) return null;
+            if (row.Shape is { IsLogicalLine: true, IsLineEnd: true, Reviewed: null, CommandRequest: null } &&
+                ShopDetail(line.Raw.Trim(), site, id, menu)) return tail;
+            if (id == menu && site.Line != 38)
+            {
+                if (site.Line is 62 or 115) return tail;
+                return row.Shape is { PlainText: false, Reviewed: null, CommandRequest: null } &&
+                    ShopControls(line.Raw, site.Line, toolsAfter > 0 && line.Sequence > toolsAfter) ? tail : null;
+            }
+            bool vitals = id != menu && DisplayInvocation(id) is { ParentId: long parent,
+                Entry: { File: "N01-215.ir39", Function: "BASE_BAR", Line: 1804 } } && parent == menu &&
+                site is { File: "N01-215.ir39", Function: "BASE_BAR", Line: 1827 };
+            if ((!vitals && id != menu) || row.Shape is not
+                    { PlainText: true, IsLineEnd: true, Reviewed: null, CommandRequest: null } shape ||
+                frame.Region?.Current?.Room is null || frame.World?.CharacterCount is not > 0 ||
+                NativeStatus.ReadNumber(frame, "master") is null ||
+                tail.Next is { } next && _noticeLines.GetValueOrDefault(next.Value.Sequence) is
+                    { Call: long following, Site: { } loc, Shape.IsLogicalLine: false } && following == id && loc == site)
+                return null;
+
+            // IsLineEnd can be true on BOTH physical pieces. Validate the whole
+            // surviving logical line before skipping any part of it in the reverse walk.
+            string raw = line.Raw;
+            var first = tail;
+            while (!shape.IsLogicalLine)
+            {
+                if (first.Previous is not { } previous || !ShopText(previous.Value) ||
+                    _noticeLines.GetValueOrDefault(previous.Value.Sequence) is not
+                        { Call: long call, Site: { } at, Bar: null,
+                          Shape: { PlainText: true, Reviewed: null, CommandRequest: null } prior } ||
+                    call != id || at != site || prior.LineNo + 1 != shape.LineNo) return null;
+                raw = previous.Value.Raw + raw;
+                first = previous;
+                shape = prior;
+            }
+
+            bool Pair(string left, string a, string right, string b) =>
+                NativeStatus.ReadNumber(frame, a) is long av && NativeStatus.ReadNumber(frame, a + "Max") is long am && am > 0 &&
+                NativeStatus.ReadNumber(frame, b) is long bv && NativeStatus.ReadNumber(frame, b + "Max") is long bm && bm > 0 &&
+                System.Text.RegularExpressions.Regex.IsMatch(raw,
+                    $@"\A\s*{left}\s*▅{{28}}\s*\(\s*{av}\s*/\s*{am}\s*\)\s*{right}\s*▅{{28}}\s*\(\s*{bv}\s*/\s*{bm}\s*\)\s*\z");
+            bool shown = vitals ? Pair("[体體]力", "health", "[气氣気]力", "spirit") :
+                Pair("精力", "energy", "TSP", "tsp") || Pair("TSP", "tsp", "精力", "energy");
+            return shown ? first : null;
+        }
         bool ProjectedRow(ScreenLine line)
         {
             if (line.MenuPreview is null || line.Function is null || line.Voice is not null ||
-                _screenRoles.ContainsKey(line.Sequence) || atlas) return false;
+                _screenRoles.ContainsKey(line.Sequence) || _roleRows.Contains(line.Sequence) || atlas) return false;
+            bool shopRow = shopCall is long root && _noticeLines.GetValueOrDefault(line.Sequence).Call is long printer &&
+                NativeDisplayContinuation.InScope(printer, root, DisplayInvocation);
             var labels = line.MenuPreview.Split(" · ", StringSplitOptions.TrimEntries);
             for (int start = 0; start + labels.Length <= frame.Choices.Length; ++start)
             {
                 int i = 0;
                 while (i < labels.Length && frame.Choices[start + i] is { Source: { Line: > 0 } source } choice &&
-                    source.Function == line.Function && choice.Label.Trim() == labels[i]) ++i;
+                    (source.Function == line.Function || shopRow && NativeRegion.Resolve(source) is not null) &&
+                    choice.Label.Trim() == labels[i]) ++i;
                 if (i == labels.Length) return true;
             }
             return false;
@@ -300,6 +433,11 @@ public partial class NextWorkbench
         {
             var line = node.Value;
             if (line.Sequence == _answeredSequence || MapOutput(line.Function)) continue;
+            if (shop && ShopChrome(node) is { } first)
+            {
+                node = first;
+                continue;
+            }
             // Only the verified inventory's own rows belong to the item table.
             if (inventory && line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
                 _noticeLines.GetValueOrDefault(line.Sequence).Site is

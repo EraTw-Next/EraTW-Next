@@ -54,6 +54,7 @@ public partial class NextWorkbench
             BuildReading();
             BuildSides();
             BuildStatusTools();
+            _reading.VisibilityChanged += () => { if (_shop) _allActions.Visible = _reading.Visible; };
             // The visible panel owns its rectangle. The layer itself has no hit area.
             _veil = At(this, new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Ignore,
                 MouseForcePassScrollEvents = false, Visible = false }, 0, 0, 1920, 1080);
@@ -216,7 +217,7 @@ public partial class NextWorkbench
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
             FillSides();
-            if (keepDirectory && _training && _owner.ScrollReady())
+            if (keepDirectory && PaperMenu && _owner.ScrollReady())
             {
                 OpenList(false, page);
                 _directoryPort.ScrollVertical = offset;
@@ -259,6 +260,7 @@ public partial class NextWorkbench
                 scrimMat.SetShaderParameter("panel_size", _scrimRect.Size);
             }
             TintAtlas();
+            _shopEnergyBar.Color = p.AccentBar;
             _baseBars[0].Color = p.AccentBar;
             _baseBars[1].Color = p.AccentText;
             // 保留 StyleBoxFlat 与真实 BgColor.A，确保 HudSnapshot().opacity 等测试探针兼容
@@ -288,7 +290,7 @@ public partial class NextWorkbench
                 _tspText.AddThemeColorOverride("font_color", p.AccentText);
             // A translucent paper has no fixed luminance. Outline the headings
             // against the illustration and give each tab its own opaque ink pair.
-            foreach (var label in new[] { _roleTitle, _selfTitle, _directoryTitle, _emptyGroup, _noInteraction })
+            foreach (var label in new[] { _roleTitle, _selfTitle, _shopEnergy, _directoryTitle, _emptyGroup, _noInteraction })
             {
                 label.AddThemeColorOverride("font_color", Colors.White);
                 label.AddThemeColorOverride("font_outline_color", Colors.Black);
@@ -306,7 +308,7 @@ public partial class NextWorkbench
                     b == _answerToggle && _manualAnswerExpanded || b.HasMeta("native_active");
                 StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
                 if (state is bool on) SwitchInk(b, p, on);
-                else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || _training && b == _allActions)
+                else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || PaperMenu && b == _allActions)
                 {
                     Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
                     Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
