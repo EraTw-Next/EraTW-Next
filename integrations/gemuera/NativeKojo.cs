@@ -16,8 +16,6 @@ internal static class NativeKojo
 {
     internal const string ReadingPacket = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
 
-    internal static readonly KojoVoice FormattedContinuation = new("unknown", null, "generic-command-format-fragment");
-
     internal sealed class Call(long id, long root, Call? parent, KojoSource source,
         long epoch, long? commandRequest, string? eventName, long? eventNumber)
     {
@@ -348,12 +346,6 @@ internal static class NativeKojo
                  "PRINTFORMK" or "PRINTFORMKL" or "PRINTFORMKW" or "PRINTFORMD" or "PRINTFORMDL" or
                  "PRINTFORMDW" or "PRINTPLAIN" or "PRINTPLAINFORM" or "PRINTS" or "PRINTSL" or "PRINTSW"))
             return null;
-        // Only record the print shape. A completed reviewed result in this
-        // exact dispatch must precede it before history can admit the fragment.
-        if (call.Reading is null && instruction.Function.Name == "PRINTFORM" &&
-            call.CommandRequest.HasValue && call.SelectedBranch is { Event: "COMMAND", Number: -1 } &&
-            source.File == "N01-1221.ir39" && ReviewedFunctions.Contains((source.File, source.Function, source.DefinitionLine)))
-            return FormattedContinuation;
         // Independent transition statements from the linked packet. Do not
         // include the surrounding menu, prompts or other calls in their file.
         if (source.File == "N01-500.ir39" &&

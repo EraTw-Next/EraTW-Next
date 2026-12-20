@@ -355,8 +355,7 @@ public partial class NextWorkbench
     // coordinates, not a second transcript. The journal remains the source of the original bytes.
     private sealed record HistoryAction(long Request, string Value, RegionSource Source, long? Invocation);
     private sealed record AnswerScope(KojoAnswer Answer, long? Owner);
-    private sealed record CommandDispatch(HistoryAction Action, long Root, long Call, KojoAuthor Author,
-        KojoBranch? ReviewedBranch);
+    private sealed record CommandDispatch(HistoryAction Action, long Root, long Call, KojoAuthor Author);
     private CommandDispatch? _historyDispatch;
     private sealed record HistoryTurn(long[] Lines, HistoryAction? Action, NativePresentationInvocation? Wait, KojoAnswer? Answer,
         long Load, (long? Number, string? Name)[] People);
@@ -563,11 +562,6 @@ public partial class NextWorkbench
     private static bool ReadingSpan(KojoContext c, HistoryTurn turn, NativeEvent entry, CommandDispatch? dispatch)
     {
         if (c.Voice == KojoVoice.Interlude) return true;
-        if (c.Voice == NativeKojo.FormattedContinuation)
-            return dispatch is { ReviewedBranch: { } reviewed } && ReferenceEquals(dispatch.Action, turn.Action) &&
-                dispatch.Root == c.RootId && dispatch.Call == c.CallId && dispatch.Author == c.Author &&
-                reviewed == c.SelectedBranch && GenericMessage(c, dispatch.Action) &&
-                entry.Source == new NativeSource(c.Source.File, c.Source.Line, c.Source.Function);
         if (c.Voice == KojoVoice.Command)
         {
             if (turn.Action is not { } action || action.Request != c.CommandRequestId) return false;
@@ -638,14 +632,10 @@ public partial class NextWorkbench
                 {
                     body.Append(entry.Text, span.Start, span.Length);
                     var c = span.Context;
-                    if (c.Voice != NativeKojo.FormattedContinuation &&
-                        turn.Action is { } action && GenericMessage(c, action) &&
+                    if (turn.Action is { } action && GenericMessage(c, action) &&
                         c.Author is { Resolver.Revision: HistoryPacket, Result: not null } author &&
                         c.SelectedBranch!.DispatcherId < author.CallId && author.CallId < c.CallId)
-                        pending = new(action, c.RootId, c.CallId, author,
-                            c.Disposition == "original" && c.ResultCommand is int number &&
-                            number.ToString(System.Globalization.CultureInfo.InvariantCulture) == action.Value
-                                ? c.SelectedBranch : null);
+                        pending = new(action, c.RootId, c.CallId, author);
                     identity.Append($"{c.RootId}/{c.CallId}/{c.FragmentId}/{span.OriginOffset}/{span.Length};");
                 }
             }
