@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
+using HistoryPhase = EraTW.Next.GEmuera.NativeDisplayContinuation.Report;
 
 public partial class NextWorkbench
 {
@@ -358,7 +359,7 @@ public partial class NextWorkbench
     private sealed record CommandDispatch(HistoryAction Action, long Root, long Call, KojoAuthor Author);
     private CommandDispatch? _historyDispatch;
     private sealed record HistoryTurn(long[] Lines, HistoryAction? Action, NativePresentationInvocation? Wait, KojoAnswer? Answer,
-        long Load, (long? Number, string? Name)[] People);
+        long Load, (long? Number, string? Name)[] People, HashSet<long>? Reports);
     private readonly List<HistoryTurn> _historyTurns = [];
     private sealed record Section(long Root, KojoVoice Voice, string Heading);
     private sealed record Paragraph(long Sequence, string Text, string? Original, Section? Role);
@@ -372,6 +373,99 @@ public partial class NextWorkbench
     private bool _historyIndexed;
     private Control? _historyFocus;
     private const string HistoryPacket = NativeKojo.ReadingPacket;
+
+    // Pin only the coordinates of proved, surviving output while the invocation
+    // table still belongs to this frame. The reader must not consult a later card.
+    private bool HistoryReportRow(NativeFrame frame, ScreenLine row)
+    {
+        long sequence = row.Sequence;
+        if (row.MenuPreview is not null || sequence < _noticeFirst || sequence == _answeredSequence ||
+            _noticeLines.GetValueOrDefault(sequence) is not { Call: long id, Site: { } site,
+                Shape: { PlainText: true, Reviewed: null } shape, Bar: var meter } ||
+            DisplayInvocation(id) is not { Entry: { } definition } writer) return false;
+
+        // The built-in shop wait has no script stack. Only the tip helper
+        // under this menu owns a report, not the headings, buttons or meters.
+        if (site is { File: "N01-415.ir39", Function: "TW_TIPS", Line: 394 })
+            return shape.CommandRequest is null && definition.Line == 294 && writer.ParentId is long menu &&
+                DisplayInvocation(menu)?.Entry is { File: "N01-415.ir39", Function: "SHOW_SHOP", Line: 8 } &&
+                ScrollView.ShopMenu(frame) && NativeRegion.Resolve(site)?.Revision == HistoryPacket;
+
+        if (_reviewedDisplayStep is not { } step || !ReferenceEquals(step.Frame, frame) ||
+            sequence == step.EchoSequence || _displayEvidenceState?.PresentationCall is not
+                { Id: var wait, Barrier: { } fence } || fence.Request != frame.RequestId ||
+            sequence <= fence.After || sequence > fence.Through) return false;
+
+        // A reviewed wait may contain several producers. Keep only the report
+        // writer and its proved companion prints, never the entire interval.
+        // The live projection skips separator-only rows even inside a report.
+        if (row.Raw.Length > 8 && row.Raw.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch)))
+            return false;
+        bool bound = _historyAction is { } recorded && frame.Region?.Action is { } current &&
+            recorded.Request == current.RequestId && recorded.Source == current.Source;
+        if (step.Phase == HistoryPhase.Settlement)
+        {
+            // The engine seals SOURCE_CHECK before switching to SHOW_STATUS.
+            // Use the completed action's writers, never the next callback.
+            long root = step.OutputOwner;
+            if (!bound || shape.CommandRequest is not null || fence is not { Origin: "action-end", Site: null } ||
+                DisplayInvocation(root) is not { SourceCheck: true, Entry: { File: "N01-1190.ir39",
+                    Function: "SOURCE_CHECK", Line: 1 } } ||
+                !NativeDisplayContinuation.InScope(id, root, DisplayInvocation)) return false;
+            if (id == root) return site.Line is 957 or 961 or 981 or 986;
+            // Preserve the SOURCE report as printed, without claiming a net delta.
+            return (definition.Function, definition.Line, site.Line) switch
+            {
+                ("SHOW_SOURCE", 1122, 1172) => true,
+                ("FAVOR_CALC", 8, 409) or ("TRUST_CALC", 8, 263) => writer.ParentId == root,
+                _ => false
+            };
+        }
+
+        if (fence.Site is not { } stop) return false;
+        if (step.Phase == HistoryPhase.Dice)
+        {
+            // DiceReport proves a single complete child run and the parent's
+            // final print. The last child flush can precede a blank parent.
+            if (shape.CommandRequest is long command &&
+                (!bound || _historyAction?.Request != command)) return false;
+            if (step.EchoSequence >= 0 && (_answeredSequence != step.EchoSequence || !bound)) return false;
+            if (fence.PrintCall is not { } print)
+                return shape.CommandRequest is null && id == wait && site.Line is 298 or 299;
+            if (stop is not { File: "N01-1015.ir39", Function: "DANMAKU_BATTLE", Line: 299 or 358 } ||
+                print.Caller != (stop with { Line = stop.Line - 1 }) ||
+                print.Sequence <= fence.After || print.Sequence > fence.Through) return false;
+            if (id == wait) return sequence > print.Sequence && site == stop;
+            return sequence <= print.Sequence && writer.ParentId == wait &&
+                definition is { File: "N01-1015.ir39", Function: "DICE_PRINT", Line: 565 } &&
+                site.Line is 590 or 609 or 620 &&
+                _noticeLines.GetValueOrDefault(print.Sequence).Call == id;
+        }
+
+        if (shape.CommandRequest is not null) return false;
+        bool direct = id == wait && site == stop;
+        return step.Phase switch
+        {
+            HistoryPhase.SystemReport or HistoryPhase.StageEntry => direct ||
+                id == wait && site is ({ Function: "CHANGE_MONTH", Line: 71 or 80 or 81 } or
+                    { Function: "NEWGAME_VERUP", Line: 197 }) ||
+                DisplayInvocation(wait)?.ParentId == id && site is { Function: "GOODMORNING", Line: 563 or 579 },
+            HistoryPhase.StatusHandoff => direct || id == step.OutputOwner &&
+                site is { Function: "EVENTTRAIN", Line: 364 or 365 or 366 },
+            HistoryPhase.StatusBulletin => direct || site is { Function: "SEASONAL", Line: 104 } ||
+                site is { Function: "AFFAIR_DISCLOSURE" } && DisplayInvocation(wait)?.ParentId == id,
+            HistoryPhase.Activity => direct,
+            HistoryPhase.Skill => bound &&
+                (id == wait && meter is not null ||
+                 site is { File: "N01-430.ir39", Function: "QOL_PRINTBAR", Line: 45 } &&
+                 _noticeLines.GetValueOrDefault(sequence + 1).Bar is not null),
+            // ReviewedStep's original two print sequences precede a question
+            // or the morning summary. Neither sequence includes the question.
+            HistoryPhase.None => id == wait && site is ({ Function: "NEWGAME_VERUP", Line: 191 or 192 } or
+                { Function: "SHOW_CHARISMA", Line: 355 or 356 or 357 }),
+            _ => false
+        };
+    }
 
     private sealed partial class ScrollView
     {
@@ -417,8 +511,14 @@ public partial class NextWorkbench
                     open.Source == prior.Source && action.Source == prior.Source ? prior : null;
             }
 
+            // The reviewed battle entry can also be a native integer button.
+            // Require the same local choice and receipt checks as a typed command.
+            bool buttonRoll = before.InputType == "IntButton" &&
+                _owner._reviewedDisplayStep is { Phase: HistoryPhase.Dice, EchoSequence: >= 0 } roll &&
+                ReferenceEquals(roll.Previous, before) && ReferenceEquals(roll.Frame, after) &&
+                _owner._answeredSequence == roll.EchoSequence;
             if (_owner._submittedRevision != before.Revision ||
-                before.InputType is not ("IntValue" or "StrValue") || value.Length == 0 || AtlasMenu(before) ||
+                (!buttonRoll && before.InputType is not ("IntValue" or "StrValue")) || value.Length == 0 || AtlasMenu(before) ||
                 before.Choices.Where(c => c.Value == value).Take(2).ToArray() is not
                     [{ Source: { Line: > 0 } option } chosen] || ReferenceEquals(InventoryEdge(before), chosen) ||
                 !ScrollOptionAllowed(before, chosen))
@@ -495,20 +595,46 @@ public partial class NextWorkbench
                     Passage.Text != _original)) return;
 
             long start = Math.Max(_owner._historyThrough, _owner._scrollStart);
-            if (_original.Length == 0 && !_confirm.IsVisibleInTree() && !_interactionPrompt.IsVisibleInTree()) return;
-            _owner._historyThrough = _owner._scrollThrough;
-            _owner._historyIndexed = true;
+            // A short report may already have yielded its card to the next draw.
+            // In that case only its proven output, never hidden story text, is eligible.
+            bool reportsOnly = _original.Length == 0 && !_confirm.IsVisibleInTree() && !_interactionPrompt.IsVisibleInTree();
+            bool projected = _owner._scrollNotice.Length > 0 && ReferenceEquals(_owner._displayEvidenceState?.State, _frame);
+            if (reportsOnly && !projected) return;
             // The screen has already applied remove/trim/clear. Freeze only surviving
             // physical lines of this presentation, never earlier rows in the viewport.
             var lines = new List<long>();
+            HashSet<long>? reports = null;
+            // Screen wrapping can split a single print. Admit all its physical
+            // parts together or none, including when trim removed its head.
+            int tail = -1;
             for (var node = _owner._screen.Last; node is not null && node.Value.Sequence > start; node = node.Previous)
-                lines.Add(node.Value.Sequence);
+            {
+                var row = node.Value;
+                lines.Add(row.Sequence);
+                if (!projected || !_owner.HistoryReportRow(_frame, row))
+                {
+                    tail = -1;
+                    continue;
+                }
+                var shape = _owner._noticeLines[row.Sequence].Shape!;
+                if (shape.IsLineEnd) tail = lines.Count - 1;
+                if (!shape.IsLogicalLine || tail < 0) continue;
+                for (int i = tail; i < lines.Count; i++) (reports ??= []).Add(lines[i]);
+                tail = -1;
+            }
+            if (reportsOnly)
+            {
+                if (reports is null) return;
+                lines.RemoveAll(seq => !reports.Contains(seq));
+            }
+            _owner._historyThrough = _owner._scrollThrough;
+            _owner._historyIndexed = true;
             if (lines.Count == 0) return;
             lines.Reverse();
             _owner._historyTurns.Add(new(lines.ToArray(), _owner._historyAction,
                 _frame is { InputType: "EnterKey" or "AnyKey", Choices.IsEmpty: true } ? _owner._historyInvocation : null,
                 _owner._historyAnswer?.Answer,
-                _frame.LoadEpoch, _frame.Region?.People.Select(p => (p.Number, p.Name)).ToArray() ?? []));
+                _frame.LoadEpoch, _frame.Region?.People.Select(p => (p.Number, p.Name)).ToArray() ?? [], reports));
         }
     }
 
@@ -640,8 +766,11 @@ public partial class NextWorkbench
                 }
             }
 
+            NativeEvent? subject = null;
             void ReadLine(NativeEvent entry)
             {
+                var previous = subject;
+                subject = null;
                 if (entry.Kind != "append" || entry.Line is not { PlainText: true } line ||
                     entry.Source is not { File.Length: > 0, Line: > 0, Function.Length: > 0 } source ||
                     entry.MenuBreaks is not null || MapOutput(source.Function) ||
@@ -692,7 +821,37 @@ public partial class NextWorkbench
                             Add(entry, null, span);
                         else Flush();
                     }
+                    // StatusBulletin has already proved closure by the actual
+                    // arrival WAIT or the following interlude, even across rows.
+                    if (lead == 0 && end == entry.Text.Length && turn.Wait is not null &&
+                        turn.Reports?.Contains(entry.Sequence) == true)
+                        foreach (var part in spans) Add(entry, null, part);
                     if (end != entry.Text.Length) Flush();
+                    return;
+                }
+
+                if (turn.Reports?.Contains(entry.Sequence) == true && entry.Kojo is null &&
+                    line.Reviewed is null && (line.CommandRequest is null || line.CommandRequest == turn.Action?.Request))
+                {
+                    // A name alone is not an event. Keep it in the same paragraph
+                    // as its first surviving change, never across an intervening row.
+                    if (source is { File: "N01-1190.ir39", Function: "SOURCE_CHECK", Line: 981 })
+                    {
+                        if (line.IsLogicalLine && line.IsLineEnd) subject = entry;
+                        return;
+                    }
+                    if (line.IsLogicalLine && source.Line == 986 && previous is
+                        { Source: { } title, Line: { } head, PresentationCall: { } printed } &&
+                        source == (title with { Line = 986 }) && head.LineNo + 1 == line.LineNo &&
+                        printed.Id == entry.PresentationCall?.Id)
+                    {
+                        Add(previous, null, null);
+                        body.Append('\n');
+                    }
+                    // Reuse the same typed skill caption as the live report.
+                    if (entry.PresentationCall?.SkillBar is { } meter)
+                        Add(entry with { Text = meter.Caption }, null, null);
+                    else Add(entry, null, null);
                     return;
                 }
 
