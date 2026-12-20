@@ -165,7 +165,9 @@ public partial class NextWorkbench
             }
             else if (!_owner._noticeSystemPage || review.Phase != NativeDisplayContinuation.Report.None &&
                 review.ParentForSuccessor != _owner._waitExecution) return;
-            if (review.Phase == NativeDisplayContinuation.Report.StageEntry &&
+            bool openingRoll = review.Phase == NativeDisplayContinuation.Report.Dice && review.EchoSequence >= 0;
+            if (openingRoll && _question is not null) return;
+            if ((review.Phase == NativeDisplayContinuation.Report.StageEntry || openingRoll) &&
                 (!ReferenceEquals(prior, _question) && (_question is not null || !Menu || !DedicatedMenu(prior) ||
                      AtlasMenu(prior)) || _owner._answeredSequence != review.EchoSequence ||
                  _submittedChoice is not { Command: { } selected } answer || !ReferenceEquals(answer.Frame, prior) ||

@@ -26,17 +26,24 @@ internal sealed partial class EmueraConsole
     // Owner only. Take a fresh witness at creation, never reconstruct an
     // implicit pause from the opcode visible at the later Publish call.
     private NativeDisplayBarrier? _nextBarrier;
+    private (Guid Session, long After, NativePrintCall Print)? _printCall;
 
     private void NextMarkScriptWait(InputRequest req)
     {
         _nextBarrier = null;
+        var print = _printCall;
+        _printCall = null;
         if (!NextBridge.IsOwnerThread || !NextBridge.IsRecording || NextBridge.Journal is not { } journal ||
             GlobalStatic.Process?.State is not { CurrentContext: { } ctx,
                 CurrentLine: InstructionLine { IsError: false, Function.Name: "WAIT",
                     ParentLabelLine: { } function, Position: { } pos } } ||
             !ReferenceEquals(ctx.Function, function)) return;
         _nextBarrier = new(req.ID, NextBridge.OutputStart, journal.Count, "script-wait",
-            new(pos.Filename ?? "", pos.LineNo, function.LabelName ?? ""), NextBridge.LastWriter);
+            new(pos.Filename ?? "", pos.LineNo, function.LabelName ?? ""), NextBridge.LastWriter)
+        {
+            PrintCall = print is { } witness && witness.Session == journal.SessionId &&
+                witness.After == NextBridge.OutputStart ? witness.Print : null
+        };
     }
 
     internal void NextMarkActionEnd()
@@ -100,6 +107,16 @@ internal sealed partial class EmueraConsole
             code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
             code?.ParentLabelLine?.LabelName ?? ""), kojo: NativeKojo.Mutation(kind), spans: spans, line: line,
             menuBreaks: menuBreaks, skillBar: skillBar);
+        // WAIT can be in the caller after the child has already returned.
+        // Capture only the direct call site of the actual native newline.
+        if (kind == "append" && code is InstructionLine { IsError: false, Function.Name: "PRINTL",
+                ParentLabelLine: { LabelName: "DICE_PRINT" or "SOURCE_ABLUP" } printer } &&
+            GlobalStatic.Process?.State?.NextRegionCalls is { Count: >= 2 } stack &&
+            ReferenceEquals(stack[^1].CurrentLabel, printer) &&
+            stack[^1].ReturnAddress is { Position: { } pos, ParentLabelLine: { } caller } &&
+            ReferenceEquals(stack[^2].CurrentLabel, caller) && NextBridge.Journal is { } journal)
+            _printCall = (journal.SessionId, NextBridge.OutputStart,
+                new(journal.Count, new(pos.Filename ?? "", pos.LineNo, caller.LabelName ?? "")));
     }
 
     private void NextRecordLine(ConsoleDisplayLine line)

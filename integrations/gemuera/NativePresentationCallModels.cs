@@ -16,7 +16,13 @@ namespace EraTW.Next.GEmuera
     // Observation only. Through seals the output at the point of suspension,
     // even if a new callback is already on the stack when the frame is captured.
     internal sealed record NativeDisplayBarrier(long Request, long After, long Through, string Origin,
-        NativeSource? Site, long? LastWriter);
+        NativeSource? Site, long? LastWriter)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public NativePrintCall? PrintCall { get; init; }
+    }
+    // Caller of the indicated append, sampled before the printer returns.
+    internal sealed record NativePrintCall(long Sequence, NativeSource Caller);
     // The exact COLOR_BAR increment and span, or displayed cells explicitly labelled as such.
     internal sealed record NativeSkillBar(string Original, string Caption, long Current, long Maximum);
     internal sealed record NativePresentationCall(long LoadEpoch, long Id,

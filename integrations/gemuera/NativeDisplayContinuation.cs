@@ -680,11 +680,11 @@ internal static class NativeDisplayContinuation
         lookup(movement)?.Entry == new NativeSource("N01-258.ir39", 7, "CHARA_MOVEMENT") &&
         lookup(root)?.Entry is { Function: "SHOW_STATUS" };
 
-    private static bool ReportRow(NativeEvent row, long writer, long load, NativeSource at) =>
+    private static bool ReportRow(NativeEvent row, long writer, long load, NativeSource at, long? command = null) =>
         row.Kind == "append" && row.Source == at && row.PresentationCall is { } call &&
         call.Id == writer && call.LoadEpoch == load && row.Kojo is null &&
         row.KojoSpans is not { IsDefaultOrEmpty: false } &&
-        row.Line is { PlainText: true, Reviewed: null, CommandRequest: null };
+        row.Line is { PlainText: true, Reviewed: null } line && line.CommandRequest == command;
 
     private static bool TimezoneRoute(long clock, long root, Func<long, NativePresentationInvocation?> lookup) =>
         lookup(clock) is { ParentId: long owner, Entry: { File: "N01-2948.ir39",
@@ -707,27 +707,117 @@ internal static class NativeDisplayContinuation
     private static bool WeatherText(IReadOnlyList<NativeEvent> rows, int first, long writer, long load, NativeSource stop) =>
         DirectPrints(rows, first, writer, load, stop, stop.Line);
 
-    // Only the suspended printer may own this run. A wrapped line is one
-    // logical print. Neither another invocation nor a preceding speaker can
-    // contribute text under the last writer's identity.
+    // A flush can wrap across several physical rows. Every part must come
+    // from the same invocation, at the same instruction and in this load.
+    private static bool ReadPrint(IReadOnlyList<NativeEvent> rows, ref int i, long writer, long load,
+        NativeSource site, long? command, out bool visible)
+    {
+        visible = false;
+        int start = i;
+        while (i < rows.Count)
+        {
+            var row = rows[i];
+            if (!ReportRow(row, writer, load, site, command) || row.Line is not { } line ||
+                line.IsLogicalLine != (i == start)) return false;
+            visible |= !string.IsNullOrWhiteSpace(row.Text);
+            ++i;
+            if (line.IsLineEnd) return true;
+        }
+        return false;
+    }
+
     private static bool DirectPrints(IReadOnlyList<NativeEvent> rows, int first, long writer, long load,
         NativeSource stop, params int[] sites)
     {
         int i = first;
         foreach (int site in sites)
-        {
-            int start = i;
-            bool visible = false;
-            do
-            {
-                if (i >= rows.Count || !ReportRow(rows[i], writer, load, stop with { Line = site }) ||
-                    rows[i].Line is not { } line || line.IsLogicalLine != (i == start)) return false;
-                visible |= !string.IsNullOrWhiteSpace(rows[i++].Text);
-                if (line.IsLineEnd) break;
-            } while (true);
-            if (site == stop.Line && !visible) return false;
-        }
+            if (!ReadPrint(rows, ref i, writer, load, stop with { Line = site }, null, out bool visible) ||
+                site == stop.Line && !visible) return false;
         return i == rows.Count;
+    }
+
+    // Frozen IR: only these immediate ABL/TALENT increment -> format -> newline
+    // -> WAIT runs. This identifies the printed report, not an actor or a
+    // measured attribute delta. The two entry points are separate executions.
+    private static bool AbilityReport(NativePresentationInvocation wait, long root, NativeSource stop,
+        NativePrintCall print, long load, IReadOnlyList<NativeEvent> rows,
+        Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (stop is not { File: "N01-1202.ir39", Function: "SOURCE_ABLUP",
+                Line: 6 or 14 or 23 or 31 or 41 or 53 or 61 or 103 or 112 or 121 or 132 or 148 or 168 or 186 or 201 or 221 } ||
+            wait.Entry != (stop with { Line = 1 }) || wait.ParentId != root ||
+            lookup(root) is not { Entry: { } parent } owner || print.Sequence != rows[^1].Sequence)
+            return false;
+        bool training = owner.SourceCheck && parent is { File: "N01-1190.ir39", Function: "SOURCE_CHECK", Line: 1 } &&
+            print.Caller == (parent with { Line = 675 });
+        bool overnight = parent is { File: "N01-432.ir39", Function: "EVENTEND", Line: 4 } &&
+            print.Caller == (parent with { Line = 468 });
+        return (training || overnight) && DirectPrints(rows, 0, wait.Id, load, stop, stop.Line);
+    }
+
+    // The battle also calls this printer at 313 and 428. The child definition
+    // alone cannot distinguish those calls from the two adjacent report fences.
+    private static bool DiceReport(NativeEvent previous, NativeFrame frame, NativePresentationInvocation wait,
+        long root, NativeSource stop, NativePrintCall print, IReadOnlyList<NativeEvent> rows,
+        Func<long, NativePresentationInvocation?> lookup, out long echo)
+    {
+        echo = -1;
+        if (stop is not { File: "N01-1015.ir39", Function: "DANMAKU_BATTLE", Line: 299 or 358 } ||
+            wait.Entry != (stop with { Line = 89 }) || print.Caller != (stop with { Line = stop.Line - 1 }) ||
+            wait.ParentId is not long caller || lookup(caller)?.Entry is not
+                ({ File: "N01-445.ir39", Function: "GO_OUT_EV1", Line: 26 } or
+                 { File: "N01-857.ir39", Line: 53 } or { File: "N01-1005.ir39", Function: "COM480", Line: 5 }) ||
+            previous.State is not { TimeoutMs: <= 0, AuthorShowsTimer: false, InputActor.Kind: "player" } prior ||
+            frame.Receipt is not { Value: { } value } || rows.Count < 2) return false;
+
+        int i = 0;
+        if (value.Length > 0)
+        {
+            // Only a real command can open a roll. UI binding checks the
+            // original local choice object and this exact hidden echo.
+            if (stop.Line != 299 || prior.InputType is not ("IntValue" or "IntButton") ||
+                !Settled(prior, frame, value) || prior.Choices.IsDefaultOrEmpty ||
+                prior.Choices.Count(c => c.Value == value) != 1 ||
+                !prior.Choices.Any(c => c.Value == value && c.Source is { Function: "SHOW_USERCOM" } src &&
+                    NativeRegion.Resolve(src)?.Revision == Pack) ||
+                frame.Region?.Action is not { } opened || opened.RequestId != prior.RequestId ||
+                opened.Function != "COM" + value || rows[0] is not { Kind: "append", PresentationCall: null,
+                    Source: null or { File: "", Line: <= 0 }, Kojo: null, Line: { PlainText: true, Reviewed: null } } answer ||
+                answer.Sequence != previous.Sequence + 1 || answer.Text != value ||
+                answer.KojoSpans is { IsDefaultOrEmpty: false }) return false;
+            echo = answer.Sequence;
+            ++i;
+        }
+        else if (!Continues(prior, frame) || prior.InputType is not ("EnterKey" or "AnyKey") ||
+            prior.Choices is not { IsDefault: false, IsEmpty: true }) return false;
+
+        if (rows[i].PresentationCall is not { } child || child.Id <= wait.Id ||
+            lookup(child.Id) is not { ParentId: long parent, Entry: { File: "N01-1015.ir39",
+                Function: "DICE_PRINT", Line: 565 } printer } || parent != wait.Id) return false;
+        if (WaitSource(prior) == stop && (previous.PresentationCall is not { Barrier.Site: { } old } before ||
+            old != stop || before.Id != wait.Id || before.LoadEpoch != frame.LoadEpoch ||
+            child.NewInvocations?.Any(c => c.Id == child.Id) != true)) return false;
+
+        long? command = rows[i].Line?.CommandRequest;
+        if (command is not null || echo >= 0)
+        {
+            if (frame.Region?.Action is not { After: null, Source.Revision: Pack } action ||
+                command != action.RequestId || action.Source.Function != action.Function ||
+                lookup(root)?.Entry != new NativeSource(action.Source.File, action.Source.Line, action.Function))
+                return false;
+        }
+        bool dice = false;
+        while (i < rows.Count && rows[i].PresentationCall?.Id == child.Id)
+        {
+            if (rows[i].Source is not { Line: 590 or 609 or 620 } flush ||
+                !ReadPrint(rows, ref i, child.Id, frame.LoadEpoch, printer with { Line = flush.Line },
+                    command, out bool ink)) return false;
+            dice |= ink;
+        }
+        // LastWriter tracks ink, not blank lines. Even a blank ending
+        // must be a complete print at the parent's actual WAIT site.
+        return dice && rows[i - 1].Sequence == print.Sequence &&
+            ReadPrint(rows, ref i, wait.Id, frame.LoadEpoch, stop, command, out _) && i == rows.Count;
     }
 
     // A returned ASK helper can start a separate calendar report. StageEntry
@@ -978,6 +1068,21 @@ internal static class NativeDisplayContinuation
                     e.PresentationCall?.Id == call.Id && e.Source is { Line: 298 or 299 } site &&
                     site.File == dice.File && site.Function == dice.Function))
                 return new(frame, previous, root, null, null, false, Report.Dice, call.Id);
+            if (barrier is { Site: { } siteAtWait, PrintCall: { } dispatch } &&
+                dispatch.Sequence > barrier.After && dispatch.Sequence <= barrier.Through && between.Count > 0 &&
+                previous.DecisionId is { Length: > 0 } && frame.Revision > previous.Revision &&
+                frame.Receipt?.IntentId != previous.Receipt?.IntentId &&
+                frame.Primitive is null && frame.ButtonSurface is null)
+            {
+                if (DiceReport(previousState, frame, current, root, siteAtWait, dispatch, between, invocation, out long echo))
+                    return new(frame, previous, root, null, null, false, Report.Dice, call.Id, echo);
+                if (barrier.LastWriter == call.Id && Continues(previous, frame) &&
+                    previous is { TimeoutMs: <= 0, AuthorShowsTimer: false, InputType: "EnterKey" or "AnyKey",
+                        Choices: { IsDefault: false, IsEmpty: true }, InputActor.Kind: "player" } &&
+                    WaitSource(previous) != siteAtWait &&
+                    AbilityReport(current, root, siteAtWait, dispatch, frame.LoadEpoch, between, invocation))
+                    return new(frame, previous, root, null, null, false, Report.SystemReport, call.Id);
+            }
             if (barrier.Site is { } print && barrier.LastWriter == call.Id)
             {
                 var direct = DirectReport(previousState, frame, current, root, print, between, invocation);
