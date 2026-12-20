@@ -1093,7 +1093,7 @@ public partial class NextWorkbench
                 _native.IsVisibleInTree() && _native.HasFocus() && !summary!.Visible &&
                 FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
                 "A rejected dialogue must remain in the unchanged native wait without a fabricated journal entry.");
-            AssertNative(_inlineNativeNotice.Text.Contains("原生未执行对话", StringComparison.Ordinal),
+            AssertNative(_inlineNativeNotice.Text.Contains("对话未开始", StringComparison.Ordinal),
                 "The inline original surface did not explain the observed dialogue refusal.");
             for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(NextBridge.Latest?.RequestId == refusedTalk.RequestId &&

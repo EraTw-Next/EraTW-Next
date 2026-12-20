@@ -287,12 +287,12 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(refused);
         AssertNative(refused.Receipt is { Outcome: "stale-before-consumption", Value: "22" } &&
             refused.Region?.Current == map.Region.Current && refused.Region?.Movement?.Progress != "in-progress" &&
-            _native.IsVisibleInTree() && _inlineNativeNotice.Text.Contains("原生未执行", StringComparison.Ordinal),
+            _native.IsVisibleInTree() && _inlineNativeNotice.Text.Contains("出发未开始", StringComparison.Ordinal),
             "An actual stale native exit did not explain why no movement began.");
         var refreshed = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
             f.RequestId != refused.RequestId && f.Receipt?.IntentId == intent);
         await WaitForPresentationAsync(refreshed);
-        AssertNative(_inlineNativeNotice.Text.Contains("原生未执行", StringComparison.Ordinal) &&
+        AssertNative(_inlineNativeNotice.Text.Contains("出发未开始", StringComparison.Ordinal) &&
             refreshed.Receipt?.IntentId == intent && refreshed.Region?.Current == refused.Region?.Current,
             "A timed redraw erased the refusal or retried the route.");
 
@@ -301,7 +301,7 @@ public partial class NextWorkbench
         var back = await WaitFor(f => f.SessionId == session && f.FunctionName == "MENU" &&
             f.RequestId >= 0 && f.Receipt is { Value: "100", Outcome: "handled" });
         await WaitForPresentationAsync(back);
-        AssertNative(!_inlineNativeNotice.Text.Contains("原生未执行", StringComparison.Ordinal),
+        AssertNative(!_inlineNativeNotice.Text.Contains("出发未开始", StringComparison.Ordinal),
             "An unrelated native choice carried a stale exit message.");
         PressW1Button(W1Button("InlineNativeToggle"));
         PressW1Button(W1Button("WorldBack"));
@@ -505,8 +505,8 @@ public partial class NextWorkbench
             for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(_inlineNativeNotice.IsVisibleInTree() &&
                 _inlineNativeNotice.Text.Contains("当前位置：Lantern room", StringComparison.Ordinal) &&
-                _inlineNativeNotice.Text.Contains($"已观察 {exitCount} 个原生出口选项", StringComparison.Ordinal) &&
-                _inlineNativeNotice.Text.Contains("同值选项请在原生区区分", StringComparison.Ordinal) &&
+                _inlineNativeNotice.Text.Contains($"当前有 {exitCount} 个出口选项", StringComparison.Ordinal) &&
+                _inlineNativeNotice.Text.Contains("部分路线无法在地图区分，请在场景中选择", StringComparison.Ordinal) &&
                 !_inlineNativeNotice.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
                 _readingRail.GetGlobalRect().Grow(1).Encloses(_inlineNativeNotice.GetGlobalRect()) &&
                 _native.HasFocus() && !_native.InputSuspended &&
@@ -528,7 +528,7 @@ public partial class NextWorkbench
         AssertNative(_native.IsVisibleInTree() && denied.Region?.Current?.Room == 53 &&
             denied.Region.Movement is null && denied.Region.Gates.Any(g => g.Kind == "MAP_CAN_MOVE" && g.Result == 0),
             "The real original gate denial did not preserve the location and original input surface.");
-        AssertNative(!_inlineNativeNotice.Text.Contains("原生出口选项", StringComparison.Ordinal),
+        AssertNative(!_inlineNativeNotice.Text.Contains("个出口选项", StringComparison.Ordinal),
             "The native refusal wait retained the previous map menu context.");
         EmueraThread.instance.Input("0", true);
         var backMenu = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
@@ -571,7 +571,7 @@ public partial class NextWorkbench
         PressW1Button(W1Button("InlineNativeToggle"));
         AssertNative(_worldAtlas is { Visible: true } && !W1Button("ConfirmWorldExit").IsVisibleInTree() &&
             _worldStatus.Text.Contains("当前位置：Lantern room", StringComparison.Ordinal) &&
-            _worldStatus.Text.Contains("重新选路", StringComparison.Ordinal) &&
+            _worldStatus.Text.Contains("重新选择路线", StringComparison.Ordinal) &&
             !_worldStatus.Text.Contains("Riverside", StringComparison.Ordinal) &&
             NextBridge.Latest?.RequestId == stopped.RequestId && _worldHeading.HasFocus(),
             "Interrupted atlas did not show the observed place with a safe route back to the original menu.");
