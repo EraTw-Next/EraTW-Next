@@ -451,18 +451,23 @@ public partial class NextWorkbench
             var sideEntry = FindChild("AtlasOpenOriginalMenu", true, false) as Button;
             AssertNative(untouched.Region?.Candidates.All(c => c.Kind != "exit") == true &&
                 guide is not null && sideEntry is not null && guide.IsVisibleInTree() &&
-                guide.Text.Contains("还没有观察到出口", StringComparison.Ordinal) &&
+                guide.Text.Contains("没有已确认的出口", StringComparison.Ordinal) &&
+                sideEntry.IsVisibleInTree() && !sideEntry.Disabled && sideEntry.Text == "返回当前游戏" &&
                 _worldScroll.GetGlobalRect().Grow(1).Encloses(sideEntry.GetGlobalRect()) &&
                 !_depart.IsVisibleInTree(), $"Map with an observed position but no exit candidates gave no honest way forward at {size}: " +
                 $"side {sideEntry?.GetGlobalRect()}, scroll {_worldScroll.GetGlobalRect()}, guide={guide?.Text}, " +
                 $"exitCandidates={untouched.Region?.Candidates.Count(c => c.Kind == "exit")}, depart={_depart.IsVisibleInTree()}.");
             PressW1Button(sideEntry!);
-            AssertNative(_native.HasFocus() && NextBridge.Latest?.RequestId == untouched.RequestId &&
+            AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() && !NativeSurfaceActive &&
+                _worldOpen.HasFocus() && NextBridge.Latest?.SessionId == untouched.SessionId &&
+                NextBridge.Latest?.RequestId == untouched.RequestId &&
                 NextBridge.Latest?.DecisionId == untouched.DecisionId && NextBridge.Latest?.Receipt == untouched.Receipt,
-                "Opening the contextual native entry submitted a game action.");
-            PressW1Button(W1Button("InlineNativeToggle"));
-            AssertNative(sideEntry!.HasFocus() && NextBridge.Latest?.Receipt == untouched.Receipt,
-                "The same unchanged original wait lost the contextual entry focus.");
+                "Returning from unavailable map exits must leave the same native wait on modern reading.");
+            PressW1Button(W1Button("WorldOpen"));
+            AssertNative(_worldPage == WorldPage.Atlas && _worldHeading.HasFocus() &&
+                NextBridge.Latest?.RequestId == untouched.RequestId && NextBridge.Latest?.DecisionId == untouched.DecisionId &&
+                NextBridge.Latest?.Receipt == untouched.Receipt,
+                "Reopening the atlas lost the same unchanged wait or the modern focus.");
             var links = FindChild("AtlasPeopleEntries", true, false)?.GetChildren().OfType<Button>()
                 .Where(link => link.IsVisibleInTree()).Select(link => link.Text).ToArray() ?? [];
             AssertNative(peoplePeek is { MouseFilter: MouseFilterEnum.Ignore, ClipText: true } &&
@@ -480,7 +485,7 @@ public partial class NextWorkbench
             "Opening the full original roster kept the map preview or consumed a choice.");
         PressW1Button(W1Button("WorldBack"));
         GD.Print("ERATW_W1_ATLAS_ROSTER:PASS originalNames=true unseenHidden=true twoSizes=true sameWait=true fullRoster=true");
-        GD.Print("ERATW_W1_ROUTE_PANEL:PASS observedLocation=true candidatesUnknown=true nativeEntry=true noInput=true twoSizes=true");
+        GD.Print("ERATW_W1_ROUTE_PANEL:PASS observedLocation=true candidatesUnknown=true returnToGame=true noInput=true twoSizes=true");
         PressW1Button(originalEntry);
         PressW1Button(W1Button("InlineNativeToggle"));
         AssertNative(_worldPage == WorldPage.Atlas && originalEntry.HasFocus() &&
