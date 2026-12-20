@@ -15,6 +15,10 @@ internal static class NativeDisplayContinuation
         NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0,
         long EchoSequence = -1, NativeFrame? PauseOrigin = null)
     {
+        internal (long Loop, long Producer, long First, long Last)? EnvironmentPage { get; init; }
+        internal bool IsEnvironmentOutput(NativeEvent row) => EnvironmentPage is { } page &&
+            row.SessionId == Frame.SessionId && row.Sequence >= page.First && row.Sequence <= page.Last &&
+            row.PresentationCall?.Id == OutputOwner && !string.IsNullOrWhiteSpace(row.Text);
         internal long[]? BattleRows { get; init; }
         internal bool IsBattleOutput(NativeEvent row) => row.SessionId == Frame.SessionId &&
             Phase == Report.Battle && BattleRows?.Contains(row.Sequence) == true;
@@ -461,6 +465,93 @@ internal static class NativeDisplayContinuation
         return last == wait.Id && !pending.HasValue;
     }
 
+    private static readonly NativeSource MovementLoop = new("N01-258.ir39", 7, "CHARA_MOVEMENT");
+    private static readonly NativeSource EnvironmentBase = new("N01-253.ir39", 1, "BASE自然変動");
+
+    // This is continuity evidence only. The command has already returned.
+    private static bool SameMovementAction(NativeFrame prior, NativeFrame next) =>
+        prior.Region?.Action is { RequestId: >= 0, Source.Revision: Pack } old &&
+        next.Region?.Action is { After: not null, FollowingRequestId: null } action &&
+        action.RequestId == old.RequestId && action.Function == old.Function && action.Source == old.Source;
+
+    // The player may have finished reading an encounter immediately before
+    // EVENTCOMEND. Only this fresh movement bulletin can use that handoff.
+    // The retained receipt settled the reading, never the timer itself.
+    private static bool MovementPause(NativeEvent? origin, NativeEvent transition, NativeFrame next,
+        long root, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (origin?.State is not { } submitted || !SameMovementAction(submitted, next) ||
+            transition.State is not { InputType: "EnterKey", TimeoutMs: 100, SourceFile: "N01-438.ir39",
+                FunctionName: "EVENTCOMEND", SourceLine: 451 } pause ||
+            !TimedTransition(transition) || !SameMovementAction(pause, next)) return false;
+        if (AfterPause(origin, transition, next, root, lookup)) return true;
+        return origin is { State: { InputType: "EnterKey", TimeoutMs: <= 0, AuthorShowsTimer: false,
+                DecisionId.Length: > 0, InputActor.Kind: "player", Choices.IsEmpty: true } read,
+                PresentationCall: { } source } && source.LoadEpoch == read.LoadEpoch &&
+            Continues(read, pause) && pause.Revision > read.Revision &&
+            pause.Receipt is { } ack && ack.IntentId != read.Receipt?.IntentId &&
+            transition.PresentationCall is { } timer && ExecutionRoot(source.Id, lookup) is long earlier &&
+            earlier < timer.Id && timer.Id < root && ExecutionRoot(timer.Id, lookup) == timer.Id &&
+            lookup(timer.Id)?.Entry == (WaitSource(pause) with { Line = 8 }) &&
+            pause.SessionId == next.SessionId && pause.LoadEpoch == next.LoadEpoch &&
+            pause.ContentEpoch == next.ContentEpoch && pause.RequestId < next.RequestId &&
+            pause.Revision < next.Revision && next.Receipt is { } carried &&
+            (carried with { Before = null, After = null }) == (ack with { Before = null, After = null });
+    }
+
+    private static bool MovementProgress(Step prior, NativeFrame frame, long root) =>
+        prior.ParentForSuccessor == root && SameMovementAction(prior.Frame, frame) &&
+        frame.Revision > prior.Frame.Revision && Continues(prior.Frame, frame) &&
+        frame.Receipt?.IntentId != prior.Frame.Receipt?.IntentId;
+
+    private static Step? EnvironmentReport(NativeEvent? origin, NativeEvent previous, NativeFrame frame,
+        NativePresentationInvocation wait, long root, NativeDisplayBarrier barrier, IReadOnlyList<NativeEvent> rows,
+        Func<long, NativePresentationInvocation?> lookup, Step? prior)
+    {
+        if (previous.State is not { } before || barrier.Site is not { } stop || barrier.LastWriter != wait.Id ||
+            rows.Count == 0 || lookup(root)?.Entry != Status || frame.ButtonSurface is not null ||
+            frame.Primitive is not null) return null;
+        long producer = wait.Id;
+        if (wait.Entry == ColorReport)
+        {
+            if (stop != (ColorReport with { Line = 77 }) || wait.ParentId is not long caller ||
+                barrier.ReportCaller is not { Line: 341 or 345 or 348 or 356 or 376 or 378 } site ||
+                site != (EnvironmentBase with { Line = site.Line })) return null;
+            producer = caller;
+        }
+        else if (stop.Line is not (231 or 235 or 239 or 243 or 249 or 252 or 257 or 261) ||
+            stop != (EnvironmentBase with { Line = stop.Line })) return null;
+        if (lookup(producer) is not { ParentId: long wrapper, Entry: { } definition } || definition != EnvironmentBase ||
+            lookup(wrapper) is not { ParentId: long loop, Entry: { File: "N01-260.ir39", Line: 18 } } ||
+            lookup(loop) is not { ParentId: long clock, Entry: { } movement } || movement != MovementLoop ||
+            lookup(clock) is not { ParentId: long status, Entry: { File: "N01-1077.ir39",
+                Function: "INFO_TIME_PASSING", Line: 876 } } || status != root) return null;
+
+        int first = 0;
+        NativeFrame? pauseOrigin = null;
+        if (rows[0].PresentationCall?.Id == loop)
+        {
+            // The indicator wraps into two physical rows. Both may be marked
+            // line-end. Neither is part of the report or a new input.
+            var header = MovementLoop with { Line = 9 };
+            if (rows.Count < 3 || !ReportRow(rows[0], loop, frame.LoadEpoch, header) ||
+                !ReportRow(rows[1], loop, frame.LoadEpoch, header) ||
+                !string.IsNullOrWhiteSpace(rows[0].Text) || string.IsNullOrWhiteSpace(rows[1].Text) ||
+                !MovementPause(origin, previous, frame, root, lookup)) return null;
+            first = 2;
+            pauseOrigin = origin!.State;
+        }
+        else if (prior is not { Phase: Report.StatusBulletin, EnvironmentPage: { } page } ||
+            !ReferenceEquals(prior.Frame, before) || page.Loop != loop || page.Producer != producer ||
+            !MovementProgress(prior, frame, root) || wait.Id <= prior.OutputOwner) return null;
+
+        if (!DirectPrints(rows, first, wait.Id, frame.LoadEpoch, stop, stop.Line)) return null;
+        return new(frame, before, root, null, null, false, Report.StatusBulletin, wait.Id, PauseOrigin: pauseOrigin)
+        {
+            EnvironmentPage = (loop, producer, rows[first].Sequence, rows[^1].Sequence)
+        };
+    }
+
     // The movement indicator belongs to the enclosing execution. The
     // suspended writer itself must have printed only reviewed narration.
     private static bool NarratedActivity(NativePresentationInvocation wait, long root, NativeFrame frame,
@@ -471,7 +562,18 @@ internal static class NativeDisplayContinuation
             rows[0].PresentationCall is not { } first) return false;
         int header = first.Id == wait.Id ? 0 : 2;
         long movement = first.Id;
-        if (header == 0)
+        if (header == 0 && prior is { Phase: Report.StatusBulletin, EnvironmentPage: { } page })
+        {
+            // The weather printer returned. Only a later sibling in this
+            // exact loop may supply the reviewed movement narration below.
+            if (!MovementProgress(prior, frame, root) || frame.SourceLine != 254 ||
+                writer is not { File: "N01-261.ir39", Line: 203 } || wait.ParentId is not long parent ||
+                parent <= prior.OutputOwner || lookup(parent) is not { ParentId: long loop,
+                    Entry: { File: "N01-261.ir39", Line: 15 } } || loop != page.Loop ||
+                rows.Any(r => r.Source?.Line != 216)) return false;
+            movement = loop;
+        }
+        else if (header == 0)
         {
             // The loop prints its heading once. Only the next iteration of
             // this same live loop can reuse the preceding page's provenance.
@@ -1187,6 +1289,10 @@ internal static class NativeDisplayContinuation
                 if (StatusHandoff(previousState, frame, current, root, stageSite, between, invocation, out long priorRoot))
                     return new(frame, previous, root, null, null, false, Report.StatusHandoff, priorRoot);
             }
+            if (current.Entry == EnvironmentBase || current.Entry == ColorReport &&
+                current.ParentId is long producer && invocation(producer)?.Entry == EnvironmentBase)
+                return EnvironmentReport(pauseOrigin, previousState, frame, current, root, barrier, between,
+                    invocation, priorReview);
             if (barrier.Site is not null && barrier.LastWriter == call.Id && Continues(previous, frame) &&
                 NarratedActivity(current, root, frame, between, invocation,
                     ReferenceEquals(priorReview?.Frame, previous) ? priorReview : null))
