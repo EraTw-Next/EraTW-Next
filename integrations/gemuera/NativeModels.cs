@@ -12,12 +12,25 @@ internal sealed record NativeChoice(string Label, string Value)
 }
 // Only the live console can describe how PressEnterKey will handle typed text.
 internal sealed record NativeValueEntry(bool OneInput, bool HasDefault, bool Macros, bool SystemInput);
+// Local UI witnesses only. Opaque identities never enter a journal, save or wire message.
+internal sealed record NativePrimitiveSurface(int Width, int Height, int Background,
+    ImmutableArray<object> Layers, object? HitMap, long HitRevision);
+internal sealed record NativeButtonTarget(object Identity, string Caption, object? Sprite);
+internal sealed record NativeButtonSurface(ImmutableArray<NativeButtonTarget> Targets, bool Pointer);
+internal readonly record struct NativeGesture(int Key, int Data, int X, int Y, int Wheel = 0);
 internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,
     string EngineState, ImmutableArray<string> Lines, ImmutableArray<NativeChoice> Choices,
     bool RequiresLegacy, string SourceFile, int SourceLine, string FunctionName,
     bool Ended = false, string? Error = null, NativeWorld? World = null, NativeInputReceipt? Receipt = null, string? DecisionId = null)
 {
+    internal bool SameInput(NativeFrame other) => !Ended && !other.Ended && Error is null && other.Error is null &&
+        SessionId == other.SessionId && RequestId >= 0 && RequestId == other.RequestId && Revision == other.Revision &&
+        LoadEpoch == other.LoadEpoch && ContentEpoch == other.ContentEpoch && DecisionId == other.DecisionId &&
+        ButtonGeneration == other.ButtonGeneration && InputType == other.InputType && SourceFile == other.SourceFile &&
+        FunctionName == other.FunctionName && SourceLine == other.SourceLine;
+    [JsonIgnore] internal NativePrimitiveSurface? Primitive { get; init; }
+    [JsonIgnore] internal NativeButtonSurface? ButtonSurface { get; init; }
     public NativeRegionFrame? Region { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public KojoState? Kojo { get; init; }

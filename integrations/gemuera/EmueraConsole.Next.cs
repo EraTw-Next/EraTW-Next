@@ -164,6 +164,95 @@ internal sealed partial class EmueraConsole
         return rgb;
     }
 
+    private NativePrimitiveSurface? NextPrimitiveSurface()
+    {
+        if (!IsWaitingPrimitive || ClientWidth <= 0 || ClientHeight <= 0) return null;
+        lock (cbgLock)
+        {
+            var layers = ImmutableArray.CreateBuilder<object>();
+            foreach (var layer in cbgList)
+            {
+                if (layer.zdepth == 0) continue;
+                // Only fixed, immutable images have the same client geometry in both views.
+                if (layer.followScroll || NextSpriteRef.Capture(layer.Img) is null) return null;
+                layers.Add(layer);
+            }
+            if (cbgButtonMap is not null && (!cbgButtonMap.IsCreated || layers.Count == 0)) return null;
+            return new(ClientWidth, ClientHeight, bgColor.ToArgb(), layers.ToImmutable(),
+                cbgButtonMap, cbgButtonMap?.DisplayRevision ?? 0);
+        }
+    }
+
+    // Validate both endpoints against the actual alpha/RGB map. MouseDown itself
+    // remains the only operation that writes the script's bottom-origin result.
+    internal bool NextGestureCurrent(NativeFrame frame, NativeGesture gesture, int startX, int startY)
+    {
+        if (!IsWaitingPrimitive || frame.Primitive is not { } board ||
+            board.Width != ClientWidth || board.Height != ClientHeight) return false;
+        if (gesture.Key != 0) return gesture.Key > 0;
+        bool Inside(int x, int y) => (uint)x < (uint)ClientWidth && (uint)y < (uint)ClientHeight;
+        if (!Inside(gesture.X, gesture.Y) || !Inside(startX, startY)) return false;
+        lock (cbgLock)
+        {
+            if (!ReferenceEquals(cbgButtonMap, board.HitMap) ||
+                !cbgList.Where(l => l.zdepth != 0).SequenceEqual(board.Layers)) return false;
+            if (cbgButtonMap is not { } map) return true;
+            if (!map.IsCreated || map.DisplayRevision != board.HitRevision) return false;
+            int Hit(int x, int y)
+            {
+                y += map.Height - ClientHeight;
+                if ((uint)x >= (uint)map.Width || (uint)y >= (uint)map.Height) return -1;
+                var pixel = map.Bitmap.GetPixel(x, y);
+                return pixel.A == 255 ? pixel.ToArgb() & 0xffffff : -1;
+            }
+            return gesture.Wheel != 0 || Hit(startX, startY) == Hit(gesture.X, gesture.Y);
+        }
+    }
+
+    internal bool NextTargetCurrent(NativeFrame frame, int index)
+    {
+        if (frame.ButtonSurface is not { } surface || (uint)index >= (uint)surface.Targets.Length ||
+            inputReq is null || surface.Pointer != (inputReq.EnablePointerInputMetadata || inputReq.MouseInput))
+            return false;
+        var target = surface.Targets[index];
+        var choice = frame.Choices[index];
+        if (InputType.ToString() != frame.InputType ||
+            InputType == GameProc.InputType.IntButton && (!long.TryParse(choice.Value, out var number) ||
+                !CurrentGenerationButtonAcceptsInt(number)) ||
+            InputType == GameProc.InputType.StrButton && !CurrentGenerationButtonAcceptsString(choice.Value)) return false;
+        lock (displayLineLock)
+            return displayLineList.Any(line => line.Buttons.Any(b => ReferenceEquals(b, target.Identity) &&
+                b.IsButton && b.Generation == LastButtonGeneration && b.NextOrigin == choice.Source &&
+                (b.IsInteger ? b.Input.ToString(CultureInfo.InvariantCulture) : b.Inputs) == choice.Value));
+    }
+
+    private static NativeButtonSurface? NextButtonSurface(List<ConsoleButtonString> buttons,
+        ImmutableArray<NativeChoice>.Builder choices, bool pointer)
+    {
+        var targets = ImmutableArray.CreateBuilder<NativeButtonTarget>(buttons.Count);
+        for (int i = 0; i < buttons.Count; ++i)
+        {
+            var button = buttons[i];
+            var choice = choices[i];
+            if (choice.Source is not { File.Length: > 0, Line: > 0 } || button.NextFragmentGroup is not null ||
+                string.IsNullOrEmpty(choice.Value) || button.StrArray.Any(p => p is not (ConsoleStyledString or ConsoleImagePart)))
+                return null;
+            object? sprite = null;
+            var images = button.StrArray.OfType<ConsoleImagePart>().ToArray();
+            if (images.Length > 0)
+            {
+                if (images is not [var image] || image.NextCaptureImage() is not {
+                    Image: { X: 0, Y: 0 }, Hit: null, Focus: null, Matrix: null,
+                    FlipX: false, FlipY: false, W: > 0, H: > 0 } || !string.IsNullOrEmpty(image.MappingGraphName) ||
+                    !string.IsNullOrEmpty(image.ButtonResourceName)) return null;
+                sprite = image.Image;
+            }
+            string caption = string.IsNullOrWhiteSpace(choice.Label) ? button.Title?.Trim() ?? "" : "";
+            targets.Add(new(button, caption.Any(char.IsLetter) ? caption : "", sprite));
+        }
+        return new(targets.MoveToImmutable(), pointer);
+    }
+
     internal NativeFrame NextCapture(Guid session, long revision)
     {
         var identity = NextIdentity();
@@ -177,7 +266,8 @@ internal sealed partial class EmueraConsole
         Dictionary<object, (int Index, StringBuilder Label)>? continuations = null;
         bool legacy = InputType == GameProc.InputType.PrimitiveMouseKey;
         bool mounted = GameProc.ErbLoader.N01Selected;
-        bool visualTarget = false;
+        bool visualTarget = false, nested = false;
+        List<ConsoleButtonString>? targets = mounted ? new() : null;
         // A nested target is not in the flat Choices projection. Only an active
         // generation can own a click; decorative images on older lines cannot.
         bool NestedTarget(ConsoleDivPart box) => box.Children.Any(row => row.Buttons.Any(child =>
@@ -192,10 +282,12 @@ internal sealed partial class EmueraConsole
                 if (button.StrArray.Any(p => p is not ConsoleStyledString))
                 {
                     legacy = true;
-                    if (mounted && (button.StrArray.OfType<ConsoleDivPart>().Any(NestedTarget) ||
-                        button.IsButton && button.Generation == LastButtonGeneration &&
-                        button.StrArray.Any(p => p is ConsoleImagePart or ConsoleDivPart)))
-                        visualTarget = true;
+                    if (mounted)
+                    {
+                        nested |= button.StrArray.OfType<ConsoleDivPart>().Any(NestedTarget);
+                        visualTarget |= nested || button.IsButton && button.Generation == LastButtonGeneration &&
+                            button.StrArray.Any(p => p is ConsoleImagePart or ConsoleDivPart);
+                    }
                 }
                 if (identity.RequestId < 0 || InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey ||
                     !button.IsButton || button.Generation != LastButtonGeneration) continue;
@@ -220,6 +312,7 @@ internal sealed partial class EmueraConsole
                 }
                 if (rgb is int color)
                     settingColors = (settingColors ?? ImmutableDictionary<int, int>.Empty).Add(choices.Count, color);
+                targets?.Add(button);
                 choices.Add(new NativeChoice(label, value) { Source = button.NextOrigin });
             }
         }
@@ -236,6 +329,12 @@ internal sealed partial class EmueraConsole
             (InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey ||
                 (InputType is GameProc.InputType.IntValue or GameProc.InputType.StrValue) &&
                 choices.Count > 0 && choices.All(choice => !string.IsNullOrWhiteSpace(choice.Label)));
+        bool pointer = inputReq is { EnablePointerInputMetadata: true } or { MouseInput: true };
+        var buttons = identity.RequestId >= 0 && !graphicalInput && !nested && targets is { Count: > 0 } &&
+            InputType is (GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue or
+                GameProc.InputType.IntButton or GameProc.InputType.StrButton) &&
+            (pointer || visualTarget || choices.Any(c => string.IsNullOrWhiteSpace(c.Label)))
+            ? NextButtonSurface(targets, choices, pointer) : null;
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
@@ -243,6 +342,8 @@ internal sealed partial class EmueraConsole
             Error: identity.State == "Error" ? string.Join("\n", text.TakeLast(20)) : null,
             World: NativeObservation.Capture())
         {
+            Primitive = identity.RequestId >= 0 ? NextPrimitiveSurface() : null,
+            ButtonSurface = buttons,
             ButtonGeneration = LastButtonGeneration,
             AcceptedQuestCount = mounted && identity.RequestId >= 0 &&
                 process is not null && process.SystemState != GameProc.SystemStateCode.Openning
@@ -261,8 +362,8 @@ internal sealed partial class EmueraConsole
             WaitCallPath = identity.RequestId >= 0 && NativeCallTrace.Enabled ? process?.CaptureNextWaitCallPath() : null,
             // NeedValue also includes button-only and pointer requests. Neither
             // is permission to feed an arbitrary value to this instruction.
-            ValueEntry = mounted && identity.RequestId >= 0 && !visualTarget && !graphicalInput &&
-                inputReq is { EnablePointerInputMetadata: false, MouseInput: false,
+            ValueEntry = mounted && identity.RequestId >= 0 && !graphicalInput &&
+                (buttons is not null || !visualTarget && !pointer) && inputReq is {
                     InputType: GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue } entry
                 ? new(entry.OneInput, entry.HasDefValue, emuera == null || emuera.InputMacroEnabled, entry.IsSystemInput) : null,
             AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { Timelimit: > 0, DisplayTime: true }

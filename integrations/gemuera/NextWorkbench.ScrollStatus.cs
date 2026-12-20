@@ -501,6 +501,9 @@ public partial class NextWorkbench
             _confirmTitle.GuiInput += PageAnswers;
             GetViewport().SizeChanged += CancelAnswerPress;
             GetWindow().FocusExited += CancelAnswerPress;
+            GetWindow().FocusExited += () => {
+                if (_buttonIntent is { } queued) NextBridge.CancelGesture(queued.Id);
+            };
             _confirm.Hide();
             BuildAiPlanStrip();
         }
@@ -514,12 +517,92 @@ public partial class NextWorkbench
             NativeRegion.Resolve(frame.Choices[0].Source)?.Revision ==
                 "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
 
-        internal bool MatchesAskEcho(NativeFrame before, NativeFrame next, string text) =>
-            _submittedChoice is { Command: { } choice } sent && ReferenceEquals(sent.Frame, before) &&
-            ReferenceEquals(_question, before) && before.LoadEpoch == next.LoadEpoch &&
-            before.ContentEpoch == next.ContentEpoch && before.SessionId == next.SessionId &&
-            next.Receipt is { Outcome: "handled", Progress: "next-wait" } r && ReceiptBinds(r, before, next) &&
-            r.Value == choice.Value && choice.Value == sent.Value && sent.Value == text.Trim();
+        private (Guid Id, NativeFrame Frame, int Index)? _buttonIntent;
+
+        // A native-ui receipt is useful only for the exact local intent that
+        // created it. Do not loosen the external-only gate for playback or AI.
+        private bool CardReceiptBinds(NativeInputReceipt receipt, NativeFrame before, NativeFrame next) =>
+            ReceiptBinds(receipt, before, next) && !ReferenceEquals(_buttonIntent?.Frame, before) ||
+            _buttonIntent is { } sent && ReferenceEquals(sent.Frame, before) &&
+            receipt.Origin == "native-ui" && receipt.IntentId == sent.Id &&
+            receipt.Value == before.Choices[sent.Index].Value && ReceiptAtWait(receipt, before, next);
+
+        private static bool CardTargetAllowed(NativeFrame frame, int index)
+        {
+            var choice = frame.Choices[index];
+            // Empty renderer text is intentionally ineligible for text transport.
+            // A witnessed button keeps the original native click path instead.
+            if (frame.ButtonSurface is null || !string.IsNullOrWhiteSpace(choice.Label))
+                return ScrollOptionAllowed(frame, choice);
+            return !DedicatedMenu(frame) && choice.Source is { File.Length: > 0, Line: > 0 } &&
+                frame.Choices.Count(c => c.Value == choice.Value) == 1 && ScrollChoiceAllowed(frame, choice.Value);
+        }
+
+        internal void ShowReadyIcon(NativeFrame frame, int index, Texture2D icon)
+        {
+            if (!ReferenceEquals(frame, _question) || _submittedChoice is not null ||
+                (uint)index >= (uint)_confirmButtons.Count) return;
+            var key = _confirmButtons[index];
+            key.Icon = icon;
+            key.Disabled = frame.Choices.Count(c => c.Value == frame.Choices[index].Value) != 1 ||
+                !CardTargetAllowed(frame, index);
+            LayoutAnswers(_answerStart);
+        }
+
+        private void DispatchCardTarget(NativeFrame frame, int index, NativeInputAccess held, int vk)
+        {
+            if (frame.ButtonSurface is not { } surface || !ReferenceEquals(frame, _question) ||
+                !IsNativeConfirmation(frame) || AnswerAccess(frame) != held || !CardTargetAllowed(frame, index)) return;
+            var choice = frame.Choices[index];
+            if (vk < 0) return;
+            // A keyboard activation must never become a mouse event, macro,
+            // system command or a truncated one-character answer.
+            if (vk == 0 && (surface.Pointer || choice.Value.StartsWith('@') || choice.Value.Contains('(') ||
+                choice.Value.Contains('\\') || choice.Value.Contains('\n') || choice.Value.Contains('\r') ||
+                choice.Value.Length > 1 && NextBridge.Latest?.ValueEntry is { OneInput: true }))
+            {
+                _confirmTitle.Text = "请使用鼠标点选";
+                return;
+            }
+            if (NextBridge.SubmitButton(frame, held, index, vk) is not Guid queued)
+            {
+                _confirmTitle.Text = "当前操作已变化，请重新选择";
+                return;
+            }
+            _buttonIntent = (queued, frame, index);
+            _owner._submittedRevision = frame.Revision;
+            LockSubmittedChoice(frame, choice.Value, null, choice);
+        }
+
+        // Called only for the first append from the precise preceding wait.
+        // Travel supplies a validated tile/value rather than a command object.
+        internal bool MatchesAskEcho(NativeFrame before, NativeFrame next, string text)
+        {
+            if (_submittedChoice is not { } sent || !ReferenceEquals(sent.Frame, before) ||
+                before.SessionId != next.SessionId || before.LoadEpoch != next.LoadEpoch ||
+                before.ContentEpoch != next.ContentEpoch || next.Receipt is not {
+                    Outcome: "handled", Progress: "next-wait" } receipt ||
+                !CardReceiptBinds(receipt, before, next) || receipt.Value != sent.Value ||
+                sent.Value != text.Trim() || sent.Value.Length == 0 || !sent.Value.All(char.IsAsciiDigit)) return false;
+            if (sent.Command is { } command)
+                return command.Value == sent.Value && command.Source is { File.Length: > 0, Line: > 0 } &&
+                    before.Choices.Any(c => ReferenceEquals(c, command));
+            return AtlasMenu(before) && before.Choices.Any(c => c.Value == sent.Value &&
+                c.Source is { File.Length: > 0, Line: > 0 });
+        }
+
+        private static string QuestionCaption(NativeFrame frame, NativeChoice choice, out bool active)
+        {
+            string title = AskChoiceCaption(frame, choice, ChoiceCaption(frame, choice), out active);
+            if (!IsAskMenu(frame) || choice.Value.Length == 0 || !choice.Value.All(char.IsAsciiDigit) ||
+                frame.Choices.Count(c => c.Value == choice.Value) != 1) return title;
+            string label = choice.Label.Trim();
+            int bracket = label.IndexOf('[');
+            if (bracket <= 0 || label[..bracket].Trim() != choice.Value || !label.EndsWith(']') ||
+                label.IndexOf(']') != label.Length - 1 || label.LastIndexOf('[') != bracket) return title;
+            string body = label[(bracket + 1)..^1].Trim();
+            return body.Length == 0 ? title : body;
+        }
 
         // Only an identified dedicated surface keeps its own entries. In
         // particular, no question helper name, caption or answer count is
@@ -622,9 +705,11 @@ public partial class NextWorkbench
                 string full = key.AccessibilityName;
                 int needed = 12 + Mathf.CeilToInt(_sans.GetMultilineStringSize(full, HorizontalAlignment.Center,
                     cell - 18, font, -1, TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive).Y);
+                if (frame.ButtonSurface?.Targets[i].Sprite is not null) needed = Math.Max(80, needed + 40);
                 bool abbreviated = needed > maxHeight;
                 key.SetMeta("answer_short", abbreviated);
-                key.Text = abbreviated ? $"选项 {i+1}…" : full;
+                key.Text = frame.ButtonSurface?.Targets[i].Sprite is not null && key.Icon is null
+                    ? "图像未就绪" : abbreviated ? $"选项 {i+1}…" : full;
                 if (abbreviated || key.Disabled)
                     body += $"\n{i+1}. {full}" + (key.Disabled ? " · 当前无法确认" : "");
                 height = Math.Max(height, Math.Min(maxHeight, needed));
@@ -716,7 +801,16 @@ public partial class NextWorkbench
             for (int i = 0; i < frame.Choices.Length; i++)
             {
                 var choice = frame.Choices[i];
-                string label = AskChoiceCaption(frame, choice, ChoiceCaption(frame, choice), out bool active);
+                string label = QuestionCaption(frame, choice, out bool active);
+                var surface = frame.ButtonSurface;
+                Texture2D? icon = surface is null ? null : _owner._answerIcons[i];
+                if (surface is not null && string.IsNullOrWhiteSpace(label))
+                {
+                    label = surface.Targets[i].Caption;
+                    if (label.Length == 0)
+                        label = surface.Targets[i].Sprite is not null ? $"图形选项 · 第 {i + 1} 项" : $"第 {i + 1} 项 · 未提供名称";
+                }
+                int vk = 0;
                 bool unlabeled = string.IsNullOrWhiteSpace(label);
                 if (unlabeled) label = "当前无法确认";
                 int index = i;
@@ -726,11 +820,25 @@ public partial class NextWorkbench
                         (uint)index >= (uint)frame.Choices.Length || !ReferenceEquals(frame.Choices[index], choice) ||
                         _pressedAccess is not { } held || AnswerAccess(frame) != held) return;
                     CancelAnswerPress();
-                    _owner.DispatchScroll(frame, choice, confirmation: true);
+                    if (surface is null) _owner.DispatchScroll(frame, choice, confirmation: true);
+                    else DispatchCardTarget(frame, index, held, vk);
                     if (_submittedChoice is { } sent && ReferenceEquals(sent.Frame, frame)) key.Text = "等待回应…";
                 }, font + 2, _confirmButtons);
                 key.Disabled = unlabeled || frame.Choices.Count(c => c.Value == choice.Value) != 1 ||
-                    !ScrollOptionAllowed(frame, choice);
+                    !CardTargetAllowed(frame, index);
+                if (surface is not null)
+                {
+                    key.ButtonMask = MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle;
+                    key.MouseExited += () => { if (_pressedAnswer == key && vk != 0) CancelAnswerPress(); };
+                    if (surface.Targets[i].Sprite is not null)
+                    {
+                        if (icon is null) key.Disabled = true;
+                        else key.Icon = icon;
+                        key.ExpandIcon = true;
+                        key.IconAlignment = HorizontalAlignment.Center;
+                        key.VerticalIconAlignment = VerticalAlignment.Top;
+                    }
+                }
                 key.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 key.TooltipText = label;
                 key.SetMeta("native_index", i);
@@ -755,7 +863,9 @@ public partial class NextWorkbench
                     if (index < _answerStart || index >= _answerStart + _answerCapacity)
                         LayoutAnswers(index / _answerCapacity * _answerCapacity);
                     Reveal();
-                    if (!Godot.Input.IsMouseButtonPressed(MouseButton.Left)) revealing = false;
+                    if (!Godot.Input.IsMouseButtonPressed(MouseButton.Left) &&
+                        (surface is null || !Godot.Input.IsMouseButtonPressed(MouseButton.Middle) &&
+                        !Godot.Input.IsMouseButtonPressed(MouseButton.Right))) revealing = false;
                 };
                 key.ButtonDown += () => {
                     _pressedAnswer = null;
@@ -772,8 +882,20 @@ public partial class NextWorkbench
                 };
                 key.FocusExited += () => { if (_pressedAnswer == key) _pressedAnswer = null; };
                 key.GuiInput += input => {
+                    if (surface is not null)
+                    {
+                        if (input is InputEventKey { Pressed: true, Echo: false } or InputEventJoypadButton { Pressed: true }) vk = 0;
+                        if (input is InputEventMouseButton mouse && MouseVk(mouse.ButtonIndex) != 0)
+                        {
+                            int button = MouseVk(mouse.ButtonIndex);
+                            if (mouse.Pressed) vk = mouse.DoubleClick ? -1 : button;
+                            else if (button != vk || !new Rect2(Vector2.Zero, key.Size).HasPoint(mouse.Position) ||
+                                mouse.Position.DistanceTo(down) > 8) CancelAnswerPress();
+                        }
+                    }
                     if (input is InputEventMouseMotion { ButtonMask: var mask } &&
-                        (mask & MouseButtonMask.Left) != 0 && key.GetLocalMousePosition().DistanceTo(down) > 8)
+                        (surface is not null ? vk != 0 : (mask & MouseButtonMask.Left) != 0) &&
+                        key.GetLocalMousePosition().DistanceTo(down) > 8)
                         _pressedAnswer = null;
                     PageAnswers(input);
                 };
@@ -870,7 +992,7 @@ public partial class NextWorkbench
         private bool ContinuesNotice(NativeFrame prior, NativeFrame next)
         {
             if (_owner._displayEvidenceState is not { } current || !ReferenceEquals(current.State, next)) return false;
-            if (next.Receipt is not { } receipt || !ReceiptBinds(receipt, prior, next))
+            if (next.Receipt is not { } receipt || !CardReceiptBinds(receipt, prior, next))
                 return TimedDisplay(prior) && next.RequestId > prior.RequestId &&
                     (prior.Receipt is null ? next.Receipt is null : prior.Receipt.IntentId is Guid last &&
                         next.Receipt?.IntentId == last) &&
@@ -1143,6 +1265,7 @@ public partial class NextWorkbench
             var status = home ? "" : _owner._scrollNotice;
             RememberNotice(frame, status, !atlas && frame.FunctionName != "COM400" &&
                 !frame.Choices.Any(c => c.Source?.Function == "SHOW_USERCOM"));
+            if (!ReferenceEquals(_buttonIntent?.Frame, frame)) _buttonIntent = null;
             bool confirmation = _question is not null;
             bool timed = frame.TimeoutMs > 0;
             _historyKey.Disabled = _hideTextKey.Disabled = _logKey.Disabled = _settingsKey.Disabled = _artKey.Disabled = timed;

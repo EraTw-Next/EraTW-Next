@@ -16,6 +16,14 @@ internal static class NextBridge
     public static bool Enabled { get; set; }
     public static string HistoryDirectory { get; set; } = "";
     private static NativeFrame? _latest;
+    // The journal cursor can see the newly appended state just before the
+    // mailbox publishes it. This slot supplies display witnesses only.
+    private static NativeFrame? _publishingSurface;
+    internal static NativeFrame? SurfaceFor(NativeFrame shown)
+    {
+        if (Latest is { } live && live.SameInput(shown)) return live;
+        return Volatile.Read(ref _publishingSurface) is { } next && next.SameInput(shown) ? next : null;
+    }
     private static NativeInputReceipt? _lastInput;
     public static NativeInputReceipt? LastInput => Volatile.Read(ref _lastInput);
     private static PresentationJournal? _journal;
@@ -119,8 +127,14 @@ internal static class NextBridge
         _lastState = identity.State;
         // Screen mutations already have their own events; do not serialize the
         // entire accumulated screen again at every input boundary.
-        Record("state", state: frame with { Lines = ImmutableArray<string>.Empty }, kojo: NativeKojo.Boundary(frame));
-        global::EmueraThread.instance.PublishNextInput(frame);
+        bool surface = frame.Primitive is not null || frame.ButtonSurface is not null;
+        if (surface) Volatile.Write(ref _publishingSurface, frame);
+        try
+        {
+            Record("state", state: frame with { Lines = ImmutableArray<string>.Empty }, kojo: NativeKojo.Boundary(frame));
+            global::EmueraThread.instance.PublishNextInput(frame);
+        }
+        finally { if (surface) Volatile.Write(ref _publishingSurface, null); }
         Volatile.Write(ref _clock, null);
         if (frame.TimeoutMs > 0) ObserveTimer(console, frame);
     }
@@ -165,6 +179,17 @@ internal static class NextBridge
             frame.InputType == "PrimitiveMouseKey") return false;
         return global::EmueraThread.instance.TrySubmitNext(session, request, revision, value);
     }
+
+    // Local Godot adapters only. Neither the text transport nor an Agent can
+    // turn a string choice into a primitive key or supply pointer coordinates.
+    internal static Guid? SubmitPrimitive(NativeFrame frame, NativeInputAccess access, NativeGesture gesture,
+        int startX, int startY) =>
+        global::EmueraThread.instance.TrySubmitNextGesture(frame, access, gesture, startX, startY);
+
+    internal static Guid? SubmitButton(NativeFrame frame, NativeInputAccess access, int index, int mouseVk) =>
+        global::EmueraThread.instance.TrySubmitNextGesture(frame, access, null, index: index, mouseVk: mouseVk);
+
+    internal static void CancelGesture(Guid intent) => global::EmueraThread.instance.CancelNextGesture(intent);
 
     public static bool Choose(string context, string value)
     {

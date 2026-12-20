@@ -86,6 +86,10 @@ def patch_thread(text: str) -> str:
     text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextServiceAgent(console); NextServiceMod(console);\n            NextObserveCheckpointWait(console);")
     text = replace_once(text, "if(console.IsWaitingInput)",
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
+    marker = "\t\t\t\t\tint resultMouseButton = originalMouseButton;"
+    text = replace_once(text, marker,
+        "\t\t\t\t\tif (NextConsumePrimitive(nextInput, console))\n"
+        "\t\t\t\t\t{\n\t\t\t\t\t\tconsumed = true;\n\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n" + marker)
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
     text = replace_once(text, marker, marker + "\n                NextObserveCheckpointWait(console);"
         "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")

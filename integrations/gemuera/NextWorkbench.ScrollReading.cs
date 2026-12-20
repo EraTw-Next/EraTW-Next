@@ -330,6 +330,11 @@ public partial class NextWorkbench
                 else ShowBetaMessage("当前操作已变化，请重新选择");
                 return false;
             }
+            return LockSubmittedChoice(frame, value, tile, command);
+        }
+
+        private bool LockSubmittedChoice(NativeFrame frame, string value, RegionTile? tile, NativeChoice? command)
+        {
             _displayWait = null;
             _resumeNotice.Hide();
             _submittedChoice = (frame, value, tile, command);
@@ -351,7 +356,9 @@ public partial class NextWorkbench
         }
 
         private static bool ReceiptBinds(NativeInputReceipt receipt, NativeFrame before, NativeFrame next) =>
-            receipt is { Origin: "external", IntentId: not null } &&
+            receipt is { Origin: "external", IntentId: not null } && ReceiptAtWait(receipt, before, next);
+
+        private static bool ReceiptAtWait(NativeInputReceipt receipt, NativeFrame before, NativeFrame next) =>
             receipt.SessionId == before.SessionId && receipt.RequestId == before.RequestId &&
             receipt.Revision == before.Revision && receipt.DecisionId == before.DecisionId &&
             receipt.ObservedRevision == next.Revision && receipt.FollowingRequestId == next.RequestId &&
@@ -389,7 +396,7 @@ public partial class NextWorkbench
                     _questionResult = (next, text);
                 else ShowBetaMessage(text);
             }
-            if (next.Receipt is not { } receipt || !ReceiptBinds(receipt, before, next) ||
+            if (next.Receipt is not { } receipt || !CardReceiptBinds(receipt, before, next) ||
                 receipt.Value != sent.Value)
             {
                 DescribeChoiceResult("结果尚未确认");

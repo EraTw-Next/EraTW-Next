@@ -96,6 +96,51 @@ public partial class EmueraThread
         return true;
     }
 
+    internal Guid? TrySubmitNextGesture(NativeFrame displayed, NativeInputAccess access,
+        NativeGesture? gesture, int startX = 0, int startY = 0, int index = -1, int mouseVk = 0)
+    {
+        Guid intent;
+        lock (inputGate)
+        {
+            var live = NextBridge.Latest;
+            if (NextMailboxBusy || live is null || !live.SameInput(displayed) ||
+                !NextBridge.Matches(displayed.SessionId, displayed.RequestId, displayed.Revision) ||
+                !_nextAuthority.PlayerMaySubmit(live) || _nextAuthority.Access(live, false) != access) return null;
+            PendingInput input;
+            if (gesture is { } g)
+            {
+                if (live.InputType != "PrimitiveMouseKey" || live.Primitive is null ||
+                    !ReferenceEquals(live.Primitive, displayed.Primitive) ||
+                    (g.Key == 0 && g.Wheel == 0 && g.Data is not (1 or 2 or 4))) return null;
+                string value = g.Key != 0 ? FormattableString.Invariant($"key:{g.Key}:{g.Data}") :
+                    FormattableString.Invariant($"pointer:{g.Data}:{g.X}:{g.Y}:{g.Wheel}");
+                input = new PendingInput(value, false, 0, false) { NextPrimitive = g, NextStart = (startX, startY) };
+            }
+            else
+            {
+                if (live.ButtonSurface is not { } buttons || !ReferenceEquals(buttons, displayed.ButtonSurface) ||
+                    (uint)index >= (uint)live.Choices.Length || (uint)index >= (uint)displayed.Choices.Length ||
+                    live.Choices[index] != displayed.Choices[index] || mouseVk is not (0 or 1 or 2 or 4) ||
+                    buttons.Pointer && mouseVk == 0) return null;
+                for (int i = 0; i < live.Choices.Length; ++i)
+                    if (i != index && live.Choices[i].Value == live.Choices[index].Value) return null;
+                input = new PendingInput(live.Choices[index].Value, false, mouseVk, true) { NextButtonIndex = index };
+            }
+            input.NextAccess = access;
+            pendingInput = BindNextInput(input, live, gesture.HasValue ? "primitive-ui" : "native-ui");
+            intent = input.NextIntent;
+        }
+        SignalInputEvent();
+        return intent;
+    }
+
+    internal void CancelNextGesture(Guid intent)
+    {
+        lock (inputGate)
+            if (pendingInput is { NextAccess: not null, NextStarted: false } input && input.NextIntent == intent)
+                input.NextCancelled = true;
+    }
+
     internal bool TrySubmitNextAgent(string context, string value, Guid permit, long? deadline = null)
     {
         lock (inputGate)
@@ -148,13 +193,26 @@ public partial class EmueraThread
     {
         lock (inputGate)
         {
-            if (!NextBridge.Enabled) return true;
+            if (!NextBridge.Enabled) return input.NextAccess is null;
             if (!ReferenceEquals(pendingInput, input) || input.NextFrame is not { } frame ||
                 !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
                 !console.NextAccepts(frame.RequestId)) return false;
             // This is the final authorization point, on the VM owner thread.
             // After it returns true the operation has begun; revocation cannot
             // retroactively roll back game rules or authorize a resend.
+            if (input.NextAccess is { } access)
+            {
+                if (input.NextCancelled || !ReferenceEquals(frame, NextBridge.Latest) ||
+                    !_nextAuthority.PlayerMaySubmit(frame) || _nextAuthority.Access(frame, false) != access ||
+                    console.LastButtonGeneration != frame.ButtonGeneration ||
+                    (input.NextPrimitive is { } g
+                        ? !console.NextGestureCurrent(frame, g, input.NextStart.X, input.NextStart.Y)
+                        : !console.NextTargetCurrent(frame, input.NextButtonIndex)) ||
+                    (frame.TimeoutMs > 0 && console.NextCaptureCheckpointWait(
+                        MinorShift._Library.WinmmTimer.TickCount) is null)) return false;
+                input.NextStarted = true;
+                return true;
+            }
             if (input.NextPermit is not { } permit) return _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
             if (!NativeInputRoles.IsCurrent(frame) ||
                 input.NextDeadline is long deadline && System.Environment.TickCount64 >= deadline)
@@ -164,6 +222,28 @@ public partial class EmueraThread
             }
             return _nextAuthority.BeginConsume(NextBridge.Latest, permit, input.NextEpoch);
         }
+    }
+
+    // Entered only after NextInputMatches succeeds on the VM owner, under
+    // the same consume/finally path as all other pending input.
+    private static bool NextConsumePrimitive(PendingInput input, EmueraConsole console)
+    {
+        if (input.NextPrimitive is not { } g) return false;
+        if (g.Key != 0) console.PressPrimitiveKey(g.Key, g.Data, 0);
+        else
+        {
+            var point = new uEmuera.Drawing.Point(g.X, g.Y);
+            global::GenericUtils.SetPointerPosition(g.X, g.Y);
+            if (g.Wheel != 0) console.MouseWheel(point, g.Wheel);
+            else console.MouseDown(point, g.Data switch
+            {
+                1 => MinorShift._Library.MouseButtons.Left,
+                2 => MinorShift._Library.MouseButtons.Right,
+                4 => MinorShift._Library.MouseButtons.Middle,
+                _ => throw new InvalidOperationException()
+            });
+        }
+        return true;
     }
 
     private static void NextCompleteInput(PendingInput input, string outcome)
@@ -183,5 +263,10 @@ public partial class EmueraThread
         internal Guid? NextPermit;
         internal long NextEpoch;
         internal long? NextDeadline;
+        internal NativeInputAccess? NextAccess;
+        internal NativeGesture? NextPrimitive;
+        internal (int X, int Y) NextStart;
+        internal int NextButtonIndex;
+        internal bool NextStarted, NextCancelled;
     }
 }

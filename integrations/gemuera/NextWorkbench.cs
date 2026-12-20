@@ -183,6 +183,7 @@ public partial class NextWorkbench : Control
         _legacyScaleSize = window.ContentScaleSize;
         ApplyNativeSurface();
         BuildScrollView();
+        BuildPrimitiveInput();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
         try
@@ -238,6 +239,7 @@ public partial class NextWorkbench : Control
 
     private bool NeedsNativePresentation(NativeFrame frame)
     {
+        if (ModernInputSurface(frame)) return false;
         if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0 })
         {
             if (frame.InputType != "Void") return !frame.TrialScrollInput;
@@ -379,6 +381,7 @@ public partial class NextWorkbench : Control
             for (int i = 0; i < 32 && _reader!.TryTake(out var entry); i++)
             {
                 long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                entry = ProjectInputSurface(entry);
                 ObserveStageEvent(entry);
                 ApplyEvent(entry);
                 ObserveScrollPrint(entry);
@@ -399,7 +402,7 @@ public partial class NextWorkbench : Control
             }
             PumpBackdrop();
             PumpOfflineReview();
-            SyncScrollView();
+            if (!SyncPrimitiveInput()) SyncScrollView();
             TickNpcPlan(_shown);
             RenderStage();
             TickSceneMusic();
@@ -501,7 +504,8 @@ public partial class NextWorkbench : Control
                 RenderInput();
                 if (NeedsNativePresentation(frame) && _surfaceMode == SurfaceMode.Reading)
                     SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
-                else if (_automaticNativeSurface && frame.Region?.ProfileId == "n01-tw-a-4910" &&
+                else if (_automaticNativeSurface &&
+                         (frame.Region?.ProfileId == "n01-tw-a-4910" || ModernInputSurface(frame)) &&
                          _surfaceMode == SurfaceMode.InlineNative && !MustKeepNativeVisible())
                     SetSurfaceMode(SurfaceMode.Reading);
                 if (frame.Error is not null) GD.PushError(frame.Error);
