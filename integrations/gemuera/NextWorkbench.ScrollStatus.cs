@@ -1313,10 +1313,6 @@ public partial class NextWorkbench
                  played.Content == frame.ContentEpoch && played.Request >= frame.RequestId))
                 _displayWait = null;
             bool carry = continued && _hasNoticePage;
-            // Once the preceding report has faded into story reading, archive
-            // it before showing fresh content. Keep the decision lock separate.
-            if (carry && !redraw && (_noticePhase is "exit" or "hidden") &&
-                (question || toast && page.Length != 0)) carry = false;
             bool interaction = question && ReferenceEquals(frame, _owner._characterPrompt);
             bool present = carry || !interaction && question || toast && page.Length > 0;
             if (!toast && !question) page = "";
@@ -1412,6 +1408,16 @@ public partial class NextWorkbench
             // an intervening dialogue-only wait. Its ADV text remains independent.
             if (carry && !question && _question is null && previous == _segmentText) return;
             if (!carry || previous != _segmentText) _noticeTail = 0;
+            // Story reading can hide the card without ending its document.
+            // A real question owns its visibility through BindConfirmation.
+            bool suspended = carry && (_noticePhase is "exit" or "hidden");
+            if (suspended && !question && previous != _segmentText)
+            {
+                _noticeTween?.Kill();
+                _confirm.Modulate = Colors.White;
+                _noticePhase = "hold";
+                _confirm.Show();
+            }
             BindConfirmation(frame, interaction ? _owner._characterQuestion : _segmentText);
             if (question && !interaction)
             {
@@ -1457,7 +1463,9 @@ public partial class NextWorkbench
                 _systemBody.FocusMode = _systemTitle.FocusMode = bar.FocusMode = FocusModeEnum.None;
                 _systemBody.SelectionEnabled = false;
                 _latestNotice.Hide(); _resumeNotice.Hide(); _pastNotice.Hide(); _closeNotice.Hide();
-                _noticePhase = present ? "hold" : "hidden";
+                // A role-only question must not bring the old card back over the speaker.
+                if (suspended && previous == _segmentText) _confirm.Hide();
+                _noticePhase = _confirm.Visible ? "hold" : "hidden";
                 if (present && !carry) ++_noticeEnters;
                 return;
             }
