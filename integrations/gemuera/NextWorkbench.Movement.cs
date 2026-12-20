@@ -89,9 +89,23 @@ public partial class NextWorkbench
             : IsObservedConversationExpired(frame) ? "对话未开始，可返回人物页。"
             : TimedNativeMapNotice(frame) ??
                 "请先在场景中完成当前操作。";
-        if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId ||
-            old.Request != frame.RequestId || old.Revision != frame.Revision))
-            ClearExitInspection();
+        if (_exitIntent is { } old)
+        {
+            if (old.Session != frame.SessionId || old.Decision != frame.DecisionId ||
+                frame is not { Ended: false, Region: { Status: "observed", Current: { } current } region } ||
+                current.Area != old.Origin.Area || current.Room != old.Origin.Room ||
+                !region.Candidates.Contains(old.Candidate) || !HasObservedExitChoice(frame, old.Candidate))
+                ClearExitInspection();
+            else if (old.Request != frame.RequestId || old.Revision != frame.Revision)
+            {
+                // Timed redisplay of the same observed route is not a new selection.
+                // Confirmation still requires the exact latest request and revision.
+                if (frame is { FunctionName: "COM400", TimeoutMs: > 0, RequestId: >= 0 })
+                    _exitIntent = old with { Request = frame.RequestId, Revision = frame.Revision };
+                else
+                    ClearExitInspection();
+            }
+        }
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
         // A timed successor can also arrive while merely browsing. Relinquish
         // exploration now; let the journal finish projecting this question
