@@ -97,11 +97,7 @@ public partial class NextWorkbench
         AssertNative(a >= 0 && b > a && remove > b, "Intermediate native output was lost/reordered.");
         AssertNative(transient[a].Source?.File.Contains("MAIN.ERB", StringComparison.OrdinalIgnoreCase) == true,
             "Native source location is missing.");
-        _historySessions.Select(_historyPaths.IndexOf(archive.Path));
-        _historyOffset = transient[a].Sequence - 1;
-        await RenderHistoryAsync();
-        AssertNative(_historyText.Text.Contains("NEXT_TRANSIENT_A"), "History UI discarded intermediate output.");
-        await TestHistoryViewsAsync(archive, transient[a].Sequence - 1, frame);
+        await TestDeveloperHistoryAsync(() => TestHistoryViewsAsync(archive, transient[a].Sequence - 1, frame));
 
         from = archive.Count;
         frame = await Act(frame, "70", "NEXT_BURST_DONE");
@@ -110,7 +106,7 @@ public partial class NextWorkbench
         AssertNative(burst.Length == 1024, $"Slow reader lost burst records: {burst.Length}");
         for (int i = 0; i < burst.Length; i++)
             AssertNative(burst[i].Text == $"NEXT_BURST_{i}", "Burst output order changed.");
-        await TestLatestHistoryPageAsync(archive, frame);
+        await TestDeveloperHistoryAsync(() => TestLatestHistoryPageAsync(archive, frame));
 
         frame = await Act(frame, "10", "NEXT_STATE:10:");
         await WaitForPresentationAsync(frame);

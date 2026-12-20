@@ -7,6 +7,18 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task TestDeveloperHistoryAsync(Func<Task> test)
+    {
+        bool previous = _showHistoryPerformancePreview;
+        _showHistoryPerformancePreview = true;
+        try { await test(); }
+        finally
+        {
+            CloseHistory();
+            _showHistoryPerformancePreview = previous;
+        }
+    }
+
     private async Task TestLatestHistoryPageAsync(PresentationJournal archive, NativeFrame working)
     {
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
@@ -67,7 +79,7 @@ public partial class NextWorkbench
             narrative.Contains("NEXT_TRANSIENT_B", StringComparison.Ordinal) &&
             _historyText.Text == narrative, "History default includes technical details or omits recorded narrative.");
         var toggle = FindChild("HistoryTechnical", true, false) as Button;
-        AssertNative(toggle is not null && !toggle.ButtonPressed &&
+        AssertNative(toggle is not null && toggle.IsVisibleInTree() && !toggle.ButtonPressed &&
             GetWindow().GetVisibleRect().Grow(1).Encloses(toggle.GetGlobalRect()), "History mode toggle is not accessible.");
         long request = _historyRequest;
         string location = _historyLocation.Text;
@@ -124,21 +136,23 @@ public partial class NextWorkbench
             GetWindow().PushInput(release, true);
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         }
+        AssertNative(!_historySessions.IsVisibleInTree() && !_historyTechnical.IsVisibleInTree() &&
+            !_historyPerformancePreview.IsVisibleInTree() && !_historyNext.IsVisibleInTree() &&
+            !_historyLatest.IsVisibleInTree() && _historyPrevious.IsVisibleInTree() && _historyPrevious.Disabled,
+            "Compact player history exposed technical controls or enabled an unavailable earlier page.");
         await KeyInHistory(Key.Tab, shift: true);
-        AssertNative(_historyTechnical.HasFocus(), "Reverse history Tab escaped the dialog.");
+        AssertNative(back!.HasFocus(), "Reverse player history Tab did not wrap to Return.");
         await KeyInHistory(Key.Tab, shift: true);
-        AssertNative(_historySessions.HasFocus(), "Reverse history Tab skipped the session selector.");
-        await KeyInHistory(Key.Tab, shift: true);
-        AssertNative(back!.HasFocus(), "Reverse history Tab did not wrap to Return.");
+        AssertNative(_historyText.HasFocus(), "Reverse player history Tab did not return to the reading area.");
         await KeyInHistory(Key.Tab);
-        AssertNative(_historySessions.HasFocus(), "Forward history Tab did not wrap to sessions.");
+        AssertNative(back!.HasFocus(), "Forward player history Tab did not reach Return.");
         await KeyInHistory(Key.Tab);
-        AssertNative(_historyTechnical.HasFocus(), "History Tab skipped the view switch.");
-        await KeyInHistory(Key.Tab);
-        AssertNative(_historyText.HasFocus(), "History Tab did not reach the reading area.");
+        AssertNative(_historyText.HasFocus(), "Forward player history Tab did not wrap to the reading area.");
         await KeyInHistory(Key.Escape);
-        AssertNative(!_historyWindow.Visible && opener.HasFocus() && _input.Editable,
-            "Escape from focused history text did not restore the opener and game controls.");
+        AssertNative(!_historyWindow.Visible && opener.HasFocus() && _input.Editable &&
+            NextBridge.Latest?.SessionId == waiting.SessionId && NextBridge.Latest?.RequestId == waiting.RequestId &&
+            NextBridge.Latest?.Receipt == waiting.Receipt,
+            "Escape from player history did not restore the opener and game controls without submitting.");
         PushEnter();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         back!.GrabFocus();
