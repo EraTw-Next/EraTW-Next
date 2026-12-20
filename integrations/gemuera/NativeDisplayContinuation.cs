@@ -88,13 +88,15 @@ internal static class NativeDisplayContinuation
 
     private static NativeSource WaitSource(NativeFrame f) => new(f.SourceFile, f.SourceLine, f.FunctionName);
 
-    private static bool Continues(NativeFrame prior, NativeFrame next) =>
+    private static bool Continues(NativeFrame prior, NativeFrame next) => Settled(prior, next, "");
+
+    private static bool Settled(NativeFrame prior, NativeFrame next, string value) =>
         !prior.Ended && !next.Ended && prior.Error is null && next.Error is null &&
         prior.RequestId >= 0 && next.RequestId > prior.RequestId &&
         next.SessionId == prior.SessionId && next.LoadEpoch == prior.LoadEpoch &&
         next.ContentEpoch == prior.ContentEpoch && next.Receipt is
-            { IntentId: not null, Value: "", Origin: "external", Outcome: "handled", Progress: "next-wait" } ack &&
-        ack.SessionId == prior.SessionId && ack.RequestId == prior.RequestId &&
+            { IntentId: not null, Origin: "external", Outcome: "handled", Progress: "next-wait" } ack &&
+        ack.Value == value && ack.SessionId == prior.SessionId && ack.RequestId == prior.RequestId &&
         ack.Revision == prior.Revision && ack.DecisionId == prior.DecisionId && ack.SubmittedAt == WaitSource(prior) &&
         ack.FollowingRequestId == next.RequestId && ack.ObservedRevision == next.Revision;
 
@@ -279,6 +281,10 @@ internal static class NativeDisplayContinuation
         NativeSource stop, IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
     {
         if (lookup(root)?.Entry != MorningReport.Definition) return false;
+        // The clock, visitor and month can each be the first report after setup.
+        if (stop is { File: "N01-2948.ir39", Function: "CHANGE_MONTH", Line: 29 })
+            return wait.ParentId == root && wait.Entry == (stop with { Line = 8 }) &&
+                DirectPrints(rows, 0, wait.Id, load, stop, stop.Line);
         if (WeatherRoute(wait, root, stop, lookup))
             return WeatherText(rows, 0, wait.Id, load, stop);
         if (stop == MorningReport.Print)
@@ -680,6 +686,11 @@ internal static class NativeDisplayContinuation
         row.KojoSpans is not { IsDefaultOrEmpty: false } &&
         row.Line is { PlainText: true, Reviewed: null, CommandRequest: null };
 
+    private static bool TimezoneRoute(long clock, long root, Func<long, NativePresentationInvocation?> lookup) =>
+        lookup(clock) is { ParentId: long owner, Entry: { File: "N01-2948.ir39",
+            Function: "CHANGE_TIMEZONE", Line: 104 } } && owner == root &&
+        (lookup(root)?.Entry == MorningReport.Definition || lookup(root)?.Entry == Status);
+
     // The dispatcher is independent of the stage. SHOW_STATUS can call
     // either one, even consecutively in the same time transition.
     private static bool WeatherRoute(NativePresentationInvocation wait, long root, NativeSource stop,
@@ -689,25 +700,91 @@ internal static class NativeDisplayContinuation
         wait.ParentId is long update && lookup(update) is { ParentId: long clock, Entry: { } producer } &&
         producer is ({ File: "N01-2947.ir39", Function: "CHANGE_WEATHER_SYSTEM", Line: 5 } or
             { File: "N01-2948.ir39", Function: "CHANGE_WEATHER", Line: 284 }) &&
-        lookup(clock) is { ParentId: long owner, Entry: { File: "N01-2948.ir39",
-            Function: "CHANGE_TIMEZONE", Line: 104 } } && owner == root &&
-        (lookup(root)?.Entry == MorningReport.Definition || lookup(root)?.Entry == Status) &&
+        TimezoneRoute(clock, root, lookup) &&
         WeatherReports.TryGetValue(entry.Line, out var report) &&
         entry.Function == report.Function && report.Stops.Contains(stop.Line);
 
-    // One logical print can wrap. Every physical piece must belong to the
-    // suspended invocation at this exact site, including both line boundaries.
-    private static bool WeatherText(IReadOnlyList<NativeEvent> rows, int first, long writer, long load, NativeSource stop)
+    private static bool WeatherText(IReadOnlyList<NativeEvent> rows, int first, long writer, long load, NativeSource stop) =>
+        DirectPrints(rows, first, writer, load, stop, stop.Line);
+
+    // Only the suspended printer may own this run. A wrapped line is one
+    // logical print. Neither another invocation nor a preceding speaker can
+    // contribute text under the last writer's identity.
+    private static bool DirectPrints(IReadOnlyList<NativeEvent> rows, int first, long writer, long load,
+        NativeSource stop, params int[] sites)
     {
-        bool visible = false;
-        for (int i = first; i < rows.Count; ++i)
+        int i = first;
+        foreach (int site in sites)
         {
-            var row = rows[i];
-            if (!ReportRow(row, writer, load, stop) || row.Line is not { } shape ||
-                shape.IsLogicalLine != (i == first) || shape.IsLineEnd != (i == rows.Count - 1)) return false;
-            visible |= !string.IsNullOrWhiteSpace(row.Text);
+            int start = i;
+            bool visible = false;
+            do
+            {
+                if (i >= rows.Count || !ReportRow(rows[i], writer, load, stop with { Line = site }) ||
+                    rows[i].Line is not { } line || line.IsLogicalLine != (i == start)) return false;
+                visible |= !string.IsNullOrWhiteSpace(rows[i++].Text);
+                if (line.IsLineEnd) break;
+            } while (true);
+            if (site == stop.Line && !visible) return false;
         }
-        return visible;
+        return i == rows.Count;
+    }
+
+    // A returned ASK helper can start a separate calendar report. StageEntry
+    // additionally requires the local selected object and its hidden echo.
+    private static bool CalendarAnswer(NativeEvent previous, NativeFrame frame, NativePresentationInvocation wait,
+        NativeEvent echo, bool multiple, Func<long, NativePresentationInvocation?> lookup)
+    {
+        var site = multiple ? new NativeSource("N01-215.ir39", 74, "ASK_M") : VersionPage.Successor;
+        var definition = multiple ? site with { Line = 56 } : VersionPage.SuccessorDefinition;
+        return previous.State is { InputType: "IntValue", InputActor.Kind: "player",
+                TimeoutMs: <= 0, AuthorShowsTimer: false, Choices.IsDefaultOrEmpty: false } prompt &&
+            WaitSource(prompt) == site && previous.PresentationCall is { } helper &&
+            helper.LoadEpoch == frame.LoadEpoch && lookup(helper.Id) is { ParentId: long parent } asked &&
+            parent == wait.Id && asked.Entry == definition && frame.Receipt is { Value.Length: > 0 } ack &&
+            Settled(prompt, frame, ack.Value) && prompt.Choices.Count(c => c.Value == ack.Value) == 1 &&
+            echo.Sequence == previous.Sequence + 1 && echo.Text.Trim() == ack.Value &&
+            ReportRow(echo, helper.Id, frame.LoadEpoch, site);
+    }
+
+    private static Report DirectReport(NativeEvent previous, NativeFrame frame, NativePresentationInvocation wait,
+        long root, NativeSource stop, IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (previous.State is not { } prior || wait.Entry is not { } entry ||
+            entry.File != stop.File || entry.Function != stop.Function || rows.Count == 0 ||
+            frame.Revision <= prior.Revision || frame.Receipt?.IntentId == prior.Receipt?.IntentId) return Report.None;
+        bool continued = Continues(prior, frame) && prior.TimeoutMs <= 0 && !prior.AuthorShowsTimer &&
+            prior.InputType is "EnterKey" or "AnyKey" && prior.Choices is { IsDefault: false, IsEmpty: true };
+        // Repeated source positions must be a new page of the same live
+        // invocation, with a fresh consumed request and a new sealed print.
+        if (WaitSource(prior) == stop && (!continued || previous.PresentationCall?.Id != wait.Id))
+            return Report.None;
+
+        bool month = entry is { File: "N01-2948.ir39", Function: "CHANGE_MONTH", Line: 8 } &&
+            wait.ParentId == root && lookup(root)?.Entry == MorningReport.Definition &&
+            stop.Line is 72 or 73 or 79 or 82;
+        bool weather = entry is { File: "N01-2948.ir39", Function: "CHANGE_WEATHER", Line: 284 } &&
+            wait.ParentId is long clock && TimezoneRoute(clock, root, lookup) && stop.Line is 317 or 325;
+        if (month || weather)
+        {
+            bool answered = stop.Line is 72 or 79 or 317 or 325 &&
+                CalendarAnswer(previous, frame, wait, rows[0], stop.Line == 79, lookup);
+            if (!answered && (!continued || stop.Line is 79 or 317)) return Report.None;
+            if (stop.Line is 73 or 82 && (previous.PresentationCall?.Id != wait.Id ||
+                prior.SourceLine != (stop.Line == 73 ? 72 : 79))) return Report.None;
+            int[] sites = stop.Line switch { 72 => [71, 72], 82 => [80, 81, 82], _ => [stop.Line] };
+            if (!DirectPrints(rows, answered ? 1 : 0, wait.Id, frame.LoadEpoch, stop, sites))
+                return Report.None;
+            return answered ? Report.StageEntry : Report.SystemReport;
+        }
+
+        if (entry is { File: "N01-1190.ir39", Function: "SOURCE_CHECK", Line: 1 } &&
+            wait.Id == root && wait.SourceCheck && stop.Line is 129 or 141 or 147 && continued &&
+            ExecutionRoot(previous.PresentationCall?.Id, lookup) == root &&
+            DirectPrints(rows, 0, wait.Id, frame.LoadEpoch, stop, stop.Line))
+            return Report.SystemReport;
+
+        return Report.None;
     }
 
     private static bool StatusBlank(NativeEvent row, long root, long load) =>
@@ -901,6 +978,13 @@ internal static class NativeDisplayContinuation
                     e.PresentationCall?.Id == call.Id && e.Source is { Line: 298 or 299 } site &&
                     site.File == dice.File && site.Function == dice.Function))
                 return new(frame, previous, root, null, null, false, Report.Dice, call.Id);
+            if (barrier.Site is { } print && barrier.LastWriter == call.Id)
+            {
+                var direct = DirectReport(previousState, frame, current, root, print, between, invocation);
+                if (direct != Report.None)
+                    return new(frame, previous, root, null, null, false, direct, call.Id,
+                        direct == Report.StageEntry ? between[0].Sequence : -1);
+            }
         }
         if (barrier.Site is null || !Continues(previous, frame) || previousState.PresentationCall is not { } before ||
             before.LoadEpoch != frame.LoadEpoch || current.ParentId is not { } parentId ||
