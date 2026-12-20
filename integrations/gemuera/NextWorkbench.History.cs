@@ -355,7 +355,9 @@ public partial class NextWorkbench
     // coordinates, not a second transcript. The journal remains the source of the original bytes.
     private sealed record HistoryAction(long Request, string Value, RegionSource Source, long? Invocation);
     private sealed record AnswerScope(KojoAnswer Answer, long? Owner);
-    private sealed record HistoryTurn(long[] Lines, HistoryAction? Action, KojoAnswer? Answer,
+    private sealed record CommandDispatch(HistoryAction Action, long Root, long Call, KojoAuthor Author);
+    private CommandDispatch? _historyDispatch;
+    private sealed record HistoryTurn(long[] Lines, HistoryAction? Action, NativePresentationInvocation? Wait, KojoAnswer? Answer,
         long Load, (long? Number, string? Name)[] People);
     private readonly List<HistoryTurn> _historyTurns = [];
     private sealed record Section(long Root, KojoVoice Voice, string Heading);
@@ -463,6 +465,7 @@ public partial class NextWorkbench
                 if (!same)
                 {
                     _owner._historyTurns.Clear();
+                    _owner._historyDispatch = null;
                     _owner._paragraphs.Clear();
                     _owner._printedFragments.Clear();
                 }
@@ -502,7 +505,9 @@ public partial class NextWorkbench
                 lines.Add(node.Value.Sequence);
             if (lines.Count == 0) return;
             lines.Reverse();
-            _owner._historyTurns.Add(new(lines.ToArray(), _owner._historyAction, _owner._historyAnswer?.Answer,
+            _owner._historyTurns.Add(new(lines.ToArray(), _owner._historyAction,
+                _frame is { InputType: "EnterKey" or "AnyKey", Choices.IsEmpty: true } ? _owner._historyInvocation : null,
+                _owner._historyAnswer?.Answer,
                 _frame.LoadEpoch, _frame.Region?.People.Select(p => (p.Number, p.Name)).ToArray() ?? []));
         }
     }
@@ -520,6 +525,18 @@ public partial class NextWorkbench
         return new(root, voice, named ? $"〔{name}〕" : "〔角色发言〕");
     }
 
+    // COMMAND -1 is the generic message path. It supplies no command
+    // number: only the consumed request and its exact message definition do.
+    private static bool GenericMessage(KojoContext c, HistoryAction action) =>
+        c.CommandRequestId == action.Request && c.Source.File == "N01-1221.ir39" &&
+        c.Source.Function == "MESSAGE_" + action.Source.Function &&
+        c.SelectedBranch is { Event: "COMMAND", Number: -1,
+            Dispatcher: { Function: "KOJO_MESSAGE_SEND", Revision: HistoryPacket },
+            Destination: { Revision: HistoryPacket } target } branch &&
+        branch.DispatcherId >= c.RootId && branch.DispatcherId < c.CallId &&
+        target.File == c.Source.File && target.Function == c.Source.Function &&
+        target.DefinitionLine == c.Source.DefinitionLine;
+
     private static bool CommandResult(int number, HistoryTurn turn, NativeEvent entry,
         KojoSource statement, long epoch, KojoContext? part)
     {
@@ -532,7 +549,8 @@ public partial class NextWorkbench
             return true;
         // Use the append-time context when the physical line was flushed later.
         if (part is not null) return part.CommandRequestId == action.Request &&
-            (part.SelectedBranch is not { Event: "COMMAND" } branch || branch.Number == number);
+            (part.SelectedBranch is not { Event: "COMMAND" } branch || branch.Number == number ||
+                GenericMessage(part, action));
         return entry.Kojo is { Phase: "display", Boundary: "append", RootId: > 0, CallId: > 0 } trace &&
             trace.Epoch == epoch && trace.Source == statement && trace.CommandRequestId == action.Request &&
             (trace.Event != "COMMAND" || trace.EventNumber == number);
@@ -541,15 +559,25 @@ public partial class NextWorkbench
     // An unannotated span may carry a verified reading role but never a
     // speaker. Resolve an early append against its presentation's receipt,
     // not whichever command happens to be active when opening the archive.
-    private static bool ReadingSpan(KojoContext c, HistoryTurn turn)
+    private static bool ReadingSpan(KojoContext c, HistoryTurn turn, NativeEvent entry, CommandDispatch? dispatch)
     {
         if (c.Voice == KojoVoice.Interlude) return true;
         if (c.Voice == KojoVoice.Command)
         {
             if (turn.Action is not { } action || action.Request != c.CommandRequestId) return false;
             if (c.Source.File == "N01-1221.ir39" && c.Source.Function == "MESSAGE_" + action.Source.Function)
-                return c.SelectedBranch is not { Event: "COMMAND" } selected ||
+                return GenericMessage(c, action) || c.SelectedBranch is not { Event: "COMMAND" } selected ||
                     selected.Number?.ToString(System.Globalization.CultureInfo.InvariantCulture) == action.Value;
+            // An author reply can outlive the dispatcher's stack frame. Bind
+            // it to the completed message and the current actual waiting call,
+            // never to an inherited target, a name or an adjacent append.
+            if (c.SelectedBranch is null)
+                return dispatch is not null && ReferenceEquals(dispatch.Action, action) &&
+                    c.RootId == dispatch.Root && c.CallId > dispatch.Call && c.Author == dispatch.Author &&
+                    turn.Wait is { ParentId: { } parent, Entry: { } definition } wait &&
+                    parent > 0 && parent < wait.Id && entry.PresentationCall?.Id == wait.Id &&
+                    definition == new NativeSource(c.Source.File, c.Source.DefinitionLine, c.Source.Function) &&
+                    entry.Source == new NativeSource(c.Source.File, c.Source.Line, c.Source.Function);
             if (c.SelectedBranch is not { Event: "COMMAND", Number: { } number } ||
                 number.ToString(System.Globalization.CultureInfo.InvariantCulture) != action.Value) return false;
         }
@@ -564,12 +592,14 @@ public partial class NextWorkbench
 
     // Keep only positively located slices. A menu, unknown neighbour, or a
     // different speaker cannot inherit a previous slice's attribution.
-    private static List<Paragraph> ReadParagraphs(PresentationJournal journal,
-        long epoch, HistoryTurn[] turns)
+    private static (List<Paragraph>, CommandDispatch?) ReadParagraphs(PresentationJournal journal,
+        long epoch, HistoryTurn[] turns, CommandDispatch? dispatch)
     {
         var result = new List<Paragraph>();
         foreach (var turn in turns)
         {
+            if (!ReferenceEquals(turn.Action, dispatch?.Action)) dispatch = null;
+            CommandDispatch? pending = null;
             var body = new StringBuilder();
             var identity = new StringBuilder();
             Section? role = null;
@@ -578,6 +608,7 @@ public partial class NextWorkbench
             int committed = result.Count;
             void DiscardPartial()
             {
+                pending = null;
                 result.RemoveRange(committed, result.Count - committed);
                 body.Clear();
                 identity.Clear();
@@ -601,6 +632,10 @@ public partial class NextWorkbench
                 {
                     body.Append(entry.Text, span.Start, span.Length);
                     var c = span.Context;
+                    if (turn.Action is { } action && GenericMessage(c, action) &&
+                        c.Author is { Resolver.Revision: HistoryPacket, Result: not null } author &&
+                        c.SelectedBranch!.DispatcherId < author.CallId && author.CallId < c.CallId)
+                        pending = new(action, c.RootId, c.CallId, author);
                     identity.Append($"{c.RootId}/{c.CallId}/{c.FragmentId}/{span.OriginOffset}/{span.Length};");
                 }
             }
@@ -647,7 +682,7 @@ public partial class NextWorkbench
                         }
                         if (c.Disposition != "original")
                         {
-                            if (c.Disposition == "unknown" && ReadingSpan(c, turn)) Add(entry, null, span);
+                            if (c.Disposition == "unknown" && ReadingSpan(c, turn, entry, dispatch)) Add(entry, null, span);
                             else Flush();
                         }
                         else if (IsReviewedVoice(c.Voice))
@@ -689,12 +724,18 @@ public partial class NextWorkbench
                     if (line.IsLogicalLine) { DiscardPartial(); open = true; }
                     if (!open) continue;
                     ReadLine(entry);
-                    if (line.IsLineEnd) { Flush(); open = false; committed = result.Count; }
+                    if (line.IsLineEnd)
+                    {
+                        Flush();
+                        open = false;
+                        if (result.Count > committed && pending is not null) dispatch = pending;
+                        committed = result.Count;
+                    }
                 }
             }
             DiscardPartial();
         }
-        return result;
+        return (result, dispatch);
     }
 
     private void ShowParagraphs(int first, bool prepend)
@@ -735,7 +776,8 @@ public partial class NextWorkbench
         if (turns.Length != 0)
         {
             _historyText.Text = "正在读取记录…";
-            var rows = await Task.Run(() => ReadParagraphs(journal, branch.ContentEpoch, turns));
+            var prior = _historyDispatch;
+            var (rows, dispatch) = await Task.Run(() => ReadParagraphs(journal, branch.ContentEpoch, turns, prior));
             if (request != _historyRequest || !IsInsideTree() || !ReadingHistory) return;
             if (!ReferenceEquals(journal, NextBridge.Journal) || !SameHistoryBranch(branch, NextBridge.Latest) ||
                 !SameHistoryBranch(branch, _historyWait))
@@ -750,6 +792,7 @@ public partial class NextWorkbench
                     _paragraphs[_printedFragments[key]] = row;
                 else _paragraphs.Add(row);
             }
+            _historyDispatch = dispatch;
             _historyTurns.RemoveRange(0, turns.Length);
         }
         int first = Math.Max(0, _paragraphs.Count - HistoryPageSize);

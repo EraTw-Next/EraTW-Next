@@ -357,6 +357,17 @@ internal static class NativeKojo
             instruction.Function.Name is ("PRINT" or "PRINTFORM" or "PRINTFORMK" or "PRINTFORMD" or
                 "PRINTPLAIN" or "PRINTPLAINFORM" or "PRINTS"))
             return KojoVoice.InterludeLead;
+        // The dispatcher can have returned before the resolved handler prints.
+        // This only identifies a real text instruction; history must still match
+        // the earlier generic dispatch, receipt, resolver and live invocation.
+        if (call.SelectedBranch is null && call.CommandRequest.HasValue &&
+            call.Author is { Result: not null, Resolver.Revision: ReadingPacket } author &&
+            call.Root < author.CallId && author.CallId < call.Id && call.Event is (null or "" or "COMMAND") &&
+            (call.EventNumber is null or -1 || call.EventNumber is >= 0 &&
+                NativeRegion.CurrentAction is { Source.Revision: ReadingPacket } active &&
+                active.RequestId == call.CommandRequest &&
+                active.Function == "COM" + call.EventNumber.Value.ToString(CultureInfo.InvariantCulture)))
+            return KojoVoice.Command;
         return call.Reading;
     }
 
