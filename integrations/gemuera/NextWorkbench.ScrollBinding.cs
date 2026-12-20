@@ -66,6 +66,7 @@ public partial class NextWorkbench
         _scrollThrough = entry.Sequence;
         _scrollWait = frame;
         _scrollLine = null;
+        bool home = HomeMenu(frame);
         var lines = new System.Collections.Generic.List<string>();
         var notices = new System.Collections.Generic.List<string>();
         // Walk the already mutated screen, not the append log: removed and trimmed
@@ -79,6 +80,13 @@ public partial class NextWorkbench
             if (text.Length > 8 && text.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch))) continue;
             if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) && !StorySource(line.Function)))
             {
+                // The home atlas owns these controls. Keep descriptive lines for its
+                // details view, without changing the original screen or journal.
+                if (home && (line.MenuPreview is not null ||
+                    text.All(ch => char.IsWhiteSpace(ch) || char.IsAsciiDigit(ch) || "─━═=-".Contains(ch)) ||
+                    frame.FunctionName == "SET_MAINHOME" &&
+                    frame.Choices.Any(c => HomeChoice(frame, c) && text.StartsWith($"[{c.Value}]", StringComparison.Ordinal))))
+                    continue;
                 string notice = line.MenuPreview ?? line.Raw;
                 notices.Add(ScrollView.TrialDecoration(notice) ?? ScrollText(notice));
                 continue;

@@ -22,6 +22,7 @@ public partial class NextWorkbench
     // nor proof that a room can be occupied. Use only the authored menu actions.
     private static bool HomeChoice(NativeFrame f, NativeChoice choice) =>
         choice.Source is { } source && source.Function == f.FunctionName && source.File == f.SourceFile &&
+        !string.IsNullOrWhiteSpace(choice.Label) &&
         (f.FunctionName == "SET_MAINHOME"
             ? choice.Value is "1997" or "1999" || choice.Value.Length == 4 &&
                 choice.Value.All(char.IsAsciiDigit) && int.TryParse(choice.Value, out int area) && area is >= 2000 and <= 2010
@@ -100,10 +101,11 @@ public partial class NextWorkbench
         private Label _atlasNote=null!, _atlasHeadline=null!;
         private readonly List<Button> _mapKeys=[];
         private readonly List<(Button Button, Vector2 Cell)> _pins=[];
-        private Button? _returnKey;
+        private Button? _returnKey, _areaConfirm;
         private ScrollContainer _travelList=null!;
         private VBoxContainer _travelRows=null!;
         private string? _listDecision;
+        private NativeChoice? _homeFocus;
         private Button _atlasArtChoice = null!;
         private TextureRect _atlasPaper = null!;
         private ImageTexture? _atlasOriginal, _atlasAlternate;
@@ -216,6 +218,36 @@ public partial class NextWorkbench
             else ShowBetaMessage("当前没有可展示的地图。");
         }
 
+        private Option? PreviewArea(long? area) => area is >= 0 and <= 10
+            ? _options.FirstOrDefault(o => o.Choice.Value == FormattableString.Invariant($"{2000 + area.Value}")) : null;
+
+        private void PrepareHomeStep(NativeFrame next)
+        {
+            bool continuous = HomeMenu(_frame) && _frame.SessionId == next.SessionId &&
+                _frame.LoadEpoch == next.LoadEpoch && _frame.ContentEpoch == next.ContentEpoch;
+            bool sameArea = continuous && _frame.Region?.Current?.Area is long area && area == next.Region?.Current?.Area;
+            bool sameStep = continuous && _frame.FunctionName == next.FunctionName && _frame.SourceFile == next.SourceFile &&
+                (next.FunctionName == "SET_MAINHOME" || sameArea);
+            if (!sameStep)
+            {
+                _homeFocus = null;
+                _travelList.ScrollVertical = 0;
+            }
+            // A queued click, or even a consumed input, is not a successful move.
+            if (!continuous || next.Receipt is not { } receipt || receipt.SessionId != next.SessionId ||
+                receipt.RequestId != _frame.RequestId || receipt.Revision != _frame.Revision ||
+                receipt.DecisionId != _frame.DecisionId || receipt.ObservedRevision != next.Revision ||
+                receipt.FollowingRequestId != next.RequestId ||
+                receipt.SubmittedAt != new NativeSource(_frame.SourceFile, _frame.SourceLine, _frame.FunctionName)) return;
+            if (receipt.Outcome != "handled" || receipt.Progress != "next-wait")
+                ShowBetaMessage("选择未生效，请按当前绘卷重新选择。");
+            else if (sameStep && receipt.Value != "1997" && (next.FunctionName != "SET_MAINHOME" || receipt.Value == "1999"))
+                ShowBetaMessage(next.FunctionName == "SET_MAINHOME" ? "仍在预览地区，请重新确认。" : "尚未入住，请重新选择住处。");
+            else if (sameStep && next.FunctionName == "SET_MAINHOME" && receipt.Value != "1997" &&
+                PreviewArea(next.Region?.Current?.Area)?.Choice.Value != receipt.Value)
+                ShowBetaMessage("未切换到所选地区，请按绘卷中的当前地区确认。");
+        }
+
         internal void BindAtlas(NativeFrame f,bool travel)
         {
             CancelGesture();
@@ -223,65 +255,101 @@ public partial class NextWorkbench
             bool home=HomeMenu(f);
             UpdateAtlasArt(here.Area, home);
             bool encounter=travel && f.FunctionName=="SKIP_MOVE";
-            ShowLayer(_atlas); _showingAdvice=false;
+            int scroll = _travelList.ScrollVertical;
+            var restore = _homeFocus;
+            Button? focus = null;
+            _showingAdvice=false;
             string heading=f.FunctionName switch { "COM604"=>"散步", "OTHERREGIONS"=>"跨区", _=>"绘卷" };
             _atlasHeadline.Text=encounter?"途中  ·  尚未到达":heading+"  ·  "+ObservedTravelPlace(here);
             _atlasNote.Text=!travel?"只读 · 当前没有移动菜单，合卷后仍在此处。":encounter?
                 "途中 · 请选取原生脚本提供的下一步。":"通行和抵达由原生脚本判定。";
             foreach (var old in _mapKeys) old.Name="Retired_"+old.GetInstanceId();
-            ClearButtons(_mapKeys); _pins.Clear(); _returnKey=null;
+            ClearButtons(_mapKeys); _pins.Clear(); _returnKey=_areaConfirm=null;
             _travelList.Hide();
-            if (_listDecision!=f.DecisionId) _travelList.ScrollVertical=0;
+            if (!home && _listDecision!=f.DecisionId) _travelList.ScrollVertical=0;
+            ShowLayer(_atlas);
             Button Make(Control parent,string text,Action action)
             {
                 Button? button=null;
                 button=AddButton(parent,ScrollText(text),0,0,154,50,()=>{
-                    if (button!=null && _mapKeys.Contains(button) && button.IsVisibleInTree() && !button.Disabled &&
-                        !OutsideDialog && ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
+                    if (button==null || !_mapKeys.Contains(button) || !button.IsVisibleInTree() || button.Disabled || OutsideDialog) return;
+                    if (ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
+                    else if (home) ShowBetaMessage("当前选择已刷新，请重新选择。");
                 },18);
                 button.MouseForcePassScrollEvents=parent==_travelRows;
                 _mapKeys.Add(button);
                 return button;
             }
             _atlasNote.Position = new Vector2(28, 65);
-            Button Tool(string title,Action action)
+            Button Tool(string title,Action action,float width=108)
             {
                 var key=Make(_atlas,title,action);
                 key.Position=_atlasNote.Position-new Vector2(10,1);
-                key.Size=new Vector2(108,40);
-                _atlasNote.Position+=new Vector2(116,0);
+                key.Size=new Vector2(width,40);
+                _atlasNote.Position+=new Vector2(width+8,0);
                 return key;
             }
             if (home)
             {
-                _atlasHeadline.Text=f.FunctionName=="SET_MAINHOME" ? "选择地区" : "选择住处";
-                _atlasNote.Text=region.MapTitle ?? "";
-                _returnKey=Make(_atlas,"关闭",CloseOverlay);
-                // Keep the catalogue indexed by the native order. The drawer,
-                // sidebar and atlas share the same surviving option objects.
-                if (_options.RemoveAll(o=>!HomeChoice(f,o.Choice))>0)
+                bool area = f.FunctionName == "SET_MAINHOME";
+                var preview = area ? PreviewArea(here.Area) : null;
+                var primary = _options.FirstOrDefault(o => o.Choice.Value == (area ? "1999" : "0"));
+                int count = _options.Count(o => o.Choice.Value != "1997" && o != primary);
+                string step = area ? "1 / 2　选择地区" : "2 / 2　选择住处";
+                // Native setup can wait for Enter between the two menus.
+                string place = preview is not null ? "预览 " + preview.Title.TrimStart('-', ' ', '　') :
+                    !string.IsNullOrWhiteSpace(region.MapTitle) ? "当前地区 " + region.MapTitle :
+                    here.Area is not null ? "当前地区 " + NativeNumber(here.Area) :
+                    here.Name is { Length: > 0 } room ? "当前位置 " + room : "";
+                _atlasHeadline.Text = step + (place.Length > 0 ? "　·　" + place : "");
+                _atlasNote.Text = area ? primary is null ? "当前无法确认地区" : $"点选仅预览 · 共 {count} 个地区" :
+                    primary is not null ? "默认 · " + primary.Title.TrimStart('-', ' ', '　') :
+                    count > 0 ? "点选住处，按入住条件办理" : "当前没有可选住处";
+                _mode.Text = _storyMode = step;
+                _hint.Text = _storyHint = "收起后可从「" + _allActions.Text + "」返回绘卷";
+                string guide = _atlasHeadline.Text + "\n" + _atlasNote.Text;
+                if (area && primary is not null) guide += "，确定地区后再选择住处。";
+                Passage.Text = _original = _owner._scrollText.Length == 0 ? guide : _owner._scrollText + "\n" + guide;
+                _returnKey=Make(_atlas,"收起",CloseOverlay);
+                foreach (var option in _options.OrderByDescending(o => o == primary))
                 {
-                    FillSides();
-                    _mode.Text=_storyMode=$"可选行动  ·  {_options.Count}";
-                }
-                foreach (var option in _options)
-                {
-                    void Pick() => _owner.DispatchScroll(f,option.Choice);
-                    var key=option.Choice.Value switch {
-                        "1997"=>Tool("预览",Pick),
-                        "1999" when f.FunctionName=="SET_MAINHOME"=>Tool("决定",Pick),
-                        "0"=>Tool("默认住处",Pick),
-                        _ when f.FunctionName=="引っ越し初期位置設定"=>Make(_travelRows,option.Choice.Label,Pick),
-                        _=>Make(_travelRows,option.Title,Pick)
-                    };
+                    void Pick()
+                    {
+                        _homeFocus = option.Choice;
+                        _owner.DispatchScroll(f,option.Choice);
+                        if (_owner._submittedRevision != f.Revision)
+                        {
+                            ShowBetaMessage("未提交，请按当前绘卷重新选择。");
+                            return;
+                        }
+                        _atlasNote.Text = option == primary ? "正在等待确认…" :
+                            option.Choice.Value == "1997" ? "正在打开预览…" :
+                            (area ? "正在预览 · " : "正在申请入住 · ") + option.Title.TrimStart('-', ' ', '　');
+                        foreach (var old in _mapKeys) old.Disabled = true;
+                    }
+                    var key = option == primary && area ? (_areaConfirm = Make(_atlas, "确定地区，选住处", Pick)) :
+                        option == primary ? Tool("选择默认住处", Pick, 168) :
+                        option.Choice.Value == "1997" ? Tool("预览地图", Pick) :
+                        Make(_travelRows, area ? (option == preview ? "当前 · " : "") + option.Title.TrimStart('-', ' ', '　')
+                            : option.Choice.Label, Pick);
+                    key.TooltipText=ScrollText(option.Choice.Label);
                     if (key.GetParent()==_travelRows)
                     {
-                        key.TooltipText=ScrollText(option.Choice.Label);
                         key.CustomMinimumSize=new Vector2(0,44);
+                        key.AutowrapMode=TextServer.AutowrapMode.WordSmart;
                         _travelList.Show();
                     }
                     key.Name="ScrollExit_"+option.Index;
                     BindNativeKey(key,option,f);
+                    if (option == primary) key.SetMeta("home_primary", true);
+                    key.FocusEntered += () => _homeFocus = option.Choice;
+                    if (restore?.Source == option.Choice.Source && restore?.Value == option.Choice.Value)
+                        focus = key;
+                }
+                if (_owner._scrollNotice.Length > 0)
+                {
+                    string title = area ? "地区介绍" : "入住条件";
+                    Tool(title, () => OpenReport(title, _owner._scrollNotice));
                 }
             }
             else if (encounter)
@@ -386,6 +454,15 @@ public partial class NextWorkbench
             }
             LayoutAtlas(); Refresh();
             if (IsVisibleInTree()) FocusOverlay(false);
+            if (home && (scroll > 0 || focus is not null))
+            {
+                var bound = _returnKey;
+                Callable.From(() => {
+                    if (!ReferenceEquals(_frame, f) || !_atlas.IsVisibleInTree() || !ReferenceEquals(_returnKey, bound)) return;
+                    if (focus is not null && !focus.Disabled) focus.GrabFocus();
+                    _travelList.ScrollVertical = scroll;
+                }).CallDeferred();
+            }
         }
 
         private void LayoutAtlas()
@@ -395,7 +472,13 @@ public partial class NextWorkbench
             _atlasTitle.Size=new Vector2(size.X-320,55);
             _atlasHeadline.Size=new Vector2(_atlasTitle.Size.X-12,52);
             _atlasArtChoice.Position=new Vector2(size.X-300,14);
-            _atlasNote.Size=new Vector2(size.X-_atlasNote.Position.X-28,34);
+            // Keep region confirmation clear of every residence tool on the next wait.
+            if (_areaConfirm is not null)
+            {
+                _areaConfirm.Size=new Vector2(168,40);
+                _areaConfirm.Position=new Vector2(size.X-186,64);
+            }
+            _atlasNote.Size=new Vector2(size.X-_atlasNote.Position.X-28-(_areaConfirm is null ? 0 : 176),34);
             _atlasGrip.Position=size-new Vector2(40,40);
             _chart.Size=size-new Vector2(40,150);
             _travelList.Size=_chart.Size-new Vector2(16,16);
@@ -439,7 +522,9 @@ public partial class NextWorkbench
             var p=CurrentLook;
             foreach(var key in _mapKeys)
             {
-                StyleButton(key,new Color(p.ActiveSealBg,1),p.ChromeBorder,p.ActiveText,p.AccentText,radius:8);
+                bool primary=key.HasMeta("home_primary");
+                StyleButton(key,new Color(p.ActiveSealBg,1),primary ? p.AccentBar : p.ChromeBorder,p.ActiveText,p.AccentText,
+                    borderWidth:primary ? 2 : 1,radius:8);
                 key.AddThemeStyleboxOverride("disabled",Box(new Color(p.ChromeBg,.97f),p.ChromeBorder,1,8));
                 key.AddThemeColorOverride("font_disabled_color",p.Muted);
             }

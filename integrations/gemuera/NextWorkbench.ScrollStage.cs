@@ -57,6 +57,7 @@ public partial class NextWorkbench
                 MouseForcePassScrollEvents = false, Visible = false }, 0, 0, 1920, 1080);
             _veil.VisibilityChanged += () => {
                 CancelGesture();
+                if (HomeMenu(_frame)) _allActions.Visible = !_veil.Visible;
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
                 DialogueInput.Editable = _answer.Editable = !_veil.Visible;
                 DialogueSend.Disabled = _commandSearch.Disabled = _sendAnswer.Disabled = _returnStory.Disabled = _veil.Visible;
@@ -64,7 +65,7 @@ public partial class NextWorkbench
             _veil.GuiInput += e => {
                 if (e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true }) return;
                 _veil.AcceptEvent();
-                CloseOverlay();
+                if (!HomeMenu(_frame) || _owner.ScrollReady()) CloseOverlay();
             };
             BuildWindow();
             BuildAtlas(folder);
@@ -135,7 +136,8 @@ public partial class NextWorkbench
             _atlas.Hide();
             _veil.Hide();
             CancelGesture();
-            GrabFocus();
+            if (HomeMenu(_frame) && _allActions.IsVisibleInTree() && _owner.ScrollReady()) _allActions.GrabFocus();
+            else GrabFocus();
         }
 
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
@@ -159,6 +161,8 @@ public partial class NextWorkbench
                 _answer.Clear(); DialogueInput.Clear(); _localWords = "";
                 ToggleIntent(false);
             }
+            bool home = HomeMenu(frame);
+            if (home) PrepareHomeStep(frame);
             RecordChanges(_frame, frame);
             _frame = frame; Menu = menu; _suggestions = null; _showingAdvice = false; _searchNote = "";
             var place = frame.Region!.Current;
@@ -169,12 +173,22 @@ public partial class NextWorkbench
             BindCast(frame);
             SetLocationCard(frame, location, title);
             BindOptions(frame);
+            if (home) _options.RemoveAll(o => !ScrollOptionAllowed(frame, o.Choice));
             ResetReading(speaker, raw);
             SyncStatusTools(frame);
             ObserveAiMemory(frame);
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
-            FillSides(); Refresh();
+            if (home)
+            {
+                // Only the atlas can activate a home choice. Do not place a second
+                // command list behind the input layer or expose manual numbers.
+                ClearButtons(_rows);
+                _left.Hide(); _right.Hide();
+                _answerToggle.Hide(); _answer.Hide(); _answerLabel.Hide(); _sendAnswer.Hide();
+            }
+            else FillSides();
+            Refresh();
             if (IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus()))) FocusWait();
         }
 

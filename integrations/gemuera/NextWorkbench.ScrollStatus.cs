@@ -123,6 +123,7 @@ public partial class NextWorkbench
             long? Get(string key) => NativeStatus.ReadNumber(frame, key);
             var place = frame.Region?.Current;
             bool inWorld = !title && place?.Room is not null && frame.World?.CharacterCount > 0;
+            if (HomeMenu(frame)) location = frame.FunctionName == "SET_MAINHOME" ? "选区绘卷" : "住处绘卷";
             _locNameLabel.Text = _locNameLabel.TooltipText = location;
             _mapKey.TooltipText = "区域地图 · " + location;
             float length = Math.Clamp(_bold.GetStringSize(location, HorizontalAlignment.Left, -1, 19).X + 24, 86, 140);
@@ -192,7 +193,10 @@ public partial class NextWorkbench
                 _notice.Visible = !_notice.Visible;
                 CancelGesture(); GrabFocus();
             });
-            _allActions = KeyButton(this, "全部行动", 421, 1024, 104, 36, () => OpenList(false));
+            _allActions = KeyButton(this, "全部行动", 421, 1024, 104, 36, () => {
+                if (HomeMenu(_frame)) OpenAtlas();
+                else OpenList(false);
+            });
             _allActions.Name = "BetaAllActions";
             var art = _owner.FindChild("MediaOpen", true, false) as Button;
             if (_owner._mediaPanel is { } media)
@@ -246,7 +250,14 @@ public partial class NextWorkbench
         private void SyncStatusTools(NativeFrame frame)
         {
             _owner.RenderInfo(frame);
-            var status = _owner._scrollNotice;
+            bool home = HomeMenu(frame);
+            _allActions.Text = _allActions.AccessibilityName = !home ? "全部行动" :
+                frame.FunctionName == "SET_MAINHOME" ? "继续选择地区" : "继续选择住处";
+            _allActions.Position = new Vector2(home ? 351 : 421, 1024);
+            _allActions.Size = new Vector2(home ? 174 : 104, 36);
+            _allActions.Visible = !home || !_veil.Visible;
+            _noticeKey.Visible = !home;
+            var status = home ? "" : _owner._scrollNotice;
             _noticeKey.Disabled = string.IsNullOrWhiteSpace(status);
             bool activity = frame.Choices.Any(c => c.Source?.Function == "SHOW_USERCOM");
             _noticeBody.Text = status;
