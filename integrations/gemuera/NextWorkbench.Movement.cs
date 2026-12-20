@@ -131,14 +131,25 @@ public partial class NextWorkbench
         !value.Any(character => char.IsControl(character) || character is '\u2028' or '\u2029' ||
             char.GetUnicodeCategory(character) == UnicodeCategory.Format);
 
+    // N01 prints the marker in DRAW_* while GETMAP records its cell in another unit.
+    private static bool MatchesExitSource(NativeRegionFrame region, RegionCandidate exit, RegionTile tile) =>
+        !string.IsNullOrEmpty(tile.Source.Revision) && tile.Source.Revision == exit.Source.Revision &&
+        (tile.Source.File == exit.Source.File ||
+         region is { Status: "observed", ProfileId: "n01-tw-a-4910", MapMode: "LOCAL" } &&
+         region.Current?.Area == tile.Area && exit.Kind == "exit" && tile.Source.Function == "GETMAP" &&
+         exit.Source.Function is "DRAW_MAP" or "DRAW_COLOREDMAP" &&
+         tile.Row >= 0 && tile.Column >= 0 &&
+         region.Tiles.Count(t => t.Row == tile.Row && t.Column == tile.Column) == 1 &&
+         region.Tiles.Count(t => t.Value == tile.Value) == 1 &&
+         region.Candidates.Count(c => c.Value == tile.Value) == 1);
+
     private static string? ObservedExitPlace(NativeRegionFrame region, RegionCandidate candidate)
     {
         if (!candidate.Unambiguous || candidate.Area is not { } area || candidate.Room is not { } room ||
             string.IsNullOrEmpty(candidate.Source.Revision))
             return null;
         var tiles = region.Tiles.Where(tile => tile.Area == area && tile.Room == room &&
-            tile.Value == candidate.Value && tile.Source.File == candidate.Source.File &&
-            tile.Source.Revision == candidate.Source.Revision).Take(2).ToArray();
+            tile.Value == candidate.Value && MatchesExitSource(region, candidate, tile)).Take(2).ToArray();
         return tiles is [{ Name: { } name }] && SafeTravelLabel(name.Trim()) ? name.Trim() : null;
     }
 

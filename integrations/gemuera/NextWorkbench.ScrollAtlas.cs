@@ -15,6 +15,20 @@ public partial class NextWorkbench
         return matches is [var hit] && frame.Choices.Count(c=>c.Value==hit.Value)==1 ? hit : null;
     }
 
+    private static bool HomeMenu(NativeFrame f) =>
+        f is { InputType: "IntValue", DecisionId: not null, FunctionName: "SET_MAINHOME" or "引っ越し初期位置設定" };
+
+    // The old chart also emits clickable digits. They are neither region selectors
+    // nor proof that a room can be occupied. Use only the authored menu actions.
+    private static bool HomeChoice(NativeFrame f, NativeChoice choice) =>
+        choice.Source is { } source && source.Function == f.FunctionName && source.File == f.SourceFile &&
+        (f.FunctionName == "SET_MAINHOME"
+            ? choice.Value is "1997" or "1999" || choice.Value.Length == 4 &&
+                choice.Value.All(char.IsAsciiDigit) && int.TryParse(choice.Value, out int area) && area is >= 2000 and <= 2010
+            // The residence function prints eligible hosts itself. A bracketed
+            // room in the label is not the input value or a proven map binding.
+            : f.FunctionName == "引っ越し初期位置設定" && choice.Value.Length > 0 && choice.Value.All(char.IsAsciiDigit));
+
     private bool TravelReady(NativeFrame f)
     {
         if (NativeSurfaceActive || Exploring || ReadingHistory || EditingPalette || _closing || _transitioning ||
@@ -62,8 +76,12 @@ public partial class NextWorkbench
                 is not [{ Source.Function: "COM400" } row]) return false;
         var label = row.Label.Trim();
         int end = label.IndexOf(']');
-        return end > 1 && label[0] == '[' && label[1..end].Trim() == tile.Value &&
-            label[(end + 1)..].Trim() == "- " + tile.Name!.Trim();
+        if (end <= 1 || label[0] != '[' || label[1..end].Trim() != tile.Value || tile.Name is null) return false;
+        string suffix = label[(end + 1)..].Trim();
+        return suffix == "- " + tile.Name.Trim() ||
+            frame.Region?.ProfileId == "n01-tw-a-4910" && tile.Source.Function == "GETMAP" &&
+            marker.Source is { Function: "DRAW_MAP" or "DRAW_COLOREDMAP" } source &&
+            source.File != tile.Source.File && row.Source?.File == frame.SourceFile && suffix == "-" + tile.Name.Trim();
     }
 
     private void SendTravel(NativeFrame frame,NativeChoice selected,RegionTile? shortcutTile=null)
@@ -91,7 +109,7 @@ public partial class NextWorkbench
         private ImageTexture? _atlasOriginal, _atlasAlternate;
         private string _atlasOriginalName = "";
         private long? _atlasArea, _atlasArtId;
-        private int _atlasArtMode;
+        private int _atlasArtMode=1;
         internal Panel AtlasPanel=>_atlas;
         internal Button[] MapKeys=>_mapKeys.ToArray();
 
@@ -136,7 +154,7 @@ public partial class NextWorkbench
             _chart.AddChild(_atlasPaper); _atlasPaper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             _atlasArtChoice=AddButton(_atlas,"插画：原样",0,14,120,42,()=>{
                 if (!_atlas.IsVisibleInTree() || !_owner.ScrollReady()) return;
-                _atlasArtMode=(_atlasArtMode+1)%3;
+                _atlasArtMode=_atlasArtId switch { null => 1, 99 => 0, _ => 2 };
                 if (_atlasArtMode==1 && _atlasArea is not (>=0 and <=10)) _atlasArtMode=2;
                 UpdateAtlasArt(_atlasArea);
             },16);
@@ -157,15 +175,21 @@ public partial class NextWorkbench
         private static string AtlasArtPath(long area) =>
             Path.Combine(GensokyoArtRoot,"scroll","variants",FormattableString.Invariant($"{area:00}.jpg"));
 
-        private void UpdateAtlasArt(long? area)
+        private void UpdateAtlasArt(long? area, bool home = false)
         {
             _atlasArea=area;
-            long? id=_atlasArtMode==2 ? 99L : _atlasArtMode==1 && area is >=0 and <=10 ? area : null;
+            long? id=home || _atlasArtMode==1 ? (area is >=0 and <=10 ? area : 99L) :
+                _atlasArtMode==2 ? 99L : null;
             if (id!=_atlasArtId)
             {
                 var previous=_atlasAlternate;
                 _atlasAlternate=id is long choice
                     ? _owner.LoadMediaPicture(new MediaPicture(AtlasArtPath(choice),"绘卷插画",true)) : null;
+                if (_atlasAlternate is null && id is >=0 and <=10)
+                {
+                    id=99;
+                    _atlasAlternate=_owner.LoadMediaPicture(new MediaPicture(AtlasArtPath(99),"绘卷插画",true));
+                }
                 _atlasPaper.Texture=_atlasAlternate ?? _atlasOriginal;
                 _atlasPaper.SetMeta("map_source", _atlasAlternate is not null && id is long loaded
                     ? Path.GetFileName(AtlasArtPath(loaded)) : _atlasOriginalName);
@@ -178,6 +202,7 @@ public partial class NextWorkbench
         private void OpenAtlas()
         {
             if (!_owner.ScrollReady()) return;
+            if (HomeMenu(_frame)) { BindAtlas(_frame, true); return; }
             if (!_owner.TravelReady(_frame) && Menu && _frame.DecisionId is { } id &&
                 _frame.Choices.Where(c=>c.Source?.Function=="SHOW_USERCOM" && c.Value=="400").Take(2).ToArray() is [var move] &&
                 ReferenceEquals(UniqueTravelChoice(_frame,"SHOW_USERCOM",move.Label),move) &&
@@ -195,7 +220,8 @@ public partial class NextWorkbench
         {
             CancelGesture();
             var region=f.Region!; var here=region.Current!;
-            UpdateAtlasArt(here.Area);
+            bool home=HomeMenu(f);
+            UpdateAtlasArt(here.Area, home);
             bool encounter=travel && f.FunctionName=="SKIP_MOVE";
             ShowLayer(_atlas); _showingAdvice=false;
             string heading=f.FunctionName switch { "COM604"=>"散步", "OTHERREGIONS"=>"跨区", _=>"绘卷" };
@@ -217,11 +243,6 @@ public partial class NextWorkbench
                 _mapKeys.Add(button);
                 return button;
             }
-            void NativeMenu()
-            {
-                GetViewport().SetInputAsHandled();
-                CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative,true); _owner.SyncScrollView();
-            }
             _atlasNote.Position = new Vector2(28, 65);
             Button Tool(string title,Action action)
             {
@@ -231,7 +252,39 @@ public partial class NextWorkbench
                 _atlasNote.Position+=new Vector2(116,0);
                 return key;
             }
-            if (encounter)
+            if (home)
+            {
+                _atlasHeadline.Text=f.FunctionName=="SET_MAINHOME" ? "选择地区" : "选择住处";
+                _atlasNote.Text=region.MapTitle ?? "";
+                _returnKey=Make(_atlas,"关闭",CloseOverlay);
+                // Keep the catalogue indexed by the native order. The drawer,
+                // sidebar and atlas share the same surviving option objects.
+                if (_options.RemoveAll(o=>!HomeChoice(f,o.Choice))>0)
+                {
+                    FillSides();
+                    _mode.Text=_storyMode=$"可选行动  ·  {_options.Count}";
+                }
+                foreach (var option in _options)
+                {
+                    void Pick() => _owner.DispatchScroll(f,option.Choice);
+                    var key=option.Choice.Value switch {
+                        "1997"=>Tool("预览",Pick),
+                        "1999" when f.FunctionName=="SET_MAINHOME"=>Tool("决定",Pick),
+                        "0"=>Tool("默认住处",Pick),
+                        _ when f.FunctionName=="引っ越し初期位置設定"=>Make(_travelRows,option.Choice.Label,Pick),
+                        _=>Make(_travelRows,option.Title,Pick)
+                    };
+                    if (key.GetParent()==_travelRows)
+                    {
+                        key.TooltipText=ScrollText(option.Choice.Label);
+                        key.CustomMinimumSize=new Vector2(0,44);
+                        _travelList.Show();
+                    }
+                    key.Name="ScrollExit_"+option.Index;
+                    BindNativeKey(key,option,f);
+                }
+            }
+            else if (encounter)
             {
                 foreach(var c in f.Choices)
                     Make(_chart,c.Label,()=>_owner.SendTravel(f,c)).SetMeta("native_value",c.Value);
@@ -260,7 +313,6 @@ public partial class NextWorkbench
                     bool current=tile.Room==here.Room;
                     var candidates=region.Candidates.Where(c=>c.Kind=="exit" && c.Area==tile.Area && c.Room==tile.Room).ToArray();
                     NativeChoice? choice=null;
-                    bool nativeOnly=false;
                     if (travel && !current && tile.Row>=0 && tile.Column>=0 &&
                         region.Tiles.Count(t=>t.Row==tile.Row && t.Column==tile.Column)==1 &&
                         candidates.Length>0 && candidates.All(c=>c.Value==tile.Value &&
@@ -271,35 +323,28 @@ public partial class NextWorkbench
                         int matches=f.Choices.Count(c=>c.Value==tile.Value);
                         if (matches==1 && candidates is [{Unambiguous:true} exit] && ObservedExitPlace(region,exit)!=null)
                             choice=f.Choices[exit.ChoiceIndex];
-                        nativeOnly=matches>1 && region.Tiles.Count(t=>t.Value==tile.Value)==1 &&
-                            tile.Name is { } place && SafeTravelLabel(place.Trim()) && !string.IsNullOrEmpty(tile.Source.Revision) &&
-                            candidates.All(c=>!c.Unambiguous && c.Source.File==tile.Source.File && c.Source.Revision==tile.Source.Revision &&
-                                MapOutput(c.Source.Function) && f.Choices[c.ChoiceIndex].Source?.Function==c.Source.Function);
-                        if (nativeOnly && matches==2 && candidates is [var marker] &&
+                        if (matches==2 && candidates is [{ Unambiguous:false } marker] &&
+                            region.Tiles.Count(t=>t.Value==tile.Value)==1 &&
                             region.Candidates.Count(c=>c.Value==tile.Value)==1 &&
+                            tile.Name is { } place && SafeTravelLabel(place.Trim()) &&
+                            MatchesExitSource(region,marker,tile) && MapOutput(marker.Source.Function) &&
+                            f.Choices[marker.ChoiceIndex].Source?.Function==marker.Source.Function &&
                             IsMapShortcut(f,f.Choices[marker.ChoiceIndex],tile))
-                        {
                             choice=f.Choices[marker.ChoiceIndex];
-                            nativeOnly=false;
-                        }
                     }
                     string name=tile.Name??"未命名";
-                    if (nativeOnly) _atlasNote.Text="点选地点出发。标有「原生」的地点编号重复，只打开原生菜单，请自行确认。";
-                    var pin=Make(_chart,current?"此处 · "+name:nativeOnly?"原生 · "+name:name,()=>{
+                    var pin=Make(_chart,current?"此处 · "+name:name,()=>{
                         if (choice!=null) _owner.SendTravel(f,choice,candidates[0].Unambiguous ? null : tile);
-                        else if (nativeOnly && _owner.TravelReady(f)) NativeMenu();
                     });
                     if (choice is not null)
                     {
                         pin.Name = "ScrollExit_" + candidates[0].ChoiceIndex;
                         pin.SetMeta("native_value",choice.Value);
                     }
-                    pin.Disabled=choice==null && !nativeOnly;
-                    pin.TooltipText=nativeOnly?$"{name} · 编号 {tile.Value} 重复，请在原生菜单中确认":
-                        current?"当前位置":pin.Disabled?"没有唯一可用出口":"按原生脚本前往 · "+name;
+                    pin.Disabled=choice==null;
+                    pin.TooltipText=current?"当前位置":pin.Disabled?"没有唯一可用出口":"前往 · "+name;
                     _pins.Add((pin,new Vector2(tile.Column,tile.Row)));
                 }
-                Tool("原生选项",NativeMenu);
                 int count=0;
                 foreach (var (choice,index,title) in rows)
                 {
@@ -307,10 +352,10 @@ public partial class NextWorkbench
                     if (ReferenceEquals(choice,back) || _pins.Any(p=>p.Button.HasMeta("native_value") &&
                         p.Button.GetMeta("native_value").AsString()==choice.Value)) continue;
                     bool direct=Allowed(choice) && rows.Count(row=>row.title==title)==1;
-                    var key=Make(_travelRows,(direct?"":"原生确认 · ")+title,()=>{
+                    var key=Make(_travelRows,title,()=>{
                         if (direct) _owner.SendTravel(f,choice);
-                        else NativeMenu();
                     });
+                    key.Disabled=!direct;
                     key.CustomMinimumSize=new Vector2(0,44);
                     key.TooltipText=choice.Label.Trim();
                     if (direct)
@@ -337,7 +382,7 @@ public partial class NextWorkbench
                     }
                     ShowRows(_pins.Count==0 || _listDecision==f.DecisionId);
                 }
-                else if (travel && _pins.Count==0) _atlasNote.Text="没有可确认的地点，请打开原生选项。";
+                else if (travel && _pins.Count==0) _atlasNote.Text="当前没有可确认的地点。";
             }
             LayoutAtlas(); Refresh();
             if (IsVisibleInTree()) FocusOverlay(false);
@@ -354,6 +399,8 @@ public partial class NextWorkbench
             _atlasGrip.Position=size-new Vector2(40,40);
             _chart.Size=size-new Vector2(40,150);
             _travelList.Size=_chart.Size-new Vector2(16,16);
+            if (_frame is not null && HomeMenu(_frame))
+                _travelList.Size=new Vector2(Math.Min(300,_chart.Size.X*.42f),_travelList.Size.Y);
             if (_returnKey!=null) _returnKey.Position=new Vector2(size.X-176,14);
             if (_pins.Count == 0)
             {

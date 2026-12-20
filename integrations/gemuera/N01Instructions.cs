@@ -2256,6 +2256,57 @@ internal sealed partial class ErbLoader
         return new MethodDisplay(source);
     }
 
+    // These timer defaults only erase and repaint the legacy map. The
+    // illustrated map owns presentation, so it leaves the native choice open.
+    private static bool AtlasRepaintWait(J unit, J[] ops, int index, J timer)
+    {
+        (string cell, int repaint, int branchOffset, bool text) = Text(unit.GetProperty("name")) switch
+        {
+            "SET_MAINHOME" => ("FLUSHTIME", 99999, 4, false),
+            "引っ越し初期位置設定" => ("ANIMATERECOLOREDMAPS", 1234, 6, false),
+            "OTHERREGIONS" => ("ANIMATERECOLOREDMAPS", 1234, 23, false),
+            "COM604" => ("ANIMATERECOLOREDMAPS", 1234, 42, false),
+            "COM400" => ("FLUSHTIME", 0, 6, true),
+            _ => ("", 0, 0, false)
+        };
+        if (branchOffset == 0 || index + branchOffset + 4 >= ops.Length ||
+            !Godot.OS.GetCmdlineUserArgs().Contains("--next-scroll")) return false;
+        static bool Cell(J item, string name) => item.ValueKind == JsonValueKind.Object &&
+            item.TryGetProperty("bank", out var bank) && bank.ValueEquals(name) &&
+            item.TryGetProperty("indices", out var axes) && axes.ValueKind == JsonValueKind.Array &&
+            axes.GetArrayLength() == 1 && axes[0].ValueKind == JsonValueKind.Number && axes[0].TryGetInt32(out int axis) && axis == 0;
+        static bool NumberIs(J item, int expected) =>
+            item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out int number) && number == expected;
+        var args = timer.EnumerateArray().ToArray();
+        int branch = index + branchOffset;
+        var test = ops[branch].GetProperty("value");
+        var assignment = ops[branch + 1].GetProperty("value");
+        static bool LiteralIs(J item, string expected) => item.ValueKind == JsonValueKind.Object &&
+            item.TryGetProperty("type", out var type) && type.ValueEquals("Literal") &&
+            item.TryGetProperty("text", out var literal) && literal.ValueEquals(expected);
+        bool refreshCase = text
+            ? test.ValueKind == JsonValueKind.Array && ops[branch].GetProperty("kind").ValueEquals("case") &&
+                test.GetArrayLength() == 1 && LiteralIs(test[0], "UPDATE")
+            : test.ValueKind == JsonValueKind.Object && test.TryGetProperty("op", out var compare) && compare.ValueEquals("==") &&
+                test.TryGetProperty("args", out var condition) && condition.ValueKind == JsonValueKind.Array &&
+                condition.GetArrayLength() == 2 && Cell(condition[0], "RESULT") && NumberIs(condition[1], repaint);
+        return args.Length == 4 && Cell(args[0], cell) && (text ? LiteralIs(args[1], "UPDATE") : NumberIs(args[1], repaint)) &&
+            NumberIs(args[2], 0) &&
+            args[3].ValueKind == JsonValueKind.Object &&
+            args[3].TryGetProperty("text", out var timeout) && timeout.ValueEquals("") &&
+            refreshCase &&
+            ops[branch + 1].GetProperty("kind").ValueEquals("store") && assignment.ValueKind == JsonValueKind.Object &&
+            assignment.TryGetProperty("dest", out var dest) && Cell(dest, "PREV_REDRAW") &&
+            assignment.TryGetProperty("value", out var redraw) && redraw.ValueKind == JsonValueKind.Object &&
+            redraw.TryGetProperty("name", out var method) && method.ValueEquals("CURRENTREDRAW") &&
+            ops[branch + 2].GetProperty("kind").ValueEquals("redraw") && NumberIs(ops[branch + 2].GetProperty("value"), 0) &&
+            ops[branch + 3].GetProperty("kind").ValueEquals("clear-lines") &&
+            (text ? ops[branch + 4].GetProperty("kind").ValueEquals("break") &&
+                ops[branch + 4].GetProperty("value").ValueEquals("do")
+                : ops[branch + 4].GetProperty("kind").ValueEquals("local-edge") &&
+                    ops[branch + 4].GetProperty("value").ValueEquals("MAPANIMATION"));
+    }
+
     private void Assemble(J unit, FunctionLabelLine label, bool engineOrder)
     {
         int src = unit.GetProperty("source").GetInt32();
@@ -2627,7 +2678,10 @@ internal sealed partial class ErbLoader
                 {
                     Require(engineOrder && !label.IsMethod, "timed input profile");
                     var (inputCommand, inputArgument) = BindTimedInput(kind, v);
-                    Emit(inputCommand, inputArgument); break;
+                    if (inputCommand is ("TINPUT" or "TINPUTS") && AtlasRepaintWait(unit, ops, index, v))
+                        Emit(inputCommand == "TINPUT" ? "INPUT" : "INPUTS", new ExpressionArgument(null));
+                    else Emit(inputCommand, inputArgument);
+                    break;
                 }
                 case "timed-input":
                     var timedInput = Items(v, 3, 3);

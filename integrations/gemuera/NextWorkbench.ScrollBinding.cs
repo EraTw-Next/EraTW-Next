@@ -117,7 +117,7 @@ public partial class NextWorkbench
                 bool reading = f.InputType is "EnterKey" or "AnyKey";
                 string speaker = reading && _scrollLine is { } line ? LiveSpeakerName(line) ?? "" : "";
                 ui.Present(f, !reading, speaker, _scrollText);
-                if (TravelReady(f)) ui.BindAtlas(f, true);
+                if (HomeMenu(f) || TravelReady(f)) ui.BindAtlas(f, true);
             }
         }
         else if (ui.Visible && !NativeSurfaceActive && !Exploring && !EditingPalette && !_closing &&
@@ -154,7 +154,7 @@ public partial class NextWorkbench
     }
 
     private static bool ScrollOptionAllowed(NativeFrame frame, NativeChoice choice) =>
-        ScrollChoiceAllowed(frame, choice.Value) &&
+        (!HomeMenu(frame) || HomeChoice(frame, choice)) && ScrollChoiceAllowed(frame, choice.Value) &&
         (frame.InputType is not ("IntValue" or "StrValue") || frame.DecisionId is not { } id ||
          NativeDecision.Allows(frame, id, choice.Value));
 
