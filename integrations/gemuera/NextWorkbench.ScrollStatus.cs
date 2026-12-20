@@ -30,8 +30,11 @@ public partial class NextWorkbench
             return new {
                 logicalSegmentId = _segmentId, cardInstanceId = _confirm.GetInstanceId(),
                 bodyInstanceId = _confirmBody.GetInstanceId(), scrollInstanceId = bar.GetInstanceId(),
-                visible = _confirm.IsVisibleInTree(), throughSequence = _owner._scrollThrough,
+                visible = _confirm.IsVisibleInTree(), interaction = _interactionPrompt.IsVisibleInTree(),
+                throughSequence = _owner._scrollThrough,
                 invocation = _noticeRootId, answersVisible = _answers.IsVisibleInTree(),
+                answerEditor = _question is not null && _answer.IsVisibleInTree(),
+                answerCount = _question?.Choices.Length, clockText = _timerLabel.Visible ? _timerLabel.Text : null,
                 bodyLength = _confirmBody.GetParsedText().Length, scrollVisible = bar.IsVisibleInTree(),
                 value = bar.Value, max = bar.MaxValue, page = bar.Page, questionRequestId = _question?.RequestId,
                 phase = _noticePhase, alpha = _confirm.Modulate.A, enters = _noticeEnters, exits = _noticeExits,
@@ -45,10 +48,11 @@ public partial class NextWorkbench
         private NativeFrame? _question;
         private (NativeFrame Frame, string Text)? _questionResult;
         private Panel _confirm = null!;
-        private Label _confirmTitle = null!;
+        private Label _confirmTitle = null!, _timerLabel = null!;
+        private Button _historyKey = null!, _logKey = null!, _settingsKey = null!, _artKey = null!, _hideTextKey = null!;
         private RichTextLabel _confirmBody = null!;
         private readonly List<Button> _confirmButtons = [];
-        private Control _answers = null!;
+        private Control _answers = null!, _interactionPrompt = null!;
         private Button? _pressedAnswer;
         private int _answerStart, _answerCapacity;
         private string _questionText = "", _questionHeading = "", _answerBody = "";
@@ -157,7 +161,8 @@ public partial class NextWorkbench
                 key.TooltipText = label;
                 return key;
             }
-            Icon(0, "≡", "日志", () => OpenReport("数据变动日志", ChangeReport())).Name = "BetaLog";
+            _logKey = Icon(0, "≡", "日志", () => OpenReport("数据变动日志", ChangeReport()));
+            _logKey.Name = "BetaLog";
             _saveKey = Icon(1, "▤", "存读档", OpenGallery);
             _saveKey.Name = "BetaSave";
             _agent = Icon(2, "✧", "Agent 建议", () => {
@@ -165,7 +170,8 @@ public partial class NextWorkbench
                 if (!BetaBlocked) RequestBetaAdvice();
             });
             _agent.Name = "BetaAdvice";
-            Icon(3, "⚙", "设置", OpenSettings).Name = "BetaSettingsKey";
+            _settingsKey = Icon(3, "⚙", "设置", OpenSettings);
+            _settingsKey.Name = "BetaSettingsKey";
         }
 
         private static long? ReadMetric(NativeFrame frame, string key)
@@ -399,9 +405,10 @@ public partial class NextWorkbench
                     CancelGesture();
                     if (!media.Visible) GrabFocus();
                 };
-            KeyButton(this, "美术", 529, 1024, 66, 36, () => {
+            _artKey = KeyButton(this, "美术", 529, 1024, 66, 36, () => {
                 ToggleIntent(false); CancelBetaAdvice(); art?.EmitSignal(BaseButton.SignalName.Pressed);
-            }).Visible = art is not null;
+            });
+            _artKey.Visible = art is not null;
             _audioKey = KeyButton(this, "静音", 1642, 750, 67, 36, () => {
                 if (ReadGameMute() is not { } muted || !_owner.TrySetGameMute(!muted)) return;
                 SyncMuteKey();
@@ -443,9 +450,14 @@ public partial class NextWorkbench
             BindFloating(_notice, header, grip, new Vector2(410, 156), LayoutNotice);
             LayoutNotice();
 
+            _interactionPrompt = At(_reading, new Control { Name = "InteractionPrompt", Visible = false, ClipContents = true,
+                MouseForcePassScrollEvents = false }, ActionStart, 18, 489, 258);
+            AddRule(_interactionPrompt, 0, 0, 1, 258);
             _confirm = CreateChrome(this, 570, 454, 780, 224, out _);
             _confirm.Name = "BetaNativeConfirmation";
             _confirmTitle = AddLabel(_confirm, "本次事件", 24, 8, 732, 34, 19, _accentLabels);
+            _timerLabel = AddLabel(_confirm, "", 490, 8, 154, 34, 18, _accentLabels, true, HorizontalAlignment.Right);
+            _timerLabel.Hide();
             AddRule(_confirm, 22, 43, 736);
             _confirmBody = At(_confirm, new RichTextLabel {
                 BbcodeEnabled = false, SelectionEnabled = false, ScrollActive = true,
@@ -509,40 +521,45 @@ public partial class NextWorkbench
             next.Receipt is { Outcome: "handled", Progress: "next-wait" } r && ReceiptBinds(r, before, next) &&
             r.Value == choice.Value && choice.Value == sent.Value && sent.Value == text.Trim();
 
-        // Only the mounted text-input contract can own this card. A menu
-        // accepting numbered commands is not evidence of a free answer.
-        private static bool FreeAnswer(NativeFrame frame) =>
-            frame is { TrialScrollInput: true, Ended: false, Error: null,
-                InputActor.Kind: "player", RequestId: >= 0, DecisionId.Length: > 0,
-                InputType: "IntValue" or "StrValue" or "AnyValue",
-                Choices: { IsDefault: false, IsEmpty: true } } && !AtlasMenu(frame);
+        // Only an identified dedicated surface keeps its own entries. In
+        // particular, no question helper name, caption or answer count is
+        // required to own a card. Unattributed choices get a standalone card.
+        private static bool DedicatedMenu(NativeFrame f) =>
+            f.AtBuiltInTitle || AtlasMenu(f) ||
+            f.FunctionName is "SYSTEM_TITLE" or "SHOW_ALLITEM" or "SHOW_USERCOM" or "SHOW_SHOP" or
+                "TARGET_CHANGE" or "SCHEDULE" or "OPTION" or "OPTION_画像表示詳細設定" or "OPTION_DLC" or
+                "OPTION_COMMAND_FILTER" or "OPTION_COUNTER_FILTER" or "SETUP_USERCOM_FILTER" or
+                "CUSTOM_MENU" or "CUSTOM_TERMINAL" ||
+            f.Choices.Any(c => c.Source is { Function: "SHOW_USERCOM" or "SHOW_SHOP" or "TARGET_CHANGE",
+                File.Length: > 0, Line: > 0 });
 
-        private static bool OfferedQuestion(NativeFrame frame)
+        // Journal frames intentionally lack live editor flags. Never borrow
+        // permission from a similar prompt or an old button generation.
+        private static NativeValueEntry? AnswerEntry(NativeFrame frame)
         {
-            if (frame is not { TrialScrollInput: true, AtBuiltInTitle: false, Ended: false, Error: null,
+            if (frame is not { TrialScrollInput: true, Ended: false, Error: null, AtBuiltInTitle: false,
                 InputActor.Kind: "player", RequestId: >= 0, DecisionId.Length: > 0,
-                FunctionName.Length: > 0, SourceFile.Length: > 0, SourceLine: > 0, Choices.Length: > 0 } ||
-                AtlasMenu(frame) || frame.FunctionName is "SYSTEM_TITLE" or "SHOW_ALLITEM" or
-                    "SHOW_USERCOM" or "SHOW_SHOP" or "OPTION" or "OPTION_画像表示詳細設定" or "SCHEDULE" ||
-                !(frame.InputType is "IntButton" or "StrButton" ||
-                    frame is { FunctionName: "ASK_CHOICES", InputType: "IntValue" })) return false;
-
-            // The engine's button-only request or the observed ASK_CHOICES
-            // producer supplies all answers. Never infer a question from 0/1.
-            return frame.Choices.All(c => c.Source is { Line: > 0 } source &&
-                source.File == frame.SourceFile && source.Function == frame.FunctionName &&
-                !string.IsNullOrWhiteSpace(c.Label)) &&
-                frame.Choices.Select(c => c.Value).Distinct(StringComparer.Ordinal).Count() == frame.Choices.Length;
+                InputType: "IntValue" or "StrValue" or "AnyValue", Choices.IsDefault: false } ||
+                AtlasMenu(frame) || NextBridge.Latest is not { ValueEntry: { } entry } live ||
+                !SameBetaWait(frame, live) || frame.ButtonGeneration != live.ButtonGeneration ||
+                frame.InputType != live.InputType) return null;
+            if (frame.Choices.IsEmpty) return entry;
+            if (entry.SystemInput || DedicatedMenu(frame) || frame.FunctionName is "ASK_YN" or "ASK_M" or "ASK_CHOICES" ||
+                frame.FunctionName.Length == 0 || frame.SourceFile.Length == 0 || frame.SourceLine <= 0 ||
+                frame.Choices.Any(c => c.Source is not { File.Length: > 0, Function.Length: > 0, Line: > 0 }))
+                return null;
+            // This is the console's value request, including ordinary INPUT.
+            // The script, not the UI, decides whether the typed value succeeds.
+            return entry;
         }
 
+        private static bool FreeAnswer(NativeFrame frame) => AnswerEntry(frame) is not null;
+
         internal static bool IsNativeConfirmation(NativeFrame frame) =>
-            FreeAnswer(frame) || OfferedQuestion(frame) || IsAskMenu(frame) ||
-            frame is { FunctionName: "ASK_YN", InputType: "IntValue", SourceFile.Length: > 0,
-                SourceLine: > 0, DecisionId: not null } && frame.Choices.Length == 2 &&
-            frame.Choices.Any(c => c.Value == "0") && frame.Choices.Any(c => c.Value == "1") &&
-            frame.Choices.All(c => c.Source is { Function: "ASK_YN", Line: > 0 } source &&
-                source.File == frame.SourceFile && !string.IsNullOrWhiteSpace(c.Label) &&
-                ScrollOptionAllowed(frame, c));
+            FreeAnswer(frame) || frame is { TrialScrollInput: true, Ended: false, Error: null,
+                InputActor.Kind: "player", RequestId: >= 0, DecisionId.Length: > 0,
+                InputType: "IntButton" or "StrButton" or "IntValue" or "StrValue" or "AnyValue",
+                Choices: { IsDefaultOrEmpty: false } } && !DedicatedMenu(frame);
 
         private void PageAnswers(InputEvent input)
         {
@@ -589,6 +606,7 @@ public partial class NextWorkbench
             int font = _confirmButtons[0].GetThemeFontSize("font_size");
             _confirmTitle.Text = _questionHeading + (total > count ? $"　 第 {start+1}–{start+count} 项 / 共 {total} 项" : "");
             string body = _questionText;
+            int maxHeight = _interactionPrompt.Visible && FreeAnswer(frame) ? 92 : 144;
             // Keep all answers in native Tab order. Focusing an off-track answer
             // brings its group into the clipped viewport before it can be pressed.
             for (int i = 0; i < total; i++)
@@ -604,12 +622,12 @@ public partial class NextWorkbench
                 string full = key.AccessibilityName;
                 int needed = 12 + Mathf.CeilToInt(_sans.GetMultilineStringSize(full, HorizontalAlignment.Center,
                     cell - 18, font, -1, TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive).Y);
-                bool abbreviated = needed > 144;
+                bool abbreviated = needed > maxHeight;
                 key.SetMeta("answer_short", abbreviated);
                 key.Text = abbreviated ? $"选项 {i+1}…" : full;
                 if (abbreviated || key.Disabled)
                     body += $"\n{i+1}. {full}" + (key.Disabled ? " · 当前无法确认" : "");
-                height = Math.Max(height, Math.Min(144, needed));
+                height = Math.Max(height, Math.Min(maxHeight, needed));
                 key.Position = new Vector2(x, 0);
                 key.Size = new Vector2(cell, 44);
                 x += cell + 8;
@@ -619,7 +637,13 @@ public partial class NextWorkbench
             _confirmBody.Text = _answerBody = body;
             _confirmBody.ScrollToParagraph(_promptParagraph);
             _questionOffset = _confirmBody.GetVScrollBar().Value;
-            _answers.Size = new Vector2(732, height);
+            if (FreeAnswer(frame))
+            {
+                _answerRow.Position = new Vector2(0, height + 8);
+                height += 52;
+            }
+            _answers.Size = new Vector2(_answers.Size.X, height);
+            if (_interactionPrompt.Visible) return;
             _confirm.Size = new Vector2(780, _answers.Position.Y + height + 16);
             _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
         }
@@ -632,6 +656,18 @@ public partial class NextWorkbench
             if (_confirmButtons.Remove(_sendAnswer)) _buttons.Add(_sendAnswer);
             ClearButtons(_confirmButtons);
             _question = IsNativeConfirmation(frame) ? frame : null;
+            bool interaction = _question is not null && ReferenceEquals(frame, _owner._characterPrompt);
+            // One set of controls and one dispatch path. A verified character
+            // prompt lives inside the dialogue paper instead of the event log.
+            Control host = interaction ? _interactionPrompt : _confirm;
+            if (_answers.GetParent() != host)
+            {
+                foreach (var part in new Control[] { _confirmTitle, _timerLabel, _confirmBody, _answers })
+                    part.Reparent(host, false);
+            }
+            _interactionPrompt.Visible = interaction;
+            _confirmBody.Position = new Vector2(interaction ? 16 : 24, 52);
+            _timerLabel.Hide();
             _answers.Visible = _question is not null;
             if (_question is null) return;
             _noticeTween?.Kill();
@@ -642,28 +678,37 @@ public partial class NextWorkbench
             _confirmTitle.MouseFilter = MouseFilterEnum.Stop;
             _confirmTitle.MouseForcePassScrollEvents = false;
             bool free = FreeAnswer(frame);
-            _questionHeading = free ? "请填写答案" : "需要选择";
+            _questionHeading = !free ? "需要选择" : frame.Choices.IsEmpty ? "请填写答案" : "请选择或填写答案";
             if (_questionResult is { } result && ReferenceEquals(result.Frame, frame))
                 _questionHeading += " · " + result.Text;
             _questionResult = null;
             _questionText = !string.IsNullOrWhiteSpace(status) ? status :
-                !string.IsNullOrWhiteSpace(_owner._scrollText) ? _owner._scrollText : "请选择。";
+                !interaction && !string.IsNullOrWhiteSpace(_owner._scrollText) ? _owner._scrollText :
+                free ? AnswerHint(frame) : "请选择。";
             int font = Math.Clamp(_type - 4, 19, 32);
             _confirmBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
-            _confirmBody.Size = new Vector2(732, Math.Max(110, 4 * font));
-            _answers.Position = new Vector2(24, _confirmBody.Size.Y + 60);
+            int width = interaction ? 473 : 732;
+            _confirmBody.Size = new Vector2(width, interaction ? 56 : Math.Max(110, 4 * font));
+            _answers.Position = interaction ? new Vector2(16, 108) : new Vector2(24, _confirmBody.Size.Y + 60);
+            _answers.Size = new Vector2(width, 44);
             _answerCapacity = Math.Max(1, ((int)_answers.Size.X + 8) / (Math.Max(96, 4 * font + 16) + 8));
-            _confirmTitle.Size = new Vector2(frame.Choices.Length > _answerCapacity ? 624 : 732, 34);
-            _confirm.Show();
-            if (free)
+            _timerLabel.Visible = frame.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true } live &&
+                SameBetaWait(frame, live);
+            int pagerX = interaction ? 384 : 654;
+            int right = frame.Choices.Length > _answerCapacity ? pagerX - 6 : interaction ? 489 : 756;
+            _timerLabel.Position = new Vector2(right - 154, 8);
+            _confirmTitle.Size = new Vector2(right - 24 - (_timerLabel.Visible ? 158 : 0), 34);
+            if (_timerLabel.Visible) _timerLabel.Text = "限时";
+            _confirm.Visible = !interaction;
+            if (free) _sendAnswer.AddThemeFontSizeOverride("font_size", font);
+            if (free && frame.Choices.IsEmpty)
             {
                 _confirmTitle.Text = _questionHeading;
                 _confirmBody.Text = _questionText;
                 _confirmBody.ScrollToParagraph(_promptParagraph);
-                _answers.Size = new Vector2(732, 46);
+                _answers.Size = new Vector2(width, 46);
                 _confirm.Size = new Vector2(780, _answers.Position.Y + 62);
                 _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
-                _sendAnswer.AddThemeFontSizeOverride("font_size", font);
                 _buttons.Remove(_sendAnswer);
                 _confirmButtons.Add(_sendAnswer);
                 return;
@@ -735,8 +780,8 @@ public partial class NextWorkbench
             }
             if (frame.Choices.Length > _answerCapacity)
             {
-                KeyButton(_confirm, "‹", 654, 8, 44, 34, () => TurnAnswers(-1), 22, _confirmButtons).AccessibilityName = "上一组";
-                KeyButton(_confirm, "›", 708, 8, 44, 34, () => TurnAnswers(1), 22, _confirmButtons).AccessibilityName = "下一组";
+                KeyButton(host, "‹", pagerX, 8, 44, 34, () => TurnAnswers(-1), 22, _confirmButtons).AccessibilityName = "上一组";
+                KeyButton(host, "›", pagerX + 54, 8, 44, 34, () => TurnAnswers(1), 22, _confirmButtons).AccessibilityName = "下一组";
             }
             LayoutAnswers(0);
         }
@@ -814,10 +859,25 @@ public partial class NextWorkbench
             FocusWait();
         }
 
+        // A timer may finish without a player receipt. This is display
+        // continuity only, never authority to consume or skip a waiting frame.
+        private static bool TimedDisplay(NativeFrame f) => f is { TimeoutMs: > 0,
+            InputType: "Void" or "EnterKey" or "AnyKey", Choices.IsEmpty: true };
+
+        internal bool HasOpenNotice(NativeFrame frame) => ReferenceEquals(_noticeFrame, frame) &&
+            _hasNoticePage && !_noticeSealed && _noticePhase is "enter" or "hold";
+
         private bool ContinuesNotice(NativeFrame prior, NativeFrame next)
         {
-            if (_owner._displayEvidenceState is not { } current || !ReferenceEquals(current.State, next) ||
-                next.Receipt is not { } receipt || !ReceiptBinds(receipt, prior, next)) return false;
+            if (_owner._displayEvidenceState is not { } current || !ReferenceEquals(current.State, next)) return false;
+            if (next.Receipt is not { } receipt || !ReceiptBinds(receipt, prior, next))
+                return TimedDisplay(prior) && next.RequestId > prior.RequestId &&
+                    (prior.Receipt is null ? next.Receipt is null : prior.Receipt.IntentId is Guid last &&
+                        next.Receipt?.IntentId == last) &&
+                    (IsNativeConfirmation(next) || TimedDisplay(next) || SafeDisplayWait(next)) &&
+                    _owner._scrollText.Length == 0 && _owner._noticeOwned && _noticeRootId is long fromTimer &&
+                    _owner._noticeRoot is long toTimer &&
+                    NativeDisplayContinuation.InScope(toTimer, fromTimer, _owner.DisplayInvocation);
             if (_noticeReview is { } review)
                 return ReferenceEquals(review.Frame, prior) &&
                     NativeDisplayContinuation.ExpectedSuccessor(review, current, _owner.DisplayInvocation) &&
@@ -828,11 +888,12 @@ public partial class NextWorkbench
             // invocation, enter a helper or return to it. This grants no input.
             if (_noticeRootId is not long from || _owner._noticeRoot is not long to ||
                 !_owner._noticeOwned || _owner._scrollText.Length != 0) return false;
-            bool response = IsNativeConfirmation(prior) && _answeredPrompt &&
-                (FreeAnswer(prior) || prior.Choices.Count(c => c.Value == receipt.Value) == 1);
-            if (!response && (!SafeDisplayWait(prior) || receipt.Value != "" ||
+            // ObserveChoice already bound the exact submitted value and receipt
+            // to this card. Its old live editor authorization has now expired.
+            bool response = ReferenceEquals(prior, _question) && _answeredPrompt;
+            if (!response && (!(SafeDisplayWait(prior) || TimedDisplay(prior)) || receipt.Value != "" ||
                 receipt.Outcome != "handled" || receipt.Progress != "next-wait" ||
-                !SafeDisplayWait(next) && !IsNativeConfirmation(next))) return false;
+                !SafeDisplayWait(next) && !TimedDisplay(next) && !IsNativeConfirmation(next))) return false;
             return NativeDisplayContinuation.InScope(to, from, _owner.DisplayInvocation) ||
                 NativeDisplayContinuation.InScope(from, to, _owner.DisplayInvocation);
         }
@@ -849,7 +910,7 @@ public partial class NextWorkbench
             bar.AddThemeStyleboxOverride("grabber_highlight", thumb);
             bar.AddThemeStyleboxOverride("grabber_pressed", thumb);
             bool question = IsNativeConfirmation(frame);
-            bool wasQuestion = _question is not null;
+            bool wasQuestion = _question is not null && !_interactionPrompt.Visible;
             bool branch = before is not null && before.SessionId == frame.SessionId &&
                 before.LoadEpoch == frame.LoadEpoch && before.ContentEpoch == frame.ContentEpoch;
             _restoredNotice = before is not null && before.SessionId == frame.SessionId &&
@@ -866,6 +927,23 @@ public partial class NextWorkbench
                 _segmentText = _noticePages = "";
                 _noticePhase = "hidden";
                 _noticeAsked = false;
+            }
+            if (question && ReferenceEquals(frame, _owner._characterPrompt))
+            {
+                if (branch && _hasNoticePage && _liveNotice.Length > 0) _noticeLog.Enqueue(_liveNotice);
+                _hasNoticePage = false;
+                _liveNotice = "";
+                _noticeFrame = frame;
+                _noticeRootId = null;
+                _noticeReview = null;
+                _displayWait = null;
+                _readingNotice = false;
+                _noticePhase = "hidden";
+                _promptParagraph = _owner._askParagraph;
+                _latestNotice.Hide();
+                _resumeNotice.Hide();
+                BindConfirmation(frame, page);
+                return;
             }
             if (_restoredNotice) page = "";
             bool redraw = branch && before!.RequestId == frame.RequestId &&
@@ -928,7 +1006,7 @@ public partial class NextWorkbench
                 _noticePages.Length == 0 ? page : page.Length == 0 ? _noticePages : _noticePages + "\n" + page;
             _promptParagraph = _owner._askParagraph + (_noticePages.Length == 0 ? 0 : 1 + _noticePages.Count(c => c == '\n'));
             _noticeAsked |= question;
-            _noticeSealed = !question && !SafeDisplayWait(frame);
+            _noticeSealed = !question && !SafeDisplayWait(frame) && !TimedDisplay(frame);
             if (_noticeAsked)
             {
                 _displayWait = null;
@@ -1066,7 +1144,12 @@ public partial class NextWorkbench
             RememberNotice(frame, status, !atlas && frame.FunctionName != "COM400" &&
                 !frame.Choices.Any(c => c.Source?.Function == "SHOW_USERCOM"));
             bool confirmation = _question is not null;
-            _agent.Disabled = atlas || confirmation;
+            bool timed = frame.TimeoutMs > 0;
+            _historyKey.Disabled = _hideTextKey.Disabled = _logKey.Disabled = _settingsKey.Disabled = _artKey.Disabled = timed;
+            _mapKey.Disabled = timed && !atlas;
+            if (_interactionPrompt.Visible) _hideTextKey.Disabled = true;
+            _actorKey.Disabled = timed || _focusPerson is null;
+            _agent.Disabled = timed || atlas || confirmation;
             _allActions.Visible = !confirmation && (atlas ? !_veil.Visible : Menu && _options.Count > 0);
             _allActions.Disabled = !atlas && (!Menu || _options.Count == 0);
             _toolsKey.Visible = _training && _options.Any(o => o.Group == "工具");
@@ -1080,8 +1163,8 @@ public partial class NextWorkbench
                 _allActions.Size = new Vector2(280, 40);
                 FoldActions(_folded);
             }
-            _noticeKey.Visible = !home && !confirmation;
-            if (home || confirmation) _notice.Hide();
+            _noticeKey.Visible = !timed && !home && !confirmation;
+            if (timed || home || confirmation) _notice.Hide();
             _noticeKey.Text = _readingNotice ? "收起" : _confirm.Visible && !confirmation ? "读本段" : "消息";
             _noticeKey.AccessibilityName = _noticeKey.Text;
             _noticeKey.Disabled = false;
@@ -1089,9 +1172,10 @@ public partial class NextWorkbench
             {
                 if (_intent.Visible) ToggleIntent(false);
                 _answerToggle.Hide();
-                _mode.Text = _storyMode = (FreeAnswer(frame) ? "填写答案" : "需要选择") +
-                    (frame.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true } ? " · 限时" : "");
-                _hint.Text = FreeAnswer(frame) ? "填写后点提交" : "在提示卡中选择";
+                bool mixed = FreeAnswer(frame) && !frame.Choices.IsEmpty;
+                _mode.Text = _storyMode = mixed ? "选择或填写" : FreeAnswer(frame) ? "填写答案" : "需要选择";
+                _hint.Text = mixed ? "点选答案或填写后提交" : FreeAnswer(frame) ? "填写后点提交" : "在提示卡中选择";
+                if (_interactionPrompt.Visible) _mode.Text = _storyMode = "人物互动";
             }
             string current = BindBaseEdit(frame, _liveNotice);
             var history = _noticeLog.Reverse();
@@ -1107,8 +1191,8 @@ public partial class NextWorkbench
                 scrollbar.Value = offset;
             }
             LayoutNoticeBody();
-            _playerKey.Disabled = !_owner._playerInfo.Button.Visible;
-            _saveKey.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+            _playerKey.Disabled = timed || !_owner._playerInfo.Button.Visible;
+            _saveKey.Disabled = timed || !EmueraThread.instance.NextHasCheckpointProfile;
         }
 
         private void SyncMuteKey()

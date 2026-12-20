@@ -69,11 +69,37 @@ internal static class NextBridge
         Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks, call);
     }
 
+    // Mirror the armed native deadline without polling console state on the UI
+    // thread or issuing a new revision when a timer starts after publication.
+    private sealed record TimedWait(NativeFrame Frame, long Deadline);
+    private static TimedWait? _clock;
+
+    private static void ObserveTimer(EmueraConsole console, NativeFrame frame)
+    {
+        if (frame.TimeoutMs > 0 && console.NextTimerDeadline(frame.RequestId) is long deadline)
+            Volatile.Write(ref _clock, new TimedWait(frame, deadline));
+    }
+
+    internal static long? RemainingMs(NativeFrame shown)
+    {
+        if (shown.TimeoutMs <= 0 || Volatile.Read(ref _clock) is not { } clock ||
+            !ReferenceEquals(clock.Frame, Latest) || clock.Frame.SessionId != shown.SessionId ||
+            clock.Frame.Revision != shown.Revision || clock.Frame.RequestId != shown.RequestId ||
+            clock.Frame.LoadEpoch != shown.LoadEpoch || clock.Frame.ContentEpoch != shown.ContentEpoch ||
+            clock.Frame.DecisionId != shown.DecisionId) return null;
+        return Math.Max(0L, clock.Deadline - MinorShift._Library.WinmmTimer.TickCount);
+    }
+
     public static void Publish(EmueraConsole? console, bool force = false)
     {
         if (!Enabled || console is null || Volatile.Read(ref _recording) == 0) return;
         var identity = console.NextIdentity();
-        if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
+        if (!force && identity.RequestId == _lastRequest && identity.State == _lastState)
+        {
+            if (Latest is { TimeoutMs: > 0 } current && Volatile.Read(ref _clock) is null)
+                ObserveTimer(console, current);
+            return;
+        }
         var frame = console.NextCapture(_session, ++_revision) with { LoadEpoch = _loadEpoch, LastLoadedSlot = _lastLoadedSlot };
         frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot(),
             ContentEpoch = NativeKojo.ContentEpoch };
@@ -93,6 +119,8 @@ internal static class NextBridge
         // entire accumulated screen again at every input boundary.
         Record("state", state: frame with { Lines = ImmutableArray<string>.Empty }, kojo: NativeKojo.Boundary(frame));
         global::EmueraThread.instance.PublishNextInput(frame);
+        Volatile.Write(ref _clock, null);
+        if (frame.TimeoutMs > 0) ObserveTimer(console, frame);
     }
 
     // Runs on the VM owner after the original save reader returns successfully.

@@ -26,6 +26,22 @@ public partial class NextWorkbench
     private NativeEvent? _askEcho;
     private long _answeredSequence = -1;
     private int _askParagraph;
+    private NativeFrame? _characterPrompt;
+
+    // The current KOJO wait, not a remembered actor, last resolver or visible
+    // portrait. The trace must bind this instruction and active interaction.
+    private static bool CharacterPrompt(NativeEvent entry, NativeFrame frame)
+    {
+        if (entry.Kojo is not { Phase: "wait", Target: >= 0, Source.Revision: not null } call ||
+            call.Epoch != frame.ContentEpoch || call.Boundary != frame.InputType ||
+            NativeRegion.Resolve(new(frame.SourceFile, frame.SourceLine, frame.FunctionName)) is not { } at ||
+            at.File != call.Source.File || at.Line != call.Source.Line || at.Function != call.Source.Function ||
+            at.Revision != call.Source.Revision || NativeStatus.ReadNumber(frame, "master") is not long master ||
+            call.Target == master) return false;
+        return call is { Event.Length: > 0, Author: { } author } && author.Resolver.Revision == at.Revision ||
+            frame.Region?.Action is { Function: "COM300", FollowingRequestId: null } talk &&
+            call.CommandRequestId == talk.RequestId;
+    }
 
     private void BuildScrollView()
     {
@@ -95,7 +111,7 @@ public partial class NextWorkbench
         if (entry.Kind == "append")
         {
             long? owner = entry.PresentationCall is { } call &&
-                entry.KojoSpans is not { IsDefaultOrEmpty: false } && entry.MenuBreaks is null &&
+                entry.KojoSpans is not { IsDefaultOrEmpty: false } &&
                 entry.Source is { Line: > 0 } source && DisplayInvocation(call.Id)?.Entry is { } origin &&
                 origin.File == source.File && origin.Function == source.Function ? call.Id : null;
             if (entry.Sequence > _scrollNoticeStart) _noticeLines[entry.Sequence] = (owner, entry.Line);
@@ -144,17 +160,35 @@ public partial class NextWorkbench
         if (!same) _scrollStart = _scrollThrough;
         if (!same || echo >= 0) _answeredSequence = echo;
         bool question = ScrollView.IsNativeConfirmation(frame);
-        if (question || frame.InputType is "EnterKey" or "AnyKey")
+        _characterPrompt = (question || frame is { TrialScrollInput: true, Choices.IsEmpty: true,
+            InputType: "IntValue" or "StrValue" or "AnyValue" } && !AtlasMenu(frame)) &&
+            CharacterPrompt(entry, frame) ? frame : null;
+        if (question || frame.InputType is "EnterKey" or "AnyKey" or "Void")
         {
             if (!same || _scrollWait?.RequestId != frame.RequestId) _scrollNoticeStart = _scrollThrough;
         }
         else _scrollNoticeStart = _scrollStart;
         foreach (long sequence in _noticeLines.Keys.Where(id => id <= _scrollNoticeStart).ToArray())
             _noticeLines.Remove(sequence);
-        // Only a known helper can attribute its question to the calling event.
+        // Known helpers can be anchored directly in the caller. Other prompts
+        // use their own verified invocation or an already open ancestor.
         bool helper = question && frame.FunctionName is "ASK_M" or "ASK_YN" or "ASK_CHOICES";
-        _noticeRoot = NativeDisplayContinuation.NoticeRoot(entry, helper, DisplayInvocation);
-        _noticeOwned = _noticeRoot.HasValue;
+        var rootId = NativeDisplayContinuation.NoticeRoot(entry, helper, DisplayInvocation);
+        // A question may be printed in the caller and wait in its child.
+        // Preserve the actual open ancestor, never a sibling sharing a loop.
+        if (question && _characterPrompt is null && rootId is long child && _noticeOwned &&
+            _noticeRoot is long parent && _scrollWait is { } previous &&
+            _scroll.HasOpenNotice(previous) &&
+            previous.SessionId == frame.SessionId && previous.LoadEpoch == frame.LoadEpoch &&
+            previous.ContentEpoch == frame.ContentEpoch &&
+            NativeDisplayContinuation.InScope(child, parent, DisplayInvocation))
+            rootId = parent;
+        // Missing provenance does not remove a real answer. It only prevents
+        // attaching this question to another notification's transcript.
+        if (question && frame.Choices.Any(c => c.Source is not { File.Length: > 0, Function.Length: > 0, Line: > 0 } ||
+            NativeRegion.Resolve(c.Source) is null)) rootId = null;
+        _noticeRoot = rootId;
+        _noticeOwned = rootId.HasValue && _characterPrompt is null;
         _noticeFirst = entry.Sequence;
         _scrollThrough = entry.Sequence;
         _scrollWait = frame;
@@ -211,7 +245,11 @@ public partial class NextWorkbench
             if (text.Length > 8 && text.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch))) continue;
             if (atlas && line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
                 (line.Function == frame.FunctionName || line.MenuPreview is not null) && MenuCopy(text)) continue;
-            if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) && !StorySource(line.Function)))
+            bool inPrompt = question && _characterPrompt is null && rootId is long owner &&
+                _noticeLines.TryGetValue(line.Sequence, out var originRow) && originRow.Call is long printedBy &&
+                NativeDisplayContinuation.InScope(printedBy, owner, DisplayInvocation);
+            if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
+                (inPrompt || !StorySource(line.Function))))
             {
                 if (ProjectedRow(line)) continue;
                 string notice = line.MenuPreview ?? line.Raw;
@@ -252,12 +290,14 @@ public partial class NextWorkbench
 
     private bool ScrollSafe(NativeFrame f) => MountedScroll(f) && !NativeSurfaceActive && !Exploring && !ReadingHistory &&
         !EditingPalette && !MediaPanelOpen && !_closing && !_transitioning && _presentationFailure is null &&
-        f is { Ended: false, Error: null, RequestId: >= 0, TrialScrollInput: true } &&
+        f is { Ended: false, Error: null, RequestId: >= 0 } &&
+        (f.TrialScrollInput || f is { InputType: "Void", TimeoutMs: > 0 }) &&
         !NeedsNativePresentation(f) && !MustKeepNativeVisible() &&
         _submittedRevision != f.Revision && NextBridge.Matches(f.SessionId, f.RequestId, f.Revision);
 
     private bool ScrollReady() => _scroll is { Visible: true } && _shown is { } f &&
-        ReferenceEquals(_boundScroll, f) && ScrollSafe(f) && _playerCanSubmit && NextBridge.CanSubmitPlayer(f);
+        ReferenceEquals(_boundScroll, f) && ScrollSafe(f) && f.InputType != "Void" &&
+        NextBridge.RemainingMs(f) != 0 && _playerCanSubmit && NextBridge.CanSubmitPlayer(f);
 
     private void SyncScrollView()
     {
@@ -270,7 +310,7 @@ public partial class NextWorkbench
             if (!ReferenceEquals(_boundScroll, f))
             {
                 _boundScroll = f;
-                bool reading = f.InputType is "EnterKey" or "AnyKey";
+                bool reading = f.InputType is "EnterKey" or "AnyKey" or "Void";
                 string speaker = reading && _scrollLine is { } line ? LiveSpeakerName(line) ?? "" : "";
                 ui.Present(f, !reading, speaker, _scrollText);
                 if (AtlasMenu(f)) ui.BindAtlas(f, HomeMenu(f) || TravelReady(f));

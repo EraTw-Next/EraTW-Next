@@ -19,7 +19,7 @@ public partial class NextWorkbench
             _owner._playerInfo.Dialog.Visible || _owner._targetInfo.Dialog.Visible;
         internal bool BetaBlocked => _veil.Visible || ReadingInputBlocked;
         private bool ScrollModal => _veil.Visible && _settings.Visible && _settingIndex >= 4;
-        private bool ReadingInputBlocked => OutsideDialog || ScrollModal || _readingNotice || _intent.Visible ||
+        private bool ReadingInputBlocked => OutsideDialog || ScrollModal || _question is not null || _readingNotice || _intent.Visible ||
             _notice.Visible || _displayPaused && _displayWait.HasValue ||
             _answer.HasFocus() || DialogueInput.HasFocus() || _answer.HasImeText() || DialogueInput.HasImeText();
         internal bool BetaAutoEnabled { get; private set; }
@@ -34,7 +34,8 @@ public partial class NextWorkbench
             // 为左侧家纹圆形徽章留出 34px 空间
             Speaker = AddLabel(_reading, "", 256, -35, 178, 34, 20, _inkLabels);
             Speaker.AddThemeFontOverride("font", _bold);
-            KeyButton(_reading, "回顾", 1366, -36, 67, 36, History).AccessibilityName = "历史";
+            _historyKey = KeyButton(_reading, "回顾", 1366, -36, 67, 36, History);
+            _historyKey.AccessibilityName = "历史";
             _auto = KeyButton(_reading, "自动", 1435, -36, 67, 36, () => {
                 BetaAutoEnabled = !BetaAutoEnabled;
                 _rest = 0;
@@ -45,7 +46,7 @@ public partial class NextWorkbench
             _auto.TooltipText = "自动滚读本页正文。骰子展示会独立继续。";
             GetWindow().FocusExited += PauseDisplay;
             KeyButton(_reading, "快进", 1504, -36, 67, 36, () => { RevealPassage(); GrabFocus(); });
-            KeyButton(_reading, "隐藏", 1573, -36, 67, 36, () => SetReadingVisible(false));
+            _hideTextKey = KeyButton(_reading, "隐藏", 1573, -36, 67, 36, () => SetReadingVisible(false));
             _showText = KeyButton(this, "显示正文", 1580, 932, 127, 40, () => SetReadingVisible(true));
             _showText.Hide();
             _intentKey = KeyButton(this, "意图", 599, 1024, 66, 36, () => ToggleIntent(!_intent.Visible));
@@ -66,7 +67,7 @@ public partial class NextWorkbench
 
         private void ToggleIntent(bool open)
         {
-            if (open && IsNativeConfirmation(_frame)) return;
+            if (open && (_frame.TimeoutMs > 0 || IsNativeConfirmation(_frame))) return;
             if (open && AtlasMenu(_frame)) { OpenAtlas(); return; }
             CancelGesture();
             _intent.Visible = open;
@@ -202,6 +203,22 @@ public partial class NextWorkbench
         private void TickReading(float dt)
         {
             ObserveHistoryTurn();
+            if (_question is { TimeoutMs: > 0 } prompt && _submittedChoice is null &&
+                NextBridge.RemainingMs(prompt) is long remaining)
+            {
+                if (_timerLabel.Visible)
+                {
+                    string text = $"剩余 {Math.Ceiling(remaining / 100d) / 10:0.0} 秒";
+                    if (_timerLabel.Text != text) _timerLabel.Text = text;
+                }
+                if (remaining == 0 && _answer.Editable)
+                {
+                    CancelAnswerPress();
+                    _answer.Editable = false;
+                    foreach (var button in _confirmButtons) button.Disabled = true;
+                    _sendAnswer.Disabled = true;
+                }
+            }
             TickNotice(dt);
             TickDisplayWait();
             if (BetaAutoPaused) return;
@@ -259,10 +276,11 @@ public partial class NextWorkbench
             {
                 if (key.Pressed && !key.Echo)
                 {
-                    Control[] order = FreeAnswer(_question)
-                        ? [_answer, _sendAnswer, _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible), _confirmTitle]
-                        : [_confirmTitle, .. _confirmButtons.Take(_question.Choices.Length).Where(b => !b.Disabled),
-                        _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible), .. _confirmButtons.Skip(_question.Choices.Length).Where(b => !b.Disabled)];
+                    Control[] editor = FreeAnswer(_question) ? [_answer, _sendAnswer] : [];
+                    int count = _question.Choices.Length;
+                    Control[] order = [_confirmTitle, .. _confirmButtons.Take(count).Where(b => !b.Disabled),
+                        .. editor, _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible),
+                        .. _confirmButtons.Skip(count).Where(b => b != _sendAnswer && !b.Disabled)];
                     int at = System.Array.IndexOf(order, focus);
                     order[(Math.Max(0, at) + (key.ShiftPressed ? order.Length - 1 : 1)) % order.Length].GrabFocus();
                 }
@@ -295,7 +313,9 @@ public partial class NextWorkbench
                 return _answer.HasFocus() && key.Keycode != Key.Space && !_answer.HasImeText();
             }
             if (_question is not null && !_veil.Visible)
-                return focus is not Button { Disabled: false } answer || answer != _latestNotice && !_confirmButtons.Contains(answer);
+                return focus is not Button { Disabled: false } answer ||
+                    answer != _latestNotice && !_confirmButtons.Contains(answer) &&
+                    !(answer == _sendAnswer && _answerRow.IsVisibleInTree() && FreeAnswer(_question));
             if (_veil.Visible || !_reading.Visible)
             {
                 // Keep both halves of Enter on the same button, including manual answers.

@@ -17,6 +17,11 @@ internal sealed partial class EmueraConsole
     internal bool NextAccepts(long request) =>
         IsWaitInputState && inputReq is not null && inputReq.ID == request;
 
+    // Read on the owner only. Publishing the wait can precede NeedSetTimer.
+    internal long? NextTimerDeadline(long request) =>
+        NextAccepts(request) && !need_settimer && timerID == request &&
+        !isTimeout && !wait_timeout && timer is { Enabled: true } ? timer_endTime : null;
+
     // Called on the VM owner. The saved interval is relative, never the old
     // process deadline. An expired or superseded timer cannot yield a checkpoint.
     internal GameProc.NativeWaitRequest? NextCaptureCheckpointWait(uint now)
@@ -254,6 +259,12 @@ internal sealed partial class EmueraConsole
             AtBuiltInTitle = process?.SystemState == GameProc.SystemStateCode.Openning &&
                 identity.RequestId >= 0 && InputType == GameProc.InputType.IntValue,
             WaitCallPath = identity.RequestId >= 0 && NativeCallTrace.Enabled ? process?.CaptureNextWaitCallPath() : null,
+            // NeedValue also includes button-only and pointer requests. Neither
+            // is permission to feed an arbitrary value to this instruction.
+            ValueEntry = mounted && identity.RequestId >= 0 && !visualTarget && !graphicalInput &&
+                inputReq is { EnablePointerInputMetadata: false, MouseInput: false,
+                    InputType: GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue } entry
+                ? new(entry.OneInput, entry.HasDefValue, emuera == null || emuera.InputMacroEnabled, entry.IsSystemInput) : null,
             AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { Timelimit: > 0, DisplayTime: true }
         };
     }

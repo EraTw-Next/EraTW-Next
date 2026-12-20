@@ -10,6 +10,8 @@ internal sealed record NativeChoice(string Label, string Value)
 {
     public NativeSource? Source { get; init; }
 }
+// Only the live console can describe how PressEnterKey will handle typed text.
+internal sealed record NativeValueEntry(bool OneInput, bool HasDefault, bool Macros, bool SystemInput);
 internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,
     string EngineState, ImmutableArray<string> Lines, ImmutableArray<NativeChoice> Choices,
@@ -28,6 +30,7 @@ internal sealed record NativeFrame(
     // UI-only observation. Preserve the wire and journal contracts.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool AuthorShowsTimer { get; init; }
+    [JsonIgnore] internal NativeValueEntry? ValueEntry { get; init; }
     [JsonIgnore]
     internal int? AcceptedQuestCount { get; init; }
     // Indexed by this live frame's Choices. Keep NativeChoice equality unchanged across journal replay.

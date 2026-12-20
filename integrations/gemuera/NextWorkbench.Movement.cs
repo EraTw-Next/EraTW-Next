@@ -93,6 +93,18 @@ public partial class NextWorkbench
             old.Request != frame.RequestId || old.Revision != frame.Revision))
             ClearExitInspection();
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
+        // A timed successor can also arrive while merely browsing. Relinquish
+        // exploration now; let the journal finish projecting this question
+        // before SyncScrollView binds it. Do not synthesize a travel receipt.
+        if (Exploring && !_originalWorld && frame is { TimeoutMs: > 0, Ended: false,
+            Error: null, RequestId: >= 0 } && MountedScroll(frame) &&
+            (frame.TrialScrollInput || frame.InputType == "Void") && !NeedsNativePresentation(frame))
+        {
+            _worldSubmission = null;
+            _explorationReturn = null;
+            GoToWorld(WorldPage.Reading, focus: false);
+            return;
+        }
         if (_worldSubmission is { } pending)
         {
             var before = pending.Frame;
@@ -105,9 +117,8 @@ public partial class NextWorkbench
                     ack.Revision == before.Revision && ack.DecisionId == before.DecisionId && ack.Value == pending.Value))
             {
                 _worldSubmission = null;
-                if (frame.TimeoutMs > 0 || NeedsNativePresentation(frame))
+                if (NeedsNativePresentation(frame) || frame.TimeoutMs > 0 && !MountedScroll(frame))
                 {
-                    // Preserve the existing timed-wait ownership even when this input shape is otherwise supported.
                     _explorationReturn = new(_worldPage, before.SessionId, before.RequestId, before.DecisionId);
                     SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
                     return;
