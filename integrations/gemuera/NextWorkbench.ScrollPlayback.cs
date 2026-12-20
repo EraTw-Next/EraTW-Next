@@ -59,6 +59,7 @@ public partial class NextWorkbench
 
         private void ToggleIntent(bool open)
         {
+            if (open && HomeMenu(_frame)) { OpenAtlas(); return; }
             CancelGesture();
             _intent.Visible = open;
             SyncSideDimming();
@@ -94,7 +95,10 @@ public partial class NextWorkbench
 
         internal bool RouteBetaInput(InputEvent input)
         {
-            if (!IsVisibleInTree() || OutsideDialog || !_owner.ScrollReady()) return false;
+            if (!IsVisibleInTree() || OutsideDialog) return false;
+            if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true, DoubleClick: true } &&
+                HomeMenu(_frame) && _atlas.IsVisibleInTree()) return true;
+            if (!_owner.ScrollReady()) return false;
             if (_settings.IsVisibleInTree() && input is InputEventKey shortcut)
             {
                 if (GetViewport().GuiGetFocusOwner() is LineEdit editor && _settings.IsAncestorOf(editor) &&
