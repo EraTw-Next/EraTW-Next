@@ -57,7 +57,7 @@ public sealed class ModManifest
         Kind = Text(root.GetProperty("kind"));
         SaveBinding = Text(root.GetProperty("save_binding"));
         if (SaveBinding == "required")
-            throw new InvalidDataException("save_binding=required is unsupported until Phase2.");
+            throw new InvalidDataException("规则包须离线编译并用 --rule-profile 与 --approve-rules 明确选择；不可热挂载。");
 
         // Exact labels, not ranges. An absent load_after peer is not a dependency.
         var requires = ImmutableSortedDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);

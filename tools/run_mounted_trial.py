@@ -94,9 +94,23 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--list-recovery", action="store_true", help="List same-content recovery sources, without loading them.")
     mode.add_argument("--recover", metavar="ID", help="Export a selected native snapshot into a new private directory.")
     cli.add_argument("--recover-to", type=Path, help="New absolute player directory for --recover; never an existing profile.")
+    cli.add_argument("--rule-profile", type=Path,
+                     help="Opt into a separately compiled, trusted local rule profile.")
+    cli.add_argument("--approve-rules", help="Profile ID obtained independently from its trusted build.")
     args = cli.parse_args(argv)
     if (args.recover is None) != (args.recover_to is None) or args.recover == "":
         cli.error("Specify --recover ID and --recover-to together.")
+    if (args.rule_profile is None) != (args.approve_rules is None):
+        cli.error("Use --rule-profile and --approve-rules together.")
+    if args.approve_rules is not None and not re.fullmatch(r"[0-9a-f]{64}", args.approve_rules):
+        cli.error("Expected a full approved rule profile ID.")
+    if args.recover_to is not None and not args.recover_to.is_absolute():
+        cli.error("--recover-to must be absolute.")
+    with ExitStack() as stack:
+        return _mounted(args, stack)
+
+
+def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     root = local(args.bundle)
     content = local(args.content_bundle) if args.content_bundle else root
     runtime = Path(__file__).resolve().parents[1]
@@ -130,6 +144,13 @@ def main(argv: list[str] | None = None) -> int:
             or declared != selected.get("pack_sha256") or sha256(pack) != declared):
         raise ValueError("Content receipt mismatch. Restore mount/ and candidate.json from the same bundle.")
 
+    # An executable profile is never selected by the Phase 1 directory scan.
+    # Freeze it before the existing check, recovery and play paths diverge.
+    if args.rule_profile is not None:
+        from tools.n01.rule_profile import selected as approved_profile
+        pack = stack.enter_context(approved_profile(args.rule_profile, args.approve_rules, pack,
+                                                    expected_base=declared))
+
     home = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home())
     data = launch._local(player_directory(root, home, args.data_root))
     portable = data == root and args.data_root is None
@@ -148,8 +169,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"store": str(store), "checkpoints": str(checkpoints), "sources": sources}, ensure_ascii=False))
         return 0
     if args.recover is not None:
-        if not args.recover_to.is_absolute():
-            cli.error("--recover-to must be absolute.")
         target = launch._local(args.recover_to)
         if any(target.is_relative_to(p) for p in (data, root, content, source)):
             raise ValueError("Choose a new recovery directory outside the installation and the current profile.")
@@ -188,8 +207,8 @@ def main(argv: list[str] | None = None) -> int:
     for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
         if not checked(media, media / index).is_file():
             raise ValueError(f"Missing mounted playtest artwork index: {index}")
-    with ExitStack() as stack:
-        session = stack.enter_context(launch.prepare(game, pack, store))
+    with ExitStack() as play_stack:
+        session = play_stack.enter_context(launch.prepare(game, pack, store))
         session.verify()
         history = launch._local(data / "history" / session.vault.name) if args.keep_history else None
         if args.check:
@@ -227,9 +246,9 @@ def main(argv: list[str] | None = None) -> int:
         # A read-only installation without a lock file also needs a common, writable lock.
         host_lock = host / ".next-player.lock"
         if prefs is not None:
-            stack.enter_context(launch.exclusive(prefs.parent / "mounted-player.lock"))
+            play_stack.enter_context(launch.exclusive(prefs.parent / "mounted-player.lock"))
         try:
-            stack.enter_context(launch.exclusive(host_lock, read_only_ok=True))
+            play_stack.enter_context(launch.exclusive(host_lock, read_only_ok=True))
         except OSError as error:
             if prefs is None or os.path.lexists(host_lock) or error.errno not in (errno.EROFS, errno.EACCES):
                 raise
