@@ -10,6 +10,8 @@
 
 ## 二、当前可运行的模块与示例
 
+完整清单见[官方预制补丁对照表](../product/OFFICIAL_PRESETS.md)。原生适配以已装载菜单、真实变量和已验证的输入为准，不以清单存在推断已启用。官方包不包含原始脚本和美术。
+
 ### 1. 选目录和存档绑定
 
 在 Windows 上使用[试玩启动器](../../tools/run_mounted_trial.py)。下文 PowerShell 命令从可信源码根执行；变量先设为实际路径。`$Bundle` 是与源码树分开的已构建试玩根，`$DataRoot` 是安装、内容和运行时树外的独立本机绝对目录，不是存档槽目录。
@@ -24,6 +26,8 @@ python -B tools/run_mounted_trial.py --bundle $Bundle --data-root $DataRoot --ch
 | --- | --- | --- |
 | `native` | `native_adapter`：官方注册或社区安全引用 | 复用原生状态；授权的掌控操作也写原生值，移除入口不会撤销已保存的选择 |
 | `none` | `resource`：社区静态背景或只读数据表 | 不写偏好或游戏存档，不切换存档分区 |
+| `none` | `native_module`：官方 `snake.safe-save`，能力仅 `native.checkpoint` | 只打开宿主图库，无独立存档；仍须选槽、确认和宿主安全点复核 |
+| `required` | `native_adapter`：官方 #41、#43、#51 的 `native.option` 与 `native.legacy` 双协议 | 新版仍由原生存档记录；旧版首次启用才绑定版本、结构及运行包，显式关闭保留关闭记录 |
 | `required` | `native_module`：仅官方注册的独立魔法，按档显式启用 | 启用前保持旧档格式，启用后存档绑定模块、表与运行包 |
 | `required` | `rules`：仅作者端离线组合，玩家启动时明确批准 | 绑定所选组合，不能当目录包挂载或自动沿用其他组合的槽 |
 
@@ -172,4 +176,4 @@ pipeline.On(owner, ModPoint.Price, ModPhase.Before, 10, context =>
 
 **幻想乡之主**：[官方包](../../mods/official/snake.gensokyo-master/manifest.json)在 `native.option` 之外声明 `native.master`。`ModMaster.Install(ModHookPipeline pipeline)` 只在原生调试开启时提供掌控操作。新旧协议共用 `ModNativeAdapter.MasterSwitch()`；新版 `DEBUGGER` 协议不完整时不回退到旧 `DEBUGGERR`。可查看体力、气力和日期；调整自身战斗能力、已核实目标的好感、当日时刻（每次 10 分钟，不跨日）和天气编号（0–13）。时间与天气只改当前值，不补跑事件。不能以 `AgentMode.Developer` 代替玩家的原生调试授权，反之亦然。
 
-**验证边界**：离线定向测试覆盖处理器、组合、真实 VM 退栈和夹具事务。实际玩家菜单、不同底包的战斗分支、真实存档往返仍需单独实机验收。未登记其他扩展的新增机制，也未开放第三方可执行插件。
+**验证边界**：离线定向测试覆盖处理器、组合、真实 VM 退栈和夹具事务。实际玩家菜单、不同底包的战斗分支、真实存档往返仍需单独实机验收。旧版等效规则的 `ModPoint.LegacyRule` 只对经核验的调用、比较或写入生效；没有开放第三方可执行插件。

@@ -64,6 +64,7 @@ internal static class ModPresetCatalog
         new("snake.short-sleep", 51, "一分钟睡眠", 1, "zzz1min", ["起床時間設定", "最低睡眠時間設定"], Absent, IfOn),
         new("snake.player-portrait", 52, "自机立绘", 1, "自机立绘开关", ["PRINT_TARGET_IMAGE", "LOOK_AT"], Absent, IfOn),
         new("snake.preferences", 53, "自机喜好", 0, "IFPf", ["SETPFCHOICE", "RESETPF", "PRINT_STATE_PREFERENCE"], Absent, Native),
+        new("snake.birth-options", 54, "生育类型设置", 2, "TALENT", ["PREGNANCY_TYPE_OPTIONS", "CONCEPTION_COUNT"], Absent, Native),
         new("snake.polyamour", 55, "多恋人作弊", 2, "POLYAMOUR_CHEAT", ["ボーナス素質判定", "CAN_MAKE_恋人"], Absent, IfOn),
         new("snake.bathrobe", 56, "浴袍立绘", 1, "BATHROBE_SWITCH", ["HIGHRES_服装判定_3"], Absent, IfOn),
         new("snake.map-fix", 57, "地图重修", 2, "GENSOKYO_MAP_FIX", ["GMF_GETBIT", "GMF_SETTING_MENU", "GMF_INVERTBIT", "GMF_ALL_MAP_ROOMSETTING", "VISIT"], Absent, Native),
@@ -105,6 +106,9 @@ internal static class ModPresetCatalog
                 return (value & ~0x41FL) == 0 ? Show(value & 1, "总开关" + Flag(value & 1) + "，倍率见原生设置") : null;
             case 45:
                 return value <= 31 ? Show(value & 1, "总开关" + Flag(value & 1) + "，显示细项见原生设置") : null;
+            case 54:
+                return value <= 3 ? ("分项设置", "当前目标生育类型：" + (value switch
+                    { 0 => "普通", 1 => "多胎", 2 => "卵生", _ => "多卵" })) : null;
             case 57:
                 return value <= 7 ? Show(value, $"大地图{Flag(value & 1)}、菜园{Flag(value & 2)}、人里优化{Flag(value & 4)}") : null;
             case 58:

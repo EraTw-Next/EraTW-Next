@@ -1,1 +1,1 @@
-{"schema":1,"id":"snake.always-follow","name":"持续同行","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.always-follow"}}
+{"schema":1,"id":"snake.always-follow","name":"持续同行","version":"1.1.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"required","capabilities":["native.option","native.legacy"],"entry":{"adapter":"snake.always-follow"}}

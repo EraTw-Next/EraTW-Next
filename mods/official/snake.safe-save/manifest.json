@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.safe-save","name":"随时操作存档","version":"1.0.0","kind":"native_module","requires":{},"conflicts":[],"load_after":[],"save_binding":"none","capabilities":["native.checkpoint"],"entry":{"action":"gallery"}}

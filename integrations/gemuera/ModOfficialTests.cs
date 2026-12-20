@@ -29,6 +29,27 @@ internal static class ModOfficialTests
         var magic = mount.Ordered.Single(mod => mod.Id == ModMagic.Id);
         var table = mount.Table(magic)!;
         ModMagicTests.Run(table);
+        ModPresetRuleTests.Run();
+        var gallery = File.ReadAllText(Path.Combine(officialRoot, ModManifest.SafeSave, "manifest.json"));
+        Reject(() => ModManifest.Parse(gallery));
+        Reject(() => ModManifest.Parse(gallery.Replace("gallery", "overwrite", StringComparison.Ordinal), true));
+        var actor = new NativeInputActor("player");
+        var wait = new NativeFrame(Guid.NewGuid(), 4, 7, "IntValue", 0, "WaitInput", [], [], false,
+            "fixture", 1, "SHOW_USERCOM", DecisionId: "menu")
+        {
+            LoadEpoch = 3, ContentEpoch = 2, TrialScrollInput = true, InputActor = actor,
+            InputControl = new(actor, "player", 2, null, false)
+        };
+        Require(ModPresetRules.CanOpenSave(wait, wait) &&
+            !ModPresetRules.CanOpenSave(wait, wait with { LoadEpoch = 4 }) &&
+            !ModPresetRules.CanOpenSave(wait, wait with { ContentEpoch = 3 }) &&
+            !ModPresetRules.CanOpenSave(wait, wait with { TimeoutMs = 1 }) &&
+            !ModPresetRules.CanOpenSave(wait, wait with { InputControl = new(actor, "player", 2, null, true) }),
+            "checkpoint shortcut accepted a changed, timed or pending wait");
+        var birth = ModNativeAdapter.Project("snake.birth-options", 2, wait, null, null, false, 400, modern: true);
+        Require(birth.Status == "分项设置" && birth.Hint.Contains("卵生") && birth.Steps.IsEmpty &&
+            ModNativeAdapter.Project("snake.birth-options", 2, wait, null, null, false, 400).Status == "底包不可用",
+            "per-character setting became a legacy or global toggle");
         var native = new Fields { [ModField.Strength] = 9, [ModField.Weather] = 13, [ModField.Affection] = 15,
             [ModField.Day] = 7, [ModField.Time] = 1435, [ModField.MasterEnabled] = 0 };
         var pipeline = new ModHookPipeline(native);
@@ -62,6 +83,19 @@ internal static class ModOfficialTests
         pipeline.State.Prepare(saved)();
         Require(ModMagic.ValidState(table, pipeline.State.Read(ModMagic.Id)) && pipeline.State.Read(ModMaster.Id).IsEmpty,
             "bound magic row did not restore independently");
-        return platform + $"; {mount.Ordered.Length} official packages, magic, master isolation and save activation";
+        native[ModField.LegacyReady] = native[ModField.LegacyFollow] = 1;
+        Require(pipeline.Execute("snake.always-follow", "enable", static () => { }), "official legacy registration");
+        var combined = pipeline.State.Capture() ?? throw new InvalidDataException("Missing paired state");
+        pipeline.State.Prepare(null)();
+        Require(pipeline.Execute("snake.always-follow", "enable", static () => { }), "isolated rule activation");
+        var ruleOnly = pipeline.State.Capture() ?? throw new InvalidDataException("Missing standalone rule");
+        Require(pipeline.State.Read(ModMagic.Id).IsEmpty, "wrong-pack test must not depend on magic");
+        Reject(() => wrong.State.Prepare(ruleOnly));
+        pipeline.State.Prepare(saved)();
+        Require(pipeline.State.Read("snake.always-follow").IsEmpty, "unrelated slot kept a prior rule");
+        pipeline.State.Prepare(combined)();
+        Require(pipeline.State.Read("snake.always-follow")["enabled"] == 1 &&
+            ModMagic.ValidState(table, pipeline.State.Read(ModMagic.Id)), "module pair failed to restore");
+        return platform + $"; {mount.Ordered.Length} official packages, magic, master isolation, legacy rules and checkpoint gates";
     }
 }

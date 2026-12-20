@@ -5,7 +5,11 @@ using MinorShift.Emuera;
 
 namespace EraTW.Next.GEmuera;
 
-internal enum ModField { Money, Stamina, MaxStamina, Spirit, MaxSpirit, Affection, Day, Time, Weather, MasterEnabled, MasterIndex, Strength }
+internal enum ModField
+{
+    Money, Stamina, MaxStamina, Spirit, MaxSpirit, Affection, Day, Time, Weather, MasterEnabled, MasterIndex, Strength,
+    LegacyReady, LegacyEndCall, LegacyFollow, LegacySleep, WakeTime
+}
 internal interface IModNativeBridge
 {
     long? Read(ModField field);
@@ -33,12 +37,17 @@ internal sealed class ModNativeBridge : IModNativeBridge
         if (!NextBridge.IsOwnerThread || GlobalStatic.VEvaluator is null || !NativeN01CheckpointIdentity.Loaded()) return null;
         if (field == ModField.MasterIndex) return GlobalStatic.VEvaluator.MASTER;
         if (field == ModField.MasterEnabled) return ModNativeAdapter.MasterSwitch();
+        if (field == ModField.LegacyReady) return ModNativeAdapter.LegacyReady() ? 1 : 0;
+        if (field is ModField.LegacyEndCall or ModField.LegacyFollow or ModField.LegacySleep)
+            return ModVmHooks.LegacyLinked(field) ? 1 : 0;
+        if (field == ModField.WakeTime) return NativeRegion.ReadValue("TIME", 3) as long?;
         var (bank, at) = Address(field);
         return NativeRegion.ReadValue(bank, at) as long?;
     }
     public void Write(ModField field, long value)
     {
-        if (field is ModField.MasterEnabled or ModField.MasterIndex or ModField.Day or ModField.MaxStamina or ModField.MaxSpirit || Read(field) is null)
+        if (field is ModField.MasterEnabled or ModField.MasterIndex or ModField.Day or ModField.MaxStamina or ModField.MaxSpirit
+            or ModField.LegacyReady or ModField.LegacyEndCall or ModField.LegacyFollow or ModField.LegacySleep or ModField.WakeTime || Read(field) is null)
             throw new InvalidOperationException("Read-only or absent native field");
         var (bank, at) = Address(field);
         var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);

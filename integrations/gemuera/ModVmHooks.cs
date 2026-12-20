@@ -7,6 +7,8 @@ using MinorShift.Emuera.GameData;
 using MinorShift.Emuera.GameData.Expression;
 using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.GameProc;
+using MinorShift.Emuera.GameProc.Function;
+using MinorShift.Emuera.Sub;
 using Frame = MinorShift.Emuera.GameProc.ExecutionContext;
 
 namespace MinorShift.Emuera.GameProc
@@ -16,6 +18,7 @@ namespace MinorShift.Emuera.GameProc
     {
         internal long? NextModRefusal, NextModDestination;
         internal (long Item, long Price)? NextModQuote;
+        internal long? NextModActor => argIntegers is { Length: > 0 } ? argIntegers[0] : null;
     }
 }
 
@@ -107,11 +110,126 @@ namespace EraTW.Next.GEmuera
             _ => null
         };
 
+        // N01 file numbers vary by pack. Bind to live label identity, native header and
+        // instruction positions instead of guessing a file number or matching a caption.
+        private static bool LegacyLabel(FunctionLabelLine? label, string name, int header, int arity = 0, bool method = false)
+        {
+            if (label is not { IsError: false, Position: { } pos, Arg: { } formals, VariadicArgIndex: < 0 } ||
+                label.LabelName != name || pos.LineNo != header || label.IsMethod != method ||
+                method && label.MethodType != EraType.Integer || formals.Length != arity ||
+                arity == 1 && (formals[0].Identifier.Code != VariableCode.ARG || formals[0].Identifier.IsReference) ||
+                !pos.Filename.StartsWith("N01-", StringComparison.Ordinal) || !pos.Filename.EndsWith(".ir39", StringComparison.Ordinal) ||
+                NativeRegion.Resolve(new(pos.Filename, header, name)) is not { Revision.Length: 64 }) return false;
+            var first = label.NextLine;
+            while (first is GotoLabelLine { IsError: false } && first.ParentLabelLine == label) first = first.NextLine;
+            return first is InstructionLine { IsError: false, Argument: not null } && first.ParentLabelLine == label;
+        }
+
+        private static InstructionLine? Site(FunctionLabelLine owner, int at)
+        {
+            for (var line = owner.NextLine; line != null && line.ParentLabelLine == owner; line = line.NextLine)
+            {
+                if (line is not InstructionLine op) continue;
+                if (op.Position.LineNo > at) break;
+                if (op.Position.LineNo == at && !op.IsError && op.Position.Filename == owner.Position.Filename) return op;
+            }
+            return null;
+        }
+
+        private static bool Direct(InstructionLine? site, FunctionLabelLine target) =>
+            site is { IsError: false, FunctionCode: FunctionCode.CALL,
+                Argument: SpCallArgment { IsConst: true, UDFArgument: not null, RowArgs: { } actual } arg } &&
+            target is { IsError: false, IsEvent: false, IsMethod: false, VariadicArgIndex: < 0, Arg: { } formal } &&
+            site.JumpTo == target && arg.CallFunc?.TopLabel == target && arg.ConstStr == target.LabelName &&
+            actual.Length == formal.Length;
+
+        // Called via the read-only bridge, after LegacyReady. A partial or mixed pack
+        // must not advertise a switch or apply an already-bound save to another body.
+        internal static bool LegacyLinked(ModField field)
+        {
+            var labels = GlobalStatic.LabelDictionary;
+            var ids = GlobalStatic.IdentifierDictionary;
+            if (labels == null || ids == null) return false;
+            if (field is ModField.LegacyEndCall or ModField.LegacyFollow && NativeRegion.ReadValue("RESULT", 0) is not long)
+                return false;
+            bool Absent(string name) => ids.GetVariableToken(name, null, false) == null &&
+                (name == name.ToUpperInvariant() || ids.GetVariableToken(name.ToUpperInvariant(), null, false) == null);
+            switch (field)
+            {
+                case ModField.LegacyEndCall:
+                    var end = labels.GetNonEventLabel("ONANISM");
+                    if (!Absent("NO_ONANISM") || !LegacyLabel(end, "ONANISM", 585) ||
+                        labels.GetEventLabels("EVENTEND") is not { } groups) return false;
+                    foreach (var group in groups)
+                        foreach (var parent in group)
+                            if (LegacyLabel(parent, "EVENTEND", 4) && parent.Position.Filename == end.Position.Filename &&
+                                Direct(Site(parent, 445), end)) return true;
+                    return false;
+                case ModField.LegacyFollow:
+                    var move = labels.GetNonEventLabel("CHARA_MOVEMENT");
+                    var holiday = labels.GetNonEventLabel(ModPresetRules.Holiday);
+                    var follow = labels.GetNonEventLabel(ModPresetRules.Countdown);
+                    return Absent("Always_Following") && LegacyLabel(move, "CHARA_MOVEMENT", 7) &&
+                        LegacyLabel(holiday, ModPresetRules.Holiday, 185, 1) && LegacyLabel(follow, ModPresetRules.Countdown, 76, 1) &&
+                        holiday.Position.Filename == follow.Position.Filename && Direct(Site(move, 61), holiday) && Direct(Site(move, 67), follow) &&
+                        Site(follow, 87)?.Argument is SpSetArgument { VariableDest.Identifier.Code: VariableCode.CFLAG };
+                case ModField.LegacySleep:
+                    var minimum = labels.GetNonEventLabel(ModPresetRules.Minimum);
+                    var wake = labels.GetNonEventLabel("起床時間設定");
+                    var duration = labels.GetNonEventLabel("睡眠時間予測");
+                    var shop = labels.GetNonEventLabel("SHOW_SHOP");
+                    return Absent("zzz1min") && NativeRegion.ReadValue("TIME", 3) is long &&
+                        LegacyLabel(minimum, ModPresetRules.Minimum, 153) && LegacyLabel(shop, "SHOW_SHOP", 8) &&
+                        Direct(Site(shop, 21), minimum) && LegacyLabel(wake, "起床時間設定", 160) &&
+                        LegacyLabel(duration, "睡眠時間予測", 121, 1, true) &&
+                        minimum.Position.Filename == wake.Position.Filename && wake.Position.Filename == duration.Position.Filename &&
+                        Site(minimum, 154)?.Argument is SpSetArgument { VariableDest.Identifier.Code: VariableCode.TIME } &&
+                        Site(wake, 196)?.FunctionCode == FunctionCode.IF && Site(wake, 203)?.FunctionCode == FunctionCode.IF &&
+                        Direct(Site(wake, 215), minimum);
+                default: return false;
+            }
+        }
+
+        // Enter precedes pushing the callee. Inspect the executing CALL and the actual
+        // caller, not a potentially reused CalledFunction's previous return address.
+        private static void LegacyCall(CalledFunction call, UserDefinedFunctionArgument? args, Frame frame)
+        {
+            if (call.IsEvent || call.IsJump || call.TopLabel != call.CurrentLabel || call.TopLabel.IsMethod ||
+                call.TopLabel.VariadicArgIndex >= 0 || Active is not { } state ||
+                state.CurrentLine is not InstructionLine { IsError: false } site || !Direct(site, call.TopLabel)) return;
+            var caller = state.NextRegionCalls[^1];
+            var parent = caller.CurrentLabel;
+            if (site.ParentLabelLine != parent || site.Position.Filename != parent.Position.Filename ||
+                GlobalStatic.LabelDictionary.GetNonEventLabel(call.FunctionName) != call.TopLabel) return;
+            bool refuse;
+            if (call.FunctionName == "ONANISM")
+            {
+                if (!caller.IsEvent || parent.LabelName != "EVENTEND" || parent.Position.LineNo != 4 || site.Position.LineNo != 445 ||
+                    site.Position.Filename != call.TopLabel.Position.Filename || call.TopLabel.Arg.Length != 0 ||
+                    args is { Arguments.Length: > 0 }) return;
+                refuse = ModHost.Before(ModPoint.LegacyRule, ModPresetRules.EndCall).Cancelled;
+            }
+            else
+            {
+                if (caller.IsEvent || parent.LabelName != "CHARA_MOVEMENT" || site.Position.LineNo != 61 ||
+                    parent != GlobalStatic.LabelDictionary.GetNonEventLabel("CHARA_MOVEMENT") ||
+                    args is not { Arguments.Length: 1 } || !IntegerAt(call, args, 0)) return;
+                long actor = args.TransporterInt[0];
+                if (actor < 1 || actor == GlobalStatic.VEvaluator.MASTER ||
+                    NativeRegion.ReadValue("CFLAG", actor, 320) is not long remaining || remaining <= 0) return;
+                refuse = ModHost.Before(ModPoint.LegacyRule, ModPresetRules.Holiday, remaining).Cancelled;
+            }
+            // Use the existing normal return path without clobbering the preceding RESULT.
+            if (refuse && NativeRegion.ReadValue("RESULT", 0) is long prior) frame.NextModRefusal = prior;
+        }
+
         // SetTransporter already ran, but the original bind loop has not. No
         // Get*Value here: those expressions can call methods or draw randoms.
         internal static void Enter(CalledFunction call, UserDefinedFunctionArgument? args, Frame frame)
         {
             string label = call.CurrentLabel.LabelName;
+            if (label is "ONANISM" or ModPresetRules.Holiday && ModHost.Has(ModPoint.LegacyRule))
+                LegacyCall(call, args, frame);
             if (Event(call) && ModHost.Has(ModPoint.Event))
                 ModHost.Before(ModPoint.Event, label, call.CurrentLabel.Index);
             if (Domain(label, out long id) is not { } point) return;
@@ -184,6 +302,16 @@ namespace EraTW.Next.GEmuera
             if (result.GetEraType() == EraType.Integer)
             {
                 long effective = Finish(call, frame, result.Int);
+                if (call.CurrentLabel.LabelName == "睡眠時間予測" && ModHost.Has(ModPoint.LegacyRule) &&
+                    !call.IsJump && !call.IsEvent && call.TopLabel == call.CurrentLabel &&
+                    call.ReturnAddress is InstructionLine { IsError: false, FunctionCode: FunctionCode.IF,
+                        Position.LineNo: 196 or 203 } test && Active is { } state &&
+                    state.NextRegionCalls is { Count: >= 2 } stack && stack[^1] == call &&
+                    stack[^2].CurrentLabel == test.ParentLabelLine &&
+                    test.ParentLabelLine == GlobalStatic.LabelDictionary.GetNonEventLabel("起床時間設定") &&
+                    test.Position.Filename == call.TopLabel.Position.Filename &&
+                    call.TopLabel == GlobalStatic.LabelDictionary.GetNonEventLabel("睡眠時間予測"))
+                    effective = ModHost.Before(ModPoint.LegacyRule, ModPresetRules.WakeGate, effective).Value;
                 return effective == result.Int ? result : new SingleTerm(effective);
             }
             if (result.GetEraType() == EraType.String && Domain(call.CurrentLabel.LabelName, out _) is { } point &&
@@ -269,11 +397,48 @@ namespace EraTW.Next.GEmuera
             _ => null
         };
 
+        private static long LegacyStore(VariableCode code, SparseArray<long> cells, long index, long value, long actor)
+        {
+            if (Active is not { } state || state.CurrentLine is not InstructionLine { IsError: false,
+                FunctionCode: FunctionCode.SET, Argument: SpSetArgument set } op || set.VariableDest.Identifier.Code != code ||
+                state.NextRegionCalls is not { Count: >= 2 } stack) return value;
+            var call = stack[^1];
+            var caller = stack[^2];
+            var owner = call.CurrentLabel;
+            var parent = caller.CurrentLabel;
+            if (call.IsEvent || call.IsJump || owner != call.TopLabel || op.ParentLabelLine != owner ||
+                op.Position.Filename != owner.Position.Filename || call.ReturnAddress is not InstructionLine { IsError: false } site ||
+                site.ParentLabelLine != parent || site.Position.Filename != parent.Position.Filename ||
+                !Direct(site, owner) || GlobalStatic.LabelDictionary.GetNonEventLabel(owner.LabelName) != owner) return value;
+
+            if (code == VariableCode.CFLAG && owner.LabelName == ModPresetRules.Countdown && op.Position.LineNo == 87 &&
+                site.Position.LineNo == 67 && parent == GlobalStatic.LabelDictionary.GetNonEventLabel("CHARA_MOVEMENT") &&
+                actor > 0 && actor != GlobalStatic.VEvaluator.MASTER && state.CurrentContext?.NextModActor == actor &&
+                value >= 0 && value < cells[index] && ModHost.Before(ModPoint.LegacyRule, ModPresetRules.Countdown, cells[index]).Cancelled)
+                return cells[index]; // Keep following; let the next native instruction move the actor.
+
+            if (code == VariableCode.TIME && owner.LabelName == ModPresetRules.Minimum && op.Position.LineNo == 154 &&
+                (caller.IsEvent
+                    ? site.Position.LineNo == 475 && LegacyLabel(parent, "EVENTEND", 4) &&
+                        GlobalStatic.LabelDictionary.GetNonEventLabel("ONANISM") is { } end &&
+                        end.Position.Filename == parent.Position.Filename && Direct(Site(parent, 445), end) &&
+                        GlobalStatic.LabelDictionary.GetEventLabels("EVENTEND") is { } events &&
+                        Array.Exists(events, group => group.Contains(parent))
+                    : (parent.LabelName, site.Position.LineNo) is ("SHOW_SHOP", 21) or ("起床時間設定", 215) &&
+                        parent == GlobalStatic.LabelDictionary.GetNonEventLabel(parent.LabelName)))
+                return ModHost.Before(ModPoint.LegacyRule, ModPresetRules.Minimum, value, parent.LabelName).Value;
+            return value;
+        }
+
         // Both SET (including N01 fixed update) and ++/-- reach these stores.
         // Indices and RHS arrive as values. No general write authority over IDs,
         // dates, inventory or a partially processed multi-field transaction.
         internal static void Store(VariableCode code, SparseArray<long> cells, long index, long value, long actor = -1)
         {
+            // The first minimum assignment can equal the previous alarm. Intercept it
+            // before the unchanged-value fast path, but never probe the protocol on other slots.
+            if ((code == VariableCode.CFLAG && index == 320 || code == VariableCode.TIME && index == 3) &&
+                ModHost.Has(ModPoint.LegacyRule)) value = LegacyStore(code, cells, index, value, actor);
             if (Field(code, index) is not { } point ||
                 !(ModHost.Has(point) || point == ModPoint.Room && ModHost.Has(ModPoint.Arrival) ||
                   point == ModPoint.Stamina && ModHost.Has(ModPoint.Damage)) || Active is not { } state ||

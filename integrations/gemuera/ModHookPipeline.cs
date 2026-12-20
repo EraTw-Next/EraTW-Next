@@ -14,7 +14,8 @@ internal enum ModPoint
     CommandList, CommandAvailable, Command, ShopList, Price, Purchase, Grant,
     BattleStart, DanmakuStart, BattleTurn, Damage, Cost, BattleEnd, Loot,
     Attribute, Stamina, Spirit, Affection, Mark, Relationship, Title, Item, Pregnancy, SpecialState,
-    Event, Kojo, Dialogue, Bgm, Background, Portrait, Effect
+    Event, Kojo, Dialogue, Bgm, Background, Portrait, Effect,
+    LegacyRule // Only verified legacy sites, not a cancellable lifecycle event.
 }
 internal enum ModPhase { Before, After }
 internal readonly record struct ModSignal(long Value, string? Text = null, bool Cancelled = false);

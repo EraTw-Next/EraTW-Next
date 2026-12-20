@@ -35,6 +35,15 @@ public partial class NextWorkbench
     private ModView DescribeMod(ModManifest mod)
     {
         if (_mountedMods is null || !_mountedMods.Ordered.Contains(mod)) return new("底包不可用", "请检查清单和依赖。", []);
+        if (mod.Official && mod.Id == ModManifest.SafeSave)
+        {
+            if (!EmueraThread.instance.NextHasCheckpointProfile) return new("不可用", "宿主未启用等待点存档。", []);
+            var observedSave = NextBridge.Observe();
+            bool ready = _checkpointAction is null && !_transitioning && !_closing && ScrollReady() &&
+                ModPresetRules.CanOpenSave(_shown, observedSave);
+            return ready ? new("可打开", "在宿主存读档页选择手动槽，覆盖仍需确认。不能恢复的节点将拒绝保存。", [])
+                : new("等待安全点", "需由玩家控制的非计时等待，且没有存读档操作在进行。", []);
+        }
         if (mod.Target is not null) return ModBackground(mod);
         if (mod.Official && mod.Id == ModMagic.Id)
         {
@@ -51,6 +60,9 @@ public partial class NextWorkbench
         var observed = NextBridge.Observe();
         if (observed is null || !ModNativeAdapter.SameWait(_shown, observed))
             return new("状态未验证", "等待当前游戏画面。", []);
+        if (mod.Official && mod.Capabilities is ["native.option", "native.legacy"] &&
+            ModHost.Display(observed)?.Metrics.FirstOrDefault(m => m.Owner == mod.Id && m.Id == "enabled") is { } setting)
+            return new(setting.Value == 1 ? "已启用" : "未启用", "旧版等效 · " + setting.Label + "。启用后此档依赖对应模块和底包。", []);
         var reading = ModNativeAdapter.Read(mod, observed);
         if (reading.Steps.IsEmpty) return new(reading.Status, reading.Hint, []);
         var actions = ImmutableArray.CreateBuilder<ModAction>();

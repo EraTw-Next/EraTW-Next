@@ -88,14 +88,21 @@ internal static class ModContractTests
         Require(mount.Diagnostics.IsEmpty, "official mount emitted diagnostics: " +
             string.Join("; ", mount.Diagnostics.Select(d => d.Id + "/" + d.Code + "/" + d.Detail)));
         string[] officialIds = ["snake.auto-sweep", "snake.gensokyo-master", "snake.magic-233",
-            "snake.magic-system", "snake.medicine", "snake.self-pregnancy"];
+            "snake.magic-system", "snake.medicine", ModManifest.SafeSave, "snake.self-pregnancy"];
         var presets = ModPresetCatalog.All;
-        Require(presets.Length == 64 && presets.Count(row => row.Legacy != ModPresetCatalog.Control.Absent) == 32,
+        Require(presets.Length == 65 && presets.Count(row => row.Legacy != ModPresetCatalog.Control.Absent) == 32,
             "incomplete versioned preset catalog");
         var expected = officialIds.Concat(presets.Select(row => row.Id)).OrderBy(id => id, StringComparer.Ordinal);
         Require(mount.Ordered.Select(mod => mod.Id).SequenceEqual(expected), "official ids or ordinal order changed");
         foreach (var mod in mount.Ordered)
         {
+            if (mod.Id == ModManifest.SafeSave)
+            {
+                Require(mod.Official && mod.Kind == "native_module" && mod.SaveBinding == "none" &&
+                    mod.Capabilities is ["native.checkpoint"] && mod.Adapter is null && mod.TablePath is null &&
+                    mod.ResourcePath is null && mod.Slot == mod.Id, "unsafe save shortcut");
+                continue;
+            }
             if (mod.Id == ModMagic.Id)
             {
                 Require(mod.Official && mod.Kind == "native_module" && mod.SaveBinding == "required" &&
@@ -103,8 +110,9 @@ internal static class ModContractTests
                     mount.Table(mod) is { } table && ModMagic.ValidTable(table), "invalid magic package");
                 continue;
             }
-            Require(mod.Official && mod.Kind == "native_adapter" && mod.SaveBinding == "native" &&
-                (mod.Id == ModMaster.Id ? mod.Capabilities is ["native.option", "native.master"] :
+            bool legacy = ModPresetRules.Supports(mod.Id);
+            Require(mod.Official && mod.Kind == "native_adapter" && mod.SaveBinding == (legacy ? "required" : "native") &&
+                (legacy ? mod.Capabilities is ["native.option", "native.legacy"] : mod.Id == ModMaster.Id ? mod.Capabilities is ["native.option", "native.master"] :
                     mod.Capabilities is ["native.option"]) && mod.Adapter == mod.Id && mod.Target is null &&
                 mod.ResourcePath is null && mount.ImagePath(mod) is null &&
                 mod.Requires.IsEmpty && mod.Conflicts.IsEmpty && mod.LoadAfter.IsEmpty,

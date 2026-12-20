@@ -68,8 +68,7 @@ internal static class ModNativeAdapter
             {
                 var route = Route(frame, modern);
                 // Outside GETINFO_DLC inspect the linked signature, never an inactive private cell.
-                bool presetMenu = modern || Label("GETINFO_DLC") is { Arg.Length: 1 } entry &&
-                    entry.Arg[0].Identifier is { IsPrivate: true, IsInteger: true, IsArray1D: true, IsReference: false };
+                bool presetMenu = modern || LegacySignature();
                 foreach (var option in Options)
                 {
                     if (option.Preset is { } row && (!presetMenu || row.At(modern) == Control.Absent)) continue;
@@ -109,6 +108,12 @@ internal static class ModNativeAdapter
             Options.Any(o => Registered(o.Entry)) || Variable("IFDr") is not null || Variable("DEBUGGER") is not null;
         return Label("GETINFO_DLC") is not null && (!modern || UpdatedMenu(table));
     }
+
+    private static bool LegacySignature() => Label("GETINFO_DLC") is { Arg.Length: 1 } entry &&
+        entry.Arg[0].Identifier is { IsPrivate: true, IsInteger: true, IsArray1D: true, IsReference: false } arg &&
+        ReferenceEquals(entry.GetPrivateVariable("NUM"), arg);
+
+    internal static bool LegacyReady() => NextBridge.IsOwnerThread && TryMenu(out bool modern) && !modern && LegacySignature();
 
     internal static long? MasterSwitch() => NextBridge.IsOwnerThread && TryMenu(out bool modern)
         ? OptionValue(Options.Single(o => o.Adapter == ModMaster.Id), modern) : null;
@@ -158,10 +163,17 @@ internal static class ModNativeAdapter
         if (modern)
         {
             if (row.Modern == Control.Modes && Label("VALSETF") is null ||
-                number is 6 or 23 or 30 or 31 or 38 or 53 or 63 or 69 or 70 or 71 &&
+                number is 6 or 23 or 30 or 31 or 38 or 53 or 54 or 63 or 69 or 70 or 71 &&
                 Label("OPTION_PRINT_DLC_" + number.ToString(CultureInfo.InvariantCulture)) is null) return null;
         }
 
+        if (modern && number == 54)
+        {
+            // Target-specific TALENT, not a mirror flag. Never manufacture a global on/off value.
+            long target = GlobalStatic.VEvaluator.TARGET;
+            if (target < 0 || GlobalStatic.VariableData?.CharacterList.Count is not int count || target >= count) return null;
+            return NativeRegion.ReadValue("TALENT", target, 312) as long?;
+        }
         if (modern && number == 23)
             return Label("EJBUP") is not null && Label("STBUP") is not null ? SavedValue("BUp", 10, 9) : null;
         if (SavedValue(row.Variable) is not long value) return null;
@@ -441,6 +453,7 @@ internal static class ModNativeAdapter
             {
                 6 => "。请在原生菜单输入 50–100，100 恢复默认。",
                 11 => "。请在原生菜单输入 0–90，0 关闭。",
+                54 => "。仅显示当前目标的类型，变更与重置须在原生角色菜单确认。",
                 58 => "。请在原生界面核对更新范围后自行决定。",
                 70 => "。开关不代表服务已连接，请在原生界面自行确认。",
                 71 => "。关闭可能释放已生成的实体，请先备份并在原生菜单处理。",

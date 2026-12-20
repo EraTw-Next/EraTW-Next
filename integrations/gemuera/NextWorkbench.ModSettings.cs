@@ -168,7 +168,7 @@ public partial class NextWorkbench
             static int GroupOf(ModManifest mod) => mod.Id switch
             {
                 ModMaster.Id => 2,
-                "snake.auto-sweep" => 1,
+                "snake.auto-sweep" or ModManifest.SafeSave => 1,
                 _ => ModPresetCatalog.All.FirstOrDefault(p => p.Id == mod.Id)?.Group ?? (mod.Official ? 0 : 1)
             };
             string[] groups = ["玩法扩展", "便捷功能", "调试与高风险"];
@@ -201,10 +201,13 @@ public partial class NextWorkbench
                 var projection = frame is { InputControl: { Owner: "player", Permit: null, Pending: false } } &&
                     ModNativeAdapter.SameWait(_owner._shown, frame) ? ModHost.Display(frame) : null;
                 if (mount.Ordered.IsEmpty) Text(list, "没有可用模组。请检查安装目录和清单后重新启动。", amber);
-                foreach (var mod in mount.Ordered.Where(m => GroupOf(m) == selectedGroup))
+                foreach (var mod in mount.Ordered.Where(m => GroupOf(m) == selectedGroup)
+                    .OrderByDescending(m => m.Id == ModManifest.SafeSave))
                 {
                     var view = _owner.DescribeMod(mod);
-                    bool active = view.Status is "已启用" or "本场景已应用";
+                    bool legacyRule = mod.Official && mod.Capabilities is ["native.option", "native.legacy"] &&
+                        projection?.Metrics.Any(m => m.Owner == mod.Id && m.Id == "enabled") == true;
+                    bool active = view.Status is "已启用" or "本场景已应用" or "可打开";
                     bool off = view.Status is "未启用" or "未应用";
                     var panel = new PanelContainer();
                     panel.AddThemeStyleboxOverride("panel", Box(slate, padX: 16, padY: 10));
@@ -214,7 +217,8 @@ public partial class NextWorkbench
                     var title = new HBoxContainer();
                     row.AddChild(title);
                     var preset = ModPresetCatalog.All.FirstOrDefault(p => p.Id == mod.Id);
-                    string origin = preset is null ? (mod.Official ? "官方" : "社区") :
+                    string origin = legacyRule ? $"旧版等效 #{preset!.Number}" : mod.Id == ModManifest.SafeSave ? "官方 #37" :
+                        preset is null ? (mod.Official ? "官方" : "社区") :
                         preset.Legacy == ModPresetCatalog.Control.Absent ? $"新版 #{preset.Number}" :
                         preset.Modern == ModPresetCatalog.Control.Absent ? $"旧版 #{preset.Number}" : $"官方 #{preset.Number}";
                     Text(title, origin + "  ·  " + mod.Name, ink, 20);
@@ -224,12 +228,29 @@ public partial class NextWorkbench
                     var status = Text(badge, view.Status, active ? dark : off ? slate : amber);
                     status.AutowrapMode = TextServer.AutowrapMode.Off;
                     Text(row, $"{mod.Id}   ·   {mod.Version}   ·   " +
-                        (mod.SaveBinding switch { "native" => "原生存档", "required" => "启用后绑定存档", _ => "不绑定存档" }),
+                        (mod.Capabilities is ["native.option", "native.legacy"] ? "原生选项 / 旧版启用后绑定" : mod.SaveBinding switch { "native" => "原生存档", "required" => "启用后绑定存档", _ => "不绑定存档" }),
                         new Color("C4D8E7"), 15);
                     Text(row, view.Hint, ink);
+                    if (mod.Official && mod.Id == ModManifest.SafeSave && active && frame != null)
+                    {
+                        ButtonFor(row, "打开宿主存读档 · 选择手动槽", () => {
+                            if (current != generation || !dialog.Visible || !_settings.IsVisibleInTree()) return;
+                            var now = NextBridge.Observe();
+                            if (!EmueraThread.instance.NextHasCheckpointProfile || _owner._checkpointAction != null ||
+                                _owner._closing || _owner._transitioning || !_owner.ScrollReady() ||
+                                !ModPresetRules.CanOpenSave(_owner._shown, now) || now is null ||
+                                !frame.SameInput(now) || frame.InputControl != now.InputControl)
+                            {
+                                notice.Text = "当前等待或权限已变化，请刷新。";
+                                return;
+                            }
+                            dialog.Hide();
+                            OpenGallery();
+                        }, active: true);
+                    }
                     if (mod.Adapter == ModMaster.Id) Text(row, "仅玩家原生调试，不授权 AI。时刻与天气只调当前值，不补跑事件。", amber);
                     if (projection != null && frame != null && mod.Official &&
-                        (mod.Id == ModMagic.Id || mod.Id == ModMaster.Id && active))
+                        (legacyRule || mod.Id == ModMagic.Id || mod.Id == ModMaster.Id && active))
                     {
                         var target = frame.Region?.People.FirstOrDefault(p => p.IsTarget);
                         bool Visible(string id) => !id.StartsWith(ModMaster.Affection, StringComparison.Ordinal) ||
@@ -254,7 +275,7 @@ public partial class NextWorkbench
                                     armed = key;
                                     prior = choice.Label;
                                     key.Text = "确认 · " + choice.Label;
-                                    notice.Text = choice.Id == "enable" ? "启用后新存档依赖此版本和法术表，请另存新槽。再次点击确认。" :
+                                    notice.Text = choice.Id == "enable" ? "启用后存档依赖此模块和运行包，请另存新槽。再次点击确认。" :
                                         "再次点击同一项确认；刷新或关闭取消。";
                                     return;
                                 }

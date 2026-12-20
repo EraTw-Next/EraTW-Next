@@ -14,11 +14,17 @@ internal static partial class ModHost
     internal static ModManifest? RegisterOfficial(ModHookPipeline pipeline, ModMount mount, string? pack)
     {
         ModManifest? control = null;
+        bool bound = pack is { Length: 64 } && pack.AsSpan().IndexOfAnyExcept("0123456789abcdef".AsSpan()) < 0;
         foreach (var mod in mount.Ordered)
         {
             if (!mod.Official) continue;
-            if (mod.Id == ModMagic.Id && mount.Table(mod) is { } table && pack is { Length: 64 } &&
-                pack.AsSpan().IndexOfAnyExcept("0123456789abcdef".AsSpan()) < 0)
+            if (bound && mod.Capabilities is ["native.option", "native.legacy"] && ModPresetRules.Supports(mod.Id))
+            {
+                pipeline.Register(mod.Id, mod.Version + ":1:" + pack, true);
+                pipeline.State.BindOnUse(mod.Id, state => ModPresetRules.ValidState(mod.Id, state));
+                ModPresetRules.Install(pipeline, mod.Id);
+            }
+            else if (bound && mod.Id == ModMagic.Id && mount.Table(mod) is { } table)
             {
                 pipeline.Register(mod.Id, mount.TableBinding(mod) + ":" + pack, true);
                 pipeline.State.BindOnUse(mod.Id, values => ModMagic.ValidState(table, values));
