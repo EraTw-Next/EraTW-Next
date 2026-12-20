@@ -157,20 +157,14 @@ public partial class NextWorkbench
 
     private async Task<NativeFrame> TestInlineNativeAsync(NativeFrame frame)
     {
-        AssertNative(FindChild("InlineNativeToggle", true, false) is Button,
-            "Reading shell lacks inline native interaction.");
-        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
-        var details = (Button)_toolbarShell.FindChild("DiagnosticsToggle", true, false)!;
         frame = await Act(frame, "82", "NEXT_INLINE_WAIT");
-        AssertNative(frame.InputType == "EnterKey", "Fixture did not enter native keyboard wait.");
+        AssertNative(frame.InputType == "EnterKey", "Fixture did not enter a keyboard wait.");
         await WaitForPresentationAsync(frame);
-        toggle.GrabFocus();
-        PushEnter();
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(_native.Visible && _modern.Visible && _readingRail.IsVisibleInTree() &&
-            !_viewport.GuiDisableInput && _send.Disabled, "Inline native did not isolate modern game controls.");
-        AssertNative(NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
-            "Opening the inline surface leaked Enter to the VM.");
+        AssertNative(!NeedsNativePresentation(frame) && !_inlineToggle.IsVisibleInTree() &&
+            !_native.IsVisibleInTree() && _modern.IsVisibleInTree() && _readingRail.IsVisibleInTree() &&
+            _viewport.GuiDisableInput && _send.IsVisibleInTree() && !_send.Disabled,
+            "A modern reading wait did not expose its own Continue or left the native route available.");
+        var details = (Button)_toolbarShell.FindChild("DiagnosticsToggle", true, false)!;
         bool before = _diagnostics.Visible;
         details.GrabFocus();
         PushEnter();
@@ -178,29 +172,24 @@ public partial class NextWorkbench
             "Modern toolbar Enter reached the VM or missed Diagnostics.");
         PushEnter();
         await ResizeReadingFixtureAsync(new Vector2I(720, 600));
-        AssertNative(details.HasFocus() && _diagnostics.Visible == before &&
+        AssertNative(details.HasFocus() && _diagnostics.Visible == before && _send.IsVisibleInTree() && !_send.Disabled &&
             NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
             NextBridge.Latest?.Receipt == frame.Receipt,
-            "Modern toolbar Enter did not restore Diagnostics or leaked to the embedded surface.");
-        AssertNative(_native.GetGlobalRect().IsEqualApprox(_sceneStage.GetGlobalRect()),
-            $"Native surface did not follow the resized stage: {_native.GetGlobalRect()} / {_sceneStage.GetGlobalRect()}");
-        AssertNative(_native.GetChildCount() == 1 && ReferenceEquals(_viewport.GetChild(0), _nativeMain),
-            "Inline mode replaced the native view or host.");
-        _native.GrabFocus();
+            "Modern toolbar Enter or reflow lost Continue focus eligibility or changed the VM wait.");
+        _send.GrabFocus();
         PushEnter();
         var advanced = await WaitFor(f => Transcript(f).Contains("NEXT_INLINE_DONE") && f.InputType == "IntValue");
         AssertNative(advanced.SessionId == frame.SessionId &&
-            advanced.Receipt is { RequestId: var usedRequest, Outcome: "handled" } &&
-            usedRequest == frame.RequestId, "Native keyboard did not consume exactly the displayed wait.");
+            advanced.Receipt is { Outcome: "handled", Value: "" } receipt &&
+            receipt.RequestId == frame.RequestId && receipt.Revision == frame.Revision &&
+            receipt.FollowingRequestId == advanced.RequestId,
+            "Modern Continue did not consume exactly its displayed keyboard wait.");
         await WaitForPresentationAsync(advanced);
-        toggle.GrabFocus();
-        PushEnter();
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(toggle.HasFocus() && _modern.Visible && !_native.Visible &&
-            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.Receipt == advanced.Receipt,
-            "Returning to reading lost focus or sent an extra game action.");
+        AssertNative(!_inlineToggle.IsVisibleInTree() && _modern.IsVisibleInTree() && !_native.IsVisibleInTree() &&
+            NextBridge.Latest?.RequestId == advanced.RequestId && NextBridge.Latest?.Receipt == advanced.Receipt,
+            "Modern Continue exposed a native switch or submitted again.");
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
-        GD.Print("ERATW_INLINE_NATIVE:PASS sameVM=true inputOwner=exclusive resized=true focusReturned=true");
+        GD.Print("ERATW_INLINE_NATIVE:PASS sameVM=true route=modernContinue nativeToggleHidden=true resized=true");
         return advanced;
     }
 
@@ -212,27 +201,49 @@ public partial class NextWorkbench
         AssertNative(!notice.IsVisibleInTree(), "Native cue appeared in reading mode.");
         var blocked = await Act(frame, "83", "NEXT_PRIMITIVE_WAIT");
         await WaitForPresentationAsync(blocked);
+        bool fallback = blocked.Primitive is null;
         AssertNative(blocked.InputType == "PrimitiveMouseKey" && blocked.RequiresLegacy &&
-            _modern.IsVisibleInTree() && _native.IsVisibleInTree() && notice.IsVisibleInTree() &&
-            Math.Abs(_native.Size.X - _sceneStage.Size.X) <= 1,
-            "A native-only request did not open the embedded surface with a current ownership cue.");
-        AssertNative(_native.HasFocus() && !_native.InputSuspended && !_choiceScroll.IsVisibleInTree() &&
             NextBridge.Latest is { } owned && owned.SessionId == blocked.SessionId &&
             owned.RequestId == blocked.RequestId && owned.Receipt == blocked.Receipt,
-            "W1_AUTO_NATIVE_FOCUS: the active original pane did not receive keyboard focus at the same wait.");
-        _historyWindow.Show();
-        AssertNative(_viewport.GuiDisableInput, "Opening history did not suspend the native input surface.");
-        _historyWindow.Hide();
-        AssertNative(!_viewport.GuiDisableInput, "Closing history did not restore input eligibility.");
+            "The primitive wait did not retain its authoritative input identity.");
+        if (fallback)
+        {
+            AssertNative(NeedsNativePresentation(blocked) && _modern.IsVisibleInTree() && _native.IsVisibleInTree() &&
+                notice.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
+                !_choiceScroll.IsVisibleInTree() && Math.Abs(_native.Size.X - _sceneStage.Size.X) <= 1,
+                "An unprojectable primitive request did not give exclusive focus to the embedded host.");
+            _historyWindow.Show();
+            AssertNative(_viewport.GuiDisableInput, "Opening history did not suspend native input.");
+            _historyWindow.Hide();
+            AssertNative(!_viewport.GuiDisableInput, "Closing history did not restore eligible native input.");
+        }
+        else
+        {
+            AssertNative(!NeedsNativePresentation(blocked) && _primitivePanel.IsVisibleInTree() &&
+                _primitiveArea.HasFocus() && !_native.IsVisibleInTree() && _viewport.GuiDisableInput &&
+                !_choiceScroll.IsVisibleInTree() && !notice.IsVisibleInTree(),
+                "A witnessed primitive request did not give exclusive focus to the modern board.");
+            _historyWindow.Show();
+            AssertNative(PrimitiveBlocked(), "Opening history did not suspend primitive input.");
+            _historyWindow.Hide();
+            AssertNative(!PrimitiveBlocked(), "Closing history did not restore eligible primitive input.");
+        }
         var resumed = await WaitFor(f => f.SessionId == frame.SessionId &&
             f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
         await WaitForPresentationAsync(resumed);
-        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
-        toggle.GrabFocus();
-        PushEnter();
-        AssertNative(!notice.IsVisibleInTree() && _modern.IsVisibleInTree() && !_native.IsVisibleInTree(),
-            "Native ownership cue did not clear on return to reading.");
-        GD.Print("ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true");
+        if (fallback && _native.IsVisibleInTree())
+        {
+            AssertNative(!NeedsNativePresentation(resumed) && _inlineToggle.IsVisibleInTree() && !_inlineToggle.Disabled,
+                "The resolved primitive wait did not expose the actual Return control.");
+            _inlineToggle.GrabFocus();
+            PushEnter();
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        AssertNative(!notice.IsVisibleInTree() && !_primitivePanel.IsVisibleInTree() &&
+            _modern.IsVisibleInTree() && !_native.IsVisibleInTree() && !_inlineToggle.IsVisibleInTree() &&
+            NextBridge.Latest?.RequestId == resumed.RequestId && NextBridge.Latest?.Receipt == resumed.Receipt,
+            "Primitive completion did not restore reading or consumed another decision.");
+        GD.Print($"ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true route={(fallback ? "embedded" : "modernBoard")}");
         return resumed;
     }
 
@@ -256,13 +267,19 @@ public partial class NextWorkbench
 
     private async Task<NativeFrame> TestNativePointerAsync(NativeFrame frame)
     {
-        var toggle = (Button)FindChild("InlineNativeToggle", true, false)!;
-        var details = (Button)_toolbarShell.FindChild("DiagnosticsToggle", true, false)!;
         await WaitForPresentationAsync(frame);
-        PushClick(toggle.GetGlobalRect().GetCenter());
+        AssertNative(_test && !NeedsNativePresentation(frame) && !_inlineToggle.IsVisibleInTree() &&
+            !_native.IsVisibleInTree(), "The ordinary choice incorrectly exposes the original host.");
+        var details = (Button)_toolbarShell.FindChild("DiagnosticsToggle", true, false)!;
+        // Exercise the embedded renderer explicitly as a developer fixture.
+        SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
         await ResizeReadingFixtureAsync(new Vector2I(720, 600));
-        AssertNative(_native.IsVisibleInTree() && _modern.IsVisibleInTree(),
-            "A routed click did not open inline native mode.");
+        AssertNative(_native.IsVisibleInTree() && _modern.IsVisibleInTree() && !_viewport.GuiDisableInput &&
+            !_native.InputSuspended && _send.Disabled && !_choiceScroll.IsVisibleInTree() &&
+            _native.GetGlobalRect().IsEqualApprox(_sceneStage.GetGlobalRect()) &&
+            _native.GetChildCount() == 1 && ReferenceEquals(_viewport.GetChild(0), _nativeMain) &&
+            NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Explicit native renderer test lost input isolation, host identity, sizing or same-wait state.");
         bool before = _diagnostics.Visible;
         PushClick(details.GetGlobalRect().GetCenter());
         AssertNative(_diagnostics.Visible != before && NextBridge.Latest?.Receipt == frame.Receipt,
@@ -297,10 +314,24 @@ public partial class NextWorkbench
         AssertNative(walked.SessionId == frame.SessionId &&
             walked.Receipt is { RequestId: var usedRequest, Outcome: "handled" } &&
             usedRequest == frame.RequestId, "Native click did not consume the displayed choice in the existing VM.");
-        PushClick(toggle.GetGlobalRect().GetCenter());
-        AssertNative(toggle.HasFocus() && !_native.IsVisibleInTree() && _modern.IsVisibleInTree(),
-            "Returning from the mouse-operated native surface lost modern focus.");
-        var restored = await Act(walked, "40", "NEXT_LOADED:10:访客🙂");
+        await WaitForPresentationAsync(walked);
+        _native.GrabFocus();
+        SetSurfaceMode(SurfaceMode.Reading);
+        AssertNative(_actionHeading.HasFocus() && !_inlineToggle.IsVisibleInTree() &&
+            !_native.IsVisibleInTree() && _modern.IsVisibleInTree() &&
+            NextBridge.Latest?.RequestId == walked.RequestId && NextBridge.Latest?.Receipt == walked.Receipt,
+            "Leaving explicit native mode lost modern focus or changed the wait.");
+        var restore = _choiceButtons.Where((button, i) => button.IsVisibleInTree() && !button.Disabled &&
+            _visibleChoices[i] is { Value: "40" } choice && ReferenceEquals(choice.Frame, walked)).Single();
+        PushClick(restore.GetGlobalRect().GetCenter());
+        var restored = await WaitFor(f => f.RequestId != walked.RequestId &&
+            Transcript(f).Contains("NEXT_LOADED:10:访客🙂"));
+        AssertNative(restored.SessionId == walked.SessionId &&
+            restored.Receipt is { Outcome: "handled", Value: "40" } restoredReceipt &&
+            restoredReceipt.RequestId == walked.RequestId && restoredReceipt.Revision == walked.Revision &&
+            restoredReceipt.FollowingRequestId == restored.RequestId,
+            "The modern numbered choice did not consume exactly its displayed request.");
+        await WaitForPresentationAsync(restored);
         GD.Print($"ERATW_INLINE_POINTER:PASS route=godot_scene_tree backend={backend} embeddedWidth=720 receipt=one");
         return restored;
     }
