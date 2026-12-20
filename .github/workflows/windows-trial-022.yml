@@ -1,19 +1,19 @@
-name: Package Windows trial 0.2.1
+name: Package Windows trial 0.2.2
 on:
   push:
-    branches: [release/windows-trial-0.2.1]
+    branches: [release/windows-trial-0.2.2]
 
 permissions:
   contents: read
 
 concurrency:
-  group: eratw-release-windows-0.2.1
+  group: eratw-release-windows-0.2.2
   cancel-in-progress: false
 
 env:
-  SOURCE_SHA: 46bc1b754664910e7ac35e8784a36d4c11ec3650
-  PACKAGE: EraTW-Next-v0.2.1-win-x64.zip
-  OLD_RC: https://github.com/EraTw-Next/EraTW-Next/releases/download/v0.2.0-rc.1/EraTW-Next-v0.2.0-candidate-c35bd7b-win-x64.zip
+  SOURCE_SHA: a321b18b5c2be9c4e6e87a28f9baac16e9417c30
+  PACKAGE: EraTW-Next-v0.2.2-win-x64.zip
+  OLD_RC: https://github.com/EraTw-Next/EraTW-Next/releases/download/v0.2.1/EraTW-Next-v0.2.1-win-x64.zip
 
 jobs:
   package:
@@ -31,6 +31,7 @@ jobs:
         with:
           ref: ${{ env.SOURCE_SHA }}
           path: product-source
+          fetch-depth: 0
           persist-credentials: false
       - name: Read pinned upstream native host
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -75,7 +76,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: windows-host-021-recovery
+          name: windows-host-022-recovery
           path: |
             build-host/.godot/mono/temp/bin/Debug/**
             build-host/.next-overlay.json
@@ -85,10 +86,10 @@ jobs:
       - name: Preserve verified candidate and SHA256
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: verified-windows-021
+          name: verified-windows-022
           path: |
-            dist/EraTW-Next-v0.2.1-win-x64.zip
-            dist/EraTW-Next-v0.2.1-win-x64.zip.sha256
+            dist/EraTW-Next-v0.2.2-win-x64.zip
+            dist/EraTW-Next-v0.2.2-win-x64.zip.sha256
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
@@ -102,29 +103,29 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: verified-windows-021
+          name: verified-windows-022
       - name: Verify upload bytes and publish as a pre-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum --check "$PACKAGE.sha256"
-          if gh release view v0.2.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'v0.2.1 already exists. Refusing to replace it.'
+          if gh release view v0.2.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'v0.2.2 already exists. Refusing to replace it.'
             exit 1
           fi
           cat > release-notes.md <<'NOTES'
-          ## Windows x64 试玩版 0.2.1
+          ## Windows x64 试玩版 0.2.2
 
-          增加 55 首原创程序化 BGM，对应 11 个区域。按白天、黄昏、夜间自动切换；可在美术面板手选热闹或紧张配乐。演出结束后继续场景配乐。
+          修复动态地图刷新导致的新档卡死。新档选区和住处使用绘卷，沿用原有原生判定及 0.2.1 配乐。
 
-          下载 Windows ZIP，完整解压到新的可写目录，再双击 EraTW-Next.exe。不要覆盖旧包，升级前请备份玩家存档。保留 0.2.0-rc.1；未修改随包的游戏内容、游戏存档或引擎运行时。
+          下载 Windows ZIP，完整解压到新的可写目录，再双击 EraTW-Next.exe。不要覆盖旧包，升级前请备份玩家存档。保留 0.2.1 和 0.2.0-rc.1；未修改随包的游戏内容、游戏存档或引擎运行时。
 
-          Windows runner 通过了随包启动器 --check、实际随包宿主的隔离原生夹具启动与正常退出，以及 55 首 Ogg 的字节校验。未做真人听测，也不声明跨版本存档兼容。原内容及许可说明沿用包内 notices/。
+          Windows runner 通过了随包启动器 --check、实际随包宿主的全量口上包动态新档路径（绘卷确认地区、入住、进入第一天及参道移动），以及 55 首 Ogg 的字节校验。该次 Windows 验证是在无显示器模式下运行。未做真人听测，也不声明跨版本存档兼容。原内容及许可说明沿用包内 notices/。
 
-          构建源：`46bc1b754664910e7ac35e8784a36d4c11ec3650`
+          构建源：`a321b18b5c2be9c4e6e87a28f9baac16e9417c30`（main）
           NOTES
           printf '\nSHA-256: `%s`\n' "$(cut -d ' ' -f1 "$PACKAGE.sha256")" >> release-notes.md
-          gh release create v0.2.1 "$PACKAGE" "$PACKAGE.sha256" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "EraTW-Next 0.2.1 Windows 试玩版" --notes-file release-notes.md --draft --prerelease --latest=false
-          gh release edit v0.2.1 --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
-          gh release view v0.2.1 --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets --jq '{tagName,isDraft,isPrerelease,url,assets:[.assets[]|{name,size}]}'
+          gh release create v0.2.2 "$PACKAGE" "$PACKAGE.sha256" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "EraTW-Next 0.2.2 Windows 试玩版" --notes-file release-notes.md --draft --prerelease --latest=false
+          gh release edit v0.2.2 --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh release view v0.2.2 --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets --jq '{tagName,isDraft,isPrerelease,url,assets:[.assets[]|{name,size}]}'

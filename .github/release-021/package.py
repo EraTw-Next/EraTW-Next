@@ -1,4 +1,4 @@
-"""Build the 0.2.1 incremental Windows trial from a pinned, published RC."""
+"""Build the 0.2.2 Windows hotfix using the verified 0.2.1 trial content."""
 import base64
 import hashlib
 import json
@@ -13,14 +13,13 @@ from urllib.request import urlopen
 from xml.sax.saxutils import quoteattr
 import zipfile
 
-SOURCE = "46bc1b754664910e7ac35e8784a36d4c11ec3650"
-BASE = "c35bd7b2d6512483ad76f77e8b86099d99d4500b"
-RC_SHA = "282b6a028329b5ef0f255c9baa4e1efee1e3db46445476bf63cf686b56ea6578"
-OLD_ROOT = "EraTW-Next-v0.2.0-candidate-c35bd7b-win-x64"
-NAME = "EraTW-Next-v0.2.1-win-x64"
+SOURCE = os.environ["SOURCE_SHA"]
+BASE = "46bc1b754664910e7ac35e8784a36d4c11ec3650"
+RC_SHA = "c5cb57c42d5762c74b8c68730074a29d360dc9fd23f09fa6af36e54630b7f152"
+OLD_ROOT = "EraTW-Next-v0.2.1-win-x64"
+NAME = "EraTW-Next-v0.2.2-win-x64"
 DLL = ".godot/mono/temp/bin/Debug/gemuera-c#.dll"
 ENGINE = "engine/Godot_v4.7-stable_mono_win64.exe"
-FILES = ("GameAudio", "MediaPanel", "MediaRuntime", "")
 GODOT_ZIP_URL = "https://github.com/godotengine/godot-builds/releases/download/4.7-stable/Godot_v4.7-stable_mono_win64.zip"
 GODOT_ZIP_SHA = "73087f2ef4940be2c0bff358280053912182aca82b85891d6e42d9ebc5c26880"
 AUDIO = {f"{n:02d}-{mode}.ogg" for n in range(11)
@@ -84,7 +83,7 @@ def main():
     revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     require(revision == SOURCE, "Wrong source checkout")
     output.mkdir(exist_ok=False)
-    with tempfile.TemporaryDirectory(prefix="eratw-021-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="eratw-022-") as scratch:
         scratch = Path(scratch)
         with zipfile.ZipFile(rc) as archive:
             seen = set()
@@ -149,22 +148,26 @@ def main():
                 header = stream.read(128)
             require(p.stat().st_size <= 2 * 1024 * 1024 and header.startswith(b"OggS") and
                     b"\x01vorbis" in header, f"Music does not meet runtime reader limits: {name}")
-        shutil.copytree(desired, host / "Next/media/bgm")
-        for suffix in FILES:
-            file = "NextWorkbench" + ("." + suffix if suffix else "") + ".cs"
-            shutil.copy2(build / "Next" / file, host / "Next" / file)
+        changed = subprocess.check_output(["git", "-C", str(source), "diff", "--name-only",
+                                           BASE, SOURCE], text=True, encoding="utf-8").splitlines()
+        for path in changed:
+            prefix = "integrations/gemuera/"
+            require(path.startswith(prefix) and path.endswith(".cs"),
+                    f"Unexpected source change in narrow 0.2.2 hotfix: {path}")
+            relative = PurePosixPath(path).relative_to(prefix)
+            shutil.copy2(build / "Next" / relative, host / "Next" / relative)
         shutil.copy2(build / ".next-overlay.json", host / ".next-overlay.json")
         shutil.copy2(source / "docs/reports/SCENE_BGM.md", bundle / "notices/SCENE_BGM.md")
         instructions = bundle / "试玩说明.txt"
         previous_notes = instructions.read_text(encoding="utf-8-sig")
         instructions.write_text(
-            "EraTW-Next 0.2.1 · Windows x64 试玩版\n"
-            "新增 55 首区域配乐：日间、黄昏、夜间自动；热闹、紧张可在美术面板手选。\n"
+            "EraTW-Next 0.2.2 · Windows x64 试玩版\n"
+            "修复动态地图反复刷新导致的新档选区和住处卡死，并复用现代绘卷。\n"
             "请完整解压到新目录，双击 EraTW-Next.exe，不覆盖旧安装。\n\n"
-            "--- 0.2.0-rc.1 的基础使用说明（其中验证描述仅适用于旧包）---\n" + previous_notes,
+            "--- 0.2.1 的基础使用说明（其中验证描述仅适用于旧包）---\n" + previous_notes,
             encoding="utf-8-sig")
         stamp.update(revision=SOURCE, host_sha256=digest(host / DLL),
-                     previous_rc_sha256=RC_SHA, bgm_tracks=55,
+                     previous_trial_sha256=RC_SHA, bgm_tracks=55,
                      managed_deps_sha256=digest(host / deps),
                      acceptance="windows-x64-launcher-check-and-headless-native-fixture-no-audio-device")
         stamp_path.write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
@@ -199,12 +202,15 @@ def main():
                 "Packaged audio bytes differ from main")
         require(digest(host / DLL) == stamp["host_sha256"], "Packaged host changed during smoke")
 
+        from native_atlas_probe import probe as verify_production_atlas
+        verify_production_atlas(bundle, source, scratch, bundle / ENGINE)
+
         # Copy only members already in the public RC and those added above, never test outputs.
         with zipfile.ZipFile(rc) as archive:
             members = {PurePosixPath(n.filename).relative_to(OLD_ROOT).as_posix()
                        for n in archive.infolist() if not n.is_dir()}
-        members.update({f"host/Next/media/bgm/{n}" for n in AUDIO | {".gdignore"}})
-        members.add("notices/SCENE_BGM.md")
+        members.update("host/Next/" + str(PurePosixPath(name).relative_to("integrations/gemuera"))
+                       for name in changed)
         artifact = output / (NAME + ".zip")
         with zipfile.ZipFile(artifact, "x", zipfile.ZIP_DEFLATED, compresslevel=2) as archive:
             for name in sorted(members):
@@ -212,7 +218,7 @@ def main():
         with zipfile.ZipFile(artifact) as archive:
             require(archive.testzip() is None and len(archive.namelist()) == len(members), "Final ZIP integrity")
         (output / (artifact.name + ".sha256")).write_text(f"{digest(artifact)}  {artifact.name}\n", encoding="ascii")
-        print(f"ERATW_021_PASS {artifact.name} bytes={artifact.stat().st_size}")
+        print(f"ERATW_022_PASS {artifact.name} bytes={artifact.stat().st_size}")
 
 
 if __name__ == "__main__":
