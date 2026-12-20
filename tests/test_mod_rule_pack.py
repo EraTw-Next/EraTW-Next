@@ -146,6 +146,51 @@ class RulePackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'dependency'):
             compile_rules(self.source, self.base, [mod])
 
+    def test_counter_filter(self):
+        from tools.n01.rule_profile import build, selected
+        (self.source / 'schema.erh').write_bytes(b'#DIM GLOBAL SAVEDATA CCOM_FILTER, 150\n#DEFINE CCOM_MAXNUM 150\n')
+        fixture = _BASE.replace(b'CASE 200', b'[IF_DEBUG]\nCASE 97\n\tTRYCALL SET_OPTION_COOKING\n[ENDIF]\nCASE 200')
+        fixture += b'''@OPTION_COUNTER_FILTER
+LOADGLOBAL
+INPUT
+SELECTCASE RESULT
+CASE 0 TO CCOM_MAXNUM
+CCOM_FILTER:RESULT = !(CCOM_FILTER:RESULT)
+CASE 999
+SAVEGLOBAL
+ENDSELECT
+@EVENT_COUNTER
+SIF CCOM_FILTER:LOCAL
+RETURN 1
+RETURN 0
+'''
+        source = self.source / 'main.erb'
+        source.write_bytes(fixture)
+        base, out = self.root / 'native.json', self.root / 'repaired'
+        profile = replace(Profile.native_rules(), load_order='emuera-sorted-v1')
+        base.write_bytes(compile_pack(self.source, profile=profile))
+        approval = build(self.source, base, [], out, counter_filter=True)
+        with selected(out, approval, base) as pack:
+            units = json.loads(pack.read_bytes())['units']
+        menu = next(u['ops'] for u in units if u['name'] == 'OPTION')
+        case, = [i for i, op in enumerate(menu) if op['kind'] == 'case' and
+                 op['value'] == [{'type': 'DebugCase', 'value': 97}]]
+        bridge = units[menu[case + 1]['value']['target']]
+        self.assertEqual(bridge['name'], 'MOD_COUNTER_FILTER')
+        handler = units[bridge['ops'][0]['value']['target']]
+        self.assertEqual(handler['name'], 'OPTION_COUNTER_FILTER')
+        self.assertEqual(handler['ops'][3]['value'], [dict(type='Inclusive', low=0, high=149)])
+        self.assertEqual(source.read_bytes(), fixture)
+        with self.assertRaises(ValueError):
+            compile_rules(self.source, self.base, [], counter_filter=True)
+        # A debug branch in the nested CASE 200 prompt does not own the main menu.
+        start, stop = fixture.index(b'[IF_DEBUG]'), fixture.index(b'CASE 200')
+        nested = fixture[:start] + fixture[stop:].replace(b'ENDSELECT', fixture[start:stop] + b'ENDSELECT', 1)
+        source.write_bytes(nested)
+        nested_base = compile_pack(self.source, profile=profile)
+        with self.assertRaisesRegex(ValueError, 'direct debug 97'):
+            compile_rules(self.source, nested_base, [], counter_filter=True)
+
     def test_verified_source_tables(self):
         from tools.n01.launch import _check_tables
         files = {'CSV/Chara/Chara0.csv': b'NO,0\n', 'resources/portrait/Face.csv': b'Face,1\n',

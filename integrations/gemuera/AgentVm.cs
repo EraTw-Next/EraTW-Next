@@ -11,11 +11,8 @@ using GlobalStatic = MinorShift.Emuera.GlobalStatic;
 
 public partial class EmueraThread
 {
-    private sealed record AgentLine(Guid Session, long Load, long Content, long Request, long Root,
-        long Command, string Speaker, string Raw, string File, int Line);
-    private sealed record AgentView(AgentLine Line, long PreviousRevision, long Baseline, string? Text);
     private sealed record AgentBinding(NativeFrame Frame, AgentPolicy Policy, CancellationToken Stop,
-        RegionPerson? Target, AgentLine? Line)
+        RegionPerson? Target, AgentLine? Line, ModDebug? Preview)
     {
         internal bool Submitted;
     }
@@ -27,6 +24,7 @@ public partial class EmueraThread
     private PendingAgent? nextPendingAgent;
     private AgentBinding? nextAgentBinding;
     private AgentPolicy nextAgentPolicy;
+    private long nextAgentApproval;
     private (Guid Session, long Load, long Content)? nextDeveloperBranch;
     private AgentView? nextAgentView;
     private AgentTransaction nextAgentTransaction = new(); // VM only; never handed to the view
@@ -49,6 +47,7 @@ public partial class EmueraThread
     {
         lock (inputGate)
         {
+            ++nextAgentApproval;
             nextAgentBinding = null; // also retires a queued grant on downgrade then re-confirmation
             nextDeveloperBranch = null;
             if (policy.Allows(AgentMode.Developer))
@@ -74,32 +73,41 @@ public partial class EmueraThread
         return target;
     }
 
-    private static AgentLine? AgentLineAt(NativeFrame frame, string? speaker)
+    // No BindNextAgent, cancellation, policy mutation or mailbox reservation on preview.
+    internal AgentCode InspectModDialogue(NativeFrame observed, AgentPolicy policy, string? speaker, out ModDebug? snapshot)
     {
-        if (speaker is null || frame is not { FunctionName: "COM300", InputType: "EnterKey",
-            Kojo: { Status: "observed", LastRootId: long root } kojo,
-            Region: { Status: "observed", Action: { Function: "COM300" } action } region } ||
-            kojo.Epoch != frame.ContentEpoch || frame.Lines.IsDefaultOrEmpty || string.IsNullOrWhiteSpace(frame.Lines[^1]) ||
-            !region.People.Any(p => p.Id == speaker && p.Number is not null)) return null;
-        return new(frame.SessionId, frame.LoadEpoch, frame.ContentEpoch, frame.RequestId, root,
-            action.RequestId, speaker, frame.Lines[^1], frame.SourceFile, frame.SourceLine);
+        lock (inputGate)
+        {
+            snapshot = null;
+            if (NextMailboxBusy || nextAgentBinding is { Submitted: false, Stop.IsCancellationRequested: false } active &&
+                SameAgentWait(active.Frame, observed)) return AgentCode.Conflict;
+            if (!AgentWaitCurrent(observed)) return AgentCode.Stale;
+            var effective = policy.Intersect(LiveAgentPolicy(observed));
+            if (!effective.Allows(AgentMode.Developer)) return AgentCode.Forbidden;
+            if (nextAgentTransaction.Tripped) return AgentCode.Failed;
+            snapshot = ModDebug.Capture(observed, speaker, effective, nextAgentApproval, nextAgentView);
+            return snapshot is null ? AgentCode.UnsupportedByHost : AgentCode.Ready;
+        }
     }
 
     internal AgentVmScope BindNextAgent(NativeFrame observed, AgentPolicy policy, CancellationToken stop) =>
         BindNextAgent(observed, policy, stop, null);
 
-    internal AgentVmScope BindNextAgent(NativeFrame observed, AgentPolicy policy, CancellationToken stop, string? speaker)
+    internal AgentVmScope BindNextAgent(NativeFrame observed, AgentPolicy policy, CancellationToken stop, string? speaker,
+        ModDebug? preview = null)
     {
         lock (inputGate)
         {
             if (!stop.CanBeCanceled || stop.IsCancellationRequested || nextAgentBinding?.Stop == stop ||
                 NextMailboxBusy || !AgentWaitCurrent(observed)) return new(false, [], null);
+            if (preview is not null && (InspectModDialogue(observed, policy, speaker, out var current) != AgentCode.Ready ||
+                current != preview)) return new(false, [], null);
             var live = NextBridge.Latest!;
             var effective = policy.Intersect(LiveAgentPolicy(live));
             var target = AgentTarget(live);
-            var line = effective.Allows(AgentMode.Developer) ? AgentLineAt(live, speaker) : null;
-            nextAgentBinding = new(observed, effective, stop, target, line);
-            long baseline = nextAgentView is { } view && view.Line == line ? view.Baseline : 0;
+            var line = effective.Allows(AgentMode.Developer) ? AgentLine.At(live, speaker) : null;
+            nextAgentBinding = new(observed, effective, stop, target, line, preview);
+            long baseline = nextAgentView is { } view && view.Line == line ? view.Patch.Baseline : 0;
             return new(target is not null, [], line is null ? null : baseline.ToString(CultureInfo.InvariantCulture));
         }
     }
@@ -107,16 +115,25 @@ public partial class EmueraThread
     internal string? NextAgentDialogue(NativeFrame frame)
     {
         lock (inputGate)
-            return nextAgentView is { Text: not null } view && frame.Revision > view.PreviousRevision &&
+            return nextAgentView is { Patch.Dialogue: not null } view && frame.Revision > view.PreviousRevision &&
                 NextBridge.Latest is { Ended: false, Error: null } live && SameAgentWait(frame, live) &&
-                AgentLineAt(live, view.Line.Speaker) == view.Line ? view.Text : null;
+                AgentLine.At(live, view.Line.Speaker) == view.Line ? view.Patch.Dialogue : null;
     }
 
     private AgentCode CheckAgent(AgentBinding grant, AgentCommand command)
     {
         if (grant.Stop.IsCancellationRequested || !ReferenceEquals(grant, nextAgentBinding)) return AgentCode.Cancelled;
         if (!AgentWaitCurrent(grant.Frame)) return AgentCode.Stale;
-        return grant.Policy.Intersect(LiveAgentPolicy(grant.Frame)).Check(command,
+        var policy = grant.Policy.Intersect(LiveAgentPolicy(grant.Frame));
+        if (grant.Preview is { } expected)
+        {
+            // AgentWaitCurrent just compared live authority (ignoring only our own pending bit).
+            var current = NextBridge.Latest! with { InputControl = grant.Frame.InputControl };
+            if (!ModPatch.Supports(command) ||
+                ModDebug.Capture(current, grant.Line?.Speaker, policy, nextAgentApproval, nextAgentView) != expected)
+                return AgentCode.Stale;
+        }
+        return policy.Check(command,
             c => AgentTransaction.Supports(c, grant.Target is not null, grant.Line is not null));
     }
 
@@ -193,7 +210,7 @@ public partial class EmueraThread
         }
         if (command is AgentCommand.Patch or AgentCommand.Console { Id: "rollback" })
         {
-            if (grant.Line is not { } line || AgentLineAt(live, line.Speaker) != line || NativeKojo.Snapshot() != live.Kojo ||
+            if (grant.Line is not { } line || AgentLine.At(live, line.Speaker) != line || NativeKojo.Snapshot() != live.Kojo ||
                 live.Region!.People.SingleOrDefault(p => p.Id == line.Speaker) is not { } speaker ||
                 AgentCharacter(speaker) is null) return new(AgentCode.Stale);
             var screen = console.NextCapture(live.SessionId, live.Revision);
@@ -209,7 +226,7 @@ public partial class EmueraThread
             var code = CheckAgent(grant, command);
             if (code != AgentCode.Ready) return new(code);
             policy = grant.Policy.Intersect(LiveAgentPolicy(live));
-            if (nextAgentView is { } old && AgentLineAt(live, old.Line.Speaker) != old.Line)
+            if (nextAgentView is { } old && AgentLine.At(live, old.Line.Speaker) != old.Line)
             {
                 nextAgentView = null;
                 nextAgentTransaction.ClearDialogue();
@@ -223,14 +240,14 @@ public partial class EmueraThread
             if (flags is null && grant.Line is { } line)
             {
                 // Stage for exactly the following revision. The UI consumes the journal concurrently.
-                lock (inputGate) nextAgentView = new(line, live.Revision, nextAgentTransaction.Baseline, nextAgentTransaction.Dialogue);
+                lock (inputGate) nextAgentView = new(line, live.Revision, nextAgentTransaction.Snapshot);
             }
             NextBridge.Publish(console, force: true);
             if (NextBridge.Latest is not { Ended: false, Error: null } next || next.SessionId != live.SessionId ||
                 next.RequestId != live.RequestId || next.LoadEpoch != live.LoadEpoch || next.ContentEpoch != live.ContentEpoch ||
                 next.Revision <= live.Revision || (flags is not null && (AgentTarget(next) is not { } updated ||
                     updated.Id != grant.Target!.Id || !ReferenceEquals(AgentAffection(updated), flags))) ||
-                (flags is null && grant.Line is { } anchor && AgentLineAt(next, anchor.Speaker) != anchor))
+                (flags is null && grant.Line is { } anchor && AgentLine.At(next, anchor.Speaker) != anchor))
                 throw new InvalidOperationException();
             if (next.DecisionId is { Length: > 0 } decision) published = (next.Revision, decision);
         }
@@ -238,7 +255,7 @@ public partial class EmueraThread
         {
             if (flags is null) Publish();
             else NativeRegion.PublishAgentAffection(grant.Target!, flags[2], Publish);
-        });
+        }, grant.Preview?.Patch.Baseline);
         if (result.Code == AgentCode.Failed)
         {
             lock (inputGate) nextAgentView = previous;
@@ -256,6 +273,7 @@ public partial class EmueraThread
             pending = nextPendingAgent;
             nextPendingAgent = null;
             nextAgentBinding = null;
+            ++nextAgentApproval;
             nextAgentPolicy = default;
             nextDeveloperBranch = null;
             nextAgentView = null;
@@ -267,6 +285,52 @@ public partial class EmueraThread
 
 namespace EraTW.Next.GEmuera
 {
+    // Same registered native anchor for model commands, local preview and publication.
+    internal sealed record AgentLine(Guid Session, long Load, long Content, long Request, long Root,
+        long Command, string Speaker, long Index, long Number, string Raw, string File, int Line)
+    {
+        internal static AgentLine? At(NativeFrame frame, string? speaker)
+        {
+            if (speaker is null || frame is not { FunctionName: "COM300", InputType: "EnterKey",
+                Kojo: { Status: "observed", LastRootId: long root } kojo,
+                Region: { Status: "observed", Action: { Function: "COM300" } action } region } ||
+                kojo.Epoch != frame.ContentEpoch || frame.Lines.IsDefaultOrEmpty || string.IsNullOrWhiteSpace(frame.Lines[^1]) ||
+                region.People.Where(p => p.Id == speaker).Take(2).ToArray() is not [{ Number: long number } person])
+                return null;
+            return new(frame.SessionId, frame.LoadEpoch, frame.ContentEpoch, frame.RequestId, root,
+                action.RequestId, speaker, person.Index, number, frame.Lines[^1], frame.SourceFile, frame.SourceLine);
+        }
+    }
+
+    internal sealed record AgentView(AgentLine Line, long PreviousRevision, ModPatch Patch);
+
+    // A value snapshot, never a binding or a permit. Approval also changes on re-confirmation.
+    internal sealed record ModDebug(AgentLine Line, long Revision, string Decision, NativeInputAccess Access,
+        long Approval, ModPatch Patch)
+    {
+        internal string Current => Patch.Dialogue ?? Line.Raw;
+
+        internal static ModDebug? Capture(NativeFrame frame, string? speaker, AgentPolicy policy,
+            long approval, AgentView? view)
+        {
+            if (!policy.Allows(AgentMode.Developer) || frame is not { Ended: false, Error: null,
+                RequestId: >= 0, TimeoutMs: <= 0, TrialScrollInput: true, AtBuiltInTitle: false,
+                DecisionId: { Length: > 0 } decision, InputActor.Kind: "player",
+                InputControl: { Owner: "player", Pending: false, Permit: null } access } ||
+                AgentLine.At(frame, speaker) is not { } line) return null;
+            var patch = view is not null && view.Line == line ? view.Patch : default;
+            return new(line, frame.Revision, decision, access, approval, patch);
+        }
+
+        internal AgentCode Preview(AgentPolicy policy, AgentCommand command, string secret, out ModPatch candidate)
+        {
+            candidate = Patch;
+            if (ModPatch.Reveals(Line.Raw, secret) || ModPatch.Reveals(Current, secret) ||
+                command is AgentCommand.Patch edit && ModPatch.Reveals(edit.Text, secret)) return AgentCode.Forbidden;
+            return Patch.Stage(policy, command, out candidate).Code;
+        }
+    }
+
     internal static partial class NativeRegion
     {
         // INFO_TARGET_SITUATION caches the observed tuple. The menu-only path reads CFLAG on capture.

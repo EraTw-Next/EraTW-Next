@@ -33,7 +33,7 @@ def _receipt(base_digest: str, pack_digest: str, rules: list[dict]) -> bytes:
 
 
 def build(source: Path, base: Path, packages: list[Path], output: Path,
-          method_source: tuple[str, ...] | None = None) -> str:
+          method_source: tuple[str, ...] | None = None, *, counter_filter: bool = False) -> str:
     # The player side does not need the authoring compiler or the original ERB.
     from .rule_pack import compile_rules
 
@@ -43,7 +43,7 @@ def build(source: Path, base: Path, packages: list[Path], output: Path,
         raise ValueError('Expected a new profile directory outside the inputs')
     raw = launch._read(base)
     launch._check_pack(raw)
-    merged, records = compile_rules(source, raw, packages, method_source)
+    merged, records = compile_rules(source, raw, packages, method_source, counter_filter=counter_filter)
     receipt = _receipt(launch._hash(raw), launch._hash(merged), records)
     output.mkdir(mode=0o700)
     for name, data in (('native.json', merged), ('receipt.json', receipt)):
@@ -182,7 +182,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = cli.add_subparsers(required=True, dest='command')
     author = commands.add_parser('build', allow_abbrev=False)
     author.add_argument('--source', type=Path, required=True)
-    author.add_argument('--package', type=Path, action='append', required=True)
+    author.add_argument('--package', type=Path, action='append', default=[])
+    author.add_argument('--counter-filter', action='store_true', help='Repair original debug-only OPTION 97')
     author.add_argument('--method-source', action='append')
     copy = commands.add_parser('migrate', allow_abbrev=False)
     copy.add_argument('--game', type=Path, required=True, help='Directory containing only CSV/')
@@ -198,7 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == 'build':
             methods = tuple(args.method_source) if args.method_source else None
-            print(build(args.source, args.base, args.package, args.output, methods))
+            print(build(args.source, args.base, args.package, args.output, methods,
+                        counter_filter=args.counter_filter))
         else:
             print(migrate(args.game, args.base, args.data_root, args.generation, args.output,
                           from_id=args.from_id, to_id=args.to_id,

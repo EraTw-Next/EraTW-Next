@@ -213,7 +213,7 @@ def _menu(ops, numbers):
                 raise ValueError('Cannot prove OPTION case disjointness')
             if type(lo) is not int or type(hi) is not int or any(lo <= n <= hi for n in numbers):
                 raise ValueError('Unsafe or occupied OPTION number')
-    return prompt, branch
+    return prompt, branch, cases
 
 
 @dataclass
@@ -225,7 +225,52 @@ class _Insert:
     expected: list[tuple[str, object]]
 
 
-def _compose(packet, packages):
+def _counter_filter(packet, names, functions, records, extra):
+    # Built in, never supplied by a community manifest. Preserve the native DebugCase
+    # and its display guard. Only touch the known broken, unresolved cooking call.
+    units = packet['units']
+    option, = names['OPTION']
+    target, = names['OPTION_COUNTER_FILTER']
+    consumer, = names['EVENT_COUNTER']
+    cell, = [item for item in packet['shared'] if item['name'].upper() == 'CCOM_FILTER']
+    handler = units[target]
+    body = handler['ops']
+    if (not cell.get('global_save') or not cell['save'] or cell['kind'] != 'int' or cell['size'] != 150
+            or cell['chara'] or cell['second'] is not None or handler['params'] or handler['method']
+            or handler['origins'] or not {'input-int', 'load-global', 'save-global'} <= {o['kind'] for o in body}
+            or not any(o['kind'] == 'store' and o['value']['dest'].get('bank') == 'CCOM_FILTER' for o in body)
+            or not any(o['kind'] == 'if' and isinstance(o['value'], dict) and o['value'].get('bank') == 'CCOM_FILTER'
+                       for o in units[consumer]['ops'])):
+        raise ValueError('Incomplete native counter filter')
+    ops = units[option]['ops']
+    _, branch, direct_cases = _menu(ops, ())
+    matches = [i for i in direct_cases if ops[i]['value'] == [dict(type='DebugCase', value=97)]]
+    if len(matches) != 1:
+        raise ValueError('Expected one direct debug 97 branch in OPTION')
+    case = matches[0]
+    call = ops[case + 1]
+    bridge = 'MOD_COUNTER_FILTER'
+    if (case <= branch or names[bridge] or bridge in functions or names['SET_OPTION_COOKING']
+            or call['kind'] != 'trycall' or call['exact_target'] != 'SET_OPTION_COOKING'
+            or call['value'] != dict(type='Call', name='set_option_cooking', target=None, args=[])):
+        raise ValueError('Not the missing debug 97 dispatch')
+    bound, = [op for op in body if op['kind'] == 'case' and
+              op['value'] == [dict(type='Inclusive', low=0, high=150)]]
+    # Equal-width substitutions keep the base spans valid. The packet is the expected
+    # preimage for comparison only; the compiler still emits every executable byte.
+    call.update(kind='call', exact_target=None,
+                value=dict(type='Call', name=bridge.lower(), target=len(units) + len(functions), args=[]))
+    bound['value'][0]['high'] = cell['size'] - 1
+    functions[bridge] = ['CALL OPTION_COUNTER_FILTER']
+    extra[bridge] = [('call', dict(type='Call', name='option_counter_filter', target=target, args=[]))]
+    records.append(dict(id='snake.counter-filter', version='1', digest=sha256(b'debug-97:counter-filter:0..149').hexdigest()))
+    fixes = defaultdict(list)
+    fixes[units[option]['source']].append((call['at'], b'TRYCALL SET_OPTION_COOKING', b'CALL    MOD_COUNTER_FILTER'))
+    fixes[handler['source']].append((bound['at'], b'CASE 0 TO CCOM_MAXNUM', b'CASE 0 TO 149'))
+    return fixes
+
+
+def _compose(packet, packages, counter_filter):
     units = packet['units']
     names = defaultdict(list)
     for i, unit in enumerate(units):
@@ -244,7 +289,9 @@ def _compose(packet, packages):
             for event, fn in m['entry'].get(kind, {}).items():
                 callbacks[event].append(fn)
         records.append(dict(id=m['id'], version=m['version'], digest=digest))
-    if len(commands) > 128 or len(functions) > 1024:
+    extra = {}
+    fixes = _counter_filter(packet, names, functions, records, extra) if counter_filter else {}
+    if len(records) > 64 or len(commands) > 128 or len(functions) > 1024:
         raise ValueError('Too many rule registrations')
     targets = {fn: len(units) + i for i, fn in enumerate(functions)}
 
@@ -258,7 +305,7 @@ def _compose(packet, packages):
         if option['origins'] or option['method']:
             raise ValueError('Ambiguous OPTION procedure')
         ops = option['ops']
-        prompt, branch = _menu(ops, commands)
+        prompt, branch, _ = _menu(ops, commands)
         labels, arms = [], []
         buttons, calls = [], []
         for number, cmd in commands.items():
@@ -274,7 +321,6 @@ def _compose(packet, packages):
     # Prepend once, before a native BEGIN/RETURN can transfer control. Keep #PRI and
     # declarations first. A previously absent native event gets a real entry point.
     rank = {src: i for i, src in enumerate(packet.get('engineOrder', {}).get('files', []))}
-    extra = {}
     for event, handlers in sorted(callbacks.items()):
         lines = ['CALL ' + fn for fn in handlers]
         expected = [call(fn) for fn in handlers]
@@ -313,10 +359,10 @@ def _compose(packet, packages):
             extra[unit.source_name] = [(op.kind, _encode(op.value, {}, _IMPORT)) for op in unit.ops]
     if extra.keys() != functions.keys():
         raise ValueError('Incomplete rule lowering')
-    return records, edits, script, list(functions), extra
+    return records, edits, script, list(functions), extra, fixes
 
 
-def _stage(source, root, packet, edits, script):
+def _stage(source, root, packet, edits, script, fixes):
     sources = packet['sources']
     if not sources or len(sources) >= 100000 or sources[-1]['path'] >= _IMPORT:
         raise ValueError('Cannot append rule source without changing source ordinals')
@@ -343,7 +389,12 @@ def _stage(source, root, packet, edits, script):
         raw = _read(path)
         if sha256(raw).hexdigest() != src['digest']:
             raise ValueError('Native source digest mismatch')
-        if i in changes:
+        for (_, start, stop), old, new in fixes.get(i, ()):
+            line = raw[start:stop]
+            if ext != '.erb' or line.strip() != old or len(new) > len(old):
+                raise ValueError('Counter filter source does not match the approved repair')
+            raw = raw[:start] + line.replace(old, new.ljust(len(old))) + raw[stop:]
+        if i in changes or i in fixes:
             for edit in sorted(changes[i], key=lambda e: e.offset, reverse=True):
                 at = edit.offset
                 if ext != '.erb' or not 0 <= at <= len(raw):
@@ -420,19 +471,20 @@ def _verify(packet, proof, edits, functions, extra):
 
 
 def compile_rules(source: Path, base: bytes, packages: list[Path],
-                  method_source: tuple[str, ...] | None = None) -> tuple[bytes, list[dict]]:
+                  method_source: tuple[str, ...] | None = None, *, counter_filter: bool = False
+                  ) -> tuple[bytes, list[dict]]:
     """Compose explicit rules against a launch-checked native pack, never the live tree."""
     try:
-        selected = list(_packages(packages))
+        selected = [] if counter_filter and not packages else list(_packages(packages))
         packet = _decode(base)
-        records, edits, script, functions, extra = _compose(packet, selected)
+        records, edits, script, functions, extra, fixes = _compose(packet, selected, counter_filter)
         profile = Profile.native_rules()
         if 'engineOrder' in packet:
             mode = 'emuera-sorted-v1' if packet['engineOrder']['sorted'] else 'emuera-enumerated-v1'
             profile = replace(profile, load_order=mode)
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            changes = _stage(_local(source), root, packet, edits, script)
+            changes = _stage(_local(source), root, packet, edits, script, fixes)
             _relocate(packet, changes)
             proof = _fingerprint(packet)
             del packet

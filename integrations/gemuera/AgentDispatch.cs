@@ -105,16 +105,15 @@ public partial class NextWorkbench
             channel == AgentChannel.Cli ? new AgentVmScope(false, [], null) :
                 BindAgentVm(ticket.Observed, ticket.Policy, ticket.Stop));
 
-        private AgentVmScope BindAgentVm(NativeFrame observed, AgentPolicy policy, CancellationToken stop)
-        {
-            // Only the already evidenced native voice for this single displayed line, never TARGET by default.
-            var vm = EmueraThread.instance;
-            if (policy.Allows(AgentMode.Developer) && !Menu && Speaker.Text.Length > 0 && _original.Length > 0 &&
-                _owner._scrollLine is { } line && !observed.Lines.IsDefaultOrEmpty && line.Raw == observed.Lines[^1] &&
-                _owner.ObservedLiveSpeaker(observed, line) is { } speaker)
-                return vm.BindNextAgent(observed, policy, stop, speaker.Id);
-            return vm.BindNextAgent(observed, policy, stop);
-        }
+        // The journal omits Lines. Verify the one displayed authored voice against the live screen.
+        private string? AgentSpeaker(NativeFrame observed) =>
+            !Menu && Speaker.Text.Length > 0 && _original.Length > 0 && _owner._scrollLine is { } line &&
+            !observed.Lines.IsDefaultOrEmpty && line.Raw == observed.Lines[^1]
+                ? _owner.ObservedLiveSpeaker(observed, line)?.Id : null;
+
+        private AgentVmScope BindAgentVm(NativeFrame observed, AgentPolicy policy, CancellationToken stop,
+            ModDebug? preview = null) => EmueraThread.instance.BindNextAgent(observed, policy, stop,
+                policy.Allows(AgentMode.Developer) ? AgentSpeaker(observed) : null, preview);
 
         private string AgentSystem(AgentRequest request, string task)
         {
@@ -147,8 +146,8 @@ public partial class NextWorkbench
             var ticket = request.Ticket;
             var policy = ticket.Policy.Intersect(CurrentAgentPolicy(ticket.Observed));
             var parsed = AgentProtocol.Parse(raw, policy, c => AgentVmSupports(request.Scope, c) || AgentCanPresent(ticket, c));
-            if (parsed.Command is AgentCommand.Patch patch && _aiSecret.Text is { Length: > 0 } key &&
-                patch.Text.Contains(key, StringComparison.Ordinal)) return new(parsed.Text, null, AgentCode.Forbidden);
+            if (parsed.Command is AgentCommand.Patch patch && ModPatch.Reveals(patch.Text, _aiSecret.Text))
+                return new(parsed.Text, null, AgentCode.Forbidden);
             return parsed;
         }
 
@@ -238,25 +237,67 @@ public partial class NextWorkbench
             ShowAgentDiagnostic(result);
         }
 
-        // This is a local, deliberate settings action. The settings veil is not a gameplay modal.
-        private async Task<AgentResult> RunAgentConsoleAsync(AgentCommand command)
+        // Settings deliberately pauses gameplay. BetaBlocked includes our own veil, so check the
+        // actual settings window and the other modal/authority gates, not the gameplay shortcut.
+        private bool ConsoleWait(AcceptDialog dialog, out NativeFrame live)
         {
-            if (command is not (AgentCommand.Read or AgentCommand.Write or AgentCommand.Console or AgentCommand.Patch))
-                return new(AgentCode.Forbidden);
-            if (_agentConsole is not null || !_agentDialog.Visible || !_settings.IsVisibleInTree() || OutsideDialog || !_owner.ScrollReady() ||
+            live = null!;
+            if (!dialog.Visible || !_settings.IsVisibleInTree() || OutsideDialog || !_owner.ScrollReady() ||
                 NextBridge.Observe() is not { Ended: false, Error: null, DecisionId.Length: > 0, TimeoutMs: <= 0,
                     AtBuiltInTitle: false, InputActor.Kind: "player", Region.Status: "observed",
-                    InputControl: { Owner: "player", Pending: false, Permit: null } } live || !SameBetaWait(_frame, live))
-                return new(AgentCode.Stale);
+                    InputControl: { Owner: "player", Pending: false, Permit: null } } observed ||
+                !SameBetaWait(_frame, observed)) return false;
+            live = observed;
+            return true;
+        }
+
+        private AgentCode ReadModDialogue(out ModDebug? snapshot)
+        {
+            snapshot = null;
+            if (_agentPendingDeveloper || !CurrentAgentPolicy(_frame).Allows(AgentMode.Developer)) return AgentCode.Forbidden;
+            if (_agentDialog.Visible || _agentBusy || _agentSending || _betaStop is not null || _agentConsole is not null)
+                return AgentCode.Conflict;
+            if (!ConsoleWait(_modDialog, out var live)) return AgentCode.Stale;
+            if (_localWords.Length != 0 || Passage.Text != _original || AgentSpeaker(live) is not { } speaker)
+                return AgentCode.UnsupportedByHost;
+            var code = EmueraThread.instance.InspectModDialogue(live, CurrentAgentPolicy(live), speaker, out var current);
+            if (current is null) return code;
+            if (ModPatch.Reveals(current.Line.Raw, _aiSecret.Text) || ModPatch.Reveals(current.Current, _aiSecret.Text))
+                return AgentCode.Forbidden;
+            if (_original != (current.Patch.Dialogue ?? _owner._scrollText)) return AgentCode.Stale;
+            snapshot = current;
+            return AgentCode.Ready;
+        }
+
+        private async Task<AgentResult> RunAgentConsoleAsync(AgentCommand command, ModDebug? preview = null)
+        {
+            if (command is not (AgentCommand.Read or AgentCommand.Write or AgentCommand.Console or AgentCommand.Patch) ||
+                command is AgentCommand.Patch patch && ModPatch.Reveals(patch.Text, _aiSecret.Text))
+                return new(AgentCode.Forbidden);
+            var dialog = preview is null ? _agentDialog : _modDialog;
+            if (_agentConsole is not null || !ConsoleWait(dialog, out var live)) return new(AgentCode.Stale);
             var policy = CurrentAgentPolicy(live);
             if (!policy.Allows(AgentMode.Developer)) return new(AgentCode.Forbidden);
+            if (preview is not null)
+            {
+                var check = ReadModDialogue(out var current);
+                if (check != AgentCode.Ready) return new(check);
+                if (current != preview) return new(AgentCode.Stale);
+                check = preview.Preview(policy, command, _aiSecret.Text, out _);
+                if (check != AgentCode.Ready) return new(check);
+            }
             using var stop = new CancellationTokenSource();
             _agentConsole = stop;
-            _agentDialog.Canceled += RevokeAgentConsent;
-            _agentDialog.CloseRequested += RevokeAgentConsent;
+            void Closed() { if (!dialog.Visible) stop.Cancel(); }
+            if (preview is null)
+            {
+                dialog.Canceled += RevokeAgentConsent;
+                dialog.CloseRequested += RevokeAgentConsent;
+            }
+            else dialog.VisibilityChanged += Closed;
             try
             {
-                var scope = BindAgentVm(live, policy, stop.Token);
+                var scope = BindAgentVm(live, policy, stop.Token, preview);
                 var code = policy.Check(command, c => AgentVmSupports(scope, c));
                 if (code != AgentCode.Ready) return new(code);
                 return await EmueraThread.instance.NextRequestAgent(live, command, stop.Token);
@@ -264,10 +305,14 @@ public partial class NextWorkbench
             catch (OperationCanceledException) { return new(AgentCode.Cancelled); }
             finally
             {
-                if (GodotObject.IsInstanceValid(_agentDialog))
+                if (GodotObject.IsInstanceValid(dialog))
                 {
-                    _agentDialog.Canceled -= RevokeAgentConsent;
-                    _agentDialog.CloseRequested -= RevokeAgentConsent;
+                    if (preview is null)
+                    {
+                        dialog.Canceled -= RevokeAgentConsent;
+                        dialog.CloseRequested -= RevokeAgentConsent;
+                    }
+                    else dialog.VisibilityChanged -= Closed;
                 }
                 _agentConsole = null;
                 stop.Cancel();

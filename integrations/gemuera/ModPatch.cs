@@ -16,6 +16,12 @@ internal readonly struct ModPatch
         Dialogue = dialogue;
     }
 
+    internal AgentCommand.Patch Replace(string text) =>
+        new("dialogue", Baseline.ToString(CultureInfo.InvariantCulture), text);
+
+    internal static bool Reveals(string text, string secret) =>
+        secret.Length > 0 && text.Contains(secret, System.StringComparison.Ordinal);
+
     internal static bool Supports(AgentCommand command) => command is
         AgentCommand.Patch { Id: "dialogue" } or AgentCommand.Console { Id: "rollback" };
 

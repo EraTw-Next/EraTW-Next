@@ -11,6 +11,7 @@ internal sealed class AgentTransaction
     private readonly HashSet<long> rewarded = [];
     internal bool Tripped { get; private set; }
     private ModPatch content;
+    internal ModPatch Snapshot => content;
     internal long Baseline => content.Baseline;
     internal string? Dialogue => content.Dialogue;
 
@@ -28,7 +29,7 @@ internal sealed class AgentTransaction
     // The owner resolves CFLAG and the registered line before entering this boundary.
     // Publication is part of the transaction, never a notification of presumed success.
     internal AgentResult Apply(AgentPolicy policy, AgentCommand command, SparseArray<long>? flags,
-        long request, Action publish)
+        long request, Action publish, long? dialogueBaseline = null)
     {
         if (request < 0) return new(AgentCode.Stale);
         var code = policy.Check(command, c => Supports(c, flags is { Length: > 2 }, true));
@@ -58,6 +59,9 @@ internal sealed class AgentTransaction
                 after = w.Value;
                 break;
             case AgentCommand.Patch or AgentCommand.Console { Id: "rollback" }:
+                // Console rollback carries no wire baseline. Pin the player's displayed version too.
+                if (dialogueBaseline is long expected && expected != original.Baseline)
+                    return new(AgentCode.Conflict, original.Baseline);
                 var result = original.Stage(policy, command, out staged);
                 if (result.Code != AgentCode.Ready) return result;
                 after = staged.Baseline;

@@ -1,13 +1,18 @@
-param([Parameter(Mandatory)][string]$BuildRoot, [switch]$BindingOnly)
+param([Parameter(Mandatory)][string]$BuildRoot, [switch]$BindingOnly, [switch]$DeveloperOnly)
 $ErrorActionPreference = 'Stop'
 try
 {
     $dll = Join-Path $BuildRoot 'host/.godot/mono/temp/bin/Debug/gemuera-c#.dll'
     $officialRoot = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'mods/official'
-    if (-not (Test-Path -LiteralPath $officialRoot -PathType Container))
+    if (-not $DeveloperOnly -and -not (Test-Path -LiteralPath $officialRoot -PathType Container))
     { throw "Official mod root is missing: $officialRoot" }
     $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $dll).Path)
     $checks = $assembly.GetType('EraTW.Next.GEmuera.ModContractTests', $true)
+    if ($DeveloperOnly) {
+        if ($BindingOnly) { throw 'Choose either -DeveloperOnly or -BindingOnly.' }
+        [Console]::Out.WriteLine([string]$checks.GetMethod('RunDeveloper').Invoke($null, $null))
+        exit 0
+    }
     if ($BindingOnly) {
         [Console]::Out.WriteLine([string]$checks.GetMethod('RunBinding').Invoke($null, $null))
         exit 0

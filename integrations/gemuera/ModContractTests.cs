@@ -10,6 +10,54 @@ namespace EraTW.Next.GEmuera;
 // no player save, no private game reference or asset.
 internal static class ModContractTests
 {
+    public static string RunDeveloper()
+    {
+        var policy = new AgentPolicy(AgentMode.Developer, true);
+        var vm = new AgentTransaction();
+        var actor = new NativeInputActor("player");
+        var person = new RegionPerson("voice", 1, 42, "说话人", false, []);
+        var position = new RegionPosition(1, 2, null, 3, 4);
+        var action = new RegionAction("COM300", 7, null, new(position, null, null), null, null,
+            "observed", new("source", 1, "COM300", "rev"));
+        var frame = new NativeFrame(Guid.NewGuid(), 8, 9, "EnterKey", 0, "WaitInput", ["原句"], [],
+            false, "source", 2, "COM300", DecisionId: "wait")
+        {
+            TrialScrollInput = true, LoadEpoch = 2, ContentEpoch = 3, Kojo = new("observed", 3, 5, null),
+            InputActor = actor, InputControl = new(actor, "player", 1, null, false),
+            Region = new("observed", null, null, position, [], [], [], [], [person], [], null, action)
+        };
+        var shown = ModDebug.Capture(frame, person.Id, policy, 1, null);
+        if (shown is null || shown.Line.Raw != "原句" || shown.Current != "原句" ||
+            shown.Preview(policy, shown.Patch.Replace("新句"), "", out var diff) != AgentCode.Ready ||
+            diff.Baseline != 1 || diff.Dialogue != "新句" || shown.Patch.Baseline != 0 || vm.Dialogue is not null)
+            throw new InvalidOperationException("COM300 preview must be inert");
+
+        if (ModDebug.Capture(frame with { LoadEpoch = 4 }, person.Id, policy, 1, null) == shown ||
+            ModDebug.Capture(frame, person.Id, policy, 2, null) == shown)
+            throw new InvalidOperationException("Reload or reapproval retained the preview");
+
+        if (ModDebug.Capture(frame, person.Id, new(AgentMode.Developer), 1, null) is not null ||
+            shown.Preview(policy, shown.Patch.Replace("abc123"), "abc123", out _) != AgentCode.Forbidden ||
+            shown.Preview(policy, shown.Patch.Replace("<script>"), "", out _) != AgentCode.InvalidSchema)
+            throw new InvalidOperationException("Developer, secret or literal gate failed");
+
+        AgentView? view = null;
+        void Publish() => view = new(shown.Line, frame.Revision, vm.Snapshot);
+        var applied = vm.Apply(policy, shown.Patch.Replace("新句"), null, frame.RequestId, Publish, shown.Patch.Baseline);
+        frame = frame with { Revision = frame.Revision + 1 };
+        var updated = ModDebug.Capture(frame, person.Id, policy, 1, view);
+        if (applied.Code != AgentCode.Applied || updated is not { Current: "新句", Patch.Baseline: 1, Line.Raw: "原句" })
+            throw new InvalidOperationException("Published line lost the original or version");
+
+        var rollback = new AgentCommand.Console("rollback");
+        if (vm.Apply(policy, rollback, null, frame.RequestId, Publish, shown.Patch.Baseline).Code != AgentCode.Conflict ||
+            vm.Apply(policy, rollback, null, frame.RequestId, Publish, updated.Patch.Baseline).Code != AgentCode.Applied ||
+            ModDebug.Capture(frame with { Revision = frame.Revision + 1 }, person.Id, policy, 1, view) is not
+                { Current: "原句", Patch.Dialogue: null, Patch.Baseline: 2 })
+            throw new InvalidOperationException("Rollback ignored the baseline or did not restore the original");
+        return "MOD_DEVELOPER PASS: preview, expiry, gates, publication, rollback";
+    }
+
     public static string RunBinding()
     {
         var button = new NativeChoice("选项", "400") { Source = new NativeSource("menu", 1, "SHOW_SHOP") };
