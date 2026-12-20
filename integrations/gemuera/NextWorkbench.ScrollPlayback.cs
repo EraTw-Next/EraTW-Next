@@ -152,7 +152,14 @@ public partial class NextWorkbench
                 receipt.IntentId == submittedAt.Receipt?.IntentId) return;
             // The original display mutation interval was verified separately.
             // Its visible projection must agree, including the actual meter.
-            if (review.Phase == NativeDisplayContinuation.Report.Settlement)
+            if (review.Phase == NativeDisplayContinuation.Report.StatusHandoff)
+            {
+                // Decoration-only rows can disappear from the UI. If both
+                // callbacks remain visible, verify their actual render order.
+                if (review.ParentForSuccessor != _owner._waitExecution || !_owner._noticeSystemPage &&
+                    (!_owner._returnsWithOutput || review.OutputOwner != _owner._firstNoticeExecution)) return;
+            }
+            else if (review.Phase == NativeDisplayContinuation.Report.Settlement)
             {
                 if (!_owner._returnsWithOutput || review.OutputOwner != _owner._firstNoticeExecution) return;
             }
