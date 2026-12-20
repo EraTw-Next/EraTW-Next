@@ -69,12 +69,13 @@ internal static class NextBridge
 
     public static void Record(string kind, string text = "", int count = 0, NativeSource? source = null,
         NativeFrame? state = null, KojoTrace? kojo = null, ImmutableArray<KojoSpan>? spans = null,
-        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null)
+        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null, NativeSkillBar? skillBar = null)
     {
         if (!IsRecording) return;
         var call = IsOwnerThread && (kind == "append" && source is { Line: > 0 } ||
             kind == "state" && state is { Ended: false, RequestId: >= 0 })
             ? MinorShift.Emuera.GameProc.ExecutionContext.CapturePresentationCall(_loadEpoch) : null;
+        if (call is not null && skillBar is not null) call = call with { SkillBar = skillBar };
         Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks, call);
     }
 

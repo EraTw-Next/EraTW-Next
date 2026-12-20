@@ -50,7 +50,7 @@ internal sealed partial class EmueraConsole
     // Hooks capture values only. Journal append cannot call Godot or wait for a
     // consumer, including when deleteLine is nested under addDisplayLine's lock.
     private void NextRecord(string kind, string text = "", int count = 0, ImmutableArray<KojoSpan>? spans = null,
-        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null)
+        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null, NativeSkillBar? skillBar = null)
     {
         if (!NextBridge.IsRecording) return;
         // Boot-time clear happens before Process.State exists. Preserve that
@@ -59,7 +59,8 @@ internal sealed partial class EmueraConsole
         var code = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.CurrentLine : null;
         NextBridge.Record(kind, text, count, new NativeSource(
             code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
-            code?.ParentLabelLine?.LabelName ?? ""), kojo: NativeKojo.Mutation(kind), spans: spans, line: line, menuBreaks: menuBreaks);
+            code?.ParentLabelLine?.LabelName ?? ""), kojo: NativeKojo.Mutation(kind), spans: spans, line: line,
+            menuBreaks: menuBreaks, skillBar: skillBar);
     }
 
     private void NextRecordLine(ConsoleDisplayLine line)
@@ -79,9 +80,51 @@ internal sealed partial class EmueraConsole
                         .LastOrDefault(c => c.NextRegionCall is { CanSettle: true, Action: not null })
                         ?.NextRegionCall?.Action?.RequestId
                 } : null,
-                menuBreaks: NextMenuBreaks(line));
+                menuBreaks: NextMenuBreaks(line), skillBar: NextSkillBar(line, text));
             NativeRegion.Printed(text);
         }
+    }
+
+    // Only project a two-tone QOL_PRINTBAR if the original styled runs
+    // establish an actual cell boundary. LineText alone loses that evidence.
+    private static NativeSkillBar? NextSkillBar(ConsoleDisplayLine line, string text)
+    {
+        if (!NextBridge.IsOwnerThread || GlobalStatic.Process?.State?.CurrentLine is not
+            { Position: { Filename: "N01-430.ir39", LineNo: 45 },
+              ParentLabelLine: { LabelName: "QOL_PRINTBAR", Position.LineNo: 38 } } ||
+            line.IsTemporary || !line.IsLogicalLine || !line.IsLineEnd ||
+            NativeRegion.Resolve(new("N01-430.ir39", 45, "QOL_PRINTBAR"))?.Revision !=
+                "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f") return null;
+        string row = text.Trim();
+        int start = row.IndexOf('■'), end = row.LastIndexOf('■');
+        if (start < 3 || end <= start) return null;
+        string left = row[..start].TrimEnd(), right = row[(end + 1)..].TrimStart();
+        static bool Level(string value) => value.Length > 2 && value.StartsWith("Lv", StringComparison.Ordinal) &&
+            value[2..].All(char.IsAsciiDigit);
+        if (!Level(left) || !Level(right)) return null;
+        int? ink = null;
+        int cells = 0, split = 0;
+        foreach (var button in line.Buttons)
+        {
+            if (button.IsButton) return null;
+            foreach (var part in button.StrArray)
+            {
+                if (part is not ConsoleStyledString span) return null;
+                int count = span.Str?.Count(c => c == '■') ?? 0;
+                if (count == 0) continue;
+                int rgb = span.StringStyle.Color.ToArgb() & 0xFFFFFF;
+                if (ink.HasValue && ink != rgb)
+                {
+                    if (split != 0) return null;
+                    split = cells;
+                }
+                ink = rgb;
+                cells += count;
+            }
+        }
+        // A single colour cannot distinguish an empty gauge from a full one.
+        return split > 0 && cells == end - start + 1
+            ? new(row, $"{left} → {right}   {split} / {cells} 格", split, cells) : null;
     }
 
     private static string LineText(ConsoleDisplayLine line) =>

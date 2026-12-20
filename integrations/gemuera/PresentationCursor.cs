@@ -18,7 +18,7 @@ internal sealed class PresentationCursor : IDisposable
     private readonly PresentationJournal _journal;
     private readonly Action<NativeEvent>? _observeKojo;
     private readonly CancellationTokenSource _stop = new();
-    private Task<IReadOnlyList<NativeEvent>>? _loading;
+    private Task<IReadOnlyList<NativeEvent>>? _loading, _ahead;
     private IReadOnlyList<NativeEvent>? _page;
     private int _pageIndex;
     private bool _disposed;
@@ -38,48 +38,61 @@ internal sealed class PresentationCursor : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         entry = null!;
-        if (_page is not null && _pageIndex < _page.Count)
+        long started = Stopwatch.GetTimestamp();
+        while (true)
         {
+            if (_page is null || _pageIndex == _page.Count)
+            {
+                _page = null;
+                long first = Position;
+                if (_loading is null)
+                {
+                    if (first >= _journal.Count) return false;
+                    _loading = Task.Run(() => Read(first), _stop.Token);
+                }
+                if (!_loading.IsCompleted)
+                {
+                    // Start the successor on the worker even when a whole page of
+                    // diagnostics will be consumed in one UI call. A short tail
+                    // can grow during IO, so use the actual returned length.
+                    if (_ahead is null && _journal.Count > first + PageSize)
+                        _ahead = _loading.ContinueWith(t => Read(first + t.Result.Count), _stop.Token,
+                            TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+                    return false;
+                }
+                var loading = _loading;
+                _loading = _ahead;
+                _ahead = null;
+                _page = loading.GetAwaiter().GetResult(); // Completed task only.
+                _pageIndex = 0;
+                if (_page.Count == 0) return false;
+                long next = first + _page.Count;
+                if (_loading is null && next < _journal.Count)
+                    _loading = Task.Run(() => Read(next), _stop.Token);
+            }
             entry = _page[_pageIndex++];
             if (entry.SessionId != _journal.SessionId || entry.Sequence != Position + 1)
                 throw new InvalidOperationException("Presentation cursor encountered an identity or sequence gap.");
             Position++;
-            // Semantic records share the ordered journal but do not mutate the old screen.
-            // Full-history readers retain them; unknown operations are still NOT ignored.
-            if (entry.Kind == "kojo")
-            {
-                if (entry.Kojo is null) throw new InvalidOperationException("Missing kojo trace.");
-                _observeKojo?.Invoke(entry);
-                return TryTake(out entry); // At most one bounded page before the next async read.
-            }
-            return true;
+            if (entry.Kind != "kojo") return true;
+            if (entry.Kojo is null) throw new InvalidOperationException("Missing kojo trace.");
+            _observeKojo?.Invoke(entry);
+            entry = null!;
+            // Pure metadata pages do not return through the outer apply loop.
+            if (_pageIndex == _page.Count && Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 2) return false;
         }
-        _page = null;
-        if (_loading is not null)
+    }
+
+    private IReadOnlyList<NativeEvent> Read(long first)
+    {
+        Volatile.Write(ref _lastReadThreadId, Environment.CurrentManagedThreadId);
+        long start = Stopwatch.GetTimestamp();
+        try { return _journal.ReadPage(first, PageSize); }
+        finally
         {
-            if (!_loading.IsCompleted) return false;
-            var loading = _loading;
-            _loading = null;
-            _page = loading.GetAwaiter().GetResult(); // Completed task only; cannot wait on IO.
-            _pageIndex = 0;
-            if (_page.Count != 0) return TryTake(out entry);
+            Volatile.Write(ref _maximumReadMs, Math.Max(_maximumReadMs,
+                Stopwatch.GetElapsedTime(start).TotalMilliseconds));
         }
-        if (Position < _journal.Count)
-        {
-            long first = Position;
-            _loading = Task.Run(() =>
-            {
-                Volatile.Write(ref _lastReadThreadId, Environment.CurrentManagedThreadId);
-                long start = Stopwatch.GetTimestamp();
-                try { return _journal.ReadPage(first, PageSize); }
-                finally
-                {
-                    Volatile.Write(ref _maximumReadMs, Math.Max(_maximumReadMs,
-                        Stopwatch.GetElapsedTime(start).TotalMilliseconds));
-                }
-            }, _stop.Token);
-        }
-        return false;
     }
 
     public void Dispose()
@@ -88,8 +101,9 @@ internal sealed class PresentationCursor : IDisposable
         _disposed = true;
         _stop.Cancel();
         _page = null;
-        if (_loading is { } loading)
+        foreach (var loading in new[] { _loading, _ahead })
         {
+            if (loading is null) continue;
             // A bounded read already executing may finish after a session switch.
             // Observe its failure without delivering it into the new session.
             _ = loading.ContinueWith(t => { _ = t.Exception; },

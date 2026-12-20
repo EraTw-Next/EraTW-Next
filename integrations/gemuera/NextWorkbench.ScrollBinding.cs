@@ -75,7 +75,8 @@ public partial class NextWorkbench
     private NativeDisplayContinuation.Step? _reviewedDisplayStep;
     // Retain provenance only for the projected interval. The native screen
     // remains authoritative for remove/trim/clear and the order of surviving rows.
-    private readonly Dictionary<long, (long? Call, NativeLineShape? Shape, NativeSource? Site)> _noticeLines = new();
+    private readonly Dictionary<long, (long? Call, NativeLineShape? Shape, NativeSource? Site, NativeSkillBar? Bar)> _noticeLines = new();
+    private readonly List<(int Paragraph, NativeSkillBar Bar)> _pageBars = [];
     private long? _noticeRoot;
     private long _noticeFirst;
     private bool _noticeOwned;
@@ -114,7 +115,14 @@ public partial class NextWorkbench
                 entry.KojoSpans is not { IsDefaultOrEmpty: false } &&
                 entry.Source is { Line: > 0 } source && DisplayInvocation(call.Id)?.Entry is { } origin &&
                 origin.File == source.File && origin.Function == source.Function ? call.Id : null;
-            if (entry.Sequence > _scrollNoticeStart) _noticeLines[entry.Sequence] = (owner, entry.Line, entry.Source);
+            if (entry.Sequence > _scrollNoticeStart)
+            {
+                var bar = entry.PresentationCall?.SkillBar is { } skill && owner is long id &&
+                    DisplayInvocation(id) is { ParentId: long parent, Entry: { Function: "QOL_PRINTBAR", Line: 38 } } &&
+                    DisplayInvocation(parent)?.Entry is { File: "N01-430.ir39", Function: "QOL_SKILLPROGRESSBAR", Line: 11 }
+                    ? skill : null;
+                _noticeLines[entry.Sequence] = (owner, entry.Line, entry.Source, bar);
+            }
         }
         if (entry.State is { RequestId: >= 0 })
         {
@@ -138,6 +146,7 @@ public partial class NextWorkbench
         if (entry.Kind is "begin" or "clear")
         {
             _noticeLines.Clear();
+            _pageBars.Clear();
             _askEcho = null;
             _answeredSequence = -1;
             _scrollWait = null; _scrollLine = null; _scrollText = _scrollNotice = "";
@@ -224,7 +233,7 @@ public partial class NextWorkbench
             return true;
         }
         var lines = new System.Collections.Generic.List<string>();
-        var notices = new List<(string Text, NativeLineShape? Shape)>();
+        var notices = new List<(string Text, NativeLineShape? Shape, NativeSkillBar? Bar)>();
         bool ProjectedRow(ScreenLine line)
         {
             if (line.MenuPreview is null || line.Function is null || line.Voice is not null ||
@@ -266,10 +275,10 @@ public partial class NextWorkbench
                 string notice = line.MenuPreview ?? line.Raw;
                 if (line.Sequence <= _scrollNoticeStart) continue;
                 _noticeFirst = line.Sequence;
-                var (call, shape, _) = _noticeLines.GetValueOrDefault(line.Sequence);
+                var (call, shape, _, meter) = _noticeLines.GetValueOrDefault(line.Sequence);
                 if (call is not long id || _noticeRoot is not long root ||
                     !NativeDisplayContinuation.InScope(id, root, DisplayInvocation)) _noticeOwned = false;
-                notices.Add((ScrollView.TrialDecoration(notice) ?? ScrollText(notice), shape));
+                notices.Add((ScrollView.TrialDecoration(notice) ?? ScrollText(notice), shape, meter));
                 if (question && line.Function == frame.FunctionName && line.MenuPreview is null)
                     promptFromEnd = notices.Count;
                 continue;
@@ -282,6 +291,7 @@ public partial class NextWorkbench
         _scrollText = string.Join("\n", lines);
         notices.Reverse();
         var page = new System.Text.StringBuilder();
+        _pageBars.Clear();
         _askParagraph = 0;
         int paragraph = 0;
         for (int i = 0; i < notices.Count; ++i)
@@ -293,8 +303,16 @@ public partial class NextWorkbench
                 paragraph++;
             }
             if (i == notices.Count - promptFromEnd) _askParagraph = paragraph;
-            page.Append(row.Text);
-            paragraph += row.Text.Count(c => c == '\n');
+            if (row.Bar is { } meter && row.Text == meter.Original)
+            {
+                _pageBars.Add((paragraph, meter));
+                page.Append(meter.Caption);
+            }
+            else
+            {
+                page.Append(row.Text);
+                paragraph += row.Text.Count(c => c == '\n');
+            }
         }
         _scrollNotice = page.ToString();
     }

@@ -464,6 +464,8 @@ public partial class NextWorkbench
                 AutowrapMode = TextServer.AutowrapMode.WordSmart
             }, 24, 52, 732, 110);
             _confirmBody.Name = "EventBody";
+            _confirmBody.ClipContents = true;
+            _confirmBody.Draw += LayoutSkillBars;
             _confirmBody.MouseForcePassScrollEvents = false;
             _confirmBody.AddThemeFontOverride("normal_font", _song);
             _confirmBody.AddThemeConstantOverride("line_separation", 3);
@@ -1110,6 +1112,67 @@ public partial class NextWorkbench
                 NativeDisplayContinuation.InScope(from, to, _owner.DisplayInvocation);
         }
 
+        // These controls have no input authority. Their positions follow the
+        // laid-out paragraphs, including wraps, scroll and expanded answers.
+        private readonly List<(int Paragraph, NativeSkillBar Data, ProgressBar Meter)> _skillBars = [];
+        private Palette? _skillPalette;
+
+        private void ReplaceSkillBars(int first, bool addPage)
+        {
+            while (_skillBars.Count > 0 && _skillBars[^1].Paragraph >= first)
+            {
+                _skillBars[^1].Meter.Free();
+                _skillBars.RemoveAt(_skillBars.Count - 1);
+            }
+            if (!addPage || _owner._pageBars.Count == 0) return;
+            foreach (var (paragraph, data) in _owner._pageBars)
+            {
+                var meter = new ProgressBar {
+                    MouseFilter = MouseFilterEnum.Ignore, FocusMode = FocusModeEnum.None,
+                    ShowPercentage = false, Step = 0, MaxValue = data.Maximum, Value = data.Current,
+                    AccessibilityName = data.Caption, Visible = false
+                };
+                _confirmBody.AddChild(meter);
+                _skillBars.Add((first + paragraph, data, meter));
+                _skillPalette = null;
+            }
+            _confirmBody.QueueRedraw();
+        }
+
+        private void LayoutSkillBars()
+        {
+            if (_skillBars.Count == 0) return;
+            var body = _confirmBody.GetParsedText();
+            int start = _segmentText.Length == 0 ? -1 : body.IndexOf(_segmentText, StringComparison.Ordinal);
+            int shift = start <= 0 ? 0 : body[..start].Count(c => c == '\n');
+            int font = _confirmBody.GetThemeFontSize("normal_font_size");
+            var look = CurrentLook;
+            foreach (var (paragraph, data, meter) in _skillBars)
+            {
+                if (start < 0 || paragraph + shift >= _confirmBody.GetParagraphCount())
+                {
+                    meter.Hide();
+                    continue;
+                }
+                if (_skillPalette != look)
+                {
+                    var track = new Color(look.TrackBg, 1);
+                    meter.AddThemeStyleboxOverride("background", Box(track, look.ChromeBorder, 1, 5, 0, 0));
+                    meter.AddThemeStyleboxOverride("fill", Box(WorkbenchSurface.Legible(look.AccentText, track),
+                        radius: 5, padX: 0, padY: 0));
+                }
+                float x = _song.GetStringSize(data.Caption, HorizontalAlignment.Left, -1, font).X + 24;
+                float y = (float)(_confirmBody.GetParagraphOffset(paragraph + shift) -
+                    _confirmBody.GetVScrollBar().Value) + (_song.GetHeight(font) - 12) / 2;
+                float width = _confirmBody.Size.X - x - 32;
+                meter.Visible = width >= 40 && y + 12 > 0 && y < _confirmBody.Size.Y;
+                if (!meter.Visible) continue;
+                meter.Position = new Vector2(x, y);
+                meter.Size = new Vector2(width, 12);
+            }
+            _skillPalette = look;
+        }
+
         private void RememberNotice(NativeFrame frame, string page, bool toast)
         {
             var before = _noticeFrame;
@@ -1133,6 +1196,7 @@ public partial class NextWorkbench
                 _noticeEnters = _noticeExits = 0;
                 _noticeTween?.Kill();
                 _noticeLog.Clear();
+                ReplaceSkillBars(0, false);
                 _readingNotice = false;
                 _notice.Hide();
                 _confirm.Hide();
@@ -1143,6 +1207,7 @@ public partial class NextWorkbench
             if (question && ReferenceEquals(frame, _owner._characterPrompt))
             {
                 if (branch && _hasNoticePage && _liveNotice.Length > 0) _noticeLog.Enqueue(_liveNotice);
+                ReplaceSkillBars(0, false);
                 _hasNoticePage = false;
                 _liveNotice = "";
                 _noticeFrame = frame;
@@ -1216,7 +1281,10 @@ public partial class NextWorkbench
             string previous = _segmentText;
             _segmentText = _liveNotice = carry && redraw && page.Length == 0 ? previous :
                 _noticePages.Length == 0 ? page : page.Length == 0 ? _noticePages : _noticePages + "\n" + page;
-            _promptParagraph = _owner._askParagraph + (_noticePages.Length == 0 ? 0 : 1 + _noticePages.Count(c => c == '\n'));
+            int pageStart = _noticePages.Length == 0 ? 0 : 1 + _noticePages.Count(c => c == '\n');
+            if (!carry || !redraw || page.Length != 0)
+                ReplaceSkillBars(pageStart, page.Length > 0 && page == _owner._scrollNotice);
+            _promptParagraph = _owner._askParagraph + pageStart;
             _noticeAsked |= question;
             _noticeSealed = !question && !SafeDisplayWait(frame) && !TimedDisplay(frame);
             if (_noticeAsked)
