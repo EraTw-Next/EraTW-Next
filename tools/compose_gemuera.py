@@ -15,6 +15,7 @@ import zlib
 
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
+PRINT_INSTRUCTIONS = "Scripts/Emuera/GameProc/Function/Instraction.Child.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
 DISPLAY_LINE = "Scripts/Emuera/GameView/ConsoleDisplayLine.cs"
 DISPLAY_BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
@@ -154,6 +155,22 @@ def patch_button(text: str) -> str:
     return replace_once(text, split_anchor, split_anchor +
                         "\n\t\t\tif (ret.IsButton && EraTW.Next.GEmuera.NextBridge.Enabled)" +
                         "\n\t\t\t\tret.NextFragmentGroup = this.NextFragmentGroup ??= new object();")
+
+
+def patch_print_waits(text: str) -> str:
+    # Capture the original request only after the native output path returns.
+    # For PRINT_DATA, retain the actual draw before JumpTo replaces CurrentLine.
+    output = "\t\t\t\t\texm.OutputToConsole(str, func.Function, isLineEnd);"
+    text = replace_once(text, "\t\t\t\telse\n" + output,
+        "\t\t\t\telse\n\t\t\t\t{\n" + output +
+        "\n\t\t\t\t\tif (isLineEnd && func.Function.IsWaitInput() && !func.Function.IsPrintSingle())"
+        "\n\t\t\t\t\t\texm.Console.NextMarkAtomicPrint(func);\n\t\t\t\t}")
+    data = "\t\t\t\t\texm.Console.NewLine();\n\t\t\t\t\tif (func.Function.IsWaitInput())"
+    read = "\n\t\t\t\t\t\texm.Console.ReadAnyKey();"
+    tail = "\n\t\t\t\t}\n\t\t\t\texm.Console.UseSetColorStyle = true;"
+    return replace_once(text, data + read + tail, data + "\n\t\t\t\t\t{" + read +
+        "\n\t\t\t\t\t\texm.Console.NextMarkAtomicPrint(func, choice, iList, iTerm != null);"
+        "\n\t\t\t\t\t}" + tail)
 
 
 def patch_print(text: str) -> str:
@@ -411,12 +428,14 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, *EXTRA_PATHS, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, *EXTRA_PATHS, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-        if path in EXTRA_PATHS:
+        if path == PRINT_INSTRUCTIONS:
+            text = patch_print_waits(text)
+        elif path in EXTRA_PATHS:
             pass  # The VM overlay below owns these files.
         elif path == stream_path:
             text = replace_once(text, 'public EraDataReader(FileStream file)', 'public EraDataReader(Stream file)')

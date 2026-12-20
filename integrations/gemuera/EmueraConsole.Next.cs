@@ -26,23 +26,70 @@ internal sealed partial class EmueraConsole
     // Owner only. Take a fresh witness at creation, never reconstruct an
     // implicit pause from the opcode visible at the later Publish call.
     private NativeDisplayBarrier? _nextBarrier;
+    private (long Request, long Through)? _printWait;
     private (Guid Session, long After, NativePrintCall Print)? _printCall;
 
     private void NextMarkScriptWait(InputRequest req)
     {
         _nextBarrier = null;
+        _printWait = null;
         var print = _printCall;
         _printCall = null;
         if (!NextBridge.IsOwnerThread || !NextBridge.IsRecording || NextBridge.Journal is not { } journal ||
             GlobalStatic.Process?.State is not { CurrentContext: { } ctx,
-                CurrentLine: InstructionLine { IsError: false, Function.Name: "WAIT",
+                CurrentLine: InstructionLine { IsError: false, Function.Name: { } opcode,
                     ParentLabelLine: { } function, Position: { } pos } } ||
             !ReferenceEquals(ctx.Function, function)) return;
+        if (opcode != "WAIT")
+        {
+            // Only the actual printing dispatch can complete this witness.
+            _printWait = (req.ID, journal.Count);
+            return;
+        }
         _nextBarrier = new(req.ID, NextBridge.OutputStart, journal.Count, "script-wait",
             new(pos.Filename ?? "", pos.LineNo, function.LabelName ?? ""), NextBridge.LastWriter)
         {
             PrintCall = print is { } witness && witness.Session == journal.SessionId &&
                 witness.After == NextBridge.OutputStart ? witness.Print : null
+        };
+    }
+
+    // Called immediately after ReadAnyKey, before PRINT_DATA jumps past ENDDATA.
+    // A mechanical print fence is not a reviewed system report.
+    internal void NextMarkAtomicPrint(InstructionLine instruction, int? group = null,
+        IReadOnlyList<InstructionLine>? selected = null, bool writesIndex = false)
+    {
+        if (_printWait is not { } wait) return;
+        _printWait = null;
+        if (!NextBridge.IsOwnerThread || !NextBridge.IsRecording || !NextAccepts(wait.Request) ||
+            NextBridge.Journal is not { } journal || journal.Count != wait.Through ||
+            wait.Through <= NextBridge.OutputStart ||
+            GlobalStatic.Process?.State is not { CurrentContext: { } ctx, CurrentLine: { } current } ||
+            instruction is not { IsError: false, Function.Name: { } opcode,
+                ParentLabelLine: { } function, Position: { } pos } ||
+            !ReferenceEquals(ctx.Function, function)) return;
+
+        NativePrintRow[]? rows = null;
+        if (selected is null)
+        {
+            if (group is not null || writesIndex || !ReferenceEquals(current, instruction)) return;
+        }
+        else
+        {
+            if (group is not >= 0 || selected.Count == 0 || !ReferenceEquals(current, selected[^1])) return;
+            rows = new NativePrintRow[selected.Count];
+            for (int i = 0; i < selected.Count; ++i)
+            {
+                var row = selected[i];
+                if (row is not { IsError: false, Function.Name: "DATA" or "DATAFORM", Position: { } source } ||
+                    !ReferenceEquals(row.ParentLabelLine, function) || source.Filename != pos.Filename) return;
+                rows[i] = new(source.LineNo, row.Function.Name);
+            }
+        }
+        _nextBarrier = new(wait.Request, NextBridge.OutputStart, wait.Through, "atomic-print",
+            new(pos.Filename ?? "", pos.LineNo, function.LabelName ?? ""), NextBridge.LastWriter)
+        {
+            AtomicPrint = new(opcode, group, writesIndex, rows)
         };
     }
 

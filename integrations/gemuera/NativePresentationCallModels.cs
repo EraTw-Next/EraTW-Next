@@ -20,7 +20,13 @@ namespace EraTW.Next.GEmuera
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public NativePrintCall? PrintCall { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public NativeAtomicPrint? AtomicPrint { get; init; }
     }
+    // Rows are ordered within the selected group. Several lowered DATA rows
+    // can share a line number with their container. No evaluated text is copied.
+    internal sealed record NativeAtomicPrint(string Opcode, int? Group, bool WritesIndex, NativePrintRow[]? Rows);
+    internal sealed record NativePrintRow(int Line, string Opcode);
     // Caller of the indicated append, sampled before the printer returns.
     internal sealed record NativePrintCall(long Sequence, NativeSource Caller);
     // The exact COLOR_BAR increment and span, or displayed cells explicitly labelled as such.
