@@ -1110,7 +1110,7 @@ public partial class NextWorkbench
         private void ResumeDisplay()
         {
             if (_displayWait is not { } paused || !ReferenceEquals(paused.Frame, _frame) ||
-                _noticeAsked || _noticeSealed || !GetWindow().HasFocus() || !_owner.ScrollReady() ||
+                QuestionBlocksDisplay || _noticeSealed || !GetWindow().HasFocus() || !_owner.ScrollReady() ||
                 DisplayControl(_frame) is not { } access || paused.Access is { } old && old != access) return;
             if (_readingNotice) ReadNotice(false);
             _resumeNotice.Hide();
@@ -1394,7 +1394,7 @@ public partial class NextWorkbench
             _noticeHadQuestion |= question;
             _noticeAsked |= question;
             _noticeSealed = !question && !action.HasValue && !SafeDisplayWait(frame) && !TimedDisplay(frame);
-            if (_noticeAsked)
+            if (question || QuestionBlocksDisplay)
             {
                 _displayWait = null;
                 _resumeNotice.Hide();

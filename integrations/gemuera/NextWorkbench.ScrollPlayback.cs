@@ -108,11 +108,17 @@ public partial class NextWorkbench
         private (Guid Session, long Load, long Content, long Request)? _playedReport;
         private bool _displayPaused;
 
+        // Keep the historical question latch. Only this already-reviewed
+        // battle request may pass it, never the next unclassified page.
+        private bool QuestionBlocksDisplay => _noticeAsked &&
+            !(_displayWait?.Review is { Phase: NativeDisplayContinuation.Report.Battle } page &&
+              ReferenceEquals(page.Frame, _noticeFrame) && !IsNativeConfirmation(page.Frame));
+
         private void PauseDisplay()
         {
             if (_displayWait is null || _displayPaused) return;
             _displayPaused = true;
-            _resumeNotice.Visible = _question is null && !_noticeAsked;
+            _resumeNotice.Visible = _question is null && !QuestionBlocksDisplay;
         }
 
         private static bool SafeDisplayWait(NativeFrame frame) => frame is
@@ -167,7 +173,9 @@ public partial class NextWorkbench
                 review.ParentForSuccessor != _owner._waitExecution) return;
             bool openingRoll = review.Phase == NativeDisplayContinuation.Report.Dice && review.EchoSequence >= 0;
             if (openingRoll && _question is not null) return;
-            if ((review.Phase == NativeDisplayContinuation.Report.StageEntry || openingRoll) &&
+            bool battleAnswer = review.Phase == NativeDisplayContinuation.Report.Battle && review.EchoSequence >= 0;
+            if (battleAnswer && !ReferenceEquals(prior, _question)) return;
+            if ((review.Phase == NativeDisplayContinuation.Report.StageEntry || openingRoll || battleAnswer) &&
                 (!ReferenceEquals(prior, _question) && (_question is not null || !Menu || !DedicatedMenu(prior) ||
                      AtlasMenu(prior)) || _owner._answeredSequence != review.EchoSequence ||
                  _submittedChoice is not { Command: { } selected } answer || !ReferenceEquals(answer.Frame, prior) ||
@@ -204,7 +212,7 @@ public partial class NextWorkbench
             if (_displayWait is not { } pending) return;
             var frame = pending.Frame;
             if (!ReferenceEquals(frame, _frame) || !ReferenceEquals(frame, _owner._shown) ||
-                _restoredNotice || _question is not null || _noticeAsked || Menu || _submittedChoice is not null ||
+                _restoredNotice || _question is not null || QuestionBlocksDisplay || Menu || _submittedChoice is not null ||
                 _original.Length != 0 || Speaker.Text.Length != 0 || _localWords.Length != 0 ||
                 DialogueInput.Text.Length != 0 || string.IsNullOrWhiteSpace(_owner._scrollNotice))
             {

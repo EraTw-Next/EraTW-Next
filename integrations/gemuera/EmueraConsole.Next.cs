@@ -46,9 +46,19 @@ internal sealed partial class EmueraConsole
             _printWait = (req.ID, journal.Count);
             return;
         }
+        // Mode 2 suspends inside the helper. Keep the actual caller separate
+        // from any earlier DICE_PRINT which already returned in this page.
+        NativeSource? reportCaller = null;
+        if (function.LabelName == "COLORMESSAGE" && pos.LineNo == 77 &&
+            GlobalStatic.Process?.State?.NextRegionCalls is { Count: >= 2 } stack &&
+            ReferenceEquals(stack[^1].CurrentLabel, function) &&
+            stack[^1].ReturnAddress is { Position: { } at, ParentLabelLine: { } caller } &&
+            ReferenceEquals(stack[^2].CurrentLabel, caller))
+            reportCaller = new(at.Filename ?? "", at.LineNo, caller.LabelName ?? "");
         _nextBarrier = new(req.ID, NextBridge.OutputStart, journal.Count, "script-wait",
             new(pos.Filename ?? "", pos.LineNo, function.LabelName ?? ""), NextBridge.LastWriter)
         {
+            ReportCaller = reportCaller,
             PrintCall = print is { } witness && witness.Session == journal.SessionId &&
                 witness.After == NextBridge.OutputStart ? witness.Print : null
         };
@@ -157,7 +167,8 @@ internal sealed partial class EmueraConsole
         // WAIT can be in the caller after the child has already returned.
         // Capture only the direct call site of the actual native newline.
         if (kind == "append" && code is InstructionLine { IsError: false, Function.Name: "PRINTL",
-                ParentLabelLine: { LabelName: "DICE_PRINT" or "SOURCE_ABLUP" } printer } &&
+                ParentLabelLine: { LabelName: "DICE_PRINT" or "SOURCE_ABLUP" or "COLORMESSAGE" } printer } &&
+            (printer.LabelName != "COLORMESSAGE" || code.Position?.LineNo == 75) &&
             GlobalStatic.Process?.State?.NextRegionCalls is { Count: >= 2 } stack &&
             ReferenceEquals(stack[^1].CurrentLabel, printer) &&
             stack[^1].ReturnAddress is { Position: { } pos, ParentLabelLine: { } caller } &&

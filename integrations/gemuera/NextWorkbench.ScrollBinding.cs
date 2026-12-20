@@ -162,6 +162,12 @@ public partial class NextWorkbench
             _reviewedDisplayStep = _displayEvidenceState is { } prior
                 ? NativeDisplayContinuation.ReviewedStep(prior, entry, _displayInterval, DisplayInvocation,
                     _pauseOrigin, _reviewedDisplayStep) : null;
+            // Keep the original INPUT echo for MatchesAskEcho. The reviewed
+            // answer still has to match the actual locally queued button.
+            if (_reviewedDisplayStep is { Phase: NativeDisplayContinuation.Report.Battle, EchoSequence: >= 0 } battle &&
+                ReferenceEquals(_scrollWait, battle.Previous) && _displayInterval.Count > 0 &&
+                _displayInterval[0].Sequence == battle.EchoSequence)
+                _askEcho = (_displayInterval[0], false);
             _pauseOrigin = NativeDisplayContinuation.TimedTransition(entry) ? _displayEvidenceState : null;
             _displayEvidenceState = entry;
             _displayInterval.Clear();
@@ -472,7 +478,9 @@ public partial class NextWorkbench
                 _roleRows.Contains(line.Sequence);
             // Legacy story hints only keep ambiguous reading manual. They
             // never identify an actor, authorize a skip or split the stream.
-            if (line.MenuPreview is not null || !actor && (inPrompt || !StorySource(line.Function) ||
+            bool battleRow = _reviewedDisplayStep is { BattleRows: { } reports } step &&
+                ReferenceEquals(step.Frame, frame) && reports.Contains(line.Sequence);
+            if (line.MenuPreview is not null || !actor && (battleRow || inPrompt || !StorySource(line.Function) ||
                 _noticeLines.GetValueOrDefault(line.Sequence).Shape?.Reviewed?.ResultCommand is not null))
             {
                 if (ProjectedRow(line)) continue;

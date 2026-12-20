@@ -10,10 +10,15 @@ namespace EraTW.Next.GEmuera;
 internal static class NativeDisplayContinuation
 {
     private const string Pack = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
-    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry, SystemReport, NarratedActivity, StatusBulletin, StatusHandoff }
+    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry, SystemReport, NarratedActivity, StatusBulletin, StatusHandoff, Battle }
     internal sealed record Step(NativeFrame Frame, NativeFrame Previous, long ParentForSuccessor, NativeSource? Successor,
         NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0,
-        long EchoSequence = -1, NativeFrame? PauseOrigin = null);
+        long EchoSequence = -1, NativeFrame? PauseOrigin = null)
+    {
+        internal long[]? BattleRows { get; init; }
+        internal bool IsBattleOutput(NativeEvent row) => row.SessionId == Frame.SessionId &&
+            Phase == Report.Battle && BattleRows?.Contains(row.Sequence) == true;
+    }
     private sealed record Rule(NativeSource Wait, NativeSource Definition, NativeSource Previous,
         NativeSource Parent, int[] PageLines, NativeSource Successor, NativeSource SuccessorDefinition, bool EntersQuestion);
     // Reviewed root-owned print + WAIT and its preceding empty line. This
@@ -755,6 +760,152 @@ internal static class NativeDisplayContinuation
         return (training || overnight) && DirectPrints(rows, 0, wait.Id, load, stop, stop.Line);
     }
 
+    private static readonly NativeSource Challenge = new("N01-1005.ir39", 5, "COM480");
+    private static readonly NativeSource Battle = new("N01-1015.ir39", 89, "DANMAKU_BATTLE");
+    private static readonly NativeSource Roll = new("N01-1015.ir39", 565, "DICE_PRINT");
+    private static readonly NativeSource ColorReport = new("N01-1074.ir39", 58, "COLORMESSAGE");
+
+    // An answer inside COM480 is not a new command. Require the actual active
+    // owner, the returned prompt and its receipt, then review this page afresh.
+    private static Step? BattleReport(NativeEvent previous, NativeFrame frame, NativePresentationInvocation wait,
+        long root, NativeDisplayBarrier barrier, IReadOnlyList<NativeEvent> rows,
+        Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (barrier.Site is not { } stop || rows.Count == 0 ||
+            (barrier.LastWriter != wait.Id && stop != (Battle with { Line = 358 })) ||
+            frame.Primitive is not null || frame.ButtonSurface is not null ||
+            frame.Region?.Action is not { Function: "COM480", RequestId: >= 0, After: null,
+                FollowingRequestId: null, Source.Revision: Pack } action ||
+            new NativeSource(action.Source.File, action.Source.Line, action.Source.Function) != Challenge ||
+            previous.State is not { InputActor.Kind: "player", TimeoutMs: <= 0, AuthorShowsTimer: false,
+                DecisionId.Length: > 0, Region.Action: { After: null, FollowingRequestId: null } old } prior ||
+            old.RequestId != action.RequestId || old.Source != action.Source || old.Function != action.Function ||
+            prior.RequestId <= action.RequestId || frame.Revision <= prior.Revision ||
+            frame.Receipt is not { Value: { } answer } ack || ack.IntentId == prior.Receipt?.IntentId ||
+            !Settled(prior, frame, answer) || previous.PresentationCall is not { } before ||
+            before.LoadEpoch != frame.LoadEpoch || lookup(before.Id) is not { } from ||
+            lookup(root)?.Entry is not { File: "N01-1190.ir39", Function: "SOURCE_CHECK", Line: 1 })
+            return null;
+
+        bool start = wait.Entry == Challenge && stop == (Challenge with { Line = 56 });
+        bool color = wait.Entry == ColorReport && stop == (ColorReport with { Line = 77 });
+        var owner = wait;
+        if (color)
+        {
+            if (wait.ParentId is not long parent || lookup(parent) is not { } sender ||
+                barrier.ReportCaller is not { } caller) return null;
+            if (sender.Entry == Battle && caller == (Battle with { Line = caller.Line }) &&
+                caller.Line is 352 or 431 or 437 or 526 or 544 or 548) owner = sender;
+            else if (sender.Entry is { File: "N01-1015.ir39", Line: 650 } bomb &&
+                caller == (bomb with { Line = 658 }) && sender.ParentId is long id && lookup(id) is { } battle)
+                owner = battle;
+            else return null;
+        }
+        if (!start && (owner.Entry != Battle || !color && stop != (Battle with { Line = stop.Line }))) return null;
+        long? command = start ? wait.Id : owner.ParentId;
+        if (command is not long com || lookup(com) is not { ParentId: long dispatcher, Entry: { } entry } ||
+            entry != Challenge || lookup(dispatcher) is not { ParentId: long check,
+                Entry: { File: "N01-1192.ir39", Line: 8, Function: "CALL_COM" } } || check != root ||
+            !InScope(from.Id, owner.Id, lookup)) return null;
+
+        int i = 0;
+        long echo = -1;
+        if (answer.Length != 0)
+        {
+            var input = WaitSource(prior);
+            bool ask = input is { File: "N01-215.ir39", Function: "ASK_M", Line: 74 } &&
+                from.Entry == (input with { Line = 56 });
+            bool item = input is { File: "N01-1015.ir39", Function: "DANMAKU_ITEM_USE", Line: 684 } &&
+                from.Entry == (input with { Line = 670 });
+            if (from.ParentId != owner.Id || !(ask || !start && item) ||
+                prior.InputType is not ("IntValue" or "IntButton") || prior.Choices.IsDefaultOrEmpty ||
+                prior.Choices.Count(c => c.Value == answer) != 1 ||
+                !prior.Choices.Any(c => c.Value == answer && c.Source is { Line: > 0 } source &&
+                    NativeRegion.Resolve(source)?.Revision == Pack) ||
+                rows[0].Sequence != previous.Sequence + 1 || rows[0].Text.Trim() != answer ||
+                !Take(from.Id, input, true) || i != 1) return null;
+            echo = rows[0].Sequence;
+        }
+        else if (start || prior.InputType != "EnterKey" || prior.Choices is not { IsDefault: false, IsEmpty: true } ||
+            before.Barrier is not { Origin: "script-wait" } priorFence ||
+            priorFence.Request != prior.RequestId || priorFence.Site != WaitSource(prior) ||
+            from.Id == wait.Id && priorFence.Site == stop && stop.Line is not (299 or 358)) return null;
+
+        // No optional prose. Read each logical print, including all wrapped
+        // physical parts, in source order. 454 clears the screen, 505 can
+        // contain actor output. Neither belongs to these closed intervals.
+        bool complete = start ? Take(wait.Id, stop, true) :
+            color ? (barrier.PrintCall is null || barrier.ReportCaller?.Line == 431 && Dice(428)) &&
+                Take(wait.Id, stop, true) :
+            stop.Line switch
+            {
+                299 => Prelude(277, 278, 279, 280, 281) && Dice(298) && End(),
+                355 => Prelude(354) && End(),
+                // The parent flush is required but can be blank after this roll.
+                358 => Prelude(356) && Dice(357) && Take(wait.Id, stop, false),
+                388 => Prelude(382) && End(),
+                403 => Prelude(402) && End(),
+                418 or 469 or 507 or 529 => End(),
+                426 => Prelude(425) && End(),
+                461 or 464 => Recovery() && Prelude(459) && End(),
+                480 or 483 => Prelude(479) && End(),
+                493 => Prelude(492) && End(),
+                520 => Prelude(515, 516) && End(),
+                543 => Prelude(541) && End(),
+                _ => false
+            };
+        if (!complete || i != rows.Count) return null;
+        return new(frame, prior, root, null, null, false, Report.Battle, owner.Id, echo)
+        {
+            BattleRows = rows.Where(e => e.Sequence != echo && !string.IsNullOrWhiteSpace(e.Text))
+                .Select(e => e.Sequence).ToArray()
+        };
+
+        bool Take(long writer, NativeSource at, bool ink)
+        {
+            int startRow = i;
+            bool visible = false;
+            do
+            {
+                // A nested CALL_COM need not own a top-level CanSettle trace.
+                // Never accept a command ID belonging to a different action.
+                if (i >= rows.Count || rows[i].Line is not { } part ||
+                    part.CommandRequest is long request && request != action.RequestId ||
+                    !ReportRow(rows[i], writer, frame.LoadEpoch, at, part.CommandRequest) ||
+                    part.IsLogicalLine != (i == startRow) || i > startRow && rows[i - 1].Line?.LineNo + 1 != part.LineNo)
+                    return false;
+                visible |= !string.IsNullOrWhiteSpace(rows[i++].Text);
+            } while (i < rows.Count && rows[i].Line?.IsLogicalLine == false);
+            return rows[i - 1].Line?.IsLineEnd == true && (!ink || visible);
+        }
+        bool Prelude(params int[] sites) => sites.All(n => Take(owner.Id, Battle with { Line = n }, false));
+        bool End() => Take(wait.Id, stop, true);
+        bool Dice(int site)
+        {
+            if (barrier.PrintCall is not { } print || print.Caller != (Battle with { Line = site }) ||
+                i >= rows.Count || rows[i].PresentationCall is not { } child ||
+                lookup(child.Id) is not { } printer || printer.ParentId != owner.Id || printer.Entry != Roll ||
+                child.NewInvocations?.Any(c => c.Id == child.Id) != true) return false;
+            do
+            {
+                if (rows[i].Source is not { Line: 590 or 609 or 620 } at ||
+                    !Take(child.Id, Roll with { Line = at.Line }, true)) return false;
+            } while (i < rows.Count && rows[i].PresentationCall?.Id == child.Id);
+            return rows[i - 1].Sequence == print.Sequence &&
+                (site != 357 || barrier.LastWriter == wait.Id || barrier.LastWriter == child.Id);
+        }
+        bool Recovery()
+        {
+            if (i >= rows.Count || rows[i].PresentationCall is not { } child ||
+                lookup(child.Id)?.Entry != ColorReport) return true;
+            if (lookup(child.Id)?.ParentId is not long parent || lookup(parent) is not { } recover ||
+                recover.ParentId != owner.Id || recover.Entry is not { File: "N01-215.ir39", Line: 545, Function: "RECOVER" } site ||
+                barrier.PrintCall is not { Caller.Line: 559 or 561 } print ||
+                print.Caller != (site with { Line = print.Caller.Line })) return false;
+            return Take(child.Id, ColorReport with { Line = 75 }, true) && print.Sequence == rows[i - 1].Sequence;
+        }
+    }
+
     // The battle also calls this printer at 313 and 428. The child definition
     // alone cannot distinguish those calls from the two adjacent report fences.
     private static bool DiceReport(NativeEvent previous, NativeFrame frame, NativePresentationInvocation wait,
@@ -1057,6 +1208,12 @@ internal static class NativeDisplayContinuation
             }
             if (StartsDisplayStage(previousState, frame, current, barrier, between, invocation))
                 return new(frame, previous, root, null, null, false, Report.StageEntry, call.Id, between[0].Sequence);
+            // An unproved COM480 interval cannot fall back to a legacy one-line
+            // dice check or to an unrelated generic command result.
+            if (barrier.Site is not null && (current.Entry == Challenge ||
+                current.Entry == Battle && invocation(current.ParentId ?? -1)?.Entry == Challenge ||
+                current.Entry == ColorReport && frame.Region?.Action?.Function == "COM480"))
+                return BattleReport(previousState, frame, current, root, barrier, between, invocation);
             var phase = ReviewReport(previousState, frame, current, root, barrier, between, invocation, out long owner);
             if (phase != Report.None)
                 return new(frame, previous, root, null, null, false, phase, owner);
