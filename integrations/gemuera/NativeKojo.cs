@@ -14,6 +14,8 @@ namespace EraTW.Next.GEmuera;
 /// <summary>Observes the existing VM stack and writes into its existing journal.</summary>
 internal static class NativeKojo
 {
+    internal const string ReadingPacket = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
+
     internal sealed class Call(long id, long root, Call? parent, KojoSource source,
         long epoch, long? commandRequest, string? eventName, long? eventNumber)
     {
@@ -24,6 +26,7 @@ internal static class NativeKojo
         internal readonly string? Event = eventName;
         internal KojoAuthor? Author;
         internal KojoBranch? SelectedBranch;
+        internal KojoVoice? Reading;
         internal string Route = "unknown";
     }
 
@@ -134,7 +137,11 @@ internal static class NativeKojo
         if (Annotation(statement, Active) is not { WholeLine: true, DefinitionLine: > 0, Disposition: "original" } item)
             return null;
         if (item.ResultCommand is null && item.Voice != "narrator") return null;
-        return new(statement, item.ResultCommand);
+        return new(statement, item.ResultCommand) {
+            CommandRequest = item.ResultCommand is not null && Active is { CommandRequest: { } request } call &&
+                statement.File == call.Source.File && statement.Function == call.Source.Function &&
+                statement.DefinitionLine == call.Source.DefinitionLine ? request : null
+        };
     }
 
     private static long? Target => GlobalStatic.VEvaluator is null ? null : GlobalStatic.VEvaluator.TARGET;
@@ -174,20 +181,29 @@ internal static class NativeKojo
         // A reviewed print outside a KOJO dispatch needs an actual call identity for splits.
         // Do not opt its callees into tracing, allocate an action, or change live speaker state.
         if (parent?.Route == "reviewed-print") parent = null;
+        var action = NativeRegion.CurrentAction;
+        // TRAIN_MESSAGE can run after COM returned. Bind the actual message
+        // definition to the still-open action, not the latest input or target.
+        var position = called.CurrentLabel.Position;
+        long? resultRequest = position?.Filename == "N01-1221.ir39" &&
+            action is { RequestId: >= 0, FollowingRequestId: null, Source.Revision: ReadingPacket } &&
+            action.Source.Function == action.Function && label == "MESSAGE_" + action.Function
+                ? action.RequestId : null;
+        bool interlude = position?.Filename == "N01-500.ir39" && label is ("AFFAIR_DISCLOSURE" or "SYOTAIMEN");
         if (parent is null && name is not ("COM300" or "KOJO_MESSAGE_SEND"))
         {
-            if (ReviewedFunctions.Count != 0 && called.CurrentLabel.Position is { } position &&
-                ReviewedFunctions.Contains((position.Filename, label, position.LineNo)))
+            if (position is not null && (resultRequest.HasValue || interlude ||
+                ReviewedFunctions.Contains((position.Filename, label, position.LineNo))))
             {
                 long key = ++_callId;
                 called.NextKojoCall = new Call(key, key, null, Source(called.CurrentLabel), _epoch,
-                    null, null, null) { Route = "reviewed-print" };
+                    resultRequest, null, null) { Route = "reviewed-print",
+                        Reading = resultRequest.HasValue ? KojoVoice.Command : null };
             }
             return;
         }
         var source = Source(called.CurrentLabel);
         long id = ++_callId;
-        var action = NativeRegion.CurrentAction;
         long? command = parent?.CommandRequest ??
             (action is { FollowingRequestId: null } ? action.RequestId : null);
         var call = new Call(id, parent?.Root ?? id, parent, source, _epoch, command,
@@ -207,6 +223,22 @@ internal static class NativeKojo
                 break;
             }
         }
+        // Only the dispatcher's actual dynamic destination, never a
+        // descendant utility that inherited the same author or event name.
+        if (source.Revision == ReadingPacket && call.SelectedBranch is { } branch &&
+            parent?.Id == branch.DispatcherId && call.Author?.Result is not null &&
+            called.ReturnAddress is InstructionLine caller &&
+            caller.Function.Name is ("TRYCCALLFORM" or "TRYCALLFORM" or "CALLFORM") &&
+            Source(caller) is { Revision: ReadingPacket } site && site.File == branch.Dispatcher.File &&
+            site.Function == branch.Dispatcher.Function && site.DefinitionLine == branch.Dispatcher.DefinitionLine)
+            call.Reading = branch.Event switch
+            {
+                "ENCOUNTER" => KojoVoice.Encounter,
+                "COMMAND" when branch.Number >= 0 && command.HasValue => KojoVoice.Command,
+                _ => null
+            };
+        if (resultRequest.HasValue && command == resultRequest && call.Event is (null or "COMMAND"))
+            call.Reading = KojoVoice.Command;
         if (source.Revision is not null)
         {
             if (AuthorRoute.IsMatch(name)) call.Route = name.EndsWith("_00", StringComparison.Ordinal) ? "author-generic" : "author-specific";
@@ -297,6 +329,27 @@ internal static class NativeKojo
         return new(null, null, rule.Choice, rule.Value);
     }
 
+    // Capture at string acceptance. Flush can occur at a later WAIT, in
+    // another function, or after the command has already returned.
+    private static KojoVoice? ReadingAt(Call call, KojoSource source, LogicalLine? line)
+    {
+        if (source.Revision != ReadingPacket || call.Source.Revision != ReadingPacket ||
+            source.DefinitionLine <= 0 || source.Line <= source.DefinitionLine ||
+            source.File != call.Source.File || source.Function != call.Source.Function ||
+            source.DefinitionLine != call.Source.DefinitionLine ||
+            line is not InstructionLine instruction || instruction.Function.Name is not
+                ("PRINT" or "PRINTL" or "PRINTW" or "PRINTFORM" or "PRINTFORML" or "PRINTFORMW" or
+                 "PRINTFORMK" or "PRINTFORMKL" or "PRINTFORMKW" or "PRINTFORMD" or "PRINTFORMDL" or
+                 "PRINTFORMDW" or "PRINTPLAIN" or "PRINTPLAINFORM" or "PRINTS" or "PRINTSL" or "PRINTSW"))
+            return null;
+        // Independent transition statements from the linked packet. Do not
+        // include the surrounding menu, prompts or other calls in their file.
+        if (source.File == "N01-500.ir39" &&
+            (source is { Function: "AFFAIR_DISCLOSURE", Line: 451 or 453 } or { Function: "SYOTAIMEN", Line: 768 }))
+            return KojoVoice.Interlude;
+        return call.Reading;
+    }
+
     internal static KojoContext? OutputContext()
     {
         var call = Active;
@@ -304,11 +357,15 @@ internal static class NativeKojo
         var line = GlobalStatic.Process.State.CurrentLine;
         var source = Source(line);
         var annotation = ControlOutput(line) ? null : Annotation(source, call);
-        if (call.Route == "reviewed-print" && (annotation is null || source.File != call.Source.File ||
+        // Never turn a failed explicit annotation filter into a generic reading.
+        var reading = annotation is null ? ReadingAt(call, source, line) : null;
+        if (reading is not null && Annotations.ContainsKey((source.File.ToUpperInvariant(),
+            source.Function.ToUpperInvariant(), source.Line))) reading = null;
+        if (call.Route == "reviewed-print" && ((annotation is null && reading is null) || source.File != call.Source.File ||
             source.DefinitionLine != call.Source.DefinitionLine || source.Function != call.Source.Function)) return null;
         var voice = annotation is { Voice: not "unknown" }
             ? new KojoVoice(annotation.Voice, annotation.CharacterNumber, "reviewed-exact-source-statement")
-            : new KojoVoice("unknown", null, "no-explicit-speaker-evidence; target-is-not-speaker");
+            : reading ?? new KojoVoice("unknown", null, "no-explicit-speaker-evidence; target-is-not-speaker");
         string route = source.Revision is null ? "unknown" : call.Route;
         string disposition = annotation?.Disposition ?? "unknown";
         if (source.Revision is null) { voice = new("unknown", null, "unbound-source"); }

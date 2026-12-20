@@ -7,7 +7,14 @@ namespace EraTW.Next.GEmuera;
 // File revision + actual definition + statement locate K01; a line number alone is not an anchor.
 internal sealed record KojoSource(string File, int Line, string Function, int DefinitionLine, string? Revision);
 internal sealed record KojoAuthor(long CallId, KojoSource Resolver, long? Result, string? Prefix, string? DisplayName);
-internal sealed record KojoVoice(string Kind, long? CharacterNumber, string Evidence);
+internal sealed record KojoVoice(string Kind, long? CharacterNumber, string Evidence)
+{
+    // Preserve the existing journal shape. These evidence values identify
+    // what was actually printed, never who spoke or what the author intended.
+    internal static readonly KojoVoice Interlude = new("unknown", null, "reviewed-interlude; no-explicit-speaker-evidence");
+    internal static readonly KojoVoice Encounter = new("unknown", null, "dispatched-encounter; no-explicit-speaker-evidence");
+    internal static readonly KojoVoice Command = new("unknown", null, "command-output; no-explicit-speaker-evidence");
+}
 internal sealed record KojoContext(long Epoch, long RootId, long CallId, long FragmentId,
     long? CommandRequestId, KojoSource Source, long? Target, KojoAuthor? Author,
     string Route, string Disposition, KojoVoice Voice)
@@ -37,12 +44,17 @@ internal sealed record NativeLineShape(int LineNo, bool IsLogicalLine, bool IsLi
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool PlainText { get; init; }
+    private readonly long? _commandRequest;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public long? CommandRequest { get; init; }
+    public long? CommandRequest { get => _commandRequest ?? Reviewed?.CommandRequest; init => _commandRequest = value; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReviewedOutput? Reviewed { get; init; }
 }
-internal sealed record ReviewedOutput(KojoSource Statement, int? ResultCommand);
+internal sealed record ReviewedOutput(KojoSource Statement, int? ResultCommand)
+{
+    // Fold into the existing line-level request before journal serialization.
+    internal long? CommandRequest { get; init; }
+}
 internal sealed record KojoTrace(string Phase, long Epoch, long RootId, long CallId,
     long? ParentCallId, long? CommandRequestId, KojoSource Source, long? Target,
     string? Event, long? EventNumber, KojoAuthor? Author, string Route, string Disposition,

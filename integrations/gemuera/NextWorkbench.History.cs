@@ -369,7 +369,7 @@ public partial class NextWorkbench
     private long _historyThrough;
     private bool _historyIndexed;
     private Control? _historyFocus;
-    private const string HistoryPacket = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
+    private const string HistoryPacket = NativeKojo.ReadingPacket;
 
     private sealed partial class ScrollView
     {
@@ -426,8 +426,8 @@ public partial class NextWorkbench
                 active.RequestId == enclosing.Request && action.RequestId == enclosing.Request &&
                 active.Source == enclosing.Source && action.Source == enclosing.Source &&
                 Ancestor(_owner._historyInvocation, commandId) == commandId) return enclosing;
-            // Candidate identity and actual command entry prove dispatch. Neither
-            // authorizes a single byte without a reviewed output statement below.
+            // Candidate identity and actual command entry prove dispatch. The
+            // presented bytes still need their own matching print provenance.
             if (before.Region is not { Status: "observed" } menu ||
                 after.Region is not { Status: "observed" } || action is not { Source.Revision: HistoryPacket } ||
                 action.RequestId != before.RequestId || action.Function != "COM" + value ||
@@ -493,7 +493,7 @@ public partial class NextWorkbench
                     Passage.Text != _original)) return;
 
             long start = Math.Max(_owner._historyThrough, _owner._scrollStart);
-            if (_original.Length == 0 && !_confirm.IsVisibleInTree()) return;
+            if (_original.Length == 0 && !_confirm.IsVisibleInTree() && !_interactionPrompt.IsVisibleInTree()) return;
             _owner._historyThrough = _owner._scrollThrough;
             _owner._historyIndexed = true;
             // The screen has already applied remove/trim/clear. Freeze only surviving
@@ -528,12 +528,39 @@ public partial class NextWorkbench
             action.Value != number.ToString(System.Globalization.CultureInfo.InvariantCulture)) return false;
         if (entry.Line?.CommandRequest == action.Request && statement.File == action.Source.File &&
             statement.Function == action.Source.Function) return true;
+        if (part is null && entry.Line?.CommandRequest == action.Request &&
+            statement.File == "N01-1221.ir39" && statement.Function == "MESSAGE_" + action.Source.Function)
+            return true;
         // Use the append-time context when the physical line was flushed later.
         if (part is not null) return part.CommandRequestId == action.Request &&
             (part.SelectedBranch is not { Event: "COMMAND" } branch || branch.Number == number);
         return entry.Kojo is { Phase: "display", Boundary: "append", RootId: > 0, CallId: > 0 } trace &&
             trace.Epoch == epoch && trace.Source == statement && trace.CommandRequestId == action.Request &&
             (trace.Event != "COMMAND" || trace.EventNumber == number);
+    }
+
+    // An unannotated span may carry a verified reading role but never a
+    // speaker. Resolve an early append against its presentation's receipt,
+    // not whichever command happens to be active when opening the archive.
+    private static bool ReadingSpan(KojoContext c, HistoryTurn turn)
+    {
+        if (c.Voice == KojoVoice.Interlude) return true;
+        if (c.Voice == KojoVoice.Command)
+        {
+            if (turn.Action is not { } action || action.Request != c.CommandRequestId) return false;
+            if (c.Source.File == "N01-1221.ir39" && c.Source.Function == "MESSAGE_" + action.Source.Function)
+                return c.SelectedBranch is not { Event: "COMMAND" } selected ||
+                    selected.Number?.ToString(System.Globalization.CultureInfo.InvariantCulture) == action.Value;
+            if (c.SelectedBranch is not { Event: "COMMAND", Number: { } number } ||
+                number.ToString(System.Globalization.CultureInfo.InvariantCulture) != action.Value) return false;
+        }
+        else if (c.Voice != KojoVoice.Encounter || c.SelectedBranch?.Event != "ENCOUNTER") return false;
+        return c.SelectedBranch is { Dispatcher: { Function: "KOJO_MESSAGE_SEND", Revision: HistoryPacket },
+                Destination: { Revision: HistoryPacket } destination } branch &&
+            c.Author is { Resolver.Revision: HistoryPacket, Result: not null } author &&
+            branch.DispatcherId > 0 && branch.DispatcherId < author.CallId && author.CallId < c.CallId &&
+            destination.File == c.Source.File && destination.Function == c.Source.Function &&
+            destination.DefinitionLine == c.Source.DefinitionLine;
     }
 
     // Keep only positively located slices. A menu, unknown neighbour, or a
@@ -597,10 +624,15 @@ public partial class NextWorkbench
                             char.IsHighSurrogate(entry.Text[span.Start + span.Length - 1])) { Flush(); return; }
                         if (span.Start != end) Flush();
                         end = span.Start + span.Length;
-                        if (span.Context is not { RootId: > 0, CallId: > 0, FragmentId: > 0, Disposition: "original",
+                        if (span.Context is not { RootId: > 0, CallId: > 0, FragmentId: > 0,
                             Source: { Revision: HistoryPacket, DefinitionLine: > 0, Line: > 0 } } c || c.Epoch != epoch)
                         { Flush(); continue; }
-                        if (IsReviewedVoice(c.Voice))
+                        if (c.Disposition != "original")
+                        {
+                            if (c.Disposition == "unknown" && ReadingSpan(c, turn)) Add(entry, null, span);
+                            else Flush();
+                        }
+                        else if (IsReviewedVoice(c.Voice))
                             Add(entry, HistoryRole(c.Voice, c.RootId, turn), span);
                         else if (c.Answer is { Request: not null } answer && answer == turn.Answer ||
                             c.ResultCommand is int command && CommandResult(command, turn, entry, c.Source, epoch, c))
