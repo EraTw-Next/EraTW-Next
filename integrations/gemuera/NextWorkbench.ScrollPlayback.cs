@@ -66,6 +66,7 @@ public partial class NextWorkbench
 
         private void ToggleIntent(bool open)
         {
+            if (open && IsNativeConfirmation(_frame)) return;
             if (open && AtlasMenu(_frame)) { OpenAtlas(); return; }
             CancelGesture();
             _intent.Visible = open;
@@ -253,11 +254,14 @@ public partial class NextWorkbench
                 return true;
             }
             if (input is not InputEventKey key) return false;
+            if (_answer.HasFocus() && _answer.HasImeText()) return false;
             if (_question is not null && !_veil.Visible && key.Keycode == Key.Tab && !key.CtrlPressed && !key.AltPressed)
             {
                 if (key.Pressed && !key.Echo)
                 {
-                    Control[] order = [_confirmTitle, .. _confirmButtons.Take(_question.Choices.Length).Where(b => !b.Disabled),
+                    Control[] order = FreeAnswer(_question)
+                        ? [_answer, _sendAnswer, _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible), _confirmTitle]
+                        : [_confirmTitle, .. _confirmButtons.Take(_question.Choices.Length).Where(b => !b.Disabled),
                         _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible), .. _confirmButtons.Skip(_question.Choices.Length).Where(b => !b.Disabled)];
                     int at = System.Array.IndexOf(order, focus);
                     order[(Math.Max(0, at) + (key.ShiftPressed ? order.Length - 1 : 1)) % order.Length].GrabFocus();
@@ -284,14 +288,14 @@ public partial class NextWorkbench
                 return true;
             }
             if (key.Keycode is not (Key.Enter or Key.KpEnter or Key.Space)) return false;
-            if (_question is not null && !_veil.Visible)
-                return focus is not Button { Disabled: false } answer || answer != _latestNotice && !_confirmButtons.Contains(answer);
             if (_answer.HasFocus() || DialogueInput.HasFocus())
             {
                 CancelGesture();
                 // Space and IME composition belong to the editor; Enter never submits a native answer.
                 return _answer.HasFocus() && key.Keycode != Key.Space && !_answer.HasImeText();
             }
+            if (_question is not null && !_veil.Visible)
+                return focus is not Button { Disabled: false } answer || answer != _latestNotice && !_confirmButtons.Contains(answer);
             if (_veil.Visible || !_reading.Visible)
             {
                 // Keep both halves of Enter on the same button, including manual answers.

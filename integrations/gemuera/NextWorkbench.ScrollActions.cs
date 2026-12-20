@@ -21,7 +21,7 @@ public partial class NextWorkbench
         private const int ActionStart = 1220;
         private Control _paperActions = null!, _actionKeys = null!, _actorActions = null!, _selfActions = null!;
         private RegionPerson? _partner;
-        private Label _roleTitle = null!, _selfTitle = null!, _noInteraction = null!;
+        private Label _menuHeading = null!, _roleTitle = null!, _selfTitle = null!, _noInteraction = null!;
         private ColorRect _sectionLine = null!;
         private readonly List<Button> _catalogue = [];
         internal static string? TrialDecoration(string label) => BetaDecoration(label);
@@ -125,6 +125,7 @@ public partial class NextWorkbench
             _actionKeys = At(_right, new Control { MouseFilter = MouseFilterEnum.Ignore }, 0, 0, 280, 582);
             BuildInventoryTabs();
             _targetList = ListArea(_right, 12, 60, 256, 418);
+            _menuHeading = AddLabel(_right, "", 16, 8, 126, 36, 19, _accentLabels);
             AddRule(_right, 12, 51, 256);
             _changeTarget = KeyButton(_actionKeys, "切换对象", 12, 486, 120, 36, () => OpenGroup("切换对象"));
             _directory = KeyButton(_actionKeys, "其他指令", 142, 486, 126, 36, () => {
@@ -412,6 +413,14 @@ public partial class NextWorkbench
         private static string ChoiceCaption(NativeFrame frame, NativeChoice choice)
         {
             string text = ScrollText(choice.Label);
+            // The built-in opening has an explicit contract. Never assign its
+            // values to the independent, script-authored SYSTEM_TITLE.
+            if (frame.AtBuiltInTitle && (text == choice.Value || text == "[" + choice.Value + "]") &&
+                frame.Choices.Count(c => c.Value == choice.Value) == 1)
+            {
+                if (NativeDecision.BuiltInTitleInput(frame, false) == choice.Value) return "新游戏";
+                if (NativeDecision.BuiltInTitleInput(frame, true) == choice.Value) return "读取存档";
+            }
             if (choice.Source is not { File.Length: > 0, Line: > 0 } source ||
                 !text.Contains('[') || choice.Value.Length == 0 || !choice.Value.All(char.IsAsciiDigit) ||
                 frame.Choices.Count(c => c.Value == choice.Value) != 1) return text;
@@ -419,7 +428,10 @@ public partial class NextWorkbench
             bool own = source.File == frame.SourceFile && source.Function == frame.FunctionName;
             bool command = source.Function == "SHOW_USERCOM" ||
                 source.Function is ("SHOW_SHOP" or "SHOW_ALLITEM") && ReferenceEquals(choice, InventoryEdge(frame));
-            bool answer = own && (source.Function is "ASK_YN" or "SKIP_MOVE" || IsAskMenu(frame));
+            bool answer = own && (source.Function is "ASK_YN" or "ASK_CHOICES" or "SKIP_MOVE" ||
+                IsAskMenu(frame) || frame.InputType is "IntButton" or "StrButton");
+            bool menuKey = own && (IsNativeOpening(frame) ||
+                source.Function is "OPTION" or "OPTION_画像表示詳細設定" or "SCHEDULE");
             bool filter = source.Function == "PRINTBUTTON_EXC" &&
                 frame.FunctionName is "OPTION_COMMAND_FILTER" or "OPTION_COUNTER_FILTER" or "SETUP_USERCOM_FILTER";
             int end = text.IndexOf(']');
@@ -428,10 +440,10 @@ public partial class NextWorkbench
             bool suffix = start > 0 && text.EndsWith(']') && text[(start + 1)..^1].Trim() == choice.Value;
             if (prefix == suffix) return text;
             string name;
-            if (suffix && (command || filter || answer))
+            if (suffix && (command || filter || answer || menuKey))
                 name = text[..start].TrimEnd();
             else if (prefix && (command || answer || HomeChoice(frame, choice) ||
-                own && source.Function is ("ASK_CHOICES" or "OPTION" or "OPTION_画像表示詳細設定" or "SCHEDULE") ||
+                menuKey ||
                 source.Function == "CUSTOM_TALENT_MENU" && frame.FunctionName == "CUSTOM_MENU" && source.File == frame.SourceFile ||
                 source.Function == "DLCOPTIONPRINT" && frame.FunctionName == "OPTION_DLC"))
             {
@@ -448,6 +460,23 @@ public partial class NextWorkbench
                 if (name.Length - body.Length >= 3) name = body.Trim();
             }
             return name.Any(char.IsLetter) ? name : text;
+        }
+
+        private static string AskChoiceCaption(NativeFrame frame, NativeChoice choice, string title, out bool active)
+        {
+            active = false;
+            if (frame is not { FunctionName: "ASK_CHOICES", InputType: "IntValue" } ||
+                choice.Source is not { Function: "ASK_CHOICES", File.Length: > 0 } source ||
+                source.File != frame.SourceFile) return title;
+            // Only the explicit active mark following the HTML_BUTTON key is evidence.
+            const string mark = "(有効)";
+            string label = choice.Label.Trim();
+            int end = label.IndexOf(']');
+            if (end <= 1 || label[0] != '[' || label[1..end].Trim() != choice.Value) return title;
+            string body = label[(end + 1)..].TrimStart();
+            if (!body.StartsWith(mark, StringComparison.Ordinal) || body.Length == mark.Length) return title;
+            active = true;
+            return "已启用 · " + (title.StartsWith(mark, StringComparison.Ordinal) ? title[mark.Length..].TrimStart() : title);
         }
 
         private void BindOptions(NativeFrame frame)
@@ -495,23 +524,8 @@ public partial class NextWorkbench
                         title = decoration + (active ? " · 已展开" : " · 已收起");
                     }
                 }
-                // HTML_BUTTON pads ASK_CHOICES indices. Only an explicit active
-                // mark on this numbered choice is evidence; absence is unknown.
-                if (frame is { FunctionName: "ASK_CHOICES", InputType: "IntValue" } &&
-                    choice.Source is { Function: "ASK_CHOICES", File.Length: > 0 } source &&
-                    source.File == frame.SourceFile)
-                {
-                    int end = label.IndexOf(']');
-                    string body = label[(end + 1)..].TrimStart();
-                    const string mark = "(有効)";
-                    if (end > 1 && label[0] == '[' && label[1..end].Trim() == choice.Value &&
-                        body.StartsWith(mark, StringComparison.Ordinal) && body.Length > mark.Length)
-                    {
-                        active = true;
-                        title = "已启用 · " + (title.StartsWith(mark, StringComparison.Ordinal)
-                            ? title[mark.Length..].TrimStart() : title);
-                    }
-                }
+                if (frame.FunctionName == "ASK_CHOICES")
+                    title = AskChoiceCaption(frame, choice, title, out active);
                 (switched, title) = ProjectChoiceSwitch(frame, index, title, switchContext);
                 title = BaseEditLabel(frame, choice) ?? title;
                 if (title.Length == 0) title = ScrollText(choice.Value);
@@ -649,6 +663,13 @@ public partial class NextWorkbench
             _changeTarget.Disabled = !_options.Any(o => o.Group == "切换对象" && ScrollOptionAllowed(frame, o.Choice));
             _directory.Position = _training ? new Vector2(paired ? 128 : 256, 220) : new Vector2(142, 486);
             _directory.Size = new Vector2(!_training ? 126 : paired ? 240 : 112, 36);
+            bool opening = IsNativeOpening(frame) || frame.AtBuiltInTitle;
+            bool settings = frame.FunctionName is "OPTION" or "OPTION_画像表示詳細設定" or "OPTION_DLC" or
+                "OPTION_COMMAND_FILTER" or "OPTION_COUNTER_FILTER" or "SETUP_USERCOM_FILTER";
+            _menuHeading.Text = opening ? "游戏标题" : settings ? "游戏设置" : "当前选项";
+            bool menuOnly = !_training && (opening || settings) && _changeTarget.Disabled;
+            _directory.Visible = _changeTarget.Visible = _intentAction.Visible = !menuOnly;
+            _targetList.GetParent<ScrollContainer>().Size = new Vector2(256, menuOnly ? 510 : 418);
             if (!_training) _directory.Text = _directory.AccessibilityName = "其他指令";
             _intentAction.Position = _training ? new Vector2(376, 220) : new Vector2(12, 532);
             _intentAction.Size = new Vector2(_training ? 110 : 256, 36);
@@ -786,7 +807,7 @@ public partial class NextWorkbench
             {
                 var replacement = _rows.FirstOrDefault(b => !b.Disabled && b.HasMeta("native_index") &&
                     b.GetMeta("native_index").AsInt32() == restore);
-                (replacement ?? _directory).GrabFocus();
+                (replacement ?? (menuOnly ? _allActions : _directory)).GrabFocus();
             }
             SyncSideDimming();
         }

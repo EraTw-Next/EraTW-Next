@@ -151,7 +151,9 @@ public partial class NextWorkbench
         else _scrollNoticeStart = _scrollStart;
         foreach (long sequence in _noticeLines.Keys.Where(id => id <= _scrollNoticeStart).ToArray())
             _noticeLines.Remove(sequence);
-        _noticeRoot = NativeDisplayContinuation.NoticeRoot(entry, question, DisplayInvocation);
+        // Only a known helper can attribute its question to the calling event.
+        bool helper = question && frame.FunctionName is "ASK_M" or "ASK_YN" or "ASK_CHOICES";
+        _noticeRoot = NativeDisplayContinuation.NoticeRoot(entry, helper, DisplayInvocation);
         _noticeOwned = _noticeRoot.HasValue;
         _noticeFirst = entry.Sequence;
         _scrollThrough = entry.Sequence;
@@ -183,7 +185,20 @@ public partial class NextWorkbench
         }
         var lines = new System.Collections.Generic.List<string>();
         var notices = new List<(string Text, NativeLineShape? Shape)>();
-        bool ask = ScrollView.IsAskMenu(frame);
+        bool ProjectedRow(ScreenLine line)
+        {
+            if (line.MenuPreview is null || line.Function is null || line.Voice is not null ||
+                _screenRoles.ContainsKey(line.Sequence) || atlas) return false;
+            var labels = line.MenuPreview.Split(" · ", StringSplitOptions.TrimEntries);
+            for (int start = 0; start + labels.Length <= frame.Choices.Length; ++start)
+            {
+                int i = 0;
+                while (i < labels.Length && frame.Choices[start + i] is { Source: { Line: > 0 } source } choice &&
+                    source.Function == line.Function && choice.Label.Trim() == labels[i]) ++i;
+                if (i == labels.Length) return true;
+            }
+            return false;
+        }
         int promptFromEnd = 0;
         // Walk the already mutated screen, not the append log: removed and trimmed
         // lines cannot leak into a later question. Button rows have their own UI.
@@ -198,10 +213,7 @@ public partial class NextWorkbench
                 (line.Function == frame.FunctionName || line.MenuPreview is not null) && MenuCopy(text)) continue;
             if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) && !StorySource(line.Function)))
             {
-                if (ask && line.Function == frame.FunctionName && line.MenuPreview is not null &&
-                    line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
-                    line.MenuPreview.Split(" · ", StringSplitOptions.TrimEntries)
-                        .SequenceEqual(frame.Choices.Select(c => c.Label.Trim()))) continue;
+                if (ProjectedRow(line)) continue;
                 string notice = line.MenuPreview ?? line.Raw;
                 if (line.Sequence <= _scrollNoticeStart) continue;
                 _noticeFirst = line.Sequence;

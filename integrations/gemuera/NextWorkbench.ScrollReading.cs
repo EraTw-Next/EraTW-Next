@@ -16,6 +16,9 @@ public partial class NextWorkbench
         private bool _manualAnswerExpanded;
         private string _original = "", _localWords = "", _storyMode = "", _storyHint = "";
         private NativeFrame? _armed, _answerPress;
+        private Control _answerRow = null!;
+        private NativeInputAccess? _pressedAccess;
+        private bool _answeredPrompt;
         private Vector2 _down;
         private Key? _advanceKey;
 
@@ -36,11 +39,19 @@ public partial class NextWorkbench
             };
             _mode = AddLabel(_reading, "", 738, 238, 250, 36, 16, _accentLabels, true);
             _hint = AddLabel(_reading, "", 1375, 228, 334, 52, 16, _mutedLabels, true, HorizontalAlignment.Right);
-            _answerLabel = AddLabel(_reading, "", 211, 178, 110, 38, 17, _accentLabels, true);
-            _answer = At(_reading, new LineEdit { Name = "ScrollInput", ClearButtonEnabled = true }, 331, 178, 734, 38);
-            _sendAnswer = KeyButton(_reading, "提交答案", 1080, 178, 122, 38, () => SendAnswer(_answerPress), 19);
-            _sendAnswer.ButtonDown += () => _answerPress = _frame;
-            _answerToggle = KeyButton(this, "编号", 669, 1024, 62, 36, () => {
+            _answerRow = At(_reading, new Control { MouseForcePassScrollEvents = false }, 211, 178, 991, 42);
+            _answerLabel = AddLabel(_answerRow, "", 0, 0, 96, 42, 17, _accentLabels, true);
+            _answer = At(_answerRow, new LineEdit { Name = "ScrollInput", ClearButtonEnabled = true,
+                MouseForcePassScrollEvents = false }, 104, 0, 744, 42);
+            _sendAnswer = KeyButton(_answerRow, "提交", 860, 0, 124, 42, SendAnswer, 19);
+            _sendAnswer.ButtonDown += () => {
+                CancelAnswerPress();
+                if (_answer.HasImeText() || !_answerRow.IsVisibleInTree()) return;
+                _answerPress = _frame;
+                _pressedAccess = AnswerAccess(_frame);
+            };
+            _sendAnswer.FocusExited += CancelAnswerPress;
+            _answerToggle = KeyButton(this, "查找", 669, 1024, 62, 36, () => {
                 _manualAnswerExpanded = !_manualAnswerExpanded;
                 SyncAnswerBarVisibility();
                 Refresh();
@@ -48,7 +59,7 @@ public partial class NextWorkbench
                 else GrabFocus();
             });
             _answerToggle.Name = "BetaAnswerToggle";
-            _answerToggle.TooltipText = "展开或收起手动编号输入栏";
+            _answerToggle.TooltipText = "查找当前选项";
             _answerToggle.Hide();
 
             DialogueInput = At(_intent, new LineEdit { Name = "DialogueInput", MaxLength = 220, ClearButtonEnabled = true,
@@ -71,62 +82,94 @@ public partial class NextWorkbench
                 input.GuiInput += e => {
                     if (e is not InputEventKey { Keycode: Key.Escape, Pressed: true, Echo: false } || _veil.Visible) return;
                     if (input.HasImeText()) input.CancelIme();
+                    else if (input == _answer && _question is not null) _confirmTitle.GrabFocus();
                     else GrabFocus();
                     input.AcceptEvent();
                 };
             }
         }
 
+        private static string AnswerHint(NativeFrame frame) => frame.InputType switch {
+            "IntValue" => "请输入整数",
+            "StrValue" => "请输入文字",
+            _ => "请输入答案"
+        };
+
         private void SyncAnswerBarVisibility()
         {
-            bool needsInput = _frame is not null &&
-                _frame.InputType is "IntValue" or "StrValue" or "AnyValue" &&
-                !AtlasMenu(_frame) && !IsNativeConfirmation(_frame) &&
-                (!_frame.AtBuiltInTitle || _frame.Choices.Length == 0 && Menu);
-            bool autoShow = needsInput && (_frame!.Choices.Length == 0 || _frame.InputType is "StrValue" or "AnyValue");
-            _answerToggle.Visible = needsInput && !autoShow;
-            bool showAnswer = autoShow || (needsInput && _manualAnswerExpanded);
-            _answer.Visible = _sendAnswer.Visible = _answerLabel.Visible = showAnswer;
+            bool free = FreeAnswer(_frame);
+            bool lookup = Menu && _options.Count > 0 && !AtlasMenu(_frame) && !BrowsingItems &&
+                !IsNativeConfirmation(_frame) && !_frame.AtBuiltInTitle;
+            _answerToggle.Visible = lookup;
+            var host = free ? _answers : _reading;
+            if (_answerRow.GetParent() != host) _answerRow.Reparent(host, false);
+            _answerRow.Position = free ? new Vector2(0, 2) : new Vector2(211, 178);
+            _answerRow.Size = new Vector2(free ? 732 : 991, 42);
+            _answer.Size = new Vector2(free ? 492 : 744, 42);
+            _sendAnswer.Position = new Vector2(free ? 608 : 860, 0);
+            _sendAnswer.Text = _sendAnswer.AccessibilityName = free ? "提交" : "定位选项";
+            _answerLabel.Text = free ? "回答" : "查找";
+            _answer.PlaceholderText = _answer.AccessibilityName = free ? AnswerHint(_frame) : "输入名称或编号定位选项";
+            _answerRow.Visible = free || lookup && _manualAnswerExpanded;
             bool inline = _training && !_folded;
             _hint.Visible = !inline;
-            Passage.Size = new Vector2(inline ? ActionStart - 211 - 18 : 1498, showAnswer ? 132 : 194);
+            Passage.Size = new Vector2(inline ? ActionStart - 211 - 18 : 1498, !free && _answerRow.Visible ? 132 : 194);
         }
 
-        private void SendAnswer(NativeFrame? frame)
+        private void CancelAnswerPress()
         {
-            if (frame is null || AtlasMenu(frame) || IsNativeConfirmation(frame) ||
-                !ReferenceEquals(frame, _frame) || !_owner.ScrollReady() || ScrollModal ||
-                !_answer.IsVisibleInTree() || _answer.HasImeText() || OutsideDialog ||
-                frame.InputType is not ("IntValue" or "StrValue" or "AnyValue")) return;
+            _pressedAnswer = null;
+            _answerPress = null;
+            _pressedAccess = null;
+        }
+
+        private NativeInputAccess? AnswerAccess(NativeFrame frame) =>
+            GetWindow().HasFocus() && ReferenceEquals(frame, _frame) && _owner.ScrollReady() &&
+            !OutsideDialog && !ScrollModal && _submittedChoice is null &&
+            NextBridge.Observe() is { InputControl: { Owner: "player", Permit: null, Pending: false } access } live &&
+            SameBetaWait(frame, live) && live.ButtonGeneration == frame.ButtonGeneration &&
+            live.InputType == frame.InputType ? access : null;
+
+        private void SendAnswer()
+        {
+            var frame = _answerPress;
+            var access = _pressedAccess;
+            CancelAnswerPress();
+            if (frame is null || access is null || AnswerAccess(frame) != access ||
+                !_answer.IsVisibleInTree() || _answer.HasImeText() || AtlasMenu(frame)) return;
             string value = _answer.Text;
+            if (!FreeAnswer(frame))
+            {
+                // Lookup never calls Submit, even when the query is an exact input value.
+                if (IsNativeConfirmation(frame) || !_answerToggle.Visible) return;
+                string query = value.Trim();
+                if (query.Length == 0) { _answer.GrabFocus(); return; }
+                var matches = _options.Where(o => o.Choice.Value == query).Take(2).ToArray();
+                if (matches.Length == 0)
+                    matches = _options.Where(o => o.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                if (matches is [var option] && ScrollOptionAllowed(frame, option.Choice))
+                    LocateAction(frame, option);
+                else ShowBetaMessage(matches.Length > 1 ? "有多个匹配项，请输入更完整的名称" : "没有匹配的可用选项");
+                return;
+            }
+            if (!ReferenceEquals(frame, _question) || !_answers.IsVisibleInTree()) return;
+            // Only an explicit press on a genuine free-answer wait can
+            // send the empty string. The native input owns any default.
             if (frame.InputType == "IntValue" && value.Length > 0 && !long.TryParse(value, out _))
             {
-                ShowBetaMessage("请填写有效的游戏编号。");
+                _confirmTitle.Text = "请输入有效的整数";
+                _answer.GrabFocus();
                 return;
             }
-            string input = long.TryParse(value, out var number) ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : value;
-            string key = frame.InputType == "IntValue" ? input : value;
-            var matches = frame.Choices.Where(c => c.Value == key).Take(2).ToArray();
-            var command = matches is [var choice] ? choice : null;
-            if (!ScrollChoiceAllowed(frame, value) || !ScrollChoiceAllowed(frame, input) ||
-                command is not null && !ScrollOptionAllowed(frame, command))
+            if (!ScrollChoiceAllowed(frame, value) || long.TryParse(value, out var number) &&
+                !ScrollChoiceAllowed(frame, number.ToString(System.Globalization.CultureInfo.InvariantCulture)))
             {
-                ShowBetaMessage("当前不能选择此项，请查看可用行动。");
+                _confirmTitle.Text = "当前无法使用这个答案，请重新填写";
+                _answer.GrabFocus();
                 return;
             }
-            // A number in a training menu locates its owned action. Preserve genuine free answers.
-            if (frame.InputType == "IntValue" &&
-                _options.FirstOrDefault(o => o.Choice.Value == key && (OnActionPanel(o) ||
-                    ReferenceEquals(o.Choice, _moveEntry) || ReferenceEquals(o.Choice, _inventoryEdge) || o.Group == "工具" ||
-                    o.Group == "切换对象" &&
-                    frame.Region!.Candidates.Any(c => c.Kind == "target" && c.ChoiceIndex == o.Index &&
-                        c.Value == key && c.Label == o.Choice.Label))) is { } owned)
-            {
-                if (command is not null) LocateAction(frame, owned);
-                else ShowBetaMessage("请从当前列表选择对应操作。");
-                return;
-            }
-            if (SubmitChoice(frame, value, command: command)) _answer.Clear();
+            // Keep the draft until the VM leaves this exact wait. Rejection is not acceptance.
+            if (SubmitChoice(frame, value)) _answer.Editable = false;
         }
 
         // Speech and offline lookup never enter the VM input mailbox.
@@ -166,6 +209,7 @@ public partial class NextWorkbench
             if (_veil.Visible) FocusOverlay(false);
             else if (_notice.Visible) _noticeBody.GrabFocus();
             else if (_readingNotice && _question is null) _confirmBody.GrabFocus();
+            else if (_question is not null && FreeAnswer(_question) && _answer.Editable) _answer.GrabFocus();
             else if (_question is not null) _confirmTitle.GrabFocus();
             else if (_answer.IsVisibleInTree() && _frame.Choices.Length == 0) _answer.GrabFocus();
             else GrabFocus();
@@ -179,11 +223,12 @@ public partial class NextWorkbench
             _reading.Show(); _showText.Hide(); _audioKey.Show();
             _intentKey.Visible = !Menu;
             Speaker.Text = name;
-            _storyMode = Menu ? _options.Count > 0 ? $"可选行动  ·  {_options.Count}" : "输入" : name.Length > 0 ? "对白" : raw.Length > 0 ? "剧情" : "继续";
+            string optionKind = _training ? "可选行动" : "可选项目";
+            _storyMode = Menu ? _options.Count > 0 ? $"{optionKind}  ·  {_options.Count}" : "输入" :
+                name.Length > 0 ? "对白" : raw.Length > 0 ? "剧情" : "继续";
             if (_frame.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true }) _storyMode += "  ·  限时";
-            _answerLabel.Text = _frame.InputType == "IntValue" ? "游戏编号" : "游戏答题";
-            _answer.PlaceholderText = _frame.InputType == "IntValue" ? "输入编号" : "输入答案";
-            _storyHint = Menu ? _options.Count > 0 ? "点选行动" : "点击提交答案" : "点击 / 回车   翻页\n上滚   回看";
+            _storyHint = Menu ? _options.Count > 0 ? _training ? "点选行动" : "请选择" : "填写后点提交" :
+                "点击 / 回车   翻页\n上滚   回看";
             SyncAnswerBarVisibility();
             DisplayPassage();
         }
@@ -212,7 +257,7 @@ public partial class NextWorkbench
             DisplayPassage(); RevealPassage(); FocusWait();
         }
 
-        internal void CancelGesture() { _armed = null; _answerPress = null; _drag = null; }
+        internal void CancelGesture() { _armed = null; CancelAnswerPress(); _drag = null; }
         internal void LeaveScrollWait()
         {
             CancelGesture();
@@ -226,7 +271,8 @@ public partial class NextWorkbench
         {
             if (!_owner.Submit(frame, value))
             {
-                if (ReferenceEquals(_question, frame)) _confirmTitle.Text = "当前操作已变化，请重新选择";
+                if (ReferenceEquals(_question, frame))
+                    _confirmTitle.Text = FreeAnswer(frame) ? "未能提交，请检查当前问题" : "当前操作已变化，请重新选择";
                 else ShowBetaMessage("当前操作已变化，请重新选择");
                 return false;
             }
@@ -258,6 +304,15 @@ public partial class NextWorkbench
 
         private void ObserveChoice(NativeFrame next)
         {
+            _answeredPrompt = false;
+            _answer.Editable = true;
+            if (_frame is null || !NativeDecision.KeepsTextDraft(_frame, next) || _frame.ContentEpoch != next.ContentEpoch ||
+                _frame.SourceFile != next.SourceFile || _frame.SourceLine != next.SourceLine ||
+                _frame.FunctionName != next.FunctionName || FreeAnswer(_frame) != FreeAnswer(next))
+            {
+                if (_answer.HasImeText()) _answer.CancelIme();
+                _answer.Clear();
+            }
             // Present still holds the previous displayed wait here, before rebinding the card.
             // Manual and automatic display advances use identical evidence for
             // presentation. The successor never inherits automatic input authority.
@@ -285,9 +340,11 @@ public partial class NextWorkbench
                 DescribeChoiceResult("结果尚未确认");
                 return;
             }
+            _answeredPrompt = ReferenceEquals(_question, before);
             if (receipt.Outcome != "handled" || receipt.Progress != "next-wait")
             {
-                DescribeChoiceResult(receipt.Outcome == "handled" ? "仍在此步" : "未能选择，请重新选择");
+                DescribeChoiceResult(receipt.Outcome == "handled" ? "仍在此步" :
+                    FreeAnswer(before) ? "未能提交，请检查答案" : "未能选择，请重新选择");
                 return;
             }
             if (IsNativeConfirmation(before)) return;
