@@ -554,6 +554,16 @@ public partial class NextWorkbench
                 }
                 if (frame.FunctionName == "ASK_CHOICES")
                     title = AskChoiceCaption(frame, choice, title, out active);
+                if (_shop && choice.Source is { } printed && IsInventoryPacket(choice))
+                    title = (printed.File, printed.Function, printed.Line, choice.Value, title) switch {
+                        ("N01-415.ir39", "SHOW_SHOP", 123, "400", "OPTION") => "设置",
+                        ("N01-415.ir39", "SHOW_SHOP", 134, "200", "SAVE") => "保存",
+                        ("N01-415.ir39", "SHOW_SHOP", 135, "300", "LOAD") => "读取",
+                        ("N01-415.ir39", "SHOW_SHOP", 138, "500", "UPDATE") => "更新",
+                        ("N01-415.ir39", "SHOW_SHOP", 141, "501", "单独口上UPDATE") => "单独更新口上",
+                        ("N01-1246.ir39", "SHOWKOJOSHOPBUTTON", 1403, "800", "口上切り替え") => "切换口上",
+                        _ => title
+                    };
                 if (_shop && ReferenceEquals(_owner._scrollWait, frame) &&
                     _owner._shopTitles.TryGetValue(index, out string? shopTitle)) title = shopTitle;
                 (switched, title) = ProjectChoiceSwitch(frame, index, title, switchContext);

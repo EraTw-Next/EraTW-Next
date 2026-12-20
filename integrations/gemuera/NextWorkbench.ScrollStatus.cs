@@ -23,7 +23,7 @@ public partial class NextWorkbench
         // Card history and the current decision's playback lock have different lifetimes.
         private bool _noticeHadQuestion, _noticeAsked, _noticeSealed, _hasNoticePage, _readingNotice, _noticeFollow = true;
         private string _noticePages = "", _segmentText = "", _noticePhase = "hidden";
-        private double _noticeShown, _noticeTail, _noticeReadTime;
+        private double _noticeTail;
         private Button _latestNotice = null!, _resumeNotice = null!, _pastNotice = null!, _closeNotice = null!;
         private int _promptParagraph, _noticeEnters, _noticeExits;
 
@@ -189,7 +189,7 @@ public partial class NextWorkbench
             _settingsKey.Name = "BetaSettingsKey";
         }
 
-        private static long? ReadMetric(NativeFrame frame, string key)
+        internal static long? ReadMetric(NativeFrame frame, string key)
         {
             // Watch profiles may name the same native MONEY:0 cell differently.
             if (key == "money" && frame.World is { } world)
@@ -302,9 +302,14 @@ public partial class NextWorkbench
             bool scene = inWorld && !AtlasMenu(frame) && !IsNativeConfirmation(frame) &&
                 place is { Area: >= 0, Room: >= 0 } &&
                 _owner.MediaSceneKey == FormattableString.Invariant($"{place.Area}:{place.Room}");
-            _scenePicker.Position = new Vector2(220 + length, 0);
+            string? weekday = ReferenceEquals(_owner._scrollWait, frame) ? _owner._shopWeekday : null;
+            int extra = weekday is null ? 0 : 48;
+            _day.Size = new Vector2(75 + extra, 42);
+            _weather.Position = new Vector2(164 + extra, 0);
+            _mapKey.Position = new Vector2(220 + extra, 0);
+            _scenePicker.Position = new Vector2(220 + extra + length, 0);
             _scenePicker.Visible = scene;
-            _locPanel.Size = _locDeco.Size = new Vector2(220 + length + (scene ? _scenePicker.Size.X : 0), 42);
+            _locPanel.Size = _locDeco.Size = new Vector2(220 + extra + length + (scene ? _scenePicker.Size.X : 0), 42);
             if (scene)
             {
                 SyncScenePresets();
@@ -314,6 +319,7 @@ public partial class NextWorkbench
             _clock.Text = inWorld && place?.Time is long ticks ? $"{ticks / 60 % 24:00}:{ticks % 60:00}" : "—";
             string season = Get("season") switch { 1 => "春", 2 => "夏", 3 => "秋", 4 => "冬", _ => "" };
             _day.Text = inWorld && place?.Day is long d ? $"{season} 第{d}日" : "";
+            if (weekday is not null) _day.Text += "  " + weekday;
             _weather.Text = _playerState = _interaction = "";
             foreach (var key in _vitalText) { key.Visible = inWorld; key.Text = ""; }
             foreach (var bar in _vitalBars) bar.GetParent<Control>().Visible = inWorld;
@@ -1307,6 +1313,10 @@ public partial class NextWorkbench
                  played.Content == frame.ContentEpoch && played.Request >= frame.RequestId))
                 _displayWait = null;
             bool carry = continued && _hasNoticePage;
+            // Once the preceding report has faded into story reading, archive
+            // it before showing fresh content. Keep the decision lock separate.
+            if (carry && !redraw && (_noticePhase is "exit" or "hidden") &&
+                (question || toast && page.Length != 0)) carry = false;
             bool interaction = question && ReferenceEquals(frame, _owner._characterPrompt);
             bool present = carry || !interaction && question || toast && page.Length > 0;
             if (!toast && !question) page = "";
@@ -1369,7 +1379,6 @@ public partial class NextWorkbench
                 _noticePages = "";
                 _segmentId = _owner._noticeFirst;
                 _noticeEnters = _noticeExits = _noticePagesShown = 0;
-                _noticeShown = 0;
                 _latestNotice.Hide();
                 _noticeFollow = true;
                 _readingNotice = false;
@@ -1402,11 +1411,7 @@ public partial class NextWorkbench
             // No re-layout, visibility change, timer reset or scroll jump on
             // an intervening dialogue-only wait. Its ADV text remains independent.
             if (carry && !question && _question is null && previous == _segmentText) return;
-            if (!carry || previous != _segmentText)
-            {
-                _noticeTail = 0;
-                _noticeReadTime = System.Globalization.StringInfo.ParseCombiningCharacters(_segmentText).Length / 6.0;
-            }
+            if (!carry || previous != _segmentText) _noticeTail = 0;
             BindConfirmation(frame, interaction ? _owner._characterQuestion : _segmentText);
             if (question && !interaction)
             {
@@ -1491,10 +1496,18 @@ public partial class NextWorkbench
             double end = Math.Max(0, bar.MaxValue - bar.Page);
             if (_noticeFollow && bar.Value < end) bar.Value = _still ? end : Math.Min(end, bar.Value + dt * _autoPace);
             if (_readingNotice) return;
-            _noticeShown += dt;
-            if (!_noticeSealed || bar.Value + 1 < end || _noticePhase != "hold" || _pressedAnswer is not null) return;
+            // AVG reading can take over inside an ongoing action. Retire only
+            // the passive card, without sealing the action or advancing the wait.
+            bool story = !Menu && ReferenceEquals(_noticeFrame, _frame) &&
+                _frame.InputType is "EnterKey" or "AnyKey" && _original.Length > 0;
+            if ((!_noticeSealed && !story) || bar.Value + 1 < end || _noticePhase != "hold" ||
+                _pressedAnswer is not null)
+            {
+                _noticeTail = 0;
+                return;
+            }
             _noticeTail += dt;
-            if (_noticeTail < 3 || _noticeShown < _noticeReadTime) return;
+            if (_noticeTail < 1.5) return;
             ++_noticeExits;
             _noticePhase = "exit";
             _noticeTween = CreateTween();

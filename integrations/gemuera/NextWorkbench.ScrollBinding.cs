@@ -25,6 +25,7 @@ public partial class NextWorkbench
     private ScreenLine? _scrollLine;
     private readonly HashSet<int> _shopTools = [];
     private readonly Dictionary<int, string> _shopTitles = [];
+    private string? _shopWeekday;
     private (NativeEvent Entry, bool StartChoice)? _askEcho;
     private long _answeredSequence = -1;
     private int _askParagraph;
@@ -258,6 +259,7 @@ public partial class NextWorkbench
         bool shop = ScrollView.ShopMenu(frame);
         _shopTools.Clear();
         _shopTitles.Clear();
+        _shopWeekday = null;
         long? shopCall = null;
         long toolsAfter = 0;
         if (shop)
@@ -369,6 +371,21 @@ public partial class NextWorkbench
                 ShopDetail(line.Raw.Trim(), site, id, menu)) return tail;
             if (id == menu && site.Line != 38)
             {
+                if (site.Line == 28 && _shopWeekday is null &&
+                    row.Shape is { PlainText: true, IsLogicalLine: true, IsLineEnd: true, Reviewed: null, CommandRequest: null } &&
+                    frame.Region?.Current is { Room: not null, Day: long day } && frame.World?.CharacterCount > 0 &&
+                    ScrollView.ReadMetric(frame, "money") is long cash)
+                {
+                    // Only the printed weekday is new. Never infer it from the day counter.
+                    string amount = cash.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+                    var date = System.Text.RegularExpressions.Regex.Match(line.Raw,
+                        $@"\A\s*{day}日目\s*\(([日月火水木金土])\)\s*所持金\s*[:：]\s*[\\¥￥]\s*{amount}\s*\z");
+                    if (date.Success)
+                    {
+                        _shopWeekday = "周" + "日一二三四五六"["日月火水木金土".IndexOf(date.Groups[1].Value[0])];
+                        return tail;
+                    }
+                }
                 if (site.Line is 62 or 115) return tail;
                 return row.Shape is { PlainText: false, Reviewed: null, CommandRequest: null } &&
                     ShopControls(line.Raw, site.Line, toolsAfter > 0 && line.Sequence > toolsAfter) ? tail : null;
