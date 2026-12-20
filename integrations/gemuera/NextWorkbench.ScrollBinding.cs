@@ -341,7 +341,9 @@ public partial class NextWorkbench
                 if (call is long id && _noticeRoot is long root && SharedNoticeScope(root, id) is long scope)
                     _noticeRoot = scope;
                 else _noticeSystemPage = false;
-                if (line.MenuPreview is not null || actor || shape?.Reviewed is { ResultCommand: null })
+                if (line.MenuPreview is not null || actor || shape?.Reviewed is { ResultCommand: null } &&
+                    !(_reviewedDisplayStep is { Phase: NativeDisplayContinuation.Report.NarratedActivity } activity &&
+                      ReferenceEquals(activity.Frame, frame) && activity.OutputOwner == call))
                     _returnsWithOutput = _noticeSystemPage = false;
                 notices.Add((ScrollView.TrialDecoration(notice) ?? ScrollText(notice), shape, meter));
                 if (question && line.Function == frame.FunctionName && line.MenuPreview is null)

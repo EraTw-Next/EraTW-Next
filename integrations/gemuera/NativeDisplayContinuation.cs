@@ -10,7 +10,7 @@ namespace EraTW.Next.GEmuera;
 internal static class NativeDisplayContinuation
 {
     private const string Pack = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
-    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry, SystemReport }
+    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry, SystemReport, NarratedActivity }
     internal sealed record Step(NativeFrame Frame, NativeFrame Previous, long ParentForSuccessor, NativeSource? Successor,
         NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0,
         long EchoSequence = -1);
@@ -20,13 +20,16 @@ internal static class NativeDisplayContinuation
     // shape is independent of which helper returned before the report.
     private static readonly (NativeSource Definition, int Blank, NativeSource Print) MorningReport =
         (new("N01-436.ir39", 12, "EVENTTRAIN"), 287, new("N01-436.ir39", 298, "EVENTTRAIN"));
+    private static readonly NativeSource Today = new("N01-191.ir39", 185, "TODAYS_CHARISMA");
+    private static readonly NativeSource TodayPrint = Today with { Line = 195 };
+    private static readonly NativeSource Morning = new("N01-436.ir39", 457, "GOODMORNING");
     private static readonly Rule[] Rules =
     [
         new(new("N01-374.ir39", 192, "NEWGAME_VERUP"), new("N01-374.ir39", 184, "NEWGAME_VERUP"),
             new("N01-374.ir39", 189, "NEWGAME_VERUP"), new("N01-425.ir39", 8, "EVENTFIRST"),
             [191, 192], new("N01-215.ir39", 1097, "ASK_YN"), new("N01-215.ir39", 1088, "ASK_YN"), true),
         new(new("N01-191.ir39", 357, "SHOW_CHARISMA"), new("N01-191.ir39", 335, "SHOW_CHARISMA"),
-            new("N01-191.ir39", 195, "TODAYS_CHARISMA"), new("N01-191.ir39", 185, "TODAYS_CHARISMA"),
+            TodayPrint, Today,
             [355, 356, 357], MorningReport.Print, MorningReport.Definition, false)
     ];
 
@@ -94,40 +97,73 @@ internal static class NativeDisplayContinuation
         target.File == part.Source.File && target.Function == part.Source.Function &&
         target.DefinitionLine == part.Source.DefinitionLine;
 
-    // The shared activity printer describes the participants. Its unnamed
-    // command route is eligible only when the actual dispatcher, dynamically
-    // selected MESSAGE_COM and the entire printed span agree. No speaker is
-    // inferred. The ordinary Report.Result player-choice gate still applies.
+    // The resolver may call an author wrapper before TRAIN_MESSAGE. Bind
+    // the nearest real dispatcher, never a sibling under the same root.
+    private static bool CommandDispatcher(NativePresentationInvocation train, long root,
+        KojoSource selected, Func<long, NativePresentationInvocation?> lookup)
+    {
+        var current = train;
+        while (current.ParentId is long id && id < current.Id && id > root &&
+            lookup(id) is { Entry: { } entry } parent)
+        {
+            if (entry.Function == "KOJO_MESSAGE_SEND")
+                return entry.File == selected.File && entry.Line == selected.DefinitionLine;
+            current = parent;
+        }
+        return false;
+    }
+
+    // Bind the actual dynamically selected command formatter, not a name
+    // prefix. A direct print must belong to that very invocation. A nested
+    // helper still needs independently reviewed output provenance.
     private static bool GenericActionResult(NativeEvent row, RegionAction action, string submitted,
         NativePresentationInvocation wait, long root, Func<long, NativePresentationInvocation?> lookup)
     {
         if (action.After is null || action.Function != "COM" + submitted ||
             wait.Entry is not { File: "N01-1220.ir39", Function: "TRAIN_MESSAGE", Line: 2 } ||
-            wait.ParentId is not long dispatch || lookup(dispatch) is not { ParentId: long stage,
-                Entry: { Function: "KOJO_MESSAGE_SEND" } dispatcher } || stage != root ||
-            row.PresentationCall is not { } writer || lookup(writer.Id) is not { ParentId: long message,
-                Entry: { File: "N01-365.ir39", Function: "自由行動内容_5", Line: 26 } } ||
-            lookup(message) is not { ParentId: long train, Entry: { File: "N01-1221.ir39", Line: > 0 } handler } ||
-            train != wait.Id || handler.Function != "MESSAGE_" + action.Function ||
-            row.Source?.Line != 87 || row.Line?.Reviewed is not null ||
+            row.PresentationCall is not { } writer || lookup(writer.Id) is not { ParentId: long caller,
+                Entry: { Line: > 0 } printer } || row.Line?.Reviewed is not null ||
             row.Kojo is not { Phase: "display", Boundary: "append", Event: "COMMAND", EventNumber: -1,
                 Route: "native-generic", Author: { Result: 1 } resolver, ParentCallId: long parent } trace ||
-            trace.CommandRequestId != action.RequestId || !string.IsNullOrEmpty(resolver.DisplayName) ||
-            parent <= resolver.CallId || parent >= trace.CallId ||
-            row.KojoSpans is not { IsDefaultOrEmpty: false } spans) return false;
+            trace.CommandRequestId != action.RequestId || parent <= resolver.CallId || parent >= trace.CallId ||
+            CommandLine(row) is not { } part || part.Author != resolver || part.RootId != trace.RootId ||
+            part.CallId != trace.CallId || part.Epoch != trace.Epoch || trace.Source.Revision != Pack ||
+            trace.Source.File != printer.File || trace.Source.Function != printer.Function ||
+            trace.Source.DefinitionLine != printer.Line || trace.Source.Line != row.Source?.Line ||
+            part.SelectedBranch is not { } branch || branch.DispatcherId != trace.RootId ||
+            !CommandDispatcher(wait, root, branch.Dispatcher, lookup))
+            return false;
+
+        string handler = "MESSAGE_" + action.Function;
+        if (caller == wait.Id)
+            return printer.Function == handler && trace.Source.Line > printer.Line &&
+                trace.Disposition is "unknown" or "original";
+        return printer is { File: "N01-365.ir39", Function: "自由行動内容_5", Line: 26 } &&
+            row.Source?.Line == 87 && string.IsNullOrEmpty(resolver.DisplayName) &&
+            lookup(caller) is { ParentId: long train, Entry: { File: "N01-1221.ir39", Line: > 0 } entry } &&
+            train == wait.Id && entry.Function == handler;
+    }
+
+    // A reviewed result may have multiple physical sentences. Only the
+    // producer's explicit command-output spans may extend that exact dispatch.
+    // A new writer, actor, answer or unclassified substring ends the proof.
+    private static KojoContext? CommandLine(NativeEvent row, KojoContext? anchor = null)
+    {
+        if (row.KojoSpans is not { IsDefaultOrEmpty: false } spans) return null;
+        var first = anchor ?? spans[0].Context;
         int offset = 0;
         foreach (var span in spans)
         {
             var part = span.Context;
             if (span.Start != offset || span.Length <= 0 || span.Length > row.Text.Length - offset ||
-                !GenericCommand(part) || part.Answer is not null || part.Author != resolver ||
-                part.RootId != trace.RootId || part.CallId != trace.CallId || part.Source != trace.Source ||
-                part.SelectedBranch is not { } branch || branch.DispatcherId != trace.RootId ||
-                branch.Dispatcher.File != dispatcher.File || branch.Dispatcher.DefinitionLine != dispatcher.Line)
-                return false;
+                !GenericCommand(part) || part.Answer is not null || part.Voice.CharacterNumber is not null ||
+                part.Disposition is not ("unknown" or "original") || part.RootId != first.RootId ||
+                part.CallId != first.CallId || part.Author != first.Author || part.SelectedBranch != first.SelectedBranch ||
+                part.CommandRequestId != first.CommandRequestId || part.Epoch != first.Epoch ||
+                anchor is not null && part.Voice != KojoVoice.Command) return null;
             offset += span.Length;
         }
-        return offset == row.Text.Length;
+        return offset == row.Text.Length ? first : null;
     }
 
     // Prove the current no-value pause at creation. A callback can return
@@ -154,6 +190,86 @@ internal static class NativeDisplayContinuation
             if (e.Kind == "append" && !string.IsNullOrWhiteSpace(e.Text)) writer = e.PresentationCall?.Id;
         }
         return writer == barrier.LastWriter;
+    }
+
+    // A morning bulletin can contain any number of withdrawn movement
+    // indicators. Only the two just-printed rows of one invocation are
+    // retractable. Do not allow a removal to reach a previous paragraph.
+    private static bool MorningBulletin(NativePresentationInvocation wait, long root, long load,
+        IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (wait.Entry != Today || wait.ParentId is not long morning ||
+            lookup(morning) is not { ParentId: long eventId } owner || owner.Entry != Morning ||
+            eventId != root || lookup(root)?.Entry != MorningReport.Definition) return false;
+        int retained = 0, temporary = 0;
+        long movement = 0;
+        foreach (var row in rows)
+        {
+            if (row.Kind == "remove")
+            {
+                if (temporary != 2 || row.Count != 2 || row.Kojo is not null ||
+                    row.Source is not { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 89 })
+                    return false;
+                temporary = 0;
+                continue;
+            }
+            if (row.Kind != "append" || row.Source is not { } site || row.Kojo is not null ||
+                row.KojoSpans is { IsDefaultOrEmpty: false } || row.Line is not { PlainText: true, Reviewed: null } ||
+                row.PresentationCall is not { } call || call.LoadEpoch != load) return false;
+            bool empty = string.IsNullOrWhiteSpace(row.Text);
+            if (retained == 0 && site is { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 9 })
+            {
+                if (temporary == 0 && empty && lookup(call.Id)?.Entry == (site with { Line = 7 }) &&
+                    ExecutionRoot(call.Id, lookup) == root) movement = call.Id;
+                else if (temporary != 1 || empty || call.Id != movement) return false;
+                ++temporary;
+                continue;
+            }
+            if (temporary != 0) return false;
+            if (empty && ReferenceEquals(row, rows[0]) && ExecutionRoot(call.Id, lookup) == root) continue;
+            if (empty) return false;
+            if (retained < 2 && call.Id == morning && site == (Morning with { Line = retained == 0 ? 563 : 579 }))
+                ++retained;
+            else if (retained >= 2 && call.Id == wait.Id && site == TodayPrint) ++retained;
+            else return false;
+        }
+        return temporary == 0 && retained >= 3;
+    }
+
+    // The movement indicator belongs to the enclosing execution. The
+    // suspended writer itself must have printed only reviewed narration.
+    private static bool NarratedActivity(NativePresentationInvocation wait, long root, NativeFrame frame,
+        IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (rows.Count < 3 || lookup(root)?.Entry?.Function != "SHOW_STATUS" ||
+            wait.Entry is not { } writer || writer.Function != frame.FunctionName || writer.File != frame.SourceFile ||
+            rows[0].PresentationCall is not { } movement || !InScope(wait.Id, movement.Id, lookup) ||
+            lookup(movement.Id)?.Entry != new NativeSource("N01-258.ir39", 7, "CHARA_MOVEMENT")) return false;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.Kind != "append" || row.PresentationCall is not { } call || call.LoadEpoch != frame.LoadEpoch ||
+                row.Line is not { PlainText: true } line || row.Source is not { } at ||
+                string.IsNullOrWhiteSpace(row.Text) != (i == 0)) return false;
+            if (i < 2)
+            {
+                if (call.Id != movement.Id || at is not { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 9 } ||
+                    line.Reviewed is not null || row.Kojo is not null || row.KojoSpans is { IsDefaultOrEmpty: false })
+                    return false;
+                continue;
+            }
+            // ReviewedLine binds an original, whole-line narrator statement
+            // when ResultCommand is null. A target never identifies a speaker.
+            if (call.Id != wait.Id || row.Kojo is not null ||
+                line.Reviewed is not { ResultCommand: null, Statement: { Revision: Pack } print } ||
+                print.File != writer.File || print.Function != writer.Function || print.DefinitionLine != writer.Line ||
+                at.File != print.File || at.Function != print.Function || at.Line != print.Line ||
+                row.KojoSpans is { IsDefaultOrEmpty: false } spans && spans.Any(s =>
+                    s.Context is not { Disposition: "original", Voice.Kind: "narrator", Voice.CharacterNumber: null,
+                        Answer: null, ResultCommand: null, SelectedBranch: null } ||
+                    s.Context.Source != print || s.Context.Epoch != frame.ContentEpoch)) return false;
+        }
+        return true;
     }
 
     // Origin never classifies prose. Check the full page against the actual
@@ -207,6 +323,7 @@ internal static class NativeDisplayContinuation
         if (!opening && !Continues(prior, frame)) return Report.None;
 
         bool seen = false, heading = false;
+        KojoContext? resultAnchor = null;
         int transient = 0;
         long? title = null;
         foreach (var e in rows)
@@ -247,7 +364,10 @@ internal static class NativeDisplayContinuation
                     s.Context.Epoch != frame.ContentEpoch || s.Context.CommandRequestId != action?.RequestId ||
                     s.Context.Source.Revision != Pack || s.Context.Source.File != site.File ||
                     s.Context.Source.Function != site.Function || s.Context.Source.DefinitionLine != origin.Line ||
-                    s.Context.Source.Line != site.Line))
+                    // A physical line can flush several earlier prints of this
+                    // invocation. Only CommandLine may admit a buffered result.
+                    s.Context.Source.Line != site.Line && (e.Line?.Reviewed is not null ||
+                        call.Id == wait.Id || s.Context.Source.Line <= origin.Line)))
                 return Report.None;
             if (phase == Report.Result && call.Id == wait.Id &&
                 (site == barrier.Site && string.IsNullOrWhiteSpace(e.Text) ||
@@ -270,9 +390,12 @@ internal static class NativeDisplayContinuation
                         heading = true;
                         continue;
                     }
+                    if (resultAnchor is not null && call.Id == outputOwner && e.Line.Reviewed is null &&
+                        CommandLine(e, resultAnchor) is not null) break;
                     if (opening && heading && !seen && action is not null && ack.Value is { } value &&
                         GenericActionResult(e, action, value, wait, root, lookup))
                     {
+                        resultAnchor = CommandLine(e);
                         outputOwner = call.Id;
                         break;
                     }
@@ -282,6 +405,7 @@ internal static class NativeDisplayContinuation
                         action?.Function != "COM" + number.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
                         opening && number.ToString(System.Globalization.CultureInfo.InvariantCulture) != ack.Value)
                         return Report.None;
+                    resultAnchor = CommandLine(e);
                     outputOwner = call.Id;
                     break;
                 case Report.Settlement:
@@ -375,6 +499,12 @@ internal static class NativeDisplayContinuation
             invocation(call.Id) is not { } current) return null;
         if (ExecutionRoot(call.Id, invocation) is long root)
         {
+            if (barrier.Site is not null && barrier.LastWriter == call.Id && Continues(previous, frame) &&
+                NarratedActivity(current, root, frame, between, invocation))
+                return new(frame, previous, root, null, null, false, Report.NarratedActivity, call.Id);
+            if (barrier.Site == TodayPrint && frame.Region?.Action is null && Continues(previous, frame) &&
+                MorningBulletin(current, root, frame.LoadEpoch, between, invocation))
+                return new(frame, previous, root, null, null, false, Report.SystemReport, call.Id);
             if (StartsDisplayStage(previousState, frame, current, barrier, between, invocation))
                 return new(frame, previous, root, null, null, false, Report.StageEntry, call.Id, between[0].Sequence);
             var phase = ReviewReport(previousState, frame, current, root, barrier, between, invocation, out long owner);
@@ -408,7 +538,7 @@ internal static class NativeDisplayContinuation
             {
                 if (before.Id != parentId || parent.ParentId is not { } morningId ||
                     invocation(morningId) is not { ParentId: { } trainId } morning ||
-                    morning.Entry != new NativeSource("N01-436.ir39", 457, "GOODMORNING") ||
+                    morning.Entry != Morning ||
                     invocation(trainId)?.Entry != rule.SuccessorDefinition) return null;
                 successorParent = trainId;
             }
