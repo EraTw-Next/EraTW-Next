@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using EraTW.Next.GEmuera;
 using Godot;
@@ -8,7 +9,7 @@ public partial class NextWorkbench
 {
     private ScrollView? _scroll;
     private NativeFrame? _boundScroll, _scrollWait;
-    private long _scrollThrough, _scrollStart;
+    private long _scrollThrough, _scrollStart, _scrollNoticeStart;
     private string _scrollText = "", _scrollNotice = "";
 
     // Only authored speech and interaction sources belong on the dialogue paper.
@@ -22,6 +23,9 @@ public partial class NextWorkbench
 
     private static bool MapOutput(string? source) => source is "GETMAP" or "DRAW_MAP" or "DRAW_COLOREDMAP";
     private ScreenLine? _scrollLine;
+    private NativeEvent? _askEcho;
+    private long _answeredSequence = -1;
+    private int _askParagraph;
 
     private void BuildScrollView()
     {
@@ -51,44 +55,162 @@ public partial class NextWorkbench
         return text.Trim();
     }
 
+    private NativeEvent? _displayEvidenceState;
+    private NativeDisplayContinuation.Step? _reviewedDisplayStep;
+    // Retain provenance only for the projected interval. The native screen
+    // remains authoritative for remove/trim/clear and the order of surviving rows.
+    private readonly Dictionary<long, (long? Call, NativeLineShape? Shape)> _noticeLines = new();
+    private long? _noticeRoot;
+    private long _noticeFirst;
+    private bool _noticeOwned;
+    private readonly Dictionary<long, NativePresentationInvocation> _displayInvocations = new();
+    private readonly List<NativeEvent> _displayInterval = new(32);
+    private Guid _displayEvidenceSession;
+    private long _displayEvidenceLoad = -1;
+    private bool _displayIntervalOverflow;
+
+    private NativePresentationInvocation? DisplayInvocation(long id) => _displayInvocations.GetValueOrDefault(id);
+
+    private void ObserveDisplayEvidence(NativeEvent entry)
+    {
+        if (entry.SessionId != _displayEvidenceSession || entry.Kind == "begin" ||
+            entry.PresentationCall is { } epoch && epoch.LoadEpoch != _displayEvidenceLoad)
+        {
+            _displayEvidenceSession = entry.SessionId;
+            _displayEvidenceLoad = entry.PresentationCall?.LoadEpoch ?? -1;
+            _displayInvocations.Clear();
+            _displayInterval.Clear();
+            _displayIntervalOverflow = false;
+            _displayEvidenceState = null;
+            _reviewedDisplayStep = null;
+            _noticeLines.Clear();
+        }
+        if (entry.PresentationCall?.NewInvocations is { } scopes)
+        {
+            // Only declaration metadata. An evicted ancestor makes a future
+            // review incomplete, never grants permission or rereads history.
+            if (_displayInvocations.Count >= 4096) _displayInvocations.Clear();
+            foreach (var scope in scopes) _displayInvocations[scope.Id] = scope;
+        }
+        if (entry.Kind == "append")
+        {
+            long? owner = entry.PresentationCall is { } call &&
+                entry.KojoSpans is not { IsDefaultOrEmpty: false } && entry.MenuBreaks is null &&
+                entry.Source is { Line: > 0 } source && DisplayInvocation(call.Id)?.Entry is { } origin &&
+                origin.File == source.File && origin.Function == source.Function ? call.Id : null;
+            if (entry.Sequence > _scrollNoticeStart) _noticeLines[entry.Sequence] = (owner, entry.Line);
+        }
+        if (entry.State is { RequestId: >= 0 })
+        {
+            _reviewedDisplayStep = !_displayIntervalOverflow && _displayEvidenceState is { } prior
+                ? NativeDisplayContinuation.ReviewedStep(prior, entry, _displayInterval, DisplayInvocation) : null;
+            _displayEvidenceState = entry;
+            _displayInterval.Clear();
+            _displayIntervalOverflow = false;
+        }
+        else if (_displayEvidenceState is not null)
+        {
+            if (_displayInterval.Count < 32) _displayInterval.Add(entry);
+            else _displayIntervalOverflow = true;
+        }
+    }
+
     private void ObserveScrollPrint(NativeEvent entry)
     {
         if (_scroll is null) return;
+        ObserveDisplayEvidence(entry);
         if (entry.Kind is "begin" or "clear")
         {
+            _noticeLines.Clear();
+            _askEcho = null;
+            _answeredSequence = -1;
             _scrollWait = null; _scrollLine = null; _scrollText = _scrollNotice = "";
-            _scrollStart = _scrollThrough = entry.Sequence;
+            _scrollStart = _scrollThrough = _scrollNoticeStart = entry.Sequence;
         }
+        // Only the append immediately following this exact input-int can be
+        // its echo. Wait for the following receipt before omitting even that line.
+        if (entry is { Kind: "append", Source: { } site } && entry.Sequence == _scrollThrough + 1 &&
+            entry.MenuBreaks is not { IsDefaultOrEmpty: false } && entry.KojoSpans is not { IsDefaultOrEmpty: false } &&
+            _scrollWait is { } wait && entry.SessionId == wait.SessionId && ScrollView.IsAskMenu(wait) &&
+            site == new NativeSource(wait.SourceFile, wait.SourceLine, wait.FunctionName))
+            _askEcho = entry;
         if (entry.State is not { RequestId: >= 0 } frame || !MountedScroll(frame)) return;
+        long echo = _askEcho is { } printed && _scrollWait is { } before &&
+            printed.Sequence == _scrollThrough + 1 && _scroll.MatchesAskEcho(before, frame, printed.Text)
+            ? printed.Sequence : -1;
+        _askEcho = null;
         bool same = (NativeDecision.KeepsTextDraft(_scrollWait, frame) || NativeDecision.KeepsChoicePage(_scrollWait, frame)) &&
             _scrollWait?.ContentEpoch == frame.ContentEpoch;
         if (!same) _scrollStart = _scrollThrough;
+        if (!same || echo >= 0) _answeredSequence = echo;
+        bool question = ScrollView.IsNativeConfirmation(frame);
+        if (question || frame.InputType is "EnterKey" or "AnyKey")
+        {
+            if (!same || _scrollWait?.RequestId != frame.RequestId) _scrollNoticeStart = _scrollThrough;
+        }
+        else _scrollNoticeStart = _scrollStart;
+        foreach (long sequence in _noticeLines.Keys.Where(id => id <= _scrollNoticeStart).ToArray())
+            _noticeLines.Remove(sequence);
+        _noticeRoot = NativeDisplayContinuation.NoticeRoot(entry, question, DisplayInvocation);
+        _noticeOwned = _noticeRoot.HasValue;
+        _noticeFirst = entry.Sequence;
         _scrollThrough = entry.Sequence;
         _scrollWait = frame;
         _scrollLine = null;
-        bool home = HomeMenu(frame);
+        bool atlas = AtlasMenu(frame);
+        NativeChoice[] mapControls = atlas ? frame.Choices.Where(c => HomeChoice(frame, c) ||
+            TravelRow(frame, c) is not null || frame.FunctionName == "SKIP_MOVE" &&
+            c.Source is { } source && source.Function == frame.FunctionName && source.File == frame.SourceFile).ToArray() : [];
+        // Only strip a complete row of displayed controls. A matching prefix may
+        // also introduce a refusal or a description printed by the same script.
+        bool MenuCopy(string text)
+        {
+            if (text.All(ch => char.IsWhiteSpace(ch) || "─━═=-".Contains(ch))) return true;
+            if (text.All(char.IsAsciiDigit) && mapControls.Any(c => c.Value == text)) return true;
+            while (text.Length > 0)
+            {
+                string? prefix = null;
+                foreach (var choice in mapControls)
+                {
+                    string label = choice.Label.Trim();
+                    if (label.Length > (prefix?.Length ?? 0) && text.StartsWith(label, StringComparison.Ordinal))
+                        prefix = label;
+                }
+                if (prefix is null) return false;
+                text = text[prefix.Length..].TrimStart();
+            }
+            return true;
+        }
         var lines = new System.Collections.Generic.List<string>();
-        var notices = new System.Collections.Generic.List<string>();
+        var notices = new List<(string Text, NativeLineShape? Shape)>();
+        bool ask = ScrollView.IsAskMenu(frame);
+        int promptFromEnd = 0;
         // Walk the already mutated screen, not the append log: removed and trimmed
         // lines cannot leak into a later question. Button rows have their own UI.
         for (var node = _screen.Last; node is not null && node.Value.Sequence > _scrollStart; node = node.Previous)
         {
             var line = node.Value;
-            if (MapOutput(line.Function)) continue;
+            if (line.Sequence == _answeredSequence || MapOutput(line.Function)) continue;
             string text = ScrollText(line.Raw);
-            if (text.Length == 0 || frame.Choices.Any(c => c.Label.Trim() == text)) continue;
+            if (text.Length == 0 || !atlas && frame.Choices.Any(c => c.Label.Trim() == text)) continue;
             if (text.Length > 8 && text.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch))) continue;
+            if (atlas && line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
+                (line.Function == frame.FunctionName || line.MenuPreview is not null) && MenuCopy(text)) continue;
             if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) && !StorySource(line.Function)))
             {
-                // The home atlas owns these controls. Keep descriptive lines for its
-                // details view, without changing the original screen or journal.
-                if (home && (line.MenuPreview is not null ||
-                    text.All(ch => char.IsWhiteSpace(ch) || char.IsAsciiDigit(ch) || "─━═=-".Contains(ch)) ||
-                    frame.FunctionName == "SET_MAINHOME" &&
-                    frame.Choices.Any(c => HomeChoice(frame, c) && text.StartsWith($"[{c.Value}]", StringComparison.Ordinal))))
-                    continue;
+                if (ask && line.Function == frame.FunctionName && line.MenuPreview is not null &&
+                    line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
+                    line.MenuPreview.Split(" · ", StringSplitOptions.TrimEntries)
+                        .SequenceEqual(frame.Choices.Select(c => c.Label.Trim()))) continue;
                 string notice = line.MenuPreview ?? line.Raw;
-                notices.Add(ScrollView.TrialDecoration(notice) ?? ScrollText(notice));
+                if (line.Sequence <= _scrollNoticeStart) continue;
+                _noticeFirst = line.Sequence;
+                var (call, shape) = _noticeLines.GetValueOrDefault(line.Sequence);
+                if (call is not long id || _noticeRoot is not long root ||
+                    !NativeDisplayContinuation.InScope(id, root, DisplayInvocation)) _noticeOwned = false;
+                notices.Add((ScrollView.TrialDecoration(notice) ?? ScrollText(notice), shape));
+                if (question && line.Function == frame.FunctionName && line.MenuPreview is null)
+                    promptFromEnd = notices.Count;
                 continue;
             }
             if (lines.Count == 0) _scrollLine = line;
@@ -98,8 +220,22 @@ public partial class NextWorkbench
         lines.Reverse();
         _scrollText = string.Join("\n", lines);
         notices.Reverse();
-        _scrollNotice = string.Join("\n", notices);
-
+        var page = new System.Text.StringBuilder();
+        _askParagraph = 0;
+        int paragraph = 0;
+        for (int i = 0; i < notices.Count; ++i)
+        {
+            var row = notices[i];
+            if (i > 0 && !(row.Shape is { IsLogicalLine: false } && notices[i - 1].Shape is { IsLineEnd: false }))
+            {
+                page.Append('\n');
+                paragraph++;
+            }
+            if (i == notices.Count - promptFromEnd) _askParagraph = paragraph;
+            page.Append(row.Text);
+            paragraph += row.Text.Count(c => c == '\n');
+        }
+        _scrollNotice = page.ToString();
     }
 
     private bool ScrollSafe(NativeFrame f) => MountedScroll(f) && !NativeSurfaceActive && !Exploring && !ReadingHistory &&
@@ -125,7 +261,7 @@ public partial class NextWorkbench
                 bool reading = f.InputType is "EnterKey" or "AnyKey";
                 string speaker = reading && _scrollLine is { } line ? LiveSpeakerName(line) ?? "" : "";
                 ui.Present(f, !reading, speaker, _scrollText);
-                if (HomeMenu(f) || TravelReady(f)) ui.BindAtlas(f, true);
+                if (AtlasMenu(f)) ui.BindAtlas(f, HomeMenu(f) || TravelReady(f));
             }
         }
         else if (ui.Visible && !NativeSurfaceActive && !Exploring && !EditingPalette && !_closing &&
@@ -149,16 +285,23 @@ public partial class NextWorkbench
         }
     }
 
-    private void DispatchScroll(NativeFrame frame, NativeChoice? selected)
+    private void DispatchScroll(NativeFrame frame, NativeChoice? selected, bool confirmation = false)
     {
-        if (!ReferenceEquals(frame, _shown) || !ScrollReady()) return;
+        if (!ReferenceEquals(frame, _shown) || !ScrollReady() ||
+            ScrollView.IsNativeConfirmation(frame) != confirmation) return;
         if (selected is null)
         {
             if (frame.InputType is not ("EnterKey" or "AnyKey") || frame.Choices.Length != 0) return;
         }
-        else if (!_scroll!.Menu || !frame.Choices.Any(c => ReferenceEquals(c, selected)) ||
-            !ScrollOptionAllowed(frame, selected)) return;
-        if (Submit(frame, selected?.Value ?? "")) _scroll!.LeaveScrollWait();
+        else if (AtlasMenu(frame) || !_scroll!.Menu || !frame.Choices.Any(c => ReferenceEquals(c, selected)) ||
+            !ScrollOptionAllowed(frame, selected))
+        {
+            _scroll!.ShowBetaMessage("当前不能选择此项，请重新选择。");
+            return;
+        }
+        if (selected is not null || frame.Region?.Movement?.Progress == "in-progress")
+            _scroll!.SubmitChoice(frame, selected?.Value ?? "", command: selected);
+        else if (Submit(frame, "")) _scroll!.LeaveScrollWait();
     }
 
     private static bool ScrollOptionAllowed(NativeFrame frame, NativeChoice choice) =>
@@ -172,6 +315,9 @@ public partial class NextWorkbench
         if (frame.FunctionName is "COM400" or "COM604" or "OTHERREGIONS" or "SKIP_MOVE" &&
             frame.Choices.Count(c => c.Value == value) != 1) return false;
         var region = frame.Region!;
+        if (frame is { FunctionName: "COM400", InputType: "StrValue" } && region.MapMode == "LOCAL" &&
+            long.TryParse(value, out var room) && room > 0 && region.Tiles.Any(t => t.Area == region.Current?.Area &&
+                t.Room == room && RoomDenied(region,t))) return false;
         foreach (var candidate in region.Candidates.Where(c => c.Value == value))
         {
             if (candidate.Availability == "gate-denied") return false;

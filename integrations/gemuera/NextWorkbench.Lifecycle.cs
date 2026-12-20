@@ -58,6 +58,9 @@ public partial class NextWorkbench
         ApplyNativeInputOwner();
         try
         {
+            // No new preset checks can start while closing. Finish their native
+            // image decoding before Godot tears down its runtime.
+            await DrainMediaPresetChecksAsync();
             await _nativeMain.NextStopAsync();
             // Quit is deferred until the iteration ends. Stop the owner before
             // releasing its cursor; _ExitTree may safely run afterward.

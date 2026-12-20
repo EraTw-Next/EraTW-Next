@@ -21,6 +21,45 @@ public partial class NextWorkbench
         return reply.Task;
     }
 
+    private TrialInteractionTiming? _trialTiming;
+    private Button? _trialTimingButton;
+    private Callable? _trialTimingDraw;
+
+    private void TrialTimingPointer(InputEvent input)
+    {
+        if (_trialTiming is not { } sample || _trialTimingButton is not { } button ||
+            _shown is not { } shown || !sample.Matches(shown) ||
+            !ScrollReady() || !button.IsVisibleInTree() || button.Disabled || !GetWindow().HasFocus() ||
+            input is not InputEventMouseButton { ButtonIndex: MouseButton.Left } mouse) return;
+        sample.Pointer(mouse.Pressed, new Rect2(Vector2.Zero, button.Size).HasPoint(mouse.Position));
+    }
+
+    private void StopTrialTiming()
+    {
+        _trialTiming?.Stop();
+        if (_trialTimingButton is { } button && GodotObject.IsInstanceValid(button))
+            button.GuiInput -= TrialTimingPointer;
+        _trialTimingButton = null;
+        if (_trialTimingDraw is { } callback)
+            RenderingServer.Singleton.Disconnect(RenderingServer.SignalName.FramePostDraw, callback);
+        _trialTimingDraw = null;
+    }
+
+    private void ObserveTrialTimingDraw()
+    {
+        if (_trialTiming is not { } sample) return;
+        if (sample.Expired || _closing || _transitioning || !GetWindow().HasFocus())
+        {
+            StopTrialTiming();
+            return;
+        }
+
+        if (_shown is { } shown && ScrollReady() && _scroll is { BetaBlocked: false, BetaLayerVisible: false } &&
+            NextBridge.Latest is { } live && live.RequestId == shown.RequestId && live.Revision == shown.Revision &&
+            sample.Rendered(shown))
+            StopTrialTiming();
+    }
+
     private async Task<object> TrialAcceptanceOnUi(JsonElement command)
     {
         string? action = command.GetProperty("action").GetString();
@@ -43,8 +82,14 @@ public partial class NextWorkbench
         bool PanelOpen(string name) => Visible(_scroll?.FindChild(name, true, false) as Control);
         var dialogue = _scroll?.FindChild("DialogueInput", true, false) as LineEdit;
         var mapArt = _scroll?.AtlasPanel.FindChild("AtlasIllustratedPaper", true, false) as TextureRect;
+        if (action == "latency_status")
+        {
+            if (_trialTiming?.Expired == true) StopTrialTiming();
+            return _trialTiming?.Read() ?? (object)new { ok = false, reason = "no sample armed" };
+        }
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
+                noticeSegment = _scroll?.NoticeSnapshot(),
                 hud = _scroll?.HudSnapshot(), notice = _scroll?.NoticeVisible == true, story = _scrollText.Length > 0,
                 ready = ScrollReady(), history = ReadingHistory, art = MediaPanelOpen,
                 epoch = _shown?.LoadEpoch, journal = NextBridge.Journal?.Count, cursor = _cursor,
@@ -89,6 +134,34 @@ public partial class NextWorkbench
             return new { ok = false, reason = "stale UI frame" };
         switch (action)
         {
+            case "latency_arm" when ScrollReady() && GetWindow().HasFocus():
+            {
+                var expected = command.GetProperty("value").GetString();
+                if (expected is null || frame.Choices.Count(c => c.Value == expected) != 1)
+                    return new { ok = false, reason = "expected VM choice is not unique" };
+                Button? target;
+                var timingScope = Visible(_scroll!.WindowPanel) ? (Control)_scroll.WindowPanel : _scroll;
+                var targetText = command.TryGetProperty("text", out var text) ? text.GetString() : null;
+                var matches = timingScope.FindChildren("*", "Button", true, false).OfType<Button>()
+                    .Where(b => Visible(b) && !b.Disabled && (targetText is not null
+                        ? b.Text == targetText || b.AccessibilityName == targetText
+                        : b.HasMeta("native_value") && b.GetMeta("native_value").AsString() == expected))
+                    .Take(2).ToArray();
+                target = matches.Length == 1 ? matches[0] : null;
+                if (target is null)
+                    return new { ok = false, reason = "no unique enabled visible target" };
+                StopTrialTiming();
+                _trialTiming = new TrialInteractionTiming(frame, expected);
+                _trialTimingButton = target;
+                target.GuiInput += TrialTimingPointer;
+                var callback = Callable.From(ObserveTrialTimingDraw);
+                _trialTimingDraw = callback;
+                RenderingServer.Singleton.Connect(RenderingServer.SignalName.FramePostDraw, callback);
+                _trialTiming.Arm();
+                var center = target.GetGlobalRect().GetCenter();
+                return new { ok = true, request = frame.RequestId, revision = frame.Revision,
+                    x = center.X, y = center.Y, input = "real-gui-click; not acceptance choose" };
+            }
             case "focus_enter" when ScrollReady() && _scroll is { BetaBlocked: true }:
                 var viewport = GetViewport();
                 using (var down = new InputEventKey { Keycode = Godot.Key.Enter, Pressed = true })
@@ -182,15 +255,20 @@ public partial class NextWorkbench
             case "save":
             case "load":
                 int slot = command.GetProperty("slot").GetInt32();
-                if (slot < 0 || !(Visible(_scroll) ? _scroll!.TrialOpenCheckpoint() : Click(_checkpoints)))
+                ConfirmationDialog? Confirmation() => _checkpointPanel.GetChildren().OfType<ConfirmationDialog>()
+                    .SingleOrDefault(window => window.Visible);
+                if (slot < 0 || _checkpointAction is not null || Confirmation() is not null ||
+                    !(Visible(_scroll) ? _scroll!.TrialOpenCheckpoint() : Click(_checkpoints)))
                     return new { ok = false, reason = "checkpoint toolbar unavailable" };
                 if (slot < _manualSlots.Length)
                 {
-                    if (!Click(_manualSlots[slot]) || _checkpointSlot.Value != slot)
+                    if ((_galleryPage != slot / 20 && !Click(_galleryPages[slot / 20])) || !Click(_manualSlots[slot]))
                         return new { ok = false, reason = "gallery slot unavailable" };
                 }
                 else _checkpointSlot.Value = slot;
-                if (!Click(action == "save" ? _saveCheckpoint : _readCheckpoint) || _checkpointAction is not { } pending)
+                RenderCheckpointPanel();
+                if (_checkpointSlot.Value != slot || !Click(action == "save" ? _saveCheckpoint : _readCheckpoint) ||
+                    (Confirmation() is { } dialog && !Click(dialog.GetOkButton())) || _checkpointAction is not { } pending)
                     return new { ok = false, reason = "checkpoint action unavailable" };
                 var completed = await pending;
                 _checkpointPanel.Hide();

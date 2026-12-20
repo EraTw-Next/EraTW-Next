@@ -8,7 +8,7 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private sealed record ExitIntent(Guid Session, string Decision, RegionPosition Origin, RegionCandidate Candidate);
+    private sealed record ExitIntent(Guid Session, string Decision, long Request, long Revision, RegionPosition Origin, RegionCandidate Candidate);
     private sealed record ExitSubmission(Guid Session, long Request, long Revision, string Decision,
         RegionPosition Origin, RegionCandidate Candidate, string? ObservedPlace);
     private ExitSubmission? _recentExitSubmission;
@@ -65,18 +65,18 @@ public partial class NextWorkbench
 
     private static string ObservedWorldStatus(NativeRegionFrame? region, WorldPage page) =>
         region is not { Status: "observed" } ? page == WorldPage.Atlas
-            ? "尚未取得地图与出口观察。可继续使用原生菜单。" : "尚未取得可见人物与状态。可继续使用原生菜单。"
+            ? "尚未取得地图与出口资料；可返回游戏。" : "尚未取得可见人物与状态；可返回游戏。"
         : region.Movement?.Progress switch
         {
-            "in-progress" => "途中 · 按原生菜单处理，尚未确认到达。",
+            "in-progress" => "途中 · 尚未确认到达。",
             "arrived" when ObservedCurrentArrival(region) is not null =>
-                $"最近一次原生移动已确认到达：{ObservedTravelPlace(region.Current)}。",
+                $"最近一次行程已到达：{ObservedTravelPlace(region.Current)}。",
             "interrupted-or-diverted" when page == WorldPage.Atlas =>
-                $"上一次行程已中断或改道。当前位置：{ObservedTravelPlace(region.Current)}。可从原生菜单重新选路。",
-            "interrupted-or-diverted" => "途中已停止或改道；位置以当前观察为准。",
+                $"上一次行程已中断或改道。当前位置：{ObservedTravelPlace(region.Current)}。可返回游戏重新选择路线。",
+            "interrupted-or-diverted" => "行程已中断或改道，请查看当前位置。",
             _ => page == WorldPage.Atlas && region.Candidates.All(c => c.Kind != "exit")
-                ? "已观察当前位置。要选择路线，请先在原生菜单打开移动。"
-                : "来自当前原生观察，查看不消耗行动。"
+                ? "这里只查看当前位置。要选择路线，请返回游戏使用「移动」。"
+                : "查看不消耗行动。"
         };
 
     private void ObserveMovementWorld(NativeFrame frame)
@@ -84,18 +84,50 @@ public partial class NextWorkbench
         AdvanceConversationHistory(frame);
         ObserveTargetSelection(frame);
         _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
-            ? EncounterRouteNotice(frame) ?? "途中 · 当前选择由原生处理"
-            : IsObservedExitExpired(frame) ? "出发选择已失效，原生未执行。请按当前原生菜单重新选择。"
-            : IsObservedConversationExpired(frame) ? "原生未执行对话。原生菜单仍可用，也可返回人物页。"
+            ? EncounterRouteNotice(frame) ?? "途中 · 请完成当前选择"
+            : IsObservedExitExpired(frame) ? "出发未开始，请重新选择路线。"
+            : IsObservedConversationExpired(frame) ? "对话未开始，可返回人物页。"
             : TimedNativeMapNotice(frame) ??
-                "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。";
-        if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId))
+                "请先在场景中完成当前操作。";
+        if (_exitIntent is { } old && (old.Session != frame.SessionId || old.Decision != frame.DecisionId ||
+            old.Request != frame.RequestId || old.Revision != frame.Revision))
             ClearExitInspection();
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
+        if (_worldSubmission is { } pending)
+        {
+            var before = pending.Frame;
+            if (frame.Ended || !Exploring || frame.SessionId != before.SessionId ||
+                frame.LoadEpoch != before.LoadEpoch || frame.ContentEpoch != before.ContentEpoch)
+                _worldSubmission = null;
+            else if (frame.RequestId >= 0 && frame.InputType != "Void" && frame.Revision > before.Revision &&
+                (frame.RequestId != before.RequestId || frame.Receipt is { IntentId: not null, Origin: "external" } ack &&
+                    ack.SessionId == before.SessionId && ack.RequestId == before.RequestId &&
+                    ack.Revision == before.Revision && ack.DecisionId == before.DecisionId && ack.Value == pending.Value))
+            {
+                _worldSubmission = null;
+                if (frame.TimeoutMs > 0 || NeedsNativePresentation(frame))
+                {
+                    // Preserve the existing timed-wait ownership even when this input shape is otherwise supported.
+                    _explorationReturn = new(_worldPage, before.SessionId, before.RequestId, before.DecisionId);
+                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
+                    return;
+                }
+                if (!IsObservedExitExpired(frame) && !IsObservedConversationExpired(frame))
+                {
+                    GoToWorld(WorldPage.Reading, true);
+                    return;
+                }
+            }
+        }
         if (!Exploring || _originalWorld) return;
         PresentObservedWorld(frame);
         RefreshWorldFallback();
-        _worldStatus.Text = TargetSelectionNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
+        _worldStatus.Text = IsObservedExitExpired(frame) ? "出发未受理，请查看当前路线。"
+            : IsObservedConversationExpired(frame) ? "互动未受理，请查看当前人物。"
+            : _worldSubmission is not null ? _worldPage == WorldPage.Atlas
+                ? EncounterRouteNotice(frame) ?? "正在处理出发请求…"
+                : "正在处理互动…"
+            : TargetSelectionNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
         UpdateDepartureControl();
         UpdateTargetAction();
     }
@@ -116,9 +148,9 @@ public partial class NextWorkbench
         if (observed == 0) return null;
         var place = ObservedTravelPlace(current);
         if (!SafeTravelLabel(place)) place = $"地点 {NativeNumber(room)}";
-        var guidance = hasSharedValue ? "同值选项请在原生区区分。" : "请在原生区选择。";
+        var guidance = hasSharedValue ? "部分路线无法在地图区分，请在场景中选择。" : "请在场景中选择。";
         // A row count is not a count of passable routes or distinct places.
-        return $"原生限时地图 · 当前位置：{place}\n已观察 {observed} 个原生出口选项，通行由原生判定。{guidance}";
+        return $"限时选择路线 · 当前位置：{place}\n当前有 {observed} 个出口选项。{guidance}";
     }
 
     private static bool MatchesExitReceipt(ExitSubmission sent, NativeInputReceipt receipt) =>
@@ -171,7 +203,7 @@ public partial class NextWorkbench
         // author wording without passing it off as a place or arrival.
         string placeLine = sent.ObservedPlace is { } place ? $"   拟到：{place}" : "";
         string routeLine = sent.ObservedPlace == route ? "" : $"\n已选路线：{route}";
-        return $"途中 · 尚未确认到达\n出发：{from}{placeLine}{routeLine}\n当前选择由原生处理。";
+        return $"途中 · 尚未确认到达\n出发：{from}{placeLine}{routeLine}\n按当前提示继续。";
     }
 
     private bool IsObservedExitExpired(NativeFrame frame)
@@ -230,12 +262,14 @@ public partial class NextWorkbench
 
         var exits = observed.Candidates.Where(c => c.Kind == "exit").Select(c => new MapExit(
             c.Area is { } area && c.Room is { } room ? new MapPlace(NativeNumber(area), room) : null,
-            c.Label, Marker(c.Area, c.Room, c.Value),
+            DisplayObservedOption(c.Label, c.Value) ?? ObservedExitPlace(observed, c) ??
+                (c.Area is not null && c.Room is not null ? "地图标记对应路线" : "未取得路线名称"),
+            Marker(c.Area, c.Room, c.Value),
             c.Availability == "gate-denied" ? ExitAccess.Blocked : ExitAccess.Unknown,
-            c.Availability == "gate-denied" ? "原生已记录拒绝；没有已核实的消耗。" :
-                c.Availability == "gate-accepted-at-sample" ? "原生门禁曾放行；全路线与消耗仍由原生判定。" :
-                "原生菜单已提供；通行与消耗尚未核实。",
-            c.Unambiguous && c.Area is not null && c.Room is not null ? $"native_{c.ChoiceIndex}" : null)).ToArray();
+            c.Availability == "gate-denied" ? "此路线未满足通行条件。" :
+                c.Availability == "gate-accepted-at-sample" ? "可尝试此路线，是否通行及耗费以实际结果为准。" :
+                "这条路线的通行条件和耗费尚未确认。",
+            HasObservedExitChoice(frame, c) ? $"native_{c.ChoiceIndex}" : null)).ToArray();
         var roster = NextPeoplePanel.UniquePeople(observed.People.Select(p =>
         {
             var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
@@ -255,7 +289,7 @@ public partial class NextWorkbench
             .Select(p => new AtlasPersonLink(p.Id, NextPeoplePanel.NamesakePrefix(p.Id, ranks) + p.Name)).ToArray();
         var view = new MapView(observed.MapTitle ?? $"区域 {NativeNumber(position.Area)}",
             position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
-            $"第 {NativeNumber(position.Day)} 日 · 原生时间 {NativeNumber(position.Time)}",
+            $"第 {NativeNumber(position.Day)} 日 · 时刻读数 {NativeNumber(position.Time)}",
             $"已显示人物：{observed.People.Length}", exits,
             Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot,
             Current: position.Area is { } currentArea && position.Room is { } currentRoom
@@ -287,7 +321,7 @@ public partial class NextWorkbench
             var atlas = _worldAtlas;
             atlas.PersonFocusWithdrawn += () => _worldHeading.GrabFocus();
             atlas.PersonRequested += (id, entry) => OpenAtlasPerson(atlas, id, entry);
-            atlas.OriginalExitMenuRequested += entry =>
+            atlas.ReturnToGameRequested += entry =>
             {
                 if (!ReferenceEquals(atlas, _worldAtlas) || _worldPage != WorldPage.Atlas ||
                     !entry.IsVisibleInTree() || entry.Disabled || NativeSurfaceActive ||
@@ -296,7 +330,7 @@ public partial class NextWorkbench
                     NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
                     live.RequestId != shown.RequestId || live.Revision != shown.Revision)
                     return;
-                OpenOriginalFromExploration(entry);
+                GoToWorld(WorldPage.Reading, true);
             };
             _observedSession = frame.SessionId;
         }
@@ -348,14 +382,27 @@ public partial class NextWorkbench
         return affection is null && trust is null ? null : new(affection, trust);
     }
 
+    private static bool HasObservedExitChoice(NativeFrame frame, RegionCandidate candidate)
+    {
+        if (candidate is not { Kind: "exit", Unambiguous: true, ChoiceIndex: >= 0 } ||
+            candidate.ChoiceIndex >= frame.Choices.Length || frame.DecisionId is not { } decision ||
+            !NativeDecision.Allows(frame, decision, candidate.Value) ||
+            frame.Choices.Count(c => c.Value == candidate.Value) != 1 ||
+            ((candidate.Area is null || candidate.Room is null) && DisplayObservedOption(candidate.Label, candidate.Value) is null))
+            return false;
+        var choice = frame.Choices[candidate.ChoiceIndex];
+        return choice.Value == candidate.Value && choice.Label == candidate.Label &&
+            NativeRegion.Resolve(choice.Source) == candidate.Source;
+    }
+
     private void SelectObservedExit(string? id)
     {
         _exitIntent = null;
         if (_shown is { DecisionId: { } decision, Region: { Status: "observed", Current: { } place } data } frame &&
             data.Candidates.FirstOrDefault(c => $"native_{c.ChoiceIndex}" == id && c.Kind == "exit") is { } candidate &&
-            candidate is { Unambiguous: true, Area: not null, Room: not null } &&
+            HasObservedExitChoice(frame, candidate) &&
             candidate.Availability is "not-evaluated" or "gate-accepted-at-sample")
-            _exitIntent = new(frame.SessionId, decision, place, candidate);
+            _exitIntent = new(frame.SessionId, decision, frame.RequestId, frame.Revision, place, candidate);
         UpdateDepartureControl();
     }
 
@@ -393,25 +440,30 @@ public partial class NextWorkbench
         _depart.Disabled = !selected || _exitIntent?.Decision == _submittedExit;
         if (selected)
         {
-            _departureStatus.Text = $"{_exitIntent!.Candidate.Label} · 通行与消耗由原生判定";
+            var candidate = _exitIntent!.Candidate;
+            var location = candidate.Area is null || candidate.Room is null ? " · 未标到地图" : "";
+            string label = DisplayObservedOption(candidate.Label, candidate.Value) ?? "地图标记对应路线";
+            _departureStatus.Text = $"{label}{location} · 通行与消耗以实际结果为准";
             _depart.Text = "确认出发";
         }
     }
 
     private void ConfirmObservedExit()
     {
-        if (_worldPage != WorldPage.Atlas || _exitIntent is not { } intent || _submittedExit == intent.Decision ||
+        if (_worldSubmission is not null || _worldPage != WorldPage.Atlas ||
+            _exitIntent is not { } intent || _submittedExit == intent.Decision ||
             ReadingHistory || EditingPalette || NativeSurfaceActive || _transitioning || _closing) return;
 
         var latest = NextBridge.Latest;
         if (latest is not { Ended: false, RequestId: >= 0, Region: { Status: "observed", Current: { } from } data } ||
             latest.SessionId != intent.Session || latest.DecisionId != intent.Decision ||
-            from.Area != intent.Origin.Area || from.Room != intent.Origin.Room ||
+            latest.RequestId != intent.Request || latest.Revision != intent.Revision ||
+            !HasObservedExitChoice(latest, intent.Candidate) || from.Area != intent.Origin.Area || from.Room != intent.Origin.Room ||
             !data.Candidates.Contains(intent.Candidate) || !NextBridge.Choose(intent.Decision, intent.Candidate.Value))
         {
             ClearExitInspection();
             UpdateDepartureControl();
-            _worldStatus.Text = "此选项未提交；请重新查看当前路线或使用原生菜单。";
+            _worldStatus.Text = "未能出发，请重新查看当前路线。";
             _worldHeading.GrabFocus();
             return;
         }
@@ -422,8 +474,10 @@ public partial class NextWorkbench
         _recentExitSubmission = new(latest.SessionId, latest.RequestId, latest.Revision,
             intent.Decision, intent.Origin, intent.Candidate, ObservedExitPlace(data, intent.Candidate));
         _exitIntent = null;
-        _explorationReturn = new(WorldPage.Atlas, latest.SessionId, latest.RequestId, latest.DecisionId);
-        SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
-        _inlineNativeNotice.Text = "已提交出发请求 · 等待原生确认";
+        _worldSubmission = (latest, intent.Candidate.Value);
+        _submittedRevision = latest.Revision;
+        UpdateDepartureControl();
+        _worldStatus.Text = "正在处理出发请求…";
+        _worldHeading.GrabFocus();
     }
 }

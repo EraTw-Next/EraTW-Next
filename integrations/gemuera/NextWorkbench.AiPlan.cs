@@ -379,10 +379,11 @@ public partial class NextWorkbench
 
         // KeyButton intentionally requires player authority. These controls must
         // remain usable while the mailbox is occupied or owned by a native NPC.
-        private Button PermitButton(Control parent, string text, int x, int y, int width, Action click)
+        private Button PermitButton(Control parent, string text, int x, int y, int width, Action click, bool local = false)
         {
             var button = AddButton(parent, text, x, y, width, 38, () => {
-                if (!parent.IsVisibleInTree() || OutsideDialog || _veil.Visible && !_veil.IsAncestorOf(parent)) return;
+                if (!parent.IsVisibleInTree() || OutsideDialog ||
+                    _veil.Visible && !_veil.IsAncestorOf(parent) && (!local || ScrollModal)) return;
                 click();
             }, 17);
             button.AccessibilityName = text;
@@ -393,7 +394,7 @@ public partial class NextWorkbench
 
         private void BuildAiPlanStrip()
         {
-            _planStrip = CreateChrome(this, 396, 16, 900, 42, out _, false);
+            _planStrip = CreateChrome(this, 396, 66, 900, 42, out _, false);
             _planStrip.Name = "AiPlanStrip";
             _planStrip.Hide();
             _planSummary = AddLabel(_planStrip, "", 12, 0, 490, 42, 18, _inkLabels);
@@ -425,7 +426,7 @@ public partial class NextWorkbench
                 _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
                 SelectSettingsPage(5);
             });
-            _stripCancel = PermitButton(_planStrip, "撤销", 806, 2, 90, TakeOverPlan);
+            _stripCancel = PermitButton(_planStrip, "撤销", 806, 2, 90, TakeOverPlan, local: true);
             TreeExiting += () => {
                 if (_plan?.Pending is { } permit) NextBridge.RevokeAgent(permit.SessionId, permit.Id);
                 _plan = null;

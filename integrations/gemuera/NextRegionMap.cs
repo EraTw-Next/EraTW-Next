@@ -75,7 +75,7 @@ public partial class NextRegionMap : VBoxContainer
     internal MapPlace? Selection => _selection?.Destination;
     internal bool IsStacked => _layout.Vertical;
     internal event Action<string?>? CandidateSelected;
-    internal event Action<Button>? OriginalExitMenuRequested;
+    internal event Action<Button>? ReturnToGameRequested;
     internal event Action<string, Button>? PersonRequested;
     internal event Action? PersonFocusWithdrawn;
     private bool NoObservedExitOptions => _nativeGeometry && _visibleExits.Count == 0;
@@ -166,7 +166,7 @@ public partial class NextRegionMap : VBoxContainer
         if (NoObservedExitOptions)
         {
             _scroll.Hide();
-            var explanation = Caption("还没有观察到出口选项。可到原生菜单查看。", Mist, 16);
+            var explanation = Caption("当前没有已确认的出口列表。可返回游戏查看当前行动。", Mist, 16);
             explanation.Name = "AtlasNoObservedExits";
             explanation.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             rail.AddChild(explanation);
@@ -176,12 +176,12 @@ public partial class NextRegionMap : VBoxContainer
             var entry = _originalRouteMenu = new Button
             {
                 Name = unresolved ? "AtlasResolveOriginalMenu" : "AtlasOpenOriginalMenu",
-                Text = unresolved ? "去原生菜单选择未区分的出口" : "打开原生菜单",
+                Text = "返回当前游戏",
                 SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
-                TooltipText = "仅打开同一原生菜单，不提交游戏选项。"
+                TooltipText = "返回当前游戏，不发送选择。"
             };
             PaintMapStates(entry);
-            entry.Pressed += () => OriginalExitMenuRequested?.Invoke(entry);
+            entry.Pressed += () => ReturnToGameRequested?.Invoke(entry);
             rail.AddChild(entry);
             if (unresolved) rail.MoveChild(entry, _scroll.GetIndex());
         }
@@ -190,7 +190,7 @@ public partial class NextRegionMap : VBoxContainer
             var exit = view.Exits[i];
             if (exit.CandidateId is not { } id || !unique.Contains(id))
             {
-                var uncertain = Caption($"{exit.Name}  ·  无法区分，请用原生菜单", Mist, 16);
+                var uncertain = Caption($"{exit.Name}  ·  当前无法确认", Mist, 16);
                 uncertain.Name = $"UnresolvedExit_{i}";
                 uncertain.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 _rows.AddChild(uncertain);
@@ -198,7 +198,8 @@ public partial class NextRegionMap : VBoxContainer
             }
             string prefix = exit.Destination is { } destination && _mapNumbers.TryGetValue(destination, out int number)
                 ? $"{number:D2}  " : "";
-            var row = Entry($"List_{id}", $"{prefix}{Title(exit.Access)}  ·  {exit.Name}", exit);
+            string unplaced = view.NativeGeometry && exit.Marker is null ? "  ·  未标到地图" : "";
+            var row = Entry($"List_{id}", $"{prefix}{Title(exit.Access)}  ·  {exit.Name}{unplaced}", exit);
             row.Pressed += () => Select(exit);
             _rows.AddChild(row);
             _candidateRows.Add(id, row);
@@ -215,7 +216,7 @@ public partial class NextRegionMap : VBoxContainer
             {
                 marker.CustomMinimumSize = NativeMarkerMinimum;
                 marker.Alignment = HorizontalAlignment.Center;
-                marker.TooltipText = count == 1 ? first.Name : $"{first.Name} · 多个原生候选，查看列表";
+                marker.TooltipText = count == 1 ? first.Name : $"{first.Name} · 有多条路线，请查看列表";
             }
             marker.AccessibilityName = count == 1 ? marker.AccessibilityName : $"{first.Name}，{count} 条路线，查看列表";
             marker.Pressed += () =>
@@ -223,7 +224,7 @@ public partial class NextRegionMap : VBoxContainer
                 var known = place.Where(exit => exit.CandidateId is { } id && unique.Contains(id)).ToArray();
                 if (count == 1 && known.Length == 1) Select(known[0]);
                 else if (known.Length > 0) _candidateRows[known[0].CandidateId!].GrabFocus();
-                else _detail.Text = "无法区分这里的行动，请用原生菜单。";
+                else _detail.Text = "这里没有可确认的路线。";
             };
             _chart.AddChild(marker);
             _markers.Add(place.Key, marker);
@@ -317,9 +318,9 @@ public partial class NextRegionMap : VBoxContainer
     }
 
     private string AtlasLegend() => _plot is null
-        ? (NoObservedExitOptions ? "位置来自原生观察；当前没有格位资料。" : "尚无原生格位；仍可查看列表。") :
+        ? (NoObservedExitOptions ? "目前只知道当前位置，地图细节暂无。" : "地图未标出这些地点，可查看路线列表。") :
         _crowded.Count > 0 ? "部分地点过密 · 请从出口清单选择" :
-        _nearby ? "当前位置附近 · 所有出口仍在清单" : "原生格位示意 · 地点间不表示路线或距离";
+        _nearby ? "当前位置附近 · 所有出口仍在清单" : "地点示意图，不代表路线或距离";
 
     private static Label Caption(string text, Color color, int size)
     {

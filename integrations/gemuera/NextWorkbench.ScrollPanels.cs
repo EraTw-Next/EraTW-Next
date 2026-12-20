@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -9,7 +10,10 @@ public partial class NextWorkbench
     private sealed partial class ScrollView
     {
         private Panel _profile = null!, _report = null!, _actorMenu = null!;
-        private RegionPerson? _inspected;
+        private RegionPerson? _inspected, _profilePerson;
+        private Button _profileClose = null!;
+        private MediaPicture? _profilePicture;
+        private ImageTexture? _profileOwned;
         private Label _actorMenuName = null!, _monogram = null!;
         internal bool BetaProfileVisible => _profile.IsVisibleInTree();
         internal bool BetaLayerVisible => _veil.IsVisibleInTree();
@@ -127,9 +131,6 @@ public partial class NextWorkbench
             AddRule(_quickSettings, 32, 412, 876);
             KeyButton(_quickSettings, "Mod 外观", 32, 446, 180, 48, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
             _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
-            KeyButton(_quickSettings, "兼容模式  ·  原生全视图", 436, 446, 267, 48, () => {
-                CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative, true); _owner.SyncScrollView();
-            });
             AddLabel(_quickSettings, "Tab 展开意图　·　右键或 Esc 收起浮层　·　自动只滚动正文，不代替确认", 32, 539, 876, 38, 17, _mutedLabels, true);
             KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {
                 ShowLayer(_settings);
@@ -162,7 +163,24 @@ public partial class NextWorkbench
             _monogram = AddLabel(_profile, "", 14, 14, 200, 348, 62, _accentLabels, false, HorizontalAlignment.Center);
             _emotion = AddLabel(_profile, "", 14, 366, 200, 40, 16, _mutedLabels, true, HorizontalAlignment.Center);
             _profileName = AddLabel(_profile, "", 232, 14, 286, 40, 22, _inkLabels);
-            KeyButton(_profile, "关闭", 544, 14, 82, 36, CloseOverlay);
+            _profileClose = KeyButton(_profile, "关闭", 544, 14, 82, 36, CloseOverlay);
+            _profile.VisibilityChanged += () =>
+            {
+                if (_profile.IsVisibleInTree() || !GodotObject.IsInstanceValid(_profileArt)) return;
+                var person = _profilePerson;
+                _profilePerson = null;
+                _profilePicture = null;
+                _profileArt.Texture = null;
+                _profileOwned?.Dispose();
+                _profileOwned = null;
+                if (person is null || !_portraitRows.TryGetValue(person, out var row)) return;
+                Callable.From(() =>
+                {
+                    if (GodotObject.IsInstanceValid(this) && IsInsideTree() && !_veil.Visible &&
+                        LivePortraitRow(row) && row.NameKey.IsVisibleInTree() && _owner.ScrollReady() &&
+                        GetViewport().GuiGetFocusOwner() == this) row.NameKey.GrabFocus();
+                }).CallDeferred();
+            };
             for (int i = 0; i < 4; ++i)
             {
                 _metrics[i] = AddLabel(_profile, "", 232, 66 + 43 * i, 380, 25, 16, _inkLabels, true);
@@ -176,7 +194,7 @@ public partial class NextWorkbench
             var p = CurrentLook;
             for (int i = 0; i < _profileBars.Length; ++i)
                 _profileBars[i].Color = i % 2 == 0 ? p.AccentBar : p.AccentText;
-            _vitalBars[0].Color = p.AccentBar;
+            _vitalBars[0].Color = _tspBar.Color = p.AccentBar;
             _vitalBars[1].Color = p.AccentText;
         }
 
@@ -210,16 +228,49 @@ public partial class NextWorkbench
             ShowLayer(_actorMenu);
         }
 
+        private void SetProfilePortrait(Texture2D? texture, MediaPicture? picture, bool owned)
+        {
+            var old = _profileOwned;
+            _profileOwned = owned ? texture as ImageTexture : null;
+            _profileArt.Texture = texture;
+            _profilePicture = picture;
+            _emotion.Text = picture?.Label ?? "暂无立绘";
+            _monogram.Text = texture is null && _profileName.Text.Length != 0
+                ? System.Globalization.StringInfo.GetNextTextElement(_profileName.Text) : "";
+            if (old != texture) old?.Dispose();
+        }
+
+        private void ShowProfilePortrait(RegionPerson? person)
+        {
+            if (person is not null && PortraitNumber(person) is { } number)
+            {
+                if (ActorLayer(person) is { } layer)
+                {
+                    var picture = layer == Lead ? _owner._mediaPortraitChoice : _companionPictures.GetValueOrDefault(layer);
+                    SetProfilePortrait(layer.Texture, picture, owned: false);
+                    return;
+                }
+                if (!person.IsTarget && _owner._mediaPeople.TryGetValue(number, out var media))
+                {
+                    var preferred = _owner._mediaPreferences.GetValueOrDefault("actor:" + number);
+                    foreach (var picture in media.Variants.OrderByDescending(item => item.File == preferred))
+                    {
+                        if (_owner.LoadMediaPicture(picture) is not { } texture) continue;
+                        SetProfilePortrait(texture, picture, owned: true);
+                        return;
+                    }
+                }
+            }
+            SetProfilePortrait(null, null, owned: false);
+        }
+
         private void OpenProfile(RegionPerson? actor, bool player = false)
         {
             bool target = !player && actor is { IsTarget: true };
             var person = player ? _frame.Region!.People.FirstOrDefault(p => p.Index == NativeStatus.ReadNumber(_frame, "master")) : actor;
-            var layer = _cast.FirstOrDefault(pair => pair.Value == person).Key;
-            _profileArt.Texture = layer?.Texture;
-            _emotion.Text = layer == Lead ? _owner.MediaPortraitLabel : layer is not null ? "在场" : "暂无立绘";
             _profileName.Text = player ? ReadCharacterText(_frame, "masterCallName") ?? "玩家" : actor?.Name ?? "在场人物";
-            _monogram.Text = layer is null && _profileName.Text.Length != 0
-                ? System.Globalization.StringInfo.GetNextTextElement(_profileName.Text) : "";
+            _profilePerson = player ? null : person;
+            _profileClose.FocusNext = new NodePath("");
             var relation = person is null || player ? null : ProjectObservedRelationships(person);
             long? Vital(int slot, string key)
             {
@@ -244,6 +295,12 @@ public partial class NextWorkbench
                 actor is null ? "当前没有可确认的在场角色。" : target ? _owner._targetInfo.Overview.Text + "\n" + _interaction : "同场人物 · 镜头焦点不会改变当前游戏对象。";
             _profileText.ScrollToLine(0);
             ShowLayer(_profile);
+            ShowProfilePortrait(_profilePerson);
+            if (_profilePerson is { } shown && _portraitRows.TryGetValue(shown, out var row))
+            {
+                SyncPortraitRow(shown);
+                _sceneList.GetParent<ScrollContainer>().EnsureControlVisible(row.Count);
+            }
         }
     }
 }

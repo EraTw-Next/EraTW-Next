@@ -40,6 +40,12 @@ internal sealed partial class Process
         RuntimeDataStore.Maps.Count == 0 && RuntimeDataStore.XmlDocuments.Count == 0 &&
         RuntimeDataStore.DataTables.Count == 0 && RuntimeDataStore.NextDataTableRowId == 1;
 
+    // Read the live root boundary without capturing a screen, stack or world.
+    internal bool NextIsRootTrainMenu =>
+        NextSupportsCheckpoint() && !isCTrain && comAble is not null &&
+        state is { CurrentLine: null, SystemState: SystemStateCode.Train_WaitInput,
+            isBegun: false, functionCount: 0, ContextStackCount: 0 };
+
     internal NativeVmCheckpoint? NextCaptureVmCheckpoint()
     {
         if (!NextSupportsCheckpoint() || NativeExecutionCheckpoint.CaptureAtWait(state, console) is not { } execution)

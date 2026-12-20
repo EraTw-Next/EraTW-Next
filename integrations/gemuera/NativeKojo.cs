@@ -23,6 +23,7 @@ internal static class NativeKojo
         internal readonly long? CommandRequest = commandRequest, EventNumber = eventNumber;
         internal readonly string? Event = eventName;
         internal KojoAuthor? Author;
+        internal KojoBranch? SelectedBranch;
         internal string Route = "unknown";
     }
 
@@ -33,22 +34,29 @@ internal static class NativeKojo
         "unknown", "original", "intentional-silence", "explicit-refusal", "supplementable"
     };
     private static readonly Dictionary<(string, string, int), KojoAnnotation> Annotations = [];
+    private static readonly HashSet<(string File, string Function, int Definition)> ReviewedFunctions = [];
     private static bool _enabled, _configured;
     private static long _epoch, _callId, _fragmentId;
     private static string? _error;
     private static Call? _last;
     private static long? _settledRequest;
+    private static (CalledFunction Owner, KojoSource Caller, KojoSource Wait, long Request, long Revision,
+        long LoadEpoch)? _question;
 
     internal static long ContentEpoch => _epoch;
     internal static bool Enabled => _enabled && NextBridge.IsOwnerThread;
-    internal static Call? Current => !Enabled ? null : GlobalStatic.Process?.State?.NextRegionCalls
+    private static Call? Active => !Enabled ? null : GlobalStatic.Process?.State?.NextRegionCalls
         .LastOrDefault(c => c.NextKojoCall?.Epoch == _epoch)?.NextKojoCall;
+
+    internal static Call? Current => Active is { Route: not "reviewed-print" } call ? call : null;
 
     internal static void Begin(KojoProfile? profile)
     {
         _enabled = false; _configured = profile is not null; _epoch = 1;
         _callId = 0; _fragmentId = 0; _last = null; _settledRequest = null; _error = null;
+        _question = null;
         Annotations.Clear();
+        ReviewedFunctions.Clear();
         if (profile is null) return;
         foreach (var item in profile.Annotations ?? [])
         {
@@ -63,6 +71,22 @@ internal static class NativeKojo
                 return;
             }
         }
+        // A reviewed block is a set of exact statements, never an interval
+        // spanning unknown instructions. Explicit declarations take precedence.
+        var blocks = new Dictionary<(string, string, int), KojoAnnotation?>();
+        foreach (var item in profile.Annotations ?? [])
+            if (item.AlsoLines is { } lines && item.DefinitionLine is int header &&
+                item.Disposition == "original" && lines.All(n => n > header))
+                foreach (int n in lines)
+                {
+                    var key = (item.File.ToUpperInvariant(), item.Function.ToUpperInvariant(), n);
+                    if (!blocks.TryAdd(key, item with { Line = n, AlsoLines = null })) blocks[key] = null;
+                }
+        foreach (var (key, block) in blocks)
+            if (block is not null) Annotations.TryAdd(key, block);
+        foreach (var item in Annotations.Values)
+            if (item.DefinitionLine is int definition)
+                ReviewedFunctions.Add((item.File, item.Function, definition));
         _enabled = true;
     }
 
@@ -76,16 +100,49 @@ internal static class NativeKojo
             label?.Position?.LineNo ?? 0, bound?.Revision);
     }
 
-    private static KojoAnnotation? Annotation(KojoSource source) =>
-        source.Revision is not null && Annotations.TryGetValue(
-            (source.File.ToUpperInvariant(), source.Function.ToUpperInvariant(), source.Line), out var item) ? item : null;
+    private static KojoAnnotation? Annotation(KojoSource source, Call? call)
+    {
+        if (source.Revision is null || !Annotations.TryGetValue(
+                (source.File.ToUpperInvariant(), source.Function.ToUpperInvariant(), source.Line), out var item) ||
+            item.DefinitionLine is not null && (item.DefinitionLine != source.DefinitionLine ||
+                item.File != source.File || item.Function != source.Function)) return null;
+        if (item.Dispatch is not { } filter) return item;
+        static NativeSource Entry(KojoSource s) => new(s.File, s.DefinitionLine, s.Function);
+        return call is { SelectedBranch: { } branch, Author: { } author } &&
+            branch.Dispatcher.Revision == source.Revision && author.Resolver.Revision == source.Revision &&
+            branch.Destination.Revision == source.Revision && Entry(branch.Destination) == Entry(source) &&
+            Entry(branch.Dispatcher) == filter.Dispatcher && branch.Event == filter.Event && branch.Number == filter.Number &&
+            Entry(author.Resolver) == filter.Resolver && filter.Result is not null && author.Result == filter.Result ? item : null;
+    }
+
+    // A single source statement may lower to several instructions. Never
+    // attach a reviewed print's meaning to a control or its later input echo.
+    private static bool ControlOutput(LogicalLine? line) => line is InstructionLine instruction &&
+        instruction.Function.Name is "INPUT" or "INPUTS" or "TINPUT" or "TINPUTS" or "ONEINPUT" or
+            "ONEINPUTS" or "TONEINPUT" or "TONEINPUTS" or "PRINTBUTTON" or "PRINTBUTTONC" or
+            "PRINTBUTTONLC" or "DEBUGPRINTFORM" or "DEBUGPRINTFORML" or "DRAWLINE" or "CUSTOMDRAWLINE";
+
+    // A whole-line review cannot prove who spoke a buffered substring.
+    internal static ReviewedOutput? ReviewedLine()
+    {
+        if (!Enabled || Annotations.Count == 0) return null;
+        var line = GlobalStatic.Process?.State?.CurrentLine;
+        if (ControlOutput(line) || line?.Position is not { Filename.Length: > 0 } at || line.ParentLabelLine is not { LabelName.Length: > 0 } label ||
+            !Annotations.ContainsKey((at.Filename.ToUpperInvariant(), label.LabelName.ToUpperInvariant(), at.LineNo)))
+            return null;
+        var statement = Source(line);
+        if (Annotation(statement, Active) is not { WholeLine: true, DefinitionLine: > 0, Disposition: "original" } item)
+            return null;
+        if (item.ResultCommand is null && item.Voice != "narrator") return null;
+        return new(statement, item.ResultCommand);
+    }
 
     private static long? Target => GlobalStatic.VEvaluator is null ? null : GlobalStatic.VEvaluator.TARGET;
 
     private static KojoTrace Trace(Call call, string phase, KojoSource source,
         string? instruction = null, KojoSource? selected = null, long? result = null, string? boundary = null)
     {
-        var annotation = Annotation(source);
+        var annotation = Annotation(source, call);
         return new(phase, call.Epoch, call.Root, call.Id, call.Parent?.Id, call.CommandRequest,
             source, Target, call.Event, call.EventNumber, call.Author,
             call.Route, annotation?.Disposition ?? "unknown",
@@ -107,15 +164,27 @@ internal static class NativeKojo
         {
             if (_enabled && _last is { } previous)
                 Emit(Trace(previous, "reset", Source(called.CurrentLabel), boundary: label.ToUpperInvariant()));
-            _epoch++; _last = null; _settledRequest = null;
-            return;
+            _epoch++; _last = null; _settledRequest = null; _question = null;
+            if (ReviewedFunctions.Count == 0) return;
         }
         if (!_enabled) return;
         string name = label.ToUpperInvariant();
         var parent = GlobalStatic.Process.State.NextRegionCalls
             .LastOrDefault(c => !ReferenceEquals(c, called) && c.NextKojoCall?.Epoch == _epoch)?.NextKojoCall;
-        // A fixed adapter scope, not a general hook language. Helpers use the real stack.
-        if (parent is null && name is not ("COM300" or "KOJO_MESSAGE_SEND")) return;
+        // A reviewed print outside a KOJO dispatch needs an actual call identity for splits.
+        // Do not opt its callees into tracing, allocate an action, or change live speaker state.
+        if (parent?.Route == "reviewed-print") parent = null;
+        if (parent is null && name is not ("COM300" or "KOJO_MESSAGE_SEND"))
+        {
+            if (ReviewedFunctions.Count != 0 && called.CurrentLabel.Position is { } position &&
+                ReviewedFunctions.Contains((position.Filename, label, position.LineNo)))
+            {
+                long key = ++_callId;
+                called.NextKojoCall = new Call(key, key, null, Source(called.CurrentLabel), _epoch,
+                    null, null, null) { Route = "reviewed-print" };
+            }
+            return;
+        }
         var source = Source(called.CurrentLabel);
         long id = ++_callId;
         var action = NativeRegion.CurrentAction;
@@ -126,6 +195,18 @@ internal static class NativeKojo
             name == "KOJO_MESSAGE_SEND" && args?.TransporterInt.Length > 1 ? args.TransporterInt[1] : parent?.EventNumber);
         call.Author = name == "KOJO_MESSAGE_SEND" ? null : parent?.Author;
         call.Route = name == "KOJO_MESSAGE_SEND" ? "unknown" : parent?.Route ?? "unknown";
+        if (call.Author is { } author && call.Event is { Length: > 0 } category)
+        {
+            for (var scope = parent; scope is not null; scope = scope.Parent)
+            {
+                if (scope.Source.Function != "KOJO_MESSAGE_SEND") continue;
+                if (scope.Author == author && scope.Id < author.CallId && author.CallId < id &&
+                    source.Revision is not null && source.Revision == scope.Source.Revision &&
+                    source.Revision == author.Resolver.Revision)
+                    call.SelectedBranch = new(scope.Id, scope.Source, category, call.EventNumber, source);
+                break;
+            }
+        }
         if (source.Revision is not null)
         {
             if (AuthorRoute.IsMatch(name)) call.Route = name.EndsWith("_00", StringComparison.Ordinal) ? "author-generic" : "author-specific";
@@ -138,7 +219,10 @@ internal static class NativeKojo
 
     internal static void Returned(CalledFunction called, long? result)
     {
-        if (!Enabled || called.NextKojoCall is not { } call || call.Epoch != _epoch) return;
+        if (!Enabled) return;
+        if (_question is { } question && ReferenceEquals(called, question.Owner)) _question = null;
+        if (called.NextKojoCall is not { } call || call.Epoch != _epoch) return;
+        if (call.Route == "reviewed-print") { called.NextKojoCall = null; return; }
         if (call.Source.Revision is not null && Resolver.IsMatch(call.Source.Function.ToUpperInvariant()))
         {
             // These are already assigned original values. No expression evaluation / call / RNG.
@@ -177,12 +261,51 @@ internal static class NativeKojo
             boundary: "observed-control-destination"));
     }
 
+    // Bind the wait to its live caller, not to a name, a target or the last COM.
+    // Passive waits may suspend the same caller. Another decision or a return
+    // retires the question. The UI independently verifies every consumption.
+    private static void ObserveQuestion(NativeFrame frame)
+    {
+        if (_question is { } previous && previous.LoadEpoch == frame.LoadEpoch &&
+            frame is { Ended: false, Error: null, RequestId: >= 0, InputType: "EnterKey" or "AnyKey",
+                TimeoutMs: <= 0, Choices.IsEmpty: true, InputActor.Kind: "player" } &&
+            GlobalStatic.Process.State.NextRegionCalls.Any(c => ReferenceEquals(c, previous.Owner))) return;
+        _question = null;
+        if (frame is not { RequestId: >= 0, InputType: "IntValue", TimeoutMs: <= 0, InputActor.Kind: "player" } ||
+            frame.Choices.IsDefaultOrEmpty) return;
+        var state = GlobalStatic.Process.State;
+        var stack = state.NextRegionCalls;
+        if (stack.Count < 2 || stack[^1].ReturnAddress is not { } site || state.CurrentLine is not { } line) return;
+        var wait = Source(line);
+        var caller = Source(site);
+        if (wait.Revision is null || caller.Revision != wait.Revision ||
+            wait.File != frame.SourceFile || wait.Line != frame.SourceLine || wait.Function != frame.FunctionName ||
+            !ReferenceEquals(site.ParentLabelLine, stack[^2].CurrentLabel) ||
+            !ReferenceEquals(line.ParentLabelLine, stack[^1].CurrentLabel)) return;
+        _question = (stack[^2], caller, wait, frame.RequestId, frame.Revision, frame.LoadEpoch);
+    }
+
+    private static KojoAnswer? AnswerFor(KojoInteraction? rule, string? revision)
+    {
+        if (rule is null) return null;
+        static KojoSource Anchor(NativeSource s, int definition, string? packet) =>
+            new(s.File, s.Line, s.Function, definition, packet);
+        if (_question is { } q && q.Wait == Anchor(rule.Wait, rule.WaitDefinitionLine, revision) &&
+            q.Caller == Anchor(rule.Caller, rule.CallerDefinitionLine, revision) &&
+            GlobalStatic.Process.State.NextRegionCalls.Any(c => ReferenceEquals(c, q.Owner)))
+            return new(q.Request, q.Revision, rule.Choice, rule.Value);
+        return new(null, null, rule.Choice, rule.Value);
+    }
+
     internal static KojoContext? OutputContext()
     {
-        var call = Current;
+        var call = Active;
         if (call is null) return null;
-        var source = Source(GlobalStatic.Process.State.CurrentLine);
-        var annotation = Annotation(source);
+        var line = GlobalStatic.Process.State.CurrentLine;
+        var source = Source(line);
+        var annotation = ControlOutput(line) ? null : Annotation(source, call);
+        if (call.Route == "reviewed-print" && (annotation is null || source.File != call.Source.File ||
+            source.DefinitionLine != call.Source.DefinitionLine || source.Function != call.Source.Function)) return null;
         var voice = annotation is { Voice: not "unknown" }
             ? new KojoVoice(annotation.Voice, annotation.CharacterNumber, "reviewed-exact-source-statement")
             : new KojoVoice("unknown", null, "no-explicit-speaker-evidence; target-is-not-speaker");
@@ -190,7 +313,11 @@ internal static class NativeKojo
         string disposition = annotation?.Disposition ?? "unknown";
         if (source.Revision is null) { voice = new("unknown", null, "unbound-source"); }
         return new(_epoch, call.Root, call.Id, ++_fragmentId, call.CommandRequest, source, Target,
-            call.Author, route, disposition, voice);
+            call.Author, route, disposition, voice) {
+                Answer = AnswerFor(annotation?.Interaction, source.Revision),
+                ResultCommand = annotation?.ResultCommand,
+                SelectedBranch = call.SelectedBranch
+            };
     }
 
     internal static KojoTrace? Mutation(string kind) => Current is { } call
@@ -202,6 +329,7 @@ internal static class NativeKojo
     internal static KojoTrace? Boundary(NativeFrame frame)
     {
         if (!Enabled) return null;
+        ObserveQuestion(frame);
         var call = Current ?? _last;
         if (call is null || call.Epoch != _epoch) return null;
         var action = frame.Region?.Action;

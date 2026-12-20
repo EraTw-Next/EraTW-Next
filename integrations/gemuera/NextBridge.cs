@@ -62,8 +62,11 @@ internal static class NextBridge
         NativeFrame? state = null, KojoTrace? kojo = null, ImmutableArray<KojoSpan>? spans = null,
         NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null)
     {
-        if (IsRecording)
-            Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks);
+        if (!IsRecording) return;
+        var call = IsOwnerThread && (kind == "append" && source is { Line: > 0 } ||
+            kind == "state" && state is { Ended: false, RequestId: >= 0 })
+            ? MinorShift.Emuera.GameProc.ExecutionContext.CapturePresentationCall(_loadEpoch) : null;
+        Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks, call);
     }
 
     public static void Publish(EmueraConsole? console, bool force = false)
