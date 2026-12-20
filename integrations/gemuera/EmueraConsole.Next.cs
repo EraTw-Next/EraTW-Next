@@ -173,8 +173,10 @@ internal sealed partial class EmueraConsole
             foreach (var layer in cbgList)
             {
                 if (layer.zdepth == 0) continue;
-                // Only fixed, immutable images have the same client geometry in both views.
-                if (layer.followScroll || NextSpriteRef.Capture(layer.Img) is null) return null;
+                // Follow the renderer’s committed frame. Mutable graphics handles
+                // do not attest which pixel revision reached the renderer.
+                if (layer.Img is not MinorShift.Emuera.Content.SpriteAnime { IsCreated: true } &&
+                    NextSpriteRef.Capture(layer.Img) is null) return null;
                 layers.Add(layer);
             }
             if (cbgButtonMap is not null && (!cbgButtonMap.IsCreated || layers.Count == 0)) return null;
@@ -209,46 +211,97 @@ internal sealed partial class EmueraConsole
         }
     }
 
-    internal bool NextTargetCurrent(NativeFrame frame, int index)
+    // Same preorder as CollectRenderedButtonData. The flat public Choices and
+    // its decision fingerprint remain untouched, including on checkpoint load.
+    private IEnumerable<ConsoleButtonString> NextRenderedTargets(IEnumerable<ConsoleDisplayLine> lines)
     {
-        if (frame.ButtonSurface is not { } surface || (uint)index >= (uint)surface.Targets.Length ||
-            inputReq is null || surface.Pointer != (inputReq.EnablePointerInputMetadata || inputReq.MouseInput))
-            return false;
+        foreach (var line in lines)
+        {
+            if (line?.Buttons is null) continue;
+            foreach (var button in line.Buttons)
+            {
+                if (button.IsButton && button.Generation == LastButtonGeneration) yield return button;
+                foreach (var div in button.StrArray.OfType<ConsoleDivPart>())
+                    if (div.Children is { } rows)
+                        foreach (var child in NextRenderedTargets(rows)) yield return child;
+            }
+        }
+    }
+
+    // Mirror TryAdvanceTap only for a value wait explicitly requesting mouse
+    // input, with no selectable targets. No inferred value or blank keyboard submit.
+    private int NextBlankButtons()
+    {
+        if (inputReq is not { IsSystemInput: false } request || !IsWaitingInput ||
+            !request.EnablePointerInputMetadata && !request.MouseInput) return 0;
+        if (InputType == GameProc.InputType.IntValue)
+            return request.Timelimit <= 0 && IsWaitingDefaultableIntValue ? 1 | 2 | 4 : 0;
+        if (InputType != GameProc.InputType.StrValue) return 0;
+        return 2 | 4 | (MinorShift.Emuera.Program.Compatibility.EraFl.ShouldSubmitBlankPointerStringInput(1, true) ? 1 : 0);
+    }
+
+    internal bool NextTargetCurrent(NativeFrame frame, int index, int mouseVk)
+    {
+        if (frame.ButtonSurface is not { } surface || inputReq is null || InputType.ToString() != frame.InputType ||
+            surface.Pointer != (inputReq.EnablePointerInputMetadata || inputReq.MouseInput)) return false;
+        if (index == -1)
+        {
+            if (!surface.Targets.IsEmpty || (surface.BlankButtons & NextBlankButtons() & mouseVk) == 0) return false;
+            lock (displayLineLock) return !NextRenderedTargets(GetDisplayLinesSnapshotForuEmuera()).Any();
+        }
+        if ((uint)index >= (uint)surface.Targets.Length) return false;
         var target = surface.Targets[index];
-        var choice = frame.Choices[index];
-        if (InputType.ToString() != frame.InputType ||
-            InputType == GameProc.InputType.IntButton && (!long.TryParse(choice.Value, out var number) ||
+        var choice = target.Choice;
+        if (InputType == GameProc.InputType.IntButton && (!long.TryParse(choice.Value, out var number) ||
                 !CurrentGenerationButtonAcceptsInt(number)) ||
             InputType == GameProc.InputType.StrButton && !CurrentGenerationButtonAcceptsString(choice.Value)) return false;
         lock (displayLineLock)
-            return displayLineList.Any(line => line.Buttons.Any(b => ReferenceEquals(b, target.Identity) &&
-                b.IsButton && b.Generation == LastButtonGeneration && b.NextOrigin == choice.Source &&
-                (b.IsInteger ? b.Input.ToString(CultureInfo.InvariantCulture) : b.Inputs) == choice.Value));
+        {
+            int position = 0;
+            foreach (var b in NextRenderedTargets(GetDisplayLinesSnapshotForuEmuera()))
+            {
+                if (position >= surface.Targets.Length || !ReferenceEquals(b, surface.Targets[position].Identity))
+                    return false;
+                if (position++ == index && (b.NextOrigin != choice.Source ||
+                    (b.IsInteger ? b.Input.ToString(CultureInfo.InvariantCulture) : b.Inputs) != choice.Value)) return false;
+            }
+            return position == surface.Targets.Length;
+        }
     }
 
-    private static NativeButtonSurface? NextButtonSurface(List<ConsoleButtonString> buttons,
-        ImmutableArray<NativeChoice>.Builder choices, bool pointer)
+    private NativeButtonSurface? NextButtonSurface(List<ConsoleButtonString> buttons, bool pointer)
     {
-        var targets = ImmutableArray.CreateBuilder<NativeButtonTarget>(buttons.Count);
-        for (int i = 0; i < buttons.Count; ++i)
+        if (buttons.Count == 0)
         {
-            var button = buttons[i];
-            var choice = choices[i];
-            if (choice.Source is not { File.Length: > 0, Line: > 0 } || button.NextFragmentGroup is not null ||
-                string.IsNullOrEmpty(choice.Value) || button.StrArray.Any(p => p is not (ConsoleStyledString or ConsoleImagePart)))
+            int blank = NextBlankButtons();
+            return blank == 0 ? null : new(ImmutableArray<NativeButtonTarget>.Empty, true, blank);
+        }
+        var targets = ImmutableArray.CreateBuilder<NativeButtonTarget>(buttons.Count);
+        foreach (var button in buttons)
+        {
+            string value = button.IsInteger ? button.Input.ToString(CultureInfo.InvariantCulture) : button.Inputs;
+            if (button.NextOrigin is not { File.Length: > 0, Line: > 0 } || button.NextFragmentGroup is not null ||
+                string.IsNullOrEmpty(value) || button.StrArray.Any(p => p is not (ConsoleStyledString or ConsoleImagePart)))
                 return null;
-            object? sprite = null;
+            object? sprite = null, focus = null;
             var images = button.StrArray.OfType<ConsoleImagePart>().ToArray();
             if (images.Length > 0)
             {
                 if (images is not [var image] || image.NextCaptureImage() is not {
-                    Image: { X: 0, Y: 0 }, Hit: null, Focus: null, Matrix: null,
-                    FlipX: false, FlipY: false, W: > 0, H: > 0 } || !string.IsNullOrEmpty(image.MappingGraphName) ||
-                    !string.IsNullOrEmpty(image.ButtonResourceName)) return null;
+                    Image: { X: 0, Y: 0 }, Hit: null, Matrix: null,
+                    FlipX: false, FlipY: false, W: > 0, H: > 0 } saved || !string.IsNullOrEmpty(image.MappingGraphName))
+                    return null;
                 sprite = image.Image;
+                if (!string.IsNullOrEmpty(image.ButtonResourceName))
+                {
+                    if (saved.Focus is not { X: 0, Y: 0 } || image.ImageBackground is null) return null;
+                    focus = image.ImageBackground;
+                }
             }
+            var choice = new NativeChoice(string.Concat(button.StrArray.Select(p => p.Str ?? "")), value)
+                { Source = button.NextOrigin };
             string caption = string.IsNullOrWhiteSpace(choice.Label) ? button.Title?.Trim() ?? "" : "";
-            targets.Add(new(button, caption.Any(char.IsLetter) ? caption : "", sprite));
+            targets.Add(new(button, choice, caption.Any(char.IsLetter) ? caption : "", sprite, focus));
         }
         return new(targets.MoveToImmutable(), pointer);
     }
@@ -270,7 +323,7 @@ internal sealed partial class EmueraConsole
         List<ConsoleButtonString>? targets = mounted ? new() : null;
         // A nested target is not in the flat Choices projection. Only an active
         // generation can own a click; decorative images on older lines cannot.
-        bool NestedTarget(ConsoleDivPart box) => box.Children.Any(row => row.Buttons.Any(child =>
+        bool NestedTarget(ConsoleDivPart box) => box.Children is { } rows && rows.Any(row => row.Buttons.Any(child =>
             child.IsButton && child.Generation == LastButtonGeneration ||
             child.StrArray.OfType<ConsoleDivPart>().Any(NestedTarget)));
         foreach (var line in lines)
@@ -330,11 +383,11 @@ internal sealed partial class EmueraConsole
                 (InputType is GameProc.InputType.IntValue or GameProc.InputType.StrValue) &&
                 choices.Count > 0 && choices.All(choice => !string.IsNullOrWhiteSpace(choice.Label)));
         bool pointer = inputReq is { EnablePointerInputMetadata: true } or { MouseInput: true };
-        var buttons = identity.RequestId >= 0 && !graphicalInput && !nested && targets is { Count: > 0 } &&
+        var buttons = identity.RequestId >= 0 && !graphicalInput && targets is not null &&
             InputType is (GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue or
                 GameProc.InputType.IntButton or GameProc.InputType.StrButton) &&
             (pointer || visualTarget || choices.Any(c => string.IsNullOrWhiteSpace(c.Label)))
-            ? NextButtonSurface(targets, choices, pointer) : null;
+            ? NextButtonSurface(nested ? NextRenderedTargets(lines).ToList() : targets, pointer) : null;
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,

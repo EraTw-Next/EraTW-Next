@@ -15,8 +15,10 @@ internal sealed record NativeValueEntry(bool OneInput, bool HasDefault, bool Mac
 // Local UI witnesses only. Opaque identities never enter a journal, save or wire message.
 internal sealed record NativePrimitiveSurface(int Width, int Height, int Background,
     ImmutableArray<object> Layers, object? HitMap, long HitRevision);
-internal sealed record NativeButtonTarget(object Identity, string Caption, object? Sprite);
-internal sealed record NativeButtonSurface(ImmutableArray<NativeButtonTarget> Targets, bool Pointer);
+internal sealed record NativeButtonTarget(object Identity, NativeChoice Choice, string Caption,
+    object? Sprite, object? FocusSprite);
+internal sealed record NativeButtonSurface(ImmutableArray<NativeButtonTarget> Targets, bool Pointer,
+    int BlankButtons = 0);
 internal readonly record struct NativeGesture(int Key, int Data, int X, int Y, int Wheel = 0);
 internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,

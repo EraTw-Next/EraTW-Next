@@ -107,7 +107,8 @@ public partial class NextWorkbench
             _answerToggle.Visible = lookup;
             var host = free ? _answers : _reading;
             if (_answerRow.GetParent() != host) _answerRow.Reparent(host, false);
-            _answerRow.Position = free ? new Vector2(0, 2) : new Vector2(211, 178);
+            _answerRow.Position = free ? new Vector2(0, _frame.ButtonSurface?.BlankButtons > 0 ? 48 : 2) :
+                new Vector2(211, 178);
             int width = free ? interaction ? 473 : 732 : 991;
             _answerRow.Size = new Vector2(width, 42);
             _answer.Size = new Vector2(width - (free ? 240 : 247), 42);
@@ -125,6 +126,7 @@ public partial class NextWorkbench
         {
             _pressedAnswer = null;
             _answerPress = null;
+            _padPress = null;
             _pressedAccess = null;
         }
 
@@ -278,6 +280,10 @@ public partial class NextWorkbench
             string optionKind = _training ? "可选行动" : "可选项目";
             _storyMode = Menu ? _options.Count > 0 ? $"{optionKind}  ·  {_options.Count}" : "输入" :
                 name.Length > 0 ? "对白" : raw.Length > 0 ? "剧情" : "继续";
+            if (_frame.Region is { Status: "observed", Movement: { Function: "SKIP_MOVE",
+                    Progress: "in-progress", Destination: not null } } && !AtlasMenu(_frame) &&
+                !IsNativeConfirmation(_frame) && _frame.InputType is "EnterKey" or "AnyKey")
+                _storyMode = "途中 · " + _storyMode;
             if (_frame.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true } live &&
                 SameBetaWait(_frame, live)) _storyMode += "  ·  限时";
             _storyHint = Menu ? _options.Count > 0 ? _training ? "点选行动" : "请选择" : "填写后点提交" :
@@ -388,6 +394,14 @@ public partial class NextWorkbench
             if (before.SessionId != next.SessionId || before.LoadEpoch != next.LoadEpoch ||
                 before.ContentEpoch != next.ContentEpoch) return;
 
+            // A new prompt or a freshly bound passage already tells the player
+            // what to do. This is presentation only, never proof of consumption.
+            bool fresh = ReferenceEquals(_owner._scrollWait, next) && next.RequestId != before.RequestId;
+            bool encounter = next.FunctionName == "SKIP_MOVE" && _owner.TravelReady(next);
+            bool presented = fresh && (IsNativeConfirmation(next) || encounter ||
+                next.InputType is ("EnterKey" or "AnyKey") &&
+                (!string.IsNullOrWhiteSpace(_owner._scrollText) || !string.IsNullOrWhiteSpace(_owner._scrollNotice)));
+
             void DescribeChoiceResult(string text)
             {
                 if (ReferenceEquals(_question, before) && IsNativeConfirmation(next) &&
@@ -399,7 +413,9 @@ public partial class NextWorkbench
             if (next.Receipt is not { } receipt || !CardReceiptBinds(receipt, before, next) ||
                 receipt.Value != sent.Value)
             {
-                DescribeChoiceResult("结果尚未确认");
+                if (!presented || next.Receipt is { Outcome: not "handled" } failed &&
+                    failed.RequestId == before.RequestId && failed.SessionId == before.SessionId)
+                    DescribeChoiceResult("结果尚未确认");
                 return;
             }
             _answeredPrompt = ReferenceEquals(_question, before);
@@ -429,21 +445,28 @@ public partial class NextWorkbench
                  prior is { Progress: "in-progress" } && move.RequestId == prior.RequestId &&
                     destination == prior.Destination && move.Before.Position == prior.Before.Position))
             {
-                if (move.Progress == "in-progress") ShowBetaMessage("途中 · 尚未到达");
+                if (move.Progress == "in-progress")
+                {
+                    // SKIP_MOVE has its own atlas heading, a real question has
+                    // its own card, and a reading wait shows 途中 in the footer.
+                    if (!encounter && !IsNativeConfirmation(next) &&
+                        (AtlasMenu(next) || next.InputType is not ("EnterKey" or "AnyKey")))
+                        ShowBetaMessage("途中 · 尚未到达");
+                }
                 else if (ObservedCurrentArrival(region) is not null &&
                     (sent.Tile is null || sent.Tile.Area == area && sent.Tile.Room == room))
                     return; // The observed location is already the persistent result.
                 else if (move.Progress == "interrupted-or-diverted" && move.After?.Position.Area == area &&
                     move.After.Position.Room == room)
                     ShowBetaMessage("行程中断或改道 · 当前在" + ObservedTravelPlace(here));
-                else ShowBetaMessage("行程结果尚未确认。");
+                else if (!presented) ShowBetaMessage("行程结果尚未确认。");
                 return;
             }
             if (sent.Tile is { } target && next is { FunctionName: "COM400", InputType: "StrValue",
                 Region: { Status: "observed", MapMode: "LOCAL", Current: { } still } map } &&
                 still.Area == target.Area && still.Room == before.Region?.Current?.Room && RoomDenied(map,target))
                 ShowBetaMessage("无法通行，仍在原地点。");
-            else if (sent.Tile is not null)
+            else if (sent.Tile is not null && !presented)
                 ShowBetaMessage(next.Region?.Current is { } current && current.Area == sent.Tile.Area && current.Room == before.Region?.Current?.Room
                     ? "仍在原地点，尚未确认抵达。" : "已受理，尚未确认抵达。");
             else if (sent.Command is { } command)
@@ -454,7 +477,9 @@ public partial class NextWorkbench
                     long? was = NativeStatus.ReadNumber(before, modeWatch);
                     long? now = NativeStatus.ReadNumber(next, modeWatch);
                     if (was is null || now is null)
-                        ShowBetaMessage("结果尚未确认 · 查看当前状态");
+                    {
+                        if (!presented) ShowBetaMessage("结果尚未确认 · 查看当前状态");
+                    }
                     else if (was == now)
                         ShowBetaMessage("设置未变化");
                 }
@@ -462,12 +487,17 @@ public partial class NextWorkbench
                 {
                     long? was = NativeStatus.ReadNumber(before, "timeStopped");
                     long? now = NativeStatus.ReadNumber(next, "timeStopped");
-                    if ((command.Value, was, now) is not (("355", 0, 1) or ("999", 1, 0)))
+                    bool shown = !next.AtBuiltInTitle && next.FunctionName != "SYSTEM_TITLE" &&
+                        next.Region?.Current?.Room is not null && next.World?.CharacterCount > 0 &&
+                        (command.Value, now) is ("355", 1) or ("999", 0);
+                    if (!shown && !presented && (command.Value, was, now) is not (("355", 0, 1) or ("999", 1, 0)))
                         ShowBetaMessage("结果尚未确认 · 查看当前状态");
                 }
                 else if (command.Value == "666" && IsTrainingShortcut(command))
-                    ShowBetaMessage(next is { FunctionName: "催眠発動", InputType: "IntValue" }
+                {
+                    if (!presented) ShowBetaMessage(next is { FunctionName: "催眠発動", InputType: "IntValue" }
                         ? "请选择催眠种类，消耗及条件见选项。" : "已受理，请查看本次提示，尚未确认催眠结果。");
+                }
                 else if (before.FunctionName == "催眠発動" && command.Value == "0" &&
                     command.Source?.Function == before.FunctionName && command.Source.File == before.SourceFile &&
                     before.SessionId == next.SessionId &&

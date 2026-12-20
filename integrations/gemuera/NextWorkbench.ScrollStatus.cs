@@ -525,7 +525,8 @@ public partial class NextWorkbench
             ReceiptBinds(receipt, before, next) && !ReferenceEquals(_buttonIntent?.Frame, before) ||
             _buttonIntent is { } sent && ReferenceEquals(sent.Frame, before) &&
             receipt.Origin == "native-ui" && receipt.IntentId == sent.Id &&
-            receipt.Value == before.Choices[sent.Index].Value && ReceiptAtWait(receipt, before, next);
+            receipt.Value == (sent.Index < 0 ? "" : before.Choices[sent.Index].Value) &&
+            ReceiptAtWait(receipt, before, next);
 
         private static bool CardTargetAllowed(NativeFrame frame, int index)
         {
@@ -534,8 +535,18 @@ public partial class NextWorkbench
             // A witnessed button keeps the original native click path instead.
             if (frame.ButtonSurface is null || !string.IsNullOrWhiteSpace(choice.Label))
                 return ScrollOptionAllowed(frame, choice);
-            return !DedicatedMenu(frame) && choice.Source is { File.Length: > 0, Line: > 0 } &&
+            return (!DedicatedMenu(frame) || GraphicMenu(frame)) && choice.Source is { File.Length: > 0, Line: > 0 } &&
                 frame.Choices.Count(c => c.Value == choice.Value) == 1 && ScrollChoiceAllowed(frame, choice.Value);
+        }
+
+        internal void RefreshAnswerIcon(NativeFrame frame, int index)
+        {
+            if (!ReferenceEquals(frame, _question) || !ReferenceEquals(frame, _owner._shown) ||
+                _submittedChoice is not null || (uint)index >= (uint)_confirmButtons.Count ||
+                (uint)index >= (uint)_owner._answerIcons.Length || _owner._answerIcons[index] is not { } normal) return;
+            var key = _confirmButtons[index];
+            key.Icon = !key.Disabled && (key.HasFocus() || key.IsHovered()) &&
+                _owner._answerFocus[index] is { } focus ? focus : normal;
         }
 
         internal void ShowReadyIcon(NativeFrame frame, int index, Texture2D icon)
@@ -546,6 +557,7 @@ public partial class NextWorkbench
             key.Icon = icon;
             key.Disabled = frame.Choices.Count(c => c.Value == frame.Choices[index].Value) != 1 ||
                 !CardTargetAllowed(frame, index);
+            RefreshAnswerIcon(frame, index);
             LayoutAnswers(_answerStart);
         }
 
@@ -616,6 +628,13 @@ public partial class NextWorkbench
             f.Choices.Any(c => c.Source is { Function: "SHOW_USERCOM" or "SHOW_SHOP" or "TARGET_CHANGE",
                 File.Length: > 0, Line: > 0 });
 
+        // Only exceptional same-source menu targets unrepresentable by their text list.
+        // Never steal map pins, inventory transitions or training shortcuts.
+        private static bool GraphicMenu(NativeFrame frame) =>
+            frame is { AtBuiltInTitle: false, FunctionName: "SYSTEM_TITLE" or "SCHEDULE" or "OPTION" or
+                "OPTION_画像表示詳細設定", ButtonSurface.Targets.IsEmpty: false } && frame.Choices.All(c =>
+                    c.Source is { } source && source.Function == frame.FunctionName && source.File == frame.SourceFile);
+
         // Journal frames intentionally lack live editor flags. Never borrow
         // permission from a similar prompt or an old button generation.
         private static NativeValueEntry? AnswerEntry(NativeFrame frame)
@@ -623,10 +642,11 @@ public partial class NextWorkbench
             if (frame is not { TrialScrollInput: true, Ended: false, Error: null, AtBuiltInTitle: false,
                 InputActor.Kind: "player", RequestId: >= 0, DecisionId.Length: > 0,
                 InputType: "IntValue" or "StrValue" or "AnyValue", Choices.IsDefault: false } ||
-                AtlasMenu(frame) || NextBridge.Latest is not { ValueEntry: { } entry } live ||
+                AtlasMenu(frame) || NextBridge.SurfaceFor(frame) is not { ValueEntry: { } entry } live ||
                 !SameBetaWait(frame, live) || frame.ButtonGeneration != live.ButtonGeneration ||
                 frame.InputType != live.InputType) return null;
-            if (frame.Choices.IsEmpty) return entry;
+            if (frame.Choices.IsEmpty)
+                return frame.ButtonSurface is not null && DedicatedMenu(frame) ? null : entry;
             if (entry.SystemInput || DedicatedMenu(frame) || frame.FunctionName is "ASK_YN" or "ASK_M" or "ASK_CHOICES" ||
                 frame.FunctionName.Length == 0 || frame.SourceFile.Length == 0 || frame.SourceLine <= 0 ||
                 frame.Choices.Any(c => c.Source is not { File.Length: > 0, Function.Length: > 0, Line: > 0 }))
@@ -642,7 +662,7 @@ public partial class NextWorkbench
             FreeAnswer(frame) || frame is { TrialScrollInput: true, Ended: false, Error: null,
                 InputActor.Kind: "player", RequestId: >= 0, DecisionId.Length: > 0,
                 InputType: "IntButton" or "StrButton" or "IntValue" or "StrValue" or "AnyValue",
-                Choices: { IsDefaultOrEmpty: false } } && !DedicatedMenu(frame);
+                Choices: { IsDefaultOrEmpty: false } } && (!DedicatedMenu(frame) || GraphicMenu(frame));
 
         private void PageAnswers(InputEvent input)
         {
@@ -733,9 +753,62 @@ public partial class NextWorkbench
             _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
         }
 
+        private Label? _pointerPad;
+        private (NativeFrame Frame, NativeInputAccess Access, Vector2 Start, int Button)? _padPress;
+
+        // This region is the original empty-space action, never a fabricated choice.
+        // Keep the text editor independent; typing cannot submit pointer metadata.
+        private void BindPointerPad(NativeFrame frame, int buttons, int width)
+        {
+            string hint = (buttons & 1) != 0 ? "鼠标左键、右键或中键" : "鼠标右键或中键";
+            if (frame.InputType == "IntValue") hint += " · 使用默认值";
+            var pad = At(_answers, new Label { Text = hint, AccessibilityName = hint,
+                MouseFilter = MouseFilterEnum.Stop, MouseForcePassScrollEvents = false,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                MouseDefaultCursorShape = CursorShape.PointingHand }, 0, 0, width, 42);
+            _pointerPad = pad;
+            pad.AddThemeFontOverride("font", _sans);
+            pad.AddThemeFontSizeOverride("font_size", 18);
+            pad.AddThemeColorOverride("font_color", CurrentLook.Ink);
+            _answerRow.Position = new Vector2(0, 48);
+            pad.MouseExited += () => { if (_pointerPad == pad) CancelAnswerPress(); };
+            pad.GuiInput += input =>
+            {
+                if (_pointerPad != pad || !ReferenceEquals(frame, _question)) return;
+                if (input is InputEventMouseMotion motion && _padPress is { } press &&
+                    motion.Position.DistanceTo(press.Start) > 8) CancelAnswerPress();
+                if (input is not InputEventMouseButton mouse) return;
+                pad.AcceptEvent();
+                var held = _padPress;
+                CancelAnswerPress();
+                int button = MouseVk(mouse.ButtonIndex);
+                if ((button & buttons) == 0 || mouse.DoubleClick || _answer.HasImeText() ||
+                    !new Rect2(Vector2.Zero, pad.Size).HasPoint(mouse.Position)) return;
+                if (mouse.Pressed)
+                {
+                    _confirmTitle.GrabFocus();
+                    if (AnswerAccess(frame) is not { } access) return;
+                    _padPress = (frame, access, mouse.Position, button);
+                    return;
+                }
+                if (held is not { } down || !ReferenceEquals(down.Frame, frame) || down.Button != button ||
+                    mouse.Position.DistanceTo(down.Start) > 8 || AnswerAccess(frame) != down.Access) return;
+                if (NextBridge.SubmitButton(frame, down.Access, -1, button) is not Guid queued)
+                {
+                    _confirmTitle.Text = "操作已变化，请重新选择";
+                    return;
+                }
+                _buttonIntent = (queued, frame, -1);
+                _owner._submittedRevision = frame.Revision;
+                LockSubmittedChoice(frame, "", null, null);
+            };
+        }
+
         private void BindConfirmation(NativeFrame frame, string status)
         {
             CancelAnswerPress();
+            _pointerPad?.Free();
+            _pointerPad = null;
             // The persistent editor owns its submit button across redraws.
             // Only generated choices and page controls are disposable.
             if (_confirmButtons.Remove(_sendAnswer)) _buttons.Add(_sendAnswer);
@@ -763,7 +836,8 @@ public partial class NextWorkbench
             _confirmTitle.MouseFilter = MouseFilterEnum.Stop;
             _confirmTitle.MouseForcePassScrollEvents = false;
             bool free = FreeAnswer(frame);
-            _questionHeading = !free ? "需要选择" : frame.Choices.IsEmpty ? "请填写答案" : "请选择或填写答案";
+            _questionHeading = frame.ButtonSurface?.BlankButtons > 0 ? "请使用鼠标或填写答案" :
+                !free ? "需要选择" : frame.Choices.IsEmpty ? "请填写答案" : "请选择或填写答案";
             if (_questionResult is { } result && ReferenceEquals(result.Frame, frame))
                 _questionHeading += " · " + result.Text;
             _questionResult = null;
@@ -791,8 +865,10 @@ public partial class NextWorkbench
                 _confirmTitle.Text = _questionHeading;
                 _confirmBody.Text = _questionText;
                 _confirmBody.ScrollToParagraph(_promptParagraph);
-                _answers.Size = new Vector2(width, 46);
-                _confirm.Size = new Vector2(780, _answers.Position.Y + 62);
+                int buttons = frame.ButtonSurface?.BlankButtons ?? 0;
+                if (buttons != 0) BindPointerPad(frame, buttons, width);
+                _answers.Size = new Vector2(width, buttons == 0 ? 46 : 94);
+                _confirm.Size = new Vector2(780, _answers.Position.Y + _answers.Size.Y + 16);
                 _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
                 _buttons.Remove(_sendAnswer);
                 _confirmButtons.Add(_sendAnswer);
@@ -810,6 +886,9 @@ public partial class NextWorkbench
                     if (label.Length == 0)
                         label = surface.Targets[i].Sprite is not null ? $"图形选项 · 第 {i + 1} 项" : $"第 {i + 1} 项 · 未提供名称";
                 }
+                bool? setting = surface is not null && GraphicMenu(frame)
+                    ? OptionSwitch(frame, choice, choice.Label.Trim()) : null;
+                if (setting is bool state) label = SwitchState(state) + " · " + label;
                 int vk = 0;
                 bool unlabeled = string.IsNullOrWhiteSpace(label);
                 if (unlabeled) label = "当前无法确认";
@@ -837,11 +916,20 @@ public partial class NextWorkbench
                         key.ExpandIcon = true;
                         key.IconAlignment = HorizontalAlignment.Center;
                         key.VerticalIconAlignment = VerticalAlignment.Top;
+                        if (surface.Targets[i].FocusSprite is not null)
+                        {
+                            void RefreshIcon() => RefreshAnswerIcon(frame, index);
+                            key.MouseEntered += RefreshIcon;
+                            key.MouseExited += RefreshIcon;
+                            key.FocusEntered += RefreshIcon;
+                            key.FocusExited += RefreshIcon;
+                        }
                     }
                 }
                 key.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 key.TooltipText = label;
                 key.SetMeta("native_index", i);
+                if (setting is bool observed) key.SetMeta("native_checked", observed);
                 if (active) key.SetMeta("native_active", true);
                 key.SetMeta("native_value", choice.Value);
                 bool revealing = false;
@@ -1298,6 +1386,11 @@ public partial class NextWorkbench
                 bool mixed = FreeAnswer(frame) && !frame.Choices.IsEmpty;
                 _mode.Text = _storyMode = mixed ? "选择或填写" : FreeAnswer(frame) ? "填写答案" : "需要选择";
                 _hint.Text = mixed ? "点选答案或填写后提交" : FreeAnswer(frame) ? "填写后点提交" : "在提示卡中选择";
+                if (frame.ButtonSurface?.BlankButtons > 0)
+                {
+                    _mode.Text = _storyMode = "鼠标或填写";
+                    _hint.Text = "在提示卡里操作";
+                }
                 if (_interactionPrompt.Visible) _mode.Text = _storyMode = "人物互动";
             }
             string current = BindBaseEdit(frame, _liveNotice);

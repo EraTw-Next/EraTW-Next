@@ -1,10 +1,11 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Immutable;
 using Godot;
 using EraTW.Next.GEmuera;
 
-// Read the pinned host's actual static render entries, never its input surface.
+// Read the pinned host's committed render entries, never its input surface.
 // No texture path, private resource resolver or guessed clickable rectangle.
 public partial class EmueraContent
 {
@@ -17,23 +18,36 @@ public partial class EmueraContent
         return true;
     }
 
-    internal bool NextDrawBoard(NativePrimitiveSurface board, Control surface)
+    // Read only the committed renderer nodes. No second animation clock,
+    // scroll model, sprite lookup, or independent source of click geometry.
+    internal bool NextDrawBoard(NativePrimitiveSurface board, Control surface, out bool moved)
     {
-        if (board.Layers.Length != renderedCbgLayers.Count || cbgNodes.Count < board.Layers.Length) return false;
-        for (int i = 0; i < board.Layers.Length; ++i)
+        moved = false;
+        int count = board.Layers.Length;
+        if (count != renderedCbgLayers.Count || cbgNodes.Count < count) return false;
+        for (int i = 0; i < count; ++i)
             if (!ReferenceEquals(board.Layers[i], renderedCbgLayers[i]) || !cbgNodes[i].Visible ||
-                cbgNodes[i].SourceTexture is null || GetAnimatedWebpSourcePath(renderedCbgLayers[i].Img) is not null)
-                return false;
-        for (int i = 0; i < board.Layers.Length; ++i)
+                cbgNodes[i].SourceTexture is null) return false;
+        bool create = surface.GetChildCount() == 0;
+        for (int i = 0; i < count; ++i)
         {
             var image = cbgNodes[i];
-            surface.AddChild(new EmueraImage
-            {
-                MouseFilter = MouseFilterEnum.Ignore, Position = image.Position, Size = image.Size,
-                DrawOffset = image.DrawOffset, DrawSize = image.DrawSize, FlipX = image.FlipX, FlipY = image.FlipY,
-                SourceTexture = image.SourceTexture, SourceRegion = image.SourceRegion,
-                Material = image.Material, Modulate = image.Modulate
-            });
+            var copy = create ? new EmueraImage { MouseFilter = MouseFilterEnum.Ignore } :
+                surface.GetChild<EmueraImage>(i);
+            if (create) surface.AddChild(copy);
+            moved |= copy.Position != image.Position || copy.Size != image.Size ||
+                copy.DrawOffset != image.DrawOffset || copy.DrawSize != image.DrawSize ||
+                copy.FlipX != image.FlipX || copy.FlipY != image.FlipY;
+            copy.Position = image.Position;
+            copy.Size = image.Size;
+            copy.DrawOffset = image.DrawOffset;
+            copy.DrawSize = image.DrawSize;
+            copy.FlipX = image.FlipX;
+            copy.FlipY = image.FlipY;
+            copy.SourceTexture = image.SourceTexture;
+            copy.SourceRegion = image.SourceRegion;
+            copy.Material = image.Material;
+            copy.Modulate = image.Modulate;
         }
         return true;
     }
@@ -53,7 +67,7 @@ public partial class NextWorkbench
     private Guid? _primitiveIntent;
     private float _wheelAmount;
     private NativeInputAccess? _wheelAccess;
-    private Texture2D?[] _answerIcons = [];
+    private Texture2D?[] _answerIcons = [], _answerFocus = [];
     private bool _iconsLoading;
 
     // The cursor may have decoded a state from disk. Only enrich the display
@@ -69,24 +83,33 @@ public partial class NextWorkbench
             site == new NativeSource(prior.SourceFile, prior.SourceLine, prior.FunctionName))
             _askEcho = entry;
         if (entry.State is not { } frame) return entry;
-        _answerIcons = [];
+        _answerIcons = _answerFocus = [];
         _iconsLoading = false;
         if (NextBridge.SurfaceFor(frame) is not { } live) return entry;
         if (live.Primitive is { } board)
             return entry with { State = frame with { Primitive = board } };
         if (!MountedScroll(frame) || frame.TrialScrollInput || live.ButtonSurface is not { } buttons ||
             !frame.Choices.SequenceEqual(live.Choices)) return entry;
-        var projected = frame with { TrialScrollInput = true, ButtonSurface = buttons };
-        if (!ScrollView.IsNativeConfirmation(projected)) return entry;
+        var projected = frame with { TrialScrollInput = true, ButtonSurface = buttons,
+            Choices = buttons.Targets.Select(t => t.Choice).ToImmutableArray() };
+        // A hidden child must never shadow a formerly unique top-level
+        // action. Flat questions retain their existing per-button guards.
+        if (!ScrollView.IsNativeConfirmation(projected) ||
+            projected.Choices.Length != frame.Choices.Length &&
+            projected.Choices.GroupBy(c => c.Value).Any(group => group.Count() > 1)) return entry;
         var icons = new Texture2D?[buttons.Targets.Length];
+        var focus = new Texture2D?[icons.Length];
         for (int i = 0; i < icons.Length; ++i)
         {
             if (buttons.Targets[i].Sprite is not { } sprite) continue;
             if (EmueraContent.instance is not { } renderer || renderer.GetViewport() != _viewport ||
                 !renderer.NextAnswerIcon(sprite, out icons[i])) return entry;
-            _iconsLoading |= icons[i] is null;
+            if (buttons.Targets[i].FocusSprite is { } selected &&
+                !renderer.NextAnswerIcon(selected, out focus[i])) return entry;
+            _iconsLoading |= icons[i] is null || buttons.Targets[i].FocusSprite is not null && focus[i] is null;
         }
         _answerIcons = icons;
+        _answerFocus = focus;
         return entry with { State = projected };
     }
 
@@ -143,10 +166,20 @@ public partial class NextWorkbench
             _iconsLoading = false;
             for (int i = 0; i < targets.Targets.Length; ++i)
             {
-                if (_answerIcons[i] is not null || targets.Targets[i].Sprite is not { } sprite) continue;
-                if (renderer.NextAnswerIcon(sprite, out _answerIcons[i]) && _answerIcons[i] is { } icon)
-                    ui.ShowReadyIcon(current, i, icon);
-                else _iconsLoading = true;
+                var target = targets.Targets[i];
+                if (target.Sprite is not { } sprite) continue;
+                if (_answerIcons[i] is null)
+                {
+                    renderer.NextAnswerIcon(sprite, out _answerIcons[i]);
+                    if (_answerIcons[i] is { } icon) ui.ShowReadyIcon(current, i, icon);
+                    else _iconsLoading = true;
+                }
+                if (target.FocusSprite is { } selected && _answerFocus[i] is null)
+                {
+                    renderer.NextAnswerIcon(selected, out _answerFocus[i]);
+                    if (_answerFocus[i] is null) _iconsLoading = true;
+                    else ui.RefreshAnswerIcon(current, i);
+                }
             }
         }
         if (_shown is not { Primitive: { } board } frame || NativeSurfaceActive || Exploring || _closing ||
@@ -185,8 +218,7 @@ public partial class NextWorkbench
             FitBoard();
             if (GetWindow().HasFocus() && !PrimitiveBlocked()) _primitiveArea.GrabFocus();
         }
-        if (!_boardReady && EmueraContent.instance is { } host && host.GetViewport() == _viewport)
-            _boardReady = host.NextDrawBoard(board, _board);
+        SyncBoard(board);
         if (PrimitiveBlocked()) CancelPrimitive();
         string hint = _primitiveIntent.HasValue ? "等待回应…" :
             !NextBridge.CanSubmitPlayer(frame) ? "等待游戏交还操作" :
@@ -197,6 +229,17 @@ public partial class NextWorkbench
             hint += $"　剩余 {(ms + 999) / 1000} 秒";
         _primitiveHint.Text = hint;
         return true;
+    }
+
+    private bool SyncBoard(NativePrimitiveSurface board)
+    {
+        bool moved = false;
+        _boardReady = board.Layers.IsEmpty ||
+            EmueraContent.instance is { } host && host.GetViewport() == _viewport &&
+            host.NextDrawBoard(board, _board, out moved);
+        if (moved || !_boardReady) { _mouseDown = null; _wheelAmount = 0; }
+        _board.Visible = _boardReady;
+        return _boardReady && !moved;
     }
 
     private bool PrimitiveBlocked() => !GetWindow().HasFocus() || _checkpointPanel.Visible || ReadingHistory ||
@@ -249,6 +292,8 @@ public partial class NextWorkbench
         }
         if (input is not InputEventMouseButton mouse) return;
         _keyDown = null;
+        // The renderer may have followed a scroll since the last _Process.
+        if (frame.Primitive is not { } board || !SyncBoard(board)) return;
         var press = _mouseDown;
         _mouseDown = null;
         if (!bounds.HasPoint(mouse.Position) || mouse.DoubleClick) return;

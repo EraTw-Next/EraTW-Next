@@ -119,12 +119,20 @@ public partial class EmueraThread
             else
             {
                 if (live.ButtonSurface is not { } buttons || !ReferenceEquals(buttons, displayed.ButtonSurface) ||
-                    (uint)index >= (uint)live.Choices.Length || (uint)index >= (uint)displayed.Choices.Length ||
-                    live.Choices[index] != displayed.Choices[index] || mouseVk is not (0 or 1 or 2 or 4) ||
+                    buttons.Targets.Length != displayed.Choices.Length || mouseVk is not (0 or 1 or 2 or 4) ||
                     buttons.Pointer && mouseVk == 0) return null;
-                for (int i = 0; i < live.Choices.Length; ++i)
-                    if (i != index && live.Choices[i].Value == live.Choices[index].Value) return null;
-                input = new PendingInput(live.Choices[index].Value, false, mouseVk, true) { NextButtonIndex = index };
+                string value;
+                if (index == -1 && buttons.Targets.IsEmpty && (buttons.BlankButtons & mouseVk) != 0)
+                    value = "";
+                else
+                {
+                    if ((uint)index >= (uint)buttons.Targets.Length ||
+                        buttons.Targets[index].Choice != displayed.Choices[index]) return null;
+                    value = buttons.Targets[index].Choice.Value;
+                    for (int i = 0; i < buttons.Targets.Length; ++i)
+                        if (i != index && buttons.Targets[i].Choice.Value == value) return null;
+                }
+                input = new PendingInput(value, false, mouseVk, true) { NextButtonIndex = index };
             }
             input.NextAccess = access;
             pendingInput = BindNextInput(input, live, gesture.HasValue ? "primitive-ui" : "native-ui");
@@ -207,7 +215,7 @@ public partial class EmueraThread
                     console.LastButtonGeneration != frame.ButtonGeneration ||
                     (input.NextPrimitive is { } g
                         ? !console.NextGestureCurrent(frame, g, input.NextStart.X, input.NextStart.Y)
-                        : !console.NextTargetCurrent(frame, input.NextButtonIndex)) ||
+                        : !console.NextTargetCurrent(frame, input.NextButtonIndex, input.MouseButton)) ||
                     (frame.TimeoutMs > 0 && console.NextCaptureCheckpointWait(
                         MinorShift._Library.WinmmTimer.TickCount) is null)) return false;
                 input.NextStarted = true;
