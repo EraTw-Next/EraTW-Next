@@ -59,6 +59,8 @@ public partial class NextWorkbench
             KeyButton(_settings, "兼容模式  ·  原生全视图", 872, 621, 278, 46, () => {
                 CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative, true); _owner.SyncScrollView();
             });
+            BuildAgentSettings();
+            BuildModSettings();
         }
 
         private void SelectSettingsPage(int page)

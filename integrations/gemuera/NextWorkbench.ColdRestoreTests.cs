@@ -89,12 +89,13 @@ public partial class NextWorkbench
                 "Reduced motion did not show the new observed backdrop immediately.");
             GD.Print("ERATW_W1_BACKDROP_REDUCED:PASS newSceneImmediate=true");
         }
-        AssertNative(_stageTitle.Text == "Lantern room" && away.Region!.Current!.Time != saved.Region!.Current!.Time,
+        var awayRegion = away.Region ?? throw new InvalidOperationException("Missing region after travel.");
+        AssertNative(_stageTitle.Text == "Lantern room" && awayRegion.Current!.Time != saved.Region!.Current!.Time,
             "The warm-load test did not actually leave the saved world state.");
         PressW1Button(W1Button("InlineNativeToggle"));
         RequireW1SharedBackdrop("AtlasSceneImage", awayArt);
         PressW1Button(W1Button("WorldPeople"));
-        var visitor = away.Region.People.Single(person => person.Index == 0);
+        var visitor = awayRegion.People.Single(person => person.Index == 0);
         PressW1Button(_worldRoster!.Entry(visitor.Id));
         AssertNative(_worldRoster.InspectedId == visitor.Id && NextBridge.Latest?.RequestId == away.RequestId,
             "The future person selection was not present before warm load.");

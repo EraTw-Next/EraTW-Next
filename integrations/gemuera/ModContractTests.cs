@@ -1,0 +1,211 @@
+#nullable enable
+using System;
+using System.Collections.Immutable;
+using System.IO;
+using System.Linq;
+
+namespace EraTW.Next.GEmuera;
+
+// Offline contracts for the mod surface in the composed host assembly. No Godot scene,
+// no player save, no private game reference or asset.
+internal static class ModContractTests
+{
+    public static string RunBinding()
+    {
+        var button = new NativeChoice("选项", "400") { Source = new NativeSource("menu", 1, "SHOW_SHOP") };
+        var live = new NativeFrame(Guid.NewGuid(), 2, 9, "IntValue", 0, "Shop_WaitInput", [], [button],
+            false, "menu", 1, "SHOW_SHOP", DecisionId: "current") { TrialScrollInput = true };
+        var wire = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(live);
+        var shown = System.Text.Json.JsonSerializer.Deserialize<NativeFrame>(wire)
+            ?? throw new InvalidOperationException("No displayed frame");
+        var copy = shown.Choices.Single();
+        var bound = ModNativeAdapter.BindDisplayed(shown, live, button);
+        if (ReferenceEquals(copy, button) || !ReferenceEquals(bound, copy) ||
+            ModNativeAdapter.BindDisplayed(shown with { LoadEpoch = 1 }, live, button) is not null ||
+            ModNativeAdapter.BindDisplayed(shown with { Choices = [copy with { Source = new("other", 1, "SHOW_SHOP") }] }, live, button) is not null ||
+            ModNativeAdapter.BindDisplayed(shown with { Choices = [copy, copy] }, live, button) is not null)
+            throw new InvalidOperationException("Displayed choice identity or stale/ambiguous source guard failed");
+        return "MOD_BINDING PASS: journal roundtrip, displayed reference, stale/source/duplicate rejected";
+    }
+
+    public static string Run(string officialRoot)
+    {
+        static void Require(bool ok, string name)
+        {
+            if (!ok) throw new InvalidOperationException(name);
+        }
+        static void Throws(Action action, string name)
+        {
+            try { action(); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException(name);
+        }
+        static bool Has(ModRegistry registry, string id, string code) =>
+            registry.Diagnostics.Any(d => d.Id == id && d.Code == code);
+        static string NativeJson(string id, string adapter, string saveBinding = "native",
+            string requires = "{}", string conflicts = "[]", string loadAfter = "[]") => $$"""
+            {"schema":1,"id":"{{id}}","name":"Nova Test Mod","version":"1.0.0","kind":"native_adapter",
+             "requires":{{requires}},"conflicts":{{conflicts}},"load_after":{{loadAfter}},
+             "save_binding":"{{saveBinding}}","capabilities":["native.option"],"entry":{"adapter":"{{adapter}}"} }
+            """;
+        static string ResourceJson(string id, string target, string path) => $$"""
+            {"schema":1,"id":"{{id}}","name":"Nova Test Mod","version":"1.0.0","kind":"resource",
+             "requires":{},"conflicts":[],"load_after":[],"save_binding":"none",
+             "capabilities":["resource.background"],"entry":{"target":"{{target}}","path":"{{path}}"} }
+            """;
+        static ModManifest Community(string id, string adapter, string requires = "{}",
+            string conflicts = "[]", string loadAfter = "[]") =>
+            ModManifest.Parse(NativeJson(id, adapter, "native", requires, conflicts, loadAfter));
+        static NativeChoice Pick(string value, string function) =>
+            new("选" + value, value) { Source = new NativeSource("src", 1, function) };
+        static NativeFrame Wait(string function, params NativeChoice[] choices) =>
+            new(Guid.Empty, 1, 3, "IntValue", 0, "WaitInput", [], choices.ToImmutableArray(), false,
+                "src", 1, function, DecisionId: "decision")
+            {
+                InputActor = new NativeInputActor("player"),
+                TrialScrollInput = true,
+                LoadEpoch = 1,
+                ContentEpoch = 1
+            };
+        static bool GrantsAuthority() => typeof(ModNativeAdapter.Reading).GetProperties()
+            .Concat(typeof(ModNativeAdapter.Step).GetProperties())
+            .Any(property => property.Name.Contains("Permit", StringComparison.OrdinalIgnoreCase) ||
+                property.PropertyType == typeof(NativeAgentPermit));
+
+        // Official packages: only the mounted folder is trusted; ids come from the real manifests.
+        var mount = new ModMount(officialRoot, null, _ => false);
+        Require(mount.Diagnostics.IsEmpty, "official mount emitted diagnostics: " +
+            string.Join("; ", mount.Diagnostics.Select(d => d.Id + "/" + d.Code + "/" + d.Detail)));
+        string[] officialIds = ["snake.auto-sweep", "snake.gensokyo-master", "snake.magic-233",
+            "snake.medicine", "snake.self-pregnancy"];
+        Require(mount.Ordered.Select(mod => mod.Id).SequenceEqual(officialIds), "official ids or ordinal order changed");
+        foreach (var mod in mount.Ordered)
+            Require(mod.Official && mod.Kind == "native_adapter" && mod.SaveBinding == "native" &&
+                mod.Capabilities is ["native.option"] && mod.Adapter == mod.Id && mod.Target is null &&
+                mod.ResourcePath is null && mount.ImagePath(mod) is null &&
+                mod.Requires.IsEmpty && mod.Conflicts.IsEmpty && mod.LoadAfter.IsEmpty,
+                "official native binding is incomplete: " + mod.Id);
+
+        // Manifest boundaries: self-claimed trust, traversal, required saves and privileged adapters.
+        Throws(() => ModManifest.Parse(NativeJson("snake.auto-sweep", "snake.auto-sweep")),
+            "community package claimed an official namespace");
+        Throws(() => ModManifest.Parse(ResourceJson("mod.escape", "title", "../escape.png")),
+            "traversal background path was accepted");
+        Throws(() => ModManifest.Parse(NativeJson("mod.required", "snake.medicine", "required")),
+            "save_binding=required was accepted");
+        Throws(() => ModManifest.Parse(NativeJson("mod.debug", "snake.gensokyo-master")),
+            "community package bound the privileged adapter");
+        var background = ModManifest.Parse(ResourceJson("mod.background", "title", "bg/title.png"));
+        Require(!background.Official && background.Kind == "resource" && background.SaveBinding == "none" &&
+            background.Target == "title" && background.ResourcePath == "bg/title.png" &&
+            background.Slot == "background:title" && background.Capabilities is ["resource.background"],
+            "legal inert background reference");
+
+        // Registry: complete in-memory sets only, never last-writer-wins.
+        var missing = ModRegistry.Resolve([
+            Community("mod.missing", "snake.medicine", requires: """{"mod.absent":"1.0.0"}""")]);
+        Require(missing.Ordered.IsEmpty && Has(missing, "mod.missing", "missing"), "missing dependency was mounted");
+
+        var cycle = ModRegistry.Resolve([
+            Community("mod.a", "snake.medicine", requires: """{"mod.b":"1.0.0"}"""),
+            Community("mod.b", "snake.auto-sweep", requires: """{"mod.a":"1.0.0"}""")]);
+        Require(cycle.Ordered.IsEmpty && Has(cycle, "mod.a", "cycle") && Has(cycle, "mod.b", "cycle"),
+            "two-package cycle was not rejected");
+
+        var conflict = ModRegistry.Resolve([
+            Community("mod.x", "snake.medicine", conflicts: """["mod.y"]"""),
+            Community("mod.y", "snake.auto-sweep")]);
+        Require(conflict.Ordered.IsEmpty && Has(conflict, "mod.x", "conflict") && Has(conflict, "mod.y", "conflict"),
+            "one-sided conflict did not remove both packages");
+
+        var order = ModRegistry.Resolve([
+            Community("mod.a_top", "snake.magic-233", loadAfter: """["mod.mid"]"""),
+            Community("mod.mid", "snake.auto-sweep", requires: """{"mod.z_base":"1.0.0"}"""),
+            Community("mod.z_base", "snake.medicine")]);
+        Require(order.Ordered.Select(mod => mod.Id).SequenceEqual(["mod.z_base", "mod.mid", "mod.a_top"]),
+            "topological order is not deterministic");
+
+        var slot = ModRegistry.Resolve([
+            ModManifest.Parse(ResourceJson("mod.bg1", "title", "bg/one.png")),
+            ModManifest.Parse(ResourceJson("mod.bg2", "title", "bg/two.png"))]);
+        Require(slot.Ordered.IsEmpty && Has(slot, "mod.bg1", "slot") && Has(slot, "mod.bg2", "slot"),
+            "same background slot accepted two owners");
+        var split = ModRegistry.Resolve([
+            ModManifest.Parse(ResourceJson("mod.bg3", "default", "bg/three.png")),
+            ModManifest.Parse(ResourceJson("mod.bg4", "title", "bg/four.png"))]);
+        Require(split.Ordered.Select(mod => mod.Id).SequenceEqual(["mod.bg3", "mod.bg4"]),
+            "title and default slots collided");
+
+        // Adapter projection: synthetic frames only. A step is inert and grants no model authority.
+        var sweep = ModNativeAdapter.Project("snake.auto-sweep", 2,
+            Wait("GETINFO_DLC", Pick("2", "GETINFO_DLC")), "src", 32, false, 400);
+        Require(sweep.Status == "已启用" && sweep.Steps.Length == 1 &&
+            sweep.Steps[0].Choice.Value == "2" && sweep.Steps[0].Label.Contains("静默") &&
+            sweep.Hint.Contains("睡前扫地 · 静默"), "auto-sweep branch 32 did not map 2 to silent");
+
+        var medicine = ModNativeAdapter.Project("snake.medicine", 0,
+            Wait("GETINFO_DLC_33", Pick("0", "GETINFO_DLC_33")), "src", null, false, 400, modern: true);
+        Require(medicine.Status == "未启用" && medicine.Steps.Length == 1 &&
+            medicine.Steps[0].Choice.Value == "0" && medicine.Steps[0].Label.Contains("切换行医"),
+            "medicine modern entry did not map 0 to the toggle");
+
+        var magic = ModNativeAdapter.Project("snake.magic-233", 2,
+            Wait("GETINFO_DLC_34", Pick("2", "GETINFO_DLC_34"), Pick("4", "GETINFO_DLC_34")),
+            "src", null, false, 400, modern: true);
+        Require(magic.Status == "已启用" && magic.Hint.Contains("魔法 233 · EX") &&
+            magic.Steps.Any(step => step.Choice.Value == "2" && step.Label.Contains("EX")) &&
+            magic.Steps.Any(step => step.Choice.Value == "4" && step.Label.Contains("进入原生魔法设置")),
+            "magic modern 2=EX or 4=settings is missing");
+        var legacyMagic = ModNativeAdapter.Project("snake.magic-233", 1,
+            Wait("GETINFO_DLC", Pick("2", "GETINFO_DLC")), "src", 34, false, 400);
+        Require(legacyMagic.Steps.Length == 1 && legacyMagic.Steps[0].Choice.Value == "2" &&
+            legacyMagic.Steps[0].Label.Contains("进入原生魔法设置"),
+            "legacy branch 34 did not map 2 to settings");
+
+        var pregnancy = ModNativeAdapter.Project("snake.self-pregnancy", 0,
+            Wait("IFON", Pick("0", "IFON"), Pick("1", "IFON")), "src", null, false, 400, modern: true);
+        Require(pregnancy.Status == "未启用" && pregnancy.Steps.IsEmpty &&
+            pregnancy.Hint.Contains("当前无可核验按钮"), "IFON without a trusted caller offered an action");
+
+        var debugFrame = Wait("IFON", Pick("0", "IFON"));
+        var master = ModNativeAdapter.Project("snake.gensokyo-master", 1, debugFrame, "src", null, false, 400,
+            modern: true, ifOnCaller: "GETINFO_DLC_4");
+        Require(master.Steps.Length == 1 && master.Steps[0].Choice.Value == "0" &&
+            master.Steps[0].Label.Contains("确认切换幻想乡之主") &&
+            ReferenceEquals(master.Steps[0].Choice, debugFrame.Choices[0]) && !GrantsAuthority(),
+            "verified IFON caller lost the confirmation or granted authority");
+
+        var unprobed = ModNativeAdapter.Read(mount.Ordered.Single(mod => mod.Id == "snake.auto-sweep"), debugFrame);
+        Require(unprobed.Status == "状态未验证" && unprobed.Steps.IsEmpty, "unprobed native read was not inert");
+
+        // The only agent path here: a dialogue patch whose publication is transactional and fuses on fault.
+        var patch = new AgentTransaction();
+        var denied = patch.Apply(new AgentPolicy(AgentMode.Developer),
+            new AgentCommand.Patch("dialogue", "0", "第一句"), null, 12, () => { });
+        Require(denied.Code == AgentCode.Forbidden && patch.Dialogue is null && patch.Baseline == 0,
+            "unconfirmed developer patch was not forbidden");
+
+        var developer = new AgentPolicy(AgentMode.Developer, true);
+        bool published = false;
+        var applied = patch.Apply(developer, new AgentCommand.Patch("dialogue", "0", "第一句"), null, 12,
+            () => published = patch.Dialogue == "第一句");
+        Require(applied.Code == AgentCode.Applied && published && patch.Dialogue == "第一句" &&
+            patch.Baseline == 1, "confirmed patch did not write before publish");
+
+        bool sawStaged = false;
+        var failed = patch.Apply(developer, new AgentCommand.Patch("dialogue", "1", "第二句"), null, 12, () =>
+        {
+            sawStaged = patch.Baseline == 2 && patch.Dialogue == "第二句";
+            throw new InvalidOperationException("injected publication failure");
+        });
+        Require(sawStaged && failed.Code == AgentCode.Failed && patch.Tripped && patch.Dialogue == "第一句" &&
+            patch.Baseline == 1, "failed publication did not restore the baseline");
+
+        var fused = patch.Apply(developer, new AgentCommand.Patch("dialogue", "1", "第三句"), null, 12, () => { });
+        Require(fused.Code == AgentCode.Failed && patch.Dialogue == "第一句" && patch.Baseline == 1,
+            "the fuse did not stop the next patch");
+
+        return "MOD_CHECKS PASS: official mount 5 (ids/source/native/registration), manifest 4 rejects + background 1, " +
+            "registry missing/cycle/conflict/order/slot, adapter 5 projections + 1 unprobed read, dialogue patch transaction";
+    }
+}

@@ -69,7 +69,7 @@ def patch_thread(text: str) -> str:
         finally
         {
             try { EraTW.Next.GEmuera.NextBridge.End(nextError); }
-            finally { NextFinishCheckpoint(false); }
+            finally { NextFinishCheckpoint(false); NextCancelAgent(); }
         }
 \t}
 
@@ -83,14 +83,14 @@ def patch_thread(text: str) -> str:
     text = replace_once(text, marker, marker +
         "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
     marker = "while(running)\n\t\t{\n\t\t\tskipflag = false;"
-    text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextObserveCheckpointWait(console);")
+    text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextServiceAgent(console);\n            NextObserveCheckpointWait(console);")
     text = replace_once(text, "if(console.IsWaitingInput)",
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
     text = replace_once(text, marker, marker + "\n                NextObserveCheckpointWait(console);"
         "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")
     marker = "inputEvent.Reset();\n\t\t\t\tnextInput = TakePendingInput();\n\t\t\t\tif (nextInput != null)\n\t\t\t\t\tbreak;"
-    text = replace_once(text, marker, marker + "\n                NextServiceCheckpoint(console);")
+    text = replace_once(text, marker, marker + "\n                NextServiceCheckpoint(console);\n                NextServiceAgent(console);")
     # Publish the resulting revision while the old envelope still owns the
     # mailbox. Releasing first permits a late duplicate of the old frame.
     text = replace_once(text, "void CompletePendingInput(PendingInput completedInput)",

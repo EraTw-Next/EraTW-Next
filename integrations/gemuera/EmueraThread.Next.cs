@@ -6,7 +6,7 @@ using EraTW.Next.GEmuera;
 public partial class EmueraThread
 {
     private readonly NativeInputAuthority _nextAuthority = new();
-    private bool NextMailboxBusy => pendingInput is not null || nextPendingCheckpoint is not null;
+    private bool NextMailboxBusy => pendingInput is not null || nextPendingCheckpoint is not null || nextPendingAgent is not null;
 
     internal void ResetNextAuthority() { lock (inputGate) _nextAuthority.Reset(); }
     internal void PublishNextInput(NativeFrame? frame)
@@ -129,7 +129,7 @@ public partial class EmueraThread
     }
 
     // These two hooks are called inside the existing inputGate in native Input().
-    private bool NextPlayerMaySubmit() => !NextBridge.Enabled || nextPendingCheckpoint is null && _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+    private bool NextPlayerMaySubmit() => !NextBridge.Enabled || nextPendingCheckpoint is null && nextPendingAgent is null && _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
     private void NextBindPlayerInput(PendingInput input)
     {
         if (NextBridge.Enabled && NextBridge.Latest is { } frame)

@@ -213,6 +213,16 @@ def main(argv: list[str] | None = None) -> int:
             print("User preferences unavailable; using session defaults.", file=sys.stderr)
         if prefs is not None:
             env["ERATW_N01_PREFERENCES"] = str(prefs)
+        # Only this launcher's own runtime can supply official adapters. Content
+        # bundles, --integration-root and player folders are not sources of trust.
+        for key, parent, leaf in (("ERATW_N01_MOD_OFFICIAL", runtime, "official"),
+                                  ("ERATW_N01_MOD_COMMUNITY", data, "community")):
+            path = parent / "mods" / leaf
+            try:
+                if path.is_dir():
+                    env[key] = str(checked(parent, path))
+            except (OSError, ValueError):
+                print(f"Ignoring unavailable or linked mods/{leaf}.", file=sys.stderr)
         # The normal host lock still protects interoperability with older launchers.
         # A read-only installation without a lock file also needs a common, writable lock.
         host_lock = host / ".next-player.lock"

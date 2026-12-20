@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.magic-233","name":"魔法 233","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.magic-233"}}

@@ -234,20 +234,20 @@ public partial class NextWorkbench
         PressW1Button(toggle);
         var rows = list!.GetChildren().OfType<Button>().ToArray();
         var save = rows.SingleOrDefault(row => row.Text.StartsWith("Save  ·  ", StringComparison.Ordinal));
-        var load = rows.SingleOrDefault(row => row.Text.StartsWith("Load  ·  ", StringComparison.Ordinal));
-        AssertNative(list.IsVisibleInTree() && save is not null && load is not null &&
+        var load = rows.Single(row => row.Text.StartsWith("Load  ·  ", StringComparison.Ordinal));
+        AssertNative(list.IsVisibleInTree() && save is not null &&
             !rows.Any(row => row.Text.StartsWith("Talk  ·  ", StringComparison.Ordinal)) &&
             NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
             "The action tray did not retain the exact observed options and same native wait.");
         PressW1Button(save!);
         var detail = FindChild("OtherNativeOptionDetail", true, false) as Label;
-        AssertNative(save!.ButtonPressed && !load!.ButtonPressed && detail is not null &&
+        AssertNative(save!.ButtonPressed && !load.ButtonPressed && detail is not null &&
             detail.Text.Contains("Save", StringComparison.Ordinal) &&
             detail.Text.Contains("尚未确认", StringComparison.Ordinal),
             "Original Save preview did not show its actual unconfirmed state.");
-        PressW1Button(load!);
+        PressW1Button(load);
         PresentOtherNativeOptions(); // Repaint the same real VM wait without submitting.
-        AssertNative(!save.ButtonPressed && load!.ButtonPressed && load.HasFocus() &&
+        AssertNative(!save.ButtonPressed && load.ButtonPressed && load.HasFocus() &&
             detail!.Text.Contains("Load", StringComparison.Ordinal) &&
             NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
             "Repainting the same wait lost focus or inspecting Load submitted native input.");
@@ -256,7 +256,7 @@ public partial class NextWorkbench
         {
             GetWindow().Size = size;
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            AssertNative(load!.HasFocus() && load.ButtonPressed && load.Size.X <= _worldShell.Size.X &&
+            AssertNative(load.HasFocus() && load.ButtonPressed && load.Size.X <= _worldShell.Size.X &&
                 NextBridge.Latest?.RequestId == frame.RequestId,
                 "Resizing the action tray lost selection, focus, or the native wait.");
         }
@@ -267,7 +267,7 @@ public partial class NextWorkbench
         GetWindow().PushInput(escapeUp, true);
         AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId == inspected &&
             !list.IsVisibleInTree() && !toggle.ButtonPressed && toggle.HasFocus() &&
-            !load!.ButtonPressed && NextBridge.Latest?.RequestId == frame.RequestId &&
+            !load.ButtonPressed && NextBridge.Latest?.RequestId == frame.RequestId &&
             NextBridge.Latest?.Receipt == frame.Receipt,
             "Escape from the original menu preview did not close only the tray and restore the disclosure focus.");
         PressW1Button(toggle);
@@ -378,7 +378,7 @@ public partial class NextWorkbench
             var live = NextBridge.Latest;
             var bounds = chart.GetGlobalRect();
             AssertNative(zoom!.ButtonPressed && !_depart.Disabled && _depart.IsVisibleInTree() &&
-                live?.DecisionId == map.DecisionId && live.Region?.Current?.Room == 53 && live.Receipt == map.Receipt,
+                live is not null && live.DecisionId == map.DecisionId && live.Region?.Current?.Room == 53 && live.Receipt == map.Receipt,
                 "Atlas view changed the inspected route or submitted native input.");
             AssertNative(Math.Abs(current.GetGlobalRect().GetCenter().X - bounds.GetCenter().X) <= 2 &&
                 current.GetGlobalRect().Position.DistanceTo(overview.Position) > 3 &&

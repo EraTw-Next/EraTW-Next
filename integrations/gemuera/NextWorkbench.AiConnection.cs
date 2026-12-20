@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
 using Godot;
 
 public partial class NextWorkbench
@@ -89,9 +90,9 @@ public partial class NextWorkbench
 
         private void ResetAiConnection()
         {
+            RevokeAgentConsent();
             _aiEnabled = _aiShare = _aiCarry = _aiSendTitles = false;
             CancelAiDialogue();
-            if (_plan is { Npc: false }) TakeOverPlan();
             if (_narrationDraft is not null)
             {
                 _narrationDraft = null;
@@ -164,12 +165,17 @@ public partial class NextWorkbench
 
         // Main-thread reservation before the first await. Never refund a possibly billed attempt.
         private async Task<string?> RequestAi(AiMessage[] messages, CancellationToken stop, ushort port = 0,
-            bool test = false, string? decision = null)
+            bool test = false, AgentRequest? agent = null)
         {
             var url = port != 0 ? new Uri($"http://127.0.0.1:{port}/v1/chat/completions") : _aiEnabled ? AiEndpoint() : null;
             if (url is null || stop.IsCancellationRequested) return null;
             string model = port != 0 ? "local" : _aiModel.Text.Trim();
             string secret = port != 0 ? "" : _aiSecret.Text;
+            if (!test)
+            {
+                if (agent is null || !BetaTicketLive(agent.Ticket) || messages[0].role != "system") return null;
+                messages[0] = new("system", AgentSystem(agent, messages[0].content));
+            }
             byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { model, stream = false, max_tokens = test ? 8 : 256, messages });
             if (_aiUsed >= AiLimit || body.Length > 16384)
             {
@@ -177,7 +183,9 @@ public partial class NextWorkbench
                 RefreshAiConnectionPage();
                 return null;
             }
-            if (decision is not null && !_aiAdviceSent.Add(decision)) return null;
+            if (agent is { Channel: not AgentChannel.Dialogue } &&
+                !_aiAdviceSent.TryReserve(agent.Ticket.Observed, agent.Channel == AgentChannel.Narration)) return null;
+            if (agent is not null) { _agentFeedback.Remove(agent.Channel); _agentSending = true; }
             ++_aiUsed;
             _aiNotice = "已发出 · 用量未知";
             RefreshAiConnectionPage();
@@ -211,11 +219,35 @@ public partial class NextWorkbench
                 InvalidOperationException or System.IO.IOException or ArgumentException or FormatException)
             { /* Never display provider errors, headers, or response bodies. */ }
             if (stop.IsCancellationRequested || !GodotObject.IsInstanceValid(this)) return null;
+            if (agent is not null) _agentSending = false;
             if (deadline.IsCancellationRequested || System.Environment.TickCount64 - started >= timeoutMs ||
                 string.IsNullOrEmpty(reply) || secret.Length != 0 && reply.Contains(secret, StringComparison.Ordinal)) reply = null;
+            if (reply is null && agent is not null && BetaTicketLive(agent.Ticket)) _agentFeedback[agent.Channel] = AgentCode.Failed;
             _aiNotice = (reply is null ? "失败或超时 · " : "") + usage;
             RefreshAiConnectionPage();
             return reply;
+        }
+    }
+}
+
+namespace EraTW.Next.GEmuera
+{
+    // One main-thread ledger. A region mutation can change the fingerprint without advancing INPUT.
+    internal sealed class AgentCharges
+    {
+        private readonly System.Collections.Generic.HashSet<(bool, string)> decisions = [];
+        private readonly System.Collections.Generic.HashSet<(bool, Guid, long, long, long)> waits = [];
+
+        internal bool Contains(NativeFrame frame, bool narration) => frame.DecisionId is not { Length: > 0 } id ||
+            decisions.Contains((narration, id)) ||
+            waits.Contains((narration, frame.SessionId, frame.LoadEpoch, frame.ContentEpoch, frame.RequestId));
+
+        internal bool TryReserve(NativeFrame frame, bool narration)
+        {
+            if (Contains(frame, narration)) return false;
+            decisions.Add((narration, frame.DecisionId!));
+            waits.Add((narration, frame.SessionId, frame.LoadEpoch, frame.ContentEpoch, frame.RequestId));
+            return true;
         }
     }
 }

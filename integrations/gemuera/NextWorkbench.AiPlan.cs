@@ -83,14 +83,16 @@ public partial class NextWorkbench
                 candidate.Kind == "command" && candidate.Availability == "advertised";
         }
 
-        private void OfferAiPlan(NativeFrame frame, int[] indices)
+        private bool OfferAiPlan(NativeFrame frame, int[] indices)
         {
-            if (_plan is not null || indices.Length == 0 || !_owner.ScrollReady() || !SamePlanWait(frame, _frame) ||
+            if (!CurrentAgentPolicy(frame).Allows(AgentMode.Director) || _plan is not null || indices.Length == 0 ||
+                !_owner.ScrollReady() || !SamePlanWait(frame, _frame) ||
                 NextBridge.Observe() is not { } live || !SamePlanWait(frame, live) || !FreePlanWait(live, false) ||
                 frame.InputControl != live.InputControl || indices.Any(i => (uint)i >= (uint)live.Choices.Length ||
-                    (uint)i >= (uint)frame.Choices.Length || frame.Choices[i] != live.Choices[i]) || !BindDecision(live)) return;
+                    (uint)i >= (uint)frame.Choices.Length || frame.Choices[i] != live.Choices[i]) || !BindDecision(live)) return false;
             _plan = new(live, indices.Select(i => live.Choices[i]).ToArray(), _focusPerson?.Id);
             RefreshAiPlanPage();
+            return true;
         }
 
         // Use the live VM watch, not the HUD's first-value/fallback rendering.
@@ -225,7 +227,8 @@ public partial class NextWorkbench
             if (_plan is not { Pending: null } p || p.Npc != npc || press is not { } down ||
                 !ReferenceEquals(down.Wait, p.Wait) || down.Choice != p.Current || OutsideDialog ||
                 !(npc ? _npcConfirm : _planConfirm).IsVisibleInTree() || (npc ? _veil.Visible : !_owner.ScrollReady())) return;
-            if (System.Environment.TickCount64 >= p.Deadline || p.Focus != _focusPerson?.Id || !_owner.ScrollSafe(_frame) ||
+            if (!npc && !CurrentAgentPolicy(p.Wait).Allows(AgentMode.Director) ||
+                System.Environment.TickCount64 >= p.Deadline || p.Focus != _focusPerson?.Id || !_owner.ScrollSafe(_frame) ||
                 !ReferenceEquals(_owner._boundScroll, _frame) || !ReferenceEquals(_owner._shown, _frame) ||
                 !SamePlanWait(p.Wait, _frame) || NextBridge.Observe() is not { } live ||
                 !SamePlanWait(p.Wait, live) || !FreePlanWait(live, npc) ||
@@ -260,6 +263,8 @@ public partial class NextWorkbench
 
         internal void PollAiPlan(NativeFrame? frame)
         {
+            ObserveAgentLifetime(frame);
+            if (_plan is { Npc: false } active && !CurrentAgentPolicy(active.Wait).Allows(AgentMode.Director)) TakeOverPlan();
             if (frame is not null && _plan?.Pending is null) CheckDayMark(frame);
             if (_plan is not { } p)
             {

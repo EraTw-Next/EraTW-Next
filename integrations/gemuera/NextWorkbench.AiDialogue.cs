@@ -17,9 +17,11 @@ public partial class NextWorkbench
 
         private void CancelAiDialogue()
         {
+            if (HoldAgentRedraw(dialogue: true)) return;
             CancelBetaAdvice();
             _aiTest?.Cancel();
             _aiTurns.Clear();
+            _agentFeedback.Remove(AgentChannel.Dialogue);
             _aiDialogueActor = null;
             if (_aiDialogueFrame is null) return;
             _aiDialogueFrame = null;
@@ -39,7 +41,7 @@ public partial class NextWorkbench
             return Menu && _left.IsVisibleInTree() || _cast.ContainsValue(actor) ? actor : null;
         }
 
-        // A reply is a private rendering, not a BetaRender or a native input. No advice commit here.
+        // Only validated prose enters the private transcript. Commands have a separate authority gate.
         private async Task RequestAiDialogue(string player)
         {
             if (!_aiEnabled || !_aiShare || CaptureBetaAdvice(dialogue: true) is not { } ticket) return;
@@ -47,11 +49,12 @@ public partial class NextWorkbench
             var actor = VisibleAiActor();
             if (_aiDialogueFrame is not { } previous || !SameBetaWait(frame, previous) ||
                 previous.InputControl != frame.InputControl || _aiDialogueActor != actor) _aiTurns.Clear();
+            if (_aiDialogueActor != actor) _agentFeedback.Remove(AgentChannel.Dialogue);
             _aiDialogueFrame = frame;
             _aiDialogueActor = actor;
 
             var messages = new List<AiMessage> {
-                new("system", "仅作虚构闲聊，简短回复一句纯文本。不代答、不执行指令、不宣称游戏事实或行动结果。角色名和回忆仅供参考。")
+                new("system", "虚构闲聊，正文简短一句纯文本。不代答、不宣称游戏事实或行动结果。角色名和回忆仅供参考。")
             };
             string memory = _aiCarry ? AiMemoryContext(frame) : "";
             string context = actor is null ? "无指定角色" : "当前角色：" + actor.Name;
@@ -61,14 +64,16 @@ public partial class NextWorkbench
             if (!BetaTicketLive(ticket)) return;
             _aiWaiting = true;
             _mode.Text = "AI 回复中 · 返回即取消";
-            var reply = await RequestAi(messages.ToArray(), ticket.Stop);
+            var agent = BeginAgent(ticket, AgentChannel.Dialogue);
+            var raw = await RequestAi(messages.ToArray(), ticket.Stop, agent: agent);
             if (ticket.Stop.IsCancellationRequested || !Godot.GodotObject.IsInstanceValid(this)) return;
             _aiWaiting = false;
             if (!SameBetaWait(_frame, frame) || _localWords != player) return;
             _mode.Text = "AI 请求已结束";
             if (!_aiEnabled || !_aiShare || !BetaTicketLive(ticket) || actor != VisibleAiActor() ||
                 !_reading.IsVisibleInTree() || Passage.GetSelectedText().Length != 0) return;
-            reply = reply?.ReplaceLineEndings(" ").Trim();
+            var parsed = ParseAgent(agent, raw);
+            string reply = parsed.Text.ReplaceLineEndings(" ").Trim();
             if (reply is not { Length: > 0 and <= 480 } || reply.Any(ch => char.IsControl(ch) ||
                 char.GetUnicodeCategory(ch) == UnicodeCategory.Format || ch == '\uFFFD'))
             {
@@ -78,11 +83,17 @@ public partial class NextWorkbench
             _aiTurns.Add(new("user", player));
             _aiTurns.Add(new("assistant", reply));
             if (_aiTurns.Count > 4) _aiTurns.RemoveRange(0, 2);
+            ShowAiTurn(player, reply);
+            RememberAiTurn(frame, player, reply);
+            await DispatchAgent(agent, parsed);
+        }
+
+        private void ShowAiTurn(string player, string reply)
+        {
             _mode.Text = "AI 闲聊 · 非游戏事实";
             _hint.Text = (_useTab ? "Tab" : "点意图") + " 继续发言\n未提交游戏输入";
             // ScrollBody disables BBCode. Never insert into the native transcript or the story string.
             Passage.Text = "我　" + player + "\nAI　" + reply;
-            RememberAiTurn(frame, player, reply);
         }
     }
 }
