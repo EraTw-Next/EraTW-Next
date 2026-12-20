@@ -223,20 +223,24 @@ internal static class NativeKojo
                 break;
             }
         }
-        // Only the dispatcher's actual dynamic destination, never a
-        // descendant utility that inherited the same author or event name.
         if (source.Revision == ReadingPacket && call.SelectedBranch is { } branch &&
-            parent?.Id == branch.DispatcherId && call.Author?.Result is not null &&
+            parent is not null && call.Author?.Result is not null &&
             called.ReturnAddress is InstructionLine caller &&
-            caller.Function.Name is ("TRYCCALLFORM" or "TRYCALLFORM" or "CALLFORM") &&
-            Source(caller) is { Revision: ReadingPacket } site && site.File == branch.Dispatcher.File &&
-            site.Function == branch.Dispatcher.Function && site.DefinitionLine == branch.Dispatcher.DefinitionLine)
-            call.Reading = branch.Event switch
-            {
-                "ENCOUNTER" => KojoVoice.Encounter,
-                "COMMAND" when branch.Number >= 0 && command.HasValue => KojoVoice.Command,
-                _ => null
-            };
+            Source(caller) is { Revision: ReadingPacket } site && site.File == parent.Source.File &&
+            site.Function == parent.Source.Function && site.DefinitionLine == parent.Source.DefinitionLine)
+        {
+            bool direct = parent.Id == branch.DispatcherId &&
+                caller.Function.Name is ("TRYCCALLFORM" or "TRYCALLFORM" or "CALLFORM");
+            if (direct && branch.Event == "ENCOUNTER") call.Reading = KojoVoice.Encounter;
+            // Some selected handlers delegate to a concrete variant in their
+            // own source. A utility inheriting Event or Target is not proof.
+            bool variant = parent.Reading == KojoVoice.Command && source.File == parent.Source.File &&
+                parent.SelectedBranch is { } selected && selected.DispatcherId == branch.DispatcherId &&
+                selected.Number == branch.Number && parent.CommandRequest == command && parent.Author == call.Author &&
+                caller.Function.Name is ("CALL" or "TRYCALL" or "TRYCCALL" or "CALLFORM" or "TRYCALLFORM" or "TRYCCALLFORM");
+            if (branch.Event == "COMMAND" && branch.Number is >= 0 && command.HasValue && (direct || variant))
+                call.Reading = KojoVoice.Command;
+        }
         if (resultRequest.HasValue && command == resultRequest && call.Event is (null or "COMMAND"))
             call.Reading = KojoVoice.Command;
         if (source.Revision is not null)
@@ -347,6 +351,12 @@ internal static class NativeKojo
         if (source.File == "N01-500.ir39" &&
             (source is { Function: "AFFAIR_DISCLOSURE", Line: 451 or 453 } or { Function: "SYOTAIMEN", Line: 768 }))
             return KojoVoice.Interlude;
+        // A name or location can be written before the terminal print.
+        // This fragment has no reading authority on its own.
+        if (source is { File: "N01-500.ir39", Function: "AFFAIR_DISCLOSURE" } &&
+            instruction.Function.Name is ("PRINT" or "PRINTFORM" or "PRINTFORMK" or "PRINTFORMD" or
+                "PRINTPLAIN" or "PRINTPLAINFORM" or "PRINTS"))
+            return KojoVoice.InterludeLead;
         return call.Reading;
     }
 

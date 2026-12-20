@@ -11,6 +11,7 @@ internal sealed record KojoVoice(string Kind, long? CharacterNumber, string Evid
 {
     // Preserve the existing journal shape. These evidence values identify
     // what was actually printed, never who spoke or what the author intended.
+    internal static readonly KojoVoice InterludeLead = new("unknown", null, "uncommitted-interlude-fragment");
     internal static readonly KojoVoice Interlude = new("unknown", null, "reviewed-interlude; no-explicit-speaker-evidence");
     internal static readonly KojoVoice Encounter = new("unknown", null, "dispatched-encounter; no-explicit-speaker-evidence");
     internal static readonly KojoVoice Command = new("unknown", null, "command-output; no-explicit-speaker-evidence");

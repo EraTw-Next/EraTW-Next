@@ -394,8 +394,7 @@ public partial class NextWorkbench
         private HistoryAction? ResultAction(NativeFrame before, NativeFrame after, out AnswerScope? answer)
         {
             answer = null;
-            if (_owner._submittedRevision != before.Revision ||
-                before is not { InputActor.Kind: "player", DecisionId.Length: > 0, TimeoutMs: <= 0, RequestId: >= 0 } ||
+            if (before is not { InputActor.Kind: "player", DecisionId.Length: > 0, TimeoutMs: <= 0, RequestId: >= 0 } ||
                 after is { Ended: true } or { Error: not null } ||
                 after.Receipt is not { Outcome: "handled", Progress: "next-wait", Value: { } value } receipt ||
                 !ReceiptBinds(receipt, before, after) || receipt.IntentId == before.Receipt?.IntentId ||
@@ -404,6 +403,8 @@ public partial class NextWorkbench
             var action = after.Region?.Action;
             if (value == "" && before.InputType is "EnterKey" or "AnyKey" && before.Choices.IsEmpty)
             {
+                // A passive continuation isn't a new player command. It may
+                // carry the proven request, but cannot establish one.
                 if (_owner._historyAnswer is { Owner: { } root } pending &&
                     Ancestor(_owner._historyInvocation, root) == root) answer = pending;
                 // The VM can return from COM before emitting the actual result
@@ -414,32 +415,30 @@ public partial class NextWorkbench
                     open.Source == prior.Source && action.Source == prior.Source ? prior : null;
             }
 
-            if (before.InputType != "IntValue" || value.Length == 0 || AtlasMenu(before) ||
+            if (_owner._submittedRevision != before.Revision ||
+                before.InputType is not ("IntValue" or "StrValue") || value.Length == 0 || AtlasMenu(before) ||
                 before.Choices.Where(c => c.Value == value).Take(2).ToArray() is not
                     [{ Source: { Line: > 0 } option } chosen] || ReferenceEquals(InventoryEdge(before), chosen) ||
                 !ScrollOptionAllowed(before, chosen))
                 return null;
-            answer = new(new(before.RequestId, before.Revision, option, value), _owner._historyInvocation?.ParentId);
+            if (before.InputType == "IntValue")
+                answer = new(new(before.RequestId, before.Revision, option, value), _owner._historyInvocation?.ParentId);
             // A nested answer may resume a command still on the native stack.
             if (_owner._historyAction is { Invocation: { } commandId } enclosing && action is not null &&
                 before.Region?.Action is { FollowingRequestId: null } active &&
                 active.RequestId == enclosing.Request && action.RequestId == enclosing.Request &&
                 active.Source == enclosing.Source && action.Source == enclosing.Source &&
                 Ancestor(_owner._historyInvocation, commandId) == commandId) return enclosing;
-            // Candidate identity and actual command entry prove dispatch. The
-            // presented bytes still need their own matching print provenance.
-            if (before.Region is not { Status: "observed" } menu ||
+            // Bind the consumed live choice to the executed command directly.
+            // ScrollOptionAllowed above still rejects a denied region gate.
+            if (before.Region is not { Status: "observed" } ||
+                option is not { Function: "SHOW_USERCOM", File: "N01-1059.ir39" } ||
+                NativeRegion.Resolve(option)?.Revision != HistoryPacket ||
+                !int.TryParse(value, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int number) || number is < 0 or >= 800 ||
                 after.Region is not { Status: "observed" } || action is not { Source.Revision: HistoryPacket } ||
                 action.RequestId != before.RequestId || action.Function != "COM" + value ||
-                action.Source.Function != action.Function ||
-                menu.Candidates.FirstOrDefault(c => c.Kind == "command" && c.Value == value) is not
-                    { Unambiguous: true, Source: { Revision: HistoryPacket, Function: "SHOW_USERCOM",
-                        File: "N01-1059.ir39", Line: > 0 } source } candidate ||
-                candidate.Availability == "gate-denied" || (uint)candidate.ChoiceIndex >= (uint)before.Choices.Length ||
-                before.Choices[candidate.ChoiceIndex] is not { Source: { } origin } choice ||
-                origin != new NativeSource(source.File, source.Line, source.Function) ||
-                !ReferenceEquals(choice, chosen) || choice.Label != candidate.Label)
-                return null;
+                action.Source.Function != action.Function) return null;
             var definition = new NativeSource(action.Source.File, action.Source.Line, action.Source.Function);
             return new(action.RequestId, value, action.Source, Ancestor(InvocationAt(after), null, definition));
         }
@@ -617,16 +616,35 @@ public partial class NextWorkbench
                 if (entry.KojoSpans is { IsDefaultOrEmpty: false } spans)
                 {
                     int end = 0;
-                    foreach (var span in spans)
+                    int lead = -1;
+                    for (int index = 0; index < spans.Length; ++index)
                     {
+                        var span = spans[index];
                         if (span.Start < end || span.Length <= 0 || span.Length > entry.Text.Length - span.Start ||
                             span.OriginOffset < 0 || char.IsLowSurrogate(entry.Text[span.Start]) ||
                             char.IsHighSurrogate(entry.Text[span.Start + span.Length - 1])) { Flush(); return; }
-                        if (span.Start != end) Flush();
+                        if (span.Start != end) { Flush(); lead = -1; }
                         end = span.Start + span.Length;
                         if (span.Context is not { RootId: > 0, CallId: > 0, FragmentId: > 0,
                             Source: { Revision: HistoryPacket, DefinitionLine: > 0, Line: > 0 } } c || c.Epoch != epoch)
-                        { Flush(); continue; }
+                        { Flush(); lead = -1; continue; }
+                        // Commit an unbroken prefix only with the reviewed end
+                        // of this exact print buffer and invocation. A neighbour
+                        // or the same function in another call cannot supply it.
+                        if (lead >= 0 && (spans[lead].Context.CallId != c.CallId ||
+                            spans[lead].Context.RootId != c.RootId)) lead = -1;
+                        if (c.Disposition == "unknown" && c.Voice == KojoVoice.InterludeLead)
+                        {
+                            if (lead < 0) lead = index;
+                            continue;
+                        }
+                        if (lead >= 0)
+                        {
+                            if (c.Disposition == "unknown" && c.Voice == KojoVoice.Interlude)
+                                for (int j = lead; j < index; ++j) Add(entry, null, spans[j]);
+                            else Flush();
+                            lead = -1;
+                        }
                         if (c.Disposition != "original")
                         {
                             if (c.Disposition == "unknown" && ReadingSpan(c, turn)) Add(entry, null, span);
