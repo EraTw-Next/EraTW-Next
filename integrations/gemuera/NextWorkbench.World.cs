@@ -18,6 +18,10 @@ public partial class NextWorkbench
     private AtlasBrowseReturn? _atlasBrowseReturn;
     private long _worldNavigationVersion;
     private bool Exploring => _worldPage != WorldPage.Reading;
+    // Only explicit, source-bound automated fixtures may exercise the internal original renderer.
+    private bool NativeMenuFixture => _test || (_shown?.Region?.ProfileId == "original-neutral-W1" &&
+        OS.GetCmdlineUserArgs().Any(arg => arg == "--next-w1-movement-test" ||
+            arg.StartsWith("--next-w1-reload-test=", StringComparison.Ordinal)));
 
     // A title function can also initialize or call into other gameplay.
     // Label only its own observed input before any characters are admitted.
@@ -126,7 +130,7 @@ public partial class NextWorkbench
         _worldFallback.Visible = missing;
         _worldScroll.Visible = !missing;
         _worldStatus.Visible = !missing;
-        _worldOriginalMenu.Visible = _test && !missing;
+        _worldOriginalMenu.Visible = NativeMenuFixture && !missing;
         if (!missing) return;
         bool people = _worldPage == WorldPage.People;
         _worldFallbackTitle.Text = people ? "尚未取得人物资料" : "尚未取得地图和出口资料";
@@ -203,7 +207,7 @@ public partial class NextWorkbench
     {
         if (!Exploring || _shown is not { Ended: false } frame || _transitioning || _closing ||
             ReadingHistory || EditingPalette) return;
-        if (!_test)
+        if (!NativeMenuFixture)
         {
             // A read-only preview cannot grant extra input authority.
             GoToWorld(WorldPage.Reading, true);
