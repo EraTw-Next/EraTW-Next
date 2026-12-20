@@ -238,8 +238,13 @@ public partial class NextWorkbench : Control
 
     private bool NeedsNativePresentation(NativeFrame frame)
     {
-        if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0, InputType: not "Void" })
-            return !frame.TrialScrollInput;
+        if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0 })
+        {
+            if (frame.InputType != "Void") return !frame.TrialScrollInput;
+            // Forced TWAIT has no input target. Earlier graphics must not
+            // displace the read-only scroll while the native timer runs.
+            if (frame.TimeoutMs > 0 && frame.Error is null) return false;
+        }
         return frame.RequiresLegacy && !(MediaEnabled && frame.TrialTextInputComplete && frame.TimeoutMs <= 0 &&
             frame.Region is { Status: "observed", ProfileId: "n01-tw-a-4910" });
     }
