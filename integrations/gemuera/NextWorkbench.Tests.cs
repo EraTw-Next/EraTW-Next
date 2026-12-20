@@ -321,16 +321,22 @@ public partial class NextWorkbench
             !_native.IsVisibleInTree() && _modern.IsVisibleInTree() &&
             NextBridge.Latest?.RequestId == walked.RequestId && NextBridge.Latest?.Receipt == walked.Receipt,
             "Leaving explicit native mode lost modern focus or changed the wait.");
+        var drawn = _shown!;
+        AssertNative(drawn.SessionId == walked.SessionId && drawn.RequestId == walked.RequestId &&
+            drawn.LoadEpoch == walked.LoadEpoch && NextBridge.Matches(drawn.SessionId, drawn.RequestId, drawn.Revision),
+            "The modern menu did not retain the current native request.");
         var restore = _choiceButtons.Where((button, i) => button.IsVisibleInTree() && !button.Disabled &&
-            _visibleChoices[i] is { Value: "40" } choice && ReferenceEquals(choice.Frame, walked)).Single();
-        PushClick(restore.GetGlobalRect().GetCenter());
-        var restored = await WaitFor(f => f.RequestId != walked.RequestId &&
+            _visibleChoices[i] is { Value: "40" } choice && choice.Frame.SessionId == drawn.SessionId &&
+            choice.Frame.RequestId == drawn.RequestId && choice.Frame.Revision == drawn.Revision).ToArray();
+        AssertNative(restore.Length == 1, "The current modern menu does not expose exactly one Load choice.");
+        restore[0].GrabFocus();
+        PushEnter();
+        var restored = await WaitFor(f => f.RequestId != drawn.RequestId &&
             Transcript(f).Contains("NEXT_LOADED:10:访客🙂"));
-        AssertNative(restored.SessionId == walked.SessionId &&
-            restored.Receipt is { Outcome: "handled", Value: "40" } restoredReceipt &&
-            restoredReceipt.RequestId == walked.RequestId && restoredReceipt.Revision == walked.Revision &&
-            restoredReceipt.FollowingRequestId == restored.RequestId,
-            "The modern numbered choice did not consume exactly its displayed request.");
+        // Native load retires the pre-load receipt; the slot and epoch are the authoritative result.
+        AssertNative(restored.SessionId == drawn.SessionId && restored.LoadEpoch == drawn.LoadEpoch + 1 &&
+            restored.LastLoadedSlot == 0 && restored.Receipt is null,
+            "The modern Load choice did not restore slot 0 exactly once in the same native session.");
         await WaitForPresentationAsync(restored);
         GD.Print($"ERATW_INLINE_POINTER:PASS route=godot_scene_tree backend={backend} embeddedWidth=720 receipt=one");
         return restored;
