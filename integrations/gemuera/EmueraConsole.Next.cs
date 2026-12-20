@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using EraTW.Next.GEmuera;
+using MinorShift.Emuera.GameProc;
 
 namespace MinorShift.Emuera.GameView;
 
@@ -21,6 +22,36 @@ internal sealed partial class EmueraConsole
 {
     internal (long RequestId, string State) NextIdentity() =>
         (IsWaitInputState && inputReq is not null ? inputReq.ID : -1, state.ToString());
+
+    // Owner only. Take a fresh witness at creation, never reconstruct an
+    // implicit pause from the opcode visible at the later Publish call.
+    private NativeDisplayBarrier? _nextBarrier;
+
+    private void NextMarkScriptWait(InputRequest req)
+    {
+        _nextBarrier = null;
+        if (!NextBridge.IsOwnerThread || !NextBridge.IsRecording || NextBridge.Journal is not { } journal ||
+            GlobalStatic.Process?.State is not { CurrentContext: { } ctx,
+                CurrentLine: InstructionLine { IsError: false, Function.Name: "WAIT",
+                    ParentLabelLine: { } function, Position: { } pos } } ||
+            !ReferenceEquals(ctx.Function, function)) return;
+        _nextBarrier = new(req.ID, NextBridge.OutputStart, journal.Count, "script-wait",
+            new(pos.Filename ?? "", pos.LineNo, function.LabelName ?? ""), NextBridge.LastWriter);
+    }
+
+    internal void NextMarkActionEnd()
+    {
+        if (NextBridge.IsOwnerThread && NextBridge.IsRecording && NextBridge.Journal is { } journal &&
+            inputReq is { } req && NextAccepts(req.ID))
+            _nextBarrier = new(req.ID, NextBridge.OutputStart, journal.Count, "action-end", null, NextBridge.LastWriter);
+    }
+
+    internal NativeDisplayBarrier? NextDisplayBarrier(NativeFrame frame) =>
+        _nextBarrier is { } barrier && barrier.Request == frame.RequestId && NextAccepts(frame.RequestId) &&
+        frame.TrialScrollInput && frame.Choices.IsEmpty &&
+        inputReq is { InputType: GameProc.InputType.EnterKey, NeedValue: false, StopMesskip: false,
+            HasDefValue: false, IsSystemInput: false, OneInput: false, NoFocus: false, Timelimit: <= 0,
+            EnablePointerInputMetadata: false, MouseInput: false } ? barrier : null;
 
     internal bool NextAccepts(long request) =>
         IsWaitInputState && inputReq is not null && inputReq.ID == request;

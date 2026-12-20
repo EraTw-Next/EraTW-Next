@@ -62,7 +62,10 @@ namespace MinorShift.Emuera.GameProc
                 var function = next.Function;
                 var entry = function.Position is { LineNo: > 0 } pos
                     ? new NativeSource(pos.Filename ?? "", pos.LineNo, function.LabelName ?? "") : null;
-                declarations[j] = new(id, next.Parent?._presentationCall?.Id, entry);
+                declarations[j] = new(id, next.Parent?._presentationCall?.Id, entry) {
+                    SourceCheck = next.Parent is null && function.IsSystem && !function.IsEvent &&
+                        !function.IsMethod && state.SystemState == SystemStateCode.Train_CallSourceCheck
+                };
             }
             return current._presentationCall! with { NewInvocations = declarations };
         }

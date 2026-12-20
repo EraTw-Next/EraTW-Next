@@ -385,7 +385,7 @@ public partial class NextWorkbench
             // Present still holds the previous displayed wait here, before rebinding the card.
             // Manual and automatic display advances use identical evidence for
             // presentation. The successor never inherits automatic input authority.
-            if (_sentDisplay is null && !ReferenceEquals(_displayWait?.Frame, next)) BindDisplayWait(next);
+            if (!ReferenceEquals(_displayWait?.Frame, next)) BindDisplayWait(next);
             _sentDisplay = null;
             if (_submittedChoice is not { } sent) return;
             _submittedChoice = null;

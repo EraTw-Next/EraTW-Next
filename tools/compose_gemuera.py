@@ -32,6 +32,7 @@ STATE = "Scripts/Emuera/GameProc/Process.State.cs"
 CALLED = "Scripts/Emuera/GameProc/Process.CalledFunction.cs"
 BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
 SCRIPT = "Scripts/Emuera/GameProc/Process.ScriptProc.cs"
+SYSTEM_PROC = "Scripts/Emuera/GameProc/Process.SystemProc.cs"
 BUFFER = "Scripts/Emuera/GameView/PrintStringBuffer.cs"
 PART = "Scripts/Emuera/GameView/AConsoleDisplayPart.cs"
 STYLED = "Scripts/Emuera/GameView/ConsoleStyledString.cs"
@@ -375,6 +376,8 @@ def patch_n01(path: str, text: str) -> str:
         guard("public bool TryLazyLoadErb(string functionName)", "return false;")
         guard("public bool PreloadEventLoadLazyErbs()", "return false;")
     elif path.endswith("/EmueraConsole.cs"):
+        marker = "req.StopMesskip = stopMesskip;"
+        text = replace_once(text, marker, marker + "\n\t\t\tNextMarkScriptWait(req);")
         for name in ("ReloadErb()", "ReloadPartialErb(List<string> path)", "ReloadFolder(string erbPath)",
                      "DebugCommand(string com, bool munchkin, bool outputDebugConsole)"):
             guard("public void " + name, "return;")
@@ -505,6 +508,10 @@ def compose(upstream: Path, own: Path) -> None:
                 "bool useSessionIsolation = EraTW.Next.GEmuera.NextBridge.Enabled || "
                 "GenericUtils.GetRuntimeDiagnosticsConfig()?.MigrationSessionIsolationEnabled == true;")
         text = patch_mod_vm(path, text)
+        if path == SYSTEM_PROC:
+            # Observe the original wait after applying the independently owned Mod hooks.
+            fence = "\t\tvoid setWait()\n\t\t{\n\t\t\tconsole.ReadAnyKey();"
+            text = replace_once(text, fence, fence + "\n\t\t\tconsole.NextMarkActionEnd();")
         desired[path] = text.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
     overlay = own / "integrations/gemuera"
     for file in sorted(overlay.rglob("*")):

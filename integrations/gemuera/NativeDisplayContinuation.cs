@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace EraTW.Next.GEmuera;
 
@@ -9,8 +10,9 @@ namespace EraTW.Next.GEmuera;
 internal static class NativeDisplayContinuation
 {
     private const string Pack = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
-    internal sealed record Step(NativeFrame Frame, NativeFrame Previous, long ParentForSuccessor, NativeSource Successor,
-        NativeSource SuccessorDefinition, bool EntersQuestion);
+    internal enum Report { None, Result, Settlement, Activity, Skill, Dice }
+    internal sealed record Step(NativeFrame Frame, NativeFrame Previous, long ParentForSuccessor, NativeSource? Successor,
+        NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0);
     private sealed record Rule(NativeSource Wait, NativeSource Definition, NativeSource Previous,
         NativeSource Parent, int[] PageLines, NativeSource Successor, NativeSource SuccessorDefinition, bool EntersQuestion);
     private static readonly Rule[] Rules =
@@ -48,6 +50,21 @@ internal static class NativeDisplayContinuation
         return false;
     }
 
+    // An engine callback can return and leave its Region.Action sample
+    // visible during a later callback. Only the active VM ancestry identifies
+    // the execution owning a wait. Never turn an evicted parent into a root.
+    internal static long? ExecutionRoot(long? start, Func<long, NativePresentationInvocation?> lookup)
+    {
+        while (start is long id && lookup(id) is { Entry: { } at } call &&
+            NativeRegion.Resolve(at)?.Revision == Pack)
+        {
+            if (call.ParentId is not long parent) return id;
+            if (parent >= id) break;
+            start = parent;
+        }
+        return null;
+    }
+
     internal static long? NoticeRoot(NativeEvent? state, bool question,
         Func<long, NativePresentationInvocation?> lookup)
     {
@@ -60,21 +77,216 @@ internal static class NativeDisplayContinuation
         return question && site.ParentId is { } parent && lookup(parent)?.Entry is not null ? parent : call.Id;
     }
 
+    // -1 denotes generic dispatch, not an actor number or SELECTCOM.
+    // The dispatcher, resolver and actual called definition must all match.
+    private static bool GenericCommand(KojoContext part) =>
+        part is { Route: "native-generic", Voice.Kind: "unknown", Source.Revision: Pack,
+            CommandRequestId: >= 0, Author: { Resolver.Revision: Pack } author,
+            SelectedBranch: { Event: "COMMAND", Number: -1,
+                Dispatcher: { Function: "KOJO_MESSAGE_SEND", Revision: Pack },
+                Destination: { Revision: Pack } target } branch } &&
+        branch.DispatcherId < author.CallId && author.CallId < part.CallId &&
+        target.File == part.Source.File && target.Function == part.Source.Function &&
+        target.DefinitionLine == part.Source.DefinitionLine;
+
+    // Prove the current no-value pause at creation. A callback can return
+    // before Publish. Its output is still in (After, Through], in cursor order.
+    // A later mutation, an incomplete interval or another request disqualifies it.
+    private static bool Sealed(NativeEvent previous, NativeEvent state, NativeFrame frame,
+        IReadOnlyList<NativeEvent> rows, NativeDisplayBarrier barrier)
+    {
+        if (barrier.Request != frame.RequestId || barrier.After != previous.Sequence ||
+            barrier.Through <= barrier.After || barrier.Through >= state.Sequence ||
+            frame.InputType != "EnterKey" || frame.InputActor.Kind != "player" ||
+            barrier.LastWriter is null || !(barrier.Origin == "script-wait" && barrier.Site == WaitSource(frame) ||
+                barrier.Origin == "action-end" && barrier.Site is null)) return false;
+        long cursor = barrier.After;
+        long? writer = null;
+        foreach (var e in rows)
+        {
+            // The cursor checks contiguous sequence numbers and omits only
+            // kojo diagnostics. No new display mutation may follow the fence.
+            if (e.SessionId != frame.SessionId || e.Sequence <= cursor || e.Sequence > barrier.Through ||
+                e.Kind is not ("append" or "remove") || e.MenuBreaks is { IsDefaultOrEmpty: false })
+                return false;
+            cursor = e.Sequence;
+            if (e.Kind == "append" && !string.IsNullOrWhiteSpace(e.Text)) writer = e.PresentationCall?.Id;
+        }
+        return writer == barrier.LastWriter;
+    }
+
+    // Origin never classifies prose. Check the full page against the actual
+    // reporting stage, result evidence and structured presentation objects.
+    private static Report ReviewReport(NativeEvent previous, NativeFrame frame, NativePresentationInvocation wait,
+        long root, NativeDisplayBarrier barrier, IReadOnlyList<NativeEvent> rows,
+        Func<long, NativePresentationInvocation?> lookup, out long outputOwner)
+    {
+        outputOwner = wait.Id;
+        if (previous.State is not { } prior || frame.SessionId != prior.SessionId ||
+            frame.LoadEpoch != prior.LoadEpoch || frame.ContentEpoch != prior.ContentEpoch ||
+            frame.RequestId <= prior.RequestId ||
+            wait.Entry is not { } at || at.File != frame.SourceFile || at.Function != frame.FunctionName ||
+            frame.Receipt is not { Origin: "external", IntentId: not null, Outcome: "handled", Progress: "next-wait" } ack)
+            return Report.None;
+
+        var before = ExecutionRoot(previous.PresentationCall?.Id, lookup);
+        var action = frame.Region?.Action;
+        bool sameCommand = action is { Source.Revision: Pack } &&
+            prior.Region?.Action is { } old && old.RequestId == action.RequestId &&
+            old.Function == action.Function && old.Source == action.Source;
+        Report phase;
+        if (barrier.Origin == "action-end")
+        {
+            // This pause belongs to the completed engine settlement, not to
+            // whatever program counter is visible when the mailbox publishes.
+            if (before is not long completed || lookup(completed)?.SourceCheck != true ||
+                !sameCommand || action?.After is null) return Report.None;
+            outputOwner = completed;
+            phase = Report.Settlement;
+        }
+        else if (wait.Id == root && lookup(root)?.SourceCheck == true &&
+            rows.Any(row => row.PresentationCall?.SkillBar is not null))
+            phase = Report.Skill;
+        else if (lookup(root)?.SourceCheck == true &&
+            action is { FollowingRequestId: null, Source.Revision: Pack } &&
+            (action.RequestId == prior.RequestId || sameCommand && before == root))
+            phase = Report.Result;
+        else if (ActivityRoute(wait, root, lookup))
+            phase = Report.Activity;
+        else return Report.None;
+        bool opening = phase == Report.Result && action?.RequestId == prior.RequestId;
+        if (!opening && !Continues(prior, frame)) return Report.None;
+
+        bool seen = false;
+        int transient = 0;
+        long? title = null;
+        foreach (var e in rows)
+        {
+            if (e.Kind == "remove")
+            {
+                // The owner journal counts physical rows. The only reviewed
+                // retraction here removes the immediately preceding motion
+                // indicators. It cannot retract a result or an older page.
+                if (e.Count <= 0 || e.Count > transient ||
+                    e.Source is not { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 89 })
+                    return Report.None;
+                transient -= e.Count;
+                continue;
+            }
+            if (phase == Report.Activity &&
+                e.Source is { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 9 } &&
+                e.PresentationCall is { } move && move.LoadEpoch == frame.LoadEpoch &&
+                lookup(move.Id)?.Entry == new NativeSource("N01-258.ir39", 7, "CHARA_MOVEMENT") &&
+                ExecutionRoot(move.Id, lookup) == root && e.KojoSpans is not { IsDefaultOrEmpty: false })
+            {
+                ++transient;
+                continue;
+            }
+            transient = 0;
+            if (string.IsNullOrWhiteSpace(e.Text) && e.KojoSpans is not { IsDefaultOrEmpty: false }) continue;
+            if (opening && ReferenceEquals(e, rows[0]) && e.Sequence == previous.Sequence + 1 &&
+                e.Source is (null or { File: "", Line: <= 0 }) && e.PresentationCall is null &&
+                e.KojoSpans is not { IsDefaultOrEmpty: false } && e.Line is { PlainText: true } &&
+                e.Text == ack.Value) continue;
+            if (e.PresentationCall is not { } call || call.LoadEpoch != frame.LoadEpoch ||
+                lookup(call.Id)?.Entry is not { } origin || e.Source is not { } site ||
+                site.File != origin.File || site.Function != origin.Function || NativeRegion.Resolve(site)?.Revision != Pack ||
+                ExecutionRoot(call.Id, lookup) != (phase == Report.Settlement ? before : root) ||
+                e.KojoSpans is { IsDefaultOrEmpty: false } spans && spans.Any(s =>
+                    phase != Report.Result || s.Context.Voice.Kind != "unknown" ||
+                    s.Context.SelectedBranch is not null && !GenericCommand(s.Context) ||
+                    s.Context.Epoch != frame.ContentEpoch || s.Context.CommandRequestId != action?.RequestId ||
+                    s.Context.Source.Revision != Pack || s.Context.Source.File != site.File ||
+                    s.Context.Source.Function != site.Function || s.Context.Source.DefinitionLine != origin.Line ||
+                    s.Context.Source.Line != site.Line))
+                return Report.None;
+            if (phase == Report.Result && call.Id == wait.Id &&
+                (site == barrier.Site && string.IsNullOrWhiteSpace(e.Text) ||
+                 site is { File: "N01-1220.ir39", Function: "TRAIN_MESSAGE", Line: 18 })) continue;
+            if (e.Line is not { PlainText: true } || phase != Report.Result && e.Line.Reviewed is not null)
+                return Report.None;
+
+            switch (phase)
+            {
+                case Report.Result:
+                    if (e.Line?.Reviewed is not { ResultCommand: int number, Statement: { Revision: Pack } print } ||
+                        print.File != site.File || print.Function != site.Function || print.Line != site.Line ||
+                        print.DefinitionLine != origin.Line || !InScope(call.Id, wait.Id, lookup) ||
+                        action?.Function != "COM" + number.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+                        opening && number.ToString(System.Globalization.CultureInfo.InvariantCulture) != ack.Value)
+                        return Report.None;
+                    outputOwner = call.Id;
+                    break;
+                case Report.Settlement:
+                    // No event output, author dispatch, commands, or restored
+                    // text can borrow the engine's implicit reporting pause.
+                    if (e.Kojo is not null || e.Line.CommandRequest is not null ||
+                        call.SkillBar is not null) return Report.None;
+                    break;
+                case Report.Activity:
+                    if (call.Id != wait.Id || site != barrier.Site) return Report.None;
+                    break;
+                case Report.Skill:
+                    if (call.Id == root && site.Line == 653 && title is null) continue;
+                    if (site is { File: "N01-430.ir39", Function: "QOL_PRINTBAR", Line: 45 } &&
+                        origin.Line == 38 && title is null &&
+                        lookup(call.Id)?.ParentId is long parent &&
+                        lookup(parent) is { ParentId: long caller, Entry: { File: "N01-430.ir39",
+                            Function: "QOL_SKILLPROGRESSBAR", Line: 11 } } && caller == root)
+                    {
+                        outputOwner = call.Id;
+                        title = e.Sequence;
+                        continue;
+                    }
+                    if (call.Id != root || site.Line != 655 || title != e.Sequence - 1 ||
+                        call.SkillBar is not { Maximum: > 0 } bar || bar.Original != e.Text.Trim()) return Report.None;
+                    title = null;
+                    break;
+            }
+            seen = true;
+        }
+        return seen && title is null ? phase : Report.None;
+    }
+
+    private static bool ActivityRoute(NativePresentationInvocation wait, long root,
+        Func<long, NativePresentationInvocation?> lookup) =>
+        wait.Entry is { File: "N01-365.ir39", Function: "自由行動内容_5", Line: 26 } &&
+        wait.ParentId is long step && lookup(step) is { ParentId: long movement,
+            Entry: { File: "N01-371.ir39", Function: "自由行動処理" } } &&
+        lookup(movement)?.Entry == new NativeSource("N01-258.ir39", 7, "CHARA_MOVEMENT") &&
+        lookup(root)?.Entry is { Function: "SHOW_STATUS" };
+
     // Supply the complete original interval, not a display-filtered subset.
     // No authorization is inferred from PRINTW, a blank value or a call name.
     internal static Step? ReviewedStep(NativeEvent previousState, NativeEvent currentState,
         IReadOnlyList<NativeEvent> between, Func<long, NativePresentationInvocation?> invocation)
     {
         if (previousState.State is not { } previous || currentState.State is not { } frame ||
+            previousState.Sequence >= currentState.Sequence || previousState.SessionId != currentState.SessionId ||
             frame is not { Ended: false, Error: null, TrialScrollInput: true, RequestId: >= 0,
                 DecisionId.Length: > 0, InputType: "EnterKey" or "AnyKey", TimeoutMs: <= 0, AuthorShowsTimer: false,
                 Choices: { IsDefault: false, IsEmpty: true }, Region: { Status: "observed", ProfileId: "n01-tw-a-4910" } } ||
-            !Continues(previous, frame) ||
-            previousState.PresentationCall is not { } before || currentState.PresentationCall is not { } call ||
-            before.LoadEpoch != frame.LoadEpoch || call.LoadEpoch != frame.LoadEpoch ||
+            currentState.PresentationCall is not { Barrier: { } barrier } call || call.LoadEpoch != frame.LoadEpoch ||
+            !Sealed(previousState, currentState, frame, between, barrier) ||
             NativeRegion.Resolve(WaitSource(frame))?.Revision != Pack ||
-            invocation(call.Id) is not { ParentId: { } parentId } current || invocation(parentId) is not { } parent)
-            return null;
+            invocation(call.Id) is not { } current) return null;
+        if (ExecutionRoot(call.Id, invocation) is long root)
+        {
+            var phase = ReviewReport(previousState, frame, current, root, barrier, between, invocation, out long owner);
+            if (phase != Report.None)
+                return new(frame, previous, root, null, null, false, phase, owner);
+            // Preserve the previously reviewed PRINTFORMW, but require the
+            // same real WAIT and a complete non-actor interval as other pages.
+            if (barrier.Site is { File: "N01-1015.ir39", Line: 299, Function: "DANMAKU_BATTLE" } dice &&
+                WaitSource(previous) != dice && between.All(e => e.Kind == "append" &&
+                    e.KojoSpans is not { IsDefaultOrEmpty: false } && e.Line?.Reviewed is null &&
+                    e.PresentationCall?.Id == call.Id && e.Source is { Line: 298 or 299 } site &&
+                    site.File == dice.File && site.Function == dice.Function))
+                return new(frame, previous, root, null, null, false, Report.Dice, call.Id);
+        }
+        if (barrier.Site is null || !Continues(previous, frame) || previousState.PresentationCall is not { } before ||
+            before.LoadEpoch != frame.LoadEpoch || current.ParentId is not { } parentId ||
+            invocation(parentId) is not { } parent) return null;
 
         foreach (var rule in Rules)
         {
@@ -100,9 +312,12 @@ internal static class NativeDisplayContinuation
             int seen = 0;
             foreach (var entry in between)
             {
-                if (entry.SessionId != frame.SessionId || entry.Sequence != ++seq ||
+                // PresentationCursor verifies every sequence and omits only
+                // kojo diagnostics. Those gaps are not missing display rows.
+                if (entry.SessionId != frame.SessionId || entry.Sequence <= seq ||
                     entry.Kind is "begin" or "clear" or "remove" or "trim" or "state")
                     return null;
+                seq = entry.Sequence;
                 if (entry.Kind != "append") continue;
                 if (entry.PresentationCall is not { } outputCall || outputCall.Id != call.Id ||
                     outputCall.LoadEpoch != call.LoadEpoch || entry.MenuBreaks is not null ||
@@ -113,17 +328,23 @@ internal static class NativeDisplayContinuation
                 if (index < 0) return null;
                 seen |= 1 << index;
             }
-            return seq + 1 == currentState.Sequence && seen == (1 << rule.PageLines.Length) - 1
+            return seq < currentState.Sequence && seen == (1 << rule.PageLines.Length) - 1
                 ? new(frame, previous, successorParent, rule.Successor, rule.SuccessorDefinition, rule.EntersQuestion) : null;
         }
         return null;
     }
 
-    // Report/stop after the single submission; this never authorizes feeding the successor.
+    // A receipt closes exactly one submission. It confers no authority on
+    // the successor; that request has its own origin, interval and controls.
+    internal static bool Consumed(Step step, NativeEvent state) =>
+        state.State is { } next && Continues(step.Frame, next) &&
+        next.Receipt?.IntentId != step.Frame.Receipt?.IntentId;
+
+    // Only an affiliation hint for existing reviewed question layouts.
     internal static bool ExpectedSuccessor(Step step, NativeEvent state, Func<long, NativePresentationInvocation?> invocation)
     {
-        if (state.State is not { } next || state.PresentationCall is not { } call ||
-            call.LoadEpoch != next.LoadEpoch || !Continues(step.Frame, next) ||
+        if (step.Phase != Report.None || state.State is not { } next || !Consumed(step, state)) return false;
+        if (state.PresentationCall is not { } call || call.LoadEpoch != next.LoadEpoch ||
             WaitSource(next) != step.Successor || invocation(call.Id) is not { } actual ||
             actual.Entry != step.SuccessorDefinition)
             return false;

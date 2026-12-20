@@ -43,7 +43,7 @@ public partial class NextWorkbench
                 Refresh();
             });
             _auto.Name = "BetaAuto";
-            _auto.TooltipText = "自动滚读本页正文。骰子展示会独立继续。";
+            _auto.TooltipText = "自动滚读本页正文。纯系统播报会独立继续。";
             GetWindow().FocusExited += PauseDisplay;
             KeyButton(_reading, "快进", 1504, -36, 67, 36, () => { RevealPassage(); GrabFocus(); });
             _hideTextKey = KeyButton(_reading, "隐藏", 1573, -36, 67, 36, () => SetReadingVisible(false));
@@ -103,6 +103,8 @@ public partial class NextWorkbench
         private const string DicePack = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
         private (NativeFrame Frame, NativeInputAccess? Access, NativeDisplayContinuation.Step? Review, ulong? ShownAt)? _displayWait;
         private NativeDisplayContinuation.Step? _sentDisplay;
+        private NativeFrame? _drawnDisplay;
+        private readonly System.Collections.Generic.HashSet<(long Output, NativeDisplayContinuation.Report Phase)> _playedReports = [];
         private bool _displayPaused;
 
         private void PauseDisplay()
@@ -111,9 +113,6 @@ public partial class NextWorkbench
             _displayPaused = true;
             _resumeNotice.Visible = _question is null && !_noticeAsked;
         }
-
-        private static bool DiceSource(NativeFrame frame) => frame is
-            { SourceFile: "N01-1015.ir39", SourceLine: 299, FunctionName: "DANMAKU_BATTLE" };
 
         private static bool SafeDisplayWait(NativeFrame frame) => frame is
             { Ended: false, Error: null, TrialScrollInput: true, RequestId: >= 0, DecisionId.Length: > 0,
@@ -128,18 +127,44 @@ public partial class NextWorkbench
         private void BindDisplayWait(NativeFrame next)
         {
             _displayWait = null;
+            _drawnDisplay = null;
             _displayPaused = false;
+            // A matched successor merely permits an independent review.
+            // An unexpected transition, retry or rejection stops this chain.
+            if (_sentDisplay is { } sentStep && (_owner._displayEvidenceState is not { } state ||
+                !ReferenceEquals(state.State, next) || !ReferenceEquals(sentStep.Frame, _frame) ||
+                !NativeDisplayContinuation.Consumed(sentStep, state))) return;
             if (!SafeDisplayWait(next) || _frame is not { } prior ||
                 prior.SessionId != next.SessionId || prior.LoadEpoch != next.LoadEpoch ||
                 prior.ContentEpoch != next.ContentEpoch || prior.RequestId == next.RequestId ||
                 next.Receipt is not { Outcome: "handled", Progress: "next-wait", Value: not null } receipt ||
                 !ReceiptBinds(receipt, prior, next) || _submittedChoice is { } sent && sent.Value != receipt.Value)
                 return;
-            var review = _owner._reviewedDisplayStep;
-            if (!ReferenceEquals(review?.Frame, next)) review = null;
-            if (review is null && (!DiceSource(next) || DiceSource(prior) || !string.Equals(
-                NativeRegion.Resolve(new(next.SourceFile, next.SourceLine, next.FunctionName))?.Revision,
-                DicePack, StringComparison.OrdinalIgnoreCase))) return;
+            if (_owner._reviewedDisplayStep is not { } review || !ReferenceEquals(review.Frame, next) ||
+                !ReferenceEquals(review.Previous, prior) || _owner._submittedRevision != prior.Revision ||
+                prior.InputActor.Kind != "player" || receipt.IntentId == prior.Receipt?.IntentId) return;
+            // The original display mutation interval was verified separately.
+            // Its visible projection must agree, including the actual meter.
+            if (review.Phase == NativeDisplayContinuation.Report.Settlement)
+            {
+                if (!_owner._returnsWithOutput || review.OutputOwner != _owner._firstNoticeExecution) return;
+            }
+            else if (!_owner._noticeSystemPage || review.Phase != NativeDisplayContinuation.Report.None &&
+                review.ParentForSuccessor != _owner._waitExecution) return;
+            if (review.Phase == NativeDisplayContinuation.Report.Skill && _owner._pageBars.Count == 0) return;
+            if (review.Phase == NativeDisplayContinuation.Report.Result)
+            {
+                // Either the originating local choice, or a later reviewed
+                // page of that same, already bound command. Never re-use a
+                // retained Region.Action on its own.
+                if (next.Region?.Action is not { } command) return;
+                if (command.RequestId == prior.RequestId)
+                {
+                    if (_submittedChoice is not { } choice || !ReferenceEquals(choice.Frame, prior) ||
+                        choice.Value != receipt.Value) return;
+                }
+                else if (_noticeAction != command.RequestId || receipt.Value != "") return;
+            }
             // A journal frame can precede publication of the idle mailbox.
             // Keep the reviewed identity, never an unverified submission ticket.
             NativeInputAccess? access = null;
@@ -164,18 +189,20 @@ public partial class NextWorkbench
                 _resumeNotice.Hide();
                 return;
             }
-            if (!GetWindow().HasFocus()) return; // FocusExited explicitly pauses a live step.
+            if (!GetWindow().HasFocus()) { PauseDisplay(); return; }
             if (_notice.Visible || OutsideDialog || _veil.Visible || _intent.Visible ||
                 _readingNotice || _answer.HasFocus() || DialogueInput.HasFocus() || _armed is not null ||
                 Passage.GetSelectedText().Length != 0 || !_reading.Visible)
                 PauseDisplay();
             if (!ReferenceEquals(_noticeFrame, frame) || !_hasNoticePage || _segmentText != _liveNotice ||
+                !ReferenceEquals(_drawnDisplay, frame) || !_systemBody.IsVisibleInTree() ||
+                _noticePhase != "hold" || _noticeSealed ||
                 _owner._cursor != _owner._scrollThrough || _owner._stream?.Count != _owner._cursor) return;
             var live = NextBridge.Observe();
             if (live is null || pending.Access is null && live.SessionId == frame.SessionId &&
                 live.LoadEpoch == frame.LoadEpoch && live.ContentEpoch == frame.ContentEpoch &&
                 live.RequestId < frame.RequestId) return;
-            if (!SameBetaWait(frame, live) || live.ButtonGeneration != frame.ButtonGeneration ||
+            if (!frame.SameInput(live) || live.Primitive is not null || live.ButtonSurface is not null ||
                 !SafeDisplayWait(live) || live.InputControl is not { Owner: "player", Permit: null } access ||
                 pending.Access is { } held && (access with { Pending = false }) != held)
             {
@@ -197,7 +224,12 @@ public partial class NextWorkbench
             }
             if (tick == shown || DisplayControl(frame) != access) return;
             _displayWait = null;
-            if (SubmitChoice(frame, "")) _sentDisplay = pending.Review;
+            if (SubmitChoice(frame, ""))
+            {
+                _sentDisplay = pending.Review;
+                if (pending.Review is { Phase: not NativeDisplayContinuation.Report.None } report)
+                    _playedReports.Add((report.OutputOwner, report.Phase));
+            }
         }
 
         private void TickReading(float dt)

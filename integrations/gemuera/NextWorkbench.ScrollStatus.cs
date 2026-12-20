@@ -15,7 +15,10 @@ public partial class NextWorkbench
         private Tween? _noticeTween;
         private NativeFrame? _noticeFrame;
         private NativeDisplayContinuation.Step? _noticeReview;
-        private long? _noticeRootId;
+        private long? _noticeRootId, _noticeExecution, _previousOwner;
+        private long? _noticeAction;
+        private bool _returnToReader;
+        private int _noticePagesShown;
         private long _segmentId;
         private bool _noticeAsked, _noticeSealed, _hasNoticePage, _readingNotice, _noticeFollow = true;
         private string _noticePages = "", _segmentText = "", _noticePhase = "hidden";
@@ -26,19 +29,25 @@ public partial class NextWorkbench
         // Only the opt-in trial snapshot queries the rendered label and its actual thumb.
         internal object NoticeSnapshot()
         {
-            var bar = _confirmBody.GetVScrollBar();
+            var bar = _systemBody.GetVScrollBar();
             return new {
                 logicalSegmentId = _segmentId, cardInstanceId = _confirm.GetInstanceId(),
-                bodyInstanceId = _confirmBody.GetInstanceId(), scrollInstanceId = bar.GetInstanceId(),
+                bodyInstanceId = _systemBody.GetInstanceId(), scrollInstanceId = bar.GetInstanceId(),
                 visible = _confirm.IsVisibleInTree(), interaction = _interactionPrompt.IsVisibleInTree(),
                 throughSequence = _owner._scrollThrough,
-                invocation = _noticeRootId, answersVisible = _answers.IsVisibleInTree(),
+                invocation = _noticeRootId, executionRoot = _noticeExecution,
+                firstRowRoot = _owner._firstNoticeExecution, actionRequest = _noticeAction, pages = _noticePagesShown,
+                segmentLength = _segmentText.Length, answersVisible = _answers.IsVisibleInTree(),
                 answerEditor = _question is not null && _answer.IsVisibleInTree(),
                 answerCount = _question?.Choices.Length, clockText = _timerLabel.Visible ? _timerLabel.Text : null,
-                bodyLength = _confirmBody.GetParsedText().Length, scrollVisible = bar.IsVisibleInTree(),
+                bodyLength = _systemBody.GetParsedText().Length, scrollVisible = bar.IsVisibleInTree(),
                 value = bar.Value, max = bar.MaxValue, page = bar.Page, questionRequestId = _question?.RequestId,
                 phase = _noticePhase, alpha = _confirm.Modulate.A, enters = _noticeEnters, exits = _noticeExits,
                 following = _noticeFollow, reading = _readingNotice, sealedSegment = _noticeSealed,
+                reviewedPhase = _noticeReview?.Phase.ToString(), successorRegistered = _noticeReview?.Successor is not null,
+                barrier = _owner._displayEvidenceState?.PresentationCall?.Barrier,
+                drawnRequest = _drawnDisplay?.RequestId,
+                autoSubmitted = _sentDisplay?.Frame.RequestId, asked = _noticeAsked,
                 pendingRequest = _displayWait?.Frame.RequestId, paused = _displayPaused && _displayWait.HasValue
             };
         }
@@ -48,9 +57,11 @@ public partial class NextWorkbench
         private NativeFrame? _question;
         private (NativeFrame Frame, string Text)? _questionResult;
         private Panel _confirm = null!;
-        private Label _confirmTitle = null!, _timerLabel = null!;
+        private Label _systemTitle = null!, _rolePromptTitle = null!, _timerLabel = null!;
+        private Label _confirmTitle => _interactionPrompt.Visible ? _rolePromptTitle : _systemTitle;
         private Button _historyKey = null!, _logKey = null!, _settingsKey = null!, _artKey = null!, _hideTextKey = null!;
-        private RichTextLabel _confirmBody = null!;
+        private RichTextLabel _systemBody = null!, _rolePromptBody = null!;
+        private RichTextLabel _confirmBody => _interactionPrompt.Visible ? _rolePromptBody : _systemBody;
         private readonly List<Button> _confirmButtons = [];
         private Control _answers = null!, _interactionPrompt = null!;
         private Button? _pressedAnswer;
@@ -455,17 +466,31 @@ public partial class NextWorkbench
             AddRule(_interactionPrompt, 0, 0, 1, 258);
             _confirm = CreateChrome(this, 570, 454, 780, 224, out _);
             _confirm.Name = "BetaNativeConfirmation";
-            _confirmTitle = AddLabel(_confirm, "本次事件", 24, 8, 732, 34, 19, _accentLabels);
+            _systemTitle = AddLabel(_confirm, "本次事件", 24, 8, 732, 34, 19, _accentLabels);
+            _rolePromptTitle = AddLabel(_interactionPrompt, "", 16, 8, 440, 34, 19, _accentLabels);
+            _rolePromptTitle.GuiInput += PageAnswers;
+            _rolePromptBody = At(_interactionPrompt, new RichTextLabel {
+                BbcodeEnabled = false, ScrollActive = true, SelectionEnabled = true,
+                MouseForcePassScrollEvents = false, AutowrapMode = TextServer.AutowrapMode.WordSmart
+            }, 16, 52, 473, 56);
+            _rolePromptBody.GetVScrollBar().MouseForcePassScrollEvents = false;
+            _rolePromptBody.AddThemeFontOverride("normal_font", _song);
+            _rolePromptBody.AddThemeConstantOverride("line_separation", 3);
             _timerLabel = AddLabel(_confirm, "", 490, 8, 154, 34, 18, _accentLabels, true, HorizontalAlignment.Right);
             _timerLabel.Hide();
             AddRule(_confirm, 22, 43, 736);
-            _confirmBody = At(_confirm, new RichTextLabel {
+            _systemBody = At(_confirm, new RichTextLabel {
                 BbcodeEnabled = false, SelectionEnabled = false, ScrollActive = true,
                 AutowrapMode = TextServer.AutowrapMode.WordSmart
             }, 24, 52, 732, 110);
             _confirmBody.Name = "EventBody";
             _confirmBody.ClipContents = true;
-            _confirmBody.Draw += LayoutSkillBars;
+            _systemBody.Draw += () => {
+                LayoutSkillBars();
+                if (_question is null && _displayWait is { } pending &&
+                    ReferenceEquals(pending.Frame, _noticeFrame) && _systemBody.GetParsedText() == _segmentText)
+                    _drawnDisplay = pending.Frame;
+            };
             _confirmBody.MouseForcePassScrollEvents = false;
             _confirmBody.AddThemeFontOverride("normal_font", _song);
             _confirmBody.AddThemeConstantOverride("line_separation", 3);
@@ -827,7 +852,9 @@ public partial class NextWorkbench
             Control host = interaction ? _interactionPrompt : _confirm;
             if (_answers.GetParent() != host)
             {
-                foreach (var part in new Control[] { _confirmTitle, _timerLabel, _confirmBody, _answers })
+                // Keep the system document and its thumb mounted while a
+                // character owns the sole live answer row.
+                foreach (var part in new Control[] { _timerLabel, _answers })
                     part.Reparent(host, false);
             }
             _interactionPrompt.Visible = interaction;
@@ -837,7 +864,8 @@ public partial class NextWorkbench
             if (_question is null) return;
             _noticeTween?.Kill();
             _confirm.Modulate = Colors.White;
-            _confirm.MouseFilter = _confirmBody.MouseFilter = MouseFilterEnum.Stop;
+            _confirm.MouseFilter = interaction ? MouseFilterEnum.Ignore : MouseFilterEnum.Stop;
+            _confirmBody.MouseFilter = MouseFilterEnum.Stop;
             _confirmBody.GetVScrollBar().MouseFilter = MouseFilterEnum.Stop;
             _confirmTitle.FocusMode = _confirmBody.FocusMode = FocusModeEnum.All;
             _confirmTitle.MouseFilter = MouseFilterEnum.Stop;
@@ -865,7 +893,7 @@ public partial class NextWorkbench
             _timerLabel.Position = new Vector2(right - 154, 8);
             _confirmTitle.Size = new Vector2(right - 24 - (_timerLabel.Visible ? 158 : 0), 34);
             if (_timerLabel.Visible) _timerLabel.Text = "限时";
-            _confirm.Visible = !interaction;
+            _confirm.Visible = !interaction || _hasNoticePage;
             if (free) _sendAnswer.AddThemeFontSizeOverride("font_size", font);
             if (free && frame.Choices.IsEmpty)
             {
@@ -875,8 +903,11 @@ public partial class NextWorkbench
                 int buttons = frame.ButtonSurface?.BlankButtons ?? 0;
                 if (buttons != 0) BindPointerPad(frame, buttons, width);
                 _answers.Size = new Vector2(width, buttons == 0 ? 46 : 94);
-                _confirm.Size = new Vector2(780, _answers.Position.Y + _answers.Size.Y + 16);
-                _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
+                if (!interaction)
+                {
+                    _confirm.Size = new Vector2(780, _answers.Position.Y + _answers.Size.Y + 16);
+                    _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
+                }
                 _buttons.Remove(_sendAnswer);
                 _confirmButtons.Add(_sendAnswer);
                 return;
@@ -1081,38 +1112,77 @@ public partial class NextWorkbench
         private static bool TimedDisplay(NativeFrame f) => f is { TimeoutMs: > 0,
             InputType: "Void" or "EnterKey" or "AnyKey", Choices.IsEmpty: true };
 
-        internal bool HasOpenNotice(NativeFrame frame) => ReferenceEquals(_noticeFrame, frame) &&
-            _hasNoticePage && !_noticeSealed && _noticePhase is "enter" or "hold";
+        // Bind a command to its first real report. Once the command has
+        // returned, its sample is historical outside this execution root.
+        // The document may still continue across that return (below).
+        private long? NoticeAction(NativeFrame prior, NativeFrame next, bool redraw, bool question)
+        {
+            if (DedicatedMenu(next) || next.Region?.Action is not
+                { RequestId: >= 0, FollowingRequestId: null, Source.Revision: DicePack } action ||
+                _owner._displayEvidenceState is not { } state || !ReferenceEquals(state.State, next) ||
+                !question && !SafeDisplayWait(next) && !TimedDisplay(next) ||
+                question && _owner._noticeRoot is null ||
+                state.Kojo?.CommandRequestId is long command && command != action.RequestId)
+                return null;
+            bool same = _noticeAction == action.RequestId && prior.Region?.Action is { } previous &&
+                previous.RequestId == action.RequestId && previous.Source == action.Source &&
+                previous.Function == action.Function && (action.After is null ||
+                    _noticeExecution is long root && root == _owner._waitExecution);
+            if (redraw) return same ? _noticeAction : null;
+            if (TimerSuccessor(prior, next)) return same ? _noticeAction : null;
+            if (next.Receipt is not { Outcome: "handled", Progress: "next-wait" } receipt ||
+                !CardReceiptBinds(receipt, prior, next)) return null;
+            if (same)
+                return receipt.Value == "" && (SafeDisplayWait(prior) || TimedDisplay(prior)) ||
+                    ReferenceEquals(prior, _question) && _answeredPrompt ? _noticeAction : null;
+            if (prior.RequestId != action.RequestId || prior.Region is not { } region ||
+                action.Function != "COM" + receipt.Value || action.Function != action.Source.Function ||
+                region.Candidates.FirstOrDefault(c => c.Kind == "command" && c.Value == receipt.Value)
+                    is not { Unambiguous: true, Source: { Function: "SHOW_USERCOM", Revision: DicePack } source } candidate ||
+                candidate.Availability == "gate-denied" || (uint)candidate.ChoiceIndex >= (uint)prior.Choices.Length)
+                return null;
+            var choice = prior.Choices[candidate.ChoiceIndex];
+            return choice.Value == receipt.Value && choice.Label == candidate.Label &&
+                choice.Source == new NativeSource(source.File, source.Line, source.Function) ? action.RequestId : null;
+        }
+
+        private static bool TimerSuccessor(NativeFrame prior, NativeFrame next) =>
+            TimedDisplay(prior) && next.RequestId > prior.RequestId &&
+            (prior.Receipt is null ? next.Receipt is null : prior.Receipt.IntentId is Guid last &&
+                next.Receipt?.IntentId == last);
 
         private bool ContinuesNotice(NativeFrame prior, NativeFrame next)
         {
             if (_owner._displayEvidenceState is not { } current || !ReferenceEquals(current.State, next)) return false;
-            if (next.Receipt is not { } receipt || !CardReceiptBinds(receipt, prior, next))
-                return TimedDisplay(prior) && next.RequestId > prior.RequestId &&
-                    (prior.Receipt is null ? next.Receipt is null : prior.Receipt.IntentId is Guid last &&
-                        next.Receipt?.IntentId == last) &&
-                    (IsNativeConfirmation(next) || TimedDisplay(next) || SafeDisplayWait(next)) &&
-                    _owner._scrollText.Length == 0 && _owner._noticeOwned && _noticeRootId is long fromTimer &&
-                    _owner._noticeRoot is long toTimer &&
-                    NativeDisplayContinuation.InScope(toTimer, fromTimer, _owner.DisplayInvocation);
-            if (_noticeReview is { } review)
-                return ReferenceEquals(review.Frame, prior) &&
-                    NativeDisplayContinuation.ExpectedSuccessor(review, current, _owner.DisplayInvocation) &&
-                    (!review.EntersQuestion || IsNativeConfirmation(next));
-            if (_owner._reviewedDisplayStep is { } page && ReferenceEquals(page.Previous, prior) &&
+            bool timer = TimerSuccessor(prior, next);
+            if (!timer && (next.Receipt is not { } receipt || !CardReceiptBinds(receipt, prior, next))) return false;
+            if (DedicatedMenu(next)) return false;
+            if (_noticeReview is { } review && ReferenceEquals(review.Frame, prior) &&
+                NativeDisplayContinuation.ExpectedSuccessor(review, current, _owner.DisplayInvocation) &&
+                (!review.EntersQuestion || IsNativeConfirmation(next))) return true;
+            if (_owner._reviewedDisplayStep is { Phase: NativeDisplayContinuation.Report.None } page &&
+                ReferenceEquals(page.Previous, prior) &&
                 ReferenceEquals(page.Frame, next)) return true;
-            // A manually acknowledged system display may stay in the same live
-            // invocation, enter a helper or return to it. This grants no input.
-            if (_noticeRootId is not long from || _owner._noticeRoot is not long to ||
-                !_owner._noticeOwned || _owner._scrollText.Length != 0) return false;
-            // ObserveChoice already bound the exact submitted value and receipt
-            // to this card. Its old live editor authorization has now expired.
             bool response = ReferenceEquals(prior, _question) && _answeredPrompt;
-            if (!response && (!(SafeDisplayWait(prior) || TimedDisplay(prior)) || receipt.Value != "" ||
-                receipt.Outcome != "handled" || receipt.Progress != "next-wait" ||
-                !SafeDisplayWait(next) && !TimedDisplay(next) && !IsNativeConfirmation(next))) return false;
-            return NativeDisplayContinuation.InScope(to, from, _owner.DisplayInvocation) ||
-                NativeDisplayContinuation.InScope(from, to, _owner.DisplayInvocation);
+            if (!response && !timer && (!(SafeDisplayWait(prior) || TimedDisplay(prior)) ||
+                next.Receipt is not { Value: "", Outcome: "handled", Progress: "next-wait" })) return false;
+
+            // This is a visual stream, not a call stack. An acknowledged
+            // display page (or a timer) can yield another report in an entirely
+            // different callback. Empty refreshes and interposed role reading
+            // retain the document too. Never use this to attach a new prompt,
+            // carry a command identity, or authorize an input.
+            bool display = SafeDisplayWait(next) || TimedDisplay(next);
+            if (display && !IsNativeConfirmation(next) &&
+                (_owner._scrollText.Length == 0 || _owner._hasRoleReading)) return true;
+            if (_noticeRootId is not long from || _owner._noticeRoot is not long to ||
+                !_owner._noticeOwned || !display && !IsNativeConfirmation(next)) return false;
+            if (_owner.SharedNoticeScope(from, to).HasValue) return true;
+            // Completed output of the previous execution can be flushed at
+            // the first pause of the next execution. Continue the reading
+            // surface only. Never import controls or an action across roots.
+            return _noticeExecution is long old && old == _owner._firstNoticeExecution &&
+                _owner._waitExecution.HasValue && _owner._returnsWithOutput;
         }
 
         // These controls have no input authority. Their positions follow the
@@ -1135,24 +1205,24 @@ public partial class NextWorkbench
                     ShowPercentage = false, Step = 0, MaxValue = data.Maximum, Value = data.Current,
                     AccessibilityName = data.Caption, Visible = false
                 };
-                _confirmBody.AddChild(meter);
+                _systemBody.AddChild(meter);
                 _skillBars.Add((first + paragraph, data, meter));
                 _skillPalette = null;
             }
-            _confirmBody.QueueRedraw();
+            _systemBody.QueueRedraw();
         }
 
         private void LayoutSkillBars()
         {
             if (_skillBars.Count == 0) return;
-            var body = _confirmBody.GetParsedText();
+            var body = _systemBody.GetParsedText();
             int start = _segmentText.Length == 0 ? -1 : body.IndexOf(_segmentText, StringComparison.Ordinal);
             int shift = start <= 0 ? 0 : body[..start].Count(c => c == '\n');
-            int font = _confirmBody.GetThemeFontSize("normal_font_size");
+            int font = _systemBody.GetThemeFontSize("normal_font_size");
             var look = CurrentLook;
             foreach (var (paragraph, data, meter) in _skillBars)
             {
-                if (start < 0 || paragraph + shift >= _confirmBody.GetParagraphCount())
+                if (start < 0 || paragraph + shift >= _systemBody.GetParagraphCount())
                 {
                     meter.Hide();
                     continue;
@@ -1165,10 +1235,10 @@ public partial class NextWorkbench
                         radius: 5, padX: 0, padY: 0));
                 }
                 float x = _song.GetStringSize(data.Caption, HorizontalAlignment.Left, -1, font).X + 24;
-                float y = (float)(_confirmBody.GetParagraphOffset(paragraph + shift) -
-                    _confirmBody.GetVScrollBar().Value) + (_song.GetHeight(font) - 12) / 2;
-                float width = _confirmBody.Size.X - x - 32;
-                meter.Visible = width >= 40 && y + 12 > 0 && y < _confirmBody.Size.Y;
+                float y = (float)(_systemBody.GetParagraphOffset(paragraph + shift) -
+                    _systemBody.GetVScrollBar().Value) + (_song.GetHeight(font) - 12) / 2;
+                float width = _systemBody.Size.X - x - 32;
+                meter.Visible = width >= 40 && y + 12 > 0 && y < _systemBody.Size.Y;
                 if (!meter.Visible) continue;
                 meter.Position = new Vector2(x, y);
                 meter.Size = new Vector2(width, 12);
@@ -1182,7 +1252,7 @@ public partial class NextWorkbench
             var look = CurrentLook;
             var track = new Color(look.ChromeBg, 1);
             var thumb = Box(WorkbenchSurface.Legible(look.AccentText, track), radius: 4, padX: 8, padY: 8);
-            var bar = _confirmBody.GetVScrollBar();
+            var bar = _systemBody.GetVScrollBar();
             bar.AddThemeStyleboxOverride("scroll", Box(track, look.ChromeBorder, 1, 4, 8, 3));
             bar.AddThemeStyleboxOverride("grabber", thumb);
             bar.AddThemeStyleboxOverride("grabber_highlight", thumb);
@@ -1199,6 +1269,7 @@ public partial class NextWorkbench
                 _noticeEnters = _noticeExits = 0;
                 _noticeTween?.Kill();
                 _noticeLog.Clear();
+                _returnToReader = false;
                 ReplaceSkillBars(0, false);
                 _readingNotice = false;
                 _notice.Hide();
@@ -1207,42 +1278,48 @@ public partial class NextWorkbench
                 _noticePhase = "hidden";
                 _noticeAsked = false;
             }
-            if (question && ReferenceEquals(frame, _owner._characterPrompt))
-            {
-                if (branch && _hasNoticePage && _liveNotice.Length > 0) _noticeLog.Enqueue(_liveNotice);
-                ReplaceSkillBars(0, false);
-                _hasNoticePage = false;
-                _liveNotice = "";
-                _noticeFrame = frame;
-                _noticeRootId = null;
-                _noticeReview = null;
-                _displayWait = null;
-                _readingNotice = false;
-                _noticePhase = "hidden";
-                _promptParagraph = _owner._askParagraph;
-                _latestNotice.Hide();
-                _resumeNotice.Hide();
-                BindConfirmation(frame, page);
-                return;
-            }
             if (_restoredNotice) page = "";
             bool redraw = branch && before!.RequestId == frame.RequestId &&
                 before.SourceFile == frame.SourceFile && before.SourceLine == frame.SourceLine &&
-                before.FunctionName == frame.FunctionName &&
-                (_noticeRootId is null || _owner._noticeRoot == _noticeRootId);
-            bool carry = branch && _hasNoticePage &&
-                (redraw || !_noticeSealed && ContinuesNotice(before!, frame));
-            bool present = question || toast && (page.Length > 0 || carry);
-            if (branch && !redraw && (!carry || !present) && _liveNotice.Length > 0)
+                before.FunctionName == frame.FunctionName;
+            var action = branch ? NoticeAction(before!, frame, redraw, question) : null;
+            bool sameAction = action.HasValue && action == _noticeAction;
+            // A shared event loop can retain the reading stream, but does
+            // not authorize attaching a sibling question to that document.
+            bool samePromptScope = !question || ReferenceEquals(frame, _owner._characterPrompt) ||
+                _previousOwner is long scope && _owner._promptOwner is long prompt &&
+                NativeDisplayContinuation.InScope(prompt, scope, _owner.DisplayInvocation) ||
+                _noticeReview is { EntersQuestion: true } step && _owner._displayEvidenceState is { } state &&
+                    NativeDisplayContinuation.ExpectedSuccessor(step, state, _owner.DisplayInvocation);
+            bool continued = branch && samePromptScope && (sameAction || action is null &&
+                (redraw || !_noticeSealed && ContinuesNotice(before!, frame)));
+            if (!continued) _playedReports.Clear();
+            if (_displayWait?.Review is { Phase: not NativeDisplayContinuation.Report.None } report &&
+                (report.Phase == NativeDisplayContinuation.Report.Result && action is null ||
+                 _playedReports.Contains((report.OutputOwner, report.Phase))))
+                _displayWait = null;
+            bool carry = continued && _hasNoticePage;
+            bool interaction = question && ReferenceEquals(frame, _owner._characterPrompt);
+            bool present = carry || !interaction && question || toast && page.Length > 0;
+            if (!toast && !question) page = "";
+            // A character question can be the first wait, before the event
+            // has any system text. Its no-autoplay latch still belongs to it.
+            if (!continued) _noticeAsked = false;
+            if (!carry) _returnToReader = false;
+            if (branch && !carry && _liveNotice.Length > 0)
                 _noticeLog.Enqueue(_liveNotice);
             _hasNoticePage = present;
             _noticeFrame = frame;
+            _noticeAction = action;
             _noticeReview = _owner._reviewedDisplayStep;
             _noticeRootId = _owner._noticeOwned ? _owner._noticeRoot : null;
+            _noticeExecution = _owner._waitExecution;
+            _previousOwner = _owner._promptOwner;
             _resumeNotice.Visible = _displayPaused && _displayWait.HasValue && !question;
-            if (!present)
+
+            if (!present && !interaction)
             {
-                _liveNotice = page;
+                _liveNotice = toast ? page : "";
                 _noticeSealed = true;
                 BindConfirmation(frame, "");
                 if (!branch || HomeMenu(frame) || BrowsingItems)
@@ -1265,44 +1342,52 @@ public partial class NextWorkbench
                 return;
             }
             double offset = carry ? bar.Value : 0;
-            bool reading = carry && _readingNotice;
+            bool leavingRole = _interactionPrompt.Visible;
+            bool reading = carry && (_readingNotice || _returnToReader);
             if (!carry)
             {
                 _noticePages = "";
                 _segmentId = _owner._noticeFirst;
-                _noticeEnters = _noticeExits = 0;
+                _noticeEnters = _noticeExits = _noticePagesShown = 0;
                 _noticeShown = 0;
                 _latestNotice.Hide();
-                _noticeAsked = false;
                 _noticeFollow = true;
                 _readingNotice = false;
             }
             else if (!redraw) _noticePages = _segmentText;
-            if (question && page.Length == 0 && (!carry || !redraw))
+            if (question && !interaction && page.Length == 0 && (!carry || !redraw))
                 page = !string.IsNullOrWhiteSpace(_owner._scrollText) ? _owner._scrollText :
                     FreeAnswer(frame) ? AnswerHint(frame) : "请选择。";
             string previous = _segmentText;
             _segmentText = _liveNotice = carry && redraw && page.Length == 0 ? previous :
                 _noticePages.Length == 0 ? page : page.Length == 0 ? _noticePages : _noticePages + "\n" + page;
             int pageStart = _noticePages.Length == 0 ? 0 : 1 + _noticePages.Count(c => c == '\n');
+            if ((!carry || !redraw) && page.Length != 0) ++_noticePagesShown;
             if (!carry || !redraw || page.Length != 0)
                 ReplaceSkillBars(pageStart, page.Length > 0 && page == _owner._scrollNotice);
-            _promptParagraph = _owner._askParagraph + pageStart;
+            _promptParagraph = interaction ? 0 : _owner._askParagraph + pageStart;
             _noticeAsked |= question;
-            _noticeSealed = !question && !SafeDisplayWait(frame) && !TimedDisplay(frame);
+            _noticeSealed = !question && !action.HasValue && !SafeDisplayWait(frame) && !TimedDisplay(frame);
             if (_noticeAsked)
             {
                 _displayWait = null;
                 _resumeNotice.Hide();
             }
-            if (reading && _displayWait.HasValue) PauseDisplay();
+            if (_displayWait.HasValue)
+            {
+                _systemBody.QueueRedraw();
+                if (reading) PauseDisplay();
+            }
+            // No re-layout, visibility change, timer reset or scroll jump on
+            // an intervening dialogue-only wait. Its ADV text remains independent.
+            if (carry && !question && _question is null && previous == _segmentText) return;
             if (!carry || previous != _segmentText)
             {
                 _noticeTail = 0;
                 _noticeReadTime = System.Globalization.StringInfo.ParseCombiningCharacters(_segmentText).Length / 6.0;
             }
-            BindConfirmation(frame, _segmentText);
-            if (question)
+            BindConfirmation(frame, interaction ? _owner._characterQuestion : _segmentText);
+            if (question && !interaction)
             {
                 _readingNotice = false;
                 _noticePhase = "hold";
@@ -1321,26 +1406,48 @@ public partial class NextWorkbench
                 return;
             }
             _latestNotice.Position = new Vector2(260, 7);
-            _confirmTitle.Size = new Vector2(232, 34);
-            _confirmTitle.Text = "本次事件";
-            _confirmBody.Size = new Vector2(732, 148);
+            _systemTitle.Size = new Vector2(232, 34);
+            _systemTitle.Text = "本次事件";
+            // Do not enlarge and shrink the viewport around an append:
+            // changing the page height can clamp an active reading offset.
+            if (!carry || wasQuestion) _systemBody.Size = new Vector2(732, 148);
             if (carry && !wasQuestion && _segmentText.StartsWith(previous, StringComparison.Ordinal))
             {
-                if (_segmentText.Length > previous.Length) _confirmBody.AddText(_segmentText[previous.Length..]);
+                if (_segmentText.Length > previous.Length) _systemBody.AddText(_segmentText[previous.Length..]);
             }
-            else _confirmBody.Text = _segmentText;
-            int height = Math.Clamp(_confirmBody.GetContentHeight() + 6, 38, 148);
-            _confirmBody.Size = new Vector2(732, height);
+            else _systemBody.Text = _segmentText;
+            int height = Math.Clamp(_systemBody.GetContentHeight() + 6, 38, 148);
+            _systemBody.Size = new Vector2(732, height);
             _confirm.Size = new Vector2(780, height + 68);
             _confirm.Position = new Vector2(570, 454);
             bar.Value = offset;
-            if (!carry || wasQuestion) ReadNotice(false);
+            if (interaction)
+            {
+                // A simultaneous system report belongs to the same document
+                // and archive. Only the actual role prompt gets the answer row.
+                _returnToReader = reading;
+                _readingNotice = false;
+                _systemBody.MouseFilter = _systemTitle.MouseFilter = bar.MouseFilter = MouseFilterEnum.Ignore;
+                _systemBody.FocusMode = _systemTitle.FocusMode = bar.FocusMode = FocusModeEnum.None;
+                _systemBody.SelectionEnabled = false;
+                _latestNotice.Hide(); _resumeNotice.Hide(); _pastNotice.Hide(); _closeNotice.Hide();
+                _noticePhase = present ? "hold" : "hidden";
+                if (present && !carry) ++_noticeEnters;
+                return;
+            }
+            if (leavingRole && carry)
+            {
+                _returnToReader = false;
+                ReadNotice(reading);
+                bar.Value = offset;
+            }
+            else if (!carry || wasQuestion) ReadNotice(false);
             else if (reading && previous != _segmentText)
             {
                 _latestNotice.Text = _latestNotice.AccessibilityName = "有新内容 · 回到最新";
                 _latestNotice.Show();
             }
-            if (carry && (_confirm.Visible || reading && _notice.Visible || redraw && previous == _segmentText)) return;
+            if (carry) return;
             _noticeTween?.Kill();
             _confirm.Modulate = new Color(1, 1, 1, _still ? 1 : 0);
             _confirm.Show();

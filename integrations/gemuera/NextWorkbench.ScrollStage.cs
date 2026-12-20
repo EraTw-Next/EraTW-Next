@@ -227,7 +227,7 @@ public partial class NextWorkbench
             Refresh();
             if (IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {
-                if (_training && !sameWait) _categories[0].GrabFocus();
+                if (_training && !sameWait && !_readingNotice && !_notice.Visible) _categories[0].GrabFocus();
                 else if (!sameWait || !_rows.Any(key => key.HasFocus())) FocusWait();
             }
         }
@@ -345,10 +345,11 @@ public partial class NextWorkbench
             Passage.AddThemeFontOverride("normal_font", readingFont);
             Passage.AddThemeFontSizeOverride("normal_font_size", _type);
             Passage.AddThemeConstantOverride("line_separation", Mathf.RoundToInt(_type * 1.65f - readingFont.GetHeight(_type)));
-            foreach (var body in new[] { Passage, _noticeBody, _confirmBody, _reportText, _profileText })
+            foreach (var body in new[] { Passage, _noticeBody, _systemBody, _rolePromptBody, _reportText, _profileText })
                 body.AddThemeColorOverride("default_color", p.Ink);
             _noticeBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
-            _confirmBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
+            _systemBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
+            _rolePromptBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             TintProfile();
             _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder,
                 p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);

@@ -27,6 +27,7 @@ public partial class NextWorkbench
     private long _answeredSequence = -1;
     private int _askParagraph;
     private NativeFrame? _characterPrompt;
+    private string _characterQuestion = "";
 
     // The current KOJO wait, not a remembered actor, last resolver or visible
     // portrait. The trace must bind this instruction and active interaction.
@@ -77,16 +78,33 @@ public partial class NextWorkbench
     // remains authoritative for remove/trim/clear and the order of surviving rows.
     private readonly Dictionary<long, (long? Call, NativeLineShape? Shape, NativeSource? Site, NativeSkillBar? Bar)> _noticeLines = new();
     private readonly List<(int Paragraph, NativeSkillBar Bar)> _pageBars = [];
-    private long? _noticeRoot;
+    private long? _noticeRoot, _waitExecution, _firstNoticeExecution, _promptOwner;
     private long _noticeFirst;
     private bool _noticeOwned;
     private readonly Dictionary<long, NativePresentationInvocation> _displayInvocations = new();
-    private readonly List<NativeEvent> _displayInterval = new(32);
+    // Cursor delivery is ordered, even across UI ticks. Keep only the current
+    // interval; a render budget or a disk page is never a semantic boundary.
+    private readonly List<NativeEvent> _displayInterval = [];
+    private readonly HashSet<long> _roleRows = [];
     private Guid _displayEvidenceSession;
     private long _displayEvidenceLoad = -1;
-    private bool _displayIntervalOverflow;
+    private bool _noticeSystemPage, _returnsWithOutput, _hasRoleReading;
 
     private NativePresentationInvocation? DisplayInvocation(long id) => _displayInvocations.GetValueOrDefault(id);
+
+    // Display scope only. Sibling helpers can return to the same actual
+    // caller. Equal names, missing declarations or a new invocation do not join.
+    private long? SharedNoticeScope(long first, long second)
+    {
+        while (DisplayInvocation(first) is { Entry: { } site } call &&
+            NativeRegion.Resolve(site) is not null)
+        {
+            if (NativeDisplayContinuation.InScope(second, first, DisplayInvocation)) return first;
+            if (call.ParentId is not long parent || parent >= first) break;
+            first = parent;
+        }
+        return null;
+    }
 
     private void ObserveDisplayEvidence(NativeEvent entry)
     {
@@ -97,7 +115,7 @@ public partial class NextWorkbench
             _displayEvidenceLoad = entry.PresentationCall?.LoadEpoch ?? -1;
             _displayInvocations.Clear();
             _displayInterval.Clear();
-            _displayIntervalOverflow = false;
+            _roleRows.Clear();
             _displayEvidenceState = null;
             _reviewedDisplayStep = null;
             _noticeLines.Clear();
@@ -112,11 +130,17 @@ public partial class NextWorkbench
         if (entry.Kind == "append")
         {
             long? owner = entry.PresentationCall is { } call &&
-                entry.KojoSpans is not { IsDefaultOrEmpty: false } &&
                 entry.Source is { Line: > 0 } source && DisplayInvocation(call.Id)?.Entry is { } origin &&
                 origin.File == source.File && origin.Function == source.Function ? call.Id : null;
             if (entry.Sequence > _scrollNoticeStart)
             {
+                // Dispatcher selection alone is not a speaker. A reviewed
+                // generic COMMAND can carry the same metadata as an EVENT.
+                if (entry.KojoSpans is { IsDefaultOrEmpty: false } fragments &&
+                    fragments.Any(s => s.Length > 0 && s.Context.Source.Revision is not null &&
+                        (s.Context.Voice.Kind == "character" ||
+                         s.Context is { SelectedBranch.Event: "EVENT", Author: not null })))
+                    _roleRows.Add(entry.Sequence);
                 // The title belongs to the nested printer. The next line is flushed
                 // by that very same SOURCE_CHECK invocation after both returns.
                 var bar = entry.PresentationCall?.SkillBar is { } skill && owner is long id &&
@@ -132,17 +156,12 @@ public partial class NextWorkbench
         }
         if (entry.State is { RequestId: >= 0 })
         {
-            _reviewedDisplayStep = !_displayIntervalOverflow && _displayEvidenceState is { } prior
+            _reviewedDisplayStep = _displayEvidenceState is { } prior
                 ? NativeDisplayContinuation.ReviewedStep(prior, entry, _displayInterval, DisplayInvocation) : null;
             _displayEvidenceState = entry;
             _displayInterval.Clear();
-            _displayIntervalOverflow = false;
         }
-        else if (_displayEvidenceState is not null)
-        {
-            if (_displayInterval.Count < 32) _displayInterval.Add(entry);
-            else _displayIntervalOverflow = true;
-        }
+        else if (_displayEvidenceState is not null) _displayInterval.Add(entry);
     }
 
     private void ObserveScrollPrint(NativeEvent entry)
@@ -152,6 +171,7 @@ public partial class NextWorkbench
         if (entry.Kind is "begin" or "clear")
         {
             _noticeLines.Clear();
+            _roleRows.Clear();
             _pageBars.Clear();
             _askEcho = null;
             _answeredSequence = -1;
@@ -203,25 +223,28 @@ public partial class NextWorkbench
         else _scrollNoticeStart = _scrollStart;
         foreach (long sequence in _noticeLines.Keys.Where(id => id <= _scrollNoticeStart).ToArray())
             _noticeLines.Remove(sequence);
+        _roleRows.RemoveWhere(id => id <= _scrollNoticeStart);
         // Known helpers can be anchored directly in the caller. Other prompts
         // use their own verified invocation or an already open ancestor.
         bool helper = question && frame.FunctionName is "ASK_M" or "ASK_YN" or "ASK_CHOICES";
         var rootId = NativeDisplayContinuation.NoticeRoot(entry, helper, DisplayInvocation);
-        // A question may be printed in the caller and wait in its child.
-        // Preserve the actual open ancestor, never a sibling sharing a loop.
-        if (question && _characterPrompt is null && rootId is long child && _noticeOwned &&
-            _noticeRoot is long parent && _scrollWait is { } previous &&
-            _scroll.HasOpenNotice(previous) &&
-            previous.SessionId == frame.SessionId && previous.LoadEpoch == frame.LoadEpoch &&
-            previous.ContentEpoch == frame.ContentEpoch &&
-            NativeDisplayContinuation.InScope(child, parent, DisplayInvocation))
-            rootId = parent;
         // Missing provenance does not remove a real answer. It only prevents
         // attaching this question to another notification's transcript.
         if (question && frame.Choices.Any(c => c.Source is not { File.Length: > 0, Function.Length: > 0, Line: > 0 } ||
             NativeRegion.Resolve(c.Source) is null)) rootId = null;
         _noticeRoot = rootId;
-        _noticeOwned = rootId.HasValue && _characterPrompt is null;
+        // Keep the actual prompt caller distinct from the possibly wider
+        // common ancestor used for rendering the surviving system rows.
+        _promptOwner = rootId;
+        var priorExecution = _waitExecution;
+        _waitExecution = NativeDisplayContinuation.ExecutionRoot(rootId, DisplayInvocation);
+        _firstNoticeExecution = null;
+        _returnsWithOutput = !question && priorExecution.HasValue && _waitExecution.HasValue &&
+            priorExecution != _waitExecution;
+        bool returned = false;
+        _noticeOwned = rootId.HasValue;
+        _noticeSystemPage = !question;
+        _hasRoleReading = false;
         _noticeFirst = entry.Sequence;
         _scrollThrough = entry.Sequence;
         _scrollWait = frame;
@@ -253,6 +276,7 @@ public partial class NextWorkbench
         }
         var lines = new System.Collections.Generic.List<string>();
         var notices = new List<(string Text, NativeLineShape? Shape, NativeSkillBar? Bar)>();
+        var characterQuestion = new List<string>();
         bool ProjectedRow(ScreenLine line)
         {
             if (line.MenuPreview is null || line.Function is null || line.Voice is not null ||
@@ -287,27 +311,54 @@ public partial class NextWorkbench
             bool inPrompt = question && _characterPrompt is null && rootId is long owner &&
                 _noticeLines.TryGetValue(line.Sequence, out var originRow) && originRow.Call is long printedBy &&
                 NativeDisplayContinuation.InScope(printedBy, owner, DisplayInvocation);
-            if (line.MenuPreview is not null || (line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
-                (inPrompt || !StorySource(line.Function))))
+            bool actor = line.Voice is not null || _screenRoles.ContainsKey(line.Sequence) ||
+                _roleRows.Contains(line.Sequence);
+            // Legacy story hints only keep ambiguous reading manual. They
+            // never identify an actor, authorize a skip or split the stream.
+            if (line.MenuPreview is not null || !actor && (inPrompt || !StorySource(line.Function) ||
+                _noticeLines.GetValueOrDefault(line.Sequence).Shape?.Reviewed?.ResultCommand is not null))
             {
                 if (ProjectedRow(line)) continue;
                 string notice = line.MenuPreview ?? line.Raw;
                 if (line.Sequence <= _scrollNoticeStart) continue;
-                _noticeFirst = line.Sequence;
                 var (call, shape, _, meter) = _noticeLines.GetValueOrDefault(line.Sequence);
-                if (call is not long id || _noticeRoot is not long root ||
-                    !NativeDisplayContinuation.InScope(id, root, DisplayInvocation)) _noticeOwned = false;
+                if (_characterPrompt is not null && line.MenuPreview is null && meter is null &&
+                    shape?.Reviewed is null && call is long writer && writer == entry.PresentationCall?.Id)
+                {
+                    characterQuestion.Add(text);
+                    continue;
+                }
+                _noticeFirst = line.Sequence;
+                // Reverse screen walk: the last assignment is the first
+                // surviving system row, even if the VM subsequently returned
+                // to its caller or entered the next reporting callback.
+                _firstNoticeExecution = NativeDisplayContinuation.ExecutionRoot(call, DisplayInvocation);
+                if (_returnsWithOutput)
+                {
+                    if (_firstNoticeExecution == priorExecution) returned = true;
+                    else if (_firstNoticeExecution != _waitExecution || returned) _returnsWithOutput = false;
+                }
+                if (call is long id && _noticeRoot is long root && SharedNoticeScope(root, id) is long scope)
+                    _noticeRoot = scope;
+                else _noticeSystemPage = false;
+                if (line.MenuPreview is not null || actor || shape?.Reviewed is { ResultCommand: null })
+                    _returnsWithOutput = _noticeSystemPage = false;
                 notices.Add((ScrollView.TrialDecoration(notice) ?? ScrollText(notice), shape, meter));
                 if (question && line.Function == frame.FunctionName && line.MenuPreview is null)
                     promptFromEnd = notices.Count;
                 continue;
             }
+            if (actor) _hasRoleReading = true;
             if (lines.Count == 0) _scrollLine = line;
             else _scrollLine = null;
             lines.Add(text);
         }
+        characterQuestion.Reverse();
+        _characterQuestion = string.Join("\n", characterQuestion);
         lines.Reverse();
         _scrollText = string.Join("\n", lines);
+        _returnsWithOutput &= returned && lines.Count == 0;
+        _noticeSystemPage &= lines.Count == 0 && notices.Count > 0 && _noticeOwned;
         notices.Reverse();
         var page = new System.Text.StringBuilder();
         _pageBars.Clear();

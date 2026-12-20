@@ -14,7 +14,8 @@ namespace EraTW.Next.GEmuera;
 /// </summary>
 internal sealed class PresentationCursor : IDisposable
 {
-    private const int PageSize = 64;
+    private const int PageSize = 128;
+    private const int MetadataCheckInterval = 64;
     private readonly PresentationJournal _journal;
     private readonly Action<NativeEvent>? _observeKojo;
     private readonly CancellationTokenSource _stop = new();
@@ -79,7 +80,8 @@ internal sealed class PresentationCursor : IDisposable
             _observeKojo?.Invoke(entry);
             entry = null!;
             // Pure metadata pages do not return through the outer apply loop.
-            if (_pageIndex == _page.Count && Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 2) return false;
+            if ((_pageIndex % MetadataCheckInterval == 0 || _pageIndex == _page.Count) &&
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 2) return false;
         }
     }
 

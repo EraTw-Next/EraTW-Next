@@ -41,6 +41,10 @@ internal static class NextBridge
     public static bool IsRecording => Enabled && Volatile.Read(ref _recording) != 0;
     public static bool IsOwnerThread => Environment.CurrentManagedThreadId == Volatile.Read(ref _ownerThread);
 
+    // VM-owner observations for this one output interval, never input rights.
+    internal static long OutputStart { get; private set; }
+    internal static long? LastWriter { get; private set; }
+
     public static void Begin()
     {
         if (!Enabled) return;
@@ -54,7 +58,8 @@ internal static class NextBridge
         var journal = new PresentationJournal(
             Path.Combine(HistoryDirectory, _session.ToString("N") + ".etnlog"), _session);
         Journal?.Dispose();
-        _revision = 0;
+        OutputStart = _revision = 0;
+        LastWriter = null;
         ++_loadEpoch;
         _lastLoadedSlot = null;
         _lastRequest = long.MinValue;
@@ -69,14 +74,23 @@ internal static class NextBridge
 
     public static void Record(string kind, string text = "", int count = 0, NativeSource? source = null,
         NativeFrame? state = null, KojoTrace? kojo = null, ImmutableArray<KojoSpan>? spans = null,
-        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null, NativeSkillBar? skillBar = null)
+        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null, NativeSkillBar? skillBar = null,
+        NativeDisplayBarrier? barrier = null)
     {
         if (!IsRecording) return;
         var call = IsOwnerThread && (kind == "append" && source is { Line: > 0 } ||
             kind == "state" && state is { Ended: false, RequestId: >= 0 })
             ? MinorShift.Emuera.GameProc.ExecutionContext.CapturePresentationCall(_loadEpoch) : null;
         if (call is not null && skillBar is not null) call = call with { SkillBar = skillBar };
-        Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks, call);
+        if (call is not null && barrier is not null) call = call with { Barrier = barrier };
+        var entry = Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks, call);
+        if (!IsOwnerThread) return;
+        if (state is not null)
+        {
+            OutputStart = entry.Sequence;
+            LastWriter = null;
+        }
+        else if (kind == "append" && !string.IsNullOrWhiteSpace(text)) LastWriter = call?.Id;
     }
 
     // Mirror the armed native deadline without polling console state on the UI
@@ -132,7 +146,8 @@ internal static class NextBridge
         if (surface) Volatile.Write(ref _publishingSurface, frame);
         try
         {
-            Record("state", state: frame with { Lines = ImmutableArray<string>.Empty }, kojo: NativeKojo.Boundary(frame));
+            Record("state", state: frame with { Lines = ImmutableArray<string>.Empty },
+                kojo: NativeKojo.Boundary(frame), barrier: console.NextDisplayBarrier(frame));
             global::EmueraThread.instance.PublishNextInput(frame);
             TrialInteractionTiming.Mark(frame, TrialInteractionTiming.Stage.Published);
         }
