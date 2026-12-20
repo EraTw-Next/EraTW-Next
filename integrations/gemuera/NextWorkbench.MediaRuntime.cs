@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -13,8 +14,14 @@ using Godot;
 public partial class NextWorkbench
 {
     // Main-thread projection only. No VM references, source text, resource loader or audio ownership.
-    private sealed record MediaPicture(string File, string Label, bool External = false);
-    private sealed record MediaPlace(string Label, string Day, string Dusk, string Night);
+    // File identifies the rendered image. PresetFile is the stable day token of
+    // an exact room's set, including when the displayed file is a night image.
+    private sealed record MediaPicture(string File, string Label, bool External = false, string? PresetFile = null,
+        string? Sha256 = null, int? Season = null, string? Light = null);
+    private readonly HashSet<string> _ambiguousScenes = new(StringComparer.Ordinal);
+    private sealed record SceneSet(string Label, string Day, string Dusk, string Night, bool Automatic,
+        string? Sha256 = null, int? Season = null, string? Light = null);
+    private sealed record MediaPlace(string Label, SceneSet[] Sets);
     private sealed record MediaPerson(string Label, List<MediaPicture> Variants);
     private enum MediaLight { Day, Dusk, Night }
     private const int MediaPreferenceLimit = 512 * 1024;
@@ -27,15 +34,24 @@ public partial class NextWorkbench
     private sealed record ScenePreset(MediaPicture Picture, string Path);
     private ScenePreset[]? _scenePresets;
     private Task<ScenePreset[]>? _checkingPresets;
-    private readonly Dictionary<string, Task<MediaPicture[]>> _portraitChecks = new(StringComparer.Ordinal);
-    private readonly System.Threading.SemaphoreSlim _portraitDecoder = new(1);
+    private readonly Dictionary<string, (string Actor, Task<MediaPicture[]> Check)> _portraitChecks = new(StringComparer.Ordinal);
+    private readonly System.Threading.SemaphoreSlim _presetDecoder = new(1);
+    private readonly HashSet<Task> _presetWorkers = [];
+    private System.Threading.CancellationTokenSource _presetScope = new();
+    private TaskCompletionSource? _portraitDemand;
+    private bool _portraitWakeQueued;
+    private sealed class ImageChecks : ConcurrentDictionary<string, (long Bytes, long Modified, string? Sha256)>
+    {
+        internal ImageChecks() : base(ScenePathComparer) { }
+    }
+    private ImageChecks _imageChecks = new();
     private bool _recheckScenePresets;
     private TextureRect? _mediaBackground, _mediaPortrait;
     private MediaPicture? _mediaBackdropChoice, _mediaPortraitChoice;
     private MediaPerson? _mediaPerson;
     private MediaLight _mediaLight;
     private Guid _mediaSession;
-    private long _mediaEpoch;
+    private long _mediaEpoch, _mediaLoadEpoch;
 
     private static string GensokyoArtRoot => ProjectSettings.GlobalizePath("res://Next/media/gensokyo");
     private bool MediaEnabled => _mediaRoot is not null;
@@ -63,10 +79,13 @@ public partial class NextWorkbench
             string full = Path.GetFullPath(root);
             if (!MediaLocalPath(full) || !Directory.Exists(full)) return;
             _mediaRoot = full;
+            _imageChecks = new();
+            InvalidatePresetScope();
         }
         catch (Exception error) when (MediaFileFailure(error)) { return; }
 
         ReadMediaIndex("scenes");
+        ReadLocationPresets();
         ReadMediaIndex("actors");
         if (!string.Equals(_mediaRoot, Path.GetFullPath(GensokyoArtRoot), StringComparison.OrdinalIgnoreCase))
             ReadGensokyoPresets();
@@ -104,13 +123,75 @@ public partial class NextWorkbench
         var results = new List<MediaPicture>();
         if (parent.ValueKind != JsonValueKind.Object || !parent.TryGetProperty(key, out var list) ||
             list.ValueKind != JsonValueKind.Array) return results;
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(ScenePathComparer);
         foreach (var item in list.EnumerateArray())
         {
             string file = MediaText(item, "file"), label = MediaText(item, "label");
             if (label.Length > 0 && MediaRelative(file, folder) && seen.Add(file)) results.Add(new(file, label));
         }
         return results;
+    }
+
+    private static SceneSet[] SceneSets(JsonElement item, string label, bool overlay = false)
+    {
+        var sets = new List<SceneSet>();
+        var seen = new HashSet<string>(ScenePathComparer);
+        void Add(JsonElement row, string name, string field)
+        {
+            string day = MediaText(row, field);
+            // Old time-only artwork remains an automatic fallback. A new set
+            // must have a stable relative token even if that file goes missing.
+            if (!MediaRelative(day, "scenes"))
+            {
+                if (field == "file") return;
+                day = "";
+            }
+            if (overlay)
+            {
+                // These are independent choices. Do not synthesize pairs by
+                // season, alias, basename or a shared label.
+                string digest = MediaText(row, "sha256"), light = MediaText(row, "light");
+                if (digest.Length != 64 || !digest.All(Uri.IsHexDigit) || light is not ("day" or "night") ||
+                    !row.TryGetProperty("season", out var season) || season.ValueKind != JsonValueKind.Number ||
+                    !season.TryGetInt32(out int n) || n is < 0 or > 4) return;
+                if (seen.Add(day)) sets.Add(new(name, day, "", "", false, digest, n, light));
+            }
+            else if (seen.Add(day))
+                sets.Add(new(name, day, MediaText(row, "dusk"), MediaText(row, "night"), field == "background"));
+        }
+        if (!overlay) Add(item, label, "background");
+        if (item.TryGetProperty("variants", out var variants) && variants.ValueKind == JsonValueKind.Array)
+            foreach (var row in variants.EnumerateArray())
+                if (MediaText(row, "label") is { Length: > 0 } name) Add(row, name, "file");
+        return sets.ToArray();
+    }
+
+    private void ReadLocationPresets()
+    {
+        try
+        {
+            string path = Path.Combine(_mediaRoot!, "scenes", "location-presets.json");
+            if (!MediaLocalPath(path)) return;
+            using var document = JsonDocument.Parse(ReadBackdropFile(path, 8 * 1024 * 1024));
+            if (!document.RootElement.TryGetProperty("scenes", out var entries) ||
+                entries.ValueKind != JsonValueKind.Object) return;
+            foreach (var group in entries.EnumerateObject().GroupBy(e => e.Name, StringComparer.Ordinal))
+            {
+                string key = group.Key;
+                if (group.Count() != 1 || _ambiguousScenes.Contains(key) || key.Split(':') is not [var area, var room] ||
+                    !long.TryParse(area, NumberStyles.None, CultureInfo.InvariantCulture, out long map) ||
+                    !long.TryParse(room, NumberStyles.None, CultureInfo.InvariantCulture, out long location) ||
+                    key != FormattableString.Invariant($"{map}:{location}")) continue;
+                var row = group.First().Value;
+                if (MediaText(row, "label") is not { Length: > 0 } label) continue;
+                var place = _mediaPlaces.GetValueOrDefault(key) ?? new MediaPlace(label, []);
+                var seen = place.Sets.Select(s => s.Day).ToHashSet(ScenePathComparer);
+                var additions = SceneSets(row, label, overlay: true).Where(set => seen.Add(set.Day)).ToArray();
+                if (additions.Length > 0)
+                    _mediaPlaces[key] = place with { Sets = [.. place.Sets, .. additions] };
+            }
+        }
+        catch (Exception error) when (MediaFileFailure(error)) { }
     }
 
     private void ReadGensokyoPresets()
@@ -143,7 +224,8 @@ public partial class NextWorkbench
                 if (!seen.Add(key))
                 {
                     // Never resolve ambiguous identities by JSON ordering.
-                    if (folder == "actors") _mediaPeople.Remove(key); else _mediaPlaces.Remove(key);
+                    if (folder == "actors") _mediaPeople.Remove(key);
+                    else { _mediaPlaces.Remove(key); _ambiguousScenes.Add(key); }
                     continue;
                 }
                 var item = entry.Value;
@@ -155,8 +237,7 @@ public partial class NextWorkbench
                     var variants = MediaPictures(item, "variants", folder);
                     if (variants.Count > 0) _mediaPeople.Add(key, new(label, variants));
                 }
-                else _mediaPlaces.Add(key, new(label, MediaText(item, "background"),
-                    MediaText(item, "dusk"), MediaText(item, "night")));
+                else _mediaPlaces.Add(key, new(label, SceneSets(item, label)));
             }
         }
         catch (Exception error) when (MediaFileFailure(error))
@@ -236,9 +317,12 @@ public partial class NextWorkbench
 
         Guid session = frame?.SessionId ?? Guid.Empty;
         long epoch = frame?.ContentEpoch ?? 0;
-        bool reload = _mediaSession != session || _mediaEpoch != epoch;
+        long loadEpoch = frame?.LoadEpoch ?? 0;
+        bool reload = _mediaSession != session || _mediaEpoch != epoch || _mediaLoadEpoch != loadEpoch;
+        if (reload || scene != MediaSceneKey || light != _mediaLight) InvalidatePresetScope();
         _mediaSession = session;
         _mediaEpoch = epoch;
+        _mediaLoadEpoch = loadEpoch;
         if (reload || actor != MediaActorKey)
         {
             MediaActorKey = actor;
@@ -259,6 +343,17 @@ public partial class NextWorkbench
 
     private string MediaSlot(bool portrait) => portrait ? "actor:" + MediaActorKey : "scene:" + MediaSceneKey;
 
+    private static IEnumerable<MediaPicture> SceneFiles(SceneSet set, MediaLight light, string prefix = "")
+    {
+        string timed = light == MediaLight.Night ? set.Night : light == MediaLight.Dusk ? set.Dusk : "";
+        string? token = set.Day.Length == 0 ? null : set.Day;
+        if (MediaRelative(timed, "scenes"))
+            yield return new(timed, prefix + set.Label + (light == MediaLight.Night ? " · 夜间" : " · 黄昏"),
+                PresetFile: token);
+        if (token is not null) yield return new(token, prefix + set.Label, PresetFile: token,
+            Sha256: set.Sha256, Season: set.Season, Light: set.Light);
+    }
+
     private IEnumerable<MediaPicture> MediaCandidates(bool portrait, bool usePreference)
     {
         string? selected = usePreference && (portrait || MediaSceneKey.Length > 0)
@@ -273,7 +368,12 @@ public partial class NextWorkbench
         }
         if (selected is not null)
         {
-            if (_mediaChoices.Find(v => v.File == selected) is { } chosen) yield return chosen;
+            if (_mediaPlaces.TryGetValue(MediaSceneKey, out var exact) &&
+                Array.Find(exact.Sets, set => ScenePathComparer.Equals(set.Day, selected)) is { } saved)
+            {
+                foreach (var file in SceneFiles(saved, _mediaLight)) yield return file;
+            }
+            else if (_mediaChoices.Find(v => v.File == selected) is { } chosen) yield return chosen;
             else if (Path.IsPathFullyQualified(selected)) yield return new(selected, "自选背景", true);
         }
         int split = MediaSceneKey.IndexOf(':');
@@ -283,16 +383,19 @@ public partial class NextWorkbench
         {
             if (key.Length == 0 || !_mediaPlaces.TryGetValue(key, out var place)) continue;
             string prefix = key == MediaSceneKey ? "" : key == area ? "区域 · " : "默认 · ";
-            string timed = _mediaLight == MediaLight.Night ? place.Night : _mediaLight == MediaLight.Dusk ? place.Dusk : "";
-            if (MediaRelative(timed, "scenes")) yield return new(timed, prefix + place.Label +
-                (_mediaLight == MediaLight.Night ? " · 夜间" : " · 黄昏"));
-            if (MediaRelative(place.Day, "scenes")) yield return new(place.Day, prefix + place.Label);
+            foreach (var set in place.Sets.Where(s => s.Automatic))
+                foreach (var picture in SceneFiles(set, _mediaLight, prefix)) yield return picture;
         }
+        // Keep the existing automatic room, region and default chain ahead of
+        // any unselected alternatives. Fall back only within this exact room.
+        if (_mediaPlaces.TryGetValue(MediaSceneKey, out var room))
+            foreach (var set in room.Sets.Where(s => !s.Automatic))
+                foreach (var picture in SceneFiles(set, _mediaLight)) yield return picture;
     }
 
     private string ApplyMediaDefault(bool portrait, bool usePreference)
     {
-        var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tried = new HashSet<string>(ScenePathComparer);
         foreach (var picture in MediaCandidates(portrait, usePreference))
         {
             if (!tried.Add(picture.File)) continue;
@@ -312,63 +415,167 @@ public partial class NextWorkbench
     private static string MediaPicturePath(string root, MediaPicture picture) =>
         Path.GetFullPath(picture.External ? picture.File : Path.Combine(root, picture.File));
 
-    private static IEnumerable<ScenePreset> ValidMediaPresets(string root, MediaPicture[] pictures)
+    private void InvalidatePresetScope()
     {
-        var seen = new HashSet<string>(ScenePathComparer);
-        foreach (var picture in pictures)
-            if (DecodeMediaPicture(root, picture) is { } path && seen.Add(path))
-                yield return new(picture, path);
+        _presetScope.Cancel();
+        _presetScope.Dispose();
+        _presetScope = new();
+        _checkingPresets = null;
+        _scenePresets = null;
+        _recheckScenePresets = false;
+        _portraitChecks.Clear();
+        WakePortraitChecks();
+    }
+
+    private void QueuePortraitWake()
+    {
+        if (_portraitDemand is null || _portraitWakeQueued || _closing) return;
+        _portraitWakeQueued = true;
+        Callable.From(WakePortraitChecks).CallDeferred();
+    }
+
+    private void WakePortraitChecks()
+    {
+        _portraitWakeQueued = false;
+        var demand = _portraitDemand;
+        _portraitDemand = null;
+        demand?.TrySetResult();
+    }
+
+    // AddPortraitRow is also called for rows clipped by the scroll port. Do
+    // no file work for these until the row actually enters the viewport.
+    private sealed partial class ScrollView
+    {
+        private bool _watchingPortraitPort;
+        internal bool PortraitInView(string number, string actor)
+        {
+            var port = _sceneList.GetParent<ScrollContainer>();
+            if (!_watchingPortraitPort)
+            {
+                _watchingPortraitPort = true;
+                port.GetVScrollBar().ValueChanged += _ => _owner.QueuePortraitWake();
+                port.Resized += _owner.QueuePortraitWake;
+                port.VisibilityChanged += _owner.QueuePortraitWake;
+            }
+            return port.IsVisibleInTree() && _portraitRows.Values.Any(row =>
+                row.Number == number && row.Person.Id == actor && LivePortraitRow(row) &&
+                row.Count.IsVisibleInTree() && port.GetGlobalRect().Intersects(row.Count.GetGlobalRect()));
+        }
     }
 
     private Task<MediaPicture[]> PortraitPresets(string key, MediaPerson person)
     {
-        if (_closing || _mediaRoot is not { } root) return Task.FromResult(Array.Empty<MediaPicture>());
-        if (_portraitChecks.TryGetValue(key, out var check)) return check;
-        var pictures = person.Variants.ToArray();
-        // A long roster must not start a full-sized image decode for every actor at once.
-        return _portraitChecks[key] = Task.Run(async () =>
+        if (_closing || _mediaRoot is null || _shown?.Region is not { } region ||
+            !ReferenceEquals(_mediaPeople.GetValueOrDefault(key), person) ||
+            region.People.Where(p => p.Number is > 0 && p.Number.Value.ToString(CultureInfo.InvariantCulture) == key)
+                .Take(2).ToArray() is not [{ Id.Length: > 0 } actor])
+            return Task.FromResult(Array.Empty<MediaPicture>());
+        if (_portraitChecks.TryGetValue(key, out var cached) && cached.Actor == actor.Id)
         {
-            await _portraitDecoder.WaitAsync().ConfigureAwait(false);
-            try { return ValidMediaPresets(root, pictures).Select(item => item.Picture).ToArray(); }
-            finally { _portraitDecoder.Release(); }
-        });
+            if (!cached.Check.IsCompleted) QueuePortraitWake();
+            return cached.Check;
+        }
+        var pending = CheckPortraitAsync(key, actor.Id, person, _presetScope.Token);
+        _portraitChecks[key] = (actor.Id, pending);
+        return pending;
     }
 
-    // The panel's ordered presets are shared by all rooms. Check them once per mount
-    // without creating textures or touching UI objects on the decoder thread.
+    private async Task<MediaPicture[]> CheckPortraitAsync(string number, string actor, MediaPerson person,
+        System.Threading.CancellationToken scope)
+    {
+        // The row is inserted immediately after PortraitPresets returns.
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        while (!scope.IsCancellationRequested && !_closing && _scroll is { } ui &&
+            _portraitChecks.TryGetValue(number, out var active) && active.Actor == actor)
+        {
+            if (ui.PortraitInView(number, actor))
+            {
+                var result = await CheckPicturesAsync(person.Variants.Select(p => new[] { p }).ToArray(), scope);
+                if (scope.IsCancellationRequested || _closing || !_portraitChecks.TryGetValue(number, out var live) ||
+                    live.Actor != actor || !ReferenceEquals(_mediaPeople.GetValueOrDefault(number), person)) return [];
+                return result.Select(item => item.Picture).ToArray();
+            }
+            await (_portraitDemand ??= new()).Task;
+        }
+        return [];
+    }
+
+    // Each group is one preset. At most one usable file represents it at
+    // the current light. Never count fallback locations or the global gallery.
+    private async Task<ScenePreset[]> CheckPicturesAsync(MediaPicture[][] groups,
+        System.Threading.CancellationToken scope)
+    {
+        if (_closing || scope.IsCancellationRequested || _mediaRoot is not { } root || groups.Length == 0) return [];
+        var checks = _imageChecks;
+        var worker = Task.Run(async () =>
+        {
+            await _presetDecoder.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var choices = new List<ScenePreset>();
+                var seen = new HashSet<string>(ScenePathComparer);
+                foreach (var group in groups)
+                    foreach (var picture in group)
+                    {
+                        if (scope.IsCancellationRequested) return Array.Empty<ScenePreset>();
+                        if (DecodeMediaPicture(root, picture, checks) is not { } path) continue;
+                        if (seen.Add(path)) choices.Add(new(picture, path));
+                        break;
+                    }
+                return choices.ToArray();
+            }
+            finally { _presetDecoder.Release(); }
+        });
+        _presetWorkers.Add(worker);
+        try { return await worker; }
+        finally { _presetWorkers.Remove(worker); }
+    }
+
     private async Task CheckScenePresetsAsync()
     {
-        if (_closing) return;
+        if (_closing || _mediaRoot is null) return;
         if (_recheckScenePresets)
         {
             _scenePresets = null;
             _recheckScenePresets = false;
             _scroll?.SyncScenePresets();
         }
-        if (_scenePresets is not null || _checkingPresets is not null || _mediaRoot is not { } root) return;
-        var pictures = _mediaChoices.ToArray();
-        var pending = _checkingPresets = Task.Run(() => ValidMediaPresets(root, pictures).ToArray());
+        if (_scenePresets is not null || _checkingPresets is not null) return;
+        var scope = _presetScope.Token;
+        string key = MediaSceneKey;
+        var light = _mediaLight;
+        var groups = key.Contains(':') && _mediaPlaces.TryGetValue(key, out var place)
+            ? place.Sets.Where(set => set.Day.Length > 0).Select(set => SceneFiles(set, light).ToArray()).ToArray()
+            : Array.Empty<MediaPicture[]>();
+        var pending = _checkingPresets = CheckPicturesAsync(groups, scope);
         var validated = await pending;
-        if (_checkingPresets != pending || _mediaRoot != root || !GodotObject.IsInstanceValid(this)) return;
+        if (scope.IsCancellationRequested || _checkingPresets != pending || !GodotObject.IsInstanceValid(this)) return;
         _checkingPresets = null;
-        if (_closing) return;
+        if (_closing || key != MediaSceneKey || light != _mediaLight) return;
         _scenePresets = validated;
         _scroll?.SyncScenePresets();
     }
 
     private Task DrainMediaPresetChecksAsync()
     {
-        IEnumerable<Task> workers = _portraitChecks.Values;
-        return Task.WhenAll(_checkingPresets is { } scene ? workers.Append(scene) : workers);
+        // Retired rooms can still own a native decoder until its current
+        // image finishes. Never drop such a worker from shutdown accounting.
+        _presetScope.Cancel();
+        WakePortraitChecks();
+        return Task.WhenAll(_presetWorkers);
     }
 
     private int CurrentScenePreset(ScenePreset[] choices)
     {
-        if (_mediaRoot is not { } root || _mediaBackdropChoice is not { } shown ||
-            _mediaBackground?.Texture is null) return -1;
+        if (!ReferenceEquals(choices, _scenePresets) || _mediaRoot is not { } root ||
+            _mediaBackdropChoice is not { } shown || _mediaBackground?.Texture is null) return -1;
         string path = MediaPicturePath(root, shown);
         return Array.FindIndex(choices, item => ScenePathComparer.Equals(item.Path, path));
     }
+
+    private string ScenePresetFallback => _mediaBackdropChoice is not { } shown ? "无图" :
+        (shown.External || shown.PresetFile is null &&
+            _mediaPreferences.GetValueOrDefault(MediaSlot(false)) == shown.File) ? "自选" : "默认";
 
     private string MediaChooseFile(string path, bool music)
     {
@@ -405,7 +612,13 @@ public partial class NextWorkbench
 
     private string PresentMedia(bool portrait, MediaPicture? picture, ImageTexture? texture, bool reset, bool save)
     {
-        if (save && !SaveMediaPreference(MediaSlot(portrait), reset ? null : picture?.File))
+        if (save && !reset && !portrait && picture?.PresetFile is not null &&
+            (_scenePresets is null || !_scenePresets.Any(item => ReferenceEquals(item.Picture, picture))))
+        {
+            texture?.Dispose();
+            return "场景已变化，请重新选择。";
+        }
+        if (save && !SaveMediaPreference(MediaSlot(portrait), reset ? null : (picture?.PresetFile ?? picture?.File)))
         {
             texture?.Dispose();
             return "偏好未保存，已保留原选择。";
@@ -479,18 +692,28 @@ public partial class NextWorkbench
     {
         ImageTexture? texture = null;
         if (_mediaRoot is { } root)
-            DecodeMediaPicture(root, picture, image => texture = ImageTexture.CreateFromImage(image));
+            DecodeMediaPicture(root, picture, _imageChecks, image => texture = ImageTexture.CreateFromImage(image));
         return texture;
     }
 
-    private static string? DecodeMediaPicture(string root, MediaPicture picture, Action<Image>? use = null)
+    private static string? DecodeMediaPicture(string root, MediaPicture picture, ImageChecks checks, Action<Image>? use = null)
     {
         try
         {
             string path = MediaPicturePath(root, picture);
             string type = Path.GetExtension(path).ToLowerInvariant();
             if (type is not (".png" or ".jpg" or ".jpeg" or ".webp") || !MediaLocalPath(path)) return null;
+            var file = new FileInfo(path);
+            if (!file.Exists || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                file.Length is < 1 or > BackdropWorkingSet.MaxFileBytes) return null;
+            var stamp = (file.Length, file.LastWriteTimeUtc.Ticks, picture.Sha256);
+            // Reuse a verified decode for the count only. A selection always
+            // reads the actual bytes again before creating or showing a texture.
+            if (use is null && checks.TryGetValue(path, out var known) && known == stamp) return path;
+            checks.TryRemove(path, out _);
             byte[] bytes = ReadBackdropFile(path, BackdropWorkingSet.MaxFileBytes);
+            if (picture.Sha256 is { } expected && !Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+                    .Equals(expected, StringComparison.OrdinalIgnoreCase)) return null;
             if (!MediaImageHeader(bytes, type, out int width, out int height)) return null;
             using var image = new Image();
             var status = type switch
@@ -500,6 +723,7 @@ public partial class NextWorkbench
                 _ => image.LoadJpgFromBuffer(bytes)
             };
             if (status != Error.Ok || image.IsEmpty() || image.GetWidth() != width || image.GetHeight() != height) return null;
+            checks[path] = stamp;
             use?.Invoke(image);
             return path;
         }
@@ -591,12 +815,11 @@ public partial class NextWorkbench
         _mediaPreferenceSnapshot = null;
         _mediaPreferences.Clear();
         _mediaPlaces.Clear();
+        _ambiguousScenes.Clear();
         _mediaPeople.Clear();
-        _portraitChecks.Clear();
+        InvalidatePresetScope();
+        _imageChecks.Clear();
         _mediaChoices.Clear();
-        _checkingPresets = null;
-        _scenePresets = null;
-        _recheckScenePresets = false;
         _mediaPerson = null;
         _mediaBackdropChoice = _mediaPortraitChoice = null;
         MediaActorKey = MediaSceneKey = "";
