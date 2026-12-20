@@ -20,6 +20,7 @@ internal sealed record NativeButtonTarget(object Identity, NativeChoice Choice, 
 internal sealed record NativeButtonSurface(ImmutableArray<NativeButtonTarget> Targets, bool Pointer,
     int BlankButtons = 0);
 internal readonly record struct NativeGesture(int Key, int Data, int X, int Y, int Wheel = 0);
+internal sealed record NativeOwnedItem(string Name, long Count);
 internal sealed record NativeFrame(
     Guid SessionId, long Revision, long RequestId, string InputType, long TimeoutMs,
     string EngineState, ImmutableArray<string> Lines, ImmutableArray<NativeChoice> Choices,
@@ -31,6 +32,8 @@ internal sealed record NativeFrame(
         LoadEpoch == other.LoadEpoch && ContentEpoch == other.ContentEpoch && DecisionId == other.DecisionId &&
         ButtonGeneration == other.ButtonGeneration && InputType == other.InputType && SourceFile == other.SourceFile &&
         FunctionName == other.FunctionName && SourceLine == other.SourceLine;
+    // Only the live SHOW_ALLITEM safe point. Never serialized into a save or journal.
+    [JsonIgnore] internal ImmutableArray<NativeOwnedItem>? OwnedItems { get; init; }
     [JsonIgnore] internal NativePrimitiveSurface? Primitive { get; init; }
     [JsonIgnore] internal NativeButtonSurface? ButtonSurface { get; init; }
     public NativeRegionFrame? Region { get; init; }

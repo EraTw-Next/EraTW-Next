@@ -74,14 +74,6 @@ public partial class NextWorkbench
     // copy when the exact same request, source and button identities are live.
     private NativeEvent ProjectInputSurface(NativeEvent entry)
     {
-        // Reuse the notice projector’s one-sequence exclusion. A candidate
-        // alone changes nothing: the following state must bind the actual receipt.
-        if (_scroll is not null && entry is { Kind: "append", Source: { File.Length: > 0, Line: > 0 } site } &&
-            _scrollWait is { InputType: "IntValue" or "StrValue" or "IntButton" or "StrButton" } prior &&
-            entry.SessionId == prior.SessionId && entry.Sequence == _scrollThrough + 1 &&
-            entry.MenuBreaks is not { IsDefaultOrEmpty: false } && entry.KojoSpans is not { IsDefaultOrEmpty: false } &&
-            site == new NativeSource(prior.SourceFile, prior.SourceLine, prior.FunctionName))
-            _askEcho = entry;
         if (entry.State is not { } frame) return entry;
         _answerIcons = _answerFocus = [];
         _iconsLoading = false;

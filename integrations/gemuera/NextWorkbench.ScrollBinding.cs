@@ -75,7 +75,7 @@ public partial class NextWorkbench
     private NativeDisplayContinuation.Step? _reviewedDisplayStep;
     // Retain provenance only for the projected interval. The native screen
     // remains authoritative for remove/trim/clear and the order of surviving rows.
-    private readonly Dictionary<long, (long? Call, NativeLineShape? Shape)> _noticeLines = new();
+    private readonly Dictionary<long, (long? Call, NativeLineShape? Shape, NativeSource? Site)> _noticeLines = new();
     private long? _noticeRoot;
     private long _noticeFirst;
     private bool _noticeOwned;
@@ -114,7 +114,7 @@ public partial class NextWorkbench
                 entry.KojoSpans is not { IsDefaultOrEmpty: false } &&
                 entry.Source is { Line: > 0 } source && DisplayInvocation(call.Id)?.Entry is { } origin &&
                 origin.File == source.File && origin.Function == source.Function ? call.Id : null;
-            if (entry.Sequence > _scrollNoticeStart) _noticeLines[entry.Sequence] = (owner, entry.Line);
+            if (entry.Sequence > _scrollNoticeStart) _noticeLines[entry.Sequence] = (owner, entry.Line, entry.Source);
         }
         if (entry.State is { RequestId: >= 0 })
         {
@@ -143,12 +143,17 @@ public partial class NextWorkbench
             _scrollWait = null; _scrollLine = null; _scrollText = _scrollNotice = "";
             _scrollStart = _scrollThrough = _scrollNoticeStart = entry.Sequence;
         }
-        // Only the append immediately following this exact input-int can be
-        // its echo. Wait for the following receipt before omitting even that line.
-        if (entry is { Kind: "append", Source: { } site } && entry.Sequence == _scrollThrough + 1 &&
-            entry.MenuBreaks is not { IsDefaultOrEmpty: false } && entry.KojoSpans is not { IsDefaultOrEmpty: false } &&
-            _scrollWait is { } wait && entry.SessionId == wait.SessionId && ScrollView.IsAskMenu(wait) &&
-            site == new NativeSource(wait.SourceFile, wait.SourceLine, wait.FunctionName))
+        // doInputToEmueraProgram prints the submitted text before executing
+        // the successor. Its first plain append can lack a script location.
+        // Only the matching local receipt below can hide that single sequence.
+        if (entry.Kind == "append" && entry.Sequence == _scrollThrough + 1 &&
+            _scrollWait is { InputType: "IntValue" or "StrValue" or "IntButton" or "StrButton" } wait &&
+            entry.SessionId == wait.SessionId && entry.MenuBreaks is not { IsDefaultOrEmpty: false } &&
+            entry.KojoSpans is not { IsDefaultOrEmpty: false } && entry.Line?.Reviewed is null &&
+            (entry.Source is { File.Length: > 0, Line: > 0 } site &&
+                site == new NativeSource(wait.SourceFile, wait.SourceLine, wait.FunctionName) ||
+             entry.Source is (null or { File: "", Line: <= 0 }) && entry.PresentationCall is null &&
+                entry.Line is { PlainText: true } && entry.Text.Length > 0 && entry.Text.All(char.IsAsciiDigit)))
             _askEcho = entry;
         if (entry.State is not { RequestId: >= 0 } frame || !MountedScroll(frame)) return;
         long echo = _askEcho is { } printed && _scrollWait is { } before &&
@@ -194,6 +199,7 @@ public partial class NextWorkbench
         _scrollWait = frame;
         _scrollLine = null;
         bool atlas = AtlasMenu(frame);
+        bool inventory = ScrollView.InventoryPage(frame);
         NativeChoice[] mapControls = atlas ? frame.Choices.Where(c => HomeChoice(frame, c) ||
             TravelRow(frame, c) is not null || frame.FunctionName == "SKIP_MOVE" &&
             c.Source is { } source && source.Function == frame.FunctionName && source.File == frame.SourceFile).ToArray() : [];
@@ -240,6 +246,11 @@ public partial class NextWorkbench
         {
             var line = node.Value;
             if (line.Sequence == _answeredSequence || MapOutput(line.Function)) continue;
+            // Only the verified inventory's own rows belong to the item table.
+            if (inventory && line.Voice is null && !_screenRoles.ContainsKey(line.Sequence) &&
+                _noticeLines.GetValueOrDefault(line.Sequence).Site is
+                ({ Function: "SHOW_ALLITEM", File: "N01-1080.ir39", Line: 210 or 213 or 220 } or
+                 { Function: "LIST_ITEM", File: "N01-420.ir39", Line: 173 })) continue;
             string text = ScrollText(line.Raw);
             if (text.Length == 0 || !atlas && frame.Choices.Any(c => c.Label.Trim() == text)) continue;
             if (text.Length > 8 && text.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch))) continue;
@@ -255,7 +266,7 @@ public partial class NextWorkbench
                 string notice = line.MenuPreview ?? line.Raw;
                 if (line.Sequence <= _scrollNoticeStart) continue;
                 _noticeFirst = line.Sequence;
-                var (call, shape) = _noticeLines.GetValueOrDefault(line.Sequence);
+                var (call, shape, _) = _noticeLines.GetValueOrDefault(line.Sequence);
                 if (call is not long id || _noticeRoot is not long root ||
                     !NativeDisplayContinuation.InScope(id, root, DisplayInvocation)) _noticeOwned = false;
                 notices.Add((ScrollView.TrialDecoration(notice) ?? ScrollText(notice), shape));

@@ -35,6 +35,59 @@ public partial class NextWorkbench
 
         private static bool IsInventoryPacket(NativeChoice choice) =>
             NativeRegion.Resolve(choice.Source) is { Revision: "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f" };
+
+        internal static bool InventoryPage(NativeFrame frame) =>
+            frame.FunctionName == "SHOW_ALLITEM" && InventoryEdge(frame) is not null;
+
+        private void OpenInventory()
+        {
+            // Same live wait, including branch, revision and button generation.
+            // Never fall back to a previous report or to the raw notice text.
+            if (!InventoryPage(_frame) || NextBridge.Latest is not { OwnedItems: { } items } live ||
+                !live.SameInput(_frame))
+            {
+                OpenReport("物品", "当前无法读取物品数量。");
+                return;
+            }
+            if (items.IsEmpty)
+            {
+                // A visible list entry contradicts an empty name/count join.
+                bool printed = _owner._noticeLines.Values.Any(row => row.Site is
+                    { Function: "LIST_ITEM", File: "N01-420.ir39", Line: 173 });
+                OpenReport("物品", printed ? "当前无法读取物品数量。" : "当前没有持有的物品。");
+                return;
+            }
+
+            _reportTitle.Text = $"物品 · {items.Length} 种";
+            var body = _reportText;
+            body.Clear();
+            body.PushTable(2);
+            body.SetTableColumnExpand(0, true, 4);
+            body.SetTableColumnExpand(1, true, 1);
+            var look = CurrentLook;
+            void Cell(string value, bool header = false)
+            {
+                body.PushCell();
+                body.SetCellPadding(new Rect2(12, 8, 12, 8));
+                body.SetCellRowBackgroundColor(header ? look.ActiveSealBg : look.HoverBg,
+                    header ? look.ActiveSealBg : Colors.Transparent);
+                body.PushFontSize(header ? 18 : System.Math.Clamp(_type - 5, 18, 29));
+                body.AddText(value);
+                body.Pop();
+                body.Pop();
+            }
+            Cell("物品名称", true);
+            Cell("持有数量", true);
+            foreach (var item in items)
+            {
+                Cell(item.Name);
+                Cell(item.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            body.Pop();
+            body.ScrollToLine(0);
+            ShowLayer(_report);
+        }
+
         private void BuildInventoryTabs()
         {
             Button Tab(string label, int x, int y, int width)
@@ -120,7 +173,7 @@ public partial class NextWorkbench
             if (!_owner.ScrollReady()) return;
             if (target == "物品" && BrowsingItems)
             {
-                OpenReport("物品", string.IsNullOrWhiteSpace(_liveNotice) ? "未取得物品列表" : _liveNotice);
+                OpenInventory();
                 return;
             }
             if (!BrowsingItems && target != "物品")

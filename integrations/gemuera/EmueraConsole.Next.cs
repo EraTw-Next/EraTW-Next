@@ -306,6 +306,29 @@ internal sealed partial class EmueraConsole
         return new(targets.MoveToImmutable(), pointer);
     }
 
+    // ITEM is a global count vector, ITEMNAME its constant name table.
+    // Copy at the inventory wait only. Never evaluate script terms on the UI thread.
+    private static ImmutableArray<NativeOwnedItem>? NextOwnedItems()
+    {
+        if (!NextBridge.IsOwnerThread || GlobalStatic.IdentifierDictionary is not { } ids ||
+            ids.GetVariableToken("ITEM", null, false) is not { IsArray1D: true, IsInteger: true,
+                IsCharacterData: false, IsPrivate: false, IsReference: false, IsForbid: false, IsCalc: false } counts ||
+            ids.GetVariableToken("ITEMNAME", null, false) is not { IsArray1D: true, IsString: true, IsConst: true,
+                IsCharacterData: false, IsPrivate: false, IsReference: false, IsForbid: false } names) return null;
+        var result = ImmutableArray.CreateBuilder<NativeOwnedItem>();
+        int size = Math.Min(counts.GetLength(), names.GetLength());
+        if (size == 0) return null;
+        long[] index = [0];
+        for (; index[0] < size; ++index[0])
+        {
+            long count = counts.GetIntValue(null, index);
+            if (count <= 0) continue;
+            var name = names.GetStrValue(null, index);
+            if (!string.IsNullOrWhiteSpace(name)) result.Add(new(name.Trim(), count));
+        }
+        return result.ToImmutable();
+    }
+
     internal NativeFrame NextCapture(Guid session, long revision)
     {
         var identity = NextIdentity();
@@ -395,6 +418,9 @@ internal sealed partial class EmueraConsole
             Error: identity.State == "Error" ? string.Join("\n", text.TakeLast(20)) : null,
             World: NativeObservation.Capture())
         {
+            OwnedItems = mounted && identity.RequestId >= 0 && wait == "SHOW_ALLITEM" &&
+                code?.Position is { Filename: "N01-1080.ir39", LineNo: 222 } &&
+                InputType == GameProc.InputType.IntValue ? NextOwnedItems() : null,
             Primitive = identity.RequestId >= 0 ? NextPrimitiveSurface() : null,
             ButtonSurface = buttons,
             ButtonGeneration = LastButtonGeneration,

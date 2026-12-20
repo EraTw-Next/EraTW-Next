@@ -599,6 +599,8 @@ public partial class NextWorkbench
             if (sent.Command is { } command)
                 return command.Value == sent.Value && command.Source is { File.Length: > 0, Line: > 0 } &&
                     before.Choices.Any(c => ReferenceEquals(c, command));
+            if (ReferenceEquals(_question, before) && _answerRow.Visible && before.Choices.IsEmpty &&
+                before.InputType is "IntValue" or "StrValue") return true;
             return AtlasMenu(before) && before.Choices.Any(c => c.Value == sent.Value &&
                 c.Source is { File.Length: > 0, Line: > 0 });
         }
