@@ -20,7 +20,54 @@ internal static class NativeDisplayContinuation
     // shape is independent of which helper returned before the report.
     private static readonly (NativeSource Definition, int Blank, NativeSource Print) MorningReport =
         (new("N01-436.ir39", 12, "EVENTTRAIN"), 287, new("N01-436.ir39", 298, "EVENTTRAIN"));
-    private static readonly NativeSource Weather = new("N01-2947.ir39", 78, "CHANGE_WEATHER_SYSTEM_1");
+    // Frozen Pack, N01-2947:70 and N01-2948:350 share 21 dynamic targets.
+    // Keyed by definition, with every same-line text/format + newline + WAIT.
+    // These sites identify candidates only. Nested calls (including ASK_DIARY)
+    // cannot borrow the identity of a weather printer.
+    private static readonly Dictionary<int, (string Function, int[] Stops)> WeatherReports = new()
+    {
+        [78] = ("CHANGE_WEATHER_SYSTEM_1",
+            [99, 112, 124, 126, 135, 141, 151, 158, 160, 181, 183, 197, 203, 212, 247]),
+        [314] = ("CHANGE_WEATHER_SYSTEM_2", [330, 337, 342, 350, 355, 363, 371, 376]),
+        [457] = ("CHANGE_WEATHER_SYSTEM_3", [473, 483, 487, 497, 504, 535, 541, 545]),
+        [612] = ("CHANGE_WEATHER_SYSTEM_4",
+            [625, 629, 634, 641, 645, 650, 655, 662, 670, 676, 681, 685, 713, 722, 736,
+             742, 749]),
+        [817] = ("CHANGE_WEATHER_SYSTEM_5",
+            [837, 841, 845, 853, 857, 865, 873, 877, 885, 893, 897, 902, 913, 917, 921,
+             928, 932, 936, 940, 950, 954, 958, 965, 969, 973, 981, 990, 994, 1003, 1007,
+             1011, 1020, 1024, 1038, 1042, 1050, 1054, 1059, 1087, 1096, 1110, 1116, 1123, 1128, 1132]),
+        [1199] = ("CHANGE_WEATHER_SYSTEM_6",
+            [1221, 1234, 1247, 1249, 1259, 1265, 1275, 1282, 1284, 1305, 1307, 1323, 1327, 1334, 1344,
+             1348, 1357, 1384, 1386, 1395, 1407, 1409, 1427, 1436, 1440, 1447, 1457, 1461, 1470, 1505]),
+        [1516] = ("CHANGE_WEATHER_SYSTEM_7", [1531, 1536, 1540, 1546, 1550, 1553, 1557, 1558]),
+        [1584] = ("CHANGE_WEATHER_SYSTEM_8", [1602, 1608, 1612, 1618, 1622, 1628, 1632, 1638, 1642, 1664, 1673]),
+        [1684] = ("CHANGE_WEATHER_SYSTEM_9",
+            [1702, 1707, 1717, 1732, 1734, 1741, 1749, 1756, 1762, 1764, 1777, 1784, 1793, 1801, 1869,
+             1873, 1877]),
+        [1895] = ("CHANGE_WEATHER_SYSTEM_10",
+            [1911, 1918, 1923, 1931, 1938, 1942, 1953, 1957, 1968, 1972, 1983, 1987, 1995, 1999, 2052]),
+        [2074] = ("CHANGE_WEATHER_SYSTEM_11",
+            [2090, 2096, 2110, 2114, 2121, 2125, 2132, 2136, 2142, 2146, 2151, 2206, 2211, 2215]),
+        [2232] = ("CHANGE_WEATHER_SYSTEM_12", [2248, 2259, 2264, 2271, 2277, 2281, 2288, 2297, 2306]),
+        [2372] = ("CHANGE_WEATHER_SYSTEM_13",
+            [2390, 2394, 2398, 2406, 2410, 2418, 2426, 2430, 2438, 2446, 2450, 2455, 2510, 2515, 2519]),
+        [2536] = ("CHANGE_WEATHER_SYSTEM_14",
+            [2551, 2556, 2558, 2564, 2570, 2574, 2580, 2585, 2589, 2596, 2598, 2612, 2622, 2643]),
+        [2654] = ("CHANGE_WEATHER_SYSTEM_15",
+            [2676, 2682, 2686, 2691, 2696, 2702, 2706, 2714, 2718, 2724, 2728, 2732, 2743, 2747, 2760,
+             2764, 2769, 2773, 2778, 2784, 2788, 2794, 2798, 2810, 2814, 2819, 2843, 2852, 2866, 2872,
+             2879]),
+        [2890] = ("CHANGE_WEATHER_SYSTEM_16", [2915, 2919, 2925, 2929, 2940, 2944, 2949, 2953, 2970, 2980]),
+        [2993] = ("CHANGE_WEATHER_SYSTEM_21",
+            [3028, 3032, 3038, 3043, 3047, 3052, 3063, 3067, 3072, 3076, 3082, 3086, 3108, 3112, 3117,
+             3129, 3140]),
+        [3153] = ("CHANGE_WEATHER_SYSTEM_17", [3168, 3178]),
+        [3195] = ("CHANGE_WEATHER_SYSTEM_18", [3210, 3219, 3229, 3233, 3239, 3248, 3252]),
+        [3272] = ("CHANGE_WEATHER_SYSTEM_19", [3287]),
+        [3309] = ("CHANGE_WEATHER_SYSTEM_20",
+            [3326, 3331, 3335, 3343, 3348, 3352, 3358, 3362, 3383, 3392, 3406, 3412, 3419]),
+    };
     private static readonly NativeSource Status = new("N01-1077.ir39", 8, "SHOW_STATUS");
     private static readonly NativeSource Visitor = new("N01-503.ir39", 1, "来訪フラグ");
     private static readonly NativeSource VisitorPrint = Visitor with { Line = 114 };
@@ -232,6 +279,12 @@ internal static class NativeDisplayContinuation
         NativeSource stop, IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
     {
         if (lookup(root)?.Entry != MorningReport.Definition) return false;
+        if (WeatherRoute(wait, root, stop, lookup))
+            return WeatherText(rows, 0, wait.Id, load, stop);
+        if (stop == MorningReport.Print)
+            return wait.Id == root && rows.Count > 1 &&
+                ReportRow(rows[0], root, load, MorningReport.Definition with { Line = MorningReport.Blank }) &&
+                string.IsNullOrWhiteSpace(rows[0].Text) && rows.Skip(1).All(row => ReportRow(row, root, load, stop));
         // The direct EVENTTRAIN visitor helper has other waits and a role
         // dispatch. Only its reviewed format/newline/WAIT closes this report.
         if (stop == VisitorPrint)
@@ -331,10 +384,12 @@ internal static class NativeDisplayContinuation
             return false;
         // Only the weather update's own report in the native time-change
         // stage. Neither a changed watch value nor plain prose is authority.
-        bool weather = wait.ParentId is long update && lookup(update) is
-            { Entry.Function: "CHANGE_WEATHER", ParentId: long clock } &&
-            lookup(clock) is { Entry.Function: "CHANGE_TIMEZONE", ParentId: long status } && status == root &&
-            entry.Function == "WEATHER";
+        if (WeatherRoute(wait, root, stop, lookup))
+        {
+            int first = rows.Count > 0 && StatusBlank(rows[0], root, frame.LoadEpoch) ? 1 : 0;
+            return consumed?.PresentationCall is { } priorWait && priorWait.LoadEpoch == frame.LoadEpoch &&
+                ExecutionRoot(priorWait.Id, lookup) == root && WeatherText(rows, first, wait.Id, frame.LoadEpoch, stop);
+        }
         long? last = null;
         (long Writer, long Root, long Call)? pending = null;
         foreach (var row in rows)
@@ -348,7 +403,7 @@ internal static class NativeDisplayContinuation
             if (string.IsNullOrWhiteSpace(row.Text))
             {
                 if (row.Kojo is null && row.KojoSpans is not { IsDefaultOrEmpty: false }) continue;
-                if (weather || last.HasValue || call.Id == wait.Id || !EncounterTail(consumed, row, writer))
+                if (last.HasValue || call.Id == wait.Id || !EncounterTail(consumed, row, writer))
                     return false;
                 continue;
             }
@@ -356,7 +411,7 @@ internal static class NativeDisplayContinuation
             // A seasonal report in the outgoing visit is supporting output,
             // never permission to advance by itself. The incoming visit must
             // still end in a fully covered interlude under the same renewal.
-            if (!weather && site is { Function: "SEASONAL", Line: 104 } &&
+            if (site is { Function: "SEASONAL", Line: 104 } &&
                 row.KojoSpans is not { IsDefaultOrEmpty: false } &&
                 wait.ParentId is long renewal && lookup(renewal)?.Entry?.Function == "INFO_RENEW_TARGET" &&
                 lookup(call.Id)?.ParentId is long meeting &&
@@ -365,11 +420,6 @@ internal static class NativeDisplayContinuation
             {
                 last = call.Id;
                 continue;
-            }
-            if (weather)
-            {
-                if (call.Id != wait.Id || site != stop || row.KojoSpans is { IsDefaultOrEmpty: false })
-                    return false;
             }
             else
             {
@@ -480,14 +530,6 @@ internal static class NativeDisplayContinuation
             outputOwner = completed;
             phase = Report.Settlement;
         }
-        else if (wait.Id == root && wait.ParentId is null && action is null &&
-            wait.Entry == MorningReport.Definition && barrier.Site == MorningReport.Print &&
-            rows.Count > 1 && rows[0].Source == (at with { Line = MorningReport.Blank }) &&
-            string.IsNullOrWhiteSpace(rows[0].Text) && rows.Skip(1).All(e => e.Source == barrier.Site) &&
-            rows.All(e => e.Kind == "append" && e.PresentationCall is { } writer &&
-                writer.LoadEpoch == frame.LoadEpoch && writer.Id == root && e.Kojo is null &&
-                e.KojoSpans is not { IsDefaultOrEmpty: false } && e.Line?.Reviewed is null))
-            phase = Report.SystemReport;
         else if (wait.Id == root && lookup(root)?.SourceCheck == true &&
             rows.Any(row => row.PresentationCall?.SkillBar is not null))
             phase = Report.Skill;
@@ -593,7 +635,6 @@ internal static class NativeDisplayContinuation
                     if (e.Kojo is not null || e.Line.CommandRequest is not null ||
                         call.SkillBar is not null) return Report.None;
                     break;
-                case Report.SystemReport:
                 case Report.Activity:
                     if (call.Id != wait.Id || site != barrier.Site) return Report.None;
                     break;
@@ -639,17 +680,38 @@ internal static class NativeDisplayContinuation
         row.KojoSpans is not { IsDefaultOrEmpty: false } &&
         row.Line is { PlainText: true, Reviewed: null, CommandRequest: null };
 
-    // The same weather printer runs under two different time transitions.
-    // Verify its actual caller and the full path to the owning VM callback.
-    private static bool WeatherRoute(NativePresentationInvocation wait, long root, bool initial,
+    // The dispatcher is independent of the stage. SHOW_STATUS can call
+    // either one, even consecutively in the same time transition.
+    private static bool WeatherRoute(NativePresentationInvocation wait, long root, NativeSource stop,
         Func<long, NativePresentationInvocation?> lookup) =>
-        wait.Entry == Weather && wait.ParentId is long update &&
-        lookup(update) is { ParentId: long clock, Entry: { } producer } &&
-        producer == (initial ? new NativeSource(Weather.File, 5, "CHANGE_WEATHER_SYSTEM") :
-            new NativeSource("N01-2948.ir39", 284, "CHANGE_WEATHER")) &&
+        wait.Entry is { File: "N01-2947.ir39" } entry &&
+        entry.File == stop.File && entry.Function == stop.Function &&
+        wait.ParentId is long update && lookup(update) is { ParentId: long clock, Entry: { } producer } &&
+        producer is ({ File: "N01-2947.ir39", Function: "CHANGE_WEATHER_SYSTEM", Line: 5 } or
+            { File: "N01-2948.ir39", Function: "CHANGE_WEATHER", Line: 284 }) &&
         lookup(clock) is { ParentId: long owner, Entry: { File: "N01-2948.ir39",
             Function: "CHANGE_TIMEZONE", Line: 104 } } && owner == root &&
-        lookup(root)?.Entry == (initial ? MorningReport.Definition : Status);
+        (lookup(root)?.Entry == MorningReport.Definition || lookup(root)?.Entry == Status) &&
+        WeatherReports.TryGetValue(entry.Line, out var report) &&
+        entry.Function == report.Function && report.Stops.Contains(stop.Line);
+
+    // One logical print can wrap. Every physical piece must belong to the
+    // suspended invocation at this exact site, including both line boundaries.
+    private static bool WeatherText(IReadOnlyList<NativeEvent> rows, int first, long writer, long load, NativeSource stop)
+    {
+        bool visible = false;
+        for (int i = first; i < rows.Count; ++i)
+        {
+            var row = rows[i];
+            if (!ReportRow(row, writer, load, stop) || row.Line is not { } shape ||
+                shape.IsLogicalLine != (i == first) || shape.IsLineEnd != (i == rows.Count - 1)) return false;
+            visible |= !string.IsNullOrWhiteSpace(row.Text);
+        }
+        return visible;
+    }
+
+    private static bool StatusBlank(NativeEvent row, long root, long load) =>
+        ReportRow(row, root, load, Status with { Line = 92 }) && string.IsNullOrWhiteSpace(row.Text);
 
     // The final EVENTTRAIN report and first SHOW_STATUS report can share
     // one fence. Only the two recorded callbacks may own the surviving rows.
@@ -658,19 +720,17 @@ internal static class NativeDisplayContinuation
         out long prior)
     {
         prior = 0;
-        if (stop != (Weather with { Line = 126 }) || !WeatherRoute(wait, root, false, lookup) ||
+        if (lookup(root)?.Entry != Status || !WeatherRoute(wait, root, stop, lookup) ||
             previous.State is not { } before || !Continues(before, frame) ||
             previous.PresentationCall is not { } from || from.LoadEpoch != frame.LoadEpoch ||
             from.Id >= root || ExecutionRoot(from.Id, lookup) != from.Id ||
             lookup(from.Id)?.Entry != MorningReport.Definition ||
-            EffectiveReports(rows, root, frame.LoadEpoch, lookup, from.Id) is not { Count: 5 } page) return false;
+            EffectiveReports(rows, root, frame.LoadEpoch, lookup, from.Id) is not { Count: >= 5 } page) return false;
         prior = from.Id;
         for (int i = 0; i < 3; ++i)
             if (!ReportRow(page[i], prior, frame.LoadEpoch, MorningReport.Definition with { Line = 364 + i }))
                 return false;
-        return ReportRow(page[3], root, frame.LoadEpoch, Status with { Line = 92 }) &&
-            string.IsNullOrWhiteSpace(page[3].Text) && ReportRow(page[4], wait.Id, frame.LoadEpoch, stop) &&
-            !string.IsNullOrWhiteSpace(page[4].Text);
+        return StatusBlank(page[3], root, frame.LoadEpoch) && WeatherText(page, 4, wait.Id, frame.LoadEpoch, stop);
     }
 
     // A choice is not a continue. Require its own first echo, then a
@@ -679,17 +739,24 @@ internal static class NativeDisplayContinuation
     private static bool AfterSetupChoice(NativeEvent previous, NativeFrame next, NativePresentationInvocation wait,
         long root, NativeSource stop, IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
     {
-        if (previous.State is not { InputType: "IntValue" or "IntButton", TimeoutMs: <= 0,
-                Choices.IsDefaultOrEmpty: false } prompt || next.Receipt is not { Origin: "external",
+        if (previous.State is not { InputType: "IntValue" or "IntButton" or "StrValue" or "StrButton",
+                TimeoutMs: <= 0, InputActor.Kind: "player", Choices.IsDefaultOrEmpty: false } prompt || next.Receipt is not { Origin: "external",
                 Outcome: "handled", Progress: "next-wait", IntentId: not null, Value.Length: > 0 } ack ||
             prompt.Choices.Count(c => c.Value == ack.Value) != 1 || rows.Count < 2 ||
             rows[0] is not { Kind: "append", Kojo: null, Line: { PlainText: true, Reviewed: null } } echo ||
             echo.Sequence != previous.Sequence + 1 || echo.Text.Trim() != ack.Value ||
             echo.KojoSpans is { IsDefaultOrEmpty: false }) return false;
-        if (stop == (Weather with { Line = 99 }))
-            return rows.Count == 2 && echo.Source is (null or { File: "", Line: <= 0 }) &&
-                echo.PresentationCall is null && WeatherRoute(wait, root, true, lookup) &&
-                ReportRow(rows[1], wait.Id, next.LoadEpoch, stop) && !string.IsNullOrWhiteSpace(rows[1].Text);
+        // The engine menu may have no script invocation. Its actual answer
+        // opens EVENTTRAIN, whose first visible report depends on game state.
+        // Remove only this verified echo from the evidence for that report.
+        if (lookup(root)?.Entry == MorningReport.Definition)
+        {
+            if (echo.Source is not (null or { File: "", Line: <= 0 }) || echo.PresentationCall is not null ||
+                echo.Text != ack.Value || previous.PresentationCall is { } before &&
+                    (before.LoadEpoch != next.LoadEpoch || before.Id >= root)) return false;
+            return EffectiveReports(rows.Skip(1).ToArray(), root, next.LoadEpoch, lookup) is { } visible &&
+                MorningBulletin(wait, root, next.LoadEpoch, stop, visible, lookup);
+        }
 
         // ASK_YN has returned to its caller on the no-update path. The
         // update branch calls game logic and cannot use this report.
@@ -812,7 +879,8 @@ internal static class NativeDisplayContinuation
             {
                 bool continued = Continues(previous, frame);
                 if (frame.Region?.Action is null && continued &&
-                    (stop != VisitorPrint || ExecutionRoot(previousState.PresentationCall?.Id, invocation) == root) &&
+                    (stop == TodayPrint || stop == MorningReport.Print ||
+                        ExecutionRoot(previousState.PresentationCall?.Id, invocation) == root) &&
                     MorningBulletin(current, root, frame.LoadEpoch, stop, visible, invocation))
                     return new(frame, previous, root, null, null, false, Report.SystemReport, call.Id);
                 if (StatusBulletin(current, root, frame, stop, visible, invocation, continued ? previousState : null) &&

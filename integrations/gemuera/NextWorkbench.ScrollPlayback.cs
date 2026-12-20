@@ -166,7 +166,8 @@ public partial class NextWorkbench
             else if (!_owner._noticeSystemPage || review.Phase != NativeDisplayContinuation.Report.None &&
                 review.ParentForSuccessor != _owner._waitExecution) return;
             if (review.Phase == NativeDisplayContinuation.Report.StageEntry &&
-                (!ReferenceEquals(prior, _question) || _owner._answeredSequence != review.EchoSequence ||
+                (!ReferenceEquals(prior, _question) && (_question is not null || !Menu || !DedicatedMenu(prior) ||
+                     AtlasMenu(prior)) || _owner._answeredSequence != review.EchoSequence ||
                  _submittedChoice is not { Command: { } selected } answer || !ReferenceEquals(answer.Frame, prior) ||
                  selected.Value != receipt.Value || !prior.Choices.Any(c => ReferenceEquals(c, selected)))) return;
             if (review.Phase == NativeDisplayContinuation.Report.Skill && _owner._pageBars.Count == 0) return;
