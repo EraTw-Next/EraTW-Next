@@ -388,6 +388,7 @@ public partial class NextWorkbench : Control
                 _maximumApplyMs = Math.Max(_maximumApplyMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds);
                 _cursor = _reader.Position;
+                if (entry.State is { } applied) TrialInteractionTiming.Mark(applied, TrialInteractionTiming.Stage.JournalApplied);
                 dirty = worked = true;
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2) break;
             }

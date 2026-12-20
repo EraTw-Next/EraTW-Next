@@ -133,6 +133,7 @@ internal static class NextBridge
         {
             Record("state", state: frame with { Lines = ImmutableArray<string>.Empty }, kojo: NativeKojo.Boundary(frame));
             global::EmueraThread.instance.PublishNextInput(frame);
+            TrialInteractionTiming.Mark(frame, TrialInteractionTiming.Stage.Published);
         }
         finally { if (surface) Volatile.Write(ref _publishingSurface, null); }
         Volatile.Write(ref _clock, null);

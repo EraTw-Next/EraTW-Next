@@ -13,6 +13,7 @@ internal sealed class TrialInteractionTiming(NativeFrame frame, string value)
     private readonly object _gate = new();
     private readonly long _started = Stopwatch.GetTimestamp();
     private long? _release, _enqueue, _receipt, _render;
+    private long? _published, _applied, _bound, _observedRevision, _renderedRevision;
     private Guid _intent;
     private bool _pressed, _stopped;
     private string? _outcome;
@@ -69,6 +70,36 @@ internal sealed class TrialInteractionTiming(NativeFrame frame, string value)
 
     private Guid SessionId => frame.SessionId;
 
+    internal enum Stage { Published, JournalApplied, Bound }
+
+    internal static void Mark(NativeFrame next, Stage stage)
+    {
+        var sample = Volatile.Read(ref _active);
+        if (sample is null) return;
+        sample.Observe(next, stage, Stopwatch.GetTimestamp());
+    }
+
+    private void Observe(NativeFrame next, Stage stage, long now)
+    {
+        lock (_gate)
+        {
+            // Later revisions may carry the same receipt. Only time its actual successor.
+            if (_stopped || Expired || !_receipt.HasValue || _render.HasValue || _outcome != "handled" ||
+                next.SessionId != frame.SessionId || next.LoadEpoch != frame.LoadEpoch ||
+                next.Receipt is not { Outcome: "handled", Progress: "next-wait" } r ||
+                r.SessionId != frame.SessionId || r.IntentId != _intent || r.RequestId != frame.RequestId ||
+                r.Revision != frame.Revision || r.ObservedRevision != next.Revision || r.FollowingRequestId != next.RequestId)
+                return;
+            _observedRevision = next.Revision;
+            switch (stage)
+            {
+                case Stage.Published: _published ??= now; break;
+                case Stage.JournalApplied: _applied ??= now; break;
+                case Stage.Bound: _bound ??= now; break;
+            }
+        }
+    }
+
     // Call after rendering, only for a proven operable viewport.
     internal bool Rendered(NativeFrame shown)
     {
@@ -81,6 +112,7 @@ internal sealed class TrialInteractionTiming(NativeFrame frame, string value)
                 return false;
             _following = shown.RequestId;
             _render = Stopwatch.GetTimestamp();
+            _renderedRevision = shown.Revision;
             return true;
         }
     }
@@ -96,7 +128,15 @@ internal sealed class TrialInteractionTiming(NativeFrame frame, string value)
             intent = _intent == Guid.Empty ? (Guid?)null : _intent, outcome = _outcome,
             followingRequest = _following, engineMouseReleaseToEnqueueMs = Ms(_release, _enqueue),
             enqueueToVmReceiptMs = Ms(_enqueue, _receipt), vmReceiptToRenderedOperableMs = Ms(_receipt, _render),
-            engineMouseReleaseToRenderedOperableMs = Ms(_release, _render)
+            engineMouseReleaseToRenderedOperableMs = Ms(_release, _render),
+            observedRevision = _observedRevision, renderedRevision = _renderedRevision,
+            // Journal state is recorded before Latest is published. Keep offsets if the UI wins that race.
+            vmReceiptToPublishedMs = Ms(_receipt, _published),
+            vmReceiptToJournalAppliedMs = Ms(_receipt, _applied),
+            vmReceiptToBoundMs = Ms(_receipt, _bound),
+            publishedToJournalAppliedMs = Ms(_published, _applied),
+            journalAppliedToBoundMs = Ms(_applied, _bound),
+            boundToRenderedOperableMs = _observedRevision == _renderedRevision ? Ms(_bound, _render) : null
         };
     }
 }

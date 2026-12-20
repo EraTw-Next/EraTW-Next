@@ -325,6 +325,7 @@ public partial class NextWorkbench
                 string speaker = reading && _scrollLine is { } line ? LiveSpeakerName(line) ?? "" : "";
                 ui.Present(f, !reading, speaker, _scrollText);
                 if (AtlasMenu(f)) ui.BindAtlas(f, HomeMenu(f) || TravelReady(f));
+                TrialInteractionTiming.Mark(f, TrialInteractionTiming.Stage.Bound);
             }
         }
         else if (ui.Visible && !NativeSurfaceActive && !Exploring && !EditingPalette && !_closing &&
