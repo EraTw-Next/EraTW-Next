@@ -755,6 +755,8 @@ public partial class NextWorkbench
                 if (i < start || i >= start + count)
                 {
                     key.Position = new Vector2(-_answers.Size.X - 8, 0);
+                    // Avoid a one-glyph wrap height before this clipped button's first turn on screen.
+                    key.Size = new Vector2(_answers.Size.X, 44);
                     continue;
                 }
                 int cell = width / count + (i - start < width % count ? 1 : 0);
