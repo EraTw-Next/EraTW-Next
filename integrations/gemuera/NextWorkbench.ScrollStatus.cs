@@ -1301,10 +1301,10 @@ public partial class NextWorkbench
                     NativeDisplayContinuation.ExpectedSuccessor(step, state, _owner.DisplayInvocation);
             bool continued = branch && samePromptScope && (sameAction || action is null &&
                 (redraw || !_noticeSealed && ContinuesNotice(before!, frame)));
-            if (!continued) _playedReports.Clear();
             if (_displayWait?.Review is { Phase: not NativeDisplayContinuation.Report.None } report &&
                 (report.Phase == NativeDisplayContinuation.Report.Result && action is null ||
-                 _playedReports.Contains((report.OutputOwner, report.Phase))))
+                 _playedReport is { } played && played.Session == frame.SessionId && played.Load == frame.LoadEpoch &&
+                 played.Content == frame.ContentEpoch && played.Request >= frame.RequestId))
                 _displayWait = null;
             bool carry = continued && _hasNoticePage;
             bool interaction = question && ReferenceEquals(frame, _owner._characterPrompt);
@@ -1313,6 +1313,10 @@ public partial class NextWorkbench
             // A character question can be the first wait, before the event
             // has any system text. Its no-autoplay latch still belongs to it.
             if (!continued) _noticeHadQuestion = _noticeAsked = false;
+            else if (!question && !redraw && _displayWait?.Review is
+                { Phase: NativeDisplayContinuation.Report.StatusBulletin, PauseOrigin: not null } fresh &&
+                ReferenceEquals(fresh.Frame, frame))
+                _noticeAsked = false; // The answered invocation ended before this verified status execution.
             else if (!question && !redraw && _answeredPrompt && ReferenceEquals(before, _question) &&
                 _displayWait?.Review is { Phase: NativeDisplayContinuation.Report.StageEntry } stage &&
                 ReferenceEquals(stage.Previous, before) && ReferenceEquals(stage.Frame, frame))

@@ -72,7 +72,7 @@ public partial class NextWorkbench
         return text.Trim();
     }
 
-    private NativeEvent? _displayEvidenceState;
+    private NativeEvent? _displayEvidenceState, _pauseOrigin;
     private NativeDisplayContinuation.Step? _reviewedDisplayStep;
     // Retain provenance only for the projected interval. The native screen
     // remains authoritative for remove/trim/clear and the order of surviving rows.
@@ -116,7 +116,7 @@ public partial class NextWorkbench
             _displayInvocations.Clear();
             _displayInterval.Clear();
             _roleRows.Clear();
-            _displayEvidenceState = null;
+            _displayEvidenceState = _pauseOrigin = null;
             _reviewedDisplayStep = null;
             _noticeLines.Clear();
         }
@@ -157,7 +157,8 @@ public partial class NextWorkbench
         if (entry.State is { RequestId: >= 0 })
         {
             _reviewedDisplayStep = _displayEvidenceState is { } prior
-                ? NativeDisplayContinuation.ReviewedStep(prior, entry, _displayInterval, DisplayInvocation) : null;
+                ? NativeDisplayContinuation.ReviewedStep(prior, entry, _displayInterval, DisplayInvocation, _pauseOrigin) : null;
+            _pauseOrigin = NativeDisplayContinuation.TimedTransition(entry) ? _displayEvidenceState : null;
             _displayEvidenceState = entry;
             _displayInterval.Clear();
         }

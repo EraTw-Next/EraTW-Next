@@ -9,6 +9,8 @@ namespace EraTW.Next.GEmuera
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool SourceCheck { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TrainStatus { get; init; }
     }
 
     // Observation only. Through seals the output at the point of suspension,

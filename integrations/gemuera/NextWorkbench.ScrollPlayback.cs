@@ -104,7 +104,8 @@ public partial class NextWorkbench
         private (NativeFrame Frame, NativeInputAccess? Access, NativeDisplayContinuation.Step? Review, ulong? ShownAt)? _displayWait;
         private NativeDisplayContinuation.Step? _sentDisplay;
         private NativeFrame? _drawnDisplay;
-        private readonly System.Collections.Generic.HashSet<(long Output, NativeDisplayContinuation.Report Phase)> _playedReports = [];
+        // Multiple sealed WAITs may belong to the same invocation.
+        private (Guid Session, long Load, long Content, long Request)? _playedReport;
         private bool _displayPaused;
 
         private void PauseDisplay()
@@ -135,14 +136,20 @@ public partial class NextWorkbench
                 !ReferenceEquals(state.State, next) || !ReferenceEquals(sentStep.Frame, _frame) ||
                 !NativeDisplayContinuation.Consumed(sentStep, state))) return;
             if (!SafeDisplayWait(next) || _frame is not { } prior ||
-                prior.SessionId != next.SessionId || prior.LoadEpoch != next.LoadEpoch ||
-                prior.ContentEpoch != next.ContentEpoch || prior.RequestId == next.RequestId ||
-                next.Receipt is not { Outcome: "handled", Progress: "next-wait", Value: not null } receipt ||
-                !ReceiptBinds(receipt, prior, next) || _submittedChoice is { } sent && sent.Value != receipt.Value)
-                return;
-            if (_owner._reviewedDisplayStep is not { } review || !ReferenceEquals(review.Frame, next) ||
-                !ReferenceEquals(review.Previous, prior) || _owner._submittedRevision != prior.Revision ||
-                prior.InputActor.Kind != "player" || receipt.IntentId == prior.Receipt?.IntentId) return;
+                _owner._reviewedDisplayStep is not { } review || !ReferenceEquals(review.Frame, next)) return;
+            // The timer may finish before its first draw. Check only the
+            // original local submission against its actual immediate receipt.
+            var submittedAt = review.PauseOrigin ?? prior;
+            var acceptedAt = review.PauseOrigin is null ? next : review.Previous;
+            if (review.PauseOrigin is not null && !ReferenceEquals(prior, submittedAt) &&
+                !ReferenceEquals(prior, acceptedAt)) return;
+            if (review.PauseOrigin is null && !ReferenceEquals(review.Previous, prior) ||
+                submittedAt.SessionId != next.SessionId || submittedAt.LoadEpoch != next.LoadEpoch ||
+                submittedAt.ContentEpoch != next.ContentEpoch || submittedAt.RequestId == next.RequestId ||
+                acceptedAt.Receipt is not { Outcome: "handled", Progress: "next-wait", Value: not null } receipt ||
+                !ReceiptBinds(receipt, submittedAt, acceptedAt) || _submittedChoice is { } sent && sent.Value != receipt.Value ||
+                _owner._submittedRevision != submittedAt.Revision || submittedAt.InputActor.Kind != "player" ||
+                receipt.IntentId == submittedAt.Receipt?.IntentId) return;
             // The original display mutation interval was verified separately.
             // Its visible projection must agree, including the actual meter.
             if (review.Phase == NativeDisplayContinuation.Report.Settlement)
@@ -233,8 +240,8 @@ public partial class NextWorkbench
             if (SubmitChoice(frame, ""))
             {
                 _sentDisplay = pending.Review;
-                if (pending.Review is { Phase: not NativeDisplayContinuation.Report.None } report)
-                    _playedReports.Add((report.OutputOwner, report.Phase));
+                if (pending.Review is { Phase: not NativeDisplayContinuation.Report.None })
+                    _playedReport = (frame.SessionId, frame.LoadEpoch, frame.ContentEpoch, frame.RequestId);
             }
         }
 

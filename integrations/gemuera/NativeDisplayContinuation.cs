@@ -10,10 +10,10 @@ namespace EraTW.Next.GEmuera;
 internal static class NativeDisplayContinuation
 {
     private const string Pack = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
-    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry, SystemReport, NarratedActivity }
+    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry, SystemReport, NarratedActivity, StatusBulletin }
     internal sealed record Step(NativeFrame Frame, NativeFrame Previous, long ParentForSuccessor, NativeSource? Successor,
         NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0,
-        long EchoSequence = -1);
+        long EchoSequence = -1, NativeFrame? PauseOrigin = null);
     private sealed record Rule(NativeSource Wait, NativeSource Definition, NativeSource Previous,
         NativeSource Parent, int[] PageLines, NativeSource Successor, NativeSource SuccessorDefinition, bool EntersQuestion);
     // Reviewed root-owned print + WAIT and its preceding empty line. This
@@ -192,48 +192,123 @@ internal static class NativeDisplayContinuation
         return writer == barrier.LastWriter;
     }
 
-    // A morning bulletin can contain any number of withdrawn movement
-    // indicators. Only the two just-printed rows of one invocation are
-    // retractable. Do not allow a removal to reach a previous paragraph.
+    // Resolve physical retractions inside this sealed interval only. A remove
+    // has no call ID. It must immediately follow both indicator rows from
+    // one actual movement invocation and cannot reach older screen content.
+    private static IReadOnlyList<NativeEvent>? EffectiveReports(IReadOnlyList<NativeEvent> rows,
+        long root, long load, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (!rows.Any(e => e.Kind == "remove")) return rows;
+        var kept = new List<NativeEvent>(rows.Count);
+        for (int index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (row.Kind == "append") { kept.Add(row); continue; }
+            if (row.Kind != "remove" || row.Count != 2 || kept.Count < 2 || row.Kojo is not null ||
+                !ReferenceEquals(kept[^2], rows[index - 2]) || !ReferenceEquals(kept[^1], rows[index - 1]) ||
+                row.Source is not { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 89 } remove ||
+                kept[^1].PresentationCall is not { } call || lookup(call.Id)?.Entry != (remove with { Line = 7 }) ||
+                ExecutionRoot(call.Id, lookup) != root) return null;
+            for (int i = kept.Count - 2; i < kept.Count; i++)
+            {
+                var part = kept[i];
+                if (part.Source != (remove with { Line = 9 }) || part.PresentationCall is not { } printed ||
+                    printed.Id != call.Id || printed.LoadEpoch != load || part.Line is not { PlainText: true, Reviewed: null } ||
+                    part.Kojo is not null || part.KojoSpans is { IsDefaultOrEmpty: false } ||
+                    string.IsNullOrWhiteSpace(part.Text) != (i == kept.Count - 2)) return null;
+            }
+            kept.RemoveRange(kept.Count - 2, 2);
+        }
+        return kept;
+    }
+
     private static bool MorningBulletin(NativePresentationInvocation wait, long root, long load,
         IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
     {
         if (wait.Entry != Today || wait.ParentId is not long morning ||
             lookup(morning) is not { ParentId: long eventId } owner || owner.Entry != Morning ||
             eventId != root || lookup(root)?.Entry != MorningReport.Definition) return false;
-        int retained = 0, temporary = 0;
-        long movement = 0;
+        int lastMorningLine = 0;
+        bool printedToday = false;
         foreach (var row in rows)
         {
-            if (row.Kind == "remove")
-            {
-                if (temporary != 2 || row.Count != 2 || row.Kojo is not null ||
-                    row.Source is not { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 89 })
-                    return false;
-                temporary = 0;
-                continue;
-            }
             if (row.Kind != "append" || row.Source is not { } site || row.Kojo is not null ||
                 row.KojoSpans is { IsDefaultOrEmpty: false } || row.Line is not { PlainText: true, Reviewed: null } ||
                 row.PresentationCall is not { } call || call.LoadEpoch != load) return false;
-            bool empty = string.IsNullOrWhiteSpace(row.Text);
-            if (retained == 0 && site is { File: "N01-258.ir39", Function: "CHARA_MOVEMENT", Line: 9 })
+            if (string.IsNullOrWhiteSpace(row.Text))
             {
-                if (temporary == 0 && empty && lookup(call.Id)?.Entry == (site with { Line = 7 }) &&
-                    ExecutionRoot(call.Id, lookup) == root) movement = call.Id;
-                else if (temporary != 1 || empty || call.Id != movement) return false;
-                ++temporary;
-                continue;
+                if (ReferenceEquals(row, rows[0]) && ExecutionRoot(call.Id, lookup) == root) continue;
+                return false;
             }
-            if (temporary != 0) return false;
-            if (empty && ReferenceEquals(row, rows[0]) && ExecutionRoot(call.Id, lookup) == root) continue;
-            if (empty) return false;
-            if (retained < 2 && call.Id == morning && site == (Morning with { Line = retained == 0 ? 563 : 579 }))
-                ++retained;
-            else if (retained >= 2 && call.Id == wait.Id && site == TodayPrint) ++retained;
+            if (!printedToday && call.Id == morning && site.Line is (563 or 579) &&
+                site.Line > lastMorningLine && site == (Morning with { Line = site.Line }))
+                lastMorningLine = site.Line;
+            else if (lastMorningLine == 579 && call.Id == wait.Id && site == TodayPrint) printedToday = true;
             else return false;
         }
-        return temporary == 0 && retained >= 3;
+        return printedToday;
+    }
+
+    // An interlude prefix is not independently readable. Require complete
+    // coverage, with the reviewed terminal print in this very invocation.
+    private static bool InterludeLine(NativeEvent row, NativeSource definition, long epoch)
+    {
+        if (row.KojoSpans is not { IsDefaultOrEmpty: false } spans) return false;
+        var end = spans[^1].Context;
+        if (end.Voice != KojoVoice.Interlude || end.Source.Line != row.Source?.Line) return false;
+        int offset = 0;
+        foreach (var span in spans)
+        {
+            var c = span.Context;
+            if (span.Start != offset || span.Length <= 0 || span.Length > row.Text.Length - offset ||
+                span.OriginOffset < 0 || char.IsLowSurrogate(row.Text[offset]) ||
+                char.IsHighSurrogate(row.Text[offset + span.Length - 1]) ||
+                c is not { RootId: > 0, CallId: > 0, FragmentId: > 0, Route: "reviewed-print",
+                    SelectedBranch: null, Answer: null, Author: null, ResultCommand: null,
+                    Disposition: "unknown", Source.Revision: Pack } ||
+                c.Epoch != epoch || c.RootId != end.RootId || c.CallId != end.CallId ||
+                c.Source.File != definition.File || c.Source.Function != definition.Function ||
+                c.Source.DefinitionLine != definition.Line || c.Source.Line <= definition.Line ||
+                c.Voice != KojoVoice.InterludeLead && c.Voice != KojoVoice.Interlude) return false;
+            offset += span.Length;
+        }
+        return offset == row.Text.Length;
+    }
+
+    private static bool StatusBulletin(NativePresentationInvocation wait, long root, NativeFrame frame,
+        NativeSource stop, IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (lookup(root) is not { TrainStatus: true, Entry.Function: "SHOW_STATUS" } ||
+            wait.Entry is not { } entry || entry.File != stop.File || entry.Function != stop.Function)
+            return false;
+        // Only the weather update's own report in the native time-change
+        // stage. Neither a changed watch value nor plain prose is authority.
+        bool weather = wait.ParentId is long update && lookup(update) is
+            { Entry.Function: "CHANGE_WEATHER", ParentId: long clock } &&
+            lookup(clock) is { Entry.Function: "CHANGE_TIMEZONE", ParentId: long status } && status == root &&
+            entry.Function == "WEATHER";
+        long? last = null;
+        foreach (var row in rows)
+        {
+            if (row.Kind != "append" || row.Kojo is not null || row.Line is not { PlainText: true, Reviewed: null } ||
+                row.Source is not { } site || row.PresentationCall is not { } call ||
+                call.LoadEpoch != frame.LoadEpoch || ExecutionRoot(call.Id, lookup) != root ||
+                lookup(call.Id)?.Entry is not { } writer || writer.File != site.File ||
+                writer.Function != site.Function || site.Line <= writer.Line) return false;
+            if (string.IsNullOrWhiteSpace(row.Text))
+            {
+                if (row.KojoSpans is { IsDefaultOrEmpty: false }) return false;
+                continue;
+            }
+            if (weather)
+            {
+                if (call.Id != wait.Id || site != stop || row.KojoSpans is { IsDefaultOrEmpty: false })
+                    return false;
+            }
+            else if (!InterludeLine(row, writer, frame.ContentEpoch)) return false;
+            last = call.Id;
+        }
+        return last == wait.Id;
     }
 
     // The movement indicator belongs to the enclosing execution. The
@@ -483,10 +558,55 @@ internal static class NativeDisplayContinuation
             e.Line is { PlainText: true, Reviewed: null } && e.KojoSpans is not { IsDefaultOrEmpty: false });
     }
 
+    // Retain the predecessor only. This does not authorize timer input.
+    internal static bool TimedTransition(NativeEvent entry) =>
+        entry.State is { Ended: false, Error: null, TimeoutMs: > 0, Choices.IsEmpty: true } pause &&
+        (pause.InputType == "Void" || pause is { InputType: "EnterKey", InputActor.Kind: "player",
+            EngineState: "WaitInput" } && entry.PresentationCall is { Barrier: null } timer &&
+            timer.LoadEpoch == pause.LoadEpoch);
+
+    // A timed wait can expire without creating a receipt. The
+    // prior receipt belongs to the choice that entered the timer, never to
+    // its expiration. Only a separate status execution can start a new chain.
+    private static bool AfterPause(NativeEvent? origin, NativeEvent transition, NativeFrame next,
+        long root, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (origin is not { State: { Ended: false, Error: null, InputActor.Kind: "player",
+                DecisionId.Length: > 0, Choices.Length: > 0 } choice, PresentationCall: { } call } ||
+            !TimedTransition(transition) || transition.State is not {
+                Receipt: { Origin: "external", Outcome: "handled", Progress: "next-wait",
+                    IntentId: not null, Value.Length: > 0 } ack } pause ||
+            choice.SessionId != pause.SessionId || choice.LoadEpoch != pause.LoadEpoch ||
+            choice.ContentEpoch != pause.ContentEpoch || call.LoadEpoch != choice.LoadEpoch ||
+            ExecutionRoot(call.Id, lookup) is not long previousRoot || previousRoot >= root ||
+            pause.SessionId != next.SessionId || pause.LoadEpoch != next.LoadEpoch ||
+            pause.ContentEpoch != next.ContentEpoch || choice.RequestId >= pause.RequestId ||
+            pause.RequestId >= next.RequestId || pause.Revision >= next.Revision ||
+            ack.SessionId != choice.SessionId || ack.RequestId != choice.RequestId ||
+            ack.DecisionId != choice.DecisionId || ack.Revision != choice.Revision ||
+            ack.SubmittedAt != WaitSource(choice) || ack.IntentId == choice.Receipt?.IntentId ||
+            ack.FollowingRequestId != pause.RequestId || ack.ObservedRevision != pause.Revision ||
+            choice.Choices.Count(c => c.Value == ack.Value && c.Source is { } at &&
+                NativeRegion.Resolve(at)?.Revision == Pack) != 1) return false;
+        // EVENTCOMEND offers a timed EnterKey, not a display barrier. Only
+        // recognize it retrospectively, after the next execution has begun.
+        if (pause.InputType == "EnterKey" &&
+            (transition.PresentationCall is not { } timer || timer.Id <= previousRoot || timer.Id >= root ||
+             ExecutionRoot(timer.Id, lookup) != timer.Id ||
+             lookup(timer.Id)?.Entry is not { Function: "EVENTCOMEND" } stage ||
+             stage.File != pause.SourceFile || stage.Function != pause.FunctionName ||
+             pause.SourceLine <= stage.Line)) return false;
+        // Journal deserialization creates distinct world arrays on every
+        // frame. Compare the identity of the settled input, not those arrays.
+        return next.Receipt is { } carry &&
+            (carry with { Before = null, After = null }) == (ack with { Before = null, After = null });
+    }
+
     // Supply the complete original interval, not a display-filtered subset.
     // No authorization is inferred from PRINTW, a blank value or a call name.
     internal static Step? ReviewedStep(NativeEvent previousState, NativeEvent currentState,
-        IReadOnlyList<NativeEvent> between, Func<long, NativePresentationInvocation?> invocation)
+        IReadOnlyList<NativeEvent> between, Func<long, NativePresentationInvocation?> invocation,
+        NativeEvent? pauseOrigin = null)
     {
         if (previousState.State is not { } previous || currentState.State is not { } frame ||
             previousState.Sequence >= currentState.Sequence || previousState.SessionId != currentState.SessionId ||
@@ -502,9 +622,19 @@ internal static class NativeDisplayContinuation
             if (barrier.Site is not null && barrier.LastWriter == call.Id && Continues(previous, frame) &&
                 NarratedActivity(current, root, frame, between, invocation))
                 return new(frame, previous, root, null, null, false, Report.NarratedActivity, call.Id);
-            if (barrier.Site == TodayPrint && frame.Region?.Action is null && Continues(previous, frame) &&
-                MorningBulletin(current, root, frame.LoadEpoch, between, invocation))
-                return new(frame, previous, root, null, null, false, Report.SystemReport, call.Id);
+            if (barrier.Site is { } stop && barrier.LastWriter == call.Id &&
+                (stop == TodayPrint || invocation(root)?.TrainStatus == true) &&
+                EffectiveReports(between, root, frame.LoadEpoch, invocation) is { } visible)
+            {
+                bool continued = Continues(previous, frame);
+                if (stop == TodayPrint && frame.Region?.Action is null && continued &&
+                    MorningBulletin(current, root, frame.LoadEpoch, visible, invocation))
+                    return new(frame, previous, root, null, null, false, Report.SystemReport, call.Id);
+                if (StatusBulletin(current, root, frame, stop, visible, invocation) &&
+                    (continued || AfterPause(pauseOrigin, previousState, frame, root, invocation)))
+                    return new(frame, previous, root, null, null, false, Report.StatusBulletin, call.Id,
+                        PauseOrigin: continued ? null : pauseOrigin?.State);
+            }
             if (StartsDisplayStage(previousState, frame, current, barrier, between, invocation))
                 return new(frame, previous, root, null, null, false, Report.StageEntry, call.Id, between[0].Sequence);
             var phase = ReviewReport(previousState, frame, current, root, barrier, between, invocation, out long owner);
