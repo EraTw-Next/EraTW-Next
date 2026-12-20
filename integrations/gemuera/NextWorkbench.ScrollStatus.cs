@@ -20,7 +20,8 @@ public partial class NextWorkbench
         private bool _returnToReader;
         private int _noticePagesShown;
         private long _segmentId;
-        private bool _noticeAsked, _noticeSealed, _hasNoticePage, _readingNotice, _noticeFollow = true;
+        // Card history and the current decision's playback lock have different lifetimes.
+        private bool _noticeHadQuestion, _noticeAsked, _noticeSealed, _hasNoticePage, _readingNotice, _noticeFollow = true;
         private string _noticePages = "", _segmentText = "", _noticePhase = "hidden";
         private double _noticeShown, _noticeTail, _noticeReadTime;
         private Button _latestNotice = null!, _resumeNotice = null!, _pastNotice = null!, _closeNotice = null!;
@@ -45,9 +46,12 @@ public partial class NextWorkbench
                 phase = _noticePhase, alpha = _confirm.Modulate.A, enters = _noticeEnters, exits = _noticeExits,
                 following = _noticeFollow, reading = _readingNotice, sealedSegment = _noticeSealed,
                 reviewedPhase = _noticeReview?.Phase.ToString(), successorRegistered = _noticeReview?.Successor is not null,
+                reviewedWait = _noticeReview is not null, systemPage = _owner._noticeSystemPage,
+                returnedPage = _owner._returnsWithOutput, sourceCheck = _noticeExecution is long root &&
+                    _owner.DisplayInvocation(root)?.SourceCheck == true,
                 barrier = _owner._displayEvidenceState?.PresentationCall?.Barrier,
                 drawnRequest = _drawnDisplay?.RequestId,
-                autoSubmitted = _sentDisplay?.Frame.RequestId, asked = _noticeAsked,
+                autoSubmitted = _sentDisplay?.Frame.RequestId, asked = _noticeAsked, hadQuestion = _noticeHadQuestion,
                 pendingRequest = _displayWait?.Frame.RequestId, paused = _displayPaused && _displayWait.HasValue
             };
         }
@@ -1230,9 +1234,11 @@ public partial class NextWorkbench
                 if (_skillPalette != look)
                 {
                     var track = new Color(look.TrackBg, 1);
+                    var fill = WorkbenchSurface.Legible(look.AccentText, track);
+                    if (WorkbenchSurface.Contrast(track, Colors.Black) > WorkbenchSurface.Contrast(fill, Colors.Black))
+                        (track, fill) = (fill, track);
                     meter.AddThemeStyleboxOverride("background", Box(track, look.ChromeBorder, 1, 5, 0, 0));
-                    meter.AddThemeStyleboxOverride("fill", Box(WorkbenchSurface.Legible(look.AccentText, track),
-                        radius: 5, padX: 0, padY: 0));
+                    meter.AddThemeStyleboxOverride("fill", Box(fill, radius: 5, padX: 0, padY: 0));
                 }
                 float x = _song.GetStringSize(data.Caption, HorizontalAlignment.Left, -1, font).X + 24;
                 float y = (float)(_systemBody.GetParagraphOffset(paragraph + shift) -
@@ -1276,7 +1282,7 @@ public partial class NextWorkbench
                 _confirm.Hide();
                 _segmentText = _noticePages = "";
                 _noticePhase = "hidden";
-                _noticeAsked = false;
+                _noticeHadQuestion = _noticeAsked = false;
             }
             if (_restoredNotice) page = "";
             bool redraw = branch && before!.RequestId == frame.RequestId &&
@@ -1304,7 +1310,15 @@ public partial class NextWorkbench
             if (!toast && !question) page = "";
             // A character question can be the first wait, before the event
             // has any system text. Its no-autoplay latch still belongs to it.
-            if (!continued) _noticeAsked = false;
+            if (!continued) _noticeHadQuestion = _noticeAsked = false;
+            else if (!question && !redraw && _answeredPrompt && ReferenceEquals(before, _question) &&
+                _displayWait?.Review is { Phase: NativeDisplayContinuation.Report.StageEntry } stage &&
+                ReferenceEquals(stage.Previous, before) && ReferenceEquals(stage.Frame, frame))
+            {
+                // This exact answer has settled and the VM has entered a separately
+                // reviewed display phase. Keep the original document and scroll.
+                _noticeAsked = false;
+            }
             if (!carry) _returnToReader = false;
             if (branch && !carry && _liveNotice.Length > 0)
                 _noticeLog.Enqueue(_liveNotice);
@@ -1366,6 +1380,7 @@ public partial class NextWorkbench
             if (!carry || !redraw || page.Length != 0)
                 ReplaceSkillBars(pageStart, page.Length > 0 && page == _owner._scrollNotice);
             _promptParagraph = interaction ? 0 : _owner._askParagraph + pageStart;
+            _noticeHadQuestion |= question;
             _noticeAsked |= question;
             _noticeSealed = !question && !action.HasValue && !SafeDisplayWait(frame) && !TimedDisplay(frame);
             if (_noticeAsked)

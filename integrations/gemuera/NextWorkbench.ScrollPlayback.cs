@@ -151,6 +151,10 @@ public partial class NextWorkbench
             }
             else if (!_owner._noticeSystemPage || review.Phase != NativeDisplayContinuation.Report.None &&
                 review.ParentForSuccessor != _owner._waitExecution) return;
+            if (review.Phase == NativeDisplayContinuation.Report.StageEntry &&
+                (!ReferenceEquals(prior, _question) || _owner._answeredSequence != review.EchoSequence ||
+                 _submittedChoice is not { Command: { } selected } answer || !ReferenceEquals(answer.Frame, prior) ||
+                 selected.Value != receipt.Value || !prior.Choices.Any(c => ReferenceEquals(c, selected)))) return;
             if (review.Phase == NativeDisplayContinuation.Report.Skill && _owner._pageBars.Count == 0) return;
             if (review.Phase == NativeDisplayContinuation.Report.Result)
             {
@@ -162,6 +166,8 @@ public partial class NextWorkbench
                 {
                     if (_submittedChoice is not { } choice || !ReferenceEquals(choice.Frame, prior) ||
                         choice.Value != receipt.Value) return;
+                    if (choice.Command is not { Source.Function: "SHOW_USERCOM" } submitted ||
+                        !prior.Choices.Any(c => ReferenceEquals(c, submitted)) || submitted.Value != receipt.Value) return;
                 }
                 else if (_noticeAction != command.RequestId || receipt.Value != "") return;
             }

@@ -498,7 +498,6 @@ public partial class NextWorkbench : Control
                 ObserveBackdrop(frame);
                 ObserveStageBoundary(frame);
                 if (MediaEnabled) RefreshMedia(frame);
-                SyncInlinePlaceStrip();
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();

@@ -10,9 +10,10 @@ namespace EraTW.Next.GEmuera;
 internal static class NativeDisplayContinuation
 {
     private const string Pack = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
-    internal enum Report { None, Result, Settlement, Activity, Skill, Dice }
+    internal enum Report { None, Result, Settlement, Activity, Skill, Dice, StageEntry }
     internal sealed record Step(NativeFrame Frame, NativeFrame Previous, long ParentForSuccessor, NativeSource? Successor,
-        NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0);
+        NativeSource? SuccessorDefinition, bool EntersQuestion, Report Phase = Report.None, long OutputOwner = 0,
+        long EchoSequence = -1);
     private sealed record Rule(NativeSource Wait, NativeSource Definition, NativeSource Previous,
         NativeSource Parent, int[] PageLines, NativeSource Successor, NativeSource SuccessorDefinition, bool EntersQuestion);
     private static readonly Rule[] Rules =
@@ -157,7 +158,7 @@ internal static class NativeDisplayContinuation
         bool opening = phase == Report.Result && action?.RequestId == prior.RequestId;
         if (!opening && !Continues(prior, frame)) return Report.None;
 
-        bool seen = false;
+        bool seen = false, heading = false;
         int transient = 0;
         long? title = null;
         foreach (var e in rows)
@@ -209,6 +210,18 @@ internal static class NativeDisplayContinuation
             switch (phase)
             {
                 case Report.Result:
+                    // CALL_COM prints the selected command's title in a sibling
+                    // before the dispatcher. The title is not a result. The
+                    // action and reviewed result must match the local choice.
+                    if (opening && !seen && !heading && call.Id < wait.Id &&
+                        lookup(call.Id)?.ParentId == root &&
+                        e.Line is { IsLogicalLine: true, IsLineEnd: true, Reviewed: null } &&
+                        e.KojoSpans is not { IsDefaultOrEmpty: false } &&
+                        site is { File: "N01-1192.ir39", Function: "CALL_COM", Line: 174 })
+                    {
+                        heading = true;
+                        continue;
+                    }
                     if (e.Line?.Reviewed is not { ResultCommand: int number, Statement: { Revision: Pack } print } ||
                         print.File != site.File || print.Function != site.Function || print.Line != site.Line ||
                         print.DefinitionLine != origin.Line || !InScope(call.Id, wait.Id, lookup) ||
@@ -227,6 +240,12 @@ internal static class NativeDisplayContinuation
                     if (call.Id != wait.Id || site != barrier.Site) return Report.None;
                     break;
                 case Report.Skill:
+                    // A structural divider before an actual meter. It cannot
+                    // qualify a page on its own, or interrupt a title/bar pair.
+                    if (call.Id == root && title is null && !seen &&
+                        site is { File: "N01-1190.ir39", Function: "SOURCE_CHECK", Line: 614 } &&
+                        e.Line is { IsLogicalLine: true, IsLineEnd: true } && e.Text.Length > 8 &&
+                        e.Text.All(c => c == '-')) continue;
                     if (call.Id == root && site.Line == 653 && title is null) continue;
                     if (site is { File: "N01-430.ir39", Function: "QOL_PRINTBAR", Line: 45 } &&
                         origin.Line == 38 && title is null &&
@@ -256,6 +275,35 @@ internal static class NativeDisplayContinuation
         lookup(movement)?.Entry == new NativeSource("N01-258.ir39", 7, "CHARA_MOVEMENT") &&
         lookup(root)?.Entry is { Function: "SHOW_STATUS" };
 
+    // An answered setup helper can return into a new display procedure inside
+    // the same EVENTFIRST. Neither an arbitrary answer nor an arbitrary sibling
+    // call releases the prompt lock. Reuse the reviewed phase's entry boundary.
+    private static bool StartsDisplayStage(NativeEvent previous, NativeFrame next,
+        NativePresentationInvocation current, NativeDisplayBarrier barrier,
+        IReadOnlyList<NativeEvent> rows, Func<long, NativePresentationInvocation?> lookup)
+    {
+        if (previous.State is not { InputType: "IntValue", TimeoutMs: <= 0 } prompt ||
+            previous.PresentationCall is not { } helper || helper.LoadEpoch != next.LoadEpoch ||
+            next.Receipt is not { Value: "100", Outcome: "handled", Progress: "next-wait" } ack ||
+            WaitSource(prompt) != new NativeSource("N01-379.ir39", 80, "ASK_CHOICES") ||
+            prompt.Choices.Count(c => c.Value == ack.Value) != 1 || next.RequestId <= prompt.RequestId ||
+            current.Id <= helper.Id || InScope(current.Id, helper.Id, lookup) ||
+            current.ParentId is not long parent || lookup(parent)?.Entry is not { } entry ||
+            current.Entry is not { } definition || barrier.Site is not { } stop ||
+            !Rules.Any(r => r.Previous == stop && r.Definition == definition && r.Parent == entry &&
+                stop.Function == definition.Function && stop.File == definition.File) ||
+            rows.Count < 2 || rows[0].Sequence != previous.Sequence + 1 ||
+            rows[0].Kind != "append" || rows[0].PresentationCall?.Id != helper.Id ||
+            rows[0].Source != WaitSource(prompt) || rows[0].Text.Trim() != ack.Value) return false;
+        // The UI independently requires this exact row to have passed the
+        // local-choice echo check. Only this new invocation may supply prose.
+        return rows.Skip(1).All(e => e.Kind == "append" && e.PresentationCall is { } writer &&
+            writer.LoadEpoch == next.LoadEpoch && writer.Id == current.Id && e.Source is { } site &&
+            site.Function == definition.Function && site.File == definition.File &&
+            site.Line > definition.Line && site.Line <= stop.Line &&
+            e.Line is { PlainText: true, Reviewed: null } && e.KojoSpans is not { IsDefaultOrEmpty: false });
+    }
+
     // Supply the complete original interval, not a display-filtered subset.
     // No authorization is inferred from PRINTW, a blank value or a call name.
     internal static Step? ReviewedStep(NativeEvent previousState, NativeEvent currentState,
@@ -272,6 +320,8 @@ internal static class NativeDisplayContinuation
             invocation(call.Id) is not { } current) return null;
         if (ExecutionRoot(call.Id, invocation) is long root)
         {
+            if (StartsDisplayStage(previousState, frame, current, barrier, between, invocation))
+                return new(frame, previous, root, null, null, false, Report.StageEntry, call.Id, between[0].Sequence);
             var phase = ReviewReport(previousState, frame, current, root, barrier, between, invocation, out long owner);
             if (phase != Report.None)
                 return new(frame, previous, root, null, null, false, phase, owner);
