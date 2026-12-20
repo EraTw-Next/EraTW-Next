@@ -14,6 +14,8 @@ internal sealed class ModMount
     internal ImmutableArray<ModManifest> Ordered { get; }
     internal ImmutableArray<ModDiagnostic> Diagnostics { get; }
     private readonly Dictionary<ModManifest, string> images = new();
+    private readonly Dictionary<ModManifest, ModDataTable> tables = new();
+    internal ModDataTable? Table(ModManifest mod) => tables.GetValueOrDefault(mod);
     internal string? ImagePath(ModManifest mod) => images.GetValueOrDefault(mod);
 
     internal static ModMount Load(Func<string, bool> inspectImage) => new(
@@ -84,8 +86,16 @@ internal sealed class ModMount
                     string json = new UTF8Encoding(false, true).GetString(bytes);
                     var mod = ModManifest.Parse(json[0] == '\uFEFF' ? json[1..] : json, trusted);
                     source = mod.Id;
-                    string? picture = Payload(folder, mod.ResourcePath);
-                    if (picture is not null)
+                    string? picture = Payload(folder, mod.TablePath ?? mod.ResourcePath);
+                    if (mod.TablePath is not null && picture is not null)
+                    {
+                        using var data = new FileStream(picture, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        if (data.Length is < 1 or > 262144) throw new InvalidDataException("Invalid table length");
+                        byte[] payload = new byte[data.Length];
+                        data.ReadExactly(payload);
+                        tables.Add(mod, ModDataTable.Parse(Path.GetExtension(picture), payload));
+                    }
+                    else if (picture is not null)
                     {
                         if (!inspectImage(picture)) throw new InvalidDataException("背景不是受支持的静态图片。");
                         images.Add(mod, picture);
@@ -113,6 +123,7 @@ internal sealed class ModMount
         Ordered = registry.Ordered;
         Diagnostics = issues.Concat(registry.Diagnostics).ToImmutableArray();
         foreach (var rejected in images.Keys.Except(Ordered).ToArray()) images.Remove(rejected);
+        foreach (var rejected in tables.Keys.Except(Ordered).ToArray()) tables.Remove(rejected);
     }
 
     // Walk only the declared chain, parent first. Never descend through an unclassified directory.

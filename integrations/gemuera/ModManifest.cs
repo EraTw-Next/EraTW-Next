@@ -26,8 +26,9 @@ public sealed class ModManifest
     public string? Adapter { get; }
     public string? Target { get; }
     public string? ResourcePath { get; }
+    public string? TablePath { get; }
     // A community reference can expose an existing option, never own its official slot.
-    internal string Slot => Adapter is null ? "background:" + Target : Official ? Adapter : "reference:" + Adapter;
+    internal string Slot => TablePath is not null ? "table:" + Id : Adapter is null ? "background:" + Target : Official ? Adapter : "reference:" + Adapter;
 
     public static ModManifest Parse(string json, bool official = false)
     {
@@ -81,6 +82,14 @@ public sealed class ModManifest
             Adapter = Text(entry.GetProperty("adapter"));
             if (!Registered(Adapter) || (official ? Adapter != Id : Adapter == "snake.gensokyo-master"))
                 throw new InvalidDataException("Unknown, mismatched or privileged adapter.");
+        }
+        else if (!official && Kind == "resource" && SaveBinding == "none" && Capabilities is ["resource.table"])
+        {
+            Fields(entry, "path");
+            TablePath = Text(entry.GetProperty("path"));
+            if (!Regex.IsMatch(TablePath, @"\A[a-z][a-z0-9_-]{0,63}\.(?:json|csv)\z") ||
+                Regex.IsMatch(TablePath, @"\A(?:manifest|con|prn|aux|nul|com[0-9]|lpt[0-9])\."))
+                throw new InvalidDataException("Invalid local table path.");
         }
         else if (!official && Kind == "resource" && SaveBinding == "none" && Capabilities is ["resource.background"])
         {

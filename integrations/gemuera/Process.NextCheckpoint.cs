@@ -2,6 +2,7 @@
 using System;
 using System.Linq;
 using System.Text.Json;
+using EraTW.Next.GEmuera;
 using MinorShift.Emuera.GameData.Function;
 using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.Runtime.Utils.PluginSystem;
@@ -12,7 +13,9 @@ internal sealed record NativeTrainMenu(int[] Commands, int LastCalled, int LastA
     long SystemResult, long DefaultNumber, string DefaultText, bool Flow, bool FlowString, bool CanSkip, bool ForceSkip);
 
 internal sealed record NativeVmCheckpoint(NativeExecutionCheckpoint Execution, NativeBuiltinWorld World,
-    NativeTrainMenu? TrainMenu = null)
+    NativeTrainMenu? TrainMenu = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    byte[]? ModState = null)
 {
     internal sealed record Prepared(InputRequest Request, Action CommitVm);
 
@@ -57,7 +60,7 @@ internal sealed partial class Process
             menu = new(comAble.ToArray(), lastCalledComable, lastAddCom, printComCount, systemResult,
                 flowinputDef, flowinputDefString, flowinput, flowinputString, flowinputCanSkip, flowinputForceSkip);
         }
-        return new(execution, NativeBuiltinWorld.Capture(vEvaluator.VariableData, vEvaluator.Rand), menu);
+        return new(execution, NativeBuiltinWorld.Capture(vEvaluator.VariableData, vEvaluator.Rand), menu, ModHost.CaptureWait());
     }
 
     // The caller must prepare the display, retire the old input mailbox, then
@@ -73,10 +76,12 @@ internal sealed partial class Process
                 menu.Commands.Any(command => command < -1 || command >= TrainName.Length)) return null;
         }
         else if (menu is not null) return null;
+        var restoreMods = ModHost.PrepareWait(saved.ModState);
         var commands = menu?.Commands.ToArray();
         var world = saved.World.PrepareInto(vEvaluator.VariableData);
         return new(execution.Request, () =>
         {
+            ModHost.Before(ModPoint.Load, "wait");
             world.Commit();
             if (menu is not null)
             {
@@ -95,6 +100,7 @@ internal sealed partial class Process
             vEvaluator.NextInstallCheckpointRandom(world.Random);
             state = originalState = execution.State;
             if (exm is not null) PluginManager.GetInstance().SetParent(this, state, exm);
+            restoreMods();
         });
     }
 }

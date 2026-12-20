@@ -169,6 +169,28 @@ public partial class NextWorkbench
                 int current = ++generation;
                 ClearList();
                 Developer(current);
+                if (NextBridge.Observe() is { InputControl: { Owner: "player", Permit: null, Pending: false } } frame &&
+                    ModNativeAdapter.SameWait(_owner._shown, frame) && ModHost.Display(frame) is { } projection)
+                {
+                    foreach (var metric in projection.Metrics)
+                        Text(list, $"{metric.Label}  {metric.Value}", mint);
+                    var controls = new HFlowContainer();
+                    list.AddChild(controls);
+                    foreach (var choice in projection.Commands)
+                    {
+                        var key = ButtonFor(controls, choice.Label);
+                        key.Pressed += async () => {
+                            if (current != generation || !dialog.Visible || !_settings.IsVisibleInTree() ||
+                                !_owner.ScrollReady() || !ModNativeAdapter.SameWait(_owner._shown, frame)) return;
+                            key.Disabled = true;
+                            bool ok = await EmueraThread.instance.RequestMod(frame, choice);
+                            if (!GodotObject.IsInstanceValid(this) || _owner._closing || current != generation ||
+                                !GodotObject.IsInstanceValid(dialog) || !dialog.Visible) return;
+                            notice.Text = ok ? "已结算，请按当前画面刷新。" : "指令未执行：状态或权限已改变。";
+                            RefreshMods();
+                        };
+                    }
+                }
                 if (mount.Ordered.IsEmpty) Text(list, "没有可用模组。请检查安装目录和清单后重新启动。", amber);
                 foreach (var mod in mount.Ordered)
                 {

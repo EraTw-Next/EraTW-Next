@@ -36,6 +36,8 @@ public partial class NextWorkbench
     {
         if (_mountedMods is null || !_mountedMods.Ordered.Contains(mod)) return new("底包不可用", "请检查清单和依赖。", []);
         if (mod.Target is not null) return ModBackground(mod);
+        if (mod.TablePath is not null && _mountedMods.Table(mod) is { } table)
+            return new("已加载", $"只读数据表 · {table.Keys.Count()} 行", []);
         var observed = NextBridge.Observe();
         if (observed is null || !ModNativeAdapter.SameWait(_shown, observed))
             return new("状态未验证", "等待当前游戏画面。", []);

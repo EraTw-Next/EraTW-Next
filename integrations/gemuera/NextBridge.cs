@@ -56,6 +56,7 @@ internal static class NextBridge
         Volatile.Write(ref _stopping, 0);
         Volatile.Write(ref _recording, 1);
         journal.Append("begin");
+        ModHost.Start();
     }
 
     public static void Record(string kind, string text = "", int count = 0, NativeSource? source = null,
@@ -113,6 +114,7 @@ internal static class NextBridge
         }
         frame = frame with { Receipt = receipt, InputActor = NativeInputRoles.Capture(frame) };
         frame = frame with { DecisionId = NativeDecision.Fingerprint(frame) };
+        ModHost.Project(frame);
         _lastRequest = identity.RequestId;
         _lastState = identity.State;
         // Screen mutations already have their own events; do not serialize the
@@ -192,6 +194,7 @@ internal static class NextBridge
     public static void End(Exception? error = null)
     {
         if (!Enabled) return;
+        ModHost.Before(ModPoint.Shutdown, "session");
         SuspendInput();
         var previous = Latest;
         var terminal = previous is null
@@ -206,6 +209,7 @@ internal static class NextBridge
         }
         finally
         {
+            ModHost.End();
             Volatile.Write(ref _recording, 0);
             try { Journal?.Dispose(); }
             catch (Exception closeError) { terminal = terminal with { Error = terminal.Error + "\n" + closeError }; }

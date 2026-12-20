@@ -17,6 +17,48 @@ internal sealed class AgentTransaction
 
     internal void ClearDialogue() => content = default;
 
+    // Local, compiled modules are not Agent commands. They cannot acquire an Agent permit.
+    internal static bool ValidModValue(ModRead read, ModField field, long n) => field switch
+    {
+        ModField.Money => n is >= 0 and <= 1000000000,
+        ModField.Stamina => n >= 0 && read.Read(ModField.MaxStamina) is long cap && n <= cap,
+        ModField.Spirit => n >= 0 && read.Read(ModField.MaxSpirit) is long cap && n <= cap,
+        ModField.Affection => n is >= -1000000 and <= 1000000,
+        ModField.Strength => n is >= 0 and <= 100,
+        ModField.Weather => n is >= 0 and <= 13,
+        ModField.Time => n is >= 0 and < 1440,
+        _ => false
+    };
+
+    internal static void CommitMod(IModNativeBridge native, Dictionary<ModField,long> writes,
+        Action install, Action restore, Action publish)
+    {
+        var previous = new Stack<(ModField Field, long Value)>();
+        try
+        {
+            foreach (var (field, value) in writes)
+            {
+                long before = native.Read(field) ?? throw new InvalidOperationException("Unavailable native field");
+                previous.Push((field, before));
+                native.Write(field, value);
+            }
+            install();
+            publish();
+        }
+        catch
+        {
+            restore();
+            Exception? rollbackError = null;
+            while (previous.TryPop(out var prior))
+            {
+                try { native.Write(prior.Field, prior.Value); }
+                catch (Exception error) { rollbackError ??= error; }
+            }
+            if (rollbackError is not null) throw new InvalidOperationException("Mod rollback failed", rollbackError);
+            throw;
+        }
+    }
+
     internal static bool Supports(AgentCommand command, bool affection, bool dialogue) => command switch
     {
         AgentCommand.Affection or AgentCommand.Read { Id: "affection" } or
