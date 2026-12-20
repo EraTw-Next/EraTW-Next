@@ -1,0 +1,5 @@
+{
+  "next": { "startLevel": 1, "maxMp": 20, "turnMp": 1, "restMp": 6 },
+  "heal": { "level": 2, "price": 300, "cost": 4, "power": 500 },
+  "ward": { "level": 3, "price": 600, "cost": 6, "power": 300 }
+}

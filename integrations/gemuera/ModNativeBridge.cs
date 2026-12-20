@@ -1,12 +1,11 @@
 #nullable enable
 using System;
-using System.Collections.Generic;
 using System.IO;
 using MinorShift.Emuera;
 
 namespace EraTW.Next.GEmuera;
 
-internal enum ModField { Money, Stamina, MaxStamina, Spirit, MaxSpirit, Affection, Day, Time, Weather, MasterEnabled, Strength }
+internal enum ModField { Money, Stamina, MaxStamina, Spirit, MaxSpirit, Affection, Day, Time, Weather, MasterEnabled, MasterIndex, Strength }
 internal interface IModNativeBridge
 {
     long? Read(ModField field);
@@ -26,19 +25,20 @@ internal sealed class ModNativeBridge : IModNativeBridge
             ModField.Stamina => ("BASE", [vm.MASTER, 0]), ModField.Spirit => ("BASE", [vm.MASTER, 1]),
             ModField.MaxStamina => ("MAXBASE", [vm.MASTER, 0]), ModField.MaxSpirit => ("MAXBASE", [vm.MASTER, 1]),
             ModField.Strength => ("ABL", [vm.MASTER, 42]),
-            ModField.MasterEnabled => ("DEBUGGERR", [0]),
             _ => throw new InvalidDataException("Unregistered native field")
         };
     }
     public long? Read(ModField field)
     {
         if (!NextBridge.IsOwnerThread || GlobalStatic.VEvaluator is null || !NativeN01CheckpointIdentity.Loaded()) return null;
+        if (field == ModField.MasterIndex) return GlobalStatic.VEvaluator.MASTER;
+        if (field == ModField.MasterEnabled) return ModNativeAdapter.MasterSwitch();
         var (bank, at) = Address(field);
         return NativeRegion.ReadValue(bank, at) as long?;
     }
     public void Write(ModField field, long value)
     {
-        if (field is ModField.MasterEnabled or ModField.MaxStamina or ModField.MaxSpirit || Read(field) is null)
+        if (field is ModField.MasterEnabled or ModField.MasterIndex or ModField.Day or ModField.MaxStamina or ModField.MaxSpirit || Read(field) is null)
             throw new InvalidOperationException("Read-only or absent native field");
         var (bank, at) = Address(field);
         var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);

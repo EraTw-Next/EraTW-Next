@@ -6,7 +6,7 @@
 
 开发前先写一条可复核的行为契约：**前置状态 → 玩家可见入口与可用条件 → 输入、等待与取消 → 事件顺序、消耗和结果 → 存读后状态**。用相同起点和输入对照成功与拒绝分支，涉及随机时固定可比条件。界面出现、指令入队或清单通过都不等于结算成功。找不到依据的行为标为待核实，不猜公式、数值或分支。参见[玩法对照](../product/GAMEPLAY.md)。
 
-**决策生效不等于接口已交付。** 现在做背景或复用已有选项，按第二节写包；受限规则走 [ADR 003](003-rule-profiles.md)。新机制需要宿主开发与验收，第三节不是已发布的 SDK。社区目录不加载 DLL。
+**社区包**按第二节声明背景、只读表或引用已有选项；受限规则走 [ADR 003](003-rule-profiles.md)。**原生 C# 模块**按第三节开发，必须通过宿主注册和验收。内部接口不构成外部 SDK，社区目录不加载 DLL。
 
 ## 二、当前可运行的模块与示例
 
@@ -22,8 +22,9 @@ python -B tools/run_mounted_trial.py --bundle $Bundle --data-root $DataRoot --ch
 
 | `save_binding` | 放置位置与生效方式 | 保存行为 |
 | --- | --- | --- |
-| `native` | `native_adapter`：官方注册或社区安全引用 | 仅转交已有原生选项；由游戏保存，移除入口不会撤销已保存的选择 |
-| `none` | `resource`：社区静态背景，玩家在当前场景应用 | 不写偏好或游戏存档，不切换存档分区 |
+| `native` | `native_adapter`：官方注册或社区安全引用 | 复用原生状态；授权的掌控操作也写原生值，移除入口不会撤销已保存的选择 |
+| `none` | `resource`：社区静态背景或只读数据表 | 不写偏好或游戏存档，不切换存档分区 |
+| `required` | `native_module`：仅官方注册的独立魔法，按档显式启用 | 启用前保持旧档格式，启用后存档绑定模块、表与运行包 |
 | `required` | `rules`：仅作者端离线组合，玩家启动时明确批准 | 绑定所选组合，不能当目录包挂载或自动沿用其他组合的槽 |
 
 - 官方根是**正在运行的脚本**上两级目录下的 `mods/official/`：源码版在仓库根下，随包脚本在包内 `runtime/mods/official/`。信任来自启动器指定的根，不来自 JSON、`--content-bundle`、`--integration-root` 或玩家声明。
@@ -68,7 +69,9 @@ python -B tools/run_mounted_trial.py --bundle $Bundle --data-root $DataRoot --ch
 }
 ```
 
-社区 `id` 禁用 `snake.` 前缀。可引用 `snake.auto-sweep`、`snake.medicine`、`snake.magic-233`、`snake.self-pregnancy`；第五个注册项 `snake.gensokyo-master`（幻想乡之主）限官方，只有玩家原生调试权限。填入任意新名字不会注册适配。
+社区 `id` 禁用 `snake.` 前缀。可引用 `snake.auto-sweep`、`snake.medicine`、`snake.magic-233`、`snake.self-pregnancy`；第五个注册项 `snake.gensokyo-master`（幻想乡之主）限官方，只有玩家原生调试权限。填入任意新名字不会注册适配。第六包 `snake.magic-system` 是官方编译模块，不是可由社区引用的适配器。
+
+**社区只读表**：以上述背景包为基础，改为独立 ID `demo.limits`，`capabilities` 改为 `["resource.table"]`，`entry` 改为 `{"path":"limits.csv"}`。包根仅放清单和表，文件名用小写字母开头、主名至多 64 字符，扩展名 `.csv` 或 `.json`。例如首行 `key,step,cap`，下一行 `tap,1,2`。管理器显示行数，不赋予代码执行权。
 
 ### 3. 解析、排序和使用
 
@@ -82,7 +85,7 @@ python -B tools/run_mounted_trial.py --bundle $Bundle --data-root $DataRoot --ch
 python -B tools/run_mounted_trial.py --bundle $Bundle --data-root $DataRoot
 ```
 
-背景在匹配场景点“应用到当前场景”，可“恢复原背景”。原生选项逐步确认，按下一帧读数判断结果。[ModNativeAdapter](../../integrations/gemuera/ModNativeAdapter.cs) 只在可核验的等待点投影；[ModHooks.cs](../../integrations/gemuera/ModHooks.cs) 复核玩家输入权和唯一的同源画面按钮后才提交。过期、重复或来源不符不发输入；“状态未验证”不等于关闭。这里没有通用钩子分派器。
+背景在匹配场景点“应用到当前场景”，可“恢复原背景”。原生选项逐步确认，按下一帧读数判断结果。[ModNativeAdapter](../../integrations/gemuera/ModNativeAdapter.cs) 只在可核验的等待点投影；[ModHooks.cs](../../integrations/gemuera/ModHooks.cs) 复核玩家输入权和唯一的同源画面按钮后才提交。过期、重复或来源不符不发输入；“状态未验证”不等于关闭。这些原生按钮不经过第三节的自定义命令结算。
 
 ### 4. 离线规则组合与权限
 
@@ -108,61 +111,65 @@ python -B tools/run_mounted_trial.py --bundle $Bundle --data-root $DataRoot --ru
 
 | 目标 | 从源码根执行 | 应区分的结果 |
 | --- | --- | --- |
-| 清单、排序、投影 | `pwsh -NoProfile -File tests/agent/Run-ModChecks.ps1 -BuildRoot $BuildRoot` | `Run(string officialRoot)` 读取五份官方包；合成用例接受合法背景，拒冒名、`../`、`required`、特权引用、缺依赖、环、冲突和同槽；注入发布失败后回滚并拒下一次写入 |
+| 清单、排序、投影 | `pwsh -NoProfile -File tests/agent/Run-ModChecks.ps1 -BuildRoot $BuildRoot` | `Run(string officialRoot)` 读取六份官方包；合成用例接受合法背景，拒冒名、`../`、社区 `required`、特权引用、缺依赖、环、冲突和同槽；注入发布失败后回滚并拒下一次写入 |
+| Hook 平台 | `pwsh -NoProfile -File tests/agent/Run-PlatformChecks.ps1 -BuildRoot $BuildRoot -Stage 1` | `ModPlatformTests.Run(string officialRoot)`：真实 VM 栈的多段开局、交接与中断，分派、隔离、回滚、存档配对和表解析 |
+| 官方模块 | `pwsh -NoProfile -File tests/agent/Run-PlatformChecks.ps1 -BuildRoot $BuildRoot -Stage 2` | `ModOfficialTests.Run(string officialRoot)` 包含上一行；另验六包、购学施法、伤害与回合、旧档启用、权限隔离。原生字段用内存夹具，不是实机证明 |
 | 画面按钮 | `pwsh -NoProfile -File tests/agent/Run-ModChecks.ps1 -BuildRoot $BuildRoot -BindingOnly` | `RunBinding()` 绑定画面实例，拒旧读档代、错来源和重复按钮 |
 | 单句热修 | `pwsh -NoProfile -File tests/agent/Run-ModChecks.ps1 -BuildRoot $BuildRoot -DeveloperOnly` | `RunDeveloper()` 预览不写入，拒未确认权限和旧基线，恢复原句 |
 | 规则审批 | `python -B -m unittest discover -s tests -p test_mod_rule_profile.py -k test_reject_unapproved_or_swapped_base` | [合成组合](../../tests/test_mod_rule_profile.py)拒错误审批、错误底包绑定或替换底包 |
 
 这些入口不扫描你新建的社区包，也不证明实机玩法等效。新包要在相应场景核对实际诊断、可操作项、结果及停用行为；不要用合成投影代替原生回执。
 
-## 三、尚不可调用的目标设计（计划）
+## 三、宿主内部接口（已落地）
 
-以下名称、限额和伪代码均为**计划**，不是 schema 1 字段或可调用签名。原生 C# 模块须经审查、随宿主编入并显式注册；不存在拖入 DLL 即执行的入口。
+[ModOfficial.cs](../../integrations/gemuera/ModOfficial.cs) 从可信根的 `ModMount.Ordered` 选择已编入宿主的实现。清单不能指定类名、脚本或 DLL。只有注册过的字段和回调可以参与结算。
 
-### ModHookPipeline：八域与写权限（计划）
+### ModHookPipeline：八域接线
 
-每个挂点都要有 `Before` / `After`。`Before` 在宿主验证身份、原生实参求值一次之后、产生副作用之前运行。`After` 必须等到真实操作结束：把 `EVENTFIRST` 压入调用栈不等于新局初始化完成。多段事件在最后一段退出或正常场景移交时只收束一次，异常中断不报成功。
+[管线](../../integrations/gemuera/ModHookPipeline.cs) 在 VM 所有者线程运行。下表列出[装配层](../../tools/mod_vm_hooks.py)和 [VM 回调](../../integrations/gemuera/ModVmHooks.cs)的代表性接线。`Before` 和 `After` 区分阶段，不代表每个点都接受改写；取消、异常或原生提前退出不保证产生成功回执。
 
-| 域 | 成对挂点 | 决策与结算的授权边界 |
+| 域 | 已接入的代表性边界 | 操作约束 |
 | --- | --- | --- |
-| ① 生命周期 | 启动、关闭、新开局、保存序列化、读档恢复、版本迁移 | 绑定不符由宿主拒绝，不能由钩子跳过。读取前校验，恢复与迁移后分别通知。 |
-| ② 时间 | 跨日、晨间结算、时段推进、回合开始与结束、休息、睡觉 | 可改写获准的时间或恢复增量；不可取消强制结算或重复跨日。 |
-| ③ 移动与场景 | 移动请求、到达、场景切换、房间刷新、天气刷新 | 移动意图可否决，候选目的地须通过原生校验；成功写回后才报告抵达。 |
-| ④ 指令 | 指令列表生成、`COM_ABLE` 可用性、执行 | 可注册自有菜单指令、改写参数、覆盖允许的判定结果或取消；不能伪造同意或输入权。 |
-| ⑤ 商店 | 列表生成、计算价格、购买校验、发放 | 展示与扣款使用同一份报价。发放前拒绝则不得先扣款；发放后只认实际回执。 |
-| ⑥ 战斗与弹幕 | 双方开场、回合判定、伤害、消耗、胜负、战利品 | 可改写已授权的伤害和成本，覆盖未提交的判定值；禁止重复发奖。 |
-| ⑦ 角色与物品 | 属性、体力、气力、好感、刻印、关系、称号、道具增减、妊娠与特殊状态变化 | 改写只作用于有证据的目标与范围；不改主体身份或跨槽写入。 |
-| ⑧ 事件与表现 | 事件触发判定、口上与对白生成、BGM、背景、立绘、特效切换 | 可改写已授权的判定或纯文本候选、取消可选表现；保留作者副作用、交互选项和玩家等待。 |
+| 生命周期 | `Startup`、`Shutdown`、`NewGame`、`Save`、`Load`、`Migration` | `EVENTFIRST` 根帧进入前重置，最后一段出栈或正常场景移交后收束一次。回标题、重新开局和异常中断不算成功。迁移通知围绕匹配快照的安装，不是跨版转换器。 |
+| 时间 | `DayChange`、`Morning`、`TimeAdvance`、`TurnStart`、`TurnEnd`、`Rest`、`Sleep` | 按调用标签或实际写入区分；同一回合的多个结束通知需要消费方去重。 |
+| 地图与场景 | `MoveRequest`、`Arrival`、`Scene`、`Room`、`Weather` | `MAP_CAN_MOVE` 可否决，不制造成功；`SKIP_MOVE` 到达要求主人房间实际写回目标值。 |
+| 指令 | `CommandList`、`CommandAvailable`、`Command` | 可覆盖 `COM_ABLE` 的 0/1 结果。只有已知签名、无引用等限制均满足时，才以原生拒绝码取消。 |
+| 商店 | `ShopList`、`Price`、`Purchase`、`Grant` | 仅接受正数折价；原生 `BuyItem` 发放否决在扣款前。`GET_ITEM` 仅可改已求值的正数量。 |
+| 战斗与弹幕 | `BattleStart`、`DanmakuStart`、`BattleTurn`、`Damage`、`Cost`、`BattleEnd`、`Loot` | `BATTLE_DEF` 的角色体力写入和敌方计数按键区分；仅支持规定的减免，胜负与奖励以原生回执为准。 |
+| 角色与物品 | `Attribute`、`Stamina`、`Spirit`、`Affection`、`Mark`、`Relationship`、`Title`、`Item`、`Pregnancy`、`SpecialState` | 按已识别槽位观察变化，例如 `Title` 对应 `TALENT:274`；不提供任意下标写入。 |
+| 事件与表现 | `Event`、`Kojo`、`Dialogue`、`Bgm`、`Background`、`Portrait`、`Effect` | 事件按标签分派。仅限允许的纯文本替换和可取消的表现指令，不以文本代替玩家选择。 |
 
-- **顺序**：两个阶段均依次按 `load_order`（已解析的依赖拓扑次序）、`priority` 升序、稳定注册序号执行。独占覆盖者冲突在注册时拒绝。`Before` 可在许可范围改参或取消。`After` 对尚未发布的决策结果可申请覆盖返回值，已经落盘或执行的结果只能观察。先校验提案，再执行一次。取消不伪装成功。
-- **事务**：持有 VM 的线程复核会话、内容代、等待版本、权限、写入范围与前值。每个钩子独立暂存，异常时只丢弃该钩子提案并熔断本局该钩子，保留先前成功的候选值，不把异常抛给主循环。原版写入须经 `AgentTransaction` 或等效的受控事务桥；提交或发布失败，逆序恢复联合写集。记录模块、挂点和原因，回滚失败或必需模块不可用时停止依赖写入，不盲目重试。不可恢复的操作只允许观察。
-- **重入**：同一事务内禁止活动的 `(mod_id, 挂点, 实体)` 再入；跨点嵌套拟最多 8 层，超限或成环走同一回滚与熔断路径。重绘不触发第二次结算。钩子不得借 Agent 热修或幻想乡之主提权，也不向二者转授权限。
+**注册示例**（在已注册 `owner` 的宿主代码内，`pipeline` 为 `ModHookPipeline`）：
 
-### 状态、表与声明（计划）
-
-- **ModStateStore**：按 `mod_id` 隔离，绑定模块版本、状态结构版本、表摘要、底包与规则组合、原生槽及保存代。新局才初始化。保存时保留上个完整代，暂存模块数据，原生槽确认成功后校验双方摘要，最后发布同代关联。中断留下的半份不生效，不假设跨文件原子写。读档先核对整组，必需模块或状态缺失、版本不兼容、损坏、串代均拒绝；只共同恢复匹配的原生槽与模块状态，或显式迁移到新副本。不得拿同槽旧状态补齐。见[保存与恢复边界](../product/RUNTIME.md)。
-- **ModDataTable**：用 `(mod_id, table_id, key)` 定位。UTF-8 JSON 顶层对象每个键对应一行，或 CSV 首列表头 `key`。如 `{"tap":{"step":1,"cap":2}}` 与 CSV 表头 `key,step,cap`、行 `tap,1,2` 语义相同。字段以字符串或 Int64 表示；消费端按列定义检查类型与数值范围。限制每表 256 KiB、4096 行、64 列、单格 1024 字符，拒绝重复键、重复列、宽度错误、越界与坏引用。加载后只读，不执行公式或改动底包 CSV。
-- **声明式指标与指令**：指标声明带命名空间的 ID、主体、类型、范围、初值、可见性与持久化策略；指令声明 ID、显示名、入口、可用条件、输入、效果与取消点。注册冲突即拒，展示条件纯读，不提前跑结算。**状态桥**只暴露有权限的类型化快照和带前值条件的写入提案；未知不当零，不直写 VM 数组、跨模块状态或槽文件。
-
-### 重型模块端到端示范与测试（计划，伪代码，不可运行）
-
-以未来的 `snake.magic-system` 为例，先分别登记学习、购买、施法的前置条件、消耗和失败回执；用 `ModStateStore` 隔离法力、等级及已学集合，用 `ModDataTable` 描述条目与已核实的成本。UI 只读取法力条和等级，提交命令 ID 与等待身份。战斗、弹幕回合回调共用施法结算；取消、法力不足或回执失败不扣费、不发奖励。不要把已有 `snake.magic-233` 当作该系统。无来源依据的数值不能作为发行默认值。
-
-“操作计数板”是合成测试模块，不描述底包玩法。假设宿主已授权该指令通过状态桥更新一个初值为 0 的测试计数器。成功时原生计数和模块指标应一起变化，用于检出重复结算与错代恢复。
-
-```text
-注册 demo.tally，模块版本 1，状态结构 1，必需绑定
-表 limits（CSV 表头 key,step,cap；示例行 tap,1,2）
-声明指标 demo.tally.count：玩家整数，0..cap，新局 0，可见，持久化
-声明指令 demo.tally.tap：菜单“计数”，玩家确认，条件 count < cap
-Before 指令执行：从状态桥取当前玩家、请求版本与夹具计数；读 limits[tap]
-  过期或重复请求 → 拒绝；取消或达到上限 → 不执行
-  暂存夹具计数按前值增加 step 的提案
-宿主：复核并在可回滚事务内执行一次
-After 指令执行：仅成功时暂存本玩家 count += step，更新指标展示提案
-宿主：联合发布；保存时关联同代原生槽和 demo.tally；恢复后重算可用性
-
-测试（伪代码）：新局确认一次 → 两计数均为 1；保存，再确认 → 均为 2，指令不可用
-读回上一代 → 均为 1，指令可用；取消或重放旧请求 → 均不变
-注入发布异常 → 两侧回到前值，本局后续写被熔断；缺必需状态 → 拒绝读档，不覆盖原槽
+```csharp
+pipeline.On(owner, ModPoint.Price, ModPhase.Before, 10, context =>
+{
+    if (context.Key.StartsWith("ITEMPRICE:", StringComparison.Ordinal) && context.Value > 1)
+        context.Value -= 1;
+});
 ```
+
+- `Register(string owner, string version, bool required)` 建立命名空间。`On(string owner, ModPoint point, ModPhase phase, int priority, Action<ModContext> callback)` 依次按模块注册顺序、优先级升序、稳定注册序号执行。`Dispatch(ModPoint point, ModPhase phase, string key, ModSignal signal)` 返回 `ModSignal`。只有接线处采纳的 `Value`、`Text` 或 `Cancel()` 才能影响原生行为。
+- `Get` / `Set` 只访问本模块的整数状态。回调抛错则丢弃该回调的草稿，熔断本局该回调，其他回调继续。活动中的同一 `(point, phase)` 不可再入，嵌套最多 8 层。
+- `Metric(string owner, string id, string label, Func<ModRead,long?> read)`、`CommandFor(string owner, string id, string label, Func<ModRead,bool> enabled, Func<ModCommand,bool> execute, params ModField[] allowed)` 声明面板。`Describe()` 只返回不可变读数和可用命令；UI 不持有 VM 令牌或回调。
+- [命令邮箱](../../integrations/gemuera/ModCommandVm.cs) 与原生输入、等待点和 Agent 互斥。执行时复核玩家、同一等待、读档代、内容代和目标。`Execute(string owner, string id, Action publish)` 通过 `AgentTransaction.CommitMod` 联合写入，经授权的 `ModCommand.Write` 还必须满足字段范围。失败尝试逆序恢复并熔断该命令；这不赋予 Agent 调用玩家命令的权限。
+
+### 状态与表（已落地）
+
+- [ModStateStore](../../integrations/gemuera/ModStateStore.cs) 的 `byte[]? Capture()` 和 `Action Prepare(byte[]? bytes)` 分离快照、预检和安装。每个模块最多 256 个整数键。`BindOnUse` 允许玩家尚未启用规则时不产生依赖；已写入的模块记录必须逐项匹配，不能静默丢弃。原生普通槽使用同一文件的头尾标识、完整性摘要及一次原子替换；等待点使用 `NativeVmCheckpoint.ModState`。旧档无扩展数据时不会继承上一档的法术。已绑定的记录缺模块、版本不符或状态无效会拒载，不自动迁移。
+- [ModDataTable](../../integrations/gemuera/ModDataTable.cs) 的 `Parse(string extension, byte[] bytes)` 支持严格 UTF-8 JSON/CSV；`Keys` 按 Ordinal 排序，`Get(string key, string column)` 缺值返回 `null`。JSON 顶层是以键索引的对象，单元格为字符串或 Int64；CSV 首列名 `key`，不支持跨行字段。限 256 KiB、4096 行、64 列（CSV 含 `key`）、单格 1024 字符。列含义和数值范围由模块验证。
+
+### 官方模块（已落地）
+
+在已挂载的原生行动或商店主菜单，打开**设置 → 模组管理**。只有可核实、非计时的玩家等待才提供增强命令；再次点击同一项确认，刷新或关闭取消。请先保留原槽，启用后另存新槽。
+
+**独立魔法 #61 · Next 双术**：[清单](../../mods/official/snake.magic-system/manifest.json)只接受 `native_module`、`native.magic`、`required` 和 [spells.json](../../mods/official/snake.magic-system/spells.json)。`ModMagic.Install(ModHookPipeline pipeline, ModDataTable table)` 注册以下核心循环，独立于 `snake.magic-233`。这些是显式选择的 Next 规则与平衡值，不是 4.981 全表或旧档转换实现。
+
+1. `enable` 只初始化当前档：1 级、20 法力。后续存档绑定模块版本、结构版本、法术表字节摘要和 N01 运行包摘要；更新表前保留对应版本。
+2. `buy.heal` 消耗原生资金 300，`learn.heal` 读书升至 2 级。`cast.heal` 消耗 4 法力，恢复最多 500 体力，不超过上限。
+3. `buy.ward` 花费 600，`learn.ward` 升至 3 级。`cast.ward` 消耗 6 法力，不能叠加；下次 `BATTLE_DEF` 中主人受到至少 2 点体力伤害时减免最多 300，至少承受 1 点。不对敌人伤害或弹幕残机生效。
+4. 成功行动后遇到 `EVENTCOMEND` 或 `EVENTTURNEND` 仅回 1 点；休息 `COM403` 改为回 6 点，不重复结算。购书、习得、法力、待结算恢复和护盾均随档恢复。
+
+**幻想乡之主**：[官方包](../../mods/official/snake.gensokyo-master/manifest.json)在 `native.option` 之外声明 `native.master`。`ModMaster.Install(ModHookPipeline pipeline)` 只在原生调试开启时提供掌控操作。新旧协议共用 `ModNativeAdapter.MasterSwitch()`；新版 `DEBUGGER` 协议不完整时不回退到旧 `DEBUGGERR`。可查看体力、气力和日期；调整自身战斗能力、已核实目标的好感、当日时刻（每次 10 分钟，不跨日）和天气编号（0–13）。时间与天气只改当前值，不补跑事件。不能以 `AgentMode.Developer` 代替玩家的原生调试授权，反之亦然。
+
+**验证边界**：离线定向测试覆盖处理器、组合、真实 VM 退栈和夹具事务。实际玩家菜单、不同底包的战斗分支、真实存档往返仍需单独实机验收。未登记其他扩展的新增机制，也未开放第三方可执行插件。

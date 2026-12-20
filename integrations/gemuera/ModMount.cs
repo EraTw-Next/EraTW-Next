@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Security.Cryptography;
 
 namespace EraTW.Next.GEmuera;
 
@@ -15,6 +16,8 @@ internal sealed class ModMount
     internal ImmutableArray<ModDiagnostic> Diagnostics { get; }
     private readonly Dictionary<ModManifest, string> images = new();
     private readonly Dictionary<ModManifest, ModDataTable> tables = new();
+    private readonly Dictionary<ModManifest, string> bindings = new();
+    internal string TableBinding(ModManifest mod) => bindings[mod];
     internal ModDataTable? Table(ModManifest mod) => tables.GetValueOrDefault(mod);
     internal string? ImagePath(ModManifest mod) => images.GetValueOrDefault(mod);
 
@@ -93,7 +96,13 @@ internal sealed class ModMount
                         if (data.Length is < 1 or > 262144) throw new InvalidDataException("Invalid table length");
                         byte[] payload = new byte[data.Length];
                         data.ReadExactly(payload);
-                        tables.Add(mod, ModDataTable.Parse(Path.GetExtension(picture), payload));
+                        var table = ModDataTable.Parse(Path.GetExtension(picture), payload);
+                        if (mod.Id == ModMagic.Id)
+                        {
+                            if (!ModMagic.ValidTable(table)) throw new InvalidDataException("独立魔法表的字段或取值不合法。");
+                            bindings.Add(mod, mod.Version + ":1:" + Convert.ToHexString(SHA256.HashData(payload)));
+                        }
+                        tables.Add(mod, table);
                     }
                     else if (picture is not null)
                     {

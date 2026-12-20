@@ -36,6 +36,16 @@ public partial class NextWorkbench
     {
         if (_mountedMods is null || !_mountedMods.Ordered.Contains(mod)) return new("底包不可用", "请检查清单和依赖。", []);
         if (mod.Target is not null) return ModBackground(mod);
+        if (mod.Official && mod.Id == ModMagic.Id)
+        {
+            if (NextBridge.Observe() is not { } wait || !ModNativeAdapter.SameWait(_shown, wait) ||
+                ModHost.Display(wait) is not { } panel) return new("等待安全点", "请在原生行动或商店主菜单打开。", []);
+            if (panel.Metrics.Any(m => m.Owner == mod.Id && m.Id == "mp"))
+                return new("已启用", "Next 双术 · 先购书再学习；习得与护盾随当前存档保存。", []);
+            return panel.Commands.Any(c => c.Owner == mod.Id && c.Id == "enable")
+                ? new("未启用", "独立于魔法 233。仅当前档启用，启用后请另存新槽。", [])
+                : new("不可用", "宿主未注册此规则或本局写入已熔断。", []);
+        }
         if (mod.TablePath is not null && _mountedMods.Table(mod) is { } table)
             return new("已加载", $"只读数据表 · {table.Keys.Count()} 行", []);
         var observed = NextBridge.Observe();

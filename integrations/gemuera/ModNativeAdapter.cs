@@ -59,21 +59,13 @@ internal static class ModNativeAdapter
         {
             if (!ReferenceEquals(console, GlobalStatic.Console) || !console.NextAccepts(frame.RequestId) ||
                 GlobalStatic.Process?.State is null || NativeKojo.ContentEpoch != frame.ContentEpoch) return;
-            if (!frame.AtBuiltInTitle && frame.FunctionName != "SYSTEM_TITLE" && NativeN01CheckpointIdentity.Loaded() &&
-                Menu.All(name => Label(name) is not null))
+            if (!frame.AtBuiltInTitle && frame.FunctionName != "SYSTEM_TITLE" && TryMenu(out bool modern))
             {
-                // Detect registration before validation: a broken new installation is never v17.
-                var table = Variable("DLC_Toggle");
-                bool modern = table is not null || Registered("UPDATE_DLC_TOGGLE") || Registered("SHOW_SHOP_BODY") ||
-                    Options.Any(o => Registered(o.Entry)) || Variable("IFDr") is not null || Variable("DEBUGGER") is not null;
-                if (Label("GETINFO_DLC") is not null && (!modern || UpdatedMenu(table)))
+                var route = Route(frame, modern);
+                foreach (var option in Options)
                 {
-                    var route = Route(frame, modern);
-                    foreach (var option in Options)
-                    {
-                        try { values[option.Adapter] = Probe(option, frame, modern, route); }
-                        catch (Exception) { values[option.Adapter] = new("状态未验证", "当前原生变量无法安全读取。", []); }
-                    }
+                    try { values[option.Adapter] = Probe(option, frame, modern, route); }
+                    catch (Exception) { values[option.Adapter] = new("状态未验证", "当前原生变量无法安全读取。", []); }
                 }
             }
         }
@@ -98,8 +90,21 @@ internal static class ModNativeAdapter
         Label("SHOW_SHOP_BODY") is not null && Label("HTML_PRINTBUTTONC") is not null &&
         Label("PT01") is not null && Label("COLORMESSAGE") is not null;
 
-    private static Reading Probe(Option option, NativeFrame frame, bool modern,
-        (bool Verified, bool Shop, long? Branch, string? Caller) route)
+    private static bool TryMenu(out bool modern)
+    {
+        modern = false;
+        if (!NativeN01CheckpointIdentity.Loaded() || !Menu.All(name => Label(name) is not null)) return false;
+        // Detect registration before validation: a broken new installation is never v17.
+        var table = Variable("DLC_Toggle");
+        modern = table is not null || Registered("UPDATE_DLC_TOGGLE") || Registered("SHOW_SHOP_BODY") ||
+            Options.Any(o => Registered(o.Entry)) || Variable("IFDr") is not null || Variable("DEBUGGER") is not null;
+        return Label("GETINFO_DLC") is not null && (!modern || UpdatedMenu(table));
+    }
+
+    internal static long? MasterSwitch() => NextBridge.IsOwnerThread && TryMenu(out bool modern)
+        ? OptionValue(Options.Single(o => o.Adapter == ModMaster.Id), modern) : null;
+
+    private static long? OptionValue(Option option, bool modern)
     {
         string variable = (modern, option.Number) switch
         {
@@ -117,9 +122,17 @@ internal static class ModNativeAdapter
             IsArray1D: true, IsPrivate: false, IsGlobal: false, IsLocal: false, IsCharacterData: false,
             IsCalc: false, IsConst: false, IsReference: false, IsForbid: false } cell || cell.GetLength(0) != size ||
             !required.All(name => Label(name) is not null))
-            return new("底包不可用", "缺少已链接的功能入口或原生存档变量。", []);
+            return null;
         cell.CheckElement([0]);
-        return Describe(option, cell.GetIntValue(null, [0]), frame, route.Branch, route.Shop, Config.MaxShopItem,
+        return cell.GetIntValue(null, [0]);
+    }
+
+    private static Reading Probe(Option option, NativeFrame frame, bool modern,
+        (bool Verified, bool Shop, long? Branch, string? Caller) route)
+    {
+        if (OptionValue(option, modern) is not long value)
+            return new("底包不可用", "缺少已链接的功能入口或原生存档变量。", []);
+        return Describe(option, value, frame, route.Branch, route.Shop, Config.MaxShopItem,
             modern, route.Caller, origin => route.Verified && Label(origin.Function)?.Position.Filename == origin.File);
     }
 

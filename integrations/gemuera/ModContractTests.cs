@@ -76,12 +76,41 @@ internal static class ModContractTests
         return "MOD_BINDING PASS: journal roundtrip, displayed reference, stale/source/duplicate rejected";
     }
 
+    private static void Require(bool ok, string name)
+    {
+        if (!ok) throw new InvalidOperationException(name);
+    }
+
+    internal static ModMount CheckOfficial(string officialRoot)
+    {
+        // Official packages: only the mounted folder is trusted; ids come from the real manifests.
+        var mount = new ModMount(officialRoot, null, _ => false);
+        Require(mount.Diagnostics.IsEmpty, "official mount emitted diagnostics: " +
+            string.Join("; ", mount.Diagnostics.Select(d => d.Id + "/" + d.Code + "/" + d.Detail)));
+        string[] officialIds = ["snake.auto-sweep", "snake.gensokyo-master", "snake.magic-233",
+            "snake.magic-system", "snake.medicine", "snake.self-pregnancy"];
+        Require(mount.Ordered.Select(mod => mod.Id).SequenceEqual(officialIds), "official ids or ordinal order changed");
+        foreach (var mod in mount.Ordered)
+        {
+            if (mod.Id == ModMagic.Id)
+            {
+                Require(mod.Official && mod.Kind == "native_module" && mod.SaveBinding == "required" &&
+                    mod.Capabilities is ["native.magic"] && mod.Adapter is null && mod.TablePath == "spells.json" &&
+                    mount.Table(mod) is { } table && ModMagic.ValidTable(table), "invalid magic package");
+                continue;
+            }
+            Require(mod.Official && mod.Kind == "native_adapter" && mod.SaveBinding == "native" &&
+                (mod.Id == ModMaster.Id ? mod.Capabilities is ["native.option", "native.master"] :
+                    mod.Capabilities is ["native.option"]) && mod.Adapter == mod.Id && mod.Target is null &&
+                mod.ResourcePath is null && mount.ImagePath(mod) is null &&
+                mod.Requires.IsEmpty && mod.Conflicts.IsEmpty && mod.LoadAfter.IsEmpty,
+                "official native binding is incomplete: " + mod.Id);
+        }
+        return mount;
+    }
+
     public static string Run(string officialRoot)
     {
-        static void Require(bool ok, string name)
-        {
-            if (!ok) throw new InvalidOperationException(name);
-        }
         static void Throws(Action action, string name)
         {
             try { action(); }
@@ -120,20 +149,7 @@ internal static class ModContractTests
             .Any(property => property.Name.Contains("Permit", StringComparison.OrdinalIgnoreCase) ||
                 property.PropertyType == typeof(NativeAgentPermit));
 
-        // Official packages: only the mounted folder is trusted; ids come from the real manifests.
-        var mount = new ModMount(officialRoot, null, _ => false);
-        Require(mount.Diagnostics.IsEmpty, "official mount emitted diagnostics: " +
-            string.Join("; ", mount.Diagnostics.Select(d => d.Id + "/" + d.Code + "/" + d.Detail)));
-        string[] officialIds = ["snake.auto-sweep", "snake.gensokyo-master", "snake.magic-233",
-            "snake.medicine", "snake.self-pregnancy"];
-        Require(mount.Ordered.Select(mod => mod.Id).SequenceEqual(officialIds), "official ids or ordinal order changed");
-        foreach (var mod in mount.Ordered)
-            Require(mod.Official && mod.Kind == "native_adapter" && mod.SaveBinding == "native" &&
-                mod.Capabilities is ["native.option"] && mod.Adapter == mod.Id && mod.Target is null &&
-                mod.ResourcePath is null && mount.ImagePath(mod) is null &&
-                mod.Requires.IsEmpty && mod.Conflicts.IsEmpty && mod.LoadAfter.IsEmpty,
-                "official native binding is incomplete: " + mod.Id);
-
+        var mount = CheckOfficial(officialRoot);
         // Manifest boundaries: self-claimed trust, traversal, required saves and privileged adapters.
         Throws(() => ModManifest.Parse(NativeJson("snake.auto-sweep", "snake.auto-sweep")),
             "community package claimed an official namespace");
@@ -253,7 +269,7 @@ internal static class ModContractTests
         Require(fused.Code == AgentCode.Failed && patch.Dialogue == "第一句" && patch.Baseline == 1,
             "the fuse did not stop the next patch");
 
-        return "MOD_CHECKS PASS: official mount 5 (ids/source/native/registration), manifest 4 rejects + background 1, " +
+        return "MOD_CHECKS PASS: official mount 6 (five native adapters and one magic module), manifest 4 rejects + background 1, " +
             "registry missing/cycle/conflict/order/slot, adapter 5 projections + 1 unprobed read, dialogue patch transaction";
     }
 }

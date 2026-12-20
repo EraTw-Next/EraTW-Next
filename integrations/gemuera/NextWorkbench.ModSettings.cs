@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -169,28 +170,9 @@ public partial class NextWorkbench
                 int current = ++generation;
                 ClearList();
                 Developer(current);
-                if (NextBridge.Observe() is { InputControl: { Owner: "player", Permit: null, Pending: false } } frame &&
-                    ModNativeAdapter.SameWait(_owner._shown, frame) && ModHost.Display(frame) is { } projection)
-                {
-                    foreach (var metric in projection.Metrics)
-                        Text(list, $"{metric.Label}  {metric.Value}", mint);
-                    var controls = new HFlowContainer();
-                    list.AddChild(controls);
-                    foreach (var choice in projection.Commands)
-                    {
-                        var key = ButtonFor(controls, choice.Label);
-                        key.Pressed += async () => {
-                            if (current != generation || !dialog.Visible || !_settings.IsVisibleInTree() ||
-                                !_owner.ScrollReady() || !ModNativeAdapter.SameWait(_owner._shown, frame)) return;
-                            key.Disabled = true;
-                            bool ok = await EmueraThread.instance.RequestMod(frame, choice);
-                            if (!GodotObject.IsInstanceValid(this) || _owner._closing || current != generation ||
-                                !GodotObject.IsInstanceValid(dialog) || !dialog.Visible) return;
-                            notice.Text = ok ? "已结算，请按当前画面刷新。" : "指令未执行：状态或权限已改变。";
-                            RefreshMods();
-                        };
-                    }
-                }
+                var frame = NextBridge.Observe();
+                var projection = frame is { InputControl: { Owner: "player", Permit: null, Pending: false } } &&
+                    ModNativeAdapter.SameWait(_owner._shown, frame) ? ModHost.Display(frame) : null;
                 if (mount.Ordered.IsEmpty) Text(list, "没有可用模组。请检查安装目录和清单后重新启动。", amber);
                 foreach (var mod in mount.Ordered)
                 {
@@ -211,9 +193,49 @@ public partial class NextWorkbench
                     var status = Text(badge, view.Status, active ? dark : off ? slate : amber);
                     status.AutowrapMode = TextServer.AutowrapMode.Off;
                     Text(row, $"{mod.Id}   ·   {mod.Version}   ·   " +
-                        (mod.SaveBinding == "native" ? "原生存档" : "仅表现，不绑定存档"), new Color("C4D8E7"), 15);
+                        (mod.SaveBinding switch { "native" => "原生存档", "required" => "启用后绑定存档", _ => "不绑定存档" }),
+                        new Color("C4D8E7"), 15);
                     Text(row, view.Hint, ink);
-                    if (mod.Adapter == "snake.gensokyo-master") Text(row, "仅玩家原生调试，不授权 AI。", amber);
+                    if (mod.Adapter == ModMaster.Id) Text(row, "仅玩家原生调试，不授权 AI。时刻与天气只调当前值，不补跑事件。", amber);
+                    if (projection != null && frame != null && mod.Official &&
+                        (mod.Id == ModMagic.Id || mod.Id == ModMaster.Id && active))
+                    {
+                        var target = frame.Region?.People.FirstOrDefault(p => p.IsTarget);
+                        bool Visible(string id) => !id.StartsWith(ModMaster.Affection, StringComparison.Ordinal) ||
+                            target is { Number: not null } && target.Fields.Any(f => f.Unit == "native-affection-unit" && f.Value is long);
+                        if (mod.Id == ModMaster.Id && Visible(ModMaster.Affection))
+                            Text(row, $"当前目标：{target!.Name}（编号 {target.Number}）", ink);
+                        foreach (var metric in projection.Metrics.Where(m => m.Owner == mod.Id && Visible(m.Id)))
+                            Text(row, $"{metric.Label}  {metric.Value}", mint);
+                        var controls = new HFlowContainer();
+                        row.AddChild(controls);
+                        Button? armed = null;
+                        string prior = "";
+                        foreach (var choice in projection.Commands.Where(c => c.Owner == mod.Id && Visible(c.Id)))
+                        {
+                            var key = ButtonFor(controls, choice.Label);
+                            key.Pressed += async () => {
+                                if (current != generation || !dialog.Visible || !_settings.IsVisibleInTree() ||
+                                    !_owner.ScrollReady() || !ModNativeAdapter.SameWait(_owner._shown, frame)) return;
+                                if (armed != key)
+                                {
+                                    if (armed != null) armed.Text = prior;
+                                    armed = key;
+                                    prior = choice.Label;
+                                    key.Text = "确认 · " + choice.Label;
+                                    notice.Text = choice.Id == "enable" ? "启用后新存档依赖此版本和法术表，请另存新槽。再次点击确认。" :
+                                        "再次点击同一项确认；刷新或关闭取消。";
+                                    return;
+                                }
+                                key.Disabled = true;
+                                bool ok = await EmueraThread.instance.RequestMod(frame, choice);
+                                if (!GodotObject.IsInstanceValid(this) || _owner._closing || current != generation ||
+                                    !GodotObject.IsInstanceValid(dialog) || !dialog.Visible) return;
+                                notice.Text = ok ? "已结算：" + choice.Label + "。如面板未更新，请刷新。" : "未执行：状态或权限变化，请刷新。";
+                                RefreshMods();
+                            };
+                        }
+                    }
                     if (view.Actions.IsEmpty) continue;
                     var buttons = new HFlowContainer();
                     row.AddChild(buttons);

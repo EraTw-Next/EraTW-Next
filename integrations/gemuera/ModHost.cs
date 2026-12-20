@@ -24,7 +24,7 @@ internal static partial class ModHost
     internal static void End()
     {
         try { After(ModPoint.Shutdown, "session"); }
-        finally { live = null; Volatile.Write(ref projection, null); }
+        finally { master = null; live = null; Volatile.Write(ref projection, null); }
     }
     internal static bool Has(ModPoint point) => live?.Has(point) == true;
     internal static ModSignal Before(ModPoint point, string key, long value = 0, string? text = null)
@@ -39,7 +39,8 @@ internal static partial class ModHost
     {
         var panel = live is not null && frame is { Ended: false, Error: null, RequestId: >= 0, TimeoutMs: <= 0,
             AtBuiltInTitle: false, TrialScrollInput: true, InputActor.Kind: "player", DecisionId.Length: > 0 }
-            && frame.FunctionName != "SYSTEM_TITLE" ? new Projection(frame, live.Describe()) : null;
+            && frame.FunctionName != "SYSTEM_TITLE" && frame.Region?.Status == "observed" && AtPlayerMenu()
+            ? new Projection(frame, live.Describe()) : null;
         Volatile.Write(ref projection, panel);
     }
     internal static ModPanel? Display(NativeFrame frame) => Volatile.Read(ref projection) is { } p &&

@@ -51,13 +51,13 @@ public sealed class ModManifest
         if (root.GetProperty("schema").GetRawText() != "1") throw new InvalidDataException("Expected schema 1.");
         Official = official;
         Id = Identifier(Text(root.GetProperty("id")));
-        if (official ? !Registered(Id) : Id.StartsWith("snake.", StringComparison.Ordinal))
+        if (official ? !Registered(Id) && Id != ModMagic.Id : Id.StartsWith("snake.", StringComparison.Ordinal))
             throw new InvalidDataException("Package ID does not match its trusted namespace.");
         Name = Text(root.GetProperty("name"));
         Version = VersionLabel(root.GetProperty("version"));
         Kind = Text(root.GetProperty("kind"));
         SaveBinding = Text(root.GetProperty("save_binding"));
-        if (SaveBinding == "required")
+        if (SaveBinding == "required" && Id != ModMagic.Id)
             throw new InvalidDataException("规则包须离线编译并用 --rule-profile 与 --approve-rules 明确选择；不可热挂载。");
 
         // Exact labels, not ranges. An absent load_after peer is not a dependency.
@@ -76,7 +76,16 @@ public sealed class ModManifest
             throw new InvalidDataException("Official ordering cannot depend on community packages.");
 
         var entry = root.GetProperty("entry");
-        if (Kind == "native_adapter" && SaveBinding == "native" && Capabilities is ["native.option"])
+        if (Id == ModMagic.Id)
+        {
+            Fields(entry, "path");
+            if (!official || Kind != "native_module" || SaveBinding != "required" ||
+                Capabilities is not ["native.magic"] || Text(entry.GetProperty("path")) != "spells.json")
+                throw new InvalidDataException("Invalid official magic module.");
+            TablePath = "spells.json";
+        }
+        else if (Kind == "native_adapter" && SaveBinding == "native" && (Capabilities is ["native.option"] ||
+            official && Id == ModMaster.Id && Capabilities is ["native.option", "native.master"]))
         {
             Fields(entry, "adapter");
             Adapter = Text(entry.GetProperty("adapter"));

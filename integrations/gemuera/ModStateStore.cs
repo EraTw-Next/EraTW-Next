@@ -33,36 +33,58 @@ internal sealed class ModStateStore
         if (key.Length is < 1 or > 80 || key.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')))
             throw new InvalidDataException("Invalid mod state key");
     }
+    // An installed opt-in module is not a save dependency until the player activates it.
+    // An existing row is always mandatory: it cannot be ignored by a host lacking the module.
+    private readonly Dictionary<string, Func<IReadOnlyDictionary<string,long>,bool>> optIn = new(StringComparer.Ordinal);
+    internal void BindOnUse(string id, Func<IReadOnlyDictionary<string,long>,bool> validate)
+    {
+        if (!required.ContainsKey(id)) throw new InvalidOperationException("Unregistered persistent module");
+        optIn.Add(id, validate);
+    }
     internal byte[]? Capture()
     {
         if (required.Count == 0) return null;
-        return JsonSerializer.SerializeToUtf8Bytes(required.Select(pair => new Slot(pair.Key, pair.Value,
-            slots[pair.Key].ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal))).ToArray());
+        var rows = new List<Slot>();
+        foreach (var (id, version) in required)
+        {
+            var values = slots[id];
+            if (optIn.TryGetValue(id, out var validate))
+            {
+                if (values.IsEmpty) continue;
+                if (!validate(values)) throw new InvalidDataException("Invalid active module state");
+            }
+            rows.Add(new(id, version, values.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal)));
+        }
+        return rows.Count == 0 ? null : JsonSerializer.SerializeToUtf8Bytes(rows);
     }
     internal Action Prepare(byte[]? bytes)
     {
-        if ((bytes is null) != (required.Count == 0)) throw new InvalidDataException("Required mod set changed");
         var fresh = slots.Keys.ToDictionary(k => k, _ => Empty, StringComparer.Ordinal);
+        Slot[] data = [];
         if (bytes is not null)
         {
             if (bytes.Length is 0 or > 1048576) throw new InvalidDataException("Mod state size");
             try
             {
-                var data = JsonSerializer.Deserialize<Slot[]>(bytes);
-                if (data is null || data.Length != required.Count || !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(data)))
+                data = JsonSerializer.Deserialize<Slot[]>(bytes) ?? throw new InvalidDataException("Missing slot list");
+                if (data.Length == 0 || data.Length > required.Count || !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(data)))
                     throw new InvalidDataException("Ambiguous mod snapshot");
-                int i = 0;
-                foreach (var (id, version) in required)
-                {
-                    var slot = data[i++];
-                    if (slot is null || slot.Id != id || slot.Version != version || slot.Values is not { Count: <= 256 })
-                        throw new InvalidDataException("Required mod ID, order or version changed");
-                    foreach (var key in slot.Values.Keys) CheckKey(key);
-                    fresh[id] = slot.Values.ToImmutableDictionary(StringComparer.Ordinal);
-                }
             }
             catch (JsonException ex) { throw new InvalidDataException("Corrupt mod state", ex); }
         }
+        int i = 0;
+        foreach (var (id, version) in required)
+        {
+            var slot = i < data.Length ? data[i] : null;
+            if (optIn.TryGetValue(id, out var validate) && slot?.Id != id) continue;
+            if (slot is null || slot.Id != id || slot.Version != version || slot.Values is not { Count: <= 256 } ||
+                validate != null && !validate(slot.Values))
+                throw new InvalidDataException("Required mod, order, version or state changed");
+            foreach (var key in slot.Values.Keys) CheckKey(key);
+            fresh[id] = slot.Values.ToImmutableDictionary(StringComparer.Ordinal);
+            ++i;
+        }
+        if (i != data.Length) throw new InvalidDataException("Unknown required mod");
         return () => slots = fresh;
     }
 

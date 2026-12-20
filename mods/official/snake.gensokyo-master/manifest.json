@@ -1,1 +1,1 @@
-{"schema":1,"id":"snake.gensokyo-master","name":"幻想乡之主","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.gensokyo-master"}}
+{"schema":1,"id":"snake.gensokyo-master","name":"幻想乡之主","version":"1.1.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option","native.master"],"entry":{"adapter":"snake.gensokyo-master"}}

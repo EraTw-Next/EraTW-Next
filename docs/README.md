@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | 为什么做、分几阶段 | [项目章程](PROJECT_CHARTER.md) · [路线图](ROADMAP.md) | [产品术语](product/CONTEXT.md) · [早期继承关系](product/BASELINE.md) |
 | 谁推进游戏状态 | [运行架构](product/RUNTIME.md) · [玩法与贯通样板](product/GAMEPLAY.md) | [兼容边界](ARCHITECTURE.md) · [接口草案](CONTRACTS.md) · [ADR 0001 提案](decisions/0001-compatibility-first.md) |
-| 怎样开发原生 Mod | [ADR 004：开发规范与清单示例](adr/004-native-mod-hooks.md) | [离线规则组合](adr/003-rule-profiles.md) · 通用钩子尚在设计中 |
+| 怎样开发原生 Mod | [ADR 004：开发规范与清单示例](adr/004-native-mod-hooks.md) | [离线规则组合](adr/003-rule-profiles.md) · 宿主内部钩子与官方模块 |
 | 怎样写口上与维护作品 | [工作台与包](product/CREATION.md) · [跨日事件与编译边界](product/NARRATIVE.md) | [编辑器细节](EDITOR_DESIGN.md) · [T03 复用探针](reports/T03_KOJO_PROBE.md) |
 | 如何呈现、何时允许 AI | [客户端与音画](product/CLIENT.md) · [AI 权限、记忆和渲染](product/AI.md) | [分支案例和反例](product/CANDIDATES.md) |
 
