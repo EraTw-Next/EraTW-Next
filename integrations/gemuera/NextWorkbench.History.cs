@@ -391,6 +391,30 @@ public partial class NextWorkbench
                 DisplayInvocation(menu)?.Entry is { File: "N01-415.ir39", Function: "SHOW_SHOP", Line: 8 } &&
                 ScrollView.ShopMenu(frame) && NativeRegion.Resolve(site)?.Revision == HistoryPacket;
 
+        // The live projection skips separator-only rows even inside a report.
+        if (row.Raw.Length > 8 && row.Raw.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch)))
+            return false;
+        bool bound = _historyAction is { } recorded && frame.Region?.Action is { } current &&
+            recorded.Request == current.RequestId && recorded.Source == current.Source;
+        // A real ASK_M has no automatic display step. Only the roll and its
+        // result immediately before this question belong to the battle log.
+        if (frame is { SourceFile: "N01-215.ir39", FunctionName: "ASK_M", SourceLine: 74,
+                InputType: "IntValue" or "IntButton", Choices.IsDefaultOrEmpty: false,
+                Receipt: { Value: "", SubmittedAt: { File: "N01-1015.ir39", Function: "DANMAKU_BATTLE", Line: 299 } } })
+        {
+            if (!bound || _historyAction is not { Invocation: long commandId,
+                    Source: { File: "N01-1005.ir39", Function: "COM480", Line: 5 } } battleAction ||
+                shape.CommandRequest is long request && request != battleAction.Request ||
+                _historyInvocation is not { ParentId: long battle,
+                    Entry: { File: "N01-215.ir39", Function: "ASK_M", Line: 56 } } prompt ||
+                DisplayInvocation(battle) is not { ParentId: long owner,
+                    Entry: { File: "N01-1015.ir39", Function: "DANMAKU_BATTLE", Line: 89 } } ||
+                owner != commandId || NativeRegion.Resolve(site)?.Revision != HistoryPacket) return false;
+            return (id == battle && site.Line is 315 or 316) ||
+                writer.ParentId == battle && id < prompt.Id &&
+                definition is { File: "N01-1015.ir39", Function: "DICE_PRINT", Line: 565 } && site.Line == 609;
+        }
+
         if (_reviewedDisplayStep is not { } step || !ReferenceEquals(step.Frame, frame) ||
             sequence == step.EchoSequence || _displayEvidenceState?.PresentationCall is not
                 { Id: var wait, Barrier: { } fence } || fence.Request != frame.RequestId ||
@@ -398,11 +422,12 @@ public partial class NextWorkbench
 
         // A reviewed wait may contain several producers. Keep only the report
         // writer and its proved companion prints, never the entire interval.
-        // The live projection skips separator-only rows even inside a report.
-        if (row.Raw.Length > 8 && row.Raw.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch)))
-            return false;
-        bool bound = _historyAction is { } recorded && frame.Region?.Action is { } current &&
-            recorded.Request == current.RequestId && recorded.Source == current.Source;
+        // The live screen has coordinates, not NativeEvents. Snapshot only
+        // the same session and sequence membership as Step.IsBattleOutput.
+        if (step.Phase == HistoryPhase.Battle)
+            return bound && _displayEvidenceState?.SessionId == frame.SessionId &&
+                step.BattleRows?.Contains(sequence) == true &&
+                (shape.CommandRequest is null || shape.CommandRequest == _historyAction?.Request);
         if (step.Phase == HistoryPhase.Settlement)
         {
             // The engine seals SOURCE_CHECK before switching to SHOW_STATUS.
@@ -514,7 +539,7 @@ public partial class NextWorkbench
             // The reviewed battle entry can also be a native integer button.
             // Require the same local choice and receipt checks as a typed command.
             bool buttonRoll = before.InputType == "IntButton" &&
-                _owner._reviewedDisplayStep is { Phase: HistoryPhase.Dice, EchoSequence: >= 0 } roll &&
+                _owner._reviewedDisplayStep is { Phase: HistoryPhase.Dice or HistoryPhase.Battle, EchoSequence: >= 0 } roll &&
                 ReferenceEquals(roll.Previous, before) && ReferenceEquals(roll.Frame, after) &&
                 _owner._answeredSequence == roll.EchoSequence;
             if (_owner._submittedRevision != before.Revision ||
