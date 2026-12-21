@@ -13,7 +13,6 @@ public partial class NextWorkbench
     private sealed partial class ScrollView
     {
         private AgentSettings _agentSettings = new();
-        private string _agentDefaultAddon = "";
         private AgentMode _agentRestoreMode = AgentMode.TextOnly;
         private AgentPlacement _agentRestorePlacement = AgentPlacement.Suffix;
         private bool _agentPendingDeveloper, _agentBusy;
@@ -22,7 +21,7 @@ public partial class NextWorkbench
         private TextEdit _agentText = null!;
         private LineEdit _agentWriteValue = null!, _agentPatchBaseline = null!, _agentPatchText = null!;
         private Label _agentTierCaption = null!, _agentDevState = null!, _agentRisk = null!;
-        private Label _agentSource = null!, _agentPath = null!, _agentStatus = null!, _agentDiagnostic = null!;
+        private Label _agentSource = null!, _agentStatus = null!, _agentDiagnostic = null!;
         private Button _agentTierText = null!, _agentTierDirector = null!, _agentTierDeveloper = null!;
         private Button _agentPrefix = null!, _agentSuffix = null!;
         private readonly List<Button> _agentDebugKeys = [];
@@ -36,7 +35,6 @@ public partial class NextWorkbench
         private void BuildAgentSettings()
         {
             string settingPath = Godot.ProjectSettings.GlobalizePath(PlayerSettingPath("agent_settings.json"));
-            string addonPath = Godot.ProjectSettings.GlobalizePath(PlayerSettingPath(AgentPrompt.DefaultAddonFile));
             _agentSettings = new AgentSettings();
             if (System.IO.File.Exists(settingPath))
             {
@@ -80,16 +78,6 @@ public partial class NextWorkbench
             _agentRestorePlacement = _agentSettings.Placement;
             SetAgentConsent(_agentSettings.Mode, false);
 
-            // Read-only fallback text; a missing file stays empty and is never created here.
-            _agentDefaultAddon = "";
-            try
-            {
-                if (System.IO.File.Exists(addonPath)) _agentDefaultAddon = System.IO.File.ReadAllText(addonPath);
-            }
-            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
-            {
-                _agentDefaultAddon = "";
-            }
             _agentDialog = new AcceptDialog
             {
                 Name = "AgentSettingsDialog", Title = "Agent 设置", OkButtonText = "保存",
@@ -170,7 +158,7 @@ public partial class NextWorkbench
             {
                 Name = "AgentAddonText", WrapMode = TextEdit.LineWrappingMode.Boundary,
                 CustomMinimumSize = new Vector2(0, 132), SizeFlagsVertical = SizeFlags.ExpandFill,
-                PlaceholderText = "留空保存后回退默认模板或空占位；这里不会复制模板正文。"
+                PlaceholderText = "留空保存后恢复内置说明；自定义内容只替换说明，不改变工具权限。"
             };
             _agentText.AddThemeFontOverride("font", _song);
             _agentText.AddThemeFontSizeOverride("font_size", 18);
@@ -185,12 +173,12 @@ public partial class NextWorkbench
             {
                 _agentText.Text = "";
                 _agentStatus.Text = "已清空输入；保存后回退" +
-                    (string.IsNullOrWhiteSpace(_agentDefaultAddon) ? "空占位。" : "默认模板。") + "不复制模板正文。";
+                    (string.IsNullOrWhiteSpace(AgentPrompt.DefaultAddon) ? "空占位。" : "默认模板。") + "不复制模板正文。";
                 _agentStatus.AddThemeColorOverride("font_color", AgentBlue);
                 RefreshAgentSettings();
             });
 
-            _agentPath = AgentNote(body, "默认模板查找路径（只读，缺失为空）：" + addonPath, 16, AgentGray, 40);
+            AgentNote(body, "内置说明放在系统提示词开头；前置／后置仅用于自定义内容。", 16, AgentGray, 40);
             _agentStatus = AgentNote(body, "尚未保存修改。", 17, AgentGray, 40);
 
             _agentDebug = new VBoxContainer { Name = "AgentDeveloperConsole", Visible = false };
@@ -404,7 +392,7 @@ public partial class NextWorkbench
         {
             AgentMode effective = _frame is { } frame ? CurrentAgentPolicy(frame).EffectiveMode : AgentMode.TextOnly;
             bool custom = !string.IsNullOrWhiteSpace(_agentSettings.Addon);
-            bool fallback = !string.IsNullOrWhiteSpace(_agentDefaultAddon);
+            bool fallback = !string.IsNullOrWhiteSpace(AgentPrompt.DefaultAddon);
             void Paint(Button button, Color color)
             {
                 button.AddThemeColorOverride("font_color", color);

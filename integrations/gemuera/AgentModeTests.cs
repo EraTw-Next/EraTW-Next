@@ -38,7 +38,7 @@ internal static class AgentModeTests
         Require(AgentPrompt.Compose(system, "玩家\n自定义", "默认", AgentPlacement.Prefix) == "玩家\n自定义\n" + system, "custom prefix");
         Require(AgentPrompt.Compose(system, "玩家", "默认", AgentPlacement.Suffix) == system + "\n玩家", "custom suffix");
         Require(AgentPrompt.Compose(system, " ", "默认", AgentPlacement.Prefix) == "默认\n" + system, "default prefix");
-        Require(AgentPrompt.Compose(system, null, "默认", AgentPlacement.Suffix) == system + "\n默认", "default suffix");
+        Require(AgentPrompt.Compose(system, null, "默认", AgentPlacement.Suffix) == "默认\n" + system, "default stays first with suffix preference");
         Require(AgentPrompt.Compose(system, "", null, AgentPlacement.Suffix) == system, "empty template");
 
         var flags = new SparseArray<long> { Length = 3 };

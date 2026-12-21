@@ -135,7 +135,7 @@ public partial class NextWorkbench
                 system += "。id和baseline均为字符串，未列出的操作不可用。";
             }
             if (_agentFeedback.TryGetValue(channel, out var code)) system += "\n上次同类请求状态：" + code;
-            return AgentPrompt.Compose(system, _agentSettings.Addon, _agentDefaultAddon, _agentSettings.Placement);
+            return AgentPrompt.Compose(system, _agentSettings.Addon, AgentPrompt.DefaultAddon, _agentSettings.Placement);
         }
 
         private static bool AgentVmSupports(AgentVmScope scope, AgentCommand command) =>

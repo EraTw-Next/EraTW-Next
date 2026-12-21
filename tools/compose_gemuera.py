@@ -417,6 +417,16 @@ def patch_n01(path: str, text: str) -> str:
     return text
 
 
+def agent_prompt_source(markdown: Path) -> bytes:
+    # Compile the shipped role into the host so runtime never reads a mutable default file.
+    literal = json.dumps(markdown.read_text(encoding="utf-8-sig").strip())
+    return (
+        "namespace EraTW.Next.GEmuera;\n"
+        "internal static partial class AgentPrompt { "
+        f"internal const string DefaultAddon = {literal}; }}\n"
+    ).encode("utf-8")
+
+
 def compose(upstream: Path, own: Path) -> None:
     if __package__:
         from .mod_vm_hooks import EXTRA_PATHS, patch_mod_vm
@@ -537,6 +547,9 @@ def compose(upstream: Path, own: Path) -> None:
         if not file.is_file():
             continue
         relative = file.relative_to(overlay).as_posix()
+        if relative == "agent.md":
+            desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(file)
+            continue
         data = file.read_bytes()
         if relative.startswith("fixture/"):
             data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
