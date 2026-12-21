@@ -163,6 +163,13 @@ def migrate(game: Path, base_pack: Path, data_root: Path, generation: str, outpu
         raise ValueError('Use ordinary recovery for the same combination')
     with launch._locked_store(store):
         slots = launch._generation_slots(source, generation)
+        # ModStateStore.Pack writes this marker at both ends of a bound slot.
+        # Persistent official module versions include the active pack digest,
+        # so opaque bytes cannot be migrated across rule profiles. Reject a
+        # damaged one-sided marker too, before creating a destination.
+        magic = b'ETNMOD01'
+        if any(raw.startswith(magic) or raw.endswith(magic) for raw in slots.values()):
+            raise ValueError('Pack-bound Mod save cannot migrate between rule profiles; use its original profile')
         new_id = launch._generation(target, slots)
         launch._require_space(output.parent, sum(map(len, slots.values())) + 64)
         with TemporaryDirectory(dir=output.parent) as folder:

@@ -132,6 +132,22 @@ class RuleProfileTests(unittest.TestCase):
             self.export(latest, self.approval)
         self.assertEqual(launch._restore(copy.vault), {'save00.sav': b'first'})
 
+    def test_pack_bound_mod_save_cannot_migrate(self):
+        # Match ModStateStore.Pack: prefix, native slot, module payload,
+        # little-endian payload length, digest, suffix.
+        magic = b'ETNMOD01'
+        payload = json.dumps([dict(Id='demo.mod', Version='1:1:' + self.base_id, Values={})],
+                             separators=(',', ':')).encode()
+        marked = magic + b'native' + payload + len(payload).to_bytes(4, 'little')
+        for raw in (marked + sha256(marked).digest() + magic, magic + b'damaged', b'damaged' + magic):
+            with self.subTest(raw=raw):
+                generation = self.save(raw)
+                with self.assertRaisesRegex(ValueError, 'Pack-bound Mod save'):
+                    self.export(generation, self.approval)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(launch._restore(self.vault), {'save00.sav': raw})
+                self.assertEqual((self.vault / 'current').read_text(encoding='ascii'), generation)
+
     def test_even_repinned_changed_storage_is_not_migratable(self):
         generation = self.save(b'keep')
         packet = json.loads(self.merged)

@@ -25,7 +25,7 @@ PRINTL Garden started
 
 在 `tools/run_mounted_trial.py` 原命令后同时提供 `--rule-profile`（组合目录）和 `--approve-rules`（来自独立可信构建的收据 ID）。可与 `--check`、`--list-recovery`、`--recover` 搭配。收据是组合身份，不是作者签名。启动前重核底包、组合内容和原有 CSV，使用独立副本；不提供两个参数即回到底包。切换只在启动时发生，不替换安装文件。
 
-`python -B -m tools.n01.rule_profile migrate` 只允许将指定的原生代复制到全新的玩家目录：`--game`（含 CSV 的目录）、`--base`、`--data-root`、`--generation`、`--output` 和两端 `--from-id`、`--to-id`。规则端还要指定 `--from-profile` 或 `--to-profile`；无组合的一端用基包摘要。两端须为同一基包、相同实际表及相同持久化布局。数据仍是不透明原生槽，导出不是实机读档证明。不同布局、损坏代、已有目标、等待点档和中断会话不自动迁移。停用或回退时重新选择原组合及其原数据目录，绝不重写原槽。
+`python -B -m tools.n01.rule_profile migrate` 只允许将指定的原生代复制到全新的玩家目录：`--game`（含 CSV 的目录）、`--base`、`--data-root`、`--generation`、`--output` 和两端 `--from-id`、`--to-id`。规则端还要指定 `--from-profile` 或 `--to-profile`；无组合的一端用基包摘要。两端须为同一基包、相同实际表及相同持久化布局。数据仍是不透明原生槽，导出不是实机读档证明。不同布局、损坏代、已有目标、等待点档和中断会话不自动迁移。包含 `ETNMOD01` 头或尾标记的持久 Mod 槽（包括单边损坏标记）禁止跨规则包复制：模块版本绑定运行包摘要，当前没有经过验证的模块状态迁移器。停用或回退时重新选择原组合及其原数据目录，绝不重写原槽。
 
 ## 内置修复：反击行动过滤
 
