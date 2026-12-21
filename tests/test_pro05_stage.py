@@ -63,6 +63,8 @@ class StageTests(unittest.TestCase):
                 data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
             self.put("project", "Next/" + rel, data)
         self.put("project", "Next/fixture/resources/probe.png", s.fixture_image())
+        self.put("project", "Next/AgentPrompt.Default.g.cs",
+                 s.agent_prompt_source(s.ROOT / "integrations/gemuera/agent.md"))
         self.put("project", "project.godot",
                  b'[application]\nconfig/name="Original structural test"\n[dotnet]\nproject/assembly_name="gemuera-c#"\n')
         managed = {p.relative_to(project).as_posix(): s.digest(p)
@@ -359,6 +361,7 @@ exit $code
 
     def test_generated_original_import_sidecars_are_retained_not_new_scripts(self):
         self.put("project", "Next/NextWorkbench.cs.uid", b"uid://originaltest123\n")
+        self.put("project", "Next/AgentPrompt.Default.g.cs.uid", b"uid://agentprompt123\n")
         self.put("project", "Next/fixture/resources/probe.png.import",
                  b'[remap]\nimporter="texture"\npath="res://.godot/imported/probe.ctex"\n'
                  b'[deps]\nsource_file="res://Next/fixture/resources/probe.png"\n')
@@ -380,6 +383,15 @@ exit $code
         self.put("project", "Next/NextWorkbench.cs.uid", b"not a Godot UID")
         self.approve()
         self.assert_code(self.run_stage(), 2, "overlay-mismatch")
+
+    def test_generated_agent_prompt_must_match_repository_guide(self):
+        name = "Next/AgentPrompt.Default.g.cs"
+        self.put("project", name, b"// stale generated prompt")
+        self.approve()
+        report = self.run_stage()
+        self.assert_code(report, 2, "overlay-mismatch")
+        mismatch = next(item for item in report["errors"] if item["code"] == "overlay-mismatch")
+        self.assertIn(name, mismatch["changed"])
 
     def test_original_asset_imports_and_declared_translation_are_retained(self):
         # The fixed Godot importer also emits texture sidecars for managed JPEGs.
