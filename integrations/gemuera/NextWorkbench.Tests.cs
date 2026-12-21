@@ -324,19 +324,13 @@ public partial class NextWorkbench
         AssertNative(stage is { Visible: false }, "Unbound person inherited the previous portrait.");
         Activate(roster.Entry("keeper"));
         AssertNative(stage is { Visible: true }, "Returning to the bound person did not restore the portrait.");
-        Activate(Named("WorldOriginal"));
-        AssertNative(_native.IsVisibleInTree() && _native.HasFocus(), "Original VM surface was not reachable.");
-        Activate(Named("InlineNativeToggle"));
         AssertNative(Page("WorldPeopleView").IsVisibleInTree() && !_native.IsVisibleInTree() &&
-            roster.InspectedId == "keeper" && Named("WorldOriginal").HasFocus(),
-            "Manual native fallback did not resume the originating people page.");
+            roster.InspectedId == "keeper", "The modern people page did not retain its inspected person.");
         Activate(Named("WorldBack"));
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldPeople").HasFocus(),
             "Return from people did not restore the map and focus.");
-        Activate(Named("WorldOriginal"));
-        Activate(Named("InlineNativeToggle"));
-        AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldOriginal").HasFocus(),
-            "Manual native fallback did not resume the atlas at the original entry.");
+        AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_native.IsVisibleInTree(),
+            "The modern atlas was not available.");
         Activate(Named("WorldBack"));
         AssertNative(_modern.IsVisibleInTree(), "Returning to reading hid the story.");
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -344,35 +338,10 @@ public partial class NextWorkbench
         AssertNative(current?.SessionId == frame.SessionId && current.RequestId == frame.RequestId &&
             current.Receipt == frame.Receipt && ReferenceEquals(journal, NextBridge.Journal),
             "Read-only navigation consumed or replaced the native request.");
-        // Exercise the real existing INPUTMOUSEKEY fixture through the
-        // manual return route, separate from the no-submit checks above.
-        Activate(Named("WorldOpen"));
-        Activate(Named("WorldPeople"));
-        Activate(roster.Entry("keeper"));
-        Activate(Named("WorldOriginal"));
-        EmueraThread.instance.Input("83", true);
-        var pending = await WaitFor(f => f.InputType == "PrimitiveMouseKey" && f.RequiresLegacy);
-        await WaitForPresentationAsync(pending);
-        AssertNative(pending.SessionId == frame.SessionId && Named("InlineNativeToggle").Disabled &&
-            _native.IsVisibleInTree(), "Manual world return hid a forced timed native wait.");
-        SetLegacy(true);
-        AssertNative(_surfaceMode == SurfaceMode.FullNative && _native.IsVisibleInTree(),
-            "Internal full-view access hid the forced native wait.");
-        SetLegacy(false);
-        AssertNative(_surfaceMode == SurfaceMode.InlineNative && _native.IsVisibleInTree() &&
-            !_viewport.GuiDisableInput && Named("InlineNativeToggle").Disabled &&
-            NextBridge.Latest?.RequestId == pending.RequestId,
-            "Full-view return hid or advanced the required native surface.");
-        var next = await WaitFor(f => f.SessionId == frame.SessionId && f.RequestId != pending.RequestId &&
-            f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
-        await WaitForPresentationAsync(next);
-        Activate(Named("InlineNativeToggle"));
-        AssertNative(Page("WorldPeopleView").IsVisibleInTree() && roster.InspectedId is null && Page("WorldHeading").HasFocus(),
-            "Resuming after a different native decision retained a stale inspection.");
-        Activate(Named("WorldBack"));
-        Activate(Named("WorldBack"));
-        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true original=true readOnly=true focus=true sameDestination=true portrait=true actorComposition=true resume=true forcedWait=true fullNativeRoundTrip=true");
-        return next;
+        // The actual primitive request and its exclusive owner are exercised
+        // independently by TestAutomaticNativeAsync, without forcing full native view.
+        GD.Print("ERATW_WORKBENCH_NAV:PASS sameVM=true modern=true readOnly=true focus=true sameDestination=true portrait=true actorComposition=true");
+        return current!;
     }
 
     private async Task SelfTestAsync()
@@ -525,10 +494,7 @@ public partial class NextWorkbench
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
             frame = await TestInputContextAsync(frame);
             frame = await TestAutomaticNativeAsync(frame);
-            SetLegacy(true);
-            AssertNative(_native.Visible && !_modern.Visible, "Native fallback did not retain its surface.");
-            SetLegacy(false);
-            AssertNative(_modern.Visible && !_native.Visible, "Return to modern projection failed.");
+            AssertNative(_modern.Visible && !_native.Visible, "The player did not return to modern projection.");
             AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, "90"), "Final command not queued.");
             var finished = await WaitFor(f => Transcript(f).Contains("NEXT_FINISHED:10:访客🙂"));
             await WaitForPresentationAsync(finished);

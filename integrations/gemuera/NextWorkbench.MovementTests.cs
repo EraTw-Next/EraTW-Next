@@ -170,13 +170,10 @@ public partial class NextWorkbench
 
     private async Task TestW1NativeMenuScopeAsync(NativeFrame frame, string inspectedId)
     {
-        var original = W1Button("WorldOriginal");
-        PressW1Button(original);
-        AssertNative(_native.HasFocus(), "The original menu no longer takes native focus.");
-        PressW1Button(W1Button("InlineNativeToggle"));
-        AssertNative(original.HasFocus() && _worldRoster?.InspectedId == inspectedId &&
-            NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
-            "The original menu lost the same-wait people toolbar entry.");
+        AssertNative(_worldPage == WorldPage.People && !NativeSurfaceActive &&
+            _worldRoster?.InspectedId == inspectedId && NextBridge.Latest?.RequestId == frame.RequestId &&
+            NextBridge.Latest?.Receipt == frame.Receipt,
+            "The modern people page lost the same-wait inspected person.");
         var old = GetWindow().Size;
         GetWindow().Size = new Vector2I(720, 600);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -716,20 +713,13 @@ public partial class NextWorkbench
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(_choiceScroll.IsVisibleInTree() && !_native.IsVisibleInTree(),
                 "W1_READING_MENU_FIXTURE: a modern action list must be present at the initial wait.");
-            string originalText = _transcript.Text;
-            SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
-            AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
-                _transcript.IsVisibleInTree() && _transcript.Text == originalText &&
-                !_choiceScroll.IsVisibleInTree() && !_actionHeading.IsVisibleInTree() && !_pager.IsVisibleInTree(),
-                "W1_DUPLICATE_ACTION_RAIL: the native pane owns input but disabled modern actions occupy the reading rail.");
-            SetSurfaceMode(SurfaceMode.Reading);
-            AssertNative(_choiceScroll.IsVisibleInTree() && _actionHeading.HasFocus() &&
+            AssertNative(_transcript.IsVisibleInTree() && _choiceButtons.Any(b => b.IsVisibleInTree() && !b.Disabled) &&
                 NextBridge.Latest is { } unchanged && unchanged.SessionId == first.SessionId &&
                 unchanged.DecisionId == first.DecisionId && unchanged.Receipt == first.Receipt,
-                "Switching the native pane back did not restore the same modern actions and native wait.");
+                "The modern action rail did not preserve the observed input wait.");
             GetWindow().Size = startSize;
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            GD.Print("ERATW_W1_ACTION_RAIL:PASS nativeOwnsInput=true sameWait=true focusRestored=true");
+            GD.Print("ERATW_W1_ACTION_RAIL:PASS modernOwnsInput=true sameWait=true");
             var menuHistory = ReadEvents(NextBridge.Journal!);
             var markedMenu = menuHistory.First(e => e.Kind == "append" &&
                 e.Text.Contains("MoveInspect peopleSaveLoad", StringComparison.Ordinal));
@@ -783,28 +773,33 @@ public partial class NextWorkbench
                 var safe = mixed.Region!.Candidates.Single(c => c.Value == "22");
                 AssertNative(handoff is { } && handoff.IsVisibleInTree() && !handoff.Disabled &&
                     W1Button($"List_native_{safe.ChoiceIndex}").IsVisibleInTree() && !_depart.IsVisibleInTree(),
-                    "W1_AMBIGUOUS_EXIT_HANDOFF: unresolved original routes have no nearby native menu while the safe route remains available.");
-                var before = NextBridge.Latest!;
-                PressW1Button(handoff!);
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: unresolved routes have no return-to-game action while the safe route remains available.");
+                AssertNative(handoff!.Text == "返回当前游戏", "Ambiguous route handoff must identify the actual game.");
+                var before = await WaitForFreshW1TimedMapAsync(mixed);
+                PressW1Button(handoff);
                 var after = NextBridge.Latest!;
-                AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
-                    _inlineToggle.Disabled && after.SessionId == before.SessionId &&
-                    after.DecisionId == before.DecisionId && after.Receipt == before.Receipt &&
-                    after.Region?.Current?.Room == before.Region?.Current?.Room,
-                    "W1_AMBIGUOUS_EXIT_HANDOFF: handoff consumed the timed route or bypassed native ownership.");
-                await WaitForFreshW1TimedMapAsync(mixed);
+                AssertNative(after.SessionId == before.SessionId && after.DecisionId == before.DecisionId &&
+                    after.Receipt == before.Receipt && after.Region?.Current?.Room == before.Region?.Current?.Room,
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: handoff consumed the timed route.");
+                AssertNative(_worldPage == WorldPage.Reading && (NativeSurfaceActive
+                        ? NeedsNativePresentation(after) && _native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended
+                        : _modern.IsVisibleInTree() && _worldOpen.HasFocus()),
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: handoff did not return to the current game input surface.");
+                var currentWait = await WaitForFreshW1TimedMapAsync(mixed);
+                AssertNative(currentWait.DecisionId is { } decision &&
+                    NativeDecision.Allows(currentWait, decision, "100"), "Explicit Back was no longer advertised.");
                 EmueraThread.instance.Input("100", true); // Explicit original Back, never auto-selected.
                 var back = await WaitFor(f => f.SessionId == mixed.SessionId && f.RequestId > mixed.RequestId &&
                     f.FunctionName == "MENU" && f.Receipt is { Value: "100", Outcome: "handled" });
                 await WaitForPresentationAsync(back);
-                PressW1Button(_inlineToggle);
+                ReturnW1ToAtlas(back);
                 AssertNative(_worldPage == WorldPage.Atlas && _worldHeading.HasFocus() && !_depart.IsVisibleInTree() &&
                     NextBridge.Latest?.Receipt == back.Receipt && back.Region?.Current?.Room == before.Region?.Current?.Room,
-                    "W1_AMBIGUOUS_EXIT_HANDOFF: explicit native Back did not restore a safe atlas without selecting a route.");
+                    "W1_AMBIGUOUS_EXIT_HANDOFF: explicit Back and reopening did not retain the safe atlas.");
                 PressW1Button(_worldBack);
             }
             await ResizeReadingFixtureAsync(handoffSize);
-            GD.Print("ERATW_W1_AMBIGUOUS_EXIT_HANDOFF:PASS nativeOwner=true noAutomaticInput=true explicitBack=true twoSizes=true");
+            GD.Print("ERATW_W1_AMBIGUOUS_EXIT_HANDOFF:PASS actualInputOwner=true noAutomaticInput=true explicitBack=true twoSizes=true");
             EmueraThread.instance.Input("400", true);
             var map = await WaitFor(f => f.FunctionName == "COM400" && f.Region?.Candidates.Length > 0);
             await WaitForPresentationAsync(map);
@@ -892,7 +887,7 @@ public partial class NextWorkbench
             await TestW1EncounterRouteAsync(encounter);
             await CaptureW1SurfaceAsync(capture, "encounter",
                 NeedsNativePresentation(encounter) ? _inlineNativeNotice : _sceneStage);
-            PressW1EncounterChoice(encounter, "1");
+            PressW1BoundChoice(encounter, "1");
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
             AssertNative(!_inlineNativeNotice.Text.Contains("拟到：Riverside", StringComparison.Ordinal) &&
@@ -927,12 +922,12 @@ public partial class NextWorkbench
             RequireW1SharedBackdrop("PeopleSceneImage", riverArt);
             if (W1ObservedBackdrop)
                 GD.Print("ERATW_W1_BACKDROP:PASS actualArrival=true sameTexture=true noInput=true");
-            PressW1Button(W1Button("WorldOriginal"));
+            LeaveW1WorldForReading();
             EmueraThread.instance.Input("500", true);
             var targetMenu = await WaitFor(f => f.FunctionName == "TARGET_CHANGE" && f.RequestId >= 0 &&
                 f.Region?.Candidates.Any(c => c.Kind == "target" && c.Character == 1) == true);
             await WaitForPresentationAsync(targetMenu);
-            PressW1Button(W1Button("InlineNativeToggle"));
+            ReturnW1ToPeople(targetMenu);
             AssertNative(FindChild("OtherNativeOptions", true, false) is not Control { Visible: true },
                 "The target-only native menu should not show unrelated commands.");
             var gardener = targetMenu.Region!.People.Single(p => p.Index == 1 && p.Name == "Gardener");
@@ -1321,12 +1316,11 @@ public partial class NextWorkbench
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");
-            var originalMenu = W1Button("WorldOriginal");
-            PressW1Button(originalMenu);
-            PressW1Button(conversationReturn);
-            AssertNative(originalMenu.HasFocus() && !jump.HasFocus() &&
+            LeaveW1WorldForReading();
+            ReturnW1ToPeople(talked);
+            AssertNative(_worldHeading.HasFocus() && !jump.HasFocus() &&
                 NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
-                "A manual original menu round trip focused the previous conversation or consumed input.");
+                "Ordinary modern navigation focused the previous conversation or consumed input.");
             GD.Print("ERATW_W1_CONVERSATION_RETURN:PASS namedDestination=true keyboardReview=true manualNormalFocus=true sameWait=true");
             PressW1Button(W1Button("WorldBack"));
             AssertNative(_worldAtlas is { Visible: true } && NextBridge.Latest?.SessionId == first.SessionId,
