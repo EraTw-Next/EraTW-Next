@@ -183,16 +183,17 @@ internal sealed partial class EmueraConsole
         {
             string text = LineText(line);
             var spans = NativeKojo.Enabled ? NextKojoSpans(line) : null;
-            NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null
+            long? commandRequest = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.NextRegionCalls
+                .LastOrDefault(c => c.NextRegionCall is { CanSettle: true, Action: not null })
+                ?.NextRegionCall?.Action?.RequestId : null;
+            NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null || commandRequest is not null
                 ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) {
                     // Preserve the original event. Reading evidence must survive even when
                     // the buttons are gone by the next wait or a wrapped row spans pages.
                     PlainText = !line.IsTemporary && line.Buttons.All(b => !b.IsButton &&
                         b.StrArray.All(p => p is ConsoleStyledString)),
                     Reviewed = NativeKojo.ReviewedLine(),
-                    CommandRequest = GlobalStatic.Process?.State?.NextRegionCalls
-                        .LastOrDefault(c => c.NextRegionCall is { CanSettle: true, Action: not null })
-                        ?.NextRegionCall?.Action?.RequestId
+                    CommandRequest = commandRequest
                 } : null,
                 menuBreaks: NextMenuBreaks(line), skillBar: NextSkillBar(line, text));
             NativeRegion.Printed(text);

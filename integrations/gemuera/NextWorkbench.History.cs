@@ -359,7 +359,7 @@ public partial class NextWorkbench
     private sealed record CommandDispatch(HistoryAction Action, long Root, long Call, KojoAuthor Author);
     private CommandDispatch? _historyDispatch;
     private sealed record HistoryTurn(long[] Lines, HistoryAction? Action, NativePresentationInvocation? Wait, KojoAnswer? Answer,
-        long Load, (long? Number, string? Name)[] People, HashSet<long>? Reports);
+        long Load, (long? Number, string? Name)[] People, HashSet<long>? Reports, bool GenericCommand = false);
     private readonly List<HistoryTurn> _historyTurns = [];
     private sealed record Section(long Root, KojoVoice Voice, string Heading);
     private sealed record Paragraph(long Sequence, string Text, string? Original, Section? Role);
@@ -373,6 +373,92 @@ public partial class NextWorkbench
     private bool _historyIndexed;
     private Control? _historyFocus;
     private const string HistoryPacket = NativeKojo.ReadingPacket;
+
+    // The ordinary modern reading surface has no bound ScrollView. Index
+    // only original command output with an observed region and a handled
+    // player receipt; never use the raw visible legacy menu as the review.
+    private sealed record ReadingOutput(long Sequence, long Request, RegionSource Source);
+    private readonly List<ReadingOutput> _readingOutput = [];
+    private HistoryAction? _readingAction;
+
+    private static bool GenericHistoryFrame(NativeFrame? frame) =>
+        frame is { Region: { Status: "observed", ProfileId: { } profile } } && profile != "n01-tw-a-4910";
+
+    private static bool ReceiptForReading(NativeFrame before, NativeFrame after) =>
+        before is { Ended: false, InputActor.Kind: "player", DecisionId: not null, RequestId: >= 0 } &&
+        after is { Ended: false, Error: null, Receipt: { Origin: "external", Outcome: "handled", Progress: "next-wait",
+            IntentId: not null } receipt } &&
+        receipt.SessionId == before.SessionId && receipt.RequestId == before.RequestId &&
+        receipt.Revision == before.Revision && receipt.DecisionId == before.DecisionId &&
+        receipt.FollowingRequestId == after.RequestId && after.RequestId > before.RequestId;
+
+    private HistoryAction? ReadingActionFor(NativeFrame before, NativeFrame after)
+    {
+        if (!ReceiptForReading(before, after) || after.Region?.Action is not { Source: { Revision.Length: > 0 } origin } action ||
+            origin.Function != action.Function) return null;
+        if (_readingAction is { } prior && before.Region?.Action is { FollowingRequestId: null } active &&
+            action.RequestId == prior.Request && active.RequestId == prior.Request &&
+            action.Source == prior.Source && active.Source == prior.Source)
+            return prior;
+
+        var value = after.Receipt!.Value;
+        if (value is not { Length: > 0 } || action.RequestId != before.RequestId ||
+            action.Function != "COM" + value ||
+            before.Choices.Where(c => c.Value == value).Take(2).ToArray() is not
+                [{ Source: { } choiceSource } choice] ||
+            NativeRegion.Resolve(choiceSource) is not { } source ||
+            before.Region?.Candidates.Where(c => c.Kind == "command" && c.Value == value).Take(2).ToArray() is not
+                [{ Unambiguous: true, Availability: "advertised" } candidate] ||
+            candidate.Label != choice.Label || candidate.Source != source) return null;
+        return new(action.RequestId, value, origin, null);
+    }
+
+    private void ObserveReadingHistory(NativeEvent entry)
+    {
+        if (entry.Kind == "append" && GenericHistoryFrame(_shown) &&
+            entry.Line is { PlainText: true, CommandRequest: long request } && entry.MenuBreaks is null &&
+            NativeRegion.Resolve(entry.Source) is { } source &&
+            !string.IsNullOrWhiteSpace(entry.Text) &&
+            !entry.Text.All(ch => char.IsWhiteSpace(ch) || "─━═┌┐└┘│├┤┬┴┼+-=|*#_　".Contains(ch)))
+        {
+            _readingOutput.Add(new(entry.Sequence, request, source));
+            return;
+        }
+        if (entry.State is not { } frame) return;
+        if (!GenericHistoryFrame(frame))
+        {
+            _readingOutput.Clear();
+            _readingAction = null;
+            return; // the mounted N01 presentation owns its source-reviewed index
+        }
+        var before = _historyWait;
+        if (!SameHistoryBranch(before, frame))
+        {
+            _historyTurns.Clear();
+            _historyDispatch = null;
+            _paragraphs.Clear();
+            _printedFragments.Clear();
+            _readingAction = null;
+        }
+        else if (before is not null)
+        {
+            _readingAction = ReadingActionFor(before, frame);
+            if (_readingAction is { } action)
+            {
+                // Match the executed definition and exact request; caller
+                // menus, status redraws and unrelated subsequent prints are not results.
+                var rows = _readingOutput.Where(row => row.Request == action.Request &&
+                    row.Source.File == action.Source.File && row.Source.Revision == action.Source.Revision &&
+                    row.Source.Function == action.Source.Function).Select(row => row.Sequence).ToArray();
+                if (rows.Length != 0)
+                    _historyTurns.Add(new(rows, action, null, null, frame.LoadEpoch,
+                        frame.Region!.People.Select(p => (p.Number, p.Name)).ToArray(),
+                        rows.ToHashSet(), GenericCommand: true));
+            }
+        }
+        _readingOutput.Clear();
+        _historyWait = frame;
+    }
 
     // Pin only the coordinates of proved, surviving output while the invocation
     // table still belongs to this frame. The reader must not consult a later card.
@@ -801,6 +887,14 @@ public partial class NextWorkbench
                     entry.MenuBreaks is not null || MapOutput(source.Function) ||
                     entry.PresentationCall is { } call && call.LoadEpoch != turn.Load)
                 { Flush(); return; }
+
+                // Generic source-bound commands have no N01 annotation packet.
+                // The collector proved the source and consumed player request;
+                // keep the actual plain text, without inventing a speaker.
+                if (turn.GenericCommand && turn.Reports?.Contains(entry.Sequence) == true &&
+                    turn.Action is { } generic && line.CommandRequest == generic.Request &&
+                    source.Function == generic.Source.Function)
+                { Add(entry, null, null); return; }
 
                 if (entry.KojoSpans is { IsDefaultOrEmpty: false } spans)
                 {

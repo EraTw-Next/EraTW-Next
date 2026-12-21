@@ -437,6 +437,7 @@ public partial class NextWorkbench : Control
 
     private void ApplyEvent(NativeEvent entry)
     {
+        ObserveReadingHistory(entry);
         switch (entry.Kind)
         {
             case "trace-enter":

@@ -1234,6 +1234,11 @@ public partial class NextWorkbench
             AssertNative(ReadingHistory && (_playerHistory || _historyOffset >= beforeTalk) &&
                 _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal),
                 "The history shortcut missed the original conversation records.");
+            if (_playerHistory)
+                AssertNative(!_historyText.Text.Contains("H04_STATE:", StringComparison.Ordinal) &&
+                    !_historyText.Text.Contains("MoveInspect peopleSaveLoad", StringComparison.Ordinal) &&
+                    !_historyText.Text.Contains("Move · Inspect people · Save · Load", StringComparison.Ordinal),
+                    "The modern review included unrelated original HUD or menu rows.");
             if (OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview"))
             {
                 const string original = "The gardener says the river is calm today.";
