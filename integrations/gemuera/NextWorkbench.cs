@@ -469,6 +469,8 @@ public partial class NextWorkbench : Control
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
+                bool loaded = _shown is { } beforeLoad && beforeLoad.SessionId == frame.SessionId &&
+                    beforeLoad.LoadEpoch != frame.LoadEpoch;
                 // Typed text belongs to the exact native prompt, not merely
                 // the visible field or a later request that looks the same.
                 if (_input.Text.Length > 0 && (_shown is not { Ended: false } previous ||
@@ -483,6 +485,19 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                if (loaded)
+                {
+                    // A successful native LOAD changes the observed branch,
+                    // even when the same host and character IDs are retained.
+                    // Retire only local navigation/inspection, never VM state.
+                    ResetMovementWorld();
+                    _worldRoster?.ResetInspection();
+                    _worldSession = Guid.Empty;
+                    _atlasBrowseReturn = null;
+                    _explorationReturn = null;
+                    _worldSubmission = null;
+                    Array.Clear(_pressedChoices);
+                }
                 _playerCanSubmit = NextBridge.CanSubmitPlayer(frame);
                 RenderInfo(frame);
                 if (IsNativeOpening(frame) && Exploring)

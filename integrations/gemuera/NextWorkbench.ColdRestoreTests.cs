@@ -120,11 +120,14 @@ public partial class NextWorkbench
             "Warm load failed to discard the future state, preserve the native save or reject old input.");
         ReturnW1ToPeople(restored);
         RequireW1SharedBackdrop("PeopleSceneImage", restoredArt);
-        AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId is null &&
-            FindChild("RecentConversationHistory", true, false) is not Button { Visible: true } &&
-            FindChild("RecentConversationObservation", true, false) is not Label { Visible: true } &&
+        AssertNative(restored.LoadEpoch != away.LoadEpoch,
+            "A successful warm load did not advance the native load epoch.");
+        AssertNative(_worldPage == WorldPage.People && _worldRoster is { InspectedId: null } &&
             NextBridge.Latest?.RequestId == restored.RequestId,
-            "Warm load revived an obsolete person selection or recent-conversation shortcut.");
+            "Warm load revived an obsolete person inspection or changed the current wait.");
+        AssertNative(FindChild("RecentConversationHistory", true, false) is not Button { Visible: true } &&
+            FindChild("RecentConversationObservation", true, false) is not Label { Visible: true },
+            "Warm load revived an obsolete recent-conversation shortcut.");
         PressW1Button(W1Button("WorldBack"));
         RequireW1SharedBackdrop("AtlasSceneImage", restoredArt);
         GD.Print("ERATW_W1_WARM_RESTORE:PASS sameHost=true sameSession=true newDecision=true " +
