@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  pull-requests: read
 concurrency:
   group: eratw-release-windows-030
   cancel-in-progress: false
@@ -28,8 +29,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Wrong main checkout' }
-          git merge-base --is-ancestor 4163cebc938ab10c6c57cc0c1d25db0b74e1e4c0 HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'Required integration is not reachable' }
+          # main is squash-only. Verify the actual merged PR and exact candidate tree,
+          # not ancestry of dev commits in the resulting squash commit.
+          $prJson = gh api "repos/$env:GITHUB_REPOSITORY/pulls/259"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify merged PR #259' }
+          $pr = $prJson | ConvertFrom-Json
+          if (-not $pr.merged -or $pr.merge_commit_sha -ne $env:GITHUB_SHA -or
+              $pr.base.ref -ne 'main' -or $pr.base.repo.full_name -ne $env:GITHUB_REPOSITORY -or
+              $pr.head.repo.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Wrong merged PR identity' }
+          if ((git rev-parse 'HEAD^') -ne 'a321b18b5c2be9c4e6e87a28f9baac16e9417c30') { throw 'Reviewed main base changed' }
+          git fetch --no-tags origin refs/pull/259/head
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch actual PR head' }
+          $candidate = git rev-parse FETCH_HEAD
+          if ($LASTEXITCODE -ne 0 -or $candidate -ne $pr.head.sha) { throw 'Merged PR head mismatch' }
+          git merge-base --is-ancestor 4163cebc938ab10c6c57cc0c1d25db0b74e1e4c0 $candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Required integration is not reachable from PR head' }
+          git merge-base --is-ancestor 5cd46b560d18150a256cda709cd9cdcf5c9eb777 $candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Final reviewed candidate is not reachable' }
+          if ((git rev-parse 'HEAD^{tree}') -ne (git rev-parse 'FETCH_HEAD^{tree}')) { throw 'Squash result tree differs from merged PR' }
+          $changes = @(git diff --name-only 5cd46b560d18150a256cda709cd9cdcf5c9eb777 HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/windows-trial-030.yml') { throw 'Merged tree did not preserve reviewed product source' }
           $refs = gh api --paginate "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/v0.3.0" --jq '.[].ref'
           if ($LASTEXITCODE -ne 0) { throw 'Tag query failed' }
           if ($refs -contains 'refs/tags/v0.3.0') { throw 'Version tag already exists' }
@@ -105,7 +124,7 @@ jobs:
           $notes = @"
           ## Windows x64 试玩版 0.3.0
           原生 AVG/SLG 交互、系统通知聚合、回顾过滤、存档安全点及 Snow Agent/Mod 合流；72 个官方 Mod 清单，55 首配乐及来自最终主线的 60 张场景/地图素材。基础挂载内容沿用 0.2.2；未包含尚未取得的 4.981 额外素材。
-          请完整解压到新的可写目录，双击 EraTW-Next.exe，不覆盖旧包；升级前备份存档。
+          请完整解压到新的可写目录，双击 EraTW-Next.exe；保留旧安装及备份玩家存档。不保证跨版本存档或同位置检查点可用，不要重命名检查点目录。
           通过随包 Windows 启动器 --check 与无显示器原生标题、真实开始选项及正常退出。本包未做真人窗口验收、未全量自然复测战斗和雨天，不声明全部素材预设和 Mod 激活效果均实测通过。A03/A11 暂挂。
           main: $env:GITHUB_SHA
           tree: $tree
