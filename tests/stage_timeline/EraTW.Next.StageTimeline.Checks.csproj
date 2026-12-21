@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../integrations/gemuera/NativeModels.cs" Link="NativeModels.cs" />
+    <Compile Include="../../integrations/gemuera/NativePresentationCallModels.cs" Link="NativePresentationCallModels.cs" />
+    <Compile Include="../../integrations/gemuera/NativeKojoModels.cs" Link="NativeKojoModels.cs" />
     <Compile Include="../../integrations/gemuera/NativeRegionModels.cs" Link="NativeRegionModels.cs" />
     <Compile Include="../../integrations/gemuera/NativeDecision.cs" Link="NativeDecision.cs" />
     <Compile Include="../../integrations/gemuera/NativeInputAuthority.cs" Link="NativeInputAuthority.cs" />

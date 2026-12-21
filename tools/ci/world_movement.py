@@ -259,6 +259,8 @@ DO
         CLEARLINE LINECOUNT
         PRINTL 河灯隔着纸罩透出暖光。
         WAIT
+        PRINTL 河水轻轻拍岸。
+        WAIT
         FLAG:87 = 1
     ENDIF
 LOOP 1

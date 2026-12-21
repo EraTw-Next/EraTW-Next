@@ -75,11 +75,13 @@ public partial class NextWorkbench : Control
         var watchArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-watch="));
         if (watchArg is not null)
         {
-            try { NativeObservation.Configure(watchArg["--next-watch=".Length..]); }
-            catch (Exception failure) when (failure is IOException or ArgumentException or System.Text.Json.JsonException)
+            string path = watchArg["--next-watch=".Length..];
+            try { NativeObservation.Configure(path); }
+            catch (Exception failure) when (failure is IOException or InvalidDataException or UnauthorizedAccessException
+                or ArgumentException or NotSupportedException or System.Text.Json.JsonException)
             {
-                GD.PushError("Invalid read-only observation profile: " + failure.Message);
-                GetTree().Quit(2); return;
+                ShowStartupRecovery("invalid_observation_profile", $"请修正观察配置 {path} 后重新启动：{failure.Message}");
+                return;
             }
         }
         const string routePrefix = "--next-route-map=";
@@ -181,6 +183,7 @@ public partial class NextWorkbench : Control
         _legacyScaleSize = window.ContentScaleSize;
         ApplyNativeSurface();
         BuildScrollView();
+        BuildPrimitiveInput();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
         try
@@ -236,8 +239,14 @@ public partial class NextWorkbench : Control
 
     private bool NeedsNativePresentation(NativeFrame frame)
     {
-        if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0, InputType: not "Void" })
-            return !frame.TrialScrollInput;
+        if (ModernInputSurface(frame)) return false;
+        if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0 })
+        {
+            if (frame.InputType != "Void") return !frame.TrialScrollInput;
+            // Forced TWAIT has no input target. Earlier graphics must not
+            // displace the read-only scroll while the native timer runs.
+            if (frame.TimeoutMs > 0 && frame.Error is null) return false;
+        }
         return frame.RequiresLegacy && !(MediaEnabled && frame.TrialTextInputComplete && frame.TimeoutMs <= 0 &&
             frame.Region is { Status: "observed", ProfileId: "n01-tw-a-4910" });
     }
@@ -251,7 +260,7 @@ public partial class NextWorkbench : Control
 
     private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false, bool automatic = false)
     {
-        // All entry points share this guard, including the full-view toggle.
+        // Never return to reading while the current wait requires the native surface.
         if (mode == SurfaceMode.Reading && MustKeepNativeVisible())
         {
             mode = SurfaceMode.InlineNative;
@@ -270,10 +279,10 @@ public partial class NextWorkbench : Control
         if (focusNative && !MediaPanelOpen && NativeSurfaceActive && !_native.InputSuspended)
             _native.GrabFocus();
         else if (hadNativeFocus && !NativeSurfaceActive)
-            _inlineToggle.GrabFocus();
+            (_actionHeading.IsVisibleInTree() ? (Control)_actionHeading : _historyOpen).GrabFocus();
     }
 
-    // Tests and explicit full-native toggle keep the full-view escape hatch.
+    // Internal fixture access; ordinary play has no full-view switch.
     private void SetLegacy(bool enabled) =>
         SetSurfaceMode(enabled ? SurfaceMode.FullNative : SurfaceMode.Reading);
 
@@ -372,12 +381,14 @@ public partial class NextWorkbench : Control
             for (int i = 0; i < 32 && _reader!.TryTake(out var entry); i++)
             {
                 long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                entry = ProjectInputSurface(entry);
                 ObserveStageEvent(entry);
                 ApplyEvent(entry);
                 ObserveScrollPrint(entry);
                 _maximumApplyMs = Math.Max(_maximumApplyMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds);
                 _cursor = _reader.Position;
+                if (entry.State is { } applied) TrialInteractionTiming.Mark(applied, TrialInteractionTiming.Stage.JournalApplied);
                 dirty = worked = true;
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2) break;
             }
@@ -392,7 +403,7 @@ public partial class NextWorkbench : Control
             }
             PumpBackdrop();
             PumpOfflineReview();
-            SyncScrollView();
+            if (!SyncPrimitiveInput()) SyncScrollView();
             TickNpcPlan(_shown);
             RenderStage();
             TickSceneMusic();
@@ -426,6 +437,7 @@ public partial class NextWorkbench : Control
 
     private void ApplyEvent(NativeEvent entry)
     {
+        ObserveReadingHistory(entry);
         switch (entry.Kind)
         {
             case "trace-enter":
@@ -457,6 +469,8 @@ public partial class NextWorkbench : Control
                 break;
             case "state":
                 var frame = entry.State ?? throw new InvalidDataException("Missing input state.");
+                bool loaded = _shown is { } beforeLoad && beforeLoad.SessionId == frame.SessionId &&
+                    beforeLoad.LoadEpoch != frame.LoadEpoch;
                 // Typed text belongs to the exact native prompt, not merely
                 // the visible field or a later request that looks the same.
                 if (_input.Text.Length > 0 && (_shown is not { Ended: false } previous ||
@@ -471,6 +485,19 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 _shown = frame;
+                if (loaded)
+                {
+                    // A successful native LOAD changes the observed branch,
+                    // even when the same host and character IDs are retained.
+                    // Retire only local navigation/inspection, never VM state.
+                    ResetMovementWorld();
+                    _worldRoster?.ResetInspection();
+                    _worldSession = Guid.Empty;
+                    _atlasBrowseReturn = null;
+                    _explorationReturn = null;
+                    _worldSubmission = null;
+                    Array.Clear(_pressedChoices);
+                }
                 _playerCanSubmit = NextBridge.CanSubmitPlayer(frame);
                 RenderInfo(frame);
                 if (IsNativeOpening(frame) && Exploring)
@@ -487,14 +514,14 @@ public partial class NextWorkbench : Control
                 ObserveBackdrop(frame);
                 ObserveStageBoundary(frame);
                 if (MediaEnabled) RefreshMedia(frame);
-                SyncInlinePlaceStrip();
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();
                 RenderInput();
                 if (NeedsNativePresentation(frame) && _surfaceMode == SurfaceMode.Reading)
                     SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
-                else if (_automaticNativeSurface && frame.Region?.ProfileId == "n01-tw-a-4910" &&
+                else if (_automaticNativeSurface &&
+                         (frame.Region?.ProfileId == "n01-tw-a-4910" || ModernInputSurface(frame)) &&
                          _surfaceMode == SurfaceMode.InlineNative && !MustKeepNativeVisible())
                     SetSurfaceMode(SurfaceMode.Reading);
                 if (frame.Error is not null) GD.PushError(frame.Error);
@@ -585,6 +612,7 @@ public partial class NextWorkbench : Control
             _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
             _submittedRevision != frame.Revision;
         int count = frame?.Choices.Length ?? 0;
+        var switchContext = frame is null ? default : ScrollView.ReadChoiceSwitchContext(frame);
         // A redraw of the same decision may revise the number of visible choices.
         _choiceOffset = Math.Min(_choiceOffset, Math.Max(0, (count - 1) / ChoicePageSize * ChoicePageSize));
         for (int i = 0; i < _choiceButtons.Length; i++)
@@ -593,13 +621,23 @@ public partial class NextWorkbench : Control
             int index = _choiceOffset + i;
             bool present = frame is not null && index < frame.Choices.Length;
             button.Visible = present;
-            if (!present) { _visibleChoices[i] = null; continue; }
+            var caption = _choiceLabels[i];
+            if (!present)
+            {
+                _visibleChoices[i] = null;
+                caption.RemoveThemeColorOverride("font_color");
+                continue;
+            }
             var choice = frame!.Choices[index];
             _visibleChoices[i] = new ChoiceIntent(frame, choice.Value);
-            if (_choiceLabels[i].Text != choice.Label)
+            var (state, title) = ScrollView.ProjectChoiceSwitch(frame, index, choice.Label, switchContext);
+            (state, title) = ScrollView.ProjectTimeStop(frame, choice, state, title);
+            if (state == true) caption.AddThemeColorOverride("font_color", CurrentPalette.Accent);
+            else caption.RemoveThemeColorOverride("font_color");
+            if (caption.Text != title)
             {
-                _choiceLabels[i].Text = choice.Label;
-                button.AccessibilityName = choice.Label;
+                caption.Text = title;
+                button.AccessibilityName = title;
                 MeasureChoice(i);
             }
             button.Disabled = !canChoose;

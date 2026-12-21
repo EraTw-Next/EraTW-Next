@@ -27,9 +27,9 @@ public partial class NextWorkbench
         _nativeOptionRows.Clear();
         _otherNativeOptions = new Button
         {
-            Name = "OtherNativeOptions", Text = "查看其他原生选项", ToggleMode = true,
+            Name = "OtherNativeOptions", Text = "查看其他行动", ToggleMode = true,
             SizeFlagsHorizontal = SizeFlags.ShrinkBegin, Visible = false,
-            TooltipText = "只查看当前原生菜单；按 Esc 收起。"
+            TooltipText = "只查看当前行动；按 Esc 收起。"
         };
         section.AddChild(_otherNativeOptions);
         _nativeOptionsCard = new PanelContainer { Name = "OtherNativeOptionsCard", Visible = false };
@@ -39,21 +39,21 @@ public partial class NextWorkbench
         var contents = new VBoxContainer();
         contents.AddThemeConstantOverride("separation", 8);
         _nativeOptionsCard.AddChild(contents);
-        var scope = OptionNote("当前原生菜单 · 仅查看\n查看人物不会切换互动目标。");
+        var scope = OptionNote("当前行动 · 仅查看\n查看人物不会切换互动目标。");
         scope.Name = "OtherNativeOptionScope";
         contents.AddChild(scope);
         _nativeOptionsList = new VBoxContainer { Name = "OtherNativeOptionsList" };
         _nativeOptionsList.AddThemeConstantOverride("separation", 3);
         contents.AddChild(_nativeOptionsList);
-        _nativeOptionMore = OptionNote("其余选项请在原生菜单查看。");
+        _nativeOptionMore = OptionNote("其他行动请返回游戏查看完整目录。");
         _nativeOptionMore.Hide();
         contents.AddChild(_nativeOptionMore);
-        _nativeOptionDetail = OptionNote("选择一项可查看原生状态，不会执行。");
+        _nativeOptionDetail = OptionNote("选择一项可查看当前状态，不会执行。");
         _nativeOptionDetail.Name = "OtherNativeOptionDetail";
         contents.AddChild(_nativeOptionDetail);
         _openObservedNativeOptions = new Button { Name = "OpenObservedNativeOptions",
-            Text = "前往原生菜单", SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
-            TooltipText = "只打开原生菜单，不提交任何选项。" };
+            Text = "返回行动", SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
+            TooltipText = "返回现代行动界面，不提交任何选项。" };
         contents.AddChild(_openObservedNativeOptions);
         // In a stacked layout the action handoff belongs beside its disclosure.
         // Move existing controls rather than recreating rows or changing their authority.
@@ -90,7 +90,7 @@ public partial class NextWorkbench
             // The detail tray closes on handoff. Its disclosure is the
             // visible return point, not the hidden button inside it.
             if (LiveNativeOptions() is not null)
-                OpenOriginalFromExploration(_otherNativeOptions);
+                GoToWorld(WorldPage.Reading, true);
         };
         PaintOtherNativeOptions();
     }
@@ -141,8 +141,8 @@ public partial class NextWorkbench
         foreach (var (choice, row) in _nativeOptionRows)
             row.SetPressedNoSignal(choice == _nativeOptionPreview);
         _nativeOptionDetail.Text = _nativeOptionPreview is { } preview
-            ? $"{preview.Label}\n{NativeOptionDetail(preview)}"
-            : "选择一项可查看原生状态，不会执行。";
+            ? $"{DisplayObservedOption(preview.Label, preview.Value) ?? "未取得行动名称"}\n{NativeOptionDetail(preview)}"
+            : "选择一项可查看当前状态，不会执行。";
         PaintOtherNativeOptions();
     }
 
@@ -160,12 +160,12 @@ public partial class NextWorkbench
             _nativeOptionPreview = null;
         foreach (var choice in observed)
         {
-            string summary = $"{choice.Label}  ·  {NativeOptionStatus(choice)}";
+            string summary = $"{DisplayObservedOption(choice.Label, choice.Value) ?? "未取得行动名称"}  ·  {NativeOptionStatus(choice)}";
             var row = new Button
             {
                 Name = $"OtherNativeOption_{_nativeOptionRows.Count}",
-                Text = summary, AccessibilityName = $"当前原生菜单，只读查看：{summary}",
-                TooltipText = "查看原生状态，不执行。", Alignment = HorizontalAlignment.Left,
+                Text = summary, AccessibilityName = $"当前行动，只读查看：{summary}",
+                TooltipText = "只查看，不执行。", Alignment = HorizontalAlignment.Left,
                 ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
                 ToggleMode = true,
             };
@@ -219,20 +219,20 @@ public partial class NextWorkbench
         RefreshNativeOptionRows(observed.Take(shownLimit).ToArray());
     }
 
-    private static string NativeOptionStatus(RegionCandidate choice) => !choice.Unambiguous ? "同值选项，请用原生菜单" :
+    private static string NativeOptionStatus(RegionCandidate choice) => !choice.Unambiguous ? "当前无法确认" :
         choice.Availability switch
         {
-            "gate-denied" => "菜单采样：门禁未通过",
-            "advertised" => "菜单采样：门禁通过",
-            _ => "由原生确认"
+            "gate-denied" => "条件不满足",
+            "advertised" => "可尝试",
+            _ => "条件未确认"
         };
 
     private static string NativeOptionDetail(RegionCandidate choice) => !choice.Unambiguous
-        ? "多个原生选项使用同一输入值，请到原生菜单区分。"
+        ? "多个选项使用同一输入值，当前无法确认，不能从预览执行。"
         : choice.Availability switch
         {
-            "gate-denied" => "原生菜单采样时门禁未通过。查看不会重新执行门禁。",
-            "advertised" => "原生菜单采样时门禁通过，不表示此选项适用于正在查看的人物。执行与结果以原生为准。",
-            _ => "只观察到了原生选项。执行条件和结果尚未确认。"
+            "gate-denied" => "查看时，这项行动未满足条件。",
+            "advertised" => "可尝试；是否适用于这名人物尚未确认。",
+            _ => "执行条件和结果尚未确认。"
         };
 }

@@ -12,11 +12,16 @@ public partial class NextWorkbench
     private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision,
         bool ReviewConversation = false, Button? ReturnFocus = null);
     private ExplorationReturn? _explorationReturn;
+    private (NativeFrame Frame, string Value)? _worldSubmission;
     private sealed record AtlasBrowseReturn(NextRegionMap Atlas, Guid Session, string Decision, Vector2I Window,
         int Scroll, Button? ReturnFocus);
     private AtlasBrowseReturn? _atlasBrowseReturn;
     private long _worldNavigationVersion;
     private bool Exploring => _worldPage != WorldPage.Reading;
+    // Only explicit, source-bound automated fixtures may exercise the internal original renderer.
+    private bool NativeMenuFixture => _test || (_shown?.Region?.ProfileId == "original-neutral-W1" &&
+        OS.GetCmdlineUserArgs().Any(arg => arg == "--next-w1-movement-test" ||
+            arg.StartsWith("--next-w1-reload-test=", StringComparison.Ordinal)));
 
     // A title function can also initialize or call into other gameplay.
     // Label only its own observed input before any characters are admitted.
@@ -29,7 +34,7 @@ public partial class NextWorkbench
     {
         bool opening = OpeningWait;
         _worldOpen.Disabled = opening || NativeSurfaceActive || Exploring;
-        _worldOpen.TooltipText = opening ? "先使用原生开场选项；尚未进入地图。" : "";
+        _worldOpen.TooltipText = opening ? "完成开场后即可查看地图。" : "";
     }
     private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
     private PanelContainer _worldShell = null!;
@@ -102,15 +107,15 @@ public partial class NextWorkbench
         body.AddChild(_worldFallbackTitle);
         _worldFallbackDetail = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         body.AddChild(_worldFallbackDetail);
-        _worldFallbackNative = new Button { Name = "WorldFallbackNative", Text = "打开原生菜单",
+        _worldFallbackNative = new Button { Name = "WorldFallbackNative", Text = "返回游戏",
             SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
-            TooltipText = "仅切换界面，不发送游戏选择。" };
+            TooltipText = "返回当前操作，不发送游戏选择。" };
         _worldFallbackNative.Pressed += () =>
         {
             if (_worldFallback.IsVisibleInTree() && _shown is { } current &&
                 NextBridge.Latest is { } live && live.SessionId == current.SessionId &&
                 live.RequestId == current.RequestId && live.Revision == current.Revision)
-                OpenOriginalFromExploration(_worldFallbackNative);
+                GoToWorld(WorldPage.Reading, true);
         };
         body.AddChild(_worldFallbackNative);
     }
@@ -125,12 +130,12 @@ public partial class NextWorkbench
         _worldFallback.Visible = missing;
         _worldScroll.Visible = !missing;
         _worldStatus.Visible = !missing;
-        _worldOriginalMenu.Visible = !missing;
+        _worldOriginalMenu.Visible = NativeMenuFixture && !missing;
         if (!missing) return;
         bool people = _worldPage == WorldPage.People;
         _worldFallbackTitle.Text = people ? "尚未取得人物资料" : "尚未取得地图和出口资料";
-        _worldFallbackDetail.Text = people ? "这不代表这里没有人。你仍可在原生菜单继续。"
-            : "这不代表此地没有出口。你仍可在原生菜单继续。";
+        _worldFallbackDetail.Text = people ? "暂时无法确认同场人物；返回游戏可处理当前操作。"
+            : "暂时无法确认出口；可返回游戏查看当前行动。";
     }
 
     private void PrepareOriginalWorld(Guid session)
@@ -187,10 +192,27 @@ public partial class NextWorkbench
         }
     }
 
+    // Author labels are presentation only; the frame's value and source stay exact.
+    private static string? DisplayObservedOption(string label, string value)
+    {
+        label = label.Trim();
+        int end = label.IndexOf(']');
+        if (end > 0 && label[0] == '[' &&
+            label[1..end].Trim() == value)
+            label = label[(end + 1)..].TrimStart();
+        return label.Length == 0 || label == value ? null : label;
+    }
+
     private void OpenOriginalFromExploration(Button? returnFocus)
     {
         if (!Exploring || _shown is not { Ended: false } frame || _transitioning || _closing ||
             ReadingHistory || EditingPalette) return;
+        if (!NativeMenuFixture)
+        {
+            // A read-only preview cannot grant extra input authority.
+            GoToWorld(WorldPage.Reading, true);
+            return;
+        }
         _explorationReturn = new(_worldPage, frame.SessionId, frame.RequestId, frame.DecisionId,
             ReturnFocus: returnFocus);
         SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
@@ -213,7 +235,7 @@ public partial class NextWorkbench
             (_shown is null || _shown.Ended || _shown.SessionId != saved.Session))
             _explorationReturn = null;
         var origin = _surfaceMode == SurfaceMode.InlineNative ? _explorationReturn : null;
-        _inlineToggle.Text = _surfaceMode != SurfaceMode.InlineNative ? "局部原生" : origin?.Page switch
+        _inlineToggle.Text = origin?.Page switch
         {
             WorldPage.Atlas => "返回地图",
             WorldPage.People => "返回人物",
@@ -221,9 +243,7 @@ public partial class NextWorkbench
         };
         _inlineToggle.Disabled = _surfaceMode == SurfaceMode.InlineNative && (origin is null
             ? MustKeepNativeVisible() : !CanReturnToExploration(origin));
-        _inlineToggle.TooltipText = _inlineToggle.Disabled ? "完成当前原生等待后可退出此视图。" : "";
-        _viewToggle.Text = _surfaceMode != SurfaceMode.FullNative ? "原生全视图" :
-            MustKeepNativeVisible() ? "返回局部原生" : "返回阅读";
+        _inlineToggle.TooltipText = _inlineToggle.Disabled ? "请先完成当前操作。" : "";
     }
 
     private void ToggleInlineNative()

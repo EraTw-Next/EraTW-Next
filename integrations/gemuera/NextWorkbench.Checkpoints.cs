@@ -54,6 +54,7 @@ public partial class NextWorkbench
     private Color _galleryFoil = new("#DFC08366"), _galleryHi = new("#FFF0CE52"), _galleryLo = new("#09040399"), _galleryAccentCol = new("#C93B2B");
     private TouhouLocale _galleryLocale = TouhouLocale.Shrine;
     private int? _pendingSlot;
+    private (Guid Session, long Revision)? _savingWait, _savedWait;
 
     private void BuildCheckpointPanel(HBoxContainer toolbar)
     {
@@ -161,7 +162,10 @@ public partial class NextWorkbench
                 CustomMinimumSize = new Vector2(108, 32),
                 MouseDefaultCursorShape = CursorShape.PointingHand
             };
-            btn.Pressed += () => SelectGalleryPage(page);
+            btn.Pressed += () => {
+                if (page != _galleryPage) _checkpointSlot.Value = -1;
+                SelectGalleryPage(page);
+            };
             _galleryPages[page] = btn;
             pageRow.AddChild(btn);
         }
@@ -177,7 +181,7 @@ public partial class NextWorkbench
         grid.AddThemeConstantOverride("v_separation", 10);
         controls.AddChild(grid);
 
-        _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = 0, MaxValue = int.MaxValue, Step = 1, Value = 1, CustomMinimumSize = new Vector2(96, 32) };
+        _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = -1, MaxValue = int.MaxValue, Step = 1, Value = 1, CustomMinimumSize = new Vector2(96, 32) };
         for (int index = 0; index < _manualSlots.Length; index++)
         {
             int slot = index;
@@ -202,6 +206,7 @@ public partial class NextWorkbench
             grid.AddChild(tile);
         }
         _checkpointSlot.ValueChanged += value => {
+            if (value < 0) _checkpointSlot.GetLineEdit().Clear();
             RefreshSelectedSlot();
             for (int i = 0; i < _manualSlots.Length; ++i) _manualSlots[i].SetPressedNoSignal(i == (int)value);
             if (value is >= 0 and < 100 && (int)value / 20 != _galleryPage) SelectGalleryPage((int)value / 20);
@@ -364,6 +369,14 @@ public partial class NextWorkbench
     private void RefreshSelectedSlot()
     {
         int slot = (int)_checkpointSlot.Value;
+        if (slot < 0)
+        {
+            _readPrevious.Visible = _hasPrevious = false;
+            _saveCheckpoint.Disabled = _readCheckpoint.Disabled = true;
+            _galleryTitle.Text = "请选择本页槽位";
+            _galleryTitle.TooltipText = _checkpointStatus.Text = "";
+            return;
+        }
         var primary = EmueraThread.instance.NextManualTime(slot)?.ToLocalTime();
         var previous = EmueraThread.instance.NextManualTime(slot, true)?.ToLocalTime();
         _readPrevious.Visible = _hasPrevious = previous.HasValue;
@@ -387,10 +400,19 @@ public partial class NextWorkbench
         {
             if (_checkpointAction is not null || _shown is not { } frame || button.Disabled || !_checkpointPanel.Visible) return;
             int slot = (int)_checkpointSlot.Value;
+            if (!automatic && (slot < 0 || slot < 100 && slot / 20 != _galleryPage)) return;
+            DateTime? Stamp() => automatic ? null : EmueraThread.instance.NextManualTime(slot, previous);
+            var stamp = Stamp();
+            if (load && !automatic && stamp is null)
+            {
+                _checkpointStatus.Text = $"手动槽 {slot:00} 没有可读取的存档。";
+                return;
+            }
             void SubmitCheckpoint()
             {
                 if (_checkpointAction is not null || !ReferenceEquals(frame, _shown) || button.Disabled ||
                     !_checkpointPanel.Visible || slot != (int)_checkpointSlot.Value) return;
+                _savingWait = load ? null : (frame.SessionId, frame.Revision);
                 _checkpointReading = load;
                 _readingPrevious = previous;
                 foreach (var tile in _manualSlots) tile.Disabled = true;
@@ -399,18 +421,26 @@ public partial class NextWorkbench
                 _checkpointStatus.Text = load ? "正在读取…" : "正在保存…";
                 _checkpointAction = EmueraThread.instance.NextRequestCheckpoint(frame, _pendingSlot, load, previous);
             }
-            if (!previous) { SubmitCheckpoint(); return; }
-            if (EmueraThread.instance.NextManualTime(slot, true) is not { } stamp) return;
+            bool unsaved = !frame.AtBuiltInTitle && !IsNativeOpening(frame) &&
+                _savedWait != (frame.SessionId, frame.Revision);
+            if (!previous && (load ? !unsaved && _scroll?.HasSessionNotes != true : stamp is null))
+            {
+                SubmitCheckpoint();
+                return;
+            }
+            string target = automatic ? "滚动档" :
+                $"手动槽 {slot:00} · {(previous ? "上一版 " : "")}{stamp?.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
             var confirm = new ConfirmationDialog {
-                Title = "读取上一版", OkButtonText = "放弃进度并读取", CancelButtonText = "取消",
-                DialogText = $"手动槽 {slot:00} · 上一版 {stamp.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n" +
-                    "未保存进度和当前会话记忆将丢失。不会覆盖当前手动档。",
+                Title = previous ? "读取上一版" : load ? "确认读取" : "确认覆盖",
+                OkButtonText = load ? "放弃进度并读取" : "覆盖存档", CancelButtonText = "取消",
+                DialogText = target + "\n" + (previous ? "未保存进度和当前会话记忆将丢失。不会覆盖当前手动档。" :
+                    load ? "读取将替换当前进度和会话记忆。" : "将用当前进度覆盖此槽位的存档。"),
                 Exclusive = true, Transient = true
             };
             _checkpointPanel.AddChild(confirm);
             confirm.Confirmed += () => {
-                if (EmueraThread.instance.NextManualTime(slot, true) == stamp) SubmitCheckpoint();
-                else _checkpointStatus.Text = "备份已变化，请重新选择。";
+                if (Stamp() == stamp) SubmitCheckpoint();
+                else _checkpointStatus.Text = "存档已变化，请重新选择。";
             };
             confirm.VisibilityChanged += () => { if (!confirm.Visible) confirm.QueueFree(); };
             confirm.PopupCentered();
@@ -425,6 +455,9 @@ public partial class NextWorkbench
         if (_checkpointAction is { IsCompleted: true } action)
         {
             bool success = action.IsCompletedSuccessfully && action.Result;
+            if (success)
+                _savedWait = _checkpointReading && NextBridge.Latest is { Receipt: null } restored
+                    ? (restored.SessionId, restored.Revision) : _savingWait;
             if (success && _pendingSlot is int slot)
             {
                 if (slot < _manualSlots.Length)
@@ -450,7 +483,8 @@ public partial class NextWorkbench
         _checkpoints.Disabled = !usable;
         _checkpointSlot.Editable = _checkpointAction is null;
         _readPrevious.Disabled = !usable || !_hasPrevious || _checkpointAction is not null;
-        _saveCheckpoint.Disabled = _readCheckpoint.Disabled = _readAutomatic.Disabled =
-            !usable || _checkpointAction is not null;
+        _readAutomatic.Disabled = !usable || _checkpointAction is not null;
+        _saveCheckpoint.Disabled = _readCheckpoint.Disabled = _readAutomatic.Disabled || _checkpointSlot.Value < 0;
+        foreach (var page in _galleryPages) page.Disabled = _checkpointAction is not null;
     }
 }

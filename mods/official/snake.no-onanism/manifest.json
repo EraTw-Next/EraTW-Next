@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.no-onanism","name":"禁止自慰","version":"1.1.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"required","capabilities":["native.option","native.legacy"],"entry":{"adapter":"snake.no-onanism"}}

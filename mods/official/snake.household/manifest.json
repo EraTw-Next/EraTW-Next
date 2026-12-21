@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.household","name":"后宫同住","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.household"}}

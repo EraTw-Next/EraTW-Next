@@ -427,7 +427,10 @@ def w1(project: Path, folder: Path, report: dict, phase: str) -> None:
     report["w1"][phase] = {"exitCode": result.returncode, "outputBytes": log.stat().st_size,
         "markers": [line for line in text.splitlines() if line.startswith("ERATW_")],
         "errorLines": len(errors)}
-    check(not errors, phase + ": original world_movement reported native errors")
+    if errors:
+        # Preserve the failing original fixture assertion; never report an opaque count alone.
+        first = re.sub(r'(?:https?://\S+|[A-Za-z]:[\\/]\S+|(?<!\w)/\S+)', "<local>", errors[0])
+        raise AssertionError(phase + ": original world_movement reported native errors: " + first[:400])
     check(result.returncode == 0, phase + ": original world_movement failed; rerun its unchanged command")
     check("ERATW_W1_COLD_RESTORE:PASS processes=2" in text, phase + ": real W1 success marker missing")
 

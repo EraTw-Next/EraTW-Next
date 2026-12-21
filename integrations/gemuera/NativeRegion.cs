@@ -121,7 +121,71 @@ internal static partial class NativeRegion
         _nativePack = (new(executableSources, StringComparer.Ordinal), revision);
         _profile = N01Profile;
         _enabled = true;
-        NativeKojo.Begin(new());
+        NativeKojo.Begin(ReviewedReadings(revision));
+    }
+
+    private sealed record Readings(string PackSha256, KojoAnnotation[] Annotations);
+
+    private static KojoProfile ReviewedReadings(string revision)
+    {
+        // Each whole-line entry was checked against both the linked IR and a displayed append.
+        // CALLNAME in the movement report describes an actor; it is not the speaker.
+        if (revision != "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f") return new();
+        KojoAnnotation[] shipped = [
+            new("N01-261.ir39", "角色移動処理２", 216, "original", "narrator",
+                DefinitionLine: 203, WholeLine: true),
+            new("N01-1221.ir39", "MESSAGE_COM301", 145, "original",
+                DefinitionLine: 140, WholeLine: true, ResultCommand: 301),
+            // Observed encounter result. The actor being greeted does not prove a speaker.
+            new("N01-1933.ir39", "M_KOJO_EVENT_K2_4", 641, "original", DefinitionLine: 614,
+                Interaction: new(new("N01-957.ir39", 405, "SKIP_MOVE"), 292,
+                    new("N01-215.ir39", 74, "ASK_M"), 56, new("N01-215.ir39", 64, "ASK_M"), "0"))
+        ];
+        // Additional reviewed statements are opt-in. Pin the file bytes outside the content
+        // directory. No path from the document is ever opened or used to execute a command.
+        string? expected = Environment.GetEnvironmentVariable("ERATW_REVIEWED_READINGS_SHA256");
+        if (string.IsNullOrEmpty(expected)) return new(shipped);
+        try
+        {
+            if (expected.Length != 64 || !expected.All(Uri.IsHexDigit) ||
+                NativeObservation.WatchDirectory is not { } directory) throw new InvalidDataException();
+            var file = new FileInfo(Path.Combine(directory, "n01-readings.json"));
+            if (!file.Exists || file.LinkTarget is not null || file.Length is < 1 or > 1048576)
+                throw new InvalidDataException();
+            byte[] bytes = File.ReadAllBytes(file.FullName);
+            if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(expected, StringComparison.OrdinalIgnoreCase) ||
+                JsonSerializer.Deserialize<Readings>(bytes, new JsonSerializerOptions {
+                    UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+                }) is not { Annotations: { Length: > 0 } additions } profile || profile.PackSha256 != revision)
+                throw new InvalidDataException();
+            var keys = shipped.Select(a => (a.File, a.Function.ToUpperInvariant(), a.Line)).ToHashSet();
+            foreach (var a in additions)
+            {
+                if (a is not { File.Length: > 0, DefinitionLine: > 0, Disposition: "original" } ||
+                    string.IsNullOrWhiteSpace(a.Function) || a.Line <= a.DefinitionLine.Value ||
+                    Resolve(new(a.File, a.Line, a.Function))?.Revision != revision ||
+                    !keys.Add((a.File, a.Function.ToUpperInvariant(), a.Line)) ||
+                    (a.Interaction is { } rule
+                        ? a is not { Voice: "unknown", CharacterNumber: null, WholeLine: false, ResultCommand: null } ||
+                            rule is not { Caller: { Function.Length: > 0 }, CallerDefinitionLine: > 0,
+                                Wait: { Function.Length: > 0 }, WaitDefinitionLine: > 0,
+                                Choice: { Function.Length: > 0, Line: > 0 }, Value.Length: > 0 } ||
+                            rule.Caller.Line <= rule.CallerDefinitionLine || rule.Wait.Line <= rule.WaitDefinitionLine ||
+                            Resolve(rule.Caller)?.Revision != revision || Resolve(rule.Wait)?.Revision != revision ||
+                            Resolve(rule.Choice)?.Revision != revision
+                        : a is not ({ Voice: "character", CharacterNumber: >= 0, WholeLine: false, ResultCommand: null } or
+                            { Voice: "narrator", CharacterNumber: null, ResultCommand: null } or
+                            { Voice: "unknown", CharacterNumber: null, WholeLine: true, ResultCommand: >= 0 })))
+                    throw new InvalidDataException();
+            }
+            return new([.. shipped, .. additions]);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            JsonException or ArgumentException or NotSupportedException)
+        {
+            System.Console.Error.WriteLine("Additional N01 readings rejected. Using built-in statements only.");
+            return new(shipped);
+        }
     }
 
     private static void ValidateBindings(FieldBinding[] bindings)
@@ -164,6 +228,24 @@ internal static partial class NativeRegion
         long.TryParse(name.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out _);
     private static bool IsGate(string name) => name.StartsWith("COM_ABLE", StringComparison.Ordinal) &&
         long.TryParse(name.AsSpan(8), NumberStyles.None, CultureInfo.InvariantCulture, out _);
+
+    // Generic modern review may observe a script CALL COMn even though
+    // it is not a Train settlement. Do not widen CanSettle or N01 evidence.
+    internal static long? DirectReadingCommandRequest()
+    {
+        if (!_enabled || _profile is null || _profile == N01Profile || !NextBridge.IsOwnerThread ||
+            GlobalStatic.Process?.State?.NextRegionCalls is not { } calls) return null;
+        for (int i = calls.Count - 1; i >= 0; --i)
+        {
+            var trace = calls[i].NextRegionCall;
+            if (trace is not { Action: { RequestId: >= 0 } action } ||
+                trace.Session != _session || trace.Generation != _generation ||
+                !IsCommand(trace.Name) || action.Function != trace.Name || action.Source != trace.Source)
+                continue;
+            return action.RequestId;
+        }
+        return null;
+    }
 
     internal static RegionSource? Resolve(NativeSource? source)
     {

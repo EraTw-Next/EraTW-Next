@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.expanded-affinities","name":"关系性扩展","version":"1.0.0","kind":"native_adapter","requires":{},"conflicts":[],"load_after":[],"save_binding":"native","capabilities":["native.option"],"entry":{"adapter":"snake.expanded-affinities"}}

@@ -12,7 +12,9 @@ public partial class NextWorkbench
     {
         private TextureRect _guest = null!;
         private readonly Dictionary<TextureRect, RegionPerson> _cast = new();
+        private readonly Dictionary<TextureRect, MediaPicture> _companionPictures = new();
         private RegionPerson? _focusPerson;
+        private string? _chosenPersonId;
 
         private void BuildCast()
         {
@@ -27,17 +29,20 @@ public partial class NextWorkbench
                 layer.MouseDefaultCursorShape = CursorShape.PointingHand;
                 layer.GuiInput += e => {
                     if (e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } ||
-                        !_owner.ScrollReady() || BetaBlocked || !_cast.TryGetValue(layer, out var actor)) return;
+                        !_owner.ScrollReady() || ReadingInputBlocked || !_cast.TryGetValue(layer, out var actor)) return;
                     layer.AcceptEvent();
                     CancelGesture();
                     FocusActor(actor);
                 };
             }
+            GetWindow().FocusExited += () => _portraitPress = null;
             TreeExiting += () => { ReleaseCompanion(_listener); ReleaseCompanion(_guest); };
         }
 
         private void FocusActor(RegionPerson actor)
         {
+            if (!_frame.Region!.People.Contains(actor)) return;
+            _chosenPersonId = actor.Id;
             if (_focusPerson != actor)
             {
                 CancelAiDialogue();
@@ -45,17 +50,18 @@ public partial class NextWorkbench
                 _suggestions = null;
                 _focusPerson = actor;
                 if (!_cast.ContainsValue(actor)) BindCast(_frame);
+                else _actorKey.Disabled = false;
                 RefreshAiConnectionPage();
                 ApplyStageLight();
                 FillSides();
                 Refresh();
             }
-            ShowBetaMessage(_cast.ContainsValue(actor) ? $"镜头 · {actor.Name}　未改变游戏对象" : $"{actor.Name} · 没有可确认的立绘");
         }
 
         // Lead borrows the runtime's texture. Only companions own their decoded pictures.
-        private static void ReleaseCompanion(TextureRect layer)
+        private void ReleaseCompanion(TextureRect layer)
         {
+            _companionPictures.Remove(layer);
             var old = layer.Texture;
             layer.Texture = null;
             old?.Dispose();
@@ -82,13 +88,19 @@ public partial class NextWorkbench
                     var person = nearby[next++];
                     string key = KeyOf(person);
                     if (person.IsTarget || key == _owner.MediaActorKey || !_owner._mediaPeople.TryGetValue(key, out var media)) continue;
-                    if (previous?.Number != person.Number || layer.Texture is null)
+                    if (previous?.Number != person.Number || previous?.Id != person.Id || layer.Texture is null ||
+                        !_companionPictures.ContainsKey(layer))
                     {
                         ReleaseCompanion(layer);
                         previous = null;
                         _owner._mediaPreferences.TryGetValue("actor:" + key, out var preferred);
                         foreach (var variant in media.Variants.OrderByDescending(v => v.File == preferred))
-                            if (_owner.LoadMediaPicture(variant) is { } texture) { layer.Texture = texture; break; }
+                            if (_owner.LoadMediaPicture(variant) is { } texture)
+                            {
+                                layer.Texture = texture;
+                                _companionPictures[layer] = variant;
+                                break;
+                            }
                     }
                     if (layer.Texture is null) continue;
                     _cast[layer] = person;
@@ -109,16 +121,190 @@ public partial class NextWorkbench
                 layer.Position = new Vector2(x - width / 2, layer == Lead ? 108 : 164);
                 layer.Size = new Vector2(width, 1080 - layer.Position.Y);
             }
-            var focus = _cast.Values.FirstOrDefault(p => p.Index == _focusPerson?.Index && p.Number == _focusPerson?.Number)
-                ?? lead ?? _cast.Values.FirstOrDefault();
-            if (_focusPerson is not null && _focusPerson.Index != focus?.Index) CancelBetaAdvice();
+            if (BetaProfileVisible && _profilePerson is { } inspected) ShowProfilePortrait(inspected);
+            // A portrait is optional. Never substitute a different person when art or identity disappears.
+            var focus = people.FirstOrDefault(p => p.Index != master &&
+                (_chosenPersonId is null ? p.IsTarget : p.Id == _chosenPersonId));
+            if (_focusPerson is not null && _focusPerson.Id != focus?.Id) CancelAiDialogue();
             _focusPerson = focus;
+            _actorKey.Disabled = focus is null;
             if (_aiCarry && (_recallConsentActor is null || MemoryActor(frame) != _recallConsentActor))
             {
                 _aiCarry = false;
                 CancelAiDialogue();
                 RefreshAiConnectionPage();
             }
+        }
+
+        private sealed record PortraitRow(NativeFrame Frame, RegionPerson Person, string Number,
+            Button NameKey, Label Count, Button Back, Button Next, MediaPerson Media, System.Threading.Tasks.Task<MediaPicture[]> Check);
+        private sealed record PortraitPress(PortraitRow Row, Button Trigger, Key? Direction,
+            string Scene, MediaPicture Before, MediaPicture Target);
+        private readonly Dictionary<RegionPerson, PortraitRow> _portraitRows = new();
+        private PortraitPress? _portraitPress;
+        private const int PersonRowHeight = 84;
+
+        private string? PortraitNumber(RegionPerson actor)
+        {
+            if (actor.Number is not long number || number <= 0 || string.IsNullOrEmpty(actor.Id) ||
+                NativeStatus.ReadNumber(_frame, "master") is not long master || actor.Index == master ||
+                _frame.Region is not { Status: "observed" } region ||
+                !region.People.Any(p => ReferenceEquals(p, actor)) ||
+                region.People.Count(p => p.Number == number || p.Index == actor.Index || p.Id == actor.Id) != 1)
+                return null;
+            return number.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private TextureRect? ActorLayer(RegionPerson actor) =>
+            _cast.FirstOrDefault(pair => ReferenceEquals(pair.Value, actor)).Key;
+
+        private MediaPicture? DisplayedPortrait(PortraitRow row)
+        {
+            if (!row.Check.IsCompletedSuccessfully) return null;
+            var layer = ActorLayer(row.Person);
+            if (layer == Lead) return _owner._mediaPortraitChoice;
+            if (layer is not null) return _companionPictures.GetValueOrDefault(layer);
+            if (BetaProfileVisible && ReferenceEquals(_profilePerson, row.Person)) return _profilePicture;
+            // Off-stage rows describe the verified choice for their next appearance.
+            var selected = _owner._mediaPreferences.GetValueOrDefault("actor:" + row.Number);
+            return row.Check.Result.FirstOrDefault(v => v.File == selected) ?? row.Check.Result.FirstOrDefault();
+        }
+
+        private bool LivePortraitRow(PortraitRow row) =>
+            ReferenceEquals(_frame, row.Frame) && ReferenceEquals(_owner._shown, row.Frame) &&
+            _portraitRows.GetValueOrDefault(row.Person) == row && _rows.Contains(row.NameKey) &&
+            ReferenceEquals(_owner._mediaPeople.GetValueOrDefault(row.Number), row.Media) &&
+            PortraitNumber(row.Person) == row.Number;
+
+        private void SyncPortraitRow(RegionPerson person)
+        {
+            if (!_portraitRows.TryGetValue(person, out var row) || !LivePortraitRow(row) ||
+                !row.Check.IsCompletedSuccessfully) return;
+            var choices = row.Check.Result;
+            var current = DisplayedPortrait(row);
+            int at = Array.FindIndex(choices, picture => picture.File == current?.File);
+            row.Count.Text = choices.Length == 0 ? "无立绘" : at < 0 ? "未确认" : $"{at + 1} / {choices.Length}";
+            row.Count.AccessibilityName = $"{person.Name} · 立绘 {row.Count.Text} · {current?.Label}";
+            bool canChange = at >= 0 && choices.Length > 1 && _owner._mediaPreferencePath is not null &&
+                (person.IsTarget ? ActorLayer(person) == Lead && row.Number == _owner.MediaActorKey :
+                    row.Number != _owner.MediaActorKey);
+            if (!canChange && (row.Back.HasFocus() || row.Next.HasFocus())) row.NameKey.GrabFocus();
+            row.Back.Visible = row.Next.Visible = canChange;
+            if (canChange && BetaProfileVisible && ReferenceEquals(_profilePerson, person))
+                _profileClose.FocusNext = _profileClose.GetPathTo(row.Back);
+        }
+
+        private void AddPortraitRow(RegionPerson person, Button nameKey, int top)
+        {
+            var count = AddLabel(_sceneList, "核对中", 37, top, 80, 34, 17, _inkLabels,
+                align: HorizontalAlignment.Center);
+            nameKey.TreeExiting += () =>
+            {
+                _inkLabels.Remove(count);
+                if (GodotObject.IsInstanceValid(count)) count.QueueFree();
+                if (_portraitRows.TryGetValue(person, out var old) && old.NameKey == nameKey)
+                    _portraitRows.Remove(person);
+            };
+            if (PortraitNumber(person) is not { } number) { count.Text = "身份未确认"; return; }
+            if (!_owner._mediaPeople.TryGetValue(number, out var media)) { count.Text = "无立绘"; return; }
+            var check = _owner.PortraitPresets(number, media);
+            PortraitRow row = null!;
+            Button Arrow(int delta, int x)
+            {
+                Button button = null!;
+                button = KeyButton(_sceneList, delta < 0 ? "‹" : "›", x, top, 36, 34,
+                    () => FinishPortraitPress(button, null), 24, _rows);
+                button.AccessibilityName = button.TooltipText = person.Name + (delta < 0 ? " · 上一套立绘" : " · 下一套立绘");
+                button.MouseForcePassScrollEvents = true;
+                button.Hide();
+                button.ButtonDown += () => ArmPortraitPress(row, button, delta, null);
+                button.FocusExited += () => { if (_portraitPress?.Trigger == button) _portraitPress = null; };
+                button.MouseExited += () => { if (_portraitPress is { Direction: null } a && a.Trigger == button) _portraitPress = null; };
+                button.GuiInput += input =>
+                {
+                    if (input is not InputEventKey e || e.Keycode is not (Key.Left or Key.Right) ||
+                        e.AltPressed || e.CtrlPressed || !button.HasFocus()) return;
+                    button.AcceptEvent();
+                    if (e.Echo) return;
+                    if (e.Pressed) ArmPortraitPress(row, button, e.Keycode == Key.Left ? -1 : 1, e.Keycode);
+                    else FinishPortraitPress(button, e.Keycode);
+                };
+                return button;
+            }
+            row = new(_frame, person, number, nameKey, count, Arrow(-1, 0), Arrow(1, 118), media, check);
+            _portraitRows[person] = row;
+            _ = FinishCheck();
+            async System.Threading.Tasks.Task FinishCheck()
+            {
+                await check;
+                if (GodotObject.IsInstanceValid(this) && IsInsideTree() && LivePortraitRow(row))
+                    SyncPortraitRow(person);
+            }
+        }
+
+        private bool PortraitPressCurrent(PortraitPress press)
+        {
+            var row = press.Row;
+            return LivePortraitRow(row) && press.Trigger.IsVisibleInTree() && !press.Trigger.Disabled &&
+                GetWindow().HasFocus() && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
+                _question is null && NextBridge.Latest is { } live && live.SessionId == row.Frame.SessionId &&
+                live.Revision == row.Frame.Revision && live.LoadEpoch == row.Frame.LoadEpoch &&
+                live.ContentEpoch == row.Frame.ContentEpoch && press.Scene == _owner.MediaSceneKey &&
+                DisplayedPortrait(row) == press.Before &&
+                (row.Person.IsTarget ? row.Number == _owner.MediaActorKey && ActorLayer(row.Person) == Lead :
+                    row.Number != _owner.MediaActorKey);
+        }
+
+        private void ArmPortraitPress(PortraitRow row, Button button, int delta, Key? direction)
+        {
+            _portraitPress = null;
+            if (!LivePortraitRow(row) || DisplayedPortrait(row) is not { } current) return;
+            var choices = row.Check.Result;
+            int at = Array.FindIndex(choices, item => item.File == current.File);
+            if (at < 0 || choices.Length < 2) return;
+            var press = new PortraitPress(row, button, direction, _owner.MediaSceneKey, current,
+                choices[(at + delta + choices.Length) % choices.Length]);
+            if (PortraitPressCurrent(press)) _portraitPress = press;
+        }
+
+        private void FinishPortraitPress(Button button, Key? direction)
+        {
+            var press = _portraitPress;
+            _portraitPress = null;
+            if (press is null || press.Trigger != button || press.Direction != direction ||
+                !PortraitPressCurrent(press)) return;
+            var row = press.Row;
+            if (_owner.LoadMediaPicture(press.Target) is not { } texture)
+            {
+                _owner._portraitChecks.Remove(row.Number);
+                ShowBetaMessage("立绘不可用，已保留原选择。");
+                return;
+            }
+            if (!PortraitPressCurrent(press)) { texture.Dispose(); return; }
+            if (row.Person.IsTarget)
+            {
+                string error = _owner.PresentMedia(true, press.Target, texture, reset: false, save: true);
+                if (error.Length > 0) ShowBetaMessage(error);
+                return;
+            }
+            if (!_owner.SaveMediaPreference("actor:" + row.Number, press.Target.File))
+            {
+                texture.Dispose();
+                ShowBetaMessage("偏好未保存，已保留原立绘。");
+                return;
+            }
+            var layer = ActorLayer(row.Person);
+            var previous = layer?.Texture;
+            if (layer is not null)
+            {
+                layer.Texture = texture;
+                _companionPictures[layer] = press.Target;
+            }
+            if (BetaProfileVisible && ReferenceEquals(_profilePerson, row.Person))
+                SetProfilePortrait(texture, press.Target, owned: layer is null);
+            else if (layer is null) texture.Dispose();
+            SyncPortraitRow(row.Person);
+            previous?.Dispose();
         }
 
         private void ApplyStageLight()

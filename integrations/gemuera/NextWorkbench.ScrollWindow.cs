@@ -21,6 +21,108 @@ public partial class NextWorkbench
         private Control? _drag;
         private Vector2 _origin, _initial;
 
+        private Control _common = null!, _directoryView = null!, _directoryCards = null!;
+        private ScrollContainer _directoryPort = null!;
+        private Label _directoryTitle = null!;
+        private Button _seeAll = null!;
+        private readonly List<Button> _directoryItems = [], _links = [];
+        private int _lastCommon = -1, _actorOffset, _selfOffset;
+
+        private Control CardHost(Option option) => PaperMenu && option.Group is not ("工具" or "切换对象")
+            ? _directoryCards : _cards;
+
+        private void BuildDirectory()
+        {
+            _directoryView = At(_paperActions, new Control { Visible = false }, 16, 0, 473, 170);
+            _directoryTitle = AddLabel(_directoryView, "", 0, 0, 342, 32, 18, _accentLabels);
+            _directoryTitle.FocusMode = FocusModeEnum.All;
+            _directoryPort = At(_directoryView, new ScrollContainer { FollowFocus = true,
+                MouseForcePassScrollEvents = false, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled },
+                0, 36, 473, 134);
+            _directoryCards = new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            _directoryPort.AddChild(_directoryCards);
+            _seeAll = KeyButton(_directoryView, "查看全部", 356, 0, 112, 32, () => OpenList(false));
+        }
+
+        private void SelectTabStop(Button tab)
+        {
+            foreach (var key in _categories)
+                key.FocusMode = key == tab ? FocusModeEnum.All : FocusModeEnum.Click;
+        }
+
+        private void SyncDirectoryKeys()
+        {
+            _changeTarget.Visible = !_directoryView.Visible && (!_shop || !_changeTarget.Disabled);
+            _directory.Text = _directory.AccessibilityName = _directoryView.Visible ? "返回常用" : "其他指令";
+            if (!_directoryView.Visible) _group = "行动";
+            SelectTabStop(_categories.FirstOrDefault(tab => tab.Text == _group) ?? _categories[0]);
+        }
+
+        private void ClearDirectory()
+        {
+            foreach (var key in _directoryItems) key.Hide();
+            _directoryItems.Clear();
+            ClearButtons(_links);
+        }
+
+        private void ShowDirectory(string category, IEnumerable<Option> options, bool locate)
+        {
+            if (_veil.Visible) CloseOverlay();
+            if (_intent.Visible) ToggleIntent(false);
+            FoldActions(false);
+            var actors = _actorActions.GetParent<ScrollContainer>();
+            var self = _selfActions.GetParent<ScrollContainer>();
+            if (!_directoryView.Visible)
+            {
+                _actorOffset = actors.ScrollVertical;
+                _selfOffset = self.ScrollVertical;
+            }
+            bool same = _directoryView.Visible && _group == category;
+            int offset = same ? _directoryPort.ScrollVertical : 0;
+            ClearDirectory();
+            _group = category;
+            _common.Visible = category == "行动";
+            _directoryView.Visible = !_common.Visible;
+            SyncDirectoryKeys();
+            if (_common.Visible)
+            {
+                Refresh();
+                var key = _rows.FirstOrDefault(row => row.IsVisibleInTree() && !row.Disabled &&
+                    row.HasMeta("native_index") && row.GetMeta("native_index").AsInt32() == _lastCommon);
+                (key ?? _directory).GrabFocus();
+                actors.ScrollVertical = _actorOffset;
+                self.ScrollVertical = _selfOffset;
+                return;
+            }
+
+            var frame = _frame;
+            foreach (var option in options)
+            {
+                var card = _catalogue[option.Index];
+                if (locate || card.GetParent() != _directoryCards)
+                {
+                    string title = locate ? "定位 · " + option.Title : "前往" + option.Group + " · " + option.Title;
+                    card = KeyButton(_directoryCards, title, 0, 0, 0, 0, () => LocateAction(frame, option), 17, _links);
+                    card.ClipText = false;
+                    card.TooltipText = option.Title;
+                    card.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                    card.MouseForcePassScrollEvents = true;
+                    card.Disabled = !ScrollOptionAllowed(frame, option.Choice);
+                }
+                // Keep keyboard traversal in native order even when a row is a local link.
+                _directoryCards.MoveChild(card, _directoryItems.Count);
+                card.Show();
+                _directoryItems.Add(card);
+            }
+            _directoryTitle.Text = category == "离线检索" ? _searchNote :
+                _directoryItems.Count == 0 ? "当前没有这类行动" : category;
+            _seeAll.Visible = category != "全部";
+            Refresh();
+            ArrangeKeys(_directoryPort, _directoryCards, _directoryItems);
+            _directoryPort.ScrollVertical = offset;
+            if (IsVisibleInTree()) _directoryTitle.GrabFocus();
+        }
+
         private void BuildWindow()
         {
             _windowPanel=CreateChrome(_veil,432,145,590,500,out _trim);
@@ -76,51 +178,53 @@ public partial class NextWorkbench
             _dismiss.Position=new Vector2(size.X-92,15);
             _handle.Position=size-new Vector2(40,40);
             _port.Size=size-new Vector2(48,162);
-            ArrangeKeys();
+            ArrangeKeys(_port, _cards, _items);
         }
 
         private void Zoom(int delta)
         {
             _zoom=Math.Clamp(_zoom+delta,80,160); _zoomText.Text=$"{_zoom}%";
             _smaller.Disabled=_zoom==80; _larger.Disabled=_zoom==160;
-            ArrangeKeys();
+            ArrangeKeys(_port, _cards, _items);
         }
 
-        private void ArrangeKeys()
+        private void ArrangeKeys(ScrollContainer port, Control cards, List<Button> items)
         {
             const int gap=5;
             int font=Math.Max(15,17*_zoom/100);
-            int width=(int)_port.Size.X-20; // reserve the scrollbar before measuring wrapped labels
+            int width=(int)port.Size.X-20; // reserve the scrollbar before measuring wrapped labels
             int cols=Math.Max(2,(width+gap)/(6*font+24));
             int cell=(width+gap)/cols-gap, y=0;
-            for(int start=0; start<_items.Count; start+=cols)
+            for(int start=0; start<items.Count; start+=cols)
             {
-                int count=Math.Min(cols,_items.Count-start);
+                int count=Math.Min(cols,items.Count-start);
                 int height=font+17;
                 for(int col=0; col<count; col++)
                 {
-                    var key=_items[start+col];
+                    var key=items[start+col];
                     key.AddThemeFontSizeOverride("font_size",font);
-                    float measured=_sans.GetMultilineStringSize(key.Text,HorizontalAlignment.Center,cell-22,font,-1,
+                    float measured=key.HasMeta("cleaning_card") ? 3 * _sans.GetHeight(font) :
+                        _sans.GetMultilineStringSize(key.Text,HorizontalAlignment.Center,cell-22,font,-1,
                         TextServer.LineBreakFlag.WordBound|TextServer.LineBreakFlag.Adaptive).Y;
                     height=Math.Max(height,Mathf.CeilToInt(measured)+10);
                 }
                 for(int col=0; col<count; col++)
                 {
-                    var key=_items[start+col];
+                    var key=items[start+col];
                     key.Position=new Vector2(col*(cell+gap),y);
                     key.Size=new Vector2(cell,height);
                 }
                 y+=height+gap;
             }
-            _cards.CustomMinimumSize=new Vector2(0,Math.Max(0,y-gap));
+            cards.CustomMinimumSize=new Vector2(0,Math.Max(0,y-gap));
         }
 
         // Main-thread handoff: providers can rank displayed choices, never submit arbitrary text.
         internal bool UpdateSuggestions(NativeFrame observed, params int[] indices)
         {
             // The journal deserializes the presented frame; identity is not object identity.
-            if (!Menu || !_owner.ScrollReady() || observed.SessionId != _frame.SessionId ||
+            if (!Menu || IsNativeConfirmation(_frame) || AtlasMenu(_frame) || !_owner.ScrollReady() ||
+                observed.SessionId != _frame.SessionId ||
                 observed.RequestId != _frame.RequestId || observed.Revision != _frame.Revision ||
                 observed.ContentEpoch != _frame.ContentEpoch || observed.LoadEpoch != _frame.LoadEpoch ||
                 observed.DecisionId != _frame.DecisionId || observed.Choices.Length != _frame.Choices.Length ||
@@ -143,53 +247,150 @@ public partial class NextWorkbench
         private bool _showingAdvice;
 
         private string _searchNote="";
+        private readonly List<Button> _searchKeys = [];
 
         private void SearchActions(string query)
         {
-            if (!_owner.ScrollReady() || _veil.Visible) return;
+            if (!_owner.ScrollReady() || OutsideDialog || ScrollModal ||
+                IsNativeConfirmation(_frame)) return;
             bool byNumber=long.TryParse(query,out _);
             var indices=Enumerable.Range(0,_options.Count).Where(i=>query.Length>0 &&
                 (byNumber ? _options[i].Choice.Value==query :
-                    _options[i].Title.Contains(query,StringComparison.OrdinalIgnoreCase))).ToArray();
-            _searchNote=_options.Count==0 ? "当前等待没有行动。" : query.Length==0 ? "请输入编号或名称。" :
-                indices.Length==0 ? "没有匹配，请换个关键词。" : $"匹配 {indices.Length} 项，点选才执行。";
+                    _options[i].Title.Contains(query,StringComparison.OrdinalIgnoreCase) ||
+                    _options[i].Choice.Label.Contains(query,StringComparison.OrdinalIgnoreCase))).ToArray();
+            _searchNote=_options.Count==0 ? "当前没有可用行动。" : query.Length==0 ? "请输入编号或名称。" :
+                indices.Length==0 ? "没有匹配，请换个关键词。" : $"匹配 {indices.Length} 项，点选定位。";
             ToggleIntent(false);
-            ShowOptions("离线检索", _searchNote, indices.Select(i => _options[i]));
+            ShowOptions("离线检索", _searchNote, indices.Select(i => _options[i]), locate: true);
             // A submitted slash command is no longer a speech draft. In particular
             // it must not keep TurnPage blocked after closing a no-actions WAIT.
-            if (_windowPanel.IsVisibleInTree() && DialogueInput.Text.TrimStart().StartsWith('/'))
+            if ((_directoryView.IsVisibleInTree() || _windowPanel.IsVisibleInTree()) && DialogueInput.Text.TrimStart().StartsWith('/'))
                 DialogueInput.Clear();
         }
 
         private void OpenGroup(string name)
         {
             var group = _options.Where(item => item.Group == name).ToArray();
-            ShowOptions(name, group.Length == 0 ? "当前没有相应的原生选项。" : $"当前选项 · {group.Length}", group);
+            ShowOptions(name, group.Length == 0 ? "当前没有可用选项。" : $"当前选项 · {group.Length}", group, popup: true);
         }
 
-        private void OpenList(bool suggest)
+        private void OpenList(bool suggest, string category = "全部")
         {
-            ShowOptions(suggest ? "行动建议" : "全部行动", $"当前选项 · {_options.Count}",
-                suggest ? _suggestions ?? [] : _options);
+            if (BrowsingItems && !suggest)
+            {
+                SelectInventoryTab(_inventoryCaller == "SHOW_USERCOM" ? "行动" : "返回");
+                return;
+            }
+            IEnumerable<Option> options = suggest ? _suggestions ?? [] : _options;
+            if (_training && !suggest && category is not ("全部" or "行动"))
+                options = options.Where(o => category switch {
+                    "交流" => _partner is not null && (o.Interaction || ReferenceEquals(o.Choice, _mindEntry)),
+                    "日常" => o.Group == "日常" || IsTimeEntry(o.Choice),
+                    "休憩" => o.Group == "休憩",
+                    _ => false
+                });
+            var rows = options.ToArray();
+            ShowOptions(suggest ? "行动建议" : PaperMenu ? category : "请选择",
+                $"当前选项 · {rows.Length}", rows, locate: suggest);
             _showingAdvice = suggest;
         }
 
-        private void ShowOptions(string caption, string note, IEnumerable<Option> options)
+        private void LocateAction(NativeFrame frame, Option option)
         {
-            if (!_owner.ScrollReady()) return;
+            if (!ReferenceEquals(frame, _frame) || !_owner.ScrollReady() || IsNativeConfirmation(frame) ||
+                (uint)option.Index >= (uint)frame.Choices.Length ||
+                !ReferenceEquals(frame.Choices[option.Index], option.Choice)) return;
+            CloseOverlay();
+            if (PaperMenu)
+            {
+                FoldActions(false);
+                if (_directoryView.Visible && (OnActionPanel(option) || option.Group == "切换对象"))
+                    OpenList(false, "行动");
+            }
+            if (ReferenceEquals(option.Choice, _inventoryEdge))
+            {
+                (BrowsingItems ? _nav.Visible ? _categories[0] : _allActions : _itemLookup).GrabFocus();
+                return;
+            }
+            if (ReferenceEquals(option.Choice, _moveEntry))
+            {
+                if (_moveTab.IsVisibleInTree() && !_moveTab.Disabled) _moveTab.GrabFocus();
+                return;
+            }
+            if (PaperMenu && !OnActionPanel(option))
+            {
+                if (option.Group is "工具" or "切换对象")
+                {
+                    (option.Group == "工具" ? _toolsKey : _changeTarget).GrabFocus();
+                    return;
+                }
+                OpenList(false);
+                if ((uint)option.Index < (uint)_catalogue.Count &&
+                    _catalogue[option.Index] is { Disabled: false } card && card.IsVisibleInTree())
+                    card.GrabFocus();
+                return;
+            }
+            if (!PaperMenu)
+            {
+                FillSides();
+                Refresh();
+            }
+            int panelIndex = PanelIndex(option);
+            var key = _rows.FirstOrDefault(row => row.IsVisibleInTree() && !row.Disabled &&
+                row.HasMeta("native_index") && row.GetMeta("native_index").AsInt32() == panelIndex);
+            if (key is not null) key.GrabFocus();
+            else if (PaperMenu) _directory.GrabFocus();
+            else
+            {
+                OpenGroup(option.Group);
+                if ((uint)option.Index < (uint)_catalogue.Count &&
+                    _catalogue[option.Index] is { Disabled: false } item && item.IsVisibleInTree())
+                    item.GrabFocus();
+            }
+        }
+
+        private void ShowOptions(string caption, string note, IEnumerable<Option> options, bool locate = false,
+            bool popup = false)
+        {
+            if (!_owner.ScrollReady() || IsNativeConfirmation(_frame)) return;
+            if (AtlasMenu(_frame)) { OpenAtlas(); return; }
             _showingAdvice = false;
+            if (PaperMenu && !popup) { ShowDirectory(caption, options, locate); return; }
             ShowLayer(_windowPanel);
+            if (PaperMenu && caption is "工具" or "物品检索")
+                _windowPanel.Position = new Vector2(Math.Max(0, 1904 - _windowPanel.Size.X),
+                    Math.Min(124, 1080 - _windowPanel.Size.Y));
+
             _caption.Text = caption;
+            _caption.FocusMode = FocusModeEnum.None;
             _sourceLabel.Text = note;
             foreach (var old in _items) old.Hide();
             _items.Clear();
+            ClearButtons(_searchKeys);
+            var frame = _frame;
             foreach (var option in options)
             {
+                if (locate)
+                {
+                    var link = KeyButton(_cards, "定位 · " + option.Title, 0, 0, 0, 0,
+                        () => LocateAction(frame, option), 17, _searchKeys);
+                    link.TooltipText = option.Title;
+                    link.Disabled = !ScrollOptionAllowed(frame, option.Choice);
+                    _items.Add(link);
+                    continue;
+                }
                 var card = _catalogue[option.Index];
                 card.Show();
                 _items.Add(card);
             }
-            Refresh(); Zoom(0); _port.ScrollVertical = 0; _dismiss.GrabFocus();
+            Refresh(); Zoom(0); _port.ScrollVertical = 0;
+            if (PaperMenu && caption == "工具")
+            {
+                _caption.FocusMode = FocusModeEnum.All;
+                _caption.FocusNext = _items.FirstOrDefault(key => !key.Disabled)?.GetPath() ?? _dismiss.GetPath();
+                _caption.GrabFocus();
+            }
+            else _dismiss.GrabFocus();
         }
     }
 }

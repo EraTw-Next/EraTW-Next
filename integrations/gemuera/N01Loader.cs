@@ -908,9 +908,13 @@ namespace MinorShift.Emuera.GameProc
                 Require(length is > 0 and <= orderedLimit, "packet size");
                 if (length > normalLimit)
                 {
+                    // Validate the filesystem of the opened packet on Linux.
+                    string drivePath = OperatingSystem.IsLinux()
+                        ? $"/proc/self/fd/{file.SafeFileHandle.DangerousGetHandle().ToInt64()}"
+                        : Path.GetPathRoot(PackPath);
                     Require(Environment.GetEnvironmentVariable("ERATW_N01_LOCAL_LARGE_PACK") == "384"
                             && Environment.Is64BitProcess && !new Uri(PackPath).IsUnc
-                            && new DriveInfo(Path.GetPathRoot(PackPath)).DriveType == DriveType.Fixed,
+                            && new DriveInfo(drivePath).DriveType == DriveType.Fixed,
                             "large packet requires local 64-bit host");
                 }
                 var bytes = new byte[(int)length];

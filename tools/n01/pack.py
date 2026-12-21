@@ -113,11 +113,21 @@ def compile_pack_with_receipt(root: Path, *, method_source: str | tuple[str, ...
 def _pack(build: Build) -> bytes:
     profile = build.profile
     build.check_inert()
-    # Native builds already enforce printable, unique paths. Only direct CSV
-    # children can be resolved by the runtime; never flatten nested tables.
+    # Match launch._check_tables for the native-rules profile. Chara is the only
+    # nested runtime table directory; ERB/resources CSVs are provenance only.
     for source in build.manifest:
-        if source.kind == 'csv' and source.path.rpartition('/')[0].upper() != 'CSV':
-            raise ValueError(f'{source.path}:1: expected CSV/<table>.csv')
+        if source.kind != 'csv':
+            continue
+        parts = source.path.split('/')
+        if len(parts) == 2 and parts[0].casefold() == 'csv':
+            continue
+        if profile.adapted and len(parts) >= 2 and all(
+                p and p not in ('.', '..') and p.isprintable() and not p.endswith((' ', '.'))
+                and '\\' not in p and ':' not in p for p in parts):
+            if (parts[0].casefold() in ('resources', 'erb') or
+                    len(parts) == 3 and [p.casefold() for p in parts[:2]] == ['csv', 'chara']):
+                continue
+        raise ValueError(f'{source.path}:1: expected CSV/<table>.csv or verified native table path')
     # Preflight declarations in every unit, not just the entry point or reachable calls.
     for key, definition in build.symbols.macros.items():
         if key in SYSTEM_VARIABLES:

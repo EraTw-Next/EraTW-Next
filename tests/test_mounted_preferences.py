@@ -57,7 +57,7 @@ class MountedPreferencesTests(unittest.TestCase):
         for item in ('watch.json', 'actors/index.json', 'scenes/index.json', 'scenes/bindings.json', 'scroll/gensokyo_map.png'):
             path = mount / 'media' / item
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b'{}')
+            path.write_bytes(b'[]' if item == 'watch.json' else b'{}')
         with self.assertRaisesRegex(ValueError, 'NextWorkbench.tscn'):
             main(args + ['--check'])
         for component in ('host/Next/NextWorkbench.tscn', 'host/project.godot',

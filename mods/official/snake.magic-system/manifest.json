@@ -1,0 +1,1 @@
+{"schema":1,"id":"snake.magic-system","name":"独立魔法 #61 · Next 双术","version":"1.0.0","kind":"native_module","requires":{},"conflicts":[],"load_after":[],"save_binding":"required","capabilities":["native.magic"],"entry":{"path":"spells.json"}}

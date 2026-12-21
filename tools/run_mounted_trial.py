@@ -78,6 +78,33 @@ def manifest(root: Path, relative: str) -> dict:
     return data
 
 
+def check_watch(path: Path) -> None:
+    # Mirror NativeObservation.Configure without starting Godot for --check.
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(rows, list):
+            raise ValueError("配置必须为数组")
+        keys = set()
+        for number, row in enumerate(rows, 1):
+            if not isinstance(row, dict):
+                raise ValueError(f"第 {number} 项不是对象")
+            key, name, indices = (row.get(field) for field in ("Key", "Variable", "Indices"))
+            if not isinstance(key, str) or not key.strip() or key in keys:
+                raise ValueError(f"第 {number} 项 Key 无效或重复")
+            keys.add(key)
+            if (not isinstance(name, str) or not name.strip() or
+                    name.upper() in ("LOCAL", "LOCALS", "LOCALF", "ARG", "ARGS", "ARGF") or
+                    any(c in name for c in ":@()[]")):
+                raise ValueError(f"第 {number} 项 Variable 必须是非局部变量名")
+            if (not isinstance(indices, list) or len(indices) > 4 or
+                    any(type(i) is not int or not 0 <= i < 2**63 for i in indices)):
+                raise ValueError(f"第 {number} 项 Indices 必须为最多四个非负 Int64 整数")
+            if row.get("Character") not in (None, "master", "target"):
+                raise ValueError(f"第 {number} 项 Character 只支持 null、master 或 target")
+    except (OSError, ValueError) as error:
+        raise ValueError(f"请检查观察配置 {path}：{error}") from error
+
+
 def main(argv: list[str] | None = None) -> int:
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--bundle", type=Path, required=True,
@@ -94,9 +121,23 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--list-recovery", action="store_true", help="List same-content recovery sources, without loading them.")
     mode.add_argument("--recover", metavar="ID", help="Export a selected native snapshot into a new private directory.")
     cli.add_argument("--recover-to", type=Path, help="New absolute player directory for --recover; never an existing profile.")
+    cli.add_argument("--rule-profile", type=Path,
+                     help="Opt into a separately compiled, trusted local rule profile.")
+    cli.add_argument("--approve-rules", help="Profile ID obtained independently from its trusted build.")
     args = cli.parse_args(argv)
     if (args.recover is None) != (args.recover_to is None) or args.recover == "":
         cli.error("Specify --recover ID and --recover-to together.")
+    if (args.rule_profile is None) != (args.approve_rules is None):
+        cli.error("Use --rule-profile and --approve-rules together.")
+    if args.approve_rules is not None and not re.fullmatch(r"[0-9a-f]{64}", args.approve_rules):
+        cli.error("Expected a full approved rule profile ID.")
+    if args.recover_to is not None and not args.recover_to.is_absolute():
+        cli.error("--recover-to must be absolute.")
+    with ExitStack() as stack:
+        return _mounted(args, stack)
+
+
+def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     root = local(args.bundle)
     content = local(args.content_bundle) if args.content_bundle else root
     runtime = Path(__file__).resolve().parents[1]
@@ -130,6 +171,13 @@ def main(argv: list[str] | None = None) -> int:
             or declared != selected.get("pack_sha256") or sha256(pack) != declared):
         raise ValueError("Content receipt mismatch. Restore mount/ and candidate.json from the same bundle.")
 
+    # An executable profile is never selected by the Phase 1 directory scan.
+    # Freeze it before the existing check, recovery and play paths diverge.
+    if args.rule_profile is not None:
+        from tools.n01.rule_profile import selected as approved_profile
+        pack = stack.enter_context(approved_profile(args.rule_profile, args.approve_rules, pack,
+                                                    expected_base=declared))
+
     home = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home())
     data = launch._local(player_directory(root, home, args.data_root))
     portable = data == root and args.data_root is None
@@ -148,8 +196,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"store": str(store), "checkpoints": str(checkpoints), "sources": sources}, ensure_ascii=False))
         return 0
     if args.recover is not None:
-        if not args.recover_to.is_absolute():
-            cli.error("--recover-to must be absolute.")
         target = launch._local(args.recover_to)
         if any(target.is_relative_to(p) for p in (data, root, content, source)):
             raise ValueError("Choose a new recovery directory outside the installation and the current profile.")
@@ -185,11 +231,18 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("Staged binaries do not match the candidate receipt. Re-extract the original host and engine.")
     media = checked(content, content / "mount/media")
     watch = checked(content, media / "watch.json")
+    if args.check:
+        check_watch(watch)
     for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
         if not checked(media, media / index).is_file():
             raise ValueError(f"Missing mounted playtest artwork index: {index}")
-    with ExitStack() as stack:
-        session = stack.enter_context(launch.prepare(game, pack, store))
+    startup_status = os.environ.get("ERATW_STARTUP_STATUS") == "1" and not args.check
+    if startup_status:
+        print("ERATW_STARTUP:preparing-session", flush=True)
+    with ExitStack() as play_stack:
+        session = play_stack.enter_context(launch.prepare(game, pack, store))
+        if startup_status:
+            print("ERATW_STARTUP:verifying-session", flush=True)
         session.verify()
         history = launch._local(data / "history" / session.vault.name) if args.keep_history else None
         if args.check:
@@ -213,13 +266,23 @@ def main(argv: list[str] | None = None) -> int:
             print("User preferences unavailable; using session defaults.", file=sys.stderr)
         if prefs is not None:
             env["ERATW_N01_PREFERENCES"] = str(prefs)
+        # Only this launcher's own runtime can supply official adapters. Content
+        # bundles, --integration-root and player folders are not sources of trust.
+        for key, parent, leaf in (("ERATW_N01_MOD_OFFICIAL", runtime, "official"),
+                                  ("ERATW_N01_MOD_COMMUNITY", data, "community")):
+            path = parent / "mods" / leaf
+            try:
+                if path.is_dir():
+                    env[key] = str(checked(parent, path))
+            except (OSError, ValueError):
+                print(f"Ignoring unavailable or linked mods/{leaf}.", file=sys.stderr)
         # The normal host lock still protects interoperability with older launchers.
         # A read-only installation without a lock file also needs a common, writable lock.
         host_lock = host / ".next-player.lock"
         if prefs is not None:
-            stack.enter_context(launch.exclusive(prefs.parent / "mounted-player.lock"))
+            play_stack.enter_context(launch.exclusive(prefs.parent / "mounted-player.lock"))
         try:
-            stack.enter_context(launch.exclusive(host_lock, read_only_ok=True))
+            play_stack.enter_context(launch.exclusive(host_lock, read_only_ok=True))
         except OSError as error:
             if prefs is None or os.path.lexists(host_lock) or error.errno not in (errno.EROFS, errno.EACCES):
                 raise
@@ -227,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
                    "--", f"--game-root={session.game}", f"--next-media={media}",
                    f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
                    "--next-h07-live-preview", "--next-scroll", f"--next-n01-checkpoint-root={checkpoints}"]
+        if startup_status:
+            print("ERATW_STARTUP:starting-godot", flush=True)
         result = session.run(command, cwd=host, env=env)
         if result:
             print("Game exited abnormally. Use --list-recovery with the same bundle and data root.", file=sys.stderr)

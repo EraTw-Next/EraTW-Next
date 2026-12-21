@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -9,11 +10,17 @@ public partial class NextWorkbench
     private sealed partial class ScrollView
     {
         private Panel _profile = null!, _report = null!, _actorMenu = null!;
-        private RegionPerson? _inspected;
+        private RegionPerson? _inspected, _profilePerson;
+        private Button _profileClose = null!;
+        private MediaPicture? _profilePicture;
+        private ImageTexture? _profileOwned;
         private Label _actorMenuName = null!, _monogram = null!;
         internal bool BetaProfileVisible => _profile.IsVisibleInTree();
         internal bool BetaLayerVisible => _veil.IsVisibleInTree();
         private Label _profileName = null!, _reportTitle = null!, _emotion = null!;
+        private Button _questKey = null!;
+        private Control _profileOverview = null!, _questPage = null!;
+        private Label _questSummary = null!;
         private TextureRect _profileArt = null!;
         private RichTextLabel _profileText = null!, _reportText = null!;
         private readonly ColorRect[] _profileBars = new ColorRect[4];
@@ -127,9 +134,6 @@ public partial class NextWorkbench
             AddRule(_quickSettings, 32, 412, 876);
             KeyButton(_quickSettings, "Mod 外观", 32, 446, 180, 48, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
             _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
-            KeyButton(_quickSettings, "兼容模式  ·  原生全视图", 436, 446, 267, 48, () => {
-                CloseOverlay(); _owner.SetSurfaceMode(SurfaceMode.FullNative, true); _owner.SyncScrollView();
-            });
             AddLabel(_quickSettings, "Tab 展开意图　·　右键或 Esc 收起浮层　·　自动只滚动正文，不代替确认", 32, 539, 876, 38, 17, _mutedLabels, true);
             KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {
                 ShowLayer(_settings);
@@ -162,13 +166,51 @@ public partial class NextWorkbench
             _monogram = AddLabel(_profile, "", 14, 14, 200, 348, 62, _accentLabels, false, HorizontalAlignment.Center);
             _emotion = AddLabel(_profile, "", 14, 366, 200, 40, 16, _mutedLabels, true, HorizontalAlignment.Center);
             _profileName = AddLabel(_profile, "", 232, 14, 286, 40, 22, _inkLabels);
-            KeyButton(_profile, "关闭", 544, 14, 82, 36, CloseOverlay);
+            _questKey = KeyButton(_profile, "委托", 456, 14, 82, 36, () => SetQuestPage(!_questPage.Visible));
+            _profileClose = KeyButton(_profile, "关闭", 544, 14, 82, 36, () => CloseOverlay(true));
+            _profile.VisibilityChanged += () =>
+            {
+                if (_profile.IsVisibleInTree() || !GodotObject.IsInstanceValid(_profileArt)) return;
+                var person = _profilePerson;
+                _profilePerson = null;
+                _profilePicture = null;
+                _profileArt.Texture = null;
+                _profileOwned?.Dispose();
+                _profileOwned = null;
+                if (person is null || !_portraitRows.TryGetValue(person, out var row)) return;
+                Callable.From(() =>
+                {
+                    if (GodotObject.IsInstanceValid(this) && IsInsideTree() && !_veil.Visible &&
+                        LivePortraitRow(row) && row.NameKey.IsVisibleInTree() && _owner.ScrollReady() &&
+                        GetViewport().GuiGetFocusOwner() == this) row.NameKey.GrabFocus();
+                }).CallDeferred();
+            };
+            _profileOverview = At(_profile, new Control(), 232, 66, 390, 340);
             for (int i = 0; i < 4; ++i)
             {
-                _metrics[i] = AddLabel(_profile, "", 232, 66 + 43 * i, 380, 25, 16, _inkLabels, true);
-                _profileBars[i] = Meter(_profile, 232, 93 + 43 * i, 380);
+                _metrics[i] = AddLabel(_profileOverview, "", 0, 43 * i, 380, 25, 16, _inkLabels, true);
+                _profileBars[i] = Meter(_profileOverview, 0, 27 + 43 * i, 380);
             }
-            _profileText = ScrollBody(_profile, 232, 253, 390, 153);
+            _profileText = ScrollBody(_profileOverview, 0, 187, 390, 153);
+
+            _questPage = At(_profile, new Control { Visible = false }, 232, 66, 390, 340);
+            AddLabel(_questPage, "委托簿", 0, 0, 380, 36, 19, _accentLabels);
+            AddRule(_questPage, 0, 42, 380);
+            _questSummary = AddLabel(_questPage, "", 0, 56, 380, 40, 22, _inkLabels);
+        }
+
+        private void SetQuestPage(bool open)
+        {
+            _profileOverview.Visible = !open;
+            _questPage.Visible = open;
+            _questKey.Text = _questKey.AccessibilityName = open ? "返回" : "委托";
+            if (open)
+                _questSummary.Text = _frame.AcceptedQuestCount switch {
+                    null => "暂时无法读取委托数量。",
+                    0 => "暂无已受理的委托。",
+                    int count => $"已受理 {count} 项委托"
+                };
+            if (_questKey.IsVisibleInTree()) _questKey.GrabFocus();
         }
 
         private void TintProfile()
@@ -176,7 +218,7 @@ public partial class NextWorkbench
             var p = CurrentLook;
             for (int i = 0; i < _profileBars.Length; ++i)
                 _profileBars[i].Color = i % 2 == 0 ? p.AccentBar : p.AccentText;
-            _vitalBars[0].Color = p.AccentBar;
+            _vitalBars[0].Color = _tspBar.Color = p.AccentBar;
             _vitalBars[1].Color = p.AccentText;
         }
 
@@ -210,17 +252,53 @@ public partial class NextWorkbench
             ShowLayer(_actorMenu);
         }
 
+        private void SetProfilePortrait(Texture2D? texture, MediaPicture? picture, bool owned)
+        {
+            var old = _profileOwned;
+            _profileOwned = owned ? texture as ImageTexture : null;
+            _profileArt.Texture = texture;
+            _profilePicture = picture;
+            _emotion.Text = picture?.Label ?? "暂无立绘";
+            _monogram.Text = texture is null && _profileName.Text.Length != 0
+                ? System.Globalization.StringInfo.GetNextTextElement(_profileName.Text) : "";
+            if (old != texture) old?.Dispose();
+        }
+
+        private void ShowProfilePortrait(RegionPerson? person)
+        {
+            if (person is not null && PortraitNumber(person) is { } number)
+            {
+                if (ActorLayer(person) is { } layer)
+                {
+                    var picture = layer == Lead ? _owner._mediaPortraitChoice : _companionPictures.GetValueOrDefault(layer);
+                    SetProfilePortrait(layer.Texture, picture, owned: false);
+                    return;
+                }
+                if (!person.IsTarget && _owner._mediaPeople.TryGetValue(number, out var media))
+                {
+                    var preferred = _owner._mediaPreferences.GetValueOrDefault("actor:" + number);
+                    foreach (var picture in media.Variants.OrderByDescending(item => item.File == preferred))
+                    {
+                        if (_owner.LoadMediaPicture(picture) is not { } texture) continue;
+                        SetProfilePortrait(texture, picture, owned: true);
+                        return;
+                    }
+                }
+            }
+            SetProfilePortrait(null, null, owned: false);
+        }
+
         private void OpenProfile(RegionPerson? actor, bool player = false)
         {
             bool target = !player && actor is { IsTarget: true };
             var person = player ? _frame.Region!.People.FirstOrDefault(p => p.Index == NativeStatus.ReadNumber(_frame, "master")) : actor;
-            var layer = _cast.FirstOrDefault(pair => pair.Value == person).Key;
-            _profileArt.Texture = layer?.Texture;
-            _emotion.Text = layer == Lead ? _owner.MediaPortraitLabel : layer is not null ? "在场" : "暂无立绘";
-            _profileName.Text = player ? ReadCharacterText(_frame, "masterCallName") ?? "玩家" : actor?.Name ?? "在场人物";
-            _monogram.Text = layer is null && _profileName.Text.Length != 0
-                ? System.Globalization.StringInfo.GetNextTextElement(_profileName.Text) : "";
-            var relation = person is null || player ? null : ProjectObservedRelationships(person);
+            _questKey.Visible = player;
+            SetQuestPage(false);
+            _profileName.Size = new Vector2(player ? 214 : 286, 40);
+            _profileName.Text = player ? ReadCharacterText(_frame, "masterCallName") ?? ReadCharacterText(_frame, "masterName") ?? "玩家"
+                : actor?.Name ?? "在场人物";
+            _profilePerson = player ? null : person;
+            _profileClose.FocusNext = new NodePath("");
             long? Vital(int slot, string key)
             {
                 if (player) return NativeStatus.ReadNumber(_frame, key);
@@ -232,18 +310,36 @@ public partial class NextWorkbench
             void Metric(int i, string name, long? value, long? max = null)
             {
                 _metrics[i].Text = $"{name}　{value?.ToString() ?? "—"}" + (max is > 0 ? $" / {max}" : "");
-                // Do not invent a maximum or a fraction for unbounded relationship values.
-                _profileBars[i].Size = new Vector2(value.HasValue && max is > 0
-                    ? 380 * Math.Clamp((float)value.Value / max.Value, 0, 1) : 0, 3);
+                float? width = value is long current && max is > 0
+                    ? 380 * Math.Clamp((float)current / max.Value, 0, 1) : null;
+                _profileBars[i].GetParent<Control>().Visible = !player || width.HasValue;
+                _profileBars[i].Size = new Vector2(width ?? 0, 3);
             }
             Metric(0, "体力", Vital(0, "health"), player ? NativeStatus.ReadNumber(_frame, "healthMax") : null);
             Metric(1, "气力", Vital(1, "spirit"), player ? NativeStatus.ReadNumber(_frame, "spiritMax") : null);
-            Metric(2, "好感", relation?.Affection);
-            Metric(3, "信赖", relation?.Trust);
-            _profileText.Text = player ? _owner._playerInfo.Overview.Text + "\n" + _playerState + "\n" + _interaction :
-                actor is null ? "当前没有可确认的在场角色。" : target ? _owner._targetInfo.Overview.Text + "\n" + _interaction : "同场人物 · 镜头焦点不会改变当前游戏对象。";
+            if (player)
+            {
+                Metric(2, "金钱", ReadMetric(_frame, "money"));
+                Metric(3, "精力", ReadMetric(_frame, "energy"), NativeStatus.ReadNumber(_frame, "energyMax"));
+                _profileText.Text = string.Join("\n", new[] { NativeStatus.Describe(_frame), _playerState.TrimStart(' ', '·'), _interaction }
+                    .Where(line => line.Length > 0));
+            }
+            else
+            {
+                var relation = actor is null ? null : ProjectObservedRelationships(actor);
+                Metric(2, "好感", relation?.Affection);
+                Metric(3, "信赖", relation?.Trust);
+                _profileText.Text = actor is null ? "当前没有可确认的在场角色。" :
+                    target ? _owner._targetInfo.Overview.Text + "\n" + _interaction : "同场人物 · 镜头焦点不会改变当前游戏对象。";
+            }
             _profileText.ScrollToLine(0);
-            ShowLayer(_profile);
+            ShowLayer(_profile, player ? _playerKey : _actorKey);
+            ShowProfilePortrait(_profilePerson);
+            if (_profilePerson is { } shown && _portraitRows.TryGetValue(shown, out var row))
+            {
+                SyncPortraitRow(shown);
+                _sceneList.GetParent<ScrollContainer>().EnsureControlVisible(row.Count);
+            }
         }
     }
 }

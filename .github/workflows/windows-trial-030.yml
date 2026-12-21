@@ -1,0 +1,148 @@
+name: Build and release Windows trial 0.3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-trial-030.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: read
+concurrency:
+  group: eratw-release-windows-030
+  cancel-in-progress: false
+env:
+  PACKAGE: EraTW-Next-v0.3.0-win-x64.zip
+  PYTHONUTF8: '1'
+jobs:
+  package-and-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check immutable merged source and unclaimed version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA -or $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Wrong main checkout' }
+          # main is squash-only. Verify the actual merged PR and exact candidate tree,
+          # not ancestry of dev commits in the resulting squash commit.
+          $prJson = gh api "repos/$env:GITHUB_REPOSITORY/pulls/259"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify merged PR #259' }
+          $pr = $prJson | ConvertFrom-Json
+          if (-not $pr.merged -or $pr.merge_commit_sha -ne $env:GITHUB_SHA -or
+              $pr.base.ref -ne 'main' -or $pr.base.repo.full_name -ne $env:GITHUB_REPOSITORY -or
+              $pr.head.repo.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Wrong merged PR identity' }
+          if ((git rev-parse 'HEAD^') -ne 'a321b18b5c2be9c4e6e87a28f9baac16e9417c30') { throw 'Reviewed main base changed' }
+          git fetch --no-tags origin refs/pull/259/head
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch actual PR head' }
+          $candidate = git rev-parse FETCH_HEAD
+          if ($LASTEXITCODE -ne 0 -or $candidate -ne $pr.head.sha) { throw 'Merged PR head mismatch' }
+          git merge-base --is-ancestor 4163cebc938ab10c6c57cc0c1d25db0b74e1e4c0 $candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Required integration is not reachable from PR head' }
+          git merge-base --is-ancestor a121b76734b60d3a96fbf7fe282e3925bc131024 $candidate
+          if ($LASTEXITCODE -ne 0) { throw 'Final reviewed candidate is not reachable' }
+          if ((git rev-parse 'HEAD^{tree}') -ne (git rev-parse 'FETCH_HEAD^{tree}')) { throw 'Squash result tree differs from merged PR' }
+          $changes = @(git diff --name-only a121b76734b60d3a96fbf7fe282e3925bc131024 HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/windows-trial-030.yml') { throw 'Merged tree did not preserve reviewed product source' }
+          $refs = gh api --paginate "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/v0.3.0" --jq '.[].ref'
+          if ($LASTEXITCODE -ne 0) { throw 'Tag query failed' }
+          if ($refs -contains 'refs/tags/v0.3.0') { throw 'Version tag already exists' }
+          gh release view v0.3.0 --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'Version release already exists' }
+          git rev-parse 'HEAD^{tree}'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: abba9302d931b84cf4f0e608aaaf901230074410
+          path: old-recipe
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: wwwXiaoHan17/gEmuera
+          ref: ff3ce7e090f33c8f935878765e345e9cf1b8904c
+          path: build-host
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - name: Compose and prepare the verified public carrier and Godot feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/compose_gemuera.py build-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $carrier = Join-Path $env:RUNNER_TEMP 'carrier-022.zip'
+          gh release download v0.2.2 --repo $env:GITHUB_REPOSITORY --pattern 'EraTW-Next-v0.2.2-win-x64.zip' --output $carrier
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $carrier -Algorithm SHA256).Hash.ToLowerInvariant() -ne '07ec24537f5303fbf4754d9d076db2f97b8cab435784874c7f5349218e2ed786') { throw 'Public carrier SHA mismatch' }
+          python .github/release-030/package.py --prepare-feed $carrier build-host (Join-Path $env:RUNNER_TEMP '030-feed')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build exact Windows host
+        working-directory: build-host
+        run: |
+          Set-Content -LiteralPath global.json -Encoding ascii -Value '{"sdk":{"version":"9.0.100","rollForward":"latestFeature"}}'
+          dotnet restore 'gemuera-c#.csproj' --configfile NuGet.Config -p:Configuration=Debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build 'gemuera-c#.csproj' -c Debug --no-restore -m:1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile shipping launcher, assemble and smoke packaged host
+        run: |
+          $launcher = Join-Path $env:RUNNER_TEMP 'EraTW-Next.exe'
+          $ver = Join-Path $env:RUNNER_TEMP 'ReleaseVersion.cs'
+          Set-Content -LiteralPath $ver -Encoding ascii -Value '[assembly:System.Reflection.AssemblyFileVersion("0.3.0.0")]'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          Push-Location -LiteralPath tools/release/windows
+          try {
+            & $csc /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$launcher" Launcher.cs $ver
+            if ($LASTEXITCODE -ne 0) { throw 'Launcher compile failure' }
+          } finally { Pop-Location }
+          $env:NEW_LAUNCHER = $launcher
+          python .github/release-030/package.py (Join-Path $env:RUNNER_TEMP 'carrier-022.zip') build-host . dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Publish only the verified exact main Windows prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Join-Path dist $env:PACKAGE
+          $sidecar = "$zip.sha256"
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath $sidecar -Raw).Trim() -ne "$digest  $env:PACKAGE") { throw 'Final ZIP SHA mismatch' }
+          $refs = gh api --paginate "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/v0.3.0" --jq '.[].ref'
+          if ($LASTEXITCODE -ne 0 -or $refs -contains 'refs/tags/v0.3.0') { throw 'Version tag query failed or exists' }
+          gh release view v0.3.0 --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'Version release exists' }
+          $tree = git rev-parse 'HEAD^{tree}'
+          $notes = @"
+          ## Windows x64 试玩版 0.3.0
+          原生 AVG/SLG 交互、系统通知聚合、回顾过滤、存档安全点及 Snow Agent/Mod 合流；72 个官方 Mod 清单，55 首配乐及来自最终主线的 60 张场景/地图素材。基础挂载内容沿用 0.2.2；未包含尚未取得的 4.981 额外素材。
+          请完整解压到新的可写目录，双击 EraTW-Next.exe；保留旧安装及备份玩家存档。不保证跨版本存档或同位置检查点可用，不要重命名检查点目录。
+          通过随包 Windows 启动器 --check 与无显示器原生标题、真实开始选项及正常退出。本包未做真人窗口验收、未全量自然复测战斗和雨天，不声明全部素材预设和 Mod 激活效果均实测通过。A03/A11 暂挂。
+          main: $env:GITHUB_SHA
+          tree: $tree
+          SHA-256: $digest
+          "@
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release030-notes.md'
+          Set-Content -LiteralPath $notesPath -Encoding utf8 -Value $notes
+          gh release create v0.3.0 $zip $sidecar --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'EraTW-Next 0.3.0 Windows 试玩版' --notes-file $notesPath --draft --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Draft release creation/upload failed' }
+          $draft = gh release view v0.3.0 --repo $env:GITHUB_REPOSITORY --json isDraft,isPrerelease,targetCommitish,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $draft.isDraft -or -not $draft.isPrerelease -or $draft.targetCommitish -ne $env:GITHUB_SHA) { throw 'Draft identity mismatch' }
+          foreach ($assetFile in @($zip,$sidecar)) {
+            $file = Get-Item -LiteralPath $assetFile
+            $asset = @($draft.assets | Where-Object { $_.name -eq $file.Name })
+            if ($asset.Count -ne 1 -or $asset[0].size -ne $file.Length) { throw 'Draft asset inventory mismatch' }
+          }
+          gh release edit v0.3.0 --repo $env:GITHUB_REPOSITORY --draft=false --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/v0.3.0" --jq .object.sha
+          if ($LASTEXITCODE -ne 0 -or $tag -ne $env:GITHUB_SHA) { throw 'Published tag target mismatch' }
+          Write-Host "ERATW_RELEASE_030_PUBLISHED $tag $digest"

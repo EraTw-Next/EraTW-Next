@@ -16,6 +16,14 @@ internal static class NextBridge
     public static bool Enabled { get; set; }
     public static string HistoryDirectory { get; set; } = "";
     private static NativeFrame? _latest;
+    // The journal cursor can see the newly appended state just before the
+    // mailbox publishes it. This slot supplies display witnesses only.
+    private static NativeFrame? _publishingSurface;
+    internal static NativeFrame? SurfaceFor(NativeFrame shown)
+    {
+        if (Latest is { } live && live.SameInput(shown)) return live;
+        return Volatile.Read(ref _publishingSurface) is { } next && next.SameInput(shown) ? next : null;
+    }
     private static NativeInputReceipt? _lastInput;
     public static NativeInputReceipt? LastInput => Volatile.Read(ref _lastInput);
     private static PresentationJournal? _journal;
@@ -33,6 +41,10 @@ internal static class NextBridge
     public static bool IsRecording => Enabled && Volatile.Read(ref _recording) != 0;
     public static bool IsOwnerThread => Environment.CurrentManagedThreadId == Volatile.Read(ref _ownerThread);
 
+    // VM-owner observations for this one output interval, never input rights.
+    internal static long OutputStart { get; private set; }
+    internal static long? LastWriter { get; private set; }
+
     public static void Begin()
     {
         if (!Enabled) return;
@@ -46,7 +58,8 @@ internal static class NextBridge
         var journal = new PresentationJournal(
             Path.Combine(HistoryDirectory, _session.ToString("N") + ".etnlog"), _session);
         Journal?.Dispose();
-        _revision = 0;
+        OutputStart = _revision = 0;
+        LastWriter = null;
         ++_loadEpoch;
         _lastLoadedSlot = null;
         _lastRequest = long.MinValue;
@@ -56,21 +69,61 @@ internal static class NextBridge
         Volatile.Write(ref _stopping, 0);
         Volatile.Write(ref _recording, 1);
         journal.Append("begin");
+        ModHost.Start();
     }
 
     public static void Record(string kind, string text = "", int count = 0, NativeSource? source = null,
         NativeFrame? state = null, KojoTrace? kojo = null, ImmutableArray<KojoSpan>? spans = null,
-        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null)
+        NativeLineShape? line = null, ImmutableArray<int>? menuBreaks = null, NativeSkillBar? skillBar = null,
+        NativeDisplayBarrier? barrier = null)
     {
-        if (IsRecording)
-            Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks);
+        if (!IsRecording) return;
+        var call = IsOwnerThread && (kind == "append" && source is { Line: > 0 } ||
+            kind == "state" && state is { Ended: false, RequestId: >= 0 })
+            ? MinorShift.Emuera.GameProc.ExecutionContext.CapturePresentationCall(_loadEpoch) : null;
+        if (call is not null && skillBar is not null) call = call with { SkillBar = skillBar };
+        if (call is not null && barrier is not null) call = call with { Barrier = barrier };
+        var entry = Journal!.Append(kind, text, count, source, state, kojo, spans, line, menuBreaks, call);
+        if (!IsOwnerThread) return;
+        if (state is not null)
+        {
+            OutputStart = entry.Sequence;
+            LastWriter = null;
+        }
+        else if (kind == "append" && !string.IsNullOrWhiteSpace(text)) LastWriter = call?.Id;
+    }
+
+    // Mirror the armed native deadline without polling console state on the UI
+    // thread or issuing a new revision when a timer starts after publication.
+    private sealed record TimedWait(NativeFrame Frame, long Deadline);
+    private static TimedWait? _clock;
+
+    private static void ObserveTimer(EmueraConsole console, NativeFrame frame)
+    {
+        if (frame.TimeoutMs > 0 && console.NextTimerDeadline(frame.RequestId) is long deadline)
+            Volatile.Write(ref _clock, new TimedWait(frame, deadline));
+    }
+
+    internal static long? RemainingMs(NativeFrame shown)
+    {
+        if (shown.TimeoutMs <= 0 || Volatile.Read(ref _clock) is not { } clock ||
+            !ReferenceEquals(clock.Frame, Latest) || clock.Frame.SessionId != shown.SessionId ||
+            clock.Frame.Revision != shown.Revision || clock.Frame.RequestId != shown.RequestId ||
+            clock.Frame.LoadEpoch != shown.LoadEpoch || clock.Frame.ContentEpoch != shown.ContentEpoch ||
+            clock.Frame.DecisionId != shown.DecisionId) return null;
+        return Math.Max(0L, clock.Deadline - MinorShift._Library.WinmmTimer.TickCount);
     }
 
     public static void Publish(EmueraConsole? console, bool force = false)
     {
         if (!Enabled || console is null || Volatile.Read(ref _recording) == 0) return;
         var identity = console.NextIdentity();
-        if (!force && identity.RequestId == _lastRequest && identity.State == _lastState) return;
+        if (!force && identity.RequestId == _lastRequest && identity.State == _lastState)
+        {
+            if (Latest is { TimeoutMs: > 0 } current && Volatile.Read(ref _clock) is null)
+                ObserveTimer(console, current);
+            return;
+        }
         var frame = console.NextCapture(_session, ++_revision) with { LoadEpoch = _loadEpoch, LastLoadedSlot = _lastLoadedSlot };
         frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot(),
             ContentEpoch = NativeKojo.ContentEpoch };
@@ -84,12 +137,23 @@ internal static class NextBridge
         }
         frame = frame with { Receipt = receipt, InputActor = NativeInputRoles.Capture(frame) };
         frame = frame with { DecisionId = NativeDecision.Fingerprint(frame) };
+        ModHost.Project(frame);
         _lastRequest = identity.RequestId;
         _lastState = identity.State;
         // Screen mutations already have their own events; do not serialize the
         // entire accumulated screen again at every input boundary.
-        Record("state", state: frame with { Lines = ImmutableArray<string>.Empty }, kojo: NativeKojo.Boundary(frame));
-        global::EmueraThread.instance.PublishNextInput(frame);
+        bool surface = frame.Primitive is not null || frame.ButtonSurface is not null;
+        if (surface) Volatile.Write(ref _publishingSurface, frame);
+        try
+        {
+            Record("state", state: frame with { Lines = ImmutableArray<string>.Empty },
+                kojo: NativeKojo.Boundary(frame), barrier: console.NextDisplayBarrier(frame));
+            global::EmueraThread.instance.PublishNextInput(frame);
+            TrialInteractionTiming.Mark(frame, TrialInteractionTiming.Stage.Published);
+        }
+        finally { if (surface) Volatile.Write(ref _publishingSurface, null); }
+        Volatile.Write(ref _clock, null);
+        if (frame.TimeoutMs > 0) ObserveTimer(console, frame);
     }
 
     // Runs on the VM owner after the original save reader returns successfully.
@@ -133,6 +197,17 @@ internal static class NextBridge
         return global::EmueraThread.instance.TrySubmitNext(session, request, revision, value);
     }
 
+    // Local Godot adapters only. Neither the text transport nor an Agent can
+    // turn a string choice into a primitive key or supply pointer coordinates.
+    internal static Guid? SubmitPrimitive(NativeFrame frame, NativeInputAccess access, NativeGesture gesture,
+        int startX, int startY) =>
+        global::EmueraThread.instance.TrySubmitNextGesture(frame, access, gesture, startX, startY);
+
+    internal static Guid? SubmitButton(NativeFrame frame, NativeInputAccess access, int index, int mouseVk) =>
+        global::EmueraThread.instance.TrySubmitNextGesture(frame, access, null, index: index, mouseVk: mouseVk);
+
+    internal static void CancelGesture(Guid intent) => global::EmueraThread.instance.CancelNextGesture(intent);
+
     public static bool Choose(string context, string value)
     {
         var current = Latest;
@@ -161,6 +236,7 @@ internal static class NextBridge
     public static void End(Exception? error = null)
     {
         if (!Enabled) return;
+        ModHost.Before(ModPoint.Shutdown, "session");
         SuspendInput();
         var previous = Latest;
         var terminal = previous is null
@@ -175,6 +251,7 @@ internal static class NextBridge
         }
         finally
         {
+            ModHost.End();
             Volatile.Write(ref _recording, 0);
             try { Journal?.Dispose(); }
             catch (Exception closeError) { terminal = terminal with { Error = terminal.Error + "\n" + closeError }; }

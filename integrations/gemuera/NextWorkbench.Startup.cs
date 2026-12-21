@@ -28,7 +28,7 @@ public partial class NextWorkbench
         }
     }
 
-    private void ShowStartupRecovery(string reason)
+    private void ShowStartupRecovery(string reason, string? detailText = null)
     {
         const string probePrefix = "--next-startup-recovery-test=";
         string[] args = OS.GetCmdlineUserArgs();
@@ -38,7 +38,7 @@ public partial class NextWorkbench
         SetProcessInput(false);
         if (headless && probe is null)
         {
-            GD.PushError(reason);
+            GD.PushError(detailText ?? reason);
             GetTree().Quit(2);
             return;
         }
@@ -60,11 +60,11 @@ public partial class NextWorkbench
         var heading = StartupLabel("未能启动游戏", 28, WarmPaper.FrameText);
         heading.Name = "StartupRecoveryTitle";
         contents.AddChild(heading);
-        var detail = StartupLabel(reason == "invalid_era_game_directory"
+        var detail = StartupLabel(detailText ?? (reason == "invalid_era_game_directory"
             ? "请选择直接包含 ERB，以及 CSV、DAT 或 resources 的可信本地游戏目录。"
-            : "当前原生启动配置无法使用。请检查启动方式后重试。", 17, WarmPaper.FrameText);
+            : "当前原生启动配置无法使用。请检查启动方式后重试。"), 17, WarmPaper.FrameText);
         contents.AddChild(detail);
-        if (!canReselect)
+        if (!canReselect && detailText is null)
             contents.AddChild(StartupLabel("此启动附带额外选项。请重新启动，并核对游戏目录和与之匹配的配置。",
                 15, WarmPaper.FrameText));
 

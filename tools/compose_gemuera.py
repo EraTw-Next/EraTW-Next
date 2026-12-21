@@ -15,6 +15,7 @@ import zlib
 
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
+PRINT_INSTRUCTIONS = "Scripts/Emuera/GameProc/Function/Instraction.Child.cs"
 PRINT = "Scripts/Emuera/GameView/EmueraConsole.Print.cs"
 DISPLAY_LINE = "Scripts/Emuera/GameView/ConsoleDisplayLine.cs"
 DISPLAY_BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
@@ -32,6 +33,7 @@ STATE = "Scripts/Emuera/GameProc/Process.State.cs"
 CALLED = "Scripts/Emuera/GameProc/Process.CalledFunction.cs"
 BUTTON = "Scripts/Emuera/GameView/ConsoleButtonString.cs"
 SCRIPT = "Scripts/Emuera/GameProc/Process.ScriptProc.cs"
+SYSTEM_PROC = "Scripts/Emuera/GameProc/Process.SystemProc.cs"
 BUFFER = "Scripts/Emuera/GameView/PrintStringBuffer.cs"
 PART = "Scripts/Emuera/GameView/AConsoleDisplayPart.cs"
 STYLED = "Scripts/Emuera/GameView/ConsoleStyledString.cs"
@@ -69,7 +71,7 @@ def patch_thread(text: str) -> str:
         finally
         {
             try { EraTW.Next.GEmuera.NextBridge.End(nextError); }
-            finally { NextFinishCheckpoint(false); }
+            finally { NextFinishCheckpoint(false); NextCancelAgent(); NextCancelMod(); }
         }
 \t}
 
@@ -81,16 +83,20 @@ def patch_thread(text: str) -> str:
     # Mailbox initialization MUST precede the first advertised input request.
     marker = "ClearPendingInput();\n\t\tvar console = MinorShift.Emuera.GlobalStatic.Console;"
     text = replace_once(text, marker, marker +
-        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
+        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Startup, \"session\");\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
     marker = "while(running)\n\t\t{\n\t\t\tskipflag = false;"
-    text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextObserveCheckpointWait(console);")
+    text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextServiceAgent(console); NextServiceMod(console);\n            NextObserveCheckpointWait(console);")
     text = replace_once(text, "if(console.IsWaitingInput)",
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
+    marker = "\t\t\t\t\tint resultMouseButton = originalMouseButton;"
+    text = replace_once(text, marker,
+        "\t\t\t\t\tif (NextConsumePrimitive(nextInput, console))\n"
+        "\t\t\t\t\t{\n\t\t\t\t\t\tconsumed = true;\n\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n" + marker)
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
     text = replace_once(text, marker, marker + "\n                NextObserveCheckpointWait(console);"
         "\n                EraTW.Next.GEmuera.NextBridge.Publish(console);")
     marker = "inputEvent.Reset();\n\t\t\t\tnextInput = TakePendingInput();\n\t\t\t\tif (nextInput != null)\n\t\t\t\t\tbreak;"
-    text = replace_once(text, marker, marker + "\n                NextServiceCheckpoint(console);")
+    text = replace_once(text, marker, marker + "\n                NextServiceCheckpoint(console);\n                NextServiceAgent(console); NextServiceMod(console);")
     # Publish the resulting revision while the old envelope still owns the
     # mailbox. Releasing first permits a late duplicate of the old frame.
     text = replace_once(text, "void CompletePendingInput(PendingInput completedInput)",
@@ -149,6 +155,22 @@ def patch_button(text: str) -> str:
     return replace_once(text, split_anchor, split_anchor +
                         "\n\t\t\tif (ret.IsButton && EraTW.Next.GEmuera.NextBridge.Enabled)" +
                         "\n\t\t\t\tret.NextFragmentGroup = this.NextFragmentGroup ??= new object();")
+
+
+def patch_print_waits(text: str) -> str:
+    # Capture the original request only after the native output path returns.
+    # For PRINT_DATA, retain the actual draw before JumpTo replaces CurrentLine.
+    output = "\t\t\t\t\texm.OutputToConsole(str, func.Function, isLineEnd);"
+    text = replace_once(text, "\t\t\t\telse\n" + output,
+        "\t\t\t\telse\n\t\t\t\t{\n" + output +
+        "\n\t\t\t\t\tif (isLineEnd && func.Function.IsWaitInput() && !func.Function.IsPrintSingle())"
+        "\n\t\t\t\t\t\texm.Console.NextMarkAtomicPrint(func);\n\t\t\t\t}")
+    data = "\t\t\t\t\texm.Console.NewLine();\n\t\t\t\t\tif (func.Function.IsWaitInput())"
+    read = "\n\t\t\t\t\t\texm.Console.ReadAnyKey();"
+    tail = "\n\t\t\t\t}\n\t\t\t\texm.Console.UseSetColorStyle = true;"
+    return replace_once(text, data + read + tail, data + "\n\t\t\t\t\t{" + read +
+        "\n\t\t\t\t\t\texm.Console.NextMarkAtomicPrint(func, choice, iList, iTerm != null);"
+        "\n\t\t\t\t\t}" + tail)
 
 
 def patch_print(text: str) -> str:
@@ -371,6 +393,8 @@ def patch_n01(path: str, text: str) -> str:
         guard("public bool TryLazyLoadErb(string functionName)", "return false;")
         guard("public bool PreloadEventLoadLazyErbs()", "return false;")
     elif path.endswith("/EmueraConsole.cs"):
+        marker = "req.StopMesskip = stopMesskip;"
+        text = replace_once(text, marker, marker + "\n\t\t\tNextMarkScriptWait(req);")
         for name in ("ReloadErb()", "ReloadPartialErb(List<string> path)", "ReloadFolder(string erbPath)",
                      "DebugCommand(string com, bool munchkin, bool outputDebugConsole)"):
             guard("public void " + name, "return;")
@@ -394,17 +418,29 @@ def patch_n01(path: str, text: str) -> str:
 
 
 def compose(upstream: Path, own: Path) -> None:
+    if __package__:
+        from .mod_vm_hooks import EXTRA_PATHS, patch_mod_vm
+    else:
+        from mod_vm_hooks import EXTRA_PATHS, patch_mod_vm
+    stream_path = 'Scripts/Emuera/Sub/EraDataStream.cs'
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=upstream, text=True).strip()
     if actual != PIN:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, *EXTRA_PATHS, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-        if path in N01_PATHS:
+        if path == PRINT_INSTRUCTIONS:
+            text = patch_print_waits(text)
+        elif path in EXTRA_PATHS:
+            pass  # The VM overlay below owns these files.
+        elif path == stream_path:
+            text = replace_once(text, 'public EraDataReader(FileStream file)', 'public EraDataReader(Stream file)')
+            text = replace_once(text, 'FileStream file;', 'Stream file;')
+        elif path in N01_PATHS:
             text = patch_n01(path, text)
         elif path == SCRIPT:
             text = patch_kojo_script(text)
@@ -442,6 +478,33 @@ def compose(upstream: Path, own: Path) -> None:
                                 "internal sealed partial class VariableEvaluator")
             anchor = "\t\t\treturn true;\n\t\t}\n\n\t\tpublic void DelData(int dataIndex)"
             text = replace_once(text, anchor, "\t\t\tEraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);\n" + anchor)
+            # Prepare the immutable mod snapshot from the same file handle before native mutation.
+            api = 'global::EraTW.Next.GEmuera.'
+            start = text.index('public EraDataResult CheckDataByFilename(')
+            end = text.index('return result;', text.index('finally', start))
+            probe = replace_once(text[start:end], 'FileStream fs = null;', 'Stream fs = null;')
+            check = 'fs = new FileStream(filename, FileMode.Open, FileAccess.Read);'
+            probe = replace_once(probe, check, 'fs = type == EraSaveFileType.Normal ? '
+                                 + api + 'ModHost.PreviewSlot(filename) : new FileStream(filename, FileMode.Open, FileAccess.Read);')
+            text = text[:start] + probe + text[end:]
+            text = replace_once(text, 'byte[] saveBytes;',
+                                api + 'ModHost.Before(' + api + 'ModPoint.Save, "native", saveIndex);\n                byte[] saveBytes;')
+            text = replace_once(text, 'saveBytes = ms.ToArray();', 'saveBytes = ' + api + 'ModHost.PackSlot(ms.ToArray());')
+            committed = 'File.Move(tmpPath, filepath, true);'
+            text = replace_once(text, committed, committed + '\n                ' + api + 'ModHost.After(' + api + 'ModPoint.Save, "native", saveIndex);')
+            start = text.index('public bool LoadFrom(int dataIndex)')
+            end = text.index('public void DelData(int dataIndex)', start)
+            body = replace_once(text[start:end], 'FileStream fs = null;', 'Stream fs = null; System.Action installMods = null;')
+            body = replace_once(body, 'RuntimeDataStore.ClearSaveData(constant);',
+                                'using var slot = new FileStream(filepath, FileMode.Open, FileAccess.Read);')
+            body = replace_once(body, 'fs = new FileStream(filepath, FileMode.Open, FileAccess.Read);',
+                                'try { fs = ' + api + 'ModHost.OpenSlot(slot, out installMods); }\n'
+                                '                catch (InvalidDataException) { return false; }\n'
+                                '                ' + api + 'ModHost.Before(' + api + 'ModPoint.Load, "native", dataIndex);\n'
+                                '                RuntimeDataStore.ClearSaveData(constant);')
+            body = replace_once(body, 'EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);',
+                                'installMods();\n            EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);')
+            text = text[:start] + body + text[end:]
         elif path == VARIABLE:
             text = patch_variable(text)
         elif path == UTILS:
@@ -463,6 +526,11 @@ def compose(upstream: Path, own: Path) -> None:
             text = replace_once(text, marker,
                 "bool useSessionIsolation = EraTW.Next.GEmuera.NextBridge.Enabled || "
                 "GenericUtils.GetRuntimeDiagnosticsConfig()?.MigrationSessionIsolationEnabled == true;")
+        text = patch_mod_vm(path, text)
+        if path == SYSTEM_PROC:
+            # Observe the original wait after applying the independently owned Mod hooks.
+            fence = "\t\tvoid setWait()\n\t\t{\n\t\t\tconsole.ReadAnyKey();"
+            text = replace_once(text, fence, fence + "\n\t\t\tconsole.NextMarkActionEnd();")
         desired[path] = text.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
     overlay = own / "integrations/gemuera"
     for file in sorted(overlay.rglob("*")):
