@@ -44,10 +44,10 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $candidate -ne $pr.head.sha) { throw 'Merged PR head mismatch' }
           git merge-base --is-ancestor 4163cebc938ab10c6c57cc0c1d25db0b74e1e4c0 $candidate
           if ($LASTEXITCODE -ne 0) { throw 'Required integration is not reachable from PR head' }
-          git merge-base --is-ancestor 360683a3b7b3c90ae04160689d0042e64e72084e $candidate
+          git merge-base --is-ancestor a121b76734b60d3a96fbf7fe282e3925bc131024 $candidate
           if ($LASTEXITCODE -ne 0) { throw 'Final reviewed candidate is not reachable' }
           if ((git rev-parse 'HEAD^{tree}') -ne (git rev-parse 'FETCH_HEAD^{tree}')) { throw 'Squash result tree differs from merged PR' }
-          $changes = @(git diff --name-only 360683a3b7b3c90ae04160689d0042e64e72084e HEAD)
+          $changes = @(git diff --name-only a121b76734b60d3a96fbf7fe282e3925bc131024 HEAD)
           if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/windows-trial-030.yml') { throw 'Merged tree did not preserve reviewed product source' }
           $refs = gh api --paginate "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/v0.3.0" --jq '.[].ref'
           if ($LASTEXITCODE -ne 0) { throw 'Tag query failed' }
