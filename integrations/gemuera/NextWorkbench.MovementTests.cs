@@ -183,7 +183,7 @@ public partial class NextWorkbench
         var toggle = W1Button("OtherNativeOptions");
         PressW1Button(toggle);
         var scope = FindChild("OtherNativeOptionScope", true, false) as Label;
-        AssertNative(scope?.IsVisibleInTree() == true && scope.Text.Contains("当前原生菜单", StringComparison.Ordinal) &&
+        AssertNative(scope?.IsVisibleInTree() == true && scope.Text.Contains("当前行动 · 仅查看", StringComparison.Ordinal) &&
             scope.Text.Contains("查看人物不会切换互动目标", StringComparison.Ordinal) &&
             _worldRoster?.InspectedId == inspectedId &&
             NextBridge.Latest is { } live && live.SessionId == frame.SessionId && live.RequestId == frame.RequestId &&
@@ -274,16 +274,17 @@ public partial class NextWorkbench
         PressW1Button(load);
         await CaptureW1SurfaceAsync(capture, "options", load, _worldScroll);
         PressW1Button(W1Button("OpenObservedNativeOptions"));
-        AssertNative(_native.IsVisibleInTree() && _native.HasFocus() &&
-            NextBridge.Latest?.SessionId == frame.SessionId && NextBridge.Latest?.RequestId == frame.RequestId &&
-            NextBridge.Latest?.Receipt == frame.Receipt,
-            "Opening the original choices must not send a command.");
-        PressW1Button(W1Button("InlineNativeToggle"));
-        AssertNative(_worldPage == WorldPage.People && toggle.HasFocus() &&
-            _confirmConversation.IsVisibleInTree() && !list.IsVisibleInTree() &&
+        AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() && !NativeSurfaceActive &&
+            _worldOpen.HasFocus() && NextBridge.Latest?.SessionId == frame.SessionId &&
+            NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
+            "Returning to actual game actions must not send a command.");
+        PressW1Button(_worldOpen);
+        PressW1Button(_worldPeople);
+        AssertNative(_worldPage == WorldPage.People && _worldHeading.HasFocus() &&
+            _worldRoster?.InspectedId == inspected && _confirmConversation.IsVisibleInTree() && !list.IsVisibleInTree() &&
             NextBridge.Latest?.RequestId == frame.RequestId &&
             NextBridge.Latest?.DecisionId == frame.DecisionId && NextBridge.Latest?.Receipt == frame.Receipt,
-            "Native options did not return to the same inspected person without an input.");
+            "Reopening people did not preserve the same inspected person and input.");
         PressW1Button(toggle);
         AssertNative(!list!.GetChildren().OfType<Button>().Any(r => r.ButtonPressed),
             "An inspected action reappeared after handing control to the original menu.");
@@ -881,9 +882,7 @@ public partial class NextWorkbench
             PressW1Button(confirm);
             var encounter = await WaitFor(f => f.Region?.Movement?.Progress == "in-progress");
             await WaitForPresentationAsync(encounter);
-            AssertNative(encounter.Region?.Current?.Room == 53 && encounter.SessionId == first.SessionId &&
-                _native.IsVisibleInTree() && !NextBridge.Choose(map.DecisionId!, "22"),
-                "Queued travel skipped the native encounter or accepted a repeated decision.");
+            AssertW1Encounter(map, encounter);
             AssertNative(_stageTitle.Text == "Lantern room" &&
                 _stageEyebrow.Text.Contains("途中", StringComparison.Ordinal),
                 "The scene header showed the destination before native arrival.");
@@ -891,8 +890,9 @@ public partial class NextWorkbench
                 AssertNative(ReferenceEquals(_localBackdrop.Texture, lanternArt),
                     "A selected destination loaded while the original encounter still awaited input.");
             await TestW1EncounterRouteAsync(encounter);
-            await CaptureW1SurfaceAsync(capture, "encounter", _inlineNativeNotice);
-            EmueraThread.instance.Input("1", true);
+            await CaptureW1SurfaceAsync(capture, "encounter",
+                NeedsNativePresentation(encounter) ? _inlineNativeNotice : _sceneStage);
+            PressW1EncounterChoice(encounter, "1");
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
             AssertNative(!_inlineNativeNotice.Text.Contains("拟到：Riverside", StringComparison.Ordinal) &&
@@ -900,7 +900,7 @@ public partial class NextWorkbench
                 "A real arrival retained its earlier unconfirmed encounter route.");
             var riverArt = await RequireW1BackdropAsync(arrived, 256);
             await TestW1ArrivalRevealAsync(arrived, riverArt);
-            PressW1Button(W1Button("InlineNativeToggle"));
+            ReturnW1ToAtlas(arrived);
             AssertNative(_worldAtlas is { Visible: true } && arrived.SessionId == first.SessionId &&
                 NextBridge.Latest?.Region?.Current?.Room == 22, "Actual arrival did not return to the atlas.");
             RequireW1SharedBackdrop("AtlasSceneImage", riverArt);
@@ -1090,16 +1090,19 @@ public partial class NextWorkbench
                 refusedTalk.RequestId == talkBefore.RequestId && refusedTalk.FunctionName == talkBefore.FunctionName &&
                 refusedTalk.Receipt is { Origin: "external", Value: "300", Outcome: "stale-before-consumption" } &&
                 refusedTalk.Region?.People.Any(person => person.Id == gardener.Id && person.IsTarget) == true &&
-                _native.IsVisibleInTree() && _native.HasFocus() && !summary!.Visible &&
-                FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
+                !summary!.Visible && FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
                 "A rejected dialogue must remain in the unchanged native wait without a fabricated journal entry.");
-            AssertNative(_inlineNativeNotice.Text.Contains("对话未开始", StringComparison.Ordinal),
-                "The inline original surface did not explain the observed dialogue refusal.");
+            AssertNative(NativeSurfaceActive
+                    ? _native.IsVisibleInTree() && _native.HasFocus() &&
+                        _inlineNativeNotice.Text.Contains("对话未开始", StringComparison.Ordinal)
+                    : _worldPage == WorldPage.People && _worldStatus.IsVisibleInTree() &&
+                        _worldStatus.Text.Contains("互动未受理", StringComparison.Ordinal),
+                "The actual interaction surface did not explain the observed dialogue refusal.");
             for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(NextBridge.Latest?.RequestId == refusedTalk.RequestId &&
                 NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
                 "The displayed refusal submitted another native command automatically.");
-            PressW1Button(W1Button("InlineNativeToggle"));
+            if (NativeSurfaceActive) PressW1Button(W1Button("InlineNativeToggle"));
             AssertNative(_worldPage == WorldPage.People && !NativeSurfaceActive &&
                 NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
                 "Returning to the people page after a refusal consumed a choice.");
@@ -1122,6 +1125,17 @@ public partial class NextWorkbench
                     await TestArtReviewAsync(pause);
                     GetTree().Quit(0);
                     return;
+                }
+                // These explicit H07/portrait fixtures still exercise the original compatibility renderer.
+                // First verify the actual modern wait when the original pane is unnecessary.
+                if (!NativeSurfaceActive)
+                {
+                    AssertNative(_modern.IsVisibleInTree() && _send.IsVisibleInTree() && !_send.Disabled &&
+                        NextBridge.Matches(pause.SessionId, pause.RequestId, pause.Revision),
+                        "The actual modern dialogue wait did not offer Continue.");
+                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
+                    AssertNative(NextBridge.Latest?.RequestId == pause.RequestId &&
+                        NextBridge.Latest?.Receipt == pause.Receipt, "Previewing original compatibility changed the wait.");
                 }
                 await TestW1LiveSceneRailAsync(pause, riverArt);
                 AssertNative(_native.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
@@ -1190,12 +1204,20 @@ public partial class NextWorkbench
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");
             var conversationReturn = W1Button("InlineNativeToggle");
             var jump = W1Button("RecentConversationHistory");
-            string returnLabel = conversationReturn.Text;
-            PressW1Button(conversationReturn);
-            AssertNative(returnLabel == "返回人物" && _worldPage == WorldPage.People &&
-                jump.HasFocus() && jump.IsVisibleInTree() && !NativeSurfaceActive &&
-                NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
-                "Returning after the actual original conversation did not identify the destination and focus its review.");
+            bool reviewReturn = NativeSurfaceActive && _explorationReturn?.ReviewConversation == true;
+            if (reviewReturn) AssertNative(conversationReturn.Text == "返回人物", "The compatibility return did not identify people.");
+            if (NativeSurfaceActive) PressW1Button(conversationReturn);
+            if (_worldPage == WorldPage.Reading)
+            {
+                PressW1Button(_worldOpen);
+                PressW1Button(_worldPeople);
+            }
+            AssertNative(_worldPage == WorldPage.People && jump.IsVisibleInTree() && !jump.Disabled &&
+                !NativeSurfaceActive && NextBridge.Latest?.RequestId == talked.RequestId &&
+                NextBridge.Latest?.Receipt == talked.Receipt,
+                "Reopening the people page after the conversation did not preserve the review and wait.");
+            if (reviewReturn) AssertNative(jump.HasFocus(), "The explicit compatibility return lost review focus.");
+            else jump.GrabFocus();
             AssertNative(FindChild("InlinePlaceStrip", true, false) is not Control { Visible: true },
                 "A previous native scene still occupied the rail after returning to exploration.");
             AssertNative(!_worldStatus.Text.Contains(confirmedTarget, StringComparison.Ordinal),
@@ -1214,7 +1236,7 @@ public partial class NextWorkbench
             var deadline = System.Diagnostics.Stopwatch.StartNew();
             while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            AssertNative(ReadingHistory && _historyOffset >= beforeTalk &&
+            AssertNative(ReadingHistory && (_playerHistory || _historyOffset >= beforeTalk) &&
                 _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal),
                 "The history shortcut missed the original conversation records.");
             if (OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview"))
@@ -1250,33 +1272,52 @@ public partial class NextWorkbench
                     "Toggling role presentation changed the raw record or consumed input.");
                 GD.Print("ERATW_H07_HISTORY_PREVIEW:PASS original=true narrator=true role=true mixedOrdered=true partialPlain=true rawRestored=true sameWait=true");
             }
-            long destination = _historyOffset;
-            int backCount = 0;
-            while (!_historyPrevious.Disabled && backCount < 24)
+            if (_playerHistory)
             {
-                PressW1Button(_historyPrevious);
-                deadline.Restart();
-                while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
-                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-                backCount++;
+                AssertNative(!_historyNext.IsVisibleInTree() && !_historyTechnical.IsVisibleInTree() &&
+                    !_historySessions.IsVisibleInTree(), "Player review exposed retired technical controls.");
+                long start = _historyOffset;
+                if (!_historyPrevious.Disabled)
+                {
+                    PressW1Button(_historyPrevious);
+                    AssertNative(_historyOffset < start &&
+                        _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal),
+                        "Loading earlier player paragraphs lost the bookmarked conversation.");
+                }
+                AssertNative(NextBridge.Latest?.RequestId == talked.RequestId &&
+                    NextBridge.Latest?.Receipt == talked.Receipt, "Player review consumed native input.");
+                GD.Print("ERATW_W1_BOOKMARK_ROUNDTRIP:PASS playerReview=true earlierContent=true sameVM=true");
             }
-            AssertNative(destination > 0 && destination % HistoryPageSize != 0 && backCount > 0 &&
-                _historyOffset == 0 && _historyPrevious.Disabled, $"History bookmark fixture not useful: destination={destination}, current={_historyOffset}, back={backCount}.");
-            string firstHistoryRange = _historyLocation.Text;
-            for (int forward = 0; forward < backCount && !_historyNext.Disabled; forward++)
+            else
             {
-                PressW1Button(_historyNext);
-                deadline.Restart();
-                while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
-                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                long destination = _historyOffset;
+                int backCount = 0;
+                while (!_historyPrevious.Disabled && backCount < 24)
+                {
+                    PressW1Button(_historyPrevious);
+                    deadline.Restart();
+                    while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
+                        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    backCount++;
+                }
+                AssertNative(destination > 0 && destination % HistoryPageSize != 0 && backCount > 0 &&
+                    _historyOffset == 0 && _historyPrevious.Disabled, $"History bookmark fixture not useful: destination={destination}, current={_historyOffset}, back={backCount}.");
+                string firstHistoryRange = _historyLocation.Text;
+                for (int forward = 0; forward < backCount && !_historyNext.Disabled; forward++)
+                {
+                    PressW1Button(_historyNext);
+                    deadline.Restart();
+                    while (_historyLoading && deadline.Elapsed.TotalSeconds < 4)
+                        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+                AssertNative(_historyOffset == destination &&
+                    _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal) &&
+                    NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
+                    $"W1_BOOKMARK_ROUNDTRIP: forward did not return to saved dialogue page {destination}, landed on {_historyOffset}.");
+                AssertNative(firstHistoryRange.StartsWith($"记录 1–{destination % HistoryPageSize} /", StringComparison.Ordinal),
+                    $"The first bookmark page overlapped its successor: {firstHistoryRange}.");
+                GD.Print("ERATW_W1_BOOKMARK_ROUNDTRIP:PASS firstPagePartition=true exactPage=true sameVM=true");
             }
-            AssertNative(_historyOffset == destination &&
-                _historyText.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal) &&
-                NextBridge.Latest?.RequestId == talked.RequestId && NextBridge.Latest?.Receipt == talked.Receipt,
-                $"W1_BOOKMARK_ROUNDTRIP: forward did not return to saved dialogue page {destination}, landed on {_historyOffset}.");
-            AssertNative(firstHistoryRange.StartsWith($"记录 1–{destination % HistoryPageSize} /", StringComparison.Ordinal),
-                $"The first bookmark page overlapped its successor: {firstHistoryRange}.");
-            GD.Print("ERATW_W1_BOOKMARK_ROUNDTRIP:PASS firstPagePartition=true exactPage=true sameVM=true");
             PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");
