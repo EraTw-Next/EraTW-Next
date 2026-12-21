@@ -186,6 +186,7 @@ internal sealed partial class EmueraConsole
             long? commandRequest = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.NextRegionCalls
                 .LastOrDefault(c => c.NextRegionCall is { CanSettle: true, Action: not null })
                 ?.NextRegionCall?.Action?.RequestId : null;
+            commandRequest ??= NativeRegion.DirectReadingCommandRequest();
             NextRecord("append", text, spans: spans, line: NativeKojo.Enabled || spans is not null || commandRequest is not null
                 ? new(line.LineNo, line.IsLogicalLine, line.IsLineEnd) {
                     // Preserve the original event. Reading evidence must survive even when

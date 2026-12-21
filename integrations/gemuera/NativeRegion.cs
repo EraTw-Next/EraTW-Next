@@ -229,6 +229,24 @@ internal static partial class NativeRegion
     private static bool IsGate(string name) => name.StartsWith("COM_ABLE", StringComparison.Ordinal) &&
         long.TryParse(name.AsSpan(8), NumberStyles.None, CultureInfo.InvariantCulture, out _);
 
+    // Generic modern review may observe a script CALL COMn even though
+    // it is not a Train settlement. Do not widen CanSettle or N01 evidence.
+    internal static long? DirectReadingCommandRequest()
+    {
+        if (!_enabled || _profile is null || _profile == N01Profile || !NextBridge.IsOwnerThread ||
+            GlobalStatic.Process?.State?.NextRegionCalls is not { } calls) return null;
+        for (int i = calls.Count - 1; i >= 0; --i)
+        {
+            var trace = calls[i].NextRegionCall;
+            if (trace is not { Action: { RequestId: >= 0 } action } ||
+                trace.Session != _session || trace.Generation != _generation ||
+                !IsCommand(trace.Name) || action.Function != trace.Name || action.Source != trace.Source)
+                continue;
+            return action.RequestId;
+        }
+        return null;
+    }
+
     internal static RegionSource? Resolve(NativeSource? source)
     {
         if (!_enabled || source is null) return null;

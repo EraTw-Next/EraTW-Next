@@ -1197,6 +1197,12 @@ public partial class NextWorkbench
                 ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
                 e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal)),
                 "Native dialogue did not reach the ordered journal before the menu cleared it.");
+            AssertNative(talked.Region?.Action is { } completedCommand &&
+                ReadEvents(journal, beforeTalk).Any(e => e.Kind == "append" &&
+                    e.Text.Contains("The gardener says the river is calm today.", StringComparison.Ordinal) &&
+                    e.Source?.Function == completedCommand.Function &&
+                    e.Line is { PlainText: true, CommandRequest: { } request } && request == completedCommand.RequestId),
+                "The actual conversation append is missing its source-bound command request.");
             var conversationReturn = W1Button("InlineNativeToggle");
             var jump = W1Button("RecentConversationHistory");
             bool reviewReturn = NativeSurfaceActive && _explorationReturn?.ReviewConversation == true;
