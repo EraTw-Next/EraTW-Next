@@ -549,7 +549,6 @@ def compose(upstream: Path, own: Path) -> None:
         relative = file.relative_to(overlay).as_posix()
         if relative == "agent.md":
             desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(file)
-            continue
         data = file.read_bytes()
         if relative.startswith("fixture/"):
             data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
