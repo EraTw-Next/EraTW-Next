@@ -35,8 +35,10 @@ public partial class NextWorkbench
                     NextBridge.Latest?.Receipt == original.Receipt,
                     "Returning from missing map projection consumed an original choice.");
                 PressW1Button(_worldOpen);
-                AssertNative(_worldHeading.HasFocus() && NextBridge.Latest?.Receipt == original.Receipt,
-                    "Reopening missing map projection lost the unchanged wait.");
+                AssertNative(native.IsVisibleInTree() && native.HasFocus() &&
+                    NextBridge.Latest?.SessionId == original.SessionId && NextBridge.Latest?.RequestId == original.RequestId &&
+                    NextBridge.Latest?.DecisionId == original.DecisionId && NextBridge.Latest?.Receipt == original.Receipt,
+                    "Reopening missing map projection lost its safe return focus or changed the wait.");
                 PressW1Button(_worldPeople);
                 AssertNative(hint!.Text.Contains("人物", StringComparison.Ordinal) && native.IsVisibleInTree() &&
                     _worldRoster is null && NextBridge.Latest?.SessionId == original.SessionId,
@@ -47,7 +49,7 @@ public partial class NextWorkbench
                     NextBridge.Latest?.DecisionId == original.DecisionId && NextBridge.Latest?.Receipt == original.Receipt,
                     "Returning from missing people projection did not preserve its native wait.");
             }
-            EmueraThread.instance.Input("602", true);
+            PressW1BoundChoice(original, "602");
             var after = await WaitFor(f => f.SessionId == original.SessionId && f.FunctionName == "MENU" &&
                 f.RequestId != original.RequestId && f.Lines.Any(line => line.Contains("H04_STATE:1:", StringComparison.Ordinal)));
             await WaitForPresentationAsync(after);
