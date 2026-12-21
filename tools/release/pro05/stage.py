@@ -17,7 +17,7 @@ import stat
 import struct
 import sys
 
-from tools.compose_gemuera import PIN, fixture_image
+from tools.compose_gemuera import PIN, agent_prompt_source, fixture_image
 
 # Development admission, NOT the identity of a later integrated executable.
 BASELINE = "e1f3bd4edc725a2a1005b22a3324f3bad738a1ee"
@@ -318,6 +318,9 @@ def check_project(source: Path, files: dict, errors: list[dict], build_notes: li
             if rel.startswith("fixture/"):
                 data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
             expected["Next/" + rel] = hashlib.sha256(data).hexdigest()
+    # Trust the reproducible output from the repository's guide, not candidate bytes.
+    expected["Next/AgentPrompt.Default.g.cs"] = hashlib.sha256(
+        agent_prompt_source(ROOT / "integrations/gemuera/agent.md")).hexdigest()
     expected["Next/fixture/resources/probe.png"] = hashlib.sha256(fixture_image()).hexdigest()
     observed_next = {name for name in files if name.startswith("Next/")}
     # Godot import generates UID/import sidecars next to the fixed original
