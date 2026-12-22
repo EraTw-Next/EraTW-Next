@@ -56,6 +56,19 @@ def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
     if any(records["SHUTDOWN"].get(key) is not True
            for key in ("nativeStopped", "processingStopped", "readerReleased")):
         raise RuntimeError("Native shutdown did not release all owned resources.")
+    # A healthy VM alone cannot certify that the modern frontend is usable.
+    if result.stdout.splitlines().count(
+            'ERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true') != 1:
+        raise RuntimeError('Missing short-window reading acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_ACTION_PAGING:PASS scroll=true focus=true sameWait=true selected=117') != 1:
+        raise RuntimeError('Missing paged action keyboard acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_HISTORY_VIEWS:PASS narrative=true fullTrace=true samePage=true sameVM=true') != 1:
+        raise RuntimeError('Missing history view acceptance evidence.')
+    if result.stdout.splitlines().count(
+            'ERATW_INPUT_CONTEXT:PASS continue=true text=true number=true sameVM=true') != 1:
+        raise RuntimeError('Missing current input context acceptance evidence.')
     return records["SMOKE"]
 
 
@@ -98,9 +111,6 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true') != 1:
         raise RuntimeError('Missing keyboard-only appearance acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true') != 1:
-        raise RuntimeError('Missing short-window reading acceptance evidence.')
     if sum(line.startswith('ERATW_SHORT_WIDE_READING:PASS ') for line in result.stdout.splitlines()) != 1:
         raise RuntimeError('Missing short-wide reading acceptance evidence.')
     if result.stdout.splitlines().count(
@@ -109,9 +119,6 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_SHORT_APPEARANCE:PASS sample=true actions=true theme=true sameVM=true') != 1:
         raise RuntimeError('Missing short-window appearance preview acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_ACTION_PAGING:PASS scroll=true focus=true sameWait=true selected=117') != 1:
-        raise RuntimeError('Missing paged action keyboard acceptance evidence.')
     if result.stdout.splitlines().count(
             'ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131') != 1:
         raise RuntimeError('Missing native choice continuation acceptance evidence.')
@@ -135,9 +142,6 @@ def execute(executable: str, project: Path, game: Path, expected: str,
             'ERATW_CONTROLLER_RETURN:PASS history=true appearance=true sameVM=true') != 1:
         raise RuntimeError('Missing controller return from reading panels.')
     if result.stdout.splitlines().count(
-            'ERATW_HISTORY_VIEWS:PASS narrative=true fullTrace=true samePage=true sameVM=true') != 1:
-        raise RuntimeError('Missing history view acceptance evidence.')
-    if result.stdout.splitlines().count(
             'ERATW_HISTORY_LATEST:PASS recent=true previous=true stable=true sameVM=true') != 1:
         raise RuntimeError('Missing history latest-page acceptance evidence.')
     for portrait in ("false", "true"):
@@ -153,9 +157,6 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     if result.stdout.splitlines().count(
             'ERATW_BACKDROP_STATUS:PASS short=true detail=true sameVM=true') != 1:
         raise RuntimeError('Missing concise backdrop status acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_INPUT_CONTEXT:PASS continue=true text=true number=true sameVM=true') != 1:
-        raise RuntimeError('Missing current input context acceptance evidence.')
     return smoke
 
 
@@ -188,22 +189,30 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
         print("ERATW_STARTUP:PASS headlessFailure=true reselectOriginal=true scopedBlocked=true")
 
 
-def run(project: Path) -> None:
+def import_host(project: Path) -> None:
+    """Import the just-built host once before any runtime probes."""
     executable = os.environ['GODOT_BIN']
     project = project.resolve()
     subprocess.run([executable, '--headless', '--path', str(project), '--editor', '--import', '--quit'],
                    cwd=project, check=True, timeout=240)
+
+
+def run(project: Path, *, prepared_host: bool = False) -> None:
+    project = project.resolve()
+    if not prepared_host:
+        import_host(project)
+    executable = os.environ['GODOT_BIN']
     # Each run gets a separate game directory. Saves/config cannot escape into a
     # user's installation or pollute the following preview's starting state.
     with tempfile.TemporaryDirectory(prefix='eratw-native-preview-') as temporary:
         baseline = Path(temporary) / 'baseline'
         edited = Path(temporary) / 'edited'
         fixture = project / 'Next/fixture'
-        exercise_startup_recovery(executable, project, fixture)
         shutil.copytree(fixture, baseline)
         shutil.copytree(fixture, edited)
         appearance = Path(temporary) / 'preferences' / 'appearance.json'
         results = [execute(executable, project, baseline, 'NEXT_READY', appearance, 'write')]
+        exercise_startup_recovery(executable, project, fixture)
         relative = 'ERB/MAIN.ERB'
         source = edited / relative
         original = source.read_bytes()
@@ -271,4 +280,7 @@ def run(project: Path) -> None:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project', type=Path)
-    run(parser.parse_args().project)
+    parser.add_argument('--prepared-host', action='store_true',
+                        help='Reuse the host built and imported from this checkout in the same CI job.')
+    args = parser.parse_args()
+    run(args.project, prepared_host=args.prepared_host)
