@@ -2,7 +2,7 @@
 
 > 本文件验收条款仅适用于后端首次落地，后续批量共因转译一律服从 [docs/TESTING_GOVERNANCE.md](../TESTING_GOVERNANCE.md)。
 
-[维护者裁决与范围](https://github.com/EraTw-Next/EraTW-Next/issues/216#issuecomment-7730929733)。宿主候选 `86d56d8`，前端 `fd7ead8`。本裁决只替代原 N01 计划中后端待定的部分。保持默认旧路、单一宿主，不回生 ERB，不另起执行状态机，不修改公共契约或上游源库。
+[维护者裁决与范围](https://github.com/EraTw-Next/EraTW-Next/issues/216#issuecomment-7730929733)。宿主候选 `86d56d8`，前端 `fd7ead8`。本裁决只替代原 N01 计划中后端待定的部分。未选包时保留旧启动路径以兼容既有内容。新实现按[原生行为与现代界面](../product/CLIENT.md#原生行为与现代界面)开发，保持单一宿主，不回生 ERB，不另起执行状态机，不修改公共契约或上游源库。
 
 ## 装配与职责
 
@@ -18,7 +18,7 @@ UTF-8 JSON，单文件对象，`format: "n01-native-1"`、`compiler`、`ir`（�
 
 ## 实施顺序（维护者补充：基础流程同样禁用 ERB）
 
-1. B 单向导入，不破坏原件；`python -m tools.n01.pack ROOT OUTPUT --drafts` 与 ERB 输入的同构原创场景必须产生相同操作。执行包需要唯一 `SYSTEM_TITLE`，不包含可执行源脚本。仅为真实宿主的槽位读写补齐 `存档 0, "note"` / `读档 0` 对应 SAVEDATA / LOADDATA，操作 `save` 值 `[slot,note]`、`load` 值为整数槽，限制静态安全范围 0–9，不引入路径。执行包版本见上方内部交接。`StyleRead` 在运行时取值，`plain-format` 保留纯文本缓冲，`PaddedLiteral` 由宿主计算对齐与宽度；混合形参支持首个字符串参数及其后的静态私有整数槽。旧包需从保留的输入重新编译。
+1. B 单向导入，不破坏原件；`python -m tools.n01.pack ROOT OUTPUT --drafts` 与 ERB 导入分别校验包契约。同一原创场景比较原生宿主的可观察行为，允许不同的辅助函数、布局和指令序列。执行包需要唯一 `SYSTEM_TITLE`，不包含可执行源脚本。仅为真实宿主的槽位读写补齐 `存档 0, "note"` / `读档 0` 对应 SAVEDATA / LOADDATA，操作 `save` 值 `[slot,note]`、`load` 值为整数槽，限制静态安全范围 0–9，不引入路径。执行包版本见上方内部交接。`StyleRead` 在运行时取值，`plain-format` 保留纯文本缓冲，`PaddedLiteral` 由宿主计算对齐与宽度；混合形参支持首个字符串参数及其后的静态私有整数槽。旧包需从保留的输入重新编译。
 2. A 编译宿主覆盖层，装载前接管原有脚本加载，原生模式禁止 ERB/ERH 预读、懒载、重载、热换及回退，宿主基础流程也由包提供。不可执行未验证操作。C 将启动根与源分离，只带必要的非脚本数据，存档绑定组合，拒绝直接导入异版档案。
 3. C 用真实宿主无源目录，从 `SYSTEM_TITLE` 开始跑原创双端样本，验证原生存档读回、输入和状态。A/B 按失败层修复。D 核最终差异与失败路径；只有验收后才进入批量转译。
 

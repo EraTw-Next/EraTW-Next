@@ -4,7 +4,7 @@
 
 **提案 · 2026-12-13 · [#43](https://github.com/Derstedt/EraTW-Next/issues/43)**。这里写目标、责任和完成条件，不是当前版本的功能广告。状态只回填 Issue／PR。本案细化[项目章程](../PROJECT_CHARTER.md)、[拆分与接续方法](../IMPLEMENTATION_PLAN.md)与[内容迁移案](https://github.com/Derstedt/EraTW-Next/blob/2d2c5a6417a52478994c4bc7f17a776ca72b85e4/docs/CONTENT_MIGRATION_PLAN.md)，不替代 [#1 基准与热修](https://github.com/Derstedt/EraTW-Next/issues/1)、[#2 三份契约](https://github.com/Derstedt/EraTW-Next/issues/2) 或维护者批准的决策。
 
-**目标**：玩家能在无网、无模型时玩完整的已声明目标版本；作者能用原生 ERB 持续创作、验证和维护；需要时增加表现、自由交流与受规则约束的主动行为。支持范围必须可测、可退、可由下一位维护者接手。
+**目标**：玩家能在无网、无模型时玩完整的已声明目标版本；作者能按[原生行为与现代界面](CLIENT.md#原生行为与现代界面)持续创作、验证和维护，旧 ERB 保留兼容入口；需要时增加表现、自由交流与受规则约束的主动行为。支持范围必须可测、可退、可由下一位维护者接手。
 
 **架构**：保留 gEmuera 的兼容候选和原内容，单一 VM 执行世界规则，Godot 常驻舞台逐块消费可证实的语义。作者与 AI 共用同一条编辑路径；纯演出、规则包、个人记忆和使用授权分开。先核对现有成果，不把合成底样改造成第二套生产引擎。
 
