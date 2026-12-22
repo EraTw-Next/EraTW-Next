@@ -30,7 +30,7 @@ python -m integrations.kojo.pro03
 可从窗口复制固定工作区/来源/底包/宿主配置的 MCP 启动命令，默认只读；由作者明确加 `--allow-write` 才允许改该独立工程。
 不授予游戏行动、任意文件系统或网络权限，不单纯因为 MCP 开启而执行游戏或安装包。
 
-详细设计、验收层级和待补证据见[作者编辑器设计](../../../docs/EDITOR_DESIGN.md)。
+详细设计、验收层级和待补证据见[作者编辑器设计](https://github.com/Derstedt/EraTW-Next/blob/a96b5c82dd46d52f502f7b3662f1fea35b8b941e/docs/EDITOR_DESIGN.md)。
 2026-12-21 共同批次：28/28（作者服务 8、MCP 7、UI 边界逻辑 6、转译 7）已通过，另已验证真实 MCP stdio 和 v0.3.1 真实宿主 DLL 的 Parse/Resolve 正反例。此后补充的社区依赖选择界面等待统一窗口复查；真人窗口、实际 Mod 挂载与原生行为对拍仍未验收。
 
 ## 启动
@@ -100,4 +100,4 @@ Snow 在独立固定工作树执行相同命令；实际 Windows 窗口/IME 验�
 
 撤出只撤本片新增代码；关闭窗口不会删除练习文件、备份或恢复记录。
 已经保存的文件必须先明确选择原服务恢复，撤代码不会回滚作者稿。
-[实际验收报告](../../../docs/reports/PRO03_PANEL.md) · [实际 UI 记录](evidence/ui-smoke.json)
+[实际验收报告](https://github.com/Derstedt/EraTW-Next/blob/a96b5c82dd46d52f502f7b3662f1fea35b8b941e/docs/reports/PRO03_PANEL.md) · [实际 UI 记录](evidence/ui-smoke.json)
