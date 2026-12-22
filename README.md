@@ -4,6 +4,8 @@
 
 我们希望承接「画蛇又添足」生态，而不是让社区从零重写内容：保留 ERB／ERH／CSV 的兼容路径，提供现代地图、对话、立绘和演出，以及可独立使用的口上创作工具。
 
+开发与验收从[原生行为与现代界面](docs/product/CLIENT.md#原生行为与现代界面)入手。强烈建议通过原生协议还原口上和补丁的动态表现，保留旧内容兼容能力，绝不追求源码等同。
+
 ## Windows x64 试玩版
 
 **[下载 v0.2.0-rc.1 试玩候选包（约 1.19 GB）](https://github.com/EraTw-Next/EraTW-Next/releases/download/v0.2.0-rc.1/EraTW-Next-v0.2.0-candidate-c35bd7b-win-x64.zip)** · [更新说明与 SHA-256](https://github.com/EraTw-Next/EraTW-Next/releases/tag/v0.2.0-rc.1) · [旧版 Beta 1](https://github.com/EraTw-Next/EraTW-Next/releases/tag/v0.1.0-beta.1)

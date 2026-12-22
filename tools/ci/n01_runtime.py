@@ -9,6 +9,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,7 +31,7 @@ def check(condition, message):
 
 
 def compile_pair(folder: Path) -> list[Path]:
-    outputs, programs = [], []
+    outputs = []
     for kind in ('story', 'erb'):
         output = folder / (kind + '.json')
         source = FIXTURE / kind
@@ -42,13 +43,12 @@ def compile_pair(folder: Path) -> list[Path]:
         raw = output.read_bytes()
         launch._check_pack(raw)
         units = json.loads(raw)['units']
-        check([u['name'] for u in units] == ['SYSTEM_TITLE', 'PLANT', 'SYSTEM_LOADEND', 'MORNING'],
-              'Missing or reordered scenario labels')
-        programs.append([[{k: v for k, v in op.items() if k != 'at'} for op in u['ops']] for u in units])
+        # Verify each probe exercises the native contract. Helpers and lowering may differ.
+        check(sum(u['name'].upper() == 'SYSTEM_LOADEND' for u in units) == 1,
+              f'{kind}: missing or ambiguous load hook')
+        kinds = {op['kind'] for unit in units for op in unit['ops']}
+        check({'save', 'load', 'input-int', 'wait', 'call'} <= kinds, f'{kind}: incomplete exercise')
         outputs.append(output)
-    check(programs[0] == programs[1], 'Story and ERB native operations differ')
-    check({'save', 'load', 'input-int', 'wait', 'call'} <= {op['kind'] for ops in programs[0] for op in ops},
-          'Incomplete exercise')
     return outputs
 
 
@@ -98,7 +98,7 @@ def native(project, godot, folder, game, env, watch=None, *, bad_digest=False):
                 process.wait(timeout=8)
 
 
-def wait(host, text, function, kind, value=None, previous=None):
+def wait(host, text, kind, value=None, previous=None, *, legacy_function=None):
     process, client = host
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -106,16 +106,20 @@ def wait(host, text, function, kind, value=None, previous=None):
         frame = client.observe().get('frame')
         if frame:
             check(not frame.get('Error') and not frame.get('Ended'), 'Native failure before ' + text)
-            if (frame['RequestId'] >= 0 and (previous is None or frame['RequestId'] != previous['RequestId'])
-                    and frame['InputType'] == kind and frame['FunctionName'] == function):
-                check(sum(text in line for line in frame['Lines']) == 1, 'Missing/duplicate ' + text)
+            if frame['RequestId'] >= 0 and (previous is None or frame['RequestId'] != previous['RequestId']):
+                check(frame['InputType'] == kind, 'Unexpected wait at ' + text)
+                if legacy_function is not None:
+                    check(frame['FunctionName'] == legacy_function, 'Unexpected legacy entry at ' + text)
+                check(sum(line.count(text) for line in frame['Lines']) == 1, 'Missing/duplicate ' + text)
                 if value is not None:
                     values = frame['World']['Values']
-                    check(len(values) == 1 and values[0]['Available'] and values[0]['Value'] == value,
+                    check(len(values) == 1 and values[0]['Key'] == 'garden' and values[0]['Available']
+                          and values[0]['Value'] == value,
                           'Unexpected observed FLAG:7 at ' + text)
                 if previous:
                     receipt = frame['Receipt']
-                    check(receipt and receipt['Outcome'] == 'handled' and all(receipt[k] == previous[k]
+                    check(frame['SessionId'] == previous['SessionId'] and receipt
+                          and receipt['Outcome'] == 'handled' and all(receipt[k] == previous[k]
                           for k in ('SessionId', 'RequestId', 'Revision')), 'Missing consumption receipt')
                 return frame
         time.sleep(.02)
@@ -127,21 +131,37 @@ def send(host, frame, value):
 
 
 def exercise(host, load):
-    title = wait(host, 'GARDEN_TITLE', 'SYSTEM_TITLE', 'IntValue', 0)
+    # Compare player-visible waits and outcomes, excluding per-run IDs and source locations.
+    trace = []
+
+    def step(text, kind, value, previous=None, *, branch=None):
+        frame = wait(host, text, kind, value, previous)
+        # Lines can retain earlier output. Verify only this step's ordered fixture events.
+        events = re.findall(r'GARDEN_TITLE|(?:PLANTED|RETURNED|RESTORED|MORNING|SPROUT)(?::[+-]?\d+)+',
+                            '\n'.join(frame['Lines']))
+        expected = [branch, text] if branch else [text]
+        check(events[-len(expected):] == expected and all(events.count(e) == 1 for e in expected),
+              f'Wrong branch, order or output at {text}: {events}')
+        choices = tuple((c['Label'], c['Value']) for c in frame['Choices'])
+        trace.append((frame['InputType'], frame['TimeoutMs'], choices, frame['World']['Values']))
+        return frame
+
+    title = step('GARDEN_TITLE', 'IntValue', 0)
     send(host, title, '2' if load else '1')
     previous = title
     if not load:
-        previous = wait(host, 'PLANTED:1', 'PLANT', 'EnterKey', 1, title)
+        previous = step('PLANTED:1', 'EnterKey', 1, title)
         check(host[1].submit(title, '1').get('queued') is False, 'Stale input accepted')
         send(host, previous, '')
-    ready = wait(host, 'MORNING:1', 'MORNING', 'IntValue', 1, previous)
     marker = 'RESTORED:1' if load else 'RETURNED:7:1'
-    check(sum(marker in line for line in ready['Lines']) == 1, 'Wrong branch or return value')
+    ready = step('MORNING:1', 'IntValue', 1, previous, branch=marker)
+    lines = '\n'.join(ready['Lines'])
+    check(('RETURNED:' if load else 'RESTORED:') not in lines, 'Mixed new and restored branches')
     if load:
-        check(not any('PLANTED:' in line for line in ready['Lines']), 'Replayed planting on load')
+        check('PLANTED:' not in lines, 'Replayed planting on load')
     send(host, ready, '3')
-    after = wait(host, 'SPROUT:2', 'MORNING', 'EnterKey', 2, ready)
-    return title['SessionId'], (after['FunctionName'], after['InputType'], after['World']['Values'])
+    step('SPROUT:2', 'EnterKey', 2, ready)
+    return title['SessionId'], trace
 
 
 def run(project, godot, folder, outputs):
@@ -155,6 +175,7 @@ def run(project, godot, folder, outputs):
     store = folder / 'store'
     vaults = []
     sessions = set()
+    reference = {}
     for output in outputs:
         for load in (False, True):
             with launch.prepare(base, output, store) as selected:
@@ -166,12 +187,16 @@ def run(project, godot, folder, outputs):
                     identity, result = exercise(host, load)
                     check(identity not in sessions, 'Session reused across processes')
                     sessions.add(identity)
+                    if load in reference:
+                        check(result == reference[load], f'{output.stem}: native interaction diverged (load={load})')
+                    else:
+                        reference[load] = result
                 slots = launch._slots(selected.game)
                 check(len(slots) == 1 and Path(next(iter(slots))).name == 'save00.sav', 'Missing native slot 0')
                 if load:
-                    check(result == expected and slots == saved, 'Cold next action diverged or rewrote slot')
+                    check(result[-2:] == expected and slots == saved, 'Cold next action diverged or rewrote slot')
                 else:
-                    expected, saved = result, slots
+                    expected, saved = result[-2:], slots
                     vaults.append(selected.vault)
                 selected.publish()
     check(vaults[0] != vaults[1], 'Different source packs shared a save partition')
@@ -200,9 +225,9 @@ def run(project, godot, folder, outputs):
         (folder / key).mkdir()
         env[key] = str(folder / key)
     with native(project, godot, folder, old, env) as host:
-        ready = wait(host, 'NEXT_READY', 'NEXT_MENU', 'IntValue')
+        ready = wait(host, 'NEXT_READY', 'IntValue', legacy_function='NEXT_MENU')
         send(host, ready, '10')
-        wait(host, 'NEXT_STATE:10:', 'NEXT_MENU', 'IntValue', previous=ready)
+        wait(host, 'NEXT_STATE:10:', 'IntValue', previous=ready, legacy_function='NEXT_MENU')
     print('N01_RUNTIME:PASS two packs, four fresh sessions, cold restore, foreign save, digest rejection, legacy')
 
 
@@ -210,7 +235,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--upstream', type=Path)
     parser.add_argument('--godot', default=os.environ.get('GODOT_BIN'))
-    parser.add_argument('--packs-only', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--packs-only', action='store_true')
+    mode.add_argument('--prepared-host', action='store_true',
+                      help='Reuse the host already built and imported from this checkout in the same CI job.')
     args = parser.parse_args()
     if not args.packs_only and (not args.upstream or not args.godot or not shutil.which(args.godot)):
         parser.error('Supply --upstream and a trusted Godot Mono via --godot or GODOT_BIN')
@@ -224,7 +252,8 @@ def main():
             return
         project = args.upstream.resolve(strict=True)
         with launch.exclusive(project / '.next-player.lock'):
-            run_player.build_host(project, shutil.which(args.godot), 'dotnet', native_pack=True)
+            if not args.prepared_host:
+                run_player.build_host(project, shutil.which(args.godot), 'dotnet', native_pack=True)
             run(project, shutil.which(args.godot), folder, outputs)
 
 
