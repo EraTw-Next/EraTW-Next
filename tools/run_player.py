@@ -107,6 +107,7 @@ def main() -> int:
     parser.add_argument("--upstream", type=Path, help="Dedicated pinned gEmuera checkout; required for native mode.")
     parser.add_argument("--n01-pack", type=Path, help="Opt in to a compiled native pack. Requires a CSV-only --game.")
     parser.add_argument("--n01-save-root", type=Path, help="Dedicated N01 store (default: .local/n01-saves).")
+    parser.add_argument("--n01-sound-root", type=Path, help="Explicit trusted local sound directory for native audio assets.")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
     parser.add_argument("--fixture-checkpoints", action="store_true", help="Enable verified original fixture checkpoints only.")
     parser.add_argument("--content-checkpoints", action="store_true",
@@ -161,6 +162,8 @@ def main() -> int:
         parser.error("--history-performance-preview requires --region")
     if args.n01_pack is None and args.n01_save_root is not None:
         parser.error("--n01-save-root requires --n01-pack")
+    if args.n01_pack is None and args.n01_sound_root is not None:
+        parser.error("--n01-sound-root requires --n01-pack")
     if args.n01_pack is not None:
         if args.game is None:
             parser.error("--n01-pack requires an explicit CSV-only --game")
@@ -229,7 +232,8 @@ def main() -> int:
         if args.control is not None and (args.control.exists() or args.control.is_symlink() or any(
                 args.control.resolve().is_relative_to(p) for p in (game, store.resolve(), project))):
             parser.error("Use a fresh control endpoint outside the N01 inputs, host and save store")
-        selected = launch.prepare(args.game, args.n01_pack, store)
+        selected = launch.prepare(args.game, args.n01_pack, store,
+                                  sound_root=args.n01_sound_root)
     options = []
     if args.fixture_checkpoints:
         options.append("--next-fixture-checkpoints")

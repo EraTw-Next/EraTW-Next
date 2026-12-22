@@ -73,8 +73,14 @@ class MountedPreferencesTests(unittest.TestCase):
                 main(args + ['--check'])
             self.assertEqual(full.exception.errno, errno.ENOSPC)
             self.assertFalse(list((root / 'data/n01-saves').glob('session-*')))
-        with redirect_stdout(StringIO()) as output:
-            self.assertEqual(main(args + ['--check']), 0)
+        sound = mount / 'sound'
+        sound.mkdir()
+        from unittest.mock import patch
+        from tools.n01 import launch
+        with patch('tools.n01.launch.prepare', wraps=launch.prepare) as prepare:
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(args + ['--check']), 0)
+            self.assertEqual(prepare.call_args.kwargs['sound_root'], sound)
         self.assertIn(str(root / 'data'), output.getvalue())
         self.assertIn('History: temporary', output.getvalue())
         with redirect_stdout(StringIO()) as opted_in:
@@ -90,6 +96,23 @@ class MountedPreferencesTests(unittest.TestCase):
         (mount.parent / 'candidate.json').write_text('{"host_sha256":"wrong"}', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'Incompatible'):
             main(args + ['--check'])
+
+    def test_paired_pack_requires_matching_explicit_receipt(self):
+        from unittest.mock import patch
+        root, host, mount, args = self.make_bundles()
+        (root / "data/n01-saves").mkdir(parents=True)
+        selected = mount.parent / "candidate.json"
+        receipt = mount / "n01/receipt.json"
+        original = json.loads(selected.read_text(encoding="utf-8"))
+        paired = dict(original, pack_format="n01-kojo-pair-1")
+        selected.write_text(json.dumps(paired), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "pack format mismatch"):
+            main(args + ["--list-recovery"])
+        receipt.write_text(json.dumps(paired), encoding="utf-8")
+        with patch("tools.n01.launch.recovery_sources", return_value=[]) as sources:
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(args + ["--list-recovery"]), 0)
+            self.assertEqual(sources.call_args.kwargs, {"kojo_pair_sha256": original["pack_sha256"]})
 
     def test_launch_recover_exports_into_fresh_profile_without_engine(self):
         from tools.n01 import launch

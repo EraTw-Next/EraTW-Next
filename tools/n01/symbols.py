@@ -55,7 +55,7 @@ _IDENTIFIER = re.compile(r'''[^ \t\u3000+*/%=!<>|&^~?#)\}\],:({\[$\\'"@.;-]+''')
 # UserDefinedVariableData.Create: one literal initializer, no explicit size,
 # implies a one-element immutable integer array. Never evaluate ERH expressions.
 _CONSTANT = re.compile(r'#DIM[ \t]+CONST[ \t]+([^\W\d]\w*)[ \t]*=[ \t]*'
-                       r'(0|-?[1-9][0-9]{0,18}|0[xX][0-9a-fA-F]{1,16}|1[pP](?:[0-9]|[1-5][0-9]|6[0-2]))')
+                       r'(0|-?[1-9][0-9]{0,18}|0[xX][0-9a-fA-F]{1,16}|1[pP](?:[0-9]|[1-5][0-9]|6[0-3]))')
 # Keep ASCII constants in a separate namespace from the pinned instruction
 # surface (BuiltInFunctionCode, ff3ce7e). No dependency on a host checkout.
 _COMMAND_PREFIXES = frozenset('BITMAP CLEARIMAGELAYER DT FORCE HTML PRINT QUIT RESET SET STRICT TEXT TOOLTIP'.split())
@@ -198,7 +198,7 @@ def _text_defaults(values: str, *, unicode_literal=False) -> tuple[str, ...]:
 
 
 def _constant_rows(lines: list[str], *, native: bool = False,
-                   ordered: bool = False) -> dict[int, tuple[str, int | str]]:
+                   ordered: bool = False, kojo_base: bool = False) -> dict[int, tuple[str, int | str]]:
     rows = {}
     joined = False
     for row, line in enumerate(lines, 1):
@@ -226,13 +226,16 @@ def _constant_rows(lines: list[str], *, native: bool = False,
             if not native and name.startswith('_'):
                 continue
             if not re.fullmatch(r'[A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff]+', name) and not (
-                    native and ordered and m[2].isdecimal() and _symbol_name(name, ordered=True)):
+                    native and ordered and (kojo_base and power or m[2].isdecimal()) and _symbol_name(name, ordered=True)):
                 continue
             # ff3ce7e uses binary floating-point exponentiation. Powers of
             # two through 2**62 are exact; do not generalize this to arbitrary p.
             value = 1 << int(m[2][2:]) if power else int(m[2], 0)
-            # The host reads the magnitude before applying a unary sign.
-            if abs(value) < 2**63:
+            # LexicalAnalyzer.ReadInt64 compares against double(long.MaxValue),
+            # then casts the equal boundary to long.MinValue on .NET 8 x64.
+            if kojo_base and ordered and power and value == 2**63:
+                rows[row] = (name, -(2**63))
+            elif abs(value) < 2**63:
                 rows[row] = (name, value)
         elif not joined and native and (m := _SYMBOL_DECIMAL.fullmatch(_header_code(text).rstrip(' \t'))):
             if _symbol_name(m[1], ordered=ordered) and int(m[2]) < 2**63:
@@ -457,6 +460,9 @@ _SHARED = re.compile(r'#(DIMS?)[ \t]+(?:(CHARADATA(?:[ \t]+SAVEDATA)?|SAVEDATA(?
 _NAMED_EXTENT = re.compile(
     r'#(DIMS?) (SAVEDATA )?([^\W\d]\w{0,511})[ \t]*,[ \t]*'
     r'([^\W\d]\w{0,511}|[1-9][0-9]{0,5})(?:[ \t]*,[ \t]*([^\W\d]\w{0,511}|[1-9][0-9]{0,5}))?')
+_SCALED_EXTENT = re.compile(
+    r'#(DIMS?) (SAVEDATA )?([^\W\d]\w{0,511})[ \t]*,[ \t]*'
+    r'(\([ \t]*[^\W\d]\w{0,511}[ \t]*\+[ \t]*(?:0|[1-9][0-9]{0,4})[ \t]*\)[ \t]*\*[ \t]*[1-9][0-9]{0,4})')
 _SHARED3 = re.compile(
     r'#DIM[ \t]+([^\W\d]\w{0,511})'
     r'[ \t]*,[ \t]*([1-9][0-9]{0,6})[ \t]*,[ \t]*([1-9][0-9]{0,6})[ \t]*,[ \t]*([1-9][0-9]{0,6})')
@@ -796,12 +802,14 @@ class Symbols:
     local_sizes: dict[str, int] = field(default_factory=dict)  # Unit-scoped explicit #LOCAL(S)SIZE only.
     sum_sizes: dict[str, int] = field(default_factory=_SUM_DEFAULTS.copy)
     engine_ordered: bool = False
+    kojo_base: bool = False  # Only the receipt-bound legacy author view.
     absent_display: frozenset[str] = frozenset()
     int_vector_bank: str | None = None  # Active borrow, cleared at each unit boundary.
     _named_extents: list[tuple[str, str, bool, tuple[str, ...], str, int, int]] = field(default_factory=list, repr=False)
     _characters: list[tuple[str | None, ...]] = field(default_factory=list, repr=False)
     _rename_names: set[str] = field(default_factory=set, repr=False)
     _shared_folded: dict[str, Shared | None] | None = field(default=None, repr=False, init=False)
+    dialogue_operands: bool = False  # Opt-in for the incoming author's quoted forms only.
 
     def shared_decl(self, name: str) -> Shared | None:
         if not self.native or not self.shared:
@@ -858,8 +866,15 @@ class Symbols:
         for spelling in self.constants:
             self.constant_keys[canonical_key(spelling)] = spelling
         for name, kind, save, axes, path, source, row in self._named_extents:
-            lengths = tuple(int(t) if t.isdecimal() else self.constant(t) for t in axes)
-            names = (name, *(axis for axis in axes if not axis.isdecimal()))
+            if axes[0].startswith('('):
+                # _SCALED_EXTENT contains one scalar lookup, never a live expression.
+                token, offset, factor = re.findall(r'\w+', axes[0])
+                base = self.constant(token)
+                lengths = (None if base is None or base < 0 else (base + int(offset)) * int(factor),)
+                names = (name, token)
+            else:
+                lengths = tuple(int(t) if t.isdecimal() else self.constant(t) for t in axes)
+                names = (name, *(axis for axis in axes if not axis.isdecimal()))
             if (package.opaque or not self.headers_known or self.macro_names is None
                     or any(canonical_key(n) in forbidden or canonical_key(n) in self.macro_names
                            or package.declarations[canonical_key(n)] != 1 or n.casefold() in package.labels
@@ -962,7 +977,7 @@ class Symbols:
                     self.macro_names.add(canonical_key(key))
             if pending is not None:
                 self.macro_names = None
-        literals = _constant_rows(lines, native=self.native, ordered=self.engine_ordered)
+        literals = _constant_rows(lines, native=self.native, ordered=self.engine_ordered, kojo_base=self.kojo_base)
         # Do not guess conditional visibility, overrides, parameter macros or mutable variables.
         simple = not any(line.lstrip().startswith(('[', '{', ';!;', ';#;')) for line in lines)
         shared_ok = self.native and not any(
@@ -1093,7 +1108,8 @@ class Symbols:
                     self.constants.pop(self.constant_keys.pop(key, ''), None)
                     self.saved_text_rows.append((name, extent, path, source, row, 'str' if kind == 'DIMS' else 'int'))
                     continue
-            elif (not merged and shared_ok and (named := _NAMED_EXTENT.fullmatch(code))
+            elif (not merged and shared_ok and (named := _NAMED_EXTENT.fullmatch(code)
+                                                 or self.kojo_base and self.engine_ordered and _SCALED_EXTENT.fullmatch(code))
                   and any(t and not t.isdecimal() for t in named.groups()[3:])):
                 name = named[3]
                 axes = tuple(t for t in named.groups()[3:] if t)
@@ -1130,6 +1146,9 @@ class Symbols:
                 size = int(decl[4] or '1')
                 second = int(decl[5]) if decl[5] else None
                 initial = int(decl[6]) if decl[6] else None
+                # One zero followed by implicit zeroes is the default integer vector.
+                if self.kojo_base and self.engine_ordered and decl[1] == 'DIM' and not modifiers and decl[4] and not second and initial == 0:
+                    initial = None
                 key = canonical_key(name)
                 global_save = tuple(modifiers) in GLOBAL_FLAGS
                 # ff3ce7e UserDefinedVariable: the size limit counts declared cells,
@@ -1235,7 +1254,8 @@ class Symbols:
         self._rename_names = seen
         self.numeric_renames.update(values)
 
-    def table(self, path: str, raw: bytes, *, strict: bool = False) -> None:
+    def table(self, path: str, raw: bytes, *, strict: bool = False,
+              unbound_train_names: bool = False) -> None:
         folder, _, filename = path.upper().rpartition('/')
         bank = filename.removesuffix('.CSV')
         if self.native and self.engine_ordered and folder in ('CSV', 'CSV/CHARA') and filename.startswith('CHARA'):
@@ -1297,7 +1317,11 @@ class Symbols:
                     raise ValueError(f'{path}:{row}: malformed table')
                 return
             number, label = int(fields[0]), fields[1]
-            if strict and (numbers[number] or (label and labels[label] and not first_index)):
+            # In a receipt-matched legacy overlay, retain every numeric TRAIN
+            # entry but do not grant either spelling via the reverse map below.
+            ambiguous = label and labels[label] and not first_index
+            if strict and (numbers[number] or ambiguous and not (
+                    unbound_train_names and self.native and self.engine_ordered and bank == 'TRAIN')):
                 raise ValueError(f'{path}:{row}: ambiguous table entry')
             numbers[number] += 1
             labels[label] += 1

@@ -166,14 +166,21 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
         raise ValueError("Incompatible content bundle: select the matching engine and host release.")
     pack = checked(content, content / "mount/n01/native.json")
     game = checked(content, content / "mount/tables")
-    declared = manifest(content, "mount/n01/receipt.json").get("pack_sha256")
+    receipt = manifest(content, "mount/n01/receipt.json")
+    declared = receipt.get("pack_sha256")
     if (not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{64}", declared)
             or declared != selected.get("pack_sha256") or sha256(pack) != declared):
         raise ValueError("Content receipt mismatch. Restore mount/ and candidate.json from the same bundle.")
+    pack_format = selected.get("pack_format")
+    if pack_format != receipt.get("pack_format") or pack_format not in (None, "n01-native-1", "n01-kojo-pair-1"):
+        raise ValueError("Content pack format mismatch. Restore matching candidate and receipt.")
+    selection = {"kojo_pair_sha256": declared} if pack_format == "n01-kojo-pair-1" else {}
 
     # An executable profile is never selected by the Phase 1 directory scan.
     # Freeze it before the existing check, recovery and play paths diverge.
     if args.rule_profile is not None:
+        if selection:
+            raise ValueError("Rule profiles for paired native packs require a compatible native extension.")
         from tools.n01.rule_profile import selected as approved_profile
         pack = stack.enter_context(approved_profile(args.rule_profile, args.approve_rules, pack,
                                                     expected_base=declared))
@@ -192,7 +199,7 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     store = launch._local(data / "n01-saves")
     checkpoints = launch._local(data / "n01-checkpoints")
     if args.list_recovery:
-        sources = launch.recovery_sources(game, pack, store) if store.exists() else []
+        sources = launch.recovery_sources(game, pack, store, **selection) if store.exists() else []
         print(json.dumps({"store": str(store), "checkpoints": str(checkpoints), "sources": sources}, ensure_ascii=False))
         return 0
     if args.recover is not None:
@@ -202,7 +209,7 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
         reject_nested_store(target)
         target.mkdir(mode=0o700, exist_ok=False)
         try:
-            launch.recover_to(game, pack, store, args.recover, target / "n01-saves")
+            launch.recover_to(game, pack, store, args.recover, target / "n01-saves", **selection)
         except Exception:
             # Only remove the empty directory we just created. Never touch partial evidence.
             try:
@@ -240,7 +247,8 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     if startup_status:
         print("ERATW_STARTUP:preparing-session", flush=True)
     with ExitStack() as play_stack:
-        session = play_stack.enter_context(launch.prepare(game, pack, store))
+        session = play_stack.enter_context(launch.prepare(
+            game, pack, store, sound_root=launch.sound_directory(content / "mount"), **selection))
         if startup_status:
             print("ERATW_STARTUP:verifying-session", flush=True)
         session.verify()

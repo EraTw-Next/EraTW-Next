@@ -49,11 +49,30 @@ def _local(path: Path) -> Path:
     return path.resolve()
 
 
-def _read(path: Path) -> bytes:
+def sound_directory(parent: Path) -> Path | None:
+    """Only a selected content/game tree's explicit sound directory grants audio access."""
+    candidate = parent / 'sound'
+    if not os.path.lexists(candidate):
+        return None
+    sound = _local(candidate)
+    if not sound.is_dir() or sound.name.casefold() != 'sound':
+        raise ValueError('Invalid native sound directory')
+    return sound
+
+
+def _read(path: Path, *, limit: int | None = None) -> bytes:
     info = _local(path).stat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError('Expected an unlinked regular file')
-    return path.read_bytes()
+    if limit is None:
+        return path.read_bytes()
+    if not 0 < info.st_size <= limit:
+        raise ValueError('Invalid N01 pair file size')
+    with path.open('rb') as stream:
+        data = stream.read(info.st_size)
+        if len(data) != info.st_size or stream.read(1):
+            raise ValueError('N01 pair file changed')
+        return data
 
 
 def _object(pairs):
@@ -218,10 +237,18 @@ def _identity(digest: str, files: dict[str, bytes]) -> str:
     return _hash(json.dumps([PIN, digest, {k: _hash(v) for k, v in files.items()}], sort_keys=True).encode())
 
 
-def _check_snapshot(root: Path, digest: str, identity: str) -> None:
-    if (_hash(_read(root.parent / 'native.json')) != digest or any(_local(root / 'ERB').iterdir())
+def _check_snapshot(root: Path, digest: str, identity: str, *, kojo_pair: bool = False) -> None:
+    path = root.parent / 'native.json'
+    if kojo_pair:
+        from tools.n01 import kojo_parts
+        raw = _read(path, limit=kojo_parts.MANIFEST_LIMIT)
+    else:
+        raw = _read(path)
+    if (_hash(raw) != digest or any(_local(root / 'ERB').iterdir())
             or _identity(digest, _tables(root / 'CSV')) != identity):
         raise ValueError('N01 snapshot changed')
+    if kojo_pair:
+        kojo_parts.verify_snapshot(path, raw, _read)
 
 
 @dataclass
@@ -241,6 +268,13 @@ class Session:
     env: dict[str, str]
     vault: Path
     _lifetime: _Lifetime = field(default_factory=_Lifetime, repr=False, compare=False)
+    _kojo_pair: bool = False
+
+    def _verify_snapshot(self) -> None:
+        if self._kojo_pair and (self.env.get('ERATW_N01_KOJO_PAIR') != '2'
+                                or self.env.get('ERATW_N01_LOCAL_LARGE_PACK') != '384'):
+            raise ValueError('N01 pair mode changed')
+        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name, kojo_pair=self._kojo_pair)
 
     def run(self, command, *, cwd, env) -> int:
         """Run inside prepare's lock. Only a completed publication permits cleanup."""
@@ -254,7 +288,7 @@ class Session:
         """Recheck the private snapshot, never reselect the original inputs after build."""
         if Path(self.env['ERATW_N01_PACK']) != self.game.parent / 'native.json':
             raise ValueError('N01 snapshot changed')
-        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name)
+        self._verify_snapshot()
         if _slots(self.game) != _restore(self.vault):
             raise ValueError('N01 slots changed before launch')
 
@@ -265,7 +299,7 @@ class Session:
         self._lifetime.retain = False
 
     def _publish(self) -> None:
-        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name)
+        self._verify_snapshot()
         slots = _slots(self.game)
         if not slots:
             return
@@ -298,13 +332,24 @@ def _first_generation(root: Path, generation: str, slots: dict[str, bytes]) -> N
     (root / 'current').write_text(generation, encoding='ascii')
 
 
-def _selection(game: Path, pack: Path, store: Path):
+def _selection(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None = None):
     if (store.is_relative_to(game) or game.is_relative_to(store) or pack.is_relative_to(store)
             or pack.is_relative_to(game) or pack.suffix.lower() in {'.erb', '.erh', '.story', '.sav'}):
         raise ValueError('Separate game, native pack and N01 save paths required')
-    raw = _read(pack)
-    sources = _check_pack(raw)
-    digest = _hash(raw)
+    if kojo_pair_sha256 is None:
+        raw = _read(pack)
+        sources = _check_pack(raw)
+        digest = _hash(raw)
+    else:
+        from tools.n01 import kojo_parts
+        manifest = _read(pack, limit=kojo_parts.MANIFEST_LIMIT)
+        digest = _hash(manifest)
+        if digest != kojo_pair_sha256:
+            raise ValueError('Mismatched N01 pair receipt')
+        tables, records, raw = kojo_parts.read_pair(pack, manifest, _read)
+        del records
+        sources = tables['sources']
+        raw['native.json'] = manifest
     files = _csv(game)
     _check_tables(sources, files)
     return store / _identity(digest, files), raw, digest, files
@@ -339,13 +384,21 @@ def _require_space(folder: Path, required: int) -> None:
 
 
 @contextmanager
-def prepare(game: Path, pack: Path, store: Path):
-    """Freeze selection before build. Hold the lock through native exit and publication."""
+def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None = None,
+            sound_root: Path | None = None):
+    """Freeze selection before build. Only a pinned private receipt opts into paired input."""
     game, pack, store = map(_local, (game, pack, store))
-    vault, raw, digest, files = _selection(game, pack, store)
+    if sound_root is not None:
+        sound_root = _local(sound_root)
+        if (sound_root.name.casefold() != 'sound' or not sound_root.is_dir()
+                or sound_root.is_relative_to(store) or store.is_relative_to(sound_root)):
+            raise ValueError('Invalid native sound directory')
+    vault, raw, digest, files = _selection(game, pack, store, kojo_pair_sha256=kojo_pair_sha256)
+    pair = kojo_pair_sha256 is not None
+    packets = raw if pair else {'native.json': raw}
     with _locked_store(store, create=True):
         slots = _restore(vault)
-        _require_space(store, len(raw) + sum(map(len, files.values())) + sum(map(len, slots.values())))
+        _require_space(store, sum(map(len, packets.values())) + sum(map(len, files.values())) + sum(map(len, slots.values())))
         # No TemporaryDirectory finalizer may reclaim a failed or interrupted run.
         work = Path(tempfile.mkdtemp(dir=store, prefix='session-'))
         lifetime = _Lifetime(locked=True)
@@ -361,20 +414,26 @@ def prepare(game: Path, pack: Path, store: Path):
                 csv.write_bytes(data)
             _write_slots(root, slots)
             frozen = work / 'native.json'
-            frozen.write_bytes(raw)
+            for name, payload in packets.items():
+                (work / name).write_bytes(payload)
+            del raw, packets, payload
             env = clean_environment()
             env.update(ERATW_N01_PACK=str(frozen), ERATW_N01_SHA256=digest)
+            if sound_root is not None:
+                env['ERATW_N01_SOUND_ROOT'] = str(sound_root)
+            if pair:
+                env.update(ERATW_N01_KOJO_PAIR='2', ERATW_N01_LOCAL_LARGE_PACK='384')
             for key in ('APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):
                 (work / key).mkdir()
                 env[key] = str(work / key)
-            yield Session(root, env, vault, lifetime)
+            yield Session(root, env, vault, lifetime, pair)
         finally:
             lifetime.locked = False
             if not lifetime.retain:
                 shutil.rmtree(work)
 
 
-def _recovery_slots(vault: Path, digest: str, source_id: str) -> dict[str, bytes]:
+def _recovery_slots(vault: Path, digest: str, source_id: str, *, kojo_pair: bool = False) -> dict[str, bytes]:
     # IDs are single native basenames, never caller-supplied paths or a moving 'current'.
     if not isinstance(source_id, str):
         raise ValueError('Invalid N01 recovery source')
@@ -383,17 +442,17 @@ def _recovery_slots(vault: Path, digest: str, source_id: str) -> dict[str, bytes
     if not WORKSPACE.fullmatch(source_id):
         raise ValueError('Invalid N01 recovery source')
     root = vault.parent / source_id / 'game'
-    _check_snapshot(root, digest, vault.name)
+    _check_snapshot(root, digest, vault.name, kojo_pair=kojo_pair)
     slots = _slots(root, allowed_dirs=('CSV', 'ERB', 'sav'))
     if not slots:
         raise ValueError('No native slots to recover')
     return slots
 
 
-def recovery_sources(game: Path, pack: Path, store: Path) -> list[dict]:
+def recovery_sources(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None = None) -> list[dict]:
     """List verifiable candidates, not a claim that an interrupted save is playable."""
     game, pack, store = map(_local, (game, pack, store))
-    vault, _, digest, _ = _selection(game, pack, store)
+    vault, _, digest, _ = _selection(game, pack, store, kojo_pair_sha256=kojo_pair_sha256)
     result = []
     with _locked_store(store):
         ids = [p.name for p in store.iterdir() if WORKSPACE.fullmatch(p.name)]
@@ -408,7 +467,7 @@ def recovery_sources(game: Path, pack: Path, store: Path) -> list[dict]:
             session = bool(WORKSPACE.fullmatch(source_id))
             root = store / source_id / 'game' if session else vault / source_id
             try:
-                slots = _recovery_slots(vault, digest, source_id)
+                slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None)
                 modified = max(_local(root / name).stat().st_mtime for name in slots)
             except (OSError, ValueError):
                 continue  # Foreign snapshots and partial writes are not selectable.
@@ -419,14 +478,15 @@ def recovery_sources(game: Path, pack: Path, store: Path) -> list[dict]:
     return sorted(result, key=lambda item: item['modified_utc'], reverse=True)
 
 
-def recover_to(game: Path, pack: Path, store: Path, source_id: str, destination: Path) -> None:
+def recover_to(game: Path, pack: Path, store: Path, source_id: str, destination: Path,
+               *, kojo_pair_sha256: str | None = None) -> None:
     """Revalidate one explicit choice under lock; export only its slots to a fresh store."""
     game, pack, store, destination = map(_local, (game, pack, store, destination))
     if destination.exists() or any(destination.is_relative_to(p) for p in (game, pack, store)):
         raise ValueError('Expected a new, separate N01 recovery destination')
-    vault, _, digest, _ = _selection(game, pack, store)
+    vault, _, digest, _ = _selection(game, pack, store, kojo_pair_sha256=kojo_pair_sha256)
     with _locked_store(store):
-        slots = _recovery_slots(vault, digest, source_id)
+        slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None)
         destination.parent.mkdir(parents=True, exist_ok=True)
         _require_space(destination.parent, sum(map(len, slots.values())) + 64)
         with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:

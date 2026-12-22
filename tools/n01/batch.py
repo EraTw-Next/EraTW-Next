@@ -159,8 +159,12 @@ def _native_instruction_draft(op: Op) -> str | None:
         return '创建图像 ' + ', '.join(map(render, value))
     if op.kind == 'gdispose':
         return '回收图像 ' + render(value)
+    if op.kind == 'animation-await':
+        return '刷新等候 ' + render(value)
+    if op.kind == 'html-buffer':
+        return '输出网页 ' + render(value) + ', 1'
     if op.kind == 'set-anime-timer':
-        return '动画间隔 ' + str(value)
+        return '动画间隔 ' + render(value)
     if op.kind == 'strlen-form' or op.kind in FORM_WORDS:
         text = value.render() if isinstance(value, Format) else Format((value,)).render()
         return FORM_WORDS.get(op.kind, '插值长度') + ' ' + text
@@ -745,6 +749,15 @@ def _try_envelope(template: tuple[str, ...], index: list[tuple[str, str]]) -> tu
             hits.append(name)
     # Never turn a nonempty envelope into a newly admitted TRY miss.
     return tuple(hits or broad)
+
+
+def _text_arguments(args, params):
+    """Project a by-value signature for checking; only the linker rewrites the actual IR."""
+    positions = {i for i, (arg, param) in enumerate(zip(args, params))
+                 if is_text(param.dest) and not is_text(arg)}
+    if positions:
+        args = tuple(Builtin('TOSTR', (arg,)) if i in positions else arg for i, arg in enumerate(args))
+    return args, positions
 
 
 def _explicit_methods(value, tails: dict[int, tuple]):
@@ -2049,11 +2062,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                           and call.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(call.name)
                                           and (dest, index) not in ref_targets and loc not in ref_targets)
                                 if (method or direct) and package and 'TOSTR' in package.builtins and not package.opaque:
-                                    text_positions = {i for i, (arg, param) in enumerate(zip(args, target.params))
-                                                      if is_text(param.dest) and not is_text(arg)}
-                                    if text_positions:
-                                        args = tuple(Builtin('TOSTR', (arg,)) if i in text_positions else arg
-                                                     for i, arg in enumerate(args))
+                                    args, text_positions = _text_arguments(args, target.params)
                                 values = Call(call.name, args).values_for(target.params)
                                 bare = isinstance(call.args, BareFirst)
                                 if bare or holes or text_positions or (method and len(values) > len(args)):
@@ -2179,6 +2188,14 @@ class Session:
         self._context = None
         self._cache: dict[Source, tuple[Unit, ...]] = {}
 
+    def _known_train(self, manifest, profile):
+        return False
+
+    def _prepare_link(self, build: Build, package: PackageNames | None,
+                      sources: dict[str, bytes | None] | None) -> Build:
+        """Author-only extension point. The full binder and pack checks always run afterwards."""
+        return build
+
     def build(self, root: Path, profile: Profile = Profile(), *, drafts: bool = False,
               native: bool = False, method_source: str | tuple[str, ...] | None = None) -> Build:
         selecting = method_source is not None
@@ -2278,6 +2295,8 @@ class Session:
                 receipts.append(InactiveSource(selected, source, sha256(data).digest(), peer in skipped))
             views = tuple(receipts)
             profile = replace(profile, variants=_selection_id(views))
+        if native and selecting:
+            symbols.kojo_base = self._known_train(tuple(snapshot), profile)
         # Keep the effective script/header view (including rejected units) only
         # until this bind. Header bytes are otherwise released after parsing.
         sources = {s.path: raw for s, raw in snapshot.items() if s.kind != 'csv'} if package else None
@@ -2297,7 +2316,10 @@ class Session:
             if src.kind == 'erh':
                 symbols.header(src.path, raw, strict=native, source=ordinal)
             elif src.kind == 'csv':
-                symbols.table(src.path, raw, strict=native)
+                if symbols.kojo_base and src.path.upper() == 'CSV/TRAIN.CSV':
+                    symbols.table(src.path, raw, strict=True, unbound_train_names=True)
+                else:
+                    symbols.table(src.path, raw, strict=native)
             if src.kind in ('erh', 'csv'):
                 snapshot[src] = None
         for token in list(symbols.constants):
@@ -2416,15 +2438,16 @@ class Session:
                     files[src.path] = lower(raw, author=src.kind == 'story', aliases=aliases, symbols=symbols)
             grants = {name: grants[name] for name in groups}
             groups = certify_methods(grants, files, sources)
-        linked = bind(files, package=package, sources=sources, method_groups=groups,
-                      writer_symbols=symbols, engine_order=ordered_paths)
+        prepared = Build(tuple(snapshot), profile, files, hits, symbols, inert=inert, inactive=views,
+                         method_groups=groups, engine_order=ordered_paths)
+        prepared = self._prepare_link(prepared, package, sources)
+        linked = bind(prepared.files, package=package, sources=sources, method_groups=prepared.method_groups,
+                      writer_symbols=symbols, engine_order=prepared.engine_order)
         ordered_labels = linked.ordered_labels if active_order else frozenset()
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
                                   for u in group) for path, group in linked.items()}
-        result = Build(tuple(snapshot), profile, linked, hits, symbols, inert=inert, inactive=views,
-                       method_groups=groups, engine_order=ordered_paths,
-                       ordered_labels=ordered_labels)
+        result = replace(prepared, files=linked, ordered_labels=ordered_labels)
         result.check_inert()
         self._context, self._cache = context, fresh
         return result

@@ -2,6 +2,11 @@
 
 # argument shapes, result, CanRestructure. LOG10 admits only the integer overload here.
 SCALARS = {
+    'HTML_STRINGLEN': (('s', 'si'), 'i', False),
+    'HTML_GETPRINTEDSTR': (('i',), 's', False),
+    'GETANIMETIMER': (('',), 'i', False),
+    'COLOR_FROMNAME': (('s',), 'i', True),
+    'GETKEYTRIGGERED': (('i',), 'i', False),
     'HTML_ESCAPE': (('s',), 's', False),
     'HTML_TOPLAINTEXT': (('s',), 's', False),
     'CONVERT': (('ii',), 's', True),

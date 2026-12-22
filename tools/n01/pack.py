@@ -110,6 +110,27 @@ def compile_pack_with_receipt(root: Path, *, method_source: str | tuple[str, ...
                              build.ir_version, sha256(data).hexdigest())
 
 
+def _anchor_projected_spans(unit, path):
+    """An adapted synthetic operation can map to an originally blank line.
+
+    Use the actual enclosing source declaration as its provenance when there
+    is no independent written token, never invent an extra byte of source.
+    All nonempty source spans and the executable unit are otherwise unchanged.
+    """
+    def anchor(item):
+        at = item.at
+        if at.start != at.stop:
+            return item
+        header = unit.header
+        if not (at.line > 0 and at.start >= 0 and header.line > 0
+                and 0 <= header.start < header.stop):
+            raise ValueError(f'{path}:{at.line}: invalid projected span')
+        return item._replace(at=header)
+
+    return replace(unit, ops=tuple(anchor(op) for op in unit.ops),
+                   private=tuple(anchor(decl) for decl in unit.private))
+
+
 def _pack(build: Build) -> bytes:
     profile = build.profile
     build.check_inert()
@@ -133,6 +154,7 @@ def _pack(build: Build) -> bytes:
         if key in SYSTEM_VARIABLES:
             raise ValueError(f'{definition.path}:{definition.line}: system variable macro')
     cells = 0
+    shared_names = {shared.name.upper() for shared in build.symbols.shared.values()}
     for count, shared in enumerate(build.symbols.shared.values(), 1):
         cells += shared.cells
         if count > 100_000 or cells > 8_000_000:
@@ -163,9 +185,17 @@ def _pack(build: Build) -> bytes:
         if source.path in build.inert or source.path in inactive:
             continue  # Still present in sources, never a callable unit or origin.
         for slot, unit in enumerate(build.files.get(source.path, ())):
+            if profile.adapted:
+                unit = _anchor_projected_spans(unit, source.path)
             if unit.issues:
                 issue = unit.issues[0]
                 raise ValueError(f'{source.path}:{issue.at.line}: {issue.code}')
+            private_names = set()
+            for decl in unit.private:
+                name = decl.name.upper()
+                if name in shared_names or name in private_names:
+                    raise ValueError(f'{source.path}:{decl.at.line}: private name collides with shared or local declaration')
+                private_names.add(name)
             if unit.name in ('system_title', 'system_loadend') and unit.params:
                 raise ValueError(f'{source.path}:{unit.header.line}: system entry cannot take arguments')
             if unit.name != unit.source_name.casefold():
