@@ -567,8 +567,8 @@ def _taste(new,body):
     if any(table.get(k,k)!=k for k in TASTE_KEYS):raise Invalid('KFA taste keys')
     cases=''.join(f'CASE "{k}"\nKFA_TAGS:LOCAL = {v}\n' for k,v in table.items() if k!=v and v in TASTE_KEYS)
     return (body.split('SIF TASTE_MULTI_COUNT',1)[0]+
-            '#DIMS DYNAMIC KFA_TAGS,1000\n#DIM DYNAMIC KFA_COUNT\n#DIM DYNAMIC KFA_HITS\n'
-            '#DIMS DYNAMIC KFA_SOURCE\nKFA_SOURCE \'= REPLACE(DISH_TASTE, "\\/+", "/")\nSPLIT KFA_SOURCE, "/", KFA_TAGS, KFA_COUNT\nFOR LOCAL,0,MIN(1000,KFA_COUNT)\n'
+            '#DIMS DYNAMIC KFA_TAGS,1000\n#DIM DYNAMIC KFA_TASTE_COUNT\n#DIM DYNAMIC KFA_HITS\n'
+            '#DIMS DYNAMIC KFA_SOURCE\nKFA_SOURCE \'= REPLACE(DISH_TASTE, "\\/+", "/")\nSPLIT KFA_SOURCE, "/", KFA_TAGS, KFA_TASTE_COUNT\nFOR LOCAL,0,MIN(1000,KFA_TASTE_COUNT)\n'
             'SELECTCASE KFA_TAGS:LOCAL\n'+cases+'ENDSELECT\nSIF KFA_TAGS:LOCAL == ARGS\n'
             '    KFA_HITS += 1\nNEXT\nRETURNF KFA_HITS >= 5\n')
 

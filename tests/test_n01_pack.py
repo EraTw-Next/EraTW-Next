@@ -12,6 +12,36 @@ from tools.n01.batch import Profile, Session
 from tools.n01.pack import compile_pack, main
 
 
+class ProjectedSpanTests(unittest.TestCase):
+    def test_taste_projection_uses_own_count_not_shared_nearby_counter(self):
+        from tools.n01.kojo_finish_a import _taste
+        with patch('tools.n01.kojo_finish_a._read', return_value=b'<root/>'):
+            result = _taste(None, '@KFA_TASTE_REACTION(ARGS)\n#FUNCTION\nSIF TASTE_MULTI_COUNT')
+        self.assertIn('#DIM DYNAMIC KFA_TASTE_COUNT', result)
+        self.assertIn('KFA_TAGS, KFA_TASTE_COUNT', result)
+        self.assertIn('MIN(1000,KFA_TASTE_COUNT)', result)
+        self.assertNotIn('KFA_COUNT', result)
+
+    def test_zero_width_synthetic_source_uses_real_enclosing_declaration(self):
+        from dataclasses import replace
+        from tools.n01.compiler import lower, Span
+        from tools.n01.pack import _anchor_projected_spans
+        from tools.n01.symbols import Symbols
+
+        unit, = lower(b'@SYSTEM_TITLE\nPRINT hello\nWAIT', author=False,
+                      aliases={}, symbols=Symbols(native=True))
+        original = unit.ops[0]
+        blank = original.at._replace(stop=original.at.start)
+        converted = replace(unit, ops=(original._replace(at=blank), *unit.ops[1:]))
+        anchored = _anchor_projected_spans(converted, 'original.ERB')
+        self.assertEqual(anchored.ops[0].at, unit.header)
+        self.assertEqual(anchored.ops[0][:2], original[:2])
+        self.assertEqual(anchored.ops[1:], unit.ops[1:])
+        bad = replace(converted, header=Span(1, 0, 0))
+        with self.assertRaisesRegex(ValueError, 'invalid projected span'):
+            _anchor_projected_spans(bad, 'original.ERB')
+
+
 class NativeReturnBitTests(unittest.TestCase):
     def test_ir35_header_and_restart_boundaries(self):
         from collections import Counter
