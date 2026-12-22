@@ -91,6 +91,23 @@ class MountedPreferencesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Incompatible'):
             main(args + ['--check'])
 
+    def test_paired_pack_requires_matching_explicit_receipt(self):
+        from unittest.mock import patch
+        root, host, mount, args = self.make_bundles()
+        (root / "data/n01-saves").mkdir(parents=True)
+        selected = mount.parent / "candidate.json"
+        receipt = mount / "n01/receipt.json"
+        original = json.loads(selected.read_text(encoding="utf-8"))
+        paired = dict(original, pack_format="n01-kojo-pair-1")
+        selected.write_text(json.dumps(paired), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "pack format mismatch"):
+            main(args + ["--list-recovery"])
+        receipt.write_text(json.dumps(paired), encoding="utf-8")
+        with patch("tools.n01.launch.recovery_sources", return_value=[]) as sources:
+            with redirect_stdout(StringIO()):
+                self.assertEqual(main(args + ["--list-recovery"]), 0)
+            self.assertEqual(sources.call_args.kwargs, {"kojo_pair_sha256": original["pack_sha256"]})
+
     def test_launch_recover_exports_into_fresh_profile_without_engine(self):
         from tools.n01 import launch
         root, _, mount, args = self.make_bundles()

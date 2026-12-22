@@ -1,0 +1,120 @@
+"""End-to-end kojo authoring fixtures. No original game content or live VM."""
+import json
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools.n01.batch import Profile, Session
+from tools.n01.kojo_candidate import KojoSession, _bound_chains, _closure, _dispatch, _through_unchanged
+from tools.n01.kojo_delta import BASE, PERSONAL, run
+from tools.n01.pack import _pack
+
+
+class CandidateTest(unittest.TestCase):
+    def test_native_delta_preserves_old_selector_and_rebinds_calls(self):
+        self._example('')
+
+    def test_native_arg_resolver(self):
+        self._example('(ARG)')
+
+    def _example(self, formal):
+        with TemporaryDirectory() as path:
+            root = Path(path).resolve()
+            old, new = root / 'old', root / 'new'
+            for directory in (old, new):
+                (directory / 'CSV/Chara').mkdir(parents=True)
+                (directory / 'CSV/Chara/Chara7 Alex.csv').write_text('番号,7\n名前,Alex\n', encoding='utf-8')
+            old_book = old / BASE / PERSONAL / '【7】alpha'
+            new_book = new / BASE / PERSONAL / '007 Alex [Alex]/alpha'
+            new_second = new_book.parent / 'beta'
+            for directory in (old_book, new_book, new_second):
+                directory.mkdir(parents=True)
+            (old / 'ERB/game.erb').write_text('''@SYSTEM_TITLE\nTRYCALLFORM M_KOJO_K{ARG}\nTRYCALLFORM M_KOJO_K{ARG}_{ARG:1}\nTRYCALLFORM M_KOJO%RESULTS%_EVENT_K{ARG}_{ARG:2}\nRETURN 0\n''', encoding='utf-8')
+            first = (f'@M_KOJO_K7{formal}\nRETURN 1\n@M_KOJO_EVENT_K7_2\nCALL M_KOJO_EVENT_K7_2_1\nRETURN RESULT\n'
+                     '@M_KOJO_EVENT_K7_2_1\nIF ARG == 0\nPRINTL first\nENDIF\nRETURN 1\n'
+                     '@M_KOJO_EVENT_K7_3\nPRINTL preserve\nRETURN 1\n')
+            (old_book / 'a.erb').write_text(first, encoding='utf-8')
+            (new_book / 'a.erb').write_text(first.replace('PRINTL first', 'PRINTW second').replace('PRINTL preserve',
+                'CALL MissingDependency\nPRINTL not-linked'), encoding='utf-8')
+            (new_second / 'b.erb').write_text(f'@M_KOJO_K7_1{formal}\nRESULTS = _B\nRETURN 1\n'
+                '@M_KOJO_B_EVENT_K7_1\nPRINTL bonus\nRETURN 1\n', encoding='utf-8')
+            delta = root / 'private'
+            run(old, new, delta)
+            inv = json.loads((delta / 'inventory.json').read_bytes())
+            s = KojoSession(old, new, inv, None, 1000000)
+            profile = replace(Profile.native_rules(), load_order='emuera-enumerated-v1')
+            build = s.build(old, profile, native=True)
+            routed, _ = _dispatch(build.files, linked=True)
+            self.assertIn('m_kojo_b_event_k7_1', routed)
+            self.assertIn('m_kojo_k7_1', routed)
+            pack = json.loads(_pack(build))
+            units = {u['name']: u for u in pack['units']}
+            self.assertIn('M_KOJO_K7_1', units)
+            if formal:
+                self.assertEqual(units['M_KOJO_K7_1']['params'][0]['default'], 0)
+                self.assertEqual(units['M_KOJO_K7_1']['params'][0]['dest']['bank'], 'ARG')
+                _, reached = _bound_chains(build.files, s.owners)
+                self.assertIn('m_kojo_b_event_k7_1', reached)
+                self.assertIn('m_kojo_event_k7_2_1', reached)
+            self.assertEqual(units['M_KOJO_K7']['source'], next(i for i, v in enumerate(pack['sources'])
+                             if v['path'].endswith('/a.erb')))
+            self.assertIn('bonus', str(units['M_KOJO_B_EVENT_K7_1']['ops']))
+            leaf = units['M_KOJO_EVENT_K7_2_1']
+            self.assertIn('second', str(leaf['ops']))
+            self.assertIn('wait', [op['kind'] for op in leaf['ops']])
+            self.assertEqual(pack['units'][units['M_KOJO_EVENT_K7_2']['ops'][0]['value']['target']], leaf)
+            self.assertIn('preserve', str(units['M_KOJO_EVENT_K7_3']['ops']))
+            self.assertNotIn('not-linked', str(pack))
+            base = json.loads(_pack(Session().build(old, profile, native=True)))
+            self.assertIn('first', str(base))
+            self.assertNotIn('bonus', str(base))
+
+    def test_cycle_and_missing_dependency_are_indivisible(self):
+        self.assertEqual(_closure('root', {'root': {'b'}, 'b': {'root'}}, set()), {'root', 'b'})
+        self.assertIsNone(_closure('root', {'root': {'b'}}, set()))
+        self.assertEqual(_through_unchanged({'helper'}, {'helper': {'deep'}, 'deep': {'helper', 'gone'}},
+                                            {'gone'}), {'gone'})
+
+    def test_train_alias_is_undefined_only_for_the_selected_base(self):
+        from tools.n01.batch import Source
+        from tools.n01.compiler import COMPILER, IR_VERSION
+        from tools.n01.review import input_id
+        from tools.n01.symbols import Symbols
+        manifest = (Source('CSV/Train.csv', 'a' * 64, 'utf-8'),)
+        selected = replace(Profile.native_rules(), variants='method-source:fixture')
+        proof = dict(input_id=input_id(manifest), variants=selected.variants, compiler=COMPILER, ir=IR_VERSION)
+        session = KojoSession(None, None, None, proof, 0)
+        with self.assertRaises(ValueError):
+            session._known_train(manifest, Profile.native_rules())
+        self.assertFalse(Session()._known_train(manifest, selected))
+        raw = b'20,Action\n312,Action\n40,Unique\n'
+        def parse(data, enabled):
+            symbols = Symbols(native=True, engine_ordered=True)
+            symbols.table('CSV/Train.csv', data, strict=True, unbound_train_names=enabled)
+            return symbols.names
+        with self.assertRaises(ValueError):
+            parse(raw, False)
+        names = parse(raw, session._known_train(manifest, selected))
+        self.assertNotIn(('TRAIN', 'Action'), names)
+        self.assertEqual(names['TRAIN', 'Unique'].number, 40)
+        with self.assertRaises(ValueError):
+            parse(raw + b'20,Second\n', True)
+
+    def test_receipt_view_preserves_ordered_declarations_and_empty_case(self):
+        from tools.n01.compiler import case_values
+        from tools.n01.symbols import BUILTINS, PackageNames, Symbols, builtin_conflicts
+        s = Symbols(native=True, engine_ordered=True, macro_names=set(), builtins=BUILTINS, kojo_base=True)
+        raw = (b'#DIM Rows, (Pages + 1) * 10\n#DIM CONST Pages = 6\n'
+               b'#DIM CONST HighBit = 1P63\n#DIM Choices,25 = 0')
+        names = PackageNames()
+        builtin_conflicts(raw, names)
+        s.header('fixture.erh', raw, strict=True)
+        s.resolve_time_macros(names, set(), strict=True)
+        self.assertEqual(s.shared_decl('Rows').size, 70)
+        self.assertEqual(s.shared_decl('Choices').size, 25)
+        self.assertEqual(s.constant('HighBit'), -(1 << 63))
+        empty, keep = case_values('50 TO 20, 4', False, s)
+        self.assertEqual((empty.operator, empty.value, keep), ('>', (1 << 63)-1, 4))
+        with self.assertRaises(ValueError):
+            Symbols(native=True, engine_ordered=True, macro_names=set()).header('fixture.erh', raw, strict=True)
