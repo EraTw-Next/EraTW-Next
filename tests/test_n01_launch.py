@@ -30,6 +30,22 @@ class LaunchTests(unittest.TestCase):
     def select(self):
         return launch.prepare(self.game, self.pack, self.store)
 
+    def test_sound_capability_is_derived_only_from_explicit_content(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'ERATW_N01_SOUND_ROOT': str(self.root / 'other')}):
+            self.assertIsNone(launch.sound_directory(self.game))
+            with self.select() as session:
+                self.assertNotIn('ERATW_N01_SOUND_ROOT', session.env)
+            sound = self.root / 'sound'
+            sound.mkdir()
+            self.assertEqual(launch.sound_directory(self.root), sound)
+            with launch.prepare(self.game, self.pack, self.store, sound_root=sound) as session:
+                self.assertEqual(session.env['ERATW_N01_SOUND_ROOT'], str(sound))
+                self.assertEqual(os.environ['ERATW_N01_SOUND_ROOT'], str(self.root / 'other'))
+            with self.assertRaisesRegex(ValueError, 'sound directory'):
+                with launch.prepare(self.game, self.pack, self.store, sound_root=self.root):
+                    pass
+
     def test_cli_requires_explicit_choice_and_base(self):
         for args, reason in ((['--n01-pack', str(self.pack)], 'CSV-only'),
                              (['--n01-save-root', str(self.store)], 'requires --n01-pack')):

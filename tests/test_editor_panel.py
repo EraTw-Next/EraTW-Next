@@ -11,6 +11,24 @@ class EditorPanelTests(unittest.TestCase):
         return {"text": doc.text, "revision": doc.revision,
                 "encoding": doc.encoding, "bom_length": doc.bom_length}
 
+    def test_import_rechecks_unsaved_buffer_before_creating_or_switching(self):
+        from unittest.mock import Mock, patch
+        from integrations.kojo.pro03.editor import AuthorEditor
+        editor = Mock()
+        editor.variants.return_value = []
+        editor.discard_ok.return_value = False
+        result = dict(input_id='input', compiler='n01', ir=66, source_path='garden.erb',
+                      source_revision='rev', method_source=[], candidate_text='场景 GARDEN')
+        current = dict(input_id='input', compiler='n01', ir=66, files=[
+            dict(source_path='garden.erb', source_revision='rev', status='generated')])
+        with patch('integrations.kojo.pro03.editor.simpledialog.askstring', return_value='story/garden.story'), \
+             patch('integrations.kojo.pro03.editor.messagebox.askyesno', return_value=True):
+            AuthorEditor._import_verified(editor, result, current)
+        editor.discard_ok.assert_called_once()
+        editor.service.call.assert_not_called()
+        editor.load_document.assert_not_called()
+        editor.fail.assert_not_called()
+
     def test_unicode_buffer_to_exact_byte_edit(self):
         doc = SourceDocument.load(b"\xef\xbb\xbf" + "场景 GARDEN\r\n说 花🙂\r\n".encode())
         value = doc.text.replace("花🙂", "庭院")

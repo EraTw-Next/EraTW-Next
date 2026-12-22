@@ -247,7 +247,8 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     if startup_status:
         print("ERATW_STARTUP:preparing-session", flush=True)
     with ExitStack() as play_stack:
-        session = play_stack.enter_context(launch.prepare(game, pack, store, **selection))
+        session = play_stack.enter_context(launch.prepare(
+            game, pack, store, sound_root=launch.sound_directory(content / "mount"), **selection))
         if startup_status:
             print("ERATW_STARTUP:verifying-session", flush=True)
         session.verify()
