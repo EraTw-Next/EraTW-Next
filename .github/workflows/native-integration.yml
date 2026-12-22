@@ -1,10 +1,10 @@
 name: Real gEmuera integration
 on:
   push:
-    branches: [feat/foundation-integration, feat/T13-native-presentation]
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tests/fixtures/w2_day/**', 'tools/ci/w2_day.py', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    branches: [main, dev, feat/foundation-integration, feat/T13-native-presentation]
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tests/test_native_result.py', 'tools/n01/**', 'tests/test_n01*.py', 'tests/n01_proof.py', 'tests/fixtures/n01_runtime/**', 'tools/ci/n01_runtime.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tests/fixtures/w2_day/**', 'tools/ci/w2_day.py', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
   pull_request:
-    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tests/fixtures/w2_day/**', 'tools/ci/w2_day.py', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
+    paths: ['integrations/gemuera/**', 'tests/presentation/**', 'tools/authoring/**', 'tools/compose_gemuera.py', 'tools/run_player.py', 'tools/player_supplement.py', 'tools/player_offline_once.py', 'tools/ci/native.py', 'tests/test_native_result.py', 'tools/n01/**', 'tests/test_n01*.py', 'tests/n01_proof.py', 'tests/fixtures/n01_runtime/**', 'tools/ci/n01_runtime.py', 'tools/ci/native_control.py', 'tools/ai/**', 'tests/test_ai_hybrid.py', 'tests/test_ai_execution.py', 'tests/test_ai_budget.py', 'tests/fixtures/ai_native/**', 'tests/fixtures/region_native/**', 'tests/fixtures/kojo_native/**', 'tests/fixtures/w2_day/**', 'tools/ci/w2_day.py', 'tools/ci/kojo_trace.py', 'tools/ci/ai_kojo.py', 'tools/ci/world_movement.py', 'tools/ci/region_projection.py', 'tools/ci/hybrid_ai.py', 'tools/native_client.py', 'tools/content/**', 'tools/ci/godot.py', '.github/workflows/native-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -63,10 +63,14 @@ jobs:
         run: dotnet build 'gemuera-c#.csproj' -c Debug
       - name: Install verified Godot 4.7 Mono
         run: python tools/ci/godot.py install
-      - name: Execute real ERB, history, resource working set, save/load and authoring preview
+      - name: Import the built host once for the native and frontend checks
+        run: python -c "from pathlib import Path; from tools.ci.native import import_host; import_host(Path('.local/gemuera'))"
+      - name: Compare native story and imported ERB behavior across fresh sessions and cold loads
+        run: python -B -X utf8 -m tools.ci.n01_runtime --upstream .local/gemuera --prepared-host
+      - name: Verify modern reading, choices, history, resources, save/load and ERB authoring compatibility
         env:
           ERATW_RESOURCE_REPORT: ${{ github.workspace }}/.local/resource-working-set.jsonl
-        run: python tools/ci/native.py .local/gemuera
+        run: python tools/ci/native.py .local/gemuera --prepared-host
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -95,7 +99,7 @@ jobs:
       # CI exercises modern atlas/roster/backdrops/restore; native kojo semantics are tested below.
       - name: Verify modern atlas, backdrop, roster portrait and unassigned buffered text
         run: python tools/ci/world_movement.py .local/gemuera --observed-backdrops --original-portrait --buffered-person-output --dense-atlas --author-title
-      - name: Execute actual kojo dispatch, source spans and on-off rule parity
+      - name: Check legacy kojo compatibility, dispatch, source spans and on-off rule parity
         run: python -c "import json; from pathlib import Path; from tools.ci.kojo_trace import run; Path('.local/h07-original.json').write_text(json.dumps(run(Path('.local/gemuera')), ensure_ascii=False), encoding='utf-8')"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
