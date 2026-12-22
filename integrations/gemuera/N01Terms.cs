@@ -472,6 +472,11 @@ namespace MinorShift.Emuera.GameProc
         // validates each term; these narrower contracts exclude float overloads.
         private static readonly Dictionary<string, (string[] Args, bool Text, bool Live)> OrderedScalars = new()
         {
+            ["HTML_STRINGLEN"] = (new[] { "s", "si" }, false, true),
+            ["HTML_GETPRINTEDSTR"] = (new[] { "i" }, true, true),
+            ["GETANIMETIMER"] = (new[] { "" }, false, true),
+            ["COLOR_FROMNAME"] = (new[] { "s" }, false, false),
+            ["GETKEYTRIGGERED"] = (new[] { "i" }, false, true),
             ["HTML_ESCAPE"] = (new[] { "s" }, true, true),
             ["HTML_TOPLAINTEXT"] = (new[] { "s" }, true, true),
             ["CONVERT"] = (new[] { "ii" }, true, false),

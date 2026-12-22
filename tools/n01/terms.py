@@ -1362,7 +1362,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         elif token.startswith(_FORM_START) and symbols and symbols.native:
             # Bare yen-at and @"..." are string operands. Keep conditionals lazy;
             # unpadded braces use the same Int64.ToString() as unary TOSTR.
-            form = formatted(token[2:-1] if token.startswith('@"') else token, symbols)
+            form = formatted(token[2:-1] if token.startswith('@"') else token, symbols,
+                             dialogue=symbols.dialogue_operands)
             parts = form.fragments if isinstance(form, Format) else (form,)
             # Preserve a padded (or long) quoted form as one string operand.
             # Do not flatten nested calls/widths into an eager concatenation.

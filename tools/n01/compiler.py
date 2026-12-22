@@ -245,6 +245,7 @@ AUTHOR['写整数列'] = 'INTEGER_LIST_STORE'
 AUTHOR.update({'调试取值': 'CASE', '调试开始': '[IF_DEBUG]', '调试结束': '[ENDIF]', '重绘': 'REDRAW', '求幂写入': 'POWER', '倍率写入': 'TIMES'})
 RESTART_WORDS = {'restart-method': '重启方法', 'restart-procedure': '重启过程',
                  'restart-text-method': '重启字符串方法'}
+AUTHOR['刷新等候'] = 'AWAIT'
 AUTHOR['局部标记'] = 'LOCAL_ANCHOR'
 OUTPUT_WORDS['string-data-groups'] = '随机写串'
 AUTHOR.update({'随机写串': 'STRDATA', '输出网页': 'HTML_PRINT', '创建精灵': 'SPRITECREATE',
@@ -671,7 +672,13 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
                 continue
         if bounds := _case_range(item):
             low, high = bounds
-            values.append(Inclusive(_case_bound(low, symbols), _case_bound(high, symbols)))
+            lower, upper = _case_bound(low, symbols), _case_bound(high, symbols)
+            # CaseExpression.GetBool compares low <= selector <= high. Preserve
+            # the arm and its jumps; only a constant empty range is always false.
+            if ordered and symbols.kojo_base and type(lower) is int and type(upper) is int and lower > upper:
+                values.append(CaseTest('>', 2**63 - 1))
+            else:
+                values.append(Inclusive(lower, upper))
             continue
         # Test the complete item before the shared-cell shortcut consumes its prefix.
         if text is False and symbols.native and any(c in item for c in '<>='):
@@ -749,7 +756,10 @@ def call_value(item: str, symbols: Symbols) -> Operand:
     if item.startswith('@"') and QUOTED.fullmatch(item[1:]):
         body = item[2:-1]
         if not any(ch in body for ch in '%{}'):
-            formatted(body, symbols)  # Reuse the triple-symbol policy; QUOTED already excludes escapes.
+            # Live names in private author forms are operands, not literal text.
+            if symbols.dialogue_operands and re.search(r'([*+=/$])\1\1', body):
+                return expression(item, symbols, actual=True)
+            formatted(body, symbols)  # QUOTED already excludes escapes.
             return Literal(body)
     return expression(item, symbols, actual=True)
 
@@ -3356,6 +3366,12 @@ def _timed_wait_vector(value: Slot, private, ordered: bool) -> bool:
             and count.bank == 'COUNT' and count.indices == (0,))
 
 
+@dataclass
+class SoundSymbols(Symbols):
+    # The candidate supplies only reviewed, non-retained procedure names.
+    sound_units: frozenset[str] = frozenset()
+
+
 def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
           symbols: Symbols | None = None) -> tuple[Unit, ...]:
     """Unlinked units. Spans address original bytes, not Unicode offsets."""
@@ -5328,6 +5344,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or (isinstance(gid, Slot) and not is_text(gid) and stable_index(gid))):
                 raise Unsupported('gcreate-gid')
             op = Op('gcreate', (gid, sizes[0], sizes[1]), at)
+        elif symbols.native and symbols.engine_ordered and key == 'AWAIT':
+            if (method or not symbols.headers_known or symbols.macro_names is None
+                    or _index_shadowed(key, symbols) or not author and token != key):
+                raise Unsupported('animation-await-context')
+            duration = expression(arg, symbols)
+            if not (type(duration) is int and 0 <= duration <= 10000 or
+                    type(duration) is Slot and not is_text(duration) and stable_index(duration)
+                    and len(duration.indices) == 1 and type(duration.indices[0]) is int
+                    and symbols.private.get(duration.bank.upper(), 0) is not None):
+                raise Invalid('animation-await')
+            op = Op('animation-await', duration, at)
         elif symbols.native and key == 'TWAIT':
             fields = arguments(',' + arg)
             if len(fields) != 2 or fields[1] not in ('0', '1'):
@@ -5454,10 +5481,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('method-instruction-shadow')
             fields = arguments(',' + arg)
             text = fields[0].strip(' \t') if len(fields) == 1 else ''
-            if not NUMBER.fullmatch(text):
-                raise Invalid('set-anime-timer')
-            value = int(text)
-            if not 0 <= value <= 32767:
+            if NUMBER.fullmatch(text):
+                value = int(text)
+                if not 0 <= value <= 32767:
+                    raise Invalid('set-anime-timer')
+            elif symbols.engine_ordered and not method and re.fullmatch(r'[^\W\d]\w*(?::0)?', text):
+                # Restore from a single private integer, not an arbitrary expression.
+                value = slot(text, symbols)
+                if (is_text(value) or value.indices != (0,) or symbols.private.get(value.bank.upper()) != 1
+                        or symbols.readonly_integer(value.bank)):
+                    raise Invalid('set-anime-timer')
+            else:
                 raise Invalid('set-anime-timer')
             op = Op('set-anime-timer', value, at)
         elif symbols.native and symbols.engine_ordered and key in FORM_COMMANDS:
@@ -5494,12 +5528,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, (), symbols)), at)
         elif symbols.native and key == 'HTML_PRINT':
             fields = arguments(',' + arg)
-            if len(fields) != 1:
+            buffered = len(fields) == 2 and symbols.engine_ordered and fields[1].strip() == '1'
+            if len(fields) != 1 and not buffered:
                 raise Invalid('arity')
+            if buffered and (not symbols.headers_known or symbols.macro_names is None
+                             or _index_shadowed(key, symbols) or not author and token != key):
+                raise Unsupported('html-buffer-context')
             html = call_value(fields[0], symbols)
             if not is_text(html):
                 raise Invalid('expected-string')
-            op = Op('html-print', html, at)
+            op = Op('html-buffer' if buffered else 'html-print', html, at)
         elif symbols.native and key in ('SPRITECREATE', 'SPRITEDISPOSE', 'GDRAWSPRITE'):
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
@@ -5568,6 +5606,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('limit', values, at)
         elif key == 'WAIT' and not arg:
             op = Op('wait', None, at)
+        elif (key in ('PLAYSOUND', 'STOPSOUND') and not author and not method
+              and symbols.native and symbols.engine_ordered and not symbols.kojo_base
+              and isinstance(symbols, SoundSymbols) and source_name.casefold() in symbols.sound_units):
+            if key == 'STOPSOUND':
+                if arg.strip(' \t'):
+                    raise Invalid('arity')
+                op = Op('stop-sound', None, at)
+            else:
+                fields = arguments(',' + arg)
+                if len(fields) != 1 or not fields[0]:
+                    raise Invalid('arity')
+                operand = call_value(fields[0], symbols)
+                if not is_text(operand):
+                    raise Invalid('expected-string')
+                op = Op('play-sound', operand, at)
         elif symbols.native and key == 'WAITANYKEY':
             if arg:
                 raise Invalid('arity')

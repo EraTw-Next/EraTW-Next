@@ -71,7 +71,8 @@ namespace MinorShift.Emuera.GameProc
     {
         private static readonly string PackPath = Environment.GetEnvironmentVariable("ERATW_N01_PACK");
         private static readonly string PackHash = Environment.GetEnvironmentVariable("ERATW_N01_SHA256");
-        internal static bool N01Selected => PackPath != null || PackHash != null;
+        private static readonly string KojoPair = Environment.GetEnvironmentVariable("ERATW_N01_KOJO_PAIR");
+        internal static bool N01Selected => PackPath != null || PackHash != null || KojoPair != null;
         private static InvalidDataException Reject(string reason) => new("N01: " + reason);
         private static void Require(bool ok, string reason = "invalid shape")
         {
@@ -893,39 +894,105 @@ namespace MinorShift.Emuera.GameProc
             return true;
         }
 
+        private const int N01OrderedLimit = 384 * 1024 * 1024;
+
+        private static void RequireLocalN01(FileStream file, string path)
+        {
+            // Validate the filesystem of the opened packet on Linux.
+            string drivePath = OperatingSystem.IsLinux()
+                ? $"/proc/self/fd/{file.SafeFileHandle.DangerousGetHandle().ToInt64()}"
+                : Path.GetPathRoot(path);
+            Require(Environment.GetEnvironmentVariable("ERATW_N01_LOCAL_LARGE_PACK") == "384"
+                    && Environment.Is64BitProcess && !new Uri(path).IsUnc
+                    && new DriveInfo(drivePath).DriveType == DriveType.Fixed,
+                    "large packet requires local 64-bit host");
+        }
+
+        private static J[] ReadKojoPair(J manifest, long size, JsonDocument[] documents)
+        {
+            Fields(manifest, "format", "tables", "count", "index_sha256", "parts");
+            string index = Text(manifest.GetProperty("index_sha256"));
+            Require(Text(manifest.GetProperty("format")) == "n01-kojo-pair-1" && Hex(index), "pair identity");
+            var parts = Items(manifest.GetProperty("parts"), 2, 2);
+            var units = new J[Number(manifest.GetProperty("count"), 2 * 100000, 2)];
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(System.Text.Encoding.UTF8.GetBytes(manifest.GetProperty("tables").GetRawText()));
+            int first = 0, titles = 0;
+            for (int i = 0; i < parts.Length; ++i)
+            {
+                J entry = parts[i];
+                Fields(entry, "file", "first", "count", "size", "sha256");
+                string name = i == 0 ? "native.0.json" : "native.1.json";
+                string digest = Text(entry.GetProperty("sha256"));
+                int length = Number(entry.GetProperty("size"), N01OrderedLimit, 1);
+                int count = Number(entry.GetProperty("count"), 100000, 1);
+                size += length;
+                Require(Text(entry.GetProperty("file")) == name && Hex(digest) && size <= 2L * N01OrderedLimit
+                        && entry.GetProperty("first").GetInt32() == first && first + count <= units.Length, "pair range");
+                string path = Path.Combine(Path.GetDirectoryName(PackPath), name);
+                Require((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0, "linked part");
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                RequireLocalN01(file, path);
+                Require(file.Length == length, "part size");
+                var bytes = new byte[length];
+                file.ReadExactly(bytes);
+                Require(file.ReadByte() == -1 && SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(digest)), "part digest");
+                documents[i] = JsonDocument.Parse(bytes);
+                J part = documents[i].RootElement;
+                Fields(part, "format", "part", "first", "index_sha256", "units");
+                Require(Text(part.GetProperty("format")) == "n01-kojo-part-1" && part.GetProperty("part").GetInt32() == i
+                        && part.GetProperty("first").GetInt32() == first && Text(part.GetProperty("index_sha256")) == index,
+                        "part identity");
+                J[] group = Items(part.GetProperty("units"), count, count);
+                Require(first == 0 || units[first - 1].GetProperty("source").GetInt32() < group[0].GetProperty("source").GetInt32(),
+                        "split source");
+                foreach (J unit in group)
+                {
+                    hash.AppendData(System.Text.Encoding.UTF8.GetBytes(unit.GetRawText()));
+                    if (string.Equals(Text(unit.GetProperty("name")), "SYSTEM_TITLE", StringComparison.OrdinalIgnoreCase)) ++titles;
+                    units[first++] = unit;
+                }
+            }
+            Require(first == units.Length && titles == 1 && hash.GetHashAndReset().AsSpan().SequenceEqual(Convert.FromHexString(index)),
+                    "pair index");
+            return units;
+        }
+
         internal bool LoadN01(LabelDictionary dictionary)
         {
             string stage = "digest";
             int unitIndex = -1;
             const int normalLimit = 128 * 1024 * 1024;
-            const int orderedLimit = 384 * 1024 * 1024;
+            bool pair = KojoPair != null;
+            var partDocuments = pair ? new JsonDocument[2] : null;
             try
             {
                 Require(N01Selected && Hex(PackHash) && !string.IsNullOrWhiteSpace(PackPath)
                         && Path.IsPathFullyQualified(PackPath) && Path.GetExtension(PackPath).ToLowerInvariant() == ".json", "digest/path");
+                if (pair)
+                    Require(KojoPair == "2" && Path.GetFileName(PackPath) == "native.json"
+                            && (File.GetAttributes(PackPath) & FileAttributes.ReparsePoint) == 0, "pair path");
                 using var file = new FileStream(PackPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 long length = file.Length;
-                Require(length is > 0 and <= orderedLimit, "packet size");
-                if (length > normalLimit)
-                {
-                    // Validate the filesystem of the opened packet on Linux.
-                    string drivePath = OperatingSystem.IsLinux()
-                        ? $"/proc/self/fd/{file.SafeFileHandle.DangerousGetHandle().ToInt64()}"
-                        : Path.GetPathRoot(PackPath);
-                    Require(Environment.GetEnvironmentVariable("ERATW_N01_LOCAL_LARGE_PACK") == "384"
-                            && Environment.Is64BitProcess && !new Uri(PackPath).IsUnc
-                            && new DriveInfo(drivePath).DriveType == DriveType.Fixed,
-                            "large packet requires local 64-bit host");
-                }
+                Require(length is > 0 and <= N01OrderedLimit && (!pair || length <= 16 * 1024 * 1024), "packet size");
+                if (pair || length > normalLimit) RequireLocalN01(file, PackPath);
                 var bytes = new byte[(int)length];
                 file.ReadExactly(bytes);
                 Require(file.ReadByte() == -1 && SHA256.HashData(bytes).AsSpan().SequenceEqual(Convert.FromHexString(PackHash)), "digest");
                 stage = "packet";
                 using var document = JsonDocument.Parse(bytes);
                 J root = document.RootElement;
+                J[] pairedUnits = null;
+                if (pair)
+                {
+                    pairedUnits = ReadKojoPair(root, length, partDocuments);
+                    root = root.GetProperty("tables");
+                }
                 bool hasOrder = root.TryGetProperty("engineOrder", out J orderRoot);
                 Require(length <= normalLimit || hasOrder, "packet size");
-                if (hasOrder)
+                if (pair)
+                    Fields(root, "format", "compiler", "ir", "sources", "shared", "engineOrder");
+                else if (hasOrder)
                     Fields(root, "format", "compiler", "ir", "sources", "units", "shared", "engineOrder");
                 else
                     Fields(root, "format", "compiler", "ir", "sources", "units", "shared");
@@ -971,7 +1038,8 @@ namespace MinorShift.Emuera.GameProc
                 stage = "declarations";
                 Require(!dictionary.Initialized && dictionary.Count == 0 && !Program.AnalysisMode, "session");
                 labelDic = dictionary;
-                var units = nativeUnits = Items(root.GetProperty("units"), 100000, 1);
+                // Both documents stay alive through one global declaration, assembly and link pass.
+                var units = nativeUnits = pairedUnits ?? Items(root.GetProperty("units"), 100000, 1);
                 orderedWriters = hasOrder ? new HashSet<FunctionLabelLine>() : null;
                 var labels = nativeLabels = new FunctionLabelLine[units.Length];
                 var builtins = new HashSet<string>(GlobalStatic.IdentifierDictionary.GetLegacyFunctionNames(), StringComparer.OrdinalIgnoreCase)
@@ -1262,6 +1330,8 @@ namespace MinorShift.Emuera.GameProc
                 parentProcess.scaningLine = null;
                 nativeUnits = null; nativeLabels = null; nativeBuiltins = null; packageMethods = null;
                 sharedNames = null; privateNames = null; referenceExtents = null; writerExtents = null; orderedWriters = null;
+                if (partDocuments != null)
+                    foreach (var part in partDocuments) part?.Dispose();
             }
         }
 

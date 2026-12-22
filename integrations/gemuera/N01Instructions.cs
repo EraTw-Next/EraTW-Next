@@ -2809,10 +2809,23 @@ internal sealed partial class ErbLoader
                     break;
                 }
                 case "set-anime-timer":
-                    Require(v.ValueKind == JsonValueKind.Number, "set anime timer literal");
-                    Emit("SETANIMETIMER", new ExpressionArgument(
-                        new SingleTerm(Number(v, short.MaxValue))));
-                    break;
+                {
+                    IOperandTerm interval;
+                    if (v.ValueKind == JsonValueKind.Number)
+                        interval = new SingleTerm(Number(v, short.MaxValue));
+                    else
+                    {
+                        Require(engineOrder && !label.IsMethod && v.ValueKind == JsonValueKind.Object
+                                && NodeType(v) == "Slot" && AllowedIndex(v), "animation timer slot");
+                        Number(Items(v.GetProperty("indices"), 1, 1)[0], 0);
+                        interval = Slot(v);
+                        Require(interval is VariableTerm { Identifier: UserDefinedVariableToken {
+                                    IsPrivate: true, IsInteger: true, IsArray1D: true, IsReference: false,
+                                    IsConst: false } cell } && cell.GetLength() == 1, "animation timer cell");
+                    }
+                    // The native instruction checks the live value at execution time.
+                    Emit("SETANIMETIMER", new ExpressionArgument(interval)); break;
+                }
                 case "save-description": case "unicode-form-length":
                 {
                     Require(engineOrder, "ordered formatted instruction");
@@ -2835,6 +2848,32 @@ internal sealed partial class ErbLoader
                     Emit("GETMILLISECOND", MethodInstruction("GETMILLISECOND",
                         Array.Empty<IOperandTerm>(), EraType.Integer));
                     break;
+                case "animation-await":
+                {
+                    Require(engineOrder && !label.IsMethod, "animation await context");
+                    IOperandTerm delay;
+                    if (v.ValueKind == JsonValueKind.Number)
+                        delay = new SingleTerm(Number(v, 10000));
+                    else
+                    {
+                        Require(v.ValueKind == JsonValueKind.Object && NodeType(v) == "Slot"
+                                && AllowedIndex(v) && v.GetProperty("indices").GetArrayLength() == 1,
+                                "animation await slot");
+                        delay = Slot(v);
+                        Require(delay.IsInteger && delay is VariableTerm { Identifier.IsReference: false },
+                                "animation await duration");
+                    }
+                    Emit("AWAIT", new ExpressionArgument(delay)); break;
+                }
+                case "html-buffer":
+                {
+                    Require(engineOrder, "ordered HTML buffer");
+                    IOperandTerm fragment = v.ValueKind == JsonValueKind.Object
+                        && v.GetProperty("type").ValueEquals("Format") ? BindForm(v, false) : Operand(v);
+                    Require(fragment.IsString, "buffered html argument");
+                    Emit("HTML_PRINT", new ExpressionArrayArgument(new List<IOperandTerm>
+                        { fragment, new SingleTerm(1L) })); break;
+                }
                 case "html-print":
                     IOperandTerm htmlText = v.ValueKind == JsonValueKind.Object
                         && v.GetProperty("type").ValueEquals("Format") ? BindForm(v, false) : Operand(v);
@@ -2917,6 +2956,19 @@ internal sealed partial class ErbLoader
                     Emit("ENDDATA", new VoidArgument()); break;
                 }
                 case "wait": Emit("WAIT"); break;
+                case "stop-sound":
+                    Require(engineOrder && !label.IsMethod && Nil(v), "stop sound");
+                    Emit("STOPSOUND"); break;
+                case "play-sound":
+                {
+                    Require(engineOrder && !label.IsMethod && v.ValueKind == JsonValueKind.Object, "play sound");
+                    var soundName = Operand(v);
+                    Require(soundName.IsString, "sound name must be text");
+                    Emit("PLAYSOUND", new ExpressionArrayArgument(new List<IOperandTerm> {
+                        new CandidateSoundName(soundName)
+                    }));
+                    break;
+                }
                 case "wait-any-key": Emit("WAITANYKEY"); break;
                 case "force-wait": Require(!label.IsMethod && Nil(v), "force wait"); Emit("FORCEWAIT"); break;
                 case "alignment":

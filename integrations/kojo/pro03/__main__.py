@@ -1,4 +1,4 @@
-"""03-K04 companion. Existing roots are read-only; --practice creates a new neutral copy."""
+"""Author editor with legacy 03-K04 practice and read-only compatibility entrypoints."""
 from __future__ import annotations
 
 import argparse
@@ -27,6 +27,7 @@ def main() -> int:
                        help="只在不存在的新目录创建原创练习副本，然后退出。")
     group.add_argument("--practice", type=Path, metavar="NEW_DIRECTORY",
                        help="新建原创练习副本并启动窗口；仅此副本可逐次确认保存/恢复。")
+    group.add_argument("--editor", action="store_true", help="启动正式 Mod 与口上作者编辑器（默认）。")
     args = parser.parse_args()
     if args.make_sample:
         try:
@@ -38,7 +39,10 @@ def main() -> int:
         return 0
     try:
         import tkinter as tk
-        from .panel import Panel
+        if args.practice is not None or args.workspace is not None:
+            from .panel import Panel
+        else:
+            from .editor import AuthorEditor
     except ImportError:
         print("缺少 Python 的 Tk 组件；本片不自动安装依赖。", file=sys.stderr)
         return 2
@@ -47,6 +51,10 @@ def main() -> int:
     except tk.TclError as error:
         print(f"无法启动真实窗口：{error}；不能将服务测试冒充 UI 通过。", file=sys.stderr)
         return 2
+    if args.practice is None and args.workspace is None:
+        AuthorEditor(window)
+        window.mainloop()
+        return 0
     panel = Panel(window)
     if args.practice is not None:
         panel.open_practice(args.practice)
