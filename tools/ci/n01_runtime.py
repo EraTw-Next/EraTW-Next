@@ -98,7 +98,7 @@ def native(project, godot, folder, game, env, watch=None, *, bad_digest=False):
                 process.wait(timeout=8)
 
 
-def wait(host, text, kind, value=None, previous=None, *, legacy_function=None):
+def wait(host, text, kind, value=None, previous=None, *, legacy_function=None, loaded_slot=None):
     process, client = host
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
@@ -118,9 +118,16 @@ def wait(host, text, kind, value=None, previous=None, *, legacy_function=None):
                           'Unexpected observed FLAG:7 at ' + text)
                 if previous:
                     receipt = frame['Receipt']
-                    check(frame['SessionId'] == previous['SessionId'] and receipt
-                          and receipt['Outcome'] == 'handled' and all(receipt[k] == previous[k]
-                          for k in ('SessionId', 'RequestId', 'Revision')), 'Missing consumption receipt')
+                    if loaded_slot is not None:
+                        # Native load retires pre-load receipts and advances the load epoch.
+                        check(frame['SessionId'] == previous['SessionId']
+                              and frame['LoadEpoch'] == previous['LoadEpoch'] + 1
+                              and frame['LastLoadedSlot'] == loaded_slot and receipt is None,
+                              'Wrong load boundary')
+                    else:
+                        check(frame['SessionId'] == previous['SessionId'] and receipt
+                              and receipt['Outcome'] == 'handled' and all(receipt[k] == previous[k]
+                              for k in ('SessionId', 'RequestId', 'Revision')), 'Missing consumption receipt')
                 return frame
         time.sleep(.02)
     raise TimeoutError('Did not reach ' + text)
@@ -134,8 +141,8 @@ def exercise(host, load):
     # Compare player-visible waits and outcomes, excluding per-run IDs and source locations.
     trace = []
 
-    def step(text, kind, value, previous=None, *, branch=None):
-        frame = wait(host, text, kind, value, previous)
+    def step(text, kind, value, previous=None, *, branch=None, loaded_slot=None):
+        frame = wait(host, text, kind, value, previous, loaded_slot=loaded_slot)
         # Lines can retain earlier output. Verify only this step's ordered fixture events.
         events = re.findall(r'GARDEN_TITLE|(?:PLANTED|RETURNED|RESTORED|MORNING|SPROUT)(?::[+-]?\d+)+',
                             '\n'.join(frame['Lines']))
@@ -154,7 +161,10 @@ def exercise(host, load):
         check(host[1].submit(title, '1').get('queued') is False, 'Stale input accepted')
         send(host, previous, '')
     marker = 'RESTORED:1' if load else 'RETURNED:7:1'
-    ready = step('MORNING:1', 'IntValue', 1, previous, branch=marker)
+    ready = step('MORNING:1', 'IntValue', 1, previous, branch=marker,
+                 loaded_slot=0 if load else None)
+    if load:
+        check(host[1].submit(title, '2').get('queued') is False, 'Stale pre-load input accepted')
     lines = '\n'.join(ready['Lines'])
     check(('RETURNED:' if load else 'RESTORED:') not in lines, 'Mixed new and restored branches')
     if load:

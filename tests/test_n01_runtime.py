@@ -13,10 +13,13 @@ def garden(load=False):
                   ('EnterKey', ['SPROUT:2'], 2)])
     frames = []
     for i, (kind, lines, value) in enumerate(steps):
+        epoch = 2 if load and i > 0 else 1
         frames.append(dict(SessionId='session', RequestId=i, Revision=i + 10, InputType=kind,
+                           LoadEpoch=epoch, LastLoadedSlot=0 if epoch == 2 else None,
                            Lines=lines, TimeoutMs=0, Choices=[], FunctionName='helper',
                            World={'Values': [dict(Key='garden', Value=value, Available=True)]},
-                           Receipt=dict(Outcome='handled', SessionId='session', RequestId=i - 1, Revision=i + 9)))
+                           Receipt=None if load and i == 1 else
+                           dict(Outcome='handled', SessionId='session', RequestId=i - 1, Revision=i + 9)))
     return frames
 
 
@@ -24,7 +27,7 @@ def drive(frames, load=False):
     process, client = Mock(), Mock()
     process.poll.return_value = None
     client.observe.side_effect = [{'frame': f} for f in frames]
-    client.submit.side_effect = [dict(queued=q) for q in ([True, True] if load else [True, False, True, True])]
+    client.submit.side_effect = [dict(queued=q) for q in ([True, False, True] if load else [True, False, True, True])]
     _, trace = exercise((process, client), load)
     return trace, [call.args[1] for call in client.submit.call_args_list]
 
@@ -37,7 +40,7 @@ class NativeBehaviorTests(unittest.TestCase):
         renamed[1]['FunctionName'] = 'another_helper'
         self.assertEqual(drive(renamed)[0], normal)
         restored, inputs = drive(garden(True), True)
-        self.assertEqual(inputs, ['2', '3'])
+        self.assertEqual(inputs, ['2', '2', '3'])  # Includes deliberately stale pre-load title submission.
         self.assertEqual(restored[-2:], normal[-2:])
 
     def test_same_prose_cannot_hide_wrong_wait_settlement_or_receipt(self):
@@ -59,6 +62,10 @@ class NativeBehaviorTests(unittest.TestCase):
         frames[-2]['Lines'].reverse()
         with self.assertRaisesRegex(AssertionError, 'Wrong branch'):
             drive(frames)
+        wrong_epoch = garden(True)
+        wrong_epoch[1]['LoadEpoch'] = 1
+        with self.assertRaisesRegex(AssertionError, 'Wrong load boundary'):
+            drive(wrong_epoch, True)
         restored = garden(True)
         restored[-2]['Lines'].insert(0, 'PLANTED:1')
         with self.assertRaisesRegex(AssertionError, 'Replayed planting'):
