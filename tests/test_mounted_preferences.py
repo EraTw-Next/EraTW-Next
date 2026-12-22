@@ -73,8 +73,14 @@ class MountedPreferencesTests(unittest.TestCase):
                 main(args + ['--check'])
             self.assertEqual(full.exception.errno, errno.ENOSPC)
             self.assertFalse(list((root / 'data/n01-saves').glob('session-*')))
-        with redirect_stdout(StringIO()) as output:
-            self.assertEqual(main(args + ['--check']), 0)
+        sound = mount / 'sound'
+        sound.mkdir()
+        from unittest.mock import patch
+        from tools.n01 import launch
+        with patch('tools.n01.launch.prepare', wraps=launch.prepare) as prepare:
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(args + ['--check']), 0)
+            self.assertEqual(prepare.call_args.kwargs['sound_root'], sound)
         self.assertIn(str(root / 'data'), output.getvalue())
         self.assertIn('History: temporary', output.getvalue())
         with redirect_stdout(StringIO()) as opted_in:

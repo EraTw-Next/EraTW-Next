@@ -49,6 +49,17 @@ def _local(path: Path) -> Path:
     return path.resolve()
 
 
+def sound_directory(parent: Path) -> Path | None:
+    """Only a selected content/game tree's explicit sound directory grants audio access."""
+    candidate = parent / 'sound'
+    if not os.path.lexists(candidate):
+        return None
+    sound = _local(candidate)
+    if not sound.is_dir() or sound.name.casefold() != 'sound':
+        raise ValueError('Invalid native sound directory')
+    return sound
+
+
 def _read(path: Path, *, limit: int | None = None) -> bytes:
     info = _local(path).stat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -373,9 +384,15 @@ def _require_space(folder: Path, required: int) -> None:
 
 
 @contextmanager
-def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None = None):
+def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None = None,
+            sound_root: Path | None = None):
     """Freeze selection before build. Only a pinned private receipt opts into paired input."""
     game, pack, store = map(_local, (game, pack, store))
+    if sound_root is not None:
+        sound_root = _local(sound_root)
+        if (sound_root.name.casefold() != 'sound' or not sound_root.is_dir()
+                or sound_root.is_relative_to(store) or store.is_relative_to(sound_root)):
+            raise ValueError('Invalid native sound directory')
     vault, raw, digest, files = _selection(game, pack, store, kojo_pair_sha256=kojo_pair_sha256)
     pair = kojo_pair_sha256 is not None
     packets = raw if pair else {'native.json': raw}
@@ -402,6 +419,8 @@ def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None
             del raw, packets, payload
             env = clean_environment()
             env.update(ERATW_N01_PACK=str(frozen), ERATW_N01_SHA256=digest)
+            if sound_root is not None:
+                env['ERATW_N01_SOUND_ROOT'] = str(sound_root)
             if pair:
                 env.update(ERATW_N01_KOJO_PAIR='2', ERATW_N01_LOCAL_LARGE_PACK='384')
             for key in ('APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):

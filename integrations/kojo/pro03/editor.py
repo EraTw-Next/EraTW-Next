@@ -807,6 +807,8 @@ class AuthorEditor:
                         raise
             if not messagebox.askyesno("确认导入", "另存规范稿及必要共享声明；行为仍待对拍。", parent=self.window):
                 return
+            if not self.discard_ok():
+                return
             self.service.call("create_document", path=path, text=result["candidate_text"])
             if header:
                 self.service.call("create_document", path=header_path, text=header)
