@@ -137,7 +137,7 @@ contract=spec/"02-ARCH-CONTRACTS.md"
 def extract(p):
     return [json.loads(t) for t in re.findall(r"(?ms)^\x60{3}json\n(.*?)^\x60{3}$",p.read_text("utf-8"))]
 sha=lambda b:hashlib.sha256(b).hexdigest()
-assert sha(contract.read_bytes())=="2374a33c0be05dc023e3f95c1714ec80b9c24a601ce5fe7de03569c75e631ae4"
+assert sha(contract.read_bytes())=="06541a87098e19744b7a69d147fbfe07af06a723ab7fe6894c757d082cc669be"
 blocks=extract(contract)
 B=Path(".local/kojo-4981-delta/bulk")
 inputs=Path(os.environ.get("INPUT_ROOT","C:/Users/derst/AppData/Local/Temp/EraTW-Next-native-plan-5d2a842f"))

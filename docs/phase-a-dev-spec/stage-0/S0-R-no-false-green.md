@@ -124,7 +124,7 @@
 
 **运行环境**　PowerShell 7，工作目录为 REPO。派发者预置绝对路径 INPUT_ROOT、EVIDENCE_ROOT。所有命令使用独立本地副本和已授权的 Python 环境。先执行 A，实施完成后再执行 B 和后续直接复核。每块按 01 §5 留存完整命令与原始两流。禁止以 A 代替 B。脚本块内不捕获未预期异常。
 
-**A · 当前可运行的只读预检**　Python 正向退出 0 并输出 `R_BASE nodes=32 edges=60 gaps=123 historical_complete=false tier=74/49`。内含反例断言，一项不符即 Python 退出 1，检查环境与输入漂移后停工。
+**A · 当前可运行的只读预检**　Python 正向退出 0 并输出 `R_BASE nodes=32 edges=61 gaps=123 historical_complete=false tier=74/49`。内含反例断言，一项不符即 Python 退出 1，检查环境与输入漂移后停工。
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -137,7 +137,7 @@ contract=spec/"02-ARCH-CONTRACTS.md"
 def extract(p):
     return [json.loads(t) for t in re.findall(r"(?ms)^\x60{3}json\n(.*?)^\x60{3}$",p.read_text("utf-8"))]
 sha=lambda b:hashlib.sha256(b).hexdigest()
-assert sha(contract.read_bytes())=="2374a33c0be05dc023e3f95c1714ec80b9c24a601ce5fe7de03569c75e631ae4"
+assert sha(contract.read_bytes())=="06541a87098e19744b7a69d147fbfe07af06a723ab7fe6894c757d082cc669be"
 blocks=extract(contract)
 B=Path(".local/kojo-4981-delta/bulk")
 inputs=Path(os.environ.get("INPUT_ROOT","C:/Users/derst/AppData/Local/Temp/EraTW-Next-native-plan-5d2a842f"))
@@ -147,7 +147,7 @@ d=spec/"00-MASTER-INDEX.md"
 dag=extract(d)[0]
 rec=extract(spec/"01-AGENT-CONSTITUTION.md")[0]
 assert set(TopologicalSorter(dag).static_order())==set(rec["$defs"]["task"]["enum"])
-assert len(dag)==32 and sum(map(len,dag.values()))==60 and dag["S0-R"]==["S0-M","S0-V","S0-D"]
+assert len(dag)==32 and sum(map(len,dag.values()))==61 and dag["S0-M"]==["S0-V"] and dag["S0-V"]==[] and dag["S0-R"]==["S0-M","S0-V","S0-D"]
 r=json.loads((B/"rev23-汇总.json").read_bytes())
 assert r["contract_ok"] is True and r["complete"] is False
 assert [r[k] for k in ("base","added","coverage","total","skips")]==[31215,80,31295,31418,123]
@@ -163,7 +163,7 @@ w.writeheader()
 w.writerows(rows)
 assert sha(s.getvalue().encode("utf-8-sig"))=="0ae74b2019d47e19302e9187c69eca370cb2b04f3a1c18b0caeb50a868fb6612"
 assert sum(x["分层"]=="Tier 1" for x in rows)==74
-print("R_BASE nodes=32 edges=60 gaps=123 historical_complete=false tier=74/49")
+print("R_BASE nodes=32 edges=61 gaps=123 historical_complete=false tier=74/49")
 '@ | python -B -X utf8 -
 if ($LASTEXITCODE -ne 0) { throw "S0-R preflight failed ($LASTEXITCODE)" }
 ```
@@ -279,7 +279,7 @@ if ($LASTEXITCODE -ne 2) { throw 'missing input falsely accepted' }
 |base / commit / diff / summary / files|实际基准、实际提交或 null、changes.diff 原件与哈希、变更及因果摘要、逐文件变更类型与前后摘要|
 |pins / inputs / predecessors / candidate|01、02、整卡与最终派发文本四摘要，输入引用，前置S0-M、S0-V、S0-D 各一条 task 与 receipt 引用，逐个核 SHA-256、PASS、实际产物及传递依赖，候选清单或无候选的说明与 null|
 |environment / commands / checks|environment.json、精确 cwd/argv/exit、logs 下原始 stdout 与 stderr，真空 stderr 可为 null 或空串。checks 直接引用 `evidence/S0-R/checks.json` 及实际摘要，全文核对 25 个 ID、逐例断言与证据|
-|metrics / artifacts|32 节点、60 边、前置实回执 3/3、历史缺口 123、各端状态差异数 0、假绿数 0、工具写入 0、正反例分退出码计数。每项给 name、value、unit、source。列原始观察、必要命令日志和产物摘要|
+|metrics / artifacts|32 节点、61 边、前置实回执 3/3、历史缺口 123、各端状态差异数 0、假绿数 0、工具写入 0、正反例分退出码计数。每项给 name、value、unit、source。列原始观察、必要命令日志和产物摘要|
 |exceptions / rollback / next|列异常与影响，无则 []。说明隔离副本如何退回，不覆盖用户既有工作。交 S1-K、S2-C 汇总红例、GateReport、工具源码哈希和三份核验记录。路由签认仍是 S1-K 独立门禁。|
 
 另报 receipt.json 实际 SHA-256。命令成功不自动授权下一卡。

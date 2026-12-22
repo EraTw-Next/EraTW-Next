@@ -6,10 +6,10 @@
 {
   "id": "S0-M",
   "priority": "P0",
-  "requires": [],
-  "receipts": [],
+  "requires": ["S0-V"],
+  "receipts": ["EVIDENCE_ROOT/S0-V/receipt.json"],
   "scope": "阻止未经批准的文本丢失、串槽、旁路发布和不确定写入重试",
-  "parallel": "可与 D、F 及 V 独占部分并行。共享四文件 V 先交接，M 后接入，R 最后合入",
+  "parallel": "只在 V 通过后实施，可与 D、F 并行，R 最后合入",
   "spec": "PA-1"
 }
 ```
@@ -19,11 +19,11 @@
 ## 最小必读上下文清单（Exact Read Set）
 
 - 首读 `docs/phase-a-dev-spec/01-AGENT-CONSTITUTION.md:1–277`，再读 `docs/phase-a-dev-spec/02-ARCH-CONTRACTS.md` 的下列条款。根别名依 C00，实际 `base` 取派发记录中的本地隔离提交。先核干净基线与已批准的前置差分，再将审计行号映射到当前树，禁按附近行猜测。
-- 前置回执为空数组，不能添加其他卡的 PASS 依赖。执行前核验派发依据和本卡原字节摘要。
+- 前置 `EVIDENCE_ROOT/S0-V/receipt.json` 必须 PASS。按 01 §5 验派发摘要、提交或隔离差分、候选、checks.json 中 16 例和 `tests/pa1_s0_v_probe.py` 全文件（回执中 path 与 after 摘要）。锁定同一树，禁止用未签工作副本。
 - 02 C00、C05.1–2、C06.1–2、C10。只取 C05.2 的 good、erased 及 C06 表中十项。六表 D1–D6 不参与写授权，无 CSV 输入。
 - `tools/authoring/editor_mcp.py:46–95,98–138,166–223` 写工具集合、固定源及两项直调。`tools/content/agent.py:67–83,197–240` 传输与错误明细。`tools/authoring/editor_service.py:43–88,137–182,216–322` 创建、导入、资源、提案、导出与分派。
 - `tools/authoring/__main__.py:12–57,61–90` 直达 CLI。`tools/authoring/document.py:74–116` 原字节区间。`tools/authoring/workspace.py:25–54,67–145,164–221,240–285` 路径、备份、提交、恢复、ZIP。`tools/authoring/file_lock.py:1–4,16–46`、`tools/authoring/recovery.py:51–90` 复用锁及不确定写入证据。
-- `tools/authoring/editor_translation.py:131–156,170–192,283–301`、`tools/n01/pack.py:79–84,244–321,331–363` 两种构建与独立命令。测试入口 `tests/test_editor_mcp.py:14–137,153–182`、`tests/test_editor_service.py:14–102`、`tests/test_editor_translation.py:15–45`。共享文件按本卡 §3 接收 V 的签定差分及对应行号。
+- `tools/authoring/editor_translation.py:131–156,170–192,283–301`、`tools/n01/pack.py:79–84,244–321,331–363` 两种构建与独立命令。测试入口 `tests/test_editor_mcp.py:14–137,153–182`、`tests/test_editor_service.py:14–102`、`tests/test_editor_translation.py:15–45`。共享文件按 V 的 PASS 快照和已核定行号映射定位。
 
 ## 文件写权限边界（Write Allowlist / Read-Only Forbidden）
 
@@ -67,8 +67,8 @@
 ```
 
 - 生效写集取派发授权与上表交集。证据须在仓库外独立物理目录，step 只取 preflight、accept、handoff 或对应的用例 ID。cases 下仅以矩阵 caseId 命名，限该例自造工程、测试输入、输出、响应、原始日志、摘要、observation.json 和必要的临时备份。禁止越根、链接逃逸及改写已有证据。
-- **文件互斥，不新增 PASS 依赖**。共享文件仅 `tools/authoring/editor_service.py`、`tools/authoring/editor_translation.py`、`tools/authoring/workspace.py`、`tools/n01/pack.py`。V 先提交诊断接点的隔离差分及四文件前后摘要给派发者，停止写共享文件。M 仅在派发者登记接点版本与变更行映射后串行接入守恒。两卡独占部分可并行。M 不得覆盖 V 的检查结果，V 接手联验时只读 M 版本。返修先交还写权并重新锁定差分。
-- 同一合入快照执行 C05.2 十例，V 持有十例报告，M 负责 erased 和审批链独立反例。可按摘要交叉引用同一实测，各自独立出回执，互不等待对方 PASS。联验前不得凭接口替身通过。R 只有收到 M、V、D 三份有效回执才可接手。各卡 diff/files 只归自己写入部分。
+- `tools/authoring/editor_service.py`、`tools/authoring/editor_translation.py`、`tools/authoring/workspace.py`、`tools/n01/pack.py` 严格 V → M。V 已收口后 M 一次接入守恒，在自己的证据根复跑 V，禁止写 V 的探针、报告或回执。
+- 24 项守恒验收含 C05.2 的 erased，叠加 V 的 16 项回归，合计 40 项均须通过。C05.2 的 1 个正常、8 个确定错误及 1 个未批删除均须在 M 交付树上成立。
 - 仅本卡实现受信审批 CLI。禁改 GUI、传输层基类、锁与恢复原语、词法规则、真实作者工程。批准演练只在自造临时项目的隔离测试身份下运行。
 
 ## 冻结输入、输出与接口规格（Frozen Spec）
@@ -97,6 +97,7 @@
 5. CLI 只显示固定提案、路径、实体摘要和逐槽差异，明确确认才签发。人工拒绝或模型构造的 approved、review_ref、plan_id 不能产生许可。锁内核对 C06.2 每个绑定和到期时间，放行前再读版本。对已识别本次许可执行一次核销，其他人的未用记录不受伪造请求影响。
 6. 同卷暂存、刷盘、复读和一次原子发布。确认 after 后同步持久化核销并复读。已知未发布且 before 匹配则保旧稿、VOID。发布后结果不可证时先落目标冻结标记，再令未消费记录 VOID。冻结落盘或隔离不可证时停止受影响写入口并返回 IO_FAILURE。不得把 write_uncertain 回报为正文肯定未动。
 7. 接管前持锁核对遗留 ISSUED。before 未变只作废，after 或第三版本冻结。人工核对、手动解冻及新基线重提前禁止自动写出。锁竞争、过期、冻结和发布不确定反例在测试进程外部验证目标字节和记录终态。
+8. 重验 V 驱动的交付摘要，完成 §8 B 两组真调用。对比 V 的原始主码、准确位置及副作用。M 必须修复本卡引入的回归，不得修改 V 驱动、基线或预期结果。
 
 ## 显式非目标与防偷懒红线（Non-Goals & Anti-Shortcut Traps）
 
@@ -108,7 +109,7 @@
 ## 阻塞上报触发器（Stop-and-Escalate Conditions）
 
 1. 受信项目登记或原始来源不可确定，`AUTH_MISSING`。不能把忠实工程改为自由稿。
-2. 共享文件未移交或行段漂移无映射，`INPUT_DRIFT`。
+2. V 的 PASS 快照摘要不符或行段漂移无映射，`INPUT_DRIFT`。
 3. 无法在授权内隔离写入或冻结故障目标，`IO_FAILURE`。保留现场，禁自动重试。
 4. 原件中出现无法判定的槽归属或等待含义，`SLOT_UNPROVEN`。测试故意构造的反例除外。
 
@@ -131,7 +132,7 @@ contract=spec/"02-ARCH-CONTRACTS.md"
 def extract(p):
     return [json.loads(t) for t in re.findall(r"(?ms)^\x60{3}json\n(.*?)^\x60{3}$",p.read_text("utf-8"))]
 sha=lambda b:hashlib.sha256(b).hexdigest()
-assert sha(contract.read_bytes())=="2374a33c0be05dc023e3f95c1714ec80b9c24a601ce5fe7de03569c75e631ae4"
+assert sha(contract.read_bytes())=="06541a87098e19744b7a69d147fbfe07af06a723ab7fe6894c757d082cc669be"
 blocks=extract(contract)
 from tools.authoring.editor_mcp import MUTATING
 from jsonschema import Draft202012Validator, FormatChecker
@@ -153,7 +154,7 @@ print("M_BASE tools=10 fields=17 states=3 rejected=4")
 if ($LASTEXITCODE -ne 0) { throw "S0-M preflight failed ($LASTEXITCODE)" }
 ```
 
-**B · 本卡交付后验收**　矩阵共 24 例。行格式 `caseId kind exit code`。exit 为 `-` 表示被测对象是进程内服务，按实际响应验收。矩阵不替代以下逐项后果。
+**B · 本卡交付后验收**　先跑 M 的 24 例，再用上游驱动跑 16 例（报告 ID 为 V- 加原 ID，输入与断言保持不变）。行格式 `caseId kind exit code`。exit 为 `-` 表示被测对象是进程内服务，按实际响应验收。矩阵不替代以下逐项后果。
 
 |用例|确定输入与必验后果|
 |---|---|
@@ -190,7 +191,14 @@ check_path(base)
 if any(p.samefile(repo) for p in (base,*base.parents)): stop("SCOPE_DENIED")
 out=base/"S0-M"
 driver=Path("tests/pa1_s0_m_probe.py")
-if not driver.is_file(): stop("DEP_MISSING")
+vdriver=Path("tests/pa1_s0_v_probe.py")
+vp=base/"S0-V"/"receipt.json"
+if not all(f.is_file() for f in (driver,vdriver,vp)): stop("DEP_MISSING")
+check_path(vdriver.absolute())
+check_path(vp)
+vrec=json.loads(vp.read_bytes())
+if (vrec["task"],vrec["status"])!=("S0-V","PASS"): stop("DEP_MISSING")
+if [f["after"] for f in vrec["files"] if f["path"]==vdriver.as_posix()]!=[hashlib.sha256(vdriver.read_bytes()).hexdigest()]: stop("INPUT_DRIFT")
 check_path(driver.absolute())
 out.mkdir(exist_ok=True)
 check_path(out)
@@ -221,12 +229,31 @@ bootAfter negative - WRITE_CONFLICT
 bootOther negative - WRITE_CONFLICT
 frozen negative - WRITE_CONFLICT
 unlocked negative - APPROVAL_REPLAY""".splitlines()
+regression="""good positive 0 generated
+unknown negative 2 expression-symbol
+talent negative 2 expression-index
+shadow negative 2 branch-shadowed
+missing negative 2 unresolved-call
+forward negative 2 unsupported-transfer
+unhandled negative 2 button-unhandled
+syntax negative 2 unclosed-if
+badwrite negative 2 symbol
+partial positive 0 generated
+fallback positive 0 generated
+optional positive 0 generated
+validIndex positive 0 generated
+retry positive - passed
+dynamic negative - needs-review
+unavailable negative - DIAGNOSTICS_UNAVAILABLE""".splitlines()
+if len(rows)!=24 or len(regression)!=16: stop("SPEC_CONFLICT")
+vprobe=runpy.run_path(str(vdriver),run_name="pa1_v_regression")["probe"]
+rows.extend("V-"+row for row in regression)
 report=[]
 for row in rows:
     key,kind,rc,code=row.split()
     case=out/"cases"/key
     case.mkdir(parents=True,exist_ok=False)
-    result=run(key,case)
+    result=vprobe(key[2:],case) if key.startswith("V-") else run(key,case)
     expected=[None if rc=="-" else int(rc),code]
     actual=[result["exit"],result["code"]]
     checks=result["assertions"]
@@ -253,9 +280,9 @@ if ($LASTEXITCODE -ne 0) { throw "S0-M acceptance failed ($LASTEXITCODE)" }
 |---|---|
 |spec / task / status / scope|PA-1、S0-M、PASS 或 FAIL 或 BLOCKED 或 UNVERIFIED、实测边界与未运行范围|
 |base / commit / diff / summary / files|实际基准、实际提交或 null、changes.diff 原件与哈希、变更及因果摘要、逐文件变更类型与前后摘要|
-|pins / inputs / predecessors / candidate|01、02、整卡与最终派发文本四摘要，输入引用，前置为空数组，不能添加其他卡的 PASS 依赖，候选清单或无候选的说明与 null|
-|environment / commands / checks|environment.json、精确 cwd/argv/exit、logs 下原始 stdout 与 stderr，真空 stderr 可为 null 或空串。checks 直接引用 `evidence/S0-M/checks.json` 及实际摘要，全文核对 24 个 ID、逐例断言与证据|
+|pins / inputs / predecessors / candidate|01、02、整卡与最终派发文本四摘要，输入引用，前置 S0-V 一条，核验 receipt 原字节摘要及 16 例 PASS，候选清单或无候选的说明与 null|
+|environment / commands / checks|environment.json、精确 cwd/argv/exit、logs 下原始 stdout 与 stderr，真空 stderr 可为 null 或空串。checks 直接引用 `evidence/S0-M/checks.json` 及实际摘要，全文核对 40 个 ID（本卡 24，V- 前缀回归 16）、逐例断言与证据|
 |metrics / artifacts|工具覆盖 10/10、未批删改拒收率 100%、旁路成功数 0、单字节偏移、锁竞争成功数 1、重放成功数 0、故障点与冻结后自动写入数 0。每项给 name、value、unit、source。列原始观察、必要命令日志和产物摘要|
-|exceptions / rollback / next|列异常与影响，无则 []。说明隔离副本如何退回，不覆盖用户既有工作。交 S0-R、S2-W 逐工具响应、C06.2 状态与目标字节观测、V 联验摘要。不得收录明文令牌。|
+|exceptions / rollback / next|列异常与影响，无则 []。说明隔离副本如何退回，不覆盖用户既有工作。交 S0-R、S2-W 逐工具响应、C06.2 状态与目标字节观测、V 的 16 例回归对照及 C05.2 十例汇总。不得收录明文令牌。|
 
 另报 receipt.json 实际 SHA-256。命令成功不自动授权下一卡。

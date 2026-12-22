@@ -9,7 +9,7 @@
   "requires": [],
   "receipts": [],
   "scope": "避免写手把未检查或有确定错误的版本当成可发布候选",
-  "parallel": "可与 D、F 和 M 独占部分并行。共享四文件 V 先交接，M 后接入，R 最后合入",
+  "parallel": "独立于 D、F 并行，16 例通过后 M 才可开工",
   "spec": "PA-1"
 }
 ```
@@ -66,15 +66,15 @@
 ```
 
 - 生效写集取派发授权与上表交集。证据须在仓库外独立物理目录，step 只取 preflight、accept、handoff 或对应的用例 ID。cases 下仅以矩阵 caseId 命名，限该例自造工程、测试输入、输出、响应、原始日志、摘要、observation.json 和必要的临时备份。禁止越根、链接逃逸及改写已有证据。
-- **文件互斥，不新增 PASS 依赖**。共享文件仅 `tools/authoring/editor_service.py`、`tools/authoring/editor_translation.py`、`tools/authoring/workspace.py`、`tools/n01/pack.py`。V 先提交诊断接点的隔离差分及四文件前后摘要给派发者，停止写共享文件。M 仅在派发者登记接点版本与变更行映射后串行接入守恒。两卡独占部分可并行。M 不得覆盖 V 的检查结果，V 接手联验时只读 M 版本。返修先交还写权并重新锁定差分。
-- 同一合入快照执行 C05.2 十例，V 持有十例报告，M 负责 erased 和审批链独立反例。可按摘要交叉引用同一实测，各自独立出回执，互不等待对方 PASS。联验前不得凭接口替身通过。R 只有收到 M、V、D 三份有效回执才可接手。各卡 diff/files 只归自己写入部分。
+- V 独占本卡写集直至交付 PASS。共享的四个文件按 V → M 串行。V 无上游依赖，不等待 M 实现或返回任何材料。
+- 直接交付 V 的完整差分与验收报告。把 `tests/pa1_s0_v_probe.py` 的实际 SHA-256 记入 files 的 after，驱动按传入 case_dir 隔离，供 M 在自己的证据根只读调用。
 - 不改原生解释器、已有编译器词表、M 的批准与锁实现或 R 的总门禁。GUI 仅接现有保存结果和诊断显示。
 
 ## 冻结输入、输出与接口规格（Frozen Spec）
 
 - `tools/authoring/validation.py` 实现 C05.1 的 `validate_candidate(project, relative_path, after_bytes, expected_revision, mode) -> DiagnosticReport`，输入是可信项目、规范相对路径、编辑后的原字节、写前修订及核准模式。`tools/n01/candidate_checks.py` 提供共同检查逻辑，复用现有解析和依赖解析，不能复制新文法。
 - 报告严格按 C05.1。revision 为 SHA256(after_bytes)，expected_revision 只校验写前版本。spec、syntax_validation、status、writes、diagnostics 均必有。逐项返回 code、severity、stage、source、related、via、cause、message、hint。源行一基闭区间，按路径字节、首末行、code 排序。
-- 建议 / 检查不写盘。自由创作已保存错误稿必须 failed / draft-with-errors，禁止发布。忠实迁移确定错误 failed / blocked / writes=false。动态不可证 indeterminate / needs-review。基础不可用 unavailable / blocked / DIAGNOSTICS_UNAVAILABLE。erased 可语法 passed 但守恒 blocked，主码由 M 给出。不得把旧外层 syntax_validation 与 validation 写成两种结论。
+- 建议 / 检查不写盘。自由创作已保存错误稿必须 failed / draft-with-errors，禁止发布。忠实迁移确定错误 failed / blocked / writes=false。动态不可证 indeterminate / needs-review。基础不可用 unavailable / blocked / DIAGNOSTICS_UNAVAILABLE。槽位删改的守恒判定在后续 M 卡验证。不得把旧外层 syntax_validation 与 validation 写成两种结论。
 - C10 两 CLI 必须保留真实退出 0 或 2。打包失败 stderr 以 `N01: pack failed:` 起始并保留原错误定位。业务拒绝的 CLI 响应保留 error.details.validation。
 
 **本卡验收接口**　以下仅为本卡待交付的测试约定。`tests/pa1_s0_v_probe.py` 位于仓库根的 tests 下。实现 `probe(case_id: str, case_dir: Path) -> dict`，由 §8 B 逐例调用。只接收 ID 和独立空目录，不接收预期结果。只在测试侧驱动实际被测边界，返回以下可回查项。禁止读取判定矩阵反填结果，禁止用预制成功响应代替调用。下表原始流由测试侧另行落盘。
@@ -93,8 +93,8 @@
 2. 复用既有符号、下标、只读目标、结构栈、调用及跳转判定。将实际错误变换成 C05.1 报告并关联调用源和依赖。缺失语法基础显式阻断，不因只通过词法而发布。
 3. 在同一 IF 链归一化纯条件中的变量、固定下标和整数区间，按顺序累积前支并集。只有后支可取域扣除并集后为空才报 branch-shadowed，并列出覆盖它的前支。下标改变、写入、调用和随机参与时中止不合法推论。
 4. 关联按钮值、同次输入、RESULT、实际 CASE 范围、其余和重试路径。只拒绝可证明没有消费路径的值。重赋值、异次输入或动态选择不可确定时给可定位的待证原因。不能以发现任意 CASE 判已处理。
-5. 把报告接入 propose、apply、Workspace 直达保存、恢复、inspect_source、build_candidate、build_rule_profile、独立 pack 和编辑器。拒绝时不调发布，不清空缓冲和诊断。自由稿能保留带错文本，重读后仍见问题。M 的槽位拒绝优先保护已批准原稿。
-6. 将四文件接点交 M。合入同一快照后逐一走保存、检查、服务端构建、真实独立打包进程及 GUI 展示路径，比较 revision、主码、来源与 related。另测 CLI 直写和 MCP 构建分派，不关闭守恒以取得十例通过。
+5. 把报告接入 propose、apply、Workspace 直达保存、恢复、inspect_source、build_candidate、build_rule_profile、独立 pack 和编辑器。拒绝时不调发布，不清空缓冲和诊断。自由稿能保留带错文本，重读后仍见问题。
+6. 在本卡独立快照逐一走保存、检查、服务端构建、真实独立打包进程及 GUI 展示路径，比较 revision、主码、来源与 related。另测 CLI 直写和 MCP 构建分派。16 例全部通过即可提交 V 回执。
 
 ## 显式非目标与防偷懒红线（Non-Goals & Anti-Shortcut Traps）
 
@@ -108,7 +108,7 @@
 1. 候选和实际编译的版本或依赖视图不一致，`INPUT_DRIFT`。
 2. 无法调用现有检查基础且需扩展写集，`DIAGNOSTICS_UNAVAILABLE`。
 3. 原生条件、副作用或重试语义无证可判，`SEMANTICS_UNKNOWN`。
-4. M 接点或可写的真实 CLI 测试副本缺失，联验停在 `DEP_MISSING` 或 `IO_FAILURE`。
+4. 可写的真实 CLI 测试副本缺失或不可访问，停在 `DEP_MISSING` 或 `IO_FAILURE`。
 
 遇阻按 01 §4 即停。预定反例的拒绝须保留原始响应，产品断言未满足记 FAIL。禁止把授权不足或测试未执行改成 PASS。
 
@@ -129,7 +129,7 @@ contract=spec/"02-ARCH-CONTRACTS.md"
 def extract(p):
     return [json.loads(t) for t in re.findall(r"(?ms)^\x60{3}json\n(.*?)^\x60{3}$",p.read_text("utf-8"))]
 sha=lambda b:hashlib.sha256(b).hexdigest()
-assert sha(contract.read_bytes())=="2374a33c0be05dc023e3f95c1714ec80b9c24a601ce5fe7de03569c75e631ae4"
+assert sha(contract.read_bytes())=="06541a87098e19744b7a69d147fbfe07af06a723ab7fe6894c757d082cc669be"
 blocks=extract(contract)
 from jsonschema import Draft202012Validator
 v=Draft202012Validator(blocks[0])
@@ -148,9 +148,9 @@ print("V_BASE cases=10 controls=2")
 if ($LASTEXITCODE -ne 0) { throw "S0-V preflight failed ($LASTEXITCODE)" }
 ```
 
-**B · 本卡交付后验收**　矩阵共 17 例。行格式 `caseId kind exit code`。exit 为 `-` 表示被测对象是进程内服务，按实际响应验收。矩阵不替代以下逐项后果。
+**B · 本卡交付后验收**　矩阵共 16 例。行格式 `caseId kind exit code`。exit 为 `-` 表示被测对象是进程内服务，按实际响应验收。矩阵不替代以下逐项后果。
 
-**十例输入**　按本段 A 的 fixture 读取 C05.2 JSON，逐例新建独立 author 项目。文件为 drafts/demo.story，UTF-8、LF、无 BOM。初态 `场景 SYSTEM_TITLE\n说 plain\n返回 0\n`，erased 则为忠实来源的两行 A、B。候选规则与 A 的 src 完全相同。每例同时从未保存缓冲、已保存或隔离候选及实际 CLI 复测。对拒写例只在另一忠实副本预置坏稿，不覆盖受保护的原稿。每个例的打包输出为本例新路径，另核上个有效包摘要未变。
+**九例诊断与七个控制**　按本段 A 的 fixture 读取 C05.2 JSON 的 good 与八个错误 body，逐例新建独立 author 项目。文件为 drafts/demo.story，UTF-8、LF、无 BOM。初态 `场景 SYSTEM_TITLE\n说 plain\n返回 0\n`。候选规则与 A 的 src 完全相同。每例同时从未保存缓冲、已保存或隔离候选及实际 CLI 复测。对拒写例只在另一忠实副本预置坏稿，不覆盖受保护的原稿。每个例的打包输出为本例新路径，另核上个有效包摘要未变。
 
 |caseId|打包与保存的共同判据|
 |---|---|
@@ -160,10 +160,10 @@ if ($LASTEXITCODE -ne 0) { throw "S0-V preflight failed ($LASTEXITCODE)" }
 |missing / forward|第 6 行 unresolved-call、unsupported-transfer|
 |unhandled|第 2 行 button-unhandled，related 指向第 3–5 行，值 1 未处理|
 |syntax / badwrite|第 2 行 unclosed-if、symbol，分别指出 IF 起点和 CHARANUM 只读|
-|erased|原第 3 行 SLOT_LOSS 和 APPROVAL_REQUIRED，保存与绕过保存构建均拒，另取一次精确批准应成功并在消费后拒绝重放|
+
 
 - 八个错误先对自由工程保存带诊断草稿，再在忠实工程验证拒写。每个例从其目录以真实参数数组执行 `[sys.executable,"-B","-X","utf8","-m","tools.n01.pack",str(drafts),str(output),"--drafts","--native-rules"]`，cwd 固定 REPO。矩阵 exit 取该子进程，错误行取实际诊断。所有保存路径逐一对齐。仅用服务端 mock 失败。
-- 正控 partial 将 shadow 第 2 行改成 `若式 FLAG:1 >= 2`，后支 `另若式 FLAG:1 >= 1`。fallback 给 unhandled 的结束选择前插入 `其余\n说 B`。optional 将 missing 的调用改成 `尝试调用 NOWHERE`。validIndex 用独立原生对照 `CSV/Talent.csv` 写 `7,细心\n`，`main.erb` 写 `@entry\nRETURN TALENT:TARGET:细心\n`，验证名称解析为 7。retry 在 unhandled 按钮前插入 `重试定点 FIRST_TRY`，在结束选择前插入 `其余\n重试转往 FIRST_TRY`，检查结果 1 确实回到原选择。
+- 正控 partial 将 shadow 第 2 行改成 `若式 FLAG:1 >= 2`，后支 `另若式 FLAG:1 >= 1`。fallback 给 unhandled 的结束选择前插入 `其余\n说 B`。optional 将 missing 的调用改成 `尝试调用 NOWHERE`。validIndex 与 talent 均在相同结构的 drafts 下放置 `CSV/Talent.csv`（UTF-8、`7,细心\n`）。在 `drafts/demo.story` 仅将 talent 的第二行改为 `若式 TALENT:TARGET:细心 == 1`，其余行、加载根、配置、CLI 和保存链相同。核验名称解析到词表索引 7，保存及检查 passed、打包退出 0 并复读生成物。负例仍在第 2 行报 expression-index，严禁用 ERB 或裸数字替代。retry 在 unhandled 按钮前插入 `重试定点 FIRST_TRY`，在结束选择前插入 `其余\n重试转往 FIRST_TRY`，检查结果 1 确实回到原选择。
 - dynamic 在输入后插入另一次 `输入整数` 使原关联失效，不能强判 button-unhandled。unavailable 在测试边界令检查基础抛 OSError，必须在写入前拒绝。GUI 观察保存成功和失败后的缓冲、诊断与构建按钮，测试夹具结果和实际交互证据分列。
 
 首次在本卡尚无 cases 和 checks.json 的证据目录执行，先确认测试脚本已交付并核对实际路径。记录原生进程的 $LASTEXITCODE，PowerShell 包装在非零时抛错终止。Python 汇总退出 0 表示全部断言满足，1 表示失败，2 表示缺输入或无权使用该目录。每轮使用新的隔离证据根，失败证据原样保留。若测试驱动、断言或报告缺失，不得签收。
@@ -206,14 +206,14 @@ forward negative 2 unsupported-transfer
 unhandled negative 2 button-unhandled
 syntax negative 2 unclosed-if
 badwrite negative 2 symbol
-erased negative 2 SLOT_LOSS
 partial positive 0 generated
 fallback positive 0 generated
 optional positive 0 generated
-validIndex positive - passed
+validIndex positive 0 generated
 retry positive - passed
 dynamic negative - needs-review
 unavailable negative - DIAGNOSTICS_UNAVAILABLE""".splitlines()
+
 report=[]
 for row in rows:
     key,kind,rc,code=row.split()
@@ -247,8 +247,8 @@ if ($LASTEXITCODE -ne 0) { throw "S0-V acceptance failed ($LASTEXITCODE)" }
 |spec / task / status / scope|PA-1、S0-V、PASS 或 FAIL 或 BLOCKED 或 UNVERIFIED、实测边界与未运行范围|
 |base / commit / diff / summary / files|实际基准、实际提交或 null、changes.diff 原件与哈希、变更及因果摘要、逐文件变更类型与前后摘要|
 |pins / inputs / predecessors / candidate|01、02、整卡与最终派发文本四摘要，输入引用，前置为空数组，不能添加其他卡的 PASS 依赖，候选清单或无候选的说明与 null|
-|environment / commands / checks|environment.json、精确 cwd/argv/exit、logs 下原始 stdout 与 stderr，真空 stderr 可为 null 或空串。checks 直接引用 `evidence/S0-V/checks.json` 及实际摘要，全文核对 17 个 ID、逐例断言与证据|
-|metrics / artifacts|十例逐行矩阵、正常 1 / 确定错误 8 / 删行 1、各端摘要及主码差异数 0、合法对照误报 0、错误候选发布 0。每项给 name、value、unit、source。列原始观察、必要命令日志和产物摘要|
-|exceptions / rollback / next|列异常与影响，无则 []。说明隔离副本如何退回，不覆盖用户既有工作。交 S0-M、S0-R、S2-W 候选诊断样例、共享接点基准、真实 CLI 输出和 GUI 观测。|
+|environment / commands / checks|environment.json、精确 cwd/argv/exit、logs 下原始 stdout 与 stderr，真空 stderr 可为 null 或空串。checks 直接引用 `evidence/S0-V/checks.json` 及实际摘要，全文核对 16 个 ID、逐例断言与证据|
+|metrics / artifacts|16 例矩阵、正常 1 / 确定错误 8 / 正反控制 7、各端摘要及主码差异数 0、合法对照误报 0、错误候选发布 0。每项给 name、value、unit、source。列原始观察、必要命令日志和产物摘要|
+|exceptions / rollback / next|列异常与影响，无则 []。说明隔离副本如何退回，不覆盖用户既有工作。交 S0-M、S0-R、S2-W 候选诊断样例、独立 PASS 快照与驱动摘要、真实 CLI 输出和 GUI 观测。|
 
 另报 receipt.json 实际 SHA-256。命令成功不自动授权下一卡。
