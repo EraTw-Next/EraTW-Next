@@ -97,10 +97,13 @@ def _is_link(path: Path) -> bool:
 
 def _root_path(root: Path | str) -> tuple[Path | None, str | None]:
     lexical = Path(root).absolute()
-    if _is_link(lexical):
-        return None, "root-is-symlink"
     try:
-        info = lexical.lstat()
+        for item in (*reversed(lexical.parents), lexical):
+            info = item.lstat()
+            if stat.S_ISLNK(info.st_mode) or bool(
+                getattr(info, "st_file_attributes", 0) & _REPARSE_POINT
+            ):
+                return None, "root-is-symlink"
     except OSError as exc:
         return None, f"root-unreadable: {exc}"
     if not stat.S_ISDIR(info.st_mode):

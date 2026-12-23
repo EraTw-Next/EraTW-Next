@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
 from .kojo_core import Binding, NodeRef, lower_units
-from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store, StyleRead, TextStore
+from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store, StyleRead, TextStore, native_signature
 
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
@@ -35,6 +35,7 @@ _READS = {**{n: 1 + int(v[3]) for n, v in _GAME_FIELDS.items()}, _PHOTO: 1, 'CHA
 _WRITABLE = frozenset('CFLAG TCVAR TFLAG FLAG BASE MAXBASE PALAM EXP ABL MARK TALENT SOURCE UP DOWN '
                       'EQUIP TEQUIP STAIN CSTR TSTR STR RESULT RESULTS SAVESTR'.split())
 _DISPATCH = {'dispatch.call', 'dispatch.try'}
+_TYPED_NATIVE_PREFIXES = ('dt.', 'tr.', 'aa.')
 _PURE = {'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
          'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'TOLOWER': ((2,), 2), 'INRANGE': ((1, 1, 1), 1), 'MIN': ((1, 1), 1), 'MAX': ((1, 1), 1),
          'STRCOUNT': ((2, 2), 1), 'GETBIT': ((1, 1), 1), 'TOSTR': ((1,), 2)}
@@ -64,7 +65,7 @@ def dispatch_signature(name):
 
 
 def read_requirements(ordered):
-    used, extra = set(), set()
+    used, extra, typed = set(), set(), set()
     for _, unit in ordered:
         for op in unit.ops:
             if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank in _WRITABLE:
@@ -83,6 +84,8 @@ def read_requirements(ordered):
                 used.add(_PHOTO)
             if op.kind in _EFFECTS:
                 used.add(op.kind)
+            if op.kind.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(op.kind) is not None:
+                typed.add(op.kind)
             if op.kind in ('default-line', 'default-text', 'default-pause-line'):
                 used.add('style.default')
         if any(op.kind == 'if-flag' for op in unit.ops):
@@ -90,13 +93,16 @@ def read_requirements(ordered):
         todo = [op.value for op in unit.ops]
         while todo:
             v = todo.pop()
-            if isinstance(v, Builtin) and v.name.startswith('dispatch.'):
-                extra.add(v.name)
+            if isinstance(v, Builtin):
+                if v.name.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(v.name) is not None:
+                    typed.add(v.name)
+                if v.name.startswith('dispatch.'):
+                    extra.add(v.name)
             elif isinstance(v, Draw):
                 used.add('host.random')
             elif isinstance(v, (Format, PaddedInteger)):
                 used.add('TOSTR')
-            elif isinstance(v, (Builtin, StyleRead)) and (v.name in _PURE or v.name in ('host.firsttime', 'host.once', 'host.random')):
+            if isinstance(v, (Builtin, StyleRead)) and (v.name in _PURE or v.name in ('host.firsttime', 'host.once', 'host.random')):
                 used.add(v.name)
             if isinstance(v, Slot):
                 used.add(v.bank)
@@ -106,7 +112,7 @@ def read_requirements(ordered):
                 todo.extend(getattr(v, field.name) for field in fields(v))
             elif isinstance(v, tuple):
                 todo.extend(v)
-    return native_policy(extra | (used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys())))[0]
+    return native_policy(extra | typed | (used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys())))[0]
 
 
 def _frame_unit(unit):
@@ -578,6 +584,15 @@ def native_policy(names):
     for name in sorted(names & _EFFECTS.keys()):
         args, result, mode = _EFFECTS[name]
         grants.append(Binding(len(grants)+1, 'effect', name, args, result, mode, 4))
+    for name in sorted(names):
+        signature = native_signature(name) if name.startswith(_TYPED_NATIVE_PREFIXES) else None
+        if not signature or signature[2] == 5:
+            continue
+        args, result, mode = signature
+        access = 'pure' if mode == 1 else 'effect' if mode in (4, 6) else None
+        if access is None:
+            raise ValueError('PACK_CAPABILITY: unavailable native mode: ' + name)
+        grants.append(Binding(len(grants)+1, access, name, args, result, mode, 4))
     if len(names) != len(grants):
         raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
     return tuple(grants), tuple(sites)

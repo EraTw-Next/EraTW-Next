@@ -164,7 +164,13 @@ public sealed class ActorBinding : IEquatable<ActorBinding>
     }
 
     public bool IsOldGenerationCallback(ActorBinding? callback, long currentGeneration) =>
-        callback is not null && callback.Generation < currentGeneration;
+        callback is not null &&
+        callback.Generation < currentGeneration &&
+        ActorNo == callback.ActorNo &&
+        string.Equals(Author, callback.Author, StringComparison.Ordinal) &&
+        string.Equals(EventKey, callback.EventKey, StringComparison.Ordinal) &&
+        string.Equals(ScopeToken, callback.ScopeToken, StringComparison.Ordinal) &&
+        Source.Equals(callback.Source);
 
     /// <summary>
     /// Enforces one binding per isolated scope and generation. A second binding

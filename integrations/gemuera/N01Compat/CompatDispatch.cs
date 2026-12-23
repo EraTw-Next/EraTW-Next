@@ -35,6 +35,48 @@ internal sealed class CompatDispatch
         or "MAXBASE" or "PALAM" or "EXP" or "ABL" or "MARK" or "TALENT" or "SOURCE" or "UP" or "DOWN"
         or "EQUIP" or "TEQUIP" or "STAIN" or "CSTR" or "TSTR" or "STR" or "RESULT" or "RESULTS" or "SAVESTR";
 
+    // Shared DT wire and signature contract; production invocation remains in NativeTables.
+    internal static byte NativeTableShape(string name, string types)
+    {
+        if (types.Length is 0 or > 256) return 0;
+        foreach (char c in types) if (c is not ('i' or 's')) return 0;
+        bool valid = name switch
+        {
+            "DT_CREATE" or "DT_EXIST" or "DT_RELEASE" or "DT_CLEAR" or "DT_COLUMN_LENGTH"
+                or "DT_COLUMN_NAMES" or "DT_ROW_LENGTH" or "DT_TOXML" => types == "s",
+            "DT_NOCASE" or "DT_ROW_REMOVE" => types == "si",
+            "DT_COLUMN_ADD" => types is "ss" or "ssi" or "sss" or "ssii" or "sssi",
+            "DT_COLUMN_EXIST" or "DT_COLUMN_REMOVE" => types == "ss",
+            "DT_ROW_ADD" or "DT_ROW_SET" => RowPairs(types, name == "DT_ROW_SET"),
+            "DT_CELL_GET" or "DT_CELL_GETS" or "DT_CELL_ISNULL" => types is "sis" or "sisi",
+            "DT_CELL_SET" => types is "sis" or "sisi" or "siss" or "sisii" or "sissi",
+            "DT_SELECT" => types is "s" or "ss" or "sss",
+            "DT_FROMXML" => types == "sss",
+            // DT_CELL_GETF/SETF need a real float. No v1 float or writable array references.
+            _ => false
+        };
+        return !valid ? (byte)0 : name is "DT_CELL_GETS" or "DT_TOXML" ? (byte)2 : (byte)1;
+
+        static bool RowPairs(string types, bool update)
+        {
+            int start = update ? 2 : 1;
+            if (!types.StartsWith(update ? "si" : "s", StringComparison.Ordinal) || (types.Length - start) % 2 != 0)
+                return false;
+            for (int i = start; i < types.Length; i += 2) if (types[i] != 's') return false;
+            return true;
+        }
+    }
+
+    internal static bool NativeTableSignature(string wire, ReadOnlySpan<byte> parameters, byte result)
+    {
+        string[] parts = wire.Split('.');
+        if (parts.Length != 3 || parts[0] != "dt" || result == 0 || parts[2].Length != parameters.Length ||
+            NativeTableShape(parts[1], parts[2]) != result) return false;
+        for (int i = 0; i < parameters.Length; i++)
+            if (parameters[i] != (parts[2][i] == 'i' ? 1 : 2)) return false;
+        return true;
+    }
+
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
         if (b.Owner != 0 || b.Limit != 0 || sig.Id != b.SignatureId || sig.Role != 8) return false;
@@ -57,7 +99,7 @@ internal sealed class CompatDispatch
             return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm" or "host.stop_sound")
                 or (6, "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus");
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))
-            return MinorShift.Emuera.GameProc.ErbLoader.NativeTableSignature(name, sig.Parameters.AsSpan(), sig.Result);
+            return NativeTableSignature(name, sig.Parameters.AsSpan(), sig.Result);
         if (b is { Mode: 4, Permission: 4 })
             return name switch {
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,

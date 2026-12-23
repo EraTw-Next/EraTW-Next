@@ -2,7 +2,7 @@
 from pathlib import Path
 import unittest
 
-from tools.n01.kojo_action_hooks import HookError, HookRegistry
+from tools.n01.kojo_action_hooks import ACTION_HOOKS, HookError, HookRegistry
 from tools.n01.kojo_core import Binding, I64, TEXT, VOID
 from tools.n01.kojo_scope import Actor, Route, Scope, ScopeError
 
@@ -61,3 +61,30 @@ class HookTest(unittest.TestCase):
         hooks.register('wait', grant)
         self.assertEqual(hooks.validate_call('wait', 'host.wait_options', (I64, TEXT), VOID,
                                              mode=6, owner=0, limit=0), grant)
+
+    def test_action_hooks_cover_the_four_void_public_events(self):
+        hooks = HookRegistry()
+        for name, grant in ACTION_HOOKS.items():
+            hooks.register('action', grant)
+            self.assertEqual(hooks.validate_call('action', name, (), VOID,
+                                                 mode=5, owner=0, scope=4, limit=0), grant)
+
+    def test_action_hook_rejects_unknown_and_duplicate_registration(self):
+        hooks = HookRegistry()
+        with self.assertRaisesRegex(HookError, '^HOOK_UNKNOWN$'):
+            hooks.register('action', ACTION_HOOKS['BEFORETRAIN']._replace(name='UNKNOWN'))
+        hooks.register('action', ACTION_HOOKS['BEFORETRAIN'])
+        with self.assertRaisesRegex(HookError, '^HOOK_DUPLICATE$'):
+            hooks.register('action', ACTION_HOOKS['BEFORETRAIN']._replace(id=5))
+
+    def test_action_hook_rejects_signature_owner_scope_and_limit_overreach(self):
+        grant = ACTION_HOOKS['EVENTCOMEND']
+        for field, value, code in (
+                ('parameters', (I64,), 'HOOK_SIGNATURE'),
+                ('owner', 1, 'HOOK_OWNER'),
+                ('scope', 1, 'HOOK_OWNER'),
+                ('limit', 1, 'HOOK_LIMIT')):
+            with self.subTest(field=field):
+                hooks = HookRegistry()
+                with self.assertRaisesRegex(HookError, '^' + code + '$'):
+                    hooks.register('action', grant._replace(**{field: value}))
