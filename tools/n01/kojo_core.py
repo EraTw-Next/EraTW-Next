@@ -1,0 +1,613 @@
+"""Closed, typed W2 IR. Only compiler operands enter here; nothing is evaluated."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, NamedTuple
+
+from .compiler import CaseTest, Inclusive, Op, Span, Unit, _returns_on_all_branches
+from .symbols import canonical_key
+from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Expr, Format,
+                    Index, Literal, Method, Slot, Store, TextChoice, TextStore, is_text)
+from .transfer_rules import LOOP_PAIRS
+
+
+class CoreLoweringError(ValueError):
+    def __init__(self, detail: str, code: str = 'SPEC_CONFLICT'):
+        self.code = code
+        super().__init__(f'{code}: {detail}')
+
+
+VOID, I64, TEXT, BOOL = range(4)
+
+
+class NodeRef(NamedTuple):
+    block: int
+    node: int
+
+
+class Binding(NamedTuple):
+    """Resolved host grant, supplied by the caller, never inferred from an operand."""
+    id: int
+    access: str
+    name: str
+    parameters: tuple[int, ...]
+    result: int
+    mode: int
+    permission: int
+
+
+class Entry(NamedTuple):
+    flags: int
+    signature_id: int
+    local_types: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CoreExpr:
+    tag: int
+    value: int | str | bool | NodeRef | None
+    args: tuple[CoreExpr, ...]
+    type: int
+
+
+class Segment(NamedTuple):
+    tag: int
+    value: str | CoreExpr | int
+    format: int = 0
+
+
+class Say(NamedTuple):
+    template: tuple[Segment, ...]
+    style: int
+    output_flags: int
+    next: NodeRef
+
+
+class Branch(NamedTuple):
+    arms: tuple[tuple[CoreExpr, NodeRef], ...]
+    otherwise: NodeRef
+
+
+class Pool(NamedTuple):
+    draw_site: int
+    groups: tuple[tuple[int, NodeRef], ...]
+
+
+class Option(NamedTuple):
+    id: int
+    value: CoreExpr
+    label: tuple[Segment, ...]
+    target: NodeRef
+
+
+class Interact(NamedTuple):
+    wait_id: int
+    kind: int
+    timing: int
+    prompt: tuple[Segment, ...]
+    deadline: CoreExpr
+    default_value: CoreExpr
+    options: tuple[Option, ...]
+    accepted: NodeRef
+    retry: NodeRef | None
+    expired: NodeRef | None
+    refresh: NodeRef | None
+
+
+class Effect(NamedTuple):
+    capability: int
+    args: tuple[CoreExpr, ...]
+    destination: int
+    next: NodeRef
+
+
+class Return(NamedTuple):
+    kind: int
+    value: CoreExpr
+    disposition: int = 255
+
+
+class CoreCall(NamedTuple):
+    target: NodeRef
+    args: tuple[CoreExpr, ...]
+    destination: int
+    next: NodeRef
+
+
+@dataclass(frozen=True, slots=True)
+class CoreNode:
+    tag: int
+    sources: tuple[Span, ...]
+    entry: Entry | None
+    value: Say | Branch | Pool | Interact | Effect | Return | CoreCall
+
+    @property
+    def kind(self):
+        return ('say', 'branch', 'pool', 'interact', 'effect', 'return', 'call')[self.tag - 1]
+
+
+@dataclass(frozen=True, slots=True)
+class CoreProgram:
+    nodes: tuple[CoreNode, ...]
+    entry: int
+    source_name: str
+    block: int
+    parameters: tuple[int, ...]
+    result: int
+
+    def node(self, number: int) -> CoreNode:
+        if not 1 <= number <= len(self.nodes):
+            raise CoreLoweringError(f'node out of range: {number}', 'PACK_DECODE')
+        return self.nodes[number - 1]
+
+
+_BINARY = {'+': 1, '-': 2, '*': 3, '/': 4, '%': 5, '==': 6, '!=': 7, '<': 8,
+           '<=': 9, '>': 10, '>=': 11, '&&': 12, '||': 13, '&': 17, '|': 18,
+           '^': 19, '<<': 21, '>>': 22}
+_UNARY = {'!': 14, '-': 15, '~': 20}
+_FRAME = {'ARG', 'ARGS', 'LOCAL', 'LOCALS'}
+_RETURNS = {'return', 'return-method', 'return-text-method', 'fallthrough'}
+_VOID = CoreExpr(0, None, (), VOID)
+_ZERO = CoreExpr(1, 0, (), I64)
+
+
+def _check(ok, message):
+    if not ok:
+        raise CoreLoweringError(message)
+
+
+def _condition(value):
+    if value.type == BOOL:
+        return value
+    _check(value.type == I64, 'non-numeric guard')
+    return CoreExpr(6, 7, (value, _ZERO), BOOL)
+
+
+def _operator(name, args):
+    if name == '?:':
+        _check(len(args) == 3 and args[1].type == args[2].type != VOID, 'choice types')
+        return CoreExpr(6, 16, (_condition(args[0]), *args[1:]), args[1].type)
+    if len(args) == 1 and name == '+' and args[0].type == I64:
+        return args[0]
+    op = (_UNARY if len(args) == 1 else _BINARY).get(name)
+    _check(op and len(args) in (1, 2), f'operator {name}/{len(args)}')
+    if op in (12, 13, 14):
+        return CoreExpr(6, op, tuple(map(_condition, args)), BOOL)
+    if op in (6, 7):
+        _check(args[0].type == args[1].type != VOID, 'comparison types')
+        return CoreExpr(6, op, args, BOOL)
+    if op == 1 and args[0].type == args[1].type == TEXT:
+        return CoreExpr(6, 23, args, TEXT)
+    _check(all(a.type == I64 for a in args), f'integer operator {name}')
+    return CoreExpr(6, op, args, BOOL if 8 <= op <= 11 else I64)
+
+
+def _bindings(grants):
+    result, ids = {}, set()
+    for b in grants:
+        key = b.access, b.name
+        _check(0 < b.id <= 0xffffffff and b.id not in ids and key not in result and
+               b.mode in range(1, 8) and b.permission in range(8) and b.result in range(4) and
+               all(t in (I64, TEXT, BOOL) for t in b.parameters), f'invalid/duplicate binding {key}')
+        result[key] = b
+        ids.add(b.id)
+    return result
+
+
+class _Target(NamedTuple):
+    unit: Unit
+    block: int
+    signature: int
+    parameters: tuple[int, ...]
+    result: int
+
+
+class _Body:
+    def __init__(self, targets, grants, unit=None):
+        self.targets = targets
+        self.grants = grants
+        self.pure = unit is not None and unit.method is not None
+        self.slots = {}
+        self.types = []
+        # Static #DIM cells are host-owned. An unqualified grant for a bank of
+        # the same spelling must never authorize access to a private declaration.
+        self.private = {}
+        if unit is not None:
+            for d in unit.private:
+                _check(getattr(d, 'dynamic', True) is False and d.name not in _FRAME,
+                       'dynamic or borrowed private storage')
+                self.private[d.name] = f'{unit.name}::{d.name}'
+
+    def local(self, cell):
+        _check(cell.bank in _FRAME and len(cell.indices) == 1 and type(cell.indices[0]) is int
+               and cell.indices[0] >= 0, 'frame slot must be fixed and by value')
+        if cell not in self.slots:
+            self.types.append(TEXT if is_text(cell) else I64)
+            self.slots[cell] = len(self.types)
+        n = self.slots[cell]
+        return CoreExpr(5, n, (), self.types[n - 1])
+
+    def host(self, access, name, args, result):
+        if access in ('read', 'write'):
+            name = self.private.get(name, name)
+        b = self.grants.get((access, name))
+        modes, permission = {'read': ((1,), 1), 'pure': ((1,), 4), 'write': ((2, 3), 2),
+                             'effect': ((4, 6), 4)}[access]
+        if b is None or b.mode not in modes or not b.permission & permission:
+            raise CoreLoweringError(f'{access} {name}', 'CAPABILITY_DENIED')
+        _check(b.parameters == tuple(a.type for a in args) and b.result == result,
+               f'host signature {name}')
+        return b.id
+
+    def axes(self, cell):
+        # A bare axis such as MARK:ARG:column means a live ARG:0 read, not text.
+        axes = tuple(self.expr(Slot(v, (0,)) if isinstance(v, str) else
+                               v.value if isinstance(v, Index) else v) for v in cell.indices)
+        _check(all(v.type == I64 for v in axes), 'index type')
+        return axes
+
+    def call(self, call, *, expression=False, exact=None):
+        _check(isinstance(call, (Call, Method)), 'dynamic call')
+        target = self.targets.get(call.name.casefold())
+        _check(target is not None and (exact is None or exact == target.unit.source_name),
+               f'unknown or ambiguous core target {call.name}')
+        if self.pure or expression or isinstance(call, Method):
+            _check(target.unit.method is not None, f'impure target {call.name}')
+        if isinstance(call, Method):
+            _check(target.result == (TEXT if is_text(call) else I64), 'method return type')
+        _check(len(call.args) <= len(target.parameters), 'call arity')
+        args = []
+        for i, param in enumerate(target.unit.params):
+            actual = call.args[i] if i < len(call.args) else None
+            args.append(self.expr(param.default if actual is None else actual))
+        _check(tuple(a.type for a in args) == target.parameters, 'call signature')
+        return NodeRef(target.block, 1), tuple(args), target.result
+
+    def expr(self, value):
+        if value is None:
+            return _VOID
+        if type(value) is bool:
+            return CoreExpr(3, value, (), BOOL)
+        if type(value) is int:
+            _check(-(1 << 63) <= value < 1 << 63, 'i64 literal')
+            return CoreExpr(1, value, (), I64)
+        if isinstance(value, Literal):
+            value = value.text
+        if isinstance(value, str):
+            value.encode('utf-8', 'strict')
+            return CoreExpr(2, value, (), TEXT)
+        if isinstance(value, Slot):
+            if value.bank in _FRAME:
+                return self.local(value)
+            _check(value.bank != 'RAND', 'random read')
+            args = self.axes(value)
+            result = TEXT if is_text(value) else I64
+            return CoreExpr(4, self.host('read', value.bank, args, result), args, result)
+        if isinstance(value, Expr):
+            return _operator(value.op, tuple(map(self.expr, value.args)))
+        if isinstance(value, (Choice, TextChoice, ConditionalText)):
+            return _operator('?:', tuple(map(self.expr, (value.test, value.yes, value.no))))
+        if isinstance(value, Format):
+            result = self.expr('')
+            for item in value.fragments:
+                result = _operator('+', (result, self.expr(item)))
+            return result
+        if isinstance(value, Method):
+            ref, args, result = self.call(value, expression=True)
+            return CoreExpr(8, ref, args, result)
+        if isinstance(value, Builtin):
+            _check(value.name not in ('RAND', 'RANDDATA', 'RANDRANGE'), 'random builtin')
+            args = tuple(map(self.expr, value.args))
+            result = TEXT if is_text(value) else I64
+            return CoreExpr(7, self.host('pure', value.name, args, result), args, result)
+        raise CoreLoweringError(f'unsupported expression {type(value).__name__}')
+
+    def template(self, value):
+        if value is None:
+            return ()
+        items = value.fragments if isinstance(value, Format) else (value,)
+        parts = []
+        for item in items:
+            expr = self.expr(item)
+            _check(expr.type != VOID, 'void template segment')
+            parts.append(Segment(1, expr.value) if expr.tag == 2 else Segment(2, expr))
+        return tuple(parts)
+
+    def store(self, store, next_ref):
+        _check(isinstance(store, (Store, TextStore)), 'invalid store')
+        dest = store.dest
+        operator = store.operator if isinstance(store, Store) else '='
+        rhs = self.expr(store.value)
+        if dest.bank in _FRAME:
+            local = self.local(dest)
+            if operator != '=':
+                _check(operator.endswith('='), 'unknown update')
+                rhs = _operator(operator[:-1], (local, rhs))
+            _check(local.type == rhs.type, 'assignment type')
+            return Effect(0, (rhs,), local.value, next_ref)
+        _check(not self.pure and operator == '=' and rhs.type == (TEXT if is_text(dest) else I64),
+               'impure or unsupported host assignment')
+        args = (*self.axes(dest), rhs)
+        return Effect(self.host('write', dest.bank, args, VOID), args, 0, next_ref)
+
+
+def lower_expr(value, *, bindings=()) -> CoreExpr:
+    return _Body({}, _bindings(bindings)).expr(value)
+
+
+_IF = {'if', 'if-flag', 'elseif'}
+_MARKERS = {'else', 'end', 'default', 'end-select', 'do', 'local-label', 'local-point'}
+_LABELS = {'local-label', 'local-point'}
+_OUTPUT = {'text', 'format', 'plain-text', 'plain-format', 'line', 'sif-line', 'newline'}
+_POOLS = {'data-groups', 'data-groups-line', 'data-groups-wait'}
+_WAIT = {'wait': 1, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
+         'timed-one-text': 4, 'timed-input': 3, 'timed-wait': 1, 'wait-any-key': 1, 'force-wait': 1}
+
+
+def _flow(ops):
+    """One-based operation positions. Fallthrough skips sibling arms, unlike a false guard."""
+    stack, labels, jumps, alternate, selectors = [], {}, {}, {}, {}
+    for i, op in enumerate(ops, 1):
+        k = op.kind
+        if k in _LABELS:
+            key = canonical_key(op.value)
+            _check(key not in labels, 'duplicate label')
+            labels[key] = i
+        elif k in ('if', 'if-flag', 'select') or k in LOOP_PAIRS.values():
+            stack.append((k, i, []))
+        elif k in ('elseif', 'else', 'case', 'default'):
+            allowed = ('select',) if k in ('case', 'default') else ('if', 'if-flag')
+            _check(stack and stack[-1][0] in allowed, f'unmatched {k}')
+            _, first, arms = stack[-1]
+            _check(not arms or ops[arms[-1]-1].kind not in ('else', 'default'), 'arm after fallback')
+            arms.append(i)
+            if k == 'case':
+                selectors[i] = first
+        elif k in ('end', 'end-select'):
+            _check(stack and stack[-1][0] in (('select',) if k == 'end-select' else ('if', 'if-flag')),
+                   f'unmatched {k}')
+            _, first, arms = stack.pop()
+            for prev, following in zip([first, *arms], [*arms, i]):
+                alternate[prev] = following
+                if following != i:
+                    jumps[following] = i + 1
+        elif k in ('break', 'continue'):
+            loop = next((s for s in reversed(stack) if s[0] in LOOP_PAIRS.values()), None)
+            _check(loop and loop[0] == op.value, f'unbound {k}')
+            loop[2].append(i)
+        elif k in LOOP_PAIRS:
+            _check(stack and stack[-1][0] == LOOP_PAIRS[k], f'unmatched {k}')
+            _, first, exits = stack.pop()
+            alternate[first] = i + 1
+            alternate[i] = first
+            for site in exits:
+                if k in ('next', 'rend'):
+                    alternate[site] = first  # BREAK also advances this counter once.
+                else:
+                    alternate[site] = i + 1 if ops[site-1].kind == 'break' else first if k == 'wend' else i
+    _check(not stack, 'unclosed control flow')
+    return labels, jumps, alternate, selectors
+
+
+def _compile(target, targets, grants):
+    from .wait_intent import identify_waits
+
+    unit, block, signature, params, result = target
+    body = _Body(targets, grants, unit)
+    for n, p in enumerate(unit.params, 1):
+        _check(p.default is not None and body.local(p.dest).value == n, 'non-value or duplicate parameter')
+    ops = unit.ops
+    # Native lower() emits a structural tail even for an exhaustive RETURNF tree.
+    if (unit.method and len(ops) > 1 and ops[-1].kind in _RETURNS and ops[-1].at == ops[-2].at
+            and _returns_on_all_branches(list(ops[:-1]))):
+        ops = ops[:-1]
+    labels, jumps, alternate, selectors = _flow(ops)
+    waits = {w.operation_index: w for w in identify_waits(ops)}
+    numbers, buttons = {}, {}
+    count = 0
+    for i, op in enumerate(ops, 1):
+        if op.kind in _MARKERS:
+            continue
+        if op.kind == 'button':
+            _check(isinstance(op.value, Button), 'untyped button')
+            continue
+        if i > 1 and ops[i-2].kind == 'button':
+            _check(op.kind in ('input-int', 'input-text', 'timed-int', 'timed-text'), 'unbound buttons')
+            start = i - 1
+            while start > 1 and ops[start-2].kind == 'button':
+                start -= 1
+            buttons[i] = ops[start-1:i-1]
+        numbers[i] = count + 1
+        count += 1
+        if op.kind in ('for', 'repeat'):
+            _check(isinstance(op.value, Counted) and type(op.value.step) is int and op.value.step != 0,
+                   'unproven loop stride')
+            count += 2  # counter initialization, saved upper bound, test
+        if op.kind in _POOLS:
+            _check(isinstance(op.value, DataGroups) and op.value.dest is None and op.value.groups
+                   and all(op.value.groups), 'empty or storing pool')
+            count += sum(map(len, op.value.groups)) + int(op.kind == 'data-groups-wait')
+    _check(sum(map(len, buttons.values())) == sum(o.kind == 'button' for o in ops), 'unbound button')
+
+    fallthrough = False
+
+    def ref(i, *, direct=False):
+        nonlocal fallthrough
+        _check(type(i) is int and 0 < i <= len(ops) + 1, f'invalid target {i}')
+        while i <= len(ops):
+            if not direct and i in jumps:
+                i = jumps[i]
+            elif i in numbers:
+                return NodeRef(block, numbers[i])
+            else:
+                i += 1
+            direct = False
+        if result == VOID:
+            fallthrough = True
+            return NodeRef(block, count + 1)
+        raise CoreLoweringError(f'missing successor in {unit.name}')
+
+    def false_edge(i):
+        arm = alternate[i]
+        return ref(arm, direct=True) if ops[arm-1].kind in ('elseif', 'case') else ref(arm + 1)
+
+    nodes, selected = [], {}
+    for i, number in numbers.items():
+        op = ops[i-1]
+        k, v = op.kind, op.value
+        if body.pure:
+            _check(k in _IF | _RETURNS | {'store', 'text-store', 'string-store', 'call-method', 'select', 'case',
+                   'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break',
+                   'for', 'next'}, f'impure {k}')
+        sources = (*[b.at for b in buttons.get(i, ())], op.at)
+
+        def emit(tag, value):
+            nodes.append(CoreNode(tag, sources, None, value))
+
+        if k in _IF:
+            test = body.expr(Slot('FLAG', (v,)) if k == 'if-flag' else v)
+            emit(2, Branch(((_condition(test), ref(i+1)),), false_edge(i)))
+        elif k == 'select':
+            expr = body.expr(v)
+            _check(expr.type != VOID and alternate[i] == i+1, 'invalid selection')
+            body.types.append(expr.type)
+            selected[i] = CoreExpr(5, len(body.types), (), expr.type)
+            emit(5, Effect(0, (expr,), len(body.types), false_edge(i)))
+        elif k == 'case':
+            cell = selected[selectors[i]]
+            arms = []
+            for item in v:
+                if isinstance(item, CaseTest):
+                    test = _operator(item.operator, (cell, body.expr(item.value)))
+                elif isinstance(item, Inclusive):
+                    test = _operator('&&', (_operator('>=', (cell, body.expr(item.low))),
+                                           _operator('<=', (cell, body.expr(item.high)))))
+                else:
+                    test = _operator('==', (cell, body.expr(item)))
+                arms.append((test, ref(i+1)))
+            _check(arms, 'empty case')
+            emit(2, Branch(tuple(arms), false_edge(i)))
+        elif k in ('local-edge', 'local-goto'):
+            emit(2, Branch((), ref(labels.get(canonical_key(v)))))
+        elif k in ('for', 'repeat'):
+            # Set the counter first, then sample the bound once, even on re-entry.
+            emit(5, body.store(Store(v.counter, v.start), NodeRef(block, number+1)))
+            limit = body.expr(v.limit)
+            _check(limit.type == I64, 'counter bound')
+            body.types.append(I64)
+            saved = CoreExpr(5, len(body.types), (), I64)
+            emit(5, Effect(0, (limit,), saved.value, NodeRef(block, number+2)))
+            test = _operator('<' if v.step > 0 else '>', (body.expr(v.counter), saved))
+            emit(2, Branch(((test, ref(i+1)),), ref(alternate[i])))
+        elif k in ('next', 'rend') or k in ('break', 'continue') and v in ('for', 'repeat'):
+            head = alternate[i]
+            loop = ops[head-1].value
+            dest = ref(alternate[head]) if k == 'break' else NodeRef(block, numbers[head]+2)
+            increment = Expr('+', (loop.counter, loop.step))
+            emit(5, body.store(Store(loop.counter, increment), dest))
+        elif k in ('continue', 'break', 'wend'):
+            emit(2, Branch((), ref(alternate[i])))
+        elif k in ('while', 'loop'):
+            yes, no = (ref(i+1), ref(alternate[i])) if k == 'while' else (ref(alternate[i]), ref(i+1))
+            emit(2, Branch(((_condition(body.expr(v)), yes),), no))
+        elif k in ('store', 'string-store', 'text-store'):
+            emit(5, body.store(v, ref(i+1)))
+        elif k in _RETURNS:
+            expr = body.expr(None if k == 'fallthrough' else v)
+            _check(expr.type == result and (k.endswith('-method') == body.pure), 'return signature')
+            emit(6, Return(3 if body.pure else result, expr))
+        elif k in ('call', 'call-method', 'trycall'):
+            dest, args, _ = body.call(v, exact=op.exact_target)
+            emit(7, CoreCall(dest, args, 0, ref(i+1)))
+        elif k in _OUTPUT:
+            flags = 5 if k in ('line', 'sif-line', 'newline') else 2
+            emit(1, Say(body.template(v), 0, flags, ref(i+1)))
+        elif k in _POOLS:
+            lines = []
+            groups = []
+            after_group = (NodeRef(block, number + 1 + sum(map(len, v.groups)))
+                           if k == 'data-groups-wait' else ref(i+1))
+            for group_id, group in enumerate(v.groups, 1):
+                groups.append((group_id, NodeRef(block, number + 1 + len(lines))))
+                for j, line in enumerate(group):
+                    last = j == len(group)-1
+                    flags = 2 if last and k == 'data-groups' else 5
+                    next_ref = after_group if last else NodeRef(block, number + 2 + len(lines))
+                    lines.append(Say(body.template(line), 0, flags, next_ref))
+            emit(3, Pool(i, tuple(groups)))
+            for line in lines:
+                emit(1, line)
+            if k == 'data-groups-wait':
+                emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
+        elif k in _WAIT:
+            intent = waits.get(i)
+            _check(intent and intent.timing in range(4), 'missing wait intent')
+            # No input flag, timeout caption or wait variant may disappear into a
+            # plain wait. Reject variants whose extra semantics have no v1 field.
+            if k.startswith('timed-'):
+                _check(len(v) == 2 and k != 'timed-one-text' and (k != 'timed-wait' or v[1] == 0),
+                       f'unsupported timed options: {k}')
+            accepted = ref(intent.accepted if intent.accepted is not None else len(ops)+1)
+            retry = ref(intent.retry) if intent.retry is not None else None
+            expired = (accepted if intent.expired is None and intent.accepted is None else
+                       ref(intent.expired)) if intent.timing & 1 else None
+            refresh = ref(intent.refresh) if intent.timing & 2 else None
+            deadline = body.expr(intent.refresh_delay if intent.timing == 2 else intent.deadline)
+            fallback = body.expr(intent.default_value)
+            _check((deadline.type == I64 if intent.timing & 1 else deadline.type == VOID or
+                    intent.timing == 2 and deadline.type == I64) and not (deadline.tag == 1 and deadline.value < 0),
+                   'deadline type')
+            kind = _WAIT[k]
+            required = {1: VOID, 3: I64, 4: TEXT}[kind]
+            _check(fallback.type == required or not intent.timing & 1 and fallback.type == VOID, 'wait default')
+            options = tuple(Option(j, body.expr(b.value.value), body.template(b.value.text), accepted)
+                            for j, b in enumerate(buttons.get(i, ()), 1))
+            if options:
+                _check(all(o.value.type == required for o in options), 'button value type')
+                retry = retry or NodeRef(block, number)
+            emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,
+                             options, accepted, retry, expired, refresh))
+        elif k in ('foreground', 'background', 'font-style', 'redraw', 'clear-lines', 'get-time'):
+            args = () if v is None else tuple(map(body.expr, v)) if type(v) is tuple else (body.expr(v),)
+            emit(5, Effect(body.host('effect', k, args, VOID), args, 0, ref(i+1)))
+        else:
+            raise CoreLoweringError(f'{unit.name}:{op.at.line}: {k}')
+    _check(nodes and len(nodes) == count, 'empty or invalid node layout')
+    if fallthrough:
+        nodes.append(CoreNode(6, (ops[-1].at,), None, Return(VOID, _VOID)))
+    entry = Entry(3 if body.pure else 1, signature, tuple(body.types))
+    first = nodes[0]
+    nodes[0] = CoreNode(first.tag, first.sources, entry, first.value)
+    return CoreProgram(tuple(nodes), 1, unit.source_name or unit.name, block, params, result)
+
+
+def lower_units(units: Iterable[Unit], *, bindings=()) -> tuple[CoreProgram, ...]:
+    """Resolve every entry before lowering; reject the whole graph on any impure cycle member."""
+    grants = _bindings(bindings)
+    targets, signatures = {}, {}
+    for block, unit in enumerate(units, 1):
+        if unit.issues:
+            issue = unit.issues[0]
+            raise CoreLoweringError(f'{unit.name}:{issue.at.line}: {issue.code}')
+        _check(unit.ops and not unit.adapted_return and unit.name not in targets, f'incomplete/duplicate {unit.name}')
+        params = tuple(TEXT if is_text(p.dest) else I64 for p in unit.params)
+        result = TEXT if unit.returns == 'str' else I64 if unit.method or any(
+            o.kind == 'return' for o in unit.ops) else VOID
+        signature = signatures.setdefault((params, result), len(signatures) + 1)
+        targets[unit.name] = _Target(unit, block, signature, params, result)
+    _check(targets, 'empty core package')
+    return tuple(_compile(t, targets, grants) for t in targets.values())
+
+
+def lower_unit(unit: Unit, *, bindings=()) -> CoreProgram:
+    return lower_units((unit,), bindings=bindings)[0]
+
+
+def lower_ops(ops: Iterable[Op], *, source_name: str = '', bindings=()) -> CoreProgram:
+    source = tuple(ops)
+    _check(source, 'empty operation stream')
+    methods = {o.kind for o in source if o.kind in ('return-method', 'return-text-method')}
+    _check(len(methods) <= 1, 'method return conflict')
+    result = ('str' if 'return-text-method' in methods else 'int') if methods else None
+    return lower_unit(Unit(source_name, source[0].at, source, (), method=source[0].at if methods else None,
+                           returns=result), bindings=bindings)

@@ -1,4 +1,4 @@
-"""Compile one closed source tree to the internal N01 native wire format."""
+"""Compile one closed source tree to ETWKJ001, with no legacy runtime fallback."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,10 @@ from pathlib import Path
 import sys
 from tempfile import NamedTemporaryFile
 
-from .batch import Build, Profile, Session, same_body
+from .batch import Build, Profile, same_body
+from .binary_pack import encode_build, runtime_tables
+from .binary_verify import verify_package
+from tools.authoring.validation import inspect_tree
 from .equivalence import equal_ir
 from .compiler import COMPILER, IR_VERSION, SYSTEM_VARIABLES, BitWrite, Inclusive, PrivateMatrix, PrivateRef, Span
 from .review import input_id
@@ -77,9 +80,16 @@ def _encode(value, targets: dict[str, tuple[int, str]], location: str, depth: in
 
 
 def compile_pack(root: Path, *, drafts: bool = False, profile: Profile = Profile(),
-                 method_source: str | tuple[str, ...] | None = None) -> bytes:
-    build = Session().build(root, profile, drafts=drafts, native=True, method_source=method_source)
-    return _pack(build)
+                 method_source: str | tuple[str, ...] | None = None, routes=(), grants=()) -> bytes:
+    build, report = inspect_tree(root, profile=profile, drafts=drafts, method_source=method_source)
+    _require_valid(report)
+    return _pack(build, routes=routes, grants=grants)
+
+
+def _require_valid(report):
+    if report['status'] != 'passed':
+        raise ValueError('; '.join(f"{d['path']}:{d['line']}: {d['code']} ({d['message']})"
+                                   for d in report['diagnostics']))
 
 
 @dataclass(frozen=True)
@@ -104,7 +114,8 @@ def compile_pack_with_receipt(root: Path, *, method_source: str | tuple[str, ...
     if method_source is None:
         raise ValueError('explicit method source required for a selection receipt')
     profile = Profile.native_rules()
-    build = Session().build(root, profile, native=True, method_source=method_source)
+    build, report = inspect_tree(root, profile=profile, method_source=method_source)
+    _require_valid(report)
     data = _pack(build)
     return data, PackReceipt(input_id(build.manifest), build.profile.variants, build.compiler,
                              build.ir_version, sha256(data).hexdigest())
@@ -131,7 +142,7 @@ def _anchor_projected_spans(unit, path):
                    private=tuple(anchor(decl) for decl in unit.private))
 
 
-def _pack(build: Build) -> bytes:
+def _preflight(build: Build):
     profile = build.profile
     build.check_inert()
     # Match launch._check_tables for the native-rules profile. Chara is the only
@@ -247,6 +258,36 @@ def _pack(build: Build) -> bytes:
         raise ValueError('incomplete method origins')
     if 'system_title' not in targets:
         raise ValueError('one SYSTEM_TITLE is required for a native pack')
+    engine_order = None
+    if profile.load_order != 'unknown':
+        if not build.engine_order:
+            raise ValueError('missing engine order')
+        scripts = {source.path for source in build.manifest if source.kind in ('erb', 'story')}
+        if (len(build.engine_order) != len(set(build.engine_order))
+                or set(build.engine_order) != scripts):
+            raise ValueError('invalid engine order')
+        by_path = {source.path: index for index, source in enumerate(build.manifest)}
+        try:
+            files = [by_path[path] for path in build.engine_order]
+        except KeyError:
+            raise ValueError('invalid engine order') from None
+        engine_order = {'sorted': profile.load_order == 'emuera-sorted-v1', 'files': files}
+    if placeholders or ordered_winners:
+        raise ValueError('SPEC_CONFLICT: explicit duplicate/placeholder routing required')
+    return ordered, targets, origins, placeholders, engine_order
+
+
+def _pack(build: Build, *, routes=(), grants=()) -> bytes:
+    ordered, _, origins, _, _ = _preflight(build)
+    grants = tuple(sorted(grants, key=lambda b: b.id))
+    data = encode_build(build, ordered, origins, routes=routes, grants=grants)
+    verify_package(data, tables=runtime_tables(build), grants=grants)
+    return data
+
+
+def _rule_proof(build: Build) -> dict:
+    """Offline declaration/edit proof only. Never serialized or fed into the binary encoder."""
+    ordered, targets, origins, placeholders, engine_order = _preflight(build)
     units = []
     for index, unit in ordered:
         path = build.manifest[index].path
@@ -309,23 +350,12 @@ def _pack(build: Build) -> bytes:
                           method=_encode(unit.method, targets, header), returns=unit.returns,
                           origins=origins[unit.name],
                           placeholders=placeholders.get(unit.name, []), ops=ops))
-    packet = dict(format='n01-native-1', compiler=build.compiler, ir=build.ir_version,
+    packet = dict(compiler=build.compiler, ir=build.ir_version,
                   sources=[asdict(s) for s in build.manifest], units=units,
                   shared=[d.wire() for d in build.symbols.shared.values()])
-    if profile.load_order != 'unknown':
-        if not build.engine_order:
-            raise ValueError('missing engine order')
-        scripts = {source.path for source in build.manifest if source.kind in ('erb', 'story')}
-        if (len(build.engine_order) != len(set(build.engine_order))
-                or set(build.engine_order) != scripts):
-            raise ValueError('invalid engine order')
-        by_path = {source.path: index for index, source in enumerate(build.manifest)}
-        try:
-            files = [by_path[path] for path in build.engine_order]
-        except KeyError:
-            raise ValueError('invalid engine order') from None
-        packet['engineOrder'] = {'sorted': profile.load_order == 'emuera-sorted-v1', 'files': files}
-    return json.dumps(packet, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    if engine_order is not None:
+        packet['engineOrder'] = engine_order
+    return packet
 
 
 def _publish(output: Path, data: bytes) -> None:
@@ -336,9 +366,44 @@ def _publish(output: Path, data: bytes) -> None:
     try:
         with out:
             out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if temp.read_bytes() != data:
+            raise ValueError('WRITE_CONFLICT: staged package changed')
         os.link(temp, output)
     finally:
         temp.unlink()
+
+
+def _full_gate():
+    """Preflight the independent W1 and D6 ledgers before opening the full source tree."""
+    import csv
+    import io
+    evidence = Path(os.environ.get('PA_OUT', 'D:/AI_studio/ERATW-NEXT-work/phase-a')) / 'W1'
+    inputs = Path(os.environ.get('INPUT_ROOT', 'D:/AI_studio/ERATW-NEXT-inputs/phase-a'))
+    with (evidence / 'sources.csv').open(encoding='utf-8-sig', newline='') as f:
+        rows = list(csv.DictReader(f))
+    with (evidence / 'missing.csv').open(encoding='utf-8-sig', newline='') as f:
+        missing = list(csv.DictReader(f))
+    raw = (inputs / '04-events-123.csv').read_bytes()
+    events = list(csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+    if (len(events) != 123 or sha256(raw).hexdigest() !=
+            '4f55e788454cac6aa65ca32b176b40e69f90ae5263bd14a0802d5bf1766fe5cf'):
+        raise ValueError('D6: event table drift')
+    if len(rows) != 2595 or len({r.get('function_id') for r in rows}) != 2595:
+        raise ValueError('W1: incomplete source ledger')
+    unresolved = [r for r in rows if r.get('status') in (None, '', 'OPEN') or
+                  r.get('source_sha256_verified') != 'True' or r.get('source_rows_verified') != 'True']
+    for r in unresolved + missing:
+        print(f"W1 non-executable {r['function_id']} {r['source_path']}:{r['first_line']}-{r['last_line']}", file=sys.stderr)
+    for r in events:
+        print(f"D6 pending {r['跳过CSV行']} {r['作者']} {r['入口']} {r['路径相对4.981']}:{r['首行']}-{r['末行']}",
+              file=sys.stderr)
+    if unresolved or missing:
+        raise ValueError(f'W1 unresolved={len(unresolved)} missing={len(missing)}; D6={len(events)}; '
+                         'full publication and size verdict blocked')
+    if events:
+        raise ValueError('SPEC_CONFLICT: D6 executable routes and their size increment are not proven')
 
 
 def main() -> int:
@@ -347,18 +412,28 @@ def main() -> int:
     parser.add_argument('output', type=Path)
     parser.add_argument('--drafts', action='store_true')
     parser.add_argument('--native-rules', action='store_true')
+    parser.add_argument('--full', action='store_true', help='Require complete W1 source and event coverage')
     parser.add_argument('--method-source', action='append', help='One exact relative ERB path per independent method pair (native import only)')
     args = parser.parse_args()
     try:
+        if args.full:
+            if args.drafts or not args.native_rules:
+                raise ValueError('--full requires --native-rules and the original tree')
+            _full_gate()
         method_source = tuple(args.method_source) if args.method_source else None
         if args.output.suffix.lower() in ('.story', '.erb', '.erh', '.csv', '.sav'):
             raise ValueError('output must not be a source or save file')
         profile = Profile.native_rules() if args.native_rules else Profile()
-        data = compile_pack(args.root, drafts=args.drafts, profile=profile, method_source=method_source)
+        build, report = inspect_tree(args.root, drafts=args.drafts, profile=profile, method_source=method_source)
+        _require_valid(report)
+        data = _pack(build)
         _publish(args.output, data)
+        if args.output.read_bytes() != data:
+            raise ValueError('WRITE_CONFLICT: package readback mismatch')
+        report.update(writes=True, build_ok=True)
+        print(json.dumps(report, ensure_ascii=True))
     except (ValueError, OSError, RecursionError) as exc:
-        message = 'invalid method selection or package' if args.method_source else str(exc)
-        print(f'N01: pack failed: {message}', file=sys.stderr)
+        print(f'N01: pack failed: {exc}', file=sys.stderr)
         return 2
     return 0
 

@@ -11,6 +11,78 @@ from tools.n01.kojo_delta import BASE, PERSONAL, run
 from tools.n01.pack import _pack
 
 
+def test_projection_failure(tmp_path, capsys):
+    from tools.n01 import kojo22_h as h, kojo_candidate
+    from tools.n01.symbols import PackageNames, Symbols
+    from tools.n01.terms import expression
+
+    # Exercise the real expression limit inside the private service projection.
+    for path in (h.MISC, h.a4._COMMON, h._DIALOG):
+        source = tmp_path / path
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text('; fixture\n', encoding='utf-8')
+    (tmp_path / h.a4._COMMON).write_text(
+        '; fixture\n@DAY_TO_DATE(ARG)\n#FUNCTION\nRETURNF ' + '+'.join(['1'] * 65) + '\n', encoding='utf-8')
+
+    def project_in(raw, *, folder, aliases, symbols):
+        expression(raw.decode().split('RETURNF ', 1)[1].strip(), symbols)
+        raise AssertionError('over-limit expression accepted')
+
+    trace = h.ProjectionTrace()
+    scope = Symbols(native=True, engine_ordered=True, macro_names=set())
+    assert not h.prepare(tmp_path, scope, PackageNames(), project_in, {}, {}, trace=trace)
+    assert trace.errors['v22h_day'] == dict(code='PROJECTION_FAILED', path=h.a4._COMMON,
+                                            line=2, cause='Unsupported: complexity')
+
+    old, new = tmp_path / 'old', tmp_path / 'new'
+    prefix = 'M_KOJO_EVENT_K7_'
+    bodies = {1: 'CALL ' + prefix + '2', 2: 'CALL ' + prefix + '1\nCALL ' + prefix + '3',
+              3: 'CALL MissingDependency', 4: 'TRYCALL OptionalMissing'}
+    for root, book in ((old, '【7】alpha'), (new, '007 Alex [Alex]/alpha')):
+        (root / 'CSV/Chara').mkdir(parents=True)
+        (root / 'CSV/Chara/Chara7 Alex.csv').write_text('番号,7\n名前,Alex\n', encoding='utf-8')
+        folder = root / BASE / PERSONAL / book
+        folder.mkdir(parents=True)
+        text = '@M_KOJO_K7\nRETURN 1\n'
+        for number, body in bodies.items():
+            text += f'@{prefix}{number}\n' + ('PRINTL prior\n' if root == old else body + '\nPRINTL current\n') + 'RETURN 1\n'
+        (folder / 'a.erb').write_text(text, encoding='utf-8')
+    (old / 'ERB/game.erb').write_text('@SYSTEM_TITLE\nTRYCALLFORM M_KOJO_K{ARG}\n'
+        'TRYCALLFORM M_KOJO%RESULTS%_EVENT_K{ARG}_{ARG:2}\nRETURN 0\n', encoding='utf-8')
+    delta = tmp_path / 'inventory'
+    run(old, new, delta)
+    session = KojoSession(old, new, json.loads((delta / 'inventory.json').read_bytes()), None, 1000000)
+    profile = replace(Profile.native_rules(), load_order='emuera-enumerated-v1')
+    build = session.build(old, profile, native=True)
+    units = {u['name']: u for u in json.loads(_pack(build))['units']}
+    assert all('prior' in str(units[prefix + str(i)]['ops']) for i in (1, 2, 3))
+    assert 'current' in str(units[prefix + '4']['ops'])
+    assert 'trycall' in [op['kind'] for op in units[prefix + '4']['ops']]
+    assert {name for _, _, name in session.optional_misses} == {'optionalmissing'}
+    failure, = [d for d in session.diagnostics if d['code'] == 'REQUIRED_DEPENDENCY']
+    assert failure['source']['first'] == text.splitlines().index('CALL MissingDependency') + 1
+    assert failure['source']['path'] == (folder / 'a.erb').relative_to(new).as_posix()
+    chain = [prefix.casefold() + str(i) for i in (1, 2, 3)] + ['missingdependency']
+    assert sorted(failure['via']) == [chain, chain[1:], chain[2:]]
+
+    capsys.readouterr()
+    rev = Path(__file__).resolve().parents[1] / '.local/kojo-4981-delta/bulk/rev23'
+    assert kojo_candidate.main(['--inspect', str(rev)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [result[k] for k in ('base', 'added', 'coverage', 'total', 'skips')] == [31215, 80, 31295, 31418, 123]
+    assert result['contract_ok'] is True and result['complete'] is False
+    assert result['publishable'] is False and result['missing'] is None
+
+    # Drive the presentation boundary with the very same historical result, without a window.
+    from types import SimpleNamespace
+    from integrations.kojo.pro03.editor import AuthorEditor
+    statuses = []
+    panel = SimpleNamespace(status=SimpleNamespace(set=statuses.append), show_diagnostics=lambda rows: None,
+                            output=None, put=lambda target, text: None)
+    AuthorEditor.present(panel, result, show_output=False)
+    assert '全部完成：False' in statuses[-1]
+
+
 class CandidateTest(unittest.TestCase):
     def test_native_delta_preserves_old_selector_and_rebinds_calls(self):
         self._example('')

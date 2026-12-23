@@ -1,4 +1,7 @@
-"""Synthetic frame checks for the real N01 acceptance driver. No game or private input."""
+"""N01 frame checks and the local-only W2 compiler/core integration fixture."""
+import json
+from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import Mock
 
@@ -70,3 +73,72 @@ class NativeBehaviorTests(unittest.TestCase):
         restored[-2]['Lines'].insert(0, 'PLANTED:1')
         with self.assertRaisesRegex(AssertionError, 'Replayed planting'):
             drive(restored, True)
+
+
+def test_core_execution():
+    from tools.n01.compiler import lower_core
+    from tools.n01.kojo_core import Binding, I64
+    from tools.n01.symbols import Symbols
+
+    root = Path(__file__).resolve().parents[1]
+    original = (root / 'eraTW4.981-261127-SHISHASOSEI-ref/ERB/口上・メッセージ関連/個人口上'
+                / '038 Koishi [こいし]/古明地恋_试制口上v0.053/自作/M_KOJO_K38_514_关系判定.ERB')
+    # Fixture vocabulary, not a second expression parser. Let normal CSV resolution
+    # replace all named axes before translating the bound column IDs for the probe.
+    symbols = Symbols(native=True, methods=frozenset({'关系_514'}), macro_names=set())
+    tables = {'MARK': ('反発刻印',), 'CFLAG': ('清い交際', '好感度', '信赖度'),
+              'TALENT': ('恋人',), 'ABL': ('欲望', '親密')}
+    grants = {}
+    for n, (bank, names) in enumerate(tables.items(), 1):
+        rows = ''.join(f'{index},{name}\n' for index, name in enumerate(names, 1))
+        symbols.table(f'CSV/{bank}.CSV', rows.encode('utf-8-sig'), strict=True)
+        grants[n] = Binding(n, 'read', bank, (I64, I64), I64, 1, 1)
+    columns = {(bank, d.number): name for (bank, name), d in symbols.names.items()}
+    program, = lower_core(original.read_bytes(), author=False, aliases={}, symbols=symbols,
+                          bindings=grants.values())
+    assert program.source_name == '关系_514' and program.parameters == (I64,) and program.result == I64
+    entry = program.node(program.entry).entry
+    assert entry.flags == 3 and entry.local_types == (I64,)
+
+    def operand(expr):
+        if expr.tag == 1:
+            return expr.value
+        if expr.tag == 5:
+            return ['local', expr.value]
+        if expr.tag == 4:
+            actor, column = expr.args
+            assert column.tag == 1
+            bank = grants[expr.value].name
+            return ['read', bank, operand(actor), columns.get((bank, column.value), str(column.value))]
+        assert expr.tag == 6
+        return [expr.value, *map(operand, expr.args)]
+
+    def edge(ref):
+        assert ref.block == program.block and 1 <= ref.node <= len(program.nodes)
+        return ref.node
+
+    nodes = []
+    for node in program.nodes:
+        value = node.value
+        if node.kind == 'branch':
+            (test, yes), = value.arms
+            nodes.append(dict(kind='branch', test=operand(test), yes=edge(yes), no=edge(value.otherwise)))
+        elif node.kind == 'effect':
+            assert value.capability == 0
+            rhs, = value.args
+            nodes.append(dict(kind='set', slot=value.destination, value=operand(rhs), next=edge(value.next)))
+        else:
+            assert node.kind == 'return' and value.kind == 3
+            nodes.append(dict(kind='return', value=operand(value.value)))
+
+    dotnet = root / '.local/win-wave1/sdk9/dotnet.exe'
+    probe = root / 'tests/kojo-core-tests/bin/Debug/net9.0/KojoCoreTests.dll'
+    for dating, expected in ((0, 116), (1, 117)):
+        # Missing keys fail at the actual host read. The trace also catches duplicate reads.
+        reads = {'MARK:38:反発刻印': 0, 'CFLAG:38:3100': 1, 'TALENT:38:恋人': 1,
+                 'CFLAG:38:清い交際': dating, 'ABL:38:欲望': 30}
+        payload = json.dumps(dict(nodes=nodes, entry=program.entry, reads=reads), ensure_ascii=False)
+        run = subprocess.run([str(dotnet) if dotnet.is_file() else 'dotnet', str(probe), '--probe'],
+                             input=payload.encode('utf-8'), capture_output=True, timeout=15)
+        assert run.returncode == 0, run.stderr.decode('utf-8', errors='replace')
+        assert json.loads(run.stdout) == {'result': expected, 'caller': 0, 'reads': list(reads)}

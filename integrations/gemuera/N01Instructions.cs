@@ -15,6 +15,82 @@ namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
+    private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts
+    {
+        private bool admitted;
+        private ulong invocation;
+        public ulong NextInvocationId() => checked(++invocation);
+        public int Draw(uint site, int count) => checked((int)GlobalStatic.VEvaluator.GetNextRand(count));
+
+        private static string Render(ReadOnlySpan<EraTW.Next.KojoCore.Rendered> parts)
+        {
+            var output = new System.Text.StringBuilder();
+            foreach (var part in parts)
+            {
+                if (part.Symbol != 0 || part.Tag is not (1 or 2))
+                    throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                if (part.Value.Kind == 2) output.Append(part.Value.Text);
+                else output.Append(part.Value.Scalar.ToString(CultureInfo.InvariantCulture));
+            }
+            return output.ToString();
+        }
+
+        public void Say(ReadOnlySpan<EraTW.Next.KojoCore.Rendered> text, uint style, byte flags)
+        {
+            if (style != 0) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            var output = GlobalStatic.Console;
+            output.Print(Render(text));
+            if ((flags & 1) != 0) output.NewLine();
+            else if ((flags & 4) != 0) output.PrintFlush(false);
+        }
+
+        public void Accept(in EraTW.Next.KojoCore.Answer answer)
+        {
+            if (answer.Value.Kind == 1) GlobalStatic.VEvaluator.RESULT = answer.Value.Scalar;
+            else if (answer.Value.Kind == 2) GlobalStatic.VEvaluator.RESULTS = answer.Value.Text;
+        }
+
+        internal void Rebind(EraTW.Next.KojoCore.PendingWait wait)
+        {
+            // W2 installs the restored screen and a new native request before this callback.
+            if (!GlobalStatic.Console.NextAccepts(GlobalStatic.Console.NextIdentity().RequestId))
+                throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
+        }
+
+        internal void Publish(EraTW.Next.KojoCore.Step step, EraTW.Next.KojoCore.PendingWait wait)
+        {
+            var output = GlobalStatic.Console;
+            if (step.State == 1 && wait != null)
+            {
+                if (!wait.Prompt.IsEmpty) output.Print(Render(wait.Prompt.AsSpan()));
+                foreach (var option in wait.Options) output.PrintButton(Render(option.Label.AsSpan()), (long)option.Id);
+                output.PrintFlush(false);
+                // Only the core clock may expire this request. Never arm an independent native timeout.
+                var input = new InputRequest { InputType = wait.Kind switch
+                {
+                    1 => InputType.EnterKey, 2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
+                    _ => throw new EraTW.Next.KojoCore.CoreException("PACK_DECODE")
+                } };
+                output.NextInstallCheckpointWait(input);
+                if (!output.NextAccepts(input.ID)) throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
+            }
+            else if (step.State != 2) throw new EraTW.Next.KojoCore.CoreException(step.Code);
+            if (!admitted)
+            {
+                using var receipt = new System.IO.FileStream(System.IO.Path.Combine(workspace, "admitted.identity"),
+                    System.IO.FileMode.CreateNew, System.IO.FileAccess.Write, System.IO.FileShare.None);
+                receipt.Write(System.Text.Encoding.ASCII.GetBytes(Wire));
+                receipt.Flush(true);
+                admitted = true;
+            }
+            if (step.State == 2)
+            {
+                output.PrintFlush(false);
+                Godot.Callable.From(NextWorkbench.ReturnBinary).CallDeferred();
+            }
+        }
+    }
+
     private static bool ReferenceMethod(FunctionLabelLine label) => label.Arg.Any(p => p.Identifier.IsReference);
 
     private VariableTerm ProcedureBorrow(J raw, VariableToken formal, bool method = false)
@@ -2256,57 +2332,6 @@ internal sealed partial class ErbLoader
         return new MethodDisplay(source);
     }
 
-    // These timer defaults only erase and repaint the legacy map. The
-    // illustrated map owns presentation, so it leaves the native choice open.
-    private static bool AtlasRepaintWait(J unit, J[] ops, int index, J timer)
-    {
-        (string cell, int repaint, int branchOffset, bool text) = Text(unit.GetProperty("name")) switch
-        {
-            "SET_MAINHOME" => ("FLUSHTIME", 99999, 4, false),
-            "引っ越し初期位置設定" => ("ANIMATERECOLOREDMAPS", 1234, 6, false),
-            "OTHERREGIONS" => ("ANIMATERECOLOREDMAPS", 1234, 23, false),
-            "COM604" => ("ANIMATERECOLOREDMAPS", 1234, 42, false),
-            "COM400" => ("FLUSHTIME", 0, 6, true),
-            _ => ("", 0, 0, false)
-        };
-        if (branchOffset == 0 || index + branchOffset + 4 >= ops.Length ||
-            !Godot.OS.GetCmdlineUserArgs().Contains("--next-scroll")) return false;
-        static bool Cell(J item, string name) => item.ValueKind == JsonValueKind.Object &&
-            item.TryGetProperty("bank", out var bank) && bank.ValueEquals(name) &&
-            item.TryGetProperty("indices", out var axes) && axes.ValueKind == JsonValueKind.Array &&
-            axes.GetArrayLength() == 1 && axes[0].ValueKind == JsonValueKind.Number && axes[0].TryGetInt32(out int axis) && axis == 0;
-        static bool NumberIs(J item, int expected) =>
-            item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out int number) && number == expected;
-        var args = timer.EnumerateArray().ToArray();
-        int branch = index + branchOffset;
-        var test = ops[branch].GetProperty("value");
-        var assignment = ops[branch + 1].GetProperty("value");
-        static bool LiteralIs(J item, string expected) => item.ValueKind == JsonValueKind.Object &&
-            item.TryGetProperty("type", out var type) && type.ValueEquals("Literal") &&
-            item.TryGetProperty("text", out var literal) && literal.ValueEquals(expected);
-        bool refreshCase = text
-            ? test.ValueKind == JsonValueKind.Array && ops[branch].GetProperty("kind").ValueEquals("case") &&
-                test.GetArrayLength() == 1 && LiteralIs(test[0], "UPDATE")
-            : test.ValueKind == JsonValueKind.Object && test.TryGetProperty("op", out var compare) && compare.ValueEquals("==") &&
-                test.TryGetProperty("args", out var condition) && condition.ValueKind == JsonValueKind.Array &&
-                condition.GetArrayLength() == 2 && Cell(condition[0], "RESULT") && NumberIs(condition[1], repaint);
-        return args.Length == 4 && Cell(args[0], cell) && (text ? LiteralIs(args[1], "UPDATE") : NumberIs(args[1], repaint)) &&
-            NumberIs(args[2], 0) &&
-            args[3].ValueKind == JsonValueKind.Object &&
-            args[3].TryGetProperty("text", out var timeout) && timeout.ValueEquals("") &&
-            refreshCase &&
-            ops[branch + 1].GetProperty("kind").ValueEquals("store") && assignment.ValueKind == JsonValueKind.Object &&
-            assignment.TryGetProperty("dest", out var dest) && Cell(dest, "PREV_REDRAW") &&
-            assignment.TryGetProperty("value", out var redraw) && redraw.ValueKind == JsonValueKind.Object &&
-            redraw.TryGetProperty("name", out var method) && method.ValueEquals("CURRENTREDRAW") &&
-            ops[branch + 2].GetProperty("kind").ValueEquals("redraw") && NumberIs(ops[branch + 2].GetProperty("value"), 0) &&
-            ops[branch + 3].GetProperty("kind").ValueEquals("clear-lines") &&
-            (text ? ops[branch + 4].GetProperty("kind").ValueEquals("break") &&
-                ops[branch + 4].GetProperty("value").ValueEquals("do")
-                : ops[branch + 4].GetProperty("kind").ValueEquals("local-edge") &&
-                    ops[branch + 4].GetProperty("value").ValueEquals("MAPANIMATION"));
-    }
-
     private void Assemble(J unit, FunctionLabelLine label, bool engineOrder)
     {
         int src = unit.GetProperty("source").GetInt32();
@@ -2677,9 +2702,13 @@ internal sealed partial class ErbLoader
                 case "timed-int": case "timed-text": case "timed-one-text":
                 {
                     Require(engineOrder && !label.IsMethod, "timed input profile");
-                    var (inputCommand, inputArgument) = BindTimedInput(kind, v);
-                    if (inputCommand is ("TINPUT" or "TINPUTS") && AtlasRepaintWait(unit, ops, index, v))
-                        Emit(inputCommand == "TINPUT" ? "INPUT" : "INPUTS", new ExpressionArgument(null));
+                    var (inputCommand, inputArgument, cadence) = BindTimedInput(ops, index, kind, v);
+                    if (cadence != null)
+                    {
+                        // Arm on execution, not while linking an untaken conditional.
+                        Emit("SIF", new ExpressionArgument(cadence));
+                        Emit(kind == "timed-int" ? "INPUT" : "INPUTS", new ExpressionArgument(null));
+                    }
                     else Emit(inputCommand, inputArgument);
                     break;
                 }

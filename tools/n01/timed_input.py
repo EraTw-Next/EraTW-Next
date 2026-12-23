@@ -1,5 +1,16 @@
 """Ordered timed input: time, default, optional display and timeout message."""
-from .terms import Invalid, Unsupported, arguments, expression, is_text, render
+from .terms import Builtin, Expr, Invalid, Slot, Unsupported, arguments, expression, is_text, render
+
+
+def presentation_period(delay):
+    """Recover the repeated period without sampling the time or reading a slot."""
+    if isinstance(delay, Slot):
+        return delay
+    if isinstance(delay, Expr) and delay.op == '-' and len(delay.args) == 2:
+        period, phase = delay.args
+        if isinstance(period, Slot) and phase == Expr('%', (Builtin('GETMILLISECOND', ()), period)):
+            return period
+    return None
 
 
 # Only the waiting forms. Mouse and CanSkip are not part of this protocol.

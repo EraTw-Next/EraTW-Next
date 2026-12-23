@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .document import AuthoringError, Edit
 from .workspace import Workspace
+from .validation import validate_candidate
 
 
 def dispatch(workspace: Workspace, request: dict) -> dict:
@@ -25,15 +26,26 @@ def dispatch(workspace: Workspace, request: dict) -> dict:
                 "syntax_validation": "not-performed"}
     if operation == "index":
         return workspace.index(encoding)
-    if operation in {"propose", "apply"}:
+    if operation == 'summary':
+        from .editor_translation import inspect_candidate
+        path = path.removesuffix('-汇总.json')
+        selected = workspace.path(path)
+        for name in (path + '/coverage.csv', path + '-汇总.json', path + '-跳过.csv'):
+            workspace.path(name)
+        return inspect_candidate(selected)
+    if operation == 'check' and 'edits' not in request:
+        data = workspace.path(path).read_bytes()
+        report = validate_candidate(workspace, path, data, request.get('expected_revision'), 'free')
+        return {'validation': report, **report}
+    if operation in {'propose', 'apply', 'check'}:
         if not isinstance(request["edits"], list) or not all(isinstance(edit, dict) for edit in request["edits"]):
             raise AuthoringError("request", "edits must be an array of source-range edit objects.")
         edits = [Edit(**edit) for edit in request["edits"]]
         if operation == "apply":
             return workspace.apply(path, request["expected_revision"], edits, encoding)
         proposal = workspace.propose(path, request["expected_revision"], edits, encoding)
-        return {"changed": proposal.changed, "revision": proposal.after_revision,
-                "diff": proposal.diff, "syntax_validation": "not-performed"}
+        report = validate_candidate(workspace, path, proposal.data, proposal.before_revision, 'free')
+        return {**report, 'validation': report, 'changed': proposal.changed, 'diff': proposal.diff}
     if operation == "restore":
         if not isinstance(request["backup_revision"], str):
             raise AuthoringError("request", "backup_revision must be a string.")
@@ -74,6 +86,8 @@ def main() -> int:
         if not isinstance(request, dict):
             raise AuthoringError("request", "Request must be an object.")
         result = dispatch(workspace, request)
+        if request['operation'] == 'check':
+            result['validation'].require()
         print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
         return 0
     except AuthoringError as error:

@@ -17,7 +17,8 @@ internal static class NativeN01CheckpointIdentity
     internal static bool Loaded() =>
         ErbLoader.N01Selected &&
         GlobalStatic.LabelDictionary?.GetNonEventLabel("SYSTEM_TITLE")?.Position?.Filename is { } file &&
-        file.StartsWith("N01-", StringComparison.Ordinal) && file.EndsWith(".ir39", StringComparison.Ordinal);
+        (ErbLoader.BinaryIdentity is { } identity ? file == identity.PackageSha256 + ".etw" :
+            file.StartsWith("N01-", StringComparison.Ordinal) && file.EndsWith(".ir39", StringComparison.Ordinal));
 
     internal static string? Read(string root, string slots)
     {
@@ -30,7 +31,9 @@ internal static class NativeN01CheckpointIdentity
         {
             // The verified mount uses one disposable directory for game, pack
             // and Godot profiles. Checkpoints must outlive it, outside that tree.
-            var session = Path.GetDirectoryName(Path.GetFullPath(pack))!;
+            var binary = ErbLoader.BinaryIdentity;
+            if (binary != null && (digest != binary.PackageSha256 || !Path.GetExtension(pack).Equals(".etw", StringComparison.OrdinalIgnoreCase))) return null;
+            var session = Path.GetDirectoryName(Path.GetFullPath(binary == null ? pack : root))!;
             if (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))) is not { } parent ||
                 !Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent)).Equals(session,
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
@@ -55,7 +58,11 @@ internal static class NativeN01CheckpointIdentity
                 }
                 else if (!Add(entry)) return null;
             }
-            return tables.ContainsKey("GAMEBASE.CSV") ? JsonSerializer.Serialize(new { digest, tables }) : null;
+            if (!tables.ContainsKey("GAMEBASE.CSV")) return null;
+            if (binary != null)
+                return HostHash(tables) == binary.HostAbiAndTablesSha256
+                    ? $"{binary.Format}:{binary.PackageSha256}:{binary.HostAbiAndTablesSha256}:{binary.SourceManifestSha256}" : null;
+            return JsonSerializer.Serialize(new { digest, tables });
 
             bool Add(string file)
             {
@@ -70,6 +77,44 @@ internal static class NativeN01CheckpointIdentity
         {
             return null;
         }
+    }
+
+    internal static string HostHash(string root)
+    {
+        string csv = Path.Combine(root, "CSV");
+        var files = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string file in Directory.EnumerateFiles(csv, "*", new EnumerationOptions
+            { RecurseSubdirectories = true, MaxRecursionDepth = 1, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false }))
+        {
+            string name = Path.GetRelativePath(csv, file).Replace('\\', '/');
+            if (!name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains('/') && !name.StartsWith("Chara/", StringComparison.OrdinalIgnoreCase))
+                throw new PackageException("PACK_CAPABILITY", name);
+            using var stream = File.OpenRead(file);
+            files.Add(name, Convert.ToHexString(SHA256.HashData(stream)));
+        }
+        if (!files.ContainsKey("GAMEBASE.CSV")) throw new PackageException("PACK_MISSING", "CSV/GAMEBASE.CSV");
+        return HostHash(files);
+    }
+
+    // Match binary_pack.host_digest using trusted host constants and actual staged CSV bytes.
+    private static string HostHash(SortedDictionary<string, string> tables)
+    {
+        var items = new List<(byte[] Key, byte[] Hash)>();
+        void Add(string name, byte[] hash) => items.Add((System.Text.Encoding.UTF8.GetBytes(name), hash));
+        Add("abi/core", SHA256.HashData("ETWKJ001:1.0;Say,Branch,Pool,Interact,Effect,Return,Call;Void,I64,Text,Bool,Read,Local,Operator,Pure,CoreCall;op=1..23;depth=64"u8));
+        Add("abi/routes", SHA256.HashData("domain,actorNO,author,eventClass,eventKey,variant;u32le;public=ffffffff"u8));
+        Add("abi/bindings", SHA256.HashData(Array.Empty<byte>()));
+        foreach (var (name, hex) in tables) Add("CSV/" + name, Convert.FromHexString(hex));
+        items.Sort((x, y) => x.Key.AsSpan().SequenceCompareTo(y.Key));
+        using var output = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> size = stackalloc byte[4];
+        foreach (var (key, hash) in items)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(size, key.Length);
+            output.AppendData(size); output.AppendData(key); output.AppendData(hash);
+        }
+        return Convert.ToHexStringLower(output.GetHashAndReset());
     }
 
     private static bool Contains(string folder, string path)

@@ -12,12 +12,71 @@ public partial class EmueraThread
 {
     internal sealed record NextTextCheckpoint(NativeVmCheckpoint Vm, EmueraConsole.NextTextScreen Screen);
 
+    private Func<KojoMount>? nextKojoProfile;
+
+    internal void NextBindKojoProfile(Func<KojoMount> mount)
+    {
+        lock (lifecycleGate)
+        {
+            if (thread?.IsAlive == true) throw new InvalidOperationException("Bind Kojo before starting the VM.");
+            nextKojoProfile = mount;
+        }
+    }
+
+    private void NextStartKojo()
+    {
+        if (nextKojoProfile is not null)
+            MinorShift.Emuera.GlobalStatic.Process.NextBindKojo(nextKojoProfile());
+    }
+
+    private static bool NextConsumeKojo(PendingInput input) =>
+        input.NextFrame is { } frame && MinorShift.Emuera.GlobalStatic.Process is { NextKojo: not null } process &&
+        process.NextKojoInput(frame.RequestId, input.Value);
+
     private WaitCheckpointStore? nextCheckpointStore;
     internal bool NextHasCheckpointProfile => nextCheckpointStore is not null;
     private string nextCheckpointContent = "";
     private Guid nextCheckpointBranch;
     private long nextCheckpointOrdinal;
     private long nextObservedWait = -1;
+    private (Guid Session, long Load, long Request)? nextRefusedWait;
+    internal string? NextCheckpointRefusal { get; private set; }
+    internal bool NextInputInFlight { get { lock (inputGate) return pendingInput is not null; } }
+
+    private bool NextCheckCapture(Process process, bool automatic)
+    {
+        var decision = process.NextCheckpointDecision(pendingInput is not null);
+        NextCheckpointRefusal = decision.Allowed ? null : decision.Code;
+        if (decision.Allowed) return true;
+        if (!automatic) Godot.GD.PushWarning($"{decision.Code}: 请在调用返回并进入稳定等待后重试。");
+        else if (NextBridge.Latest is { } frame)
+        {
+            var key = (frame.SessionId, frame.LoadEpoch, frame.RequestId);
+            if (nextRefusedWait != key)
+            {
+                nextRefusedWait = key;
+                Godot.GD.PushWarning($"Automatic checkpoint refused: {decision.Code}");
+            }
+        }
+        return false;
+    }
+
+    private bool NextCommitCheckpoint(Process process, EmueraConsole console, NativeFrame frame,
+        ulong epoch, Action commit)
+    {
+        lock (inputGate)
+        {
+            if (!NextBridge.IsOwnerThread || !NextBridge.IsRecording || NextBridge.Latest is not { } live ||
+                !ReferenceEquals(live, frame) || live.LoadEpoch != frame.LoadEpoch ||
+                frame.ContentEpoch != NativeKojo.ContentEpoch || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+                !console.NextAccepts(frame.RequestId) || !process.NextCheckpointDecision(pendingInput is not null).Allowed)
+                return false;
+            if (process.NextKojo is { } owner) return owner.CommitIfCurrent(epoch, commit);
+            if (epoch != 0) return false;
+            commit();
+            return true;
+        }
+    }
     private long nextCheckpointRequest = -1;
     private CheckpointNode? nextCheckpointNode;
     private const long N01AutomaticIntervalMs = 10 * 60 * 1000;
@@ -191,20 +250,26 @@ public partial class EmueraThread
         NextTextCheckpoint? saved;
         long? n01Day = null;
         long id;
+        ulong epoch;
+        NativeFrame frame;
         lock (inputGate)
         {
             id = console.NextIdentity().RequestId;
-            if (id < 0 || pendingInput is not null) return false;
+            if (id < 0 || id == nextObservedWait || NextBridge.Latest is not { } live || live.RequestId != id ||
+                !NextCheckCapture(process, automatic: true)) return false;
+            frame = live;
+            epoch = process.NextKojo?.Epoch ?? 0;
             if (nextLocalCheckpointProfile is { } profile && profile.N01 &&
                 (n01Day = NextN01AutomaticDay(process, console, id)) is null) return false;
-            if (id == nextObservedWait) return false;
-            nextObservedWait = id; // process-local dedupe only; never persisted as progress
             saved = NextCaptureTextCheckpoint(process, console);
+            if (saved is null) return false;
         }
-        if (saved is null || NextNodeFor(id, saved) is not { } node) return false;
+        if (NextNodeFor(id, saved) is not { } node) return false;
         try
         {
-            bool written = store.SaveAutomatic(node, () => JsonSerializer.SerializeToUtf8Bytes(saved));
+            bool written = store.SaveAutomatic(node, () => JsonSerializer.SerializeToUtf8Bytes(saved),
+                commit => NextCommitCheckpoint(process, console, frame, epoch, commit));
+            if (written) nextObservedWait = id;
             if (written && n01Day is long day)
             {
                 nextN01AutomaticAt = Environment.TickCount64;
@@ -216,6 +281,7 @@ public partial class EmueraThread
         {
             // A failed rolling write leaves the preceding checkpoint usable and
             // must not stall play or retry on every timer tick at this same wait.
+            nextObservedWait = id;
             Godot.GD.PushWarning("Automatic checkpoint could not be written; previous slot retained.");
             return false;
         }
@@ -223,7 +289,11 @@ public partial class EmueraThread
 
     internal bool NextSaveManualCheckpoint(Process process, EmueraConsole console, int slot)
     {
-        if (slot < 0 || nextCheckpointStore is not { } store) return false;
+        if (slot < 0 || nextCheckpointStore is not { } store || !NextBridge.IsOwnerThread ||
+            !NextBridge.IsRecording || NextBridge.Latest is not { } frame) return false;
+        lock (inputGate)
+            if (!NextCheckCapture(process, automatic: false) || !console.NextAccepts(frame.RequestId)) return false;
+        ulong epoch = process.NextKojo?.Epoch ?? 0;
         if (NextCaptureTextCheckpoint(process, console) is not { } saved)
         {
             Godot.GD.PushWarning("H05 capture refused: " + console.NextDescribeCheckpointDisplay());
@@ -236,7 +306,8 @@ public partial class EmueraThread
         }
         try
         {
-            store.SaveManual(slot, node, JsonSerializer.SerializeToUtf8Bytes(saved));
+            if (!store.SaveManual(slot, node, JsonSerializer.SerializeToUtf8Bytes(saved),
+                commit => NextCommitCheckpoint(process, console, frame, epoch, commit))) return false;
             LastManualNode = node;
             return true;
         }
@@ -276,13 +347,23 @@ public partial class EmueraThread
     {
         if (!NextBridge.IsRecording || !NextBridge.IsOwnerThread) return null;
         lock (inputGate)
-            return pendingInput is null && console.NextCaptureTextScreen() is { } screen &&
-                process.NextCaptureVmCheckpoint() is { } vm ? new(vm, screen) : null;
+        {
+            var decision = process.NextCheckpointDecision(pendingInput is not null);
+            NextCheckpointRefusal = decision.Allowed ? null : decision.Code;
+            if (!decision.Allowed) return null;
+            if (console.NextCaptureTextScreen() is { } screen && process.NextCaptureVmCheckpoint() is { } vm)
+                return new(vm, screen);
+            NextCheckpointRefusal = "CHECKPOINT_UNSUPPORTED";
+            return null;
+        }
     }
 
     internal bool NextRestoreTextCheckpoint(Process process, EmueraConsole console, NextTextCheckpoint checkpoint, int? slot)
     {
-        if (!NextBridge.IsRecording || !NextBridge.IsOwnerThread) return false;
+        if (!NextBridge.IsRecording || !NextBridge.IsOwnerThread || NextBridge.Latest is not { } live) return false;
+        ulong epoch = process.NextKojo?.Epoch ?? 0;
+        lock (inputGate)
+            if (!process.NextCheckpointDecision(pendingInput is not null).Allowed) return false;
         NativeVmCheckpoint.Prepared? vm;
         Action? screen;
         try
@@ -291,17 +372,18 @@ public partial class EmueraThread
             screen = vm is null ? null : console.NextPrepareTextScreen(checkpoint.Screen);
         }
         catch (InvalidDataException) { return false; }
+        catch (EraTW.Next.KojoCore.CoreException) { return false; }
         if (vm is null || screen is null) return false;
-        lock (inputGate)
+        if (!NextCommitCheckpoint(process, console, live, epoch, () =>
         {
-            pendingInput = null;
             NextBridge.CheckpointLoaded(slot);
             vm.CommitVm();
             screen();
             console.NextInstallCheckpointWait(vm.Request);
+            process.NextRebindKojo(vm.Request.ID);
             NextBeginCheckpointSession();
             nextObservedWait = vm.Request.ID; // restored frame is not new progress
-        }
+        })) return false;
 
         // Workbench consumes the journal, not the native display-line list.
         NextBridge.Record("clear");

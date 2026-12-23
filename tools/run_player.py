@@ -99,6 +99,10 @@ def _launch_demo(godot: str, dotnet: str, render: list[str]) -> int:
     return subprocess.call([godot, *render, "--path", str(project)], cwd=project)
 
 
+def player_session(game: Path, pack: Path, store: Path, sound_root: Path | None = None):
+    return launch.prepare(game, pack, store, sound_root=sound_root)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     source = parser.add_mutually_exclusive_group()
@@ -146,8 +150,12 @@ def main() -> int:
             parser.error("Native launch options cannot be combined with --demo or source selection.")
         if args.select_source and not (sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty()):
             parser.error("--select-source requires an interactive terminal.")
+    elif args.upstream is None and args.n01_pack is not None and os.environ.get('PA_NEXT'):
+        args.upstream = Path(os.environ['PA_NEXT'])
     elif args.upstream is None:
         parser.error("Native mode requires --upstream. Use --demo or --select-source for an explicit alternative.")
+    prebuilt = bool(args.n01_pack and args.n01_pack.suffix.lower() == '.etw' and os.environ.get('PA_NEXT')
+                    and args.upstream.resolve() == Path(os.environ['PA_NEXT']).resolve())
     try:
         render = rendering_arguments(args.rendering_method, args.gpu_index)
     except ValueError as error:
@@ -192,7 +200,7 @@ def main() -> int:
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
     dotnet = shutil.which("dotnet")
-    if godot is None or dotnet is None:
+    if godot is None or (dotnet is None and not prebuilt):
         parser.error("Install Godot 4.7 Mono and the .NET 8/9 toolchain; set --godot or GODOT_BIN.")
     if args.select_source:
         try:
@@ -232,8 +240,7 @@ def main() -> int:
         if args.control is not None and (args.control.exists() or args.control.is_symlink() or any(
                 args.control.resolve().is_relative_to(p) for p in (game, store.resolve(), project))):
             parser.error("Use a fresh control endpoint outside the N01 inputs, host and save store")
-        selected = launch.prepare(args.game, args.n01_pack, store,
-                                  sound_root=args.n01_sound_root)
+        selected = player_session(args.game, args.n01_pack, store, args.n01_sound_root)
     options = []
     if args.fixture_checkpoints:
         options.append("--next-fixture-checkpoints")
@@ -271,7 +278,11 @@ def main() -> int:
             *["--next-review-" + key + "=" + str(path)
               for key, path in zip(("database", "profile", "library"), paths)]])
     with selected as session, launch.exclusive(project / '.next-player.lock'):
-        build_host(project, godot, dotnet, native_pack=session is not None)
+        if prebuilt:
+            if not (project / '.godot/mono/temp/bin/Debug/gemuera-c#.dll').is_file():
+                raise ValueError(f'PA_NEXT has no built native host: {project}')
+        else:
+            build_host(project, godot, dotnet, native_pack=session is not None)
         if session is not None:
             session.verify()
         command = host_command(project, godot, session.game if session else game, render, options)

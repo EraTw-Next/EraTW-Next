@@ -51,6 +51,7 @@ internal static class NextBridge
         Directory.CreateDirectory(HistoryDirectory);
         // Retire the last projection under inputGate before changing the branch.
         global::EmueraThread.instance.PublishNextInput(null);
+        _clock.Clear();
         _session = Guid.NewGuid();
         global::EmueraThread.instance.ResetNextAuthority();
         Volatile.Write(ref _ownerThread, Environment.CurrentManagedThreadId);
@@ -95,32 +96,57 @@ internal static class NextBridge
 
     // Mirror the armed native deadline without polling console state on the UI
     // thread or issuing a new revision when a timer starts after publication.
-    private sealed record TimedWait(NativeFrame Frame, long Deadline);
-    private static TimedWait? _clock;
+    private static readonly WaitClock _clock = new();
+
+    internal static void ScheduleRefresh(long delay, long period) =>
+        _clock.Schedule(MinorShift._Library.WinmmTimer.TickCount, delay, period);
 
     private static void ObserveTimer(EmueraConsole console, NativeFrame frame)
     {
-        if (frame.TimeoutMs > 0 && console.NextTimerDeadline(frame.RequestId) is long deadline)
-            Volatile.Write(ref _clock, new TimedWait(frame, deadline));
+        var owner = MinorShift.Emuera.GlobalStatic.Process?.NextKojo;
+        var wait = owner?.Waiting;
+        if (owner is not null && owner.Stack(0, false, false, true).ForeignContinuation) wait = null;
+        _clock.Bind(frame, MinorShift._Library.WinmmTimer.TickCount,
+            frame.TimeoutMs > 0 ? console.NextTimerDeadline(frame.RequestId) : null, wait);
     }
+
+    internal static long? RefreshRevision(NativeFrame shown) => _clock.RefreshRevision(shown);
+
+    // Cancellation is a submission for the observed key, not a reset of the
+    // current wait. A stale dispatcher must not cancel the subsequent request.
+    internal static KojoCore.Step CancelWait(long request, KojoCore.WaitKey key) =>
+        IsOwnerThread && MinorShift.Emuera.GlobalStatic.Process is { } process
+            ? process.NextResumeKojo(request, new(key, 0, default, 3))
+            : new(3, default, default, default, "INPUT_STALE");
 
     internal static long? RemainingMs(NativeFrame shown)
     {
-        if (shown.TimeoutMs <= 0 || Volatile.Read(ref _clock) is not { } clock ||
-            !ReferenceEquals(clock.Frame, Latest) || clock.Frame.SessionId != shown.SessionId ||
-            clock.Frame.Revision != shown.Revision || clock.Frame.RequestId != shown.RequestId ||
-            clock.Frame.LoadEpoch != shown.LoadEpoch || clock.Frame.ContentEpoch != shown.ContentEpoch ||
-            clock.Frame.DecisionId != shown.DecisionId) return null;
-        return Math.Max(0L, clock.Deadline - MinorShift._Library.WinmmTimer.TickCount);
+        if (shown.TimeoutMs <= 0 || Latest is not { } live || !live.SameInput(shown)) return null;
+        return _clock.RemainingMs(shown, MinorShift._Library.WinmmTimer.TickCount);
     }
 
     public static void Publish(EmueraConsole? console, bool force = false)
     {
         if (!Enabled || console is null || Volatile.Read(ref _recording) == 0) return;
         var identity = console.NextIdentity();
+        if (IsOwnerThread && Latest is { } held && held.RequestId == identity.RequestId &&
+            held.RequestId >= 0 && held.LoadEpoch == _loadEpoch && held.ContentEpoch == NativeKojo.ContentEpoch)
+        {
+            var due = _clock.Tick(held, MinorShift._Library.WinmmTimer.TickCount);
+            if (due != default && MinorShift.Emuera.GlobalStatic.Process is { } process &&
+                process.NextKojo?.Waiting?.Key == due)
+            {
+                var step = process.NextResumeKojo(held.RequestId, new(due, 0, default, 2));
+                if (step.Code != "INPUT_STALE")
+                {
+                    force = true;
+                    identity = console.NextIdentity();
+                }
+            }
+        }
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState)
         {
-            if (Latest is { TimeoutMs: > 0 } current && Volatile.Read(ref _clock) is null)
+            if (Latest is { TimeoutMs: > 0 } current && _clock.RemainingMs(current, MinorShift._Library.WinmmTimer.TickCount) is null)
                 ObserveTimer(console, current);
             return;
         }
@@ -152,8 +178,7 @@ internal static class NextBridge
             TrialInteractionTiming.Mark(frame, TrialInteractionTiming.Stage.Published);
         }
         finally { if (surface) Volatile.Write(ref _publishingSurface, null); }
-        Volatile.Write(ref _clock, null);
-        if (frame.TimeoutMs > 0) ObserveTimer(console, frame);
+        ObserveTimer(console, frame);
     }
 
     // Runs on the VM owner after the original save reader returns successfully.
@@ -164,6 +189,7 @@ internal static class NextBridge
     {
         if (!IsRecording || !IsOwnerThread) return;
         global::EmueraThread.instance.PublishNextInput(null);
+        _clock.Clear();
         NativeRegion.ResetAfterLoad();
         ++_loadEpoch;
         _lastLoadedSlot = slot;

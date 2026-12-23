@@ -1,0 +1,472 @@
+"""ETWKJ001 independent structural readback. This is not a host acceptance receipt."""
+from __future__ import annotations
+
+from bisect import bisect_right
+from hashlib import sha256
+from io import BytesIO
+from struct import unpack_from, iter_unpack
+import zlib
+
+from .binary_pack import (HEADER, SECTION, BLOCK, ROUTE, CATALOG, SOURCE, GRANT, STRIDES,
+                          MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest)
+
+
+def _need(ok, code='PACK_DECODE', detail=''):
+    if not ok:
+        raise ValueError(f'{code}: {detail}')
+
+
+def _digest(data, expected, detail):
+    _need(sha256(data).digest() == expected, 'PACK_DIGEST', detail)
+
+
+def _ids(data):
+    return tuple(row[0] for row in iter_unpack('<I', data))
+
+
+def records(raw):
+    _need(len(raw) >= 12, 'PACK_BOUNDS', 'record table')
+    n, = unpack_from('<I', raw)
+    start = 8 + 4*n
+    _need(n > 0 and start <= len(raw), 'PACK_BOUNDS', 'record count')
+    offsets = _ids(raw[4:start])
+    _need(offsets[0] == 0 and offsets[-1] == len(raw)-start, detail='record extent')
+    for a, b in zip(offsets, offsets[1:]):
+        _need(a < b <= len(raw)-start, 'PACK_BOUNDS', 'record offsets')
+        yield raw[start+a:start+b]
+
+
+class PackageView:
+    """Caller owns the stable read-only stream. Cold reopen requires a trusted prior identity."""
+    def __init__(self, stream, identity):
+        self._open(stream)
+        _need(all(identity.get(k) == v for k, v in self.header_identity.items()), 'PACK_DIGEST', 'cold identity')
+        for n in self.boot:
+            self.block(n)
+        for n, row in self.blocks.items():
+            if row[1] == 6:
+                self.block(n)
+
+    def _read(self, pos, size):
+        _need(pos + size <= self.size, 'PACK_BOUNDS', f'offset={pos} bytes={size}')
+        self.stream.seek(pos)
+        data = self.stream.read(size)
+        _need(len(data) == size, 'PACK_BOUNDS', f'truncated offset={pos}')
+        return data
+
+    def _open(self, stream):
+        self.stream = stream
+        self.size = stream.seek(0, 2)
+        raw = self._read(0, 128)
+        magic, major, minor, flags, size, start, length, sections, count, caps, directory_hash, abi, tail = HEADER.unpack(raw)
+        _need((magic, major, minor) == (MAGIC, 1, 0), 'PACK_VERSION', 'header')
+        _need(size == self.size <= LIMIT and start == 128 and length == 320 and sections == 5 and count,
+              'PACK_BOUNDS', 'header')
+        _need(not flags and not any(tail), detail='reserved header fields')
+        _need(caps & 33 == 33 and not caps & ~63, 'PACK_CAPABILITY', 'requiredCaps')
+        self.caps, self.abi = caps, abi
+        self.header_identity = dict(format='ETWKJ001', fileBytes=size, headerSha256=sha256(raw).hexdigest(),
+                                    dirSha256=directory_hash.hex(), hostAbiAndTablesSha256=abi.hex())
+        directory = self._read(start, 320)
+        _digest(directory, directory_hash, 'directory')
+        offset, contents = 448, []
+        for i, row in enumerate(SECTION.iter_unpack(directory), 1):
+            kind, reserved, n, pos, length, stride, extra, digest = row
+            _need(kind == i and not reserved and not extra, detail=f'section={i}')
+            _need(stride == STRIDES[i-1] and pos == offset and n*stride == length,
+                  'PACK_BOUNDS', f'section={i} offset={pos}')
+            chunk = self._read(pos, length)
+            _digest(chunk, digest, f'section={i} offset={pos}')
+            contents.append(chunk)
+            offset += length
+        desc, deps, boot, roots, catalog = contents
+        self.catalog = catalog
+        self.blocks, self.deps = {}, _ids(deps)
+        _need(len(desc) == count*64, 'PACK_BOUNDS', 'block count')
+        dep_end = 0
+        for i, row in enumerate(BLOCK.iter_unpack(desc), 1):
+            n, kind, codec, reserved, pos, stored, decoded, begin, length, digest = row
+            _need(n == i and 1 <= kind <= 7 and not reserved and codec in (0, 1), detail=f'block={i}')
+            _need(pos == offset and 1 <= stored <= MAX_BLOCK and 1 <= decoded <= MAX_BLOCK
+                  and (stored < decoded if codec else stored == decoded)
+                  and begin == dep_end and begin+length <= len(self.deps),
+                  'PACK_BOUNDS', f'block={i} offset={pos}')
+            _need((not codec or caps & 4) and (kind != 2 or caps & 2), 'PACK_CAPABILITY', f'block={i}')
+            last = 0
+            dep_end = begin + length
+            for dep in self.deps[begin:dep_end]:
+                _need(last < dep <= count and dep != i, detail=f'dependency block={i}')
+                last = dep
+            self.blocks[n] = row
+            offset += stored
+        _need(offset == size and dep_end == len(self.deps), 'PACK_BOUNDS', 'file extent')
+        self.boot = _ids(boot)
+        _need(self.boot and len(set(self.boot)) == len(self.boot) and set(self.boot) <= self.blocks.keys(),
+              detail='BOOT')
+        self.roots = tuple(ROUTE.iter_unpack(roots))
+        self.keys = tuple(r[:6] for r in self.roots)
+        _need(self.keys and all(a < b for a, b in zip(self.keys, self.keys[1:])) and
+              all(1 <= r[7] <= 8192 for r in self.roots) and
+              sorted(r[6] for r in self.roots) == [n for n, r in self.blocks.items() if r[1] == 4],
+              'PACK_ROUTE', 'root pages')
+        expected = sorted((r[1]-4, 0, n) for n, r in self.blocks.items() if r[1] >= 5)
+        _need(list(CATALOG.iter_unpack(catalog)) == expected, detail='catalog coverage')
+
+    def block(self, number):
+        _need(number in self.blocks, 'PACK_BOUNDS', f'block={number}')
+        _, kind, codec, _, pos, stored, decoded, _, _, digest = self.blocks[number]
+        where = f'block={number} offset={pos}'
+        raw = self._read(pos, stored)
+        _digest(raw, digest, where)
+        if codec:
+            z = zlib.decompressobj()
+            try:
+                raw = z.decompress(raw, decoded+1)
+            except zlib.error as exc:
+                raise ValueError(f'PACK_DECODE: {where}: {exc}') from exc
+            _need(z.eof and not z.unused_data and not z.unconsumed_tail and len(raw) == decoded, detail=where)
+        if kind == 4:
+            _need(len(raw) % 32 == 0, 'PACK_ROUTE', where)
+        else:
+            for _ in records(raw):
+                pass
+        return raw
+
+    def leaf(self, page):
+        root = self.roots[page]
+        rows = tuple(ROUTE.iter_unpack(self.block(root[6])))
+        _need(len(rows) == root[7] and rows[0][:6] == root[:6] and
+              all(a[:6] < b[:6] for a, b in zip(rows, rows[1:])) and
+              (page+1 == len(self.keys) or rows[-1][:6] < self.keys[page+1]),
+              'PACK_ROUTE', f'leaf block={root[6]}')
+        return rows
+
+    def resolve(self, key):
+        page = bisect_right(self.keys, key)-1
+        if page < 0:
+            return None
+        rows = self.leaf(page)
+        i = bisect_right(rows, key, key=lambda row: row[:6])-1
+        return rows[i][6:] if i >= 0 and rows[i][:6] == key else None
+
+
+class _Cursor:
+    def __init__(self, data):
+        self.data, self.pos = data, 0
+
+    def take(self, n):
+        p = self.pos
+        _need(p+n <= len(self.data), 'PACK_BOUNDS', f'record offset={p}')
+        self.pos += n
+        return self.data[p:self.pos]
+
+    def u(self, n=4):
+        return int.from_bytes(self.take(n), 'little')
+
+    def ref(self):
+        return self.u(), self.u()
+
+    def done(self):
+        _need(self.pos == len(self.data), detail=f'trailing record bytes offset={self.pos}')
+
+
+def _operator(op, args):
+    _need(1 <= op <= 23 and len(args) == (1 if op in (14, 15, 20) else 3 if op == 16 else 2))
+    if op in (6, 7):
+        _need(args[0] == args[1] != 0)
+        return 3
+    if op == 16:
+        _need(args[0] == 3 and args[1] == args[2] != 0)
+        return args[1]
+    expected = 3 if op in (12, 13, 14) else 2 if op == 23 else 1
+    _need(all(v == expected for v in args), detail='operand types')
+    return 3 if 8 <= op <= 14 else expected
+
+
+class _Graph:
+    def __init__(self, view, grants):
+        self.view, self.grants = view, grants
+        self.symbols, self.signatures, self.bindings = {}, {}, {}
+        self.nodes, self.entries, self.counts = {}, {}, {}
+        self.sources = sha256()
+        self.paths = {}
+
+    def symbol(self, n, role):
+        _need(n in self.symbols and self.symbols[n][0] == role, detail=f'symbol={n} role={role}')
+        return self.symbols[n][1]
+
+    def data_ref(self, key, kind):
+        b, r = key
+        if kind == 3 and key == (0, 0):
+            return
+        _need(0 < r <= self.counts.get(b, 0) and self.view.blocks[b][1] == kind, detail=f'reference={key}')
+
+    def catalog_record(self, kind, data):
+        if kind == 5:
+            r = _Cursor(data)
+            n, role = r.u(), r.u(1)
+            text = r.take(r.u()).decode('utf-8')
+            r.done()
+            _need(n == len(self.symbols)+1 and 1 <= role <= 10 and text and not text.startswith('\ufeff')
+                  and '\x00' not in text and
+                  (n == 1 or self.symbols[n-1] < (role, text)), detail='symbol order')
+            self.symbols[n] = role, text
+            if role == 8:
+                args, sep, result = text.partition(')->')
+                _need(sep and args.startswith('(') and result in TYPES, detail='signature')
+                params = args[1:].split(',') if args[1:] else []
+                _need(all(p in TYPES[1:] for p in params), detail='parameter types')
+                self.signatures[n] = tuple(TYPES.index(p) for p in params), TYPES.index(result)
+        elif kind == 6:
+            _need(len(data) == GRANT.size)
+            n, name, sig, mode, scope, perm, owner, limit = GRANT.unpack(data)
+            _need(n == len(self.bindings)+1 and sig in self.signatures and 1 <= mode <= 7 and
+                  1 <= scope <= 5 and perm <= 7 and limit >= 0, detail='binding')
+            _need(0 < n <= len(self.grants), 'PACK_CAPABILITY', f'no trusted binding={n}')
+            grant = self.grants[n-1]
+            _need((n, self.symbol(name, 6), self.signatures[sig], mode, scope, perm, owner, limit) ==
+                  (grant.id, grant.name, (grant.parameters, grant.result), grant.mode, 1, grant.permission, 0, 0)
+                  and (mode != 3 or self.view.caps & 16), 'PACK_CAPABILITY', f'binding={n}')
+            self.bindings[n] = grant
+        else:
+            _need(len(data) == SOURCE.size, detail='source width')
+            path, digest, first, last, occurrence, start, end = SOURCE.unpack(data)
+            name = self.symbol(path, 7)
+            _need('\\' not in name and ':' not in name and all(p not in ('', '.', '..') for p in name.split('/'))
+                  and any(digest) and self.paths.setdefault(name, digest) == digest and 0 < first <= last
+                  and occurrence and start < end, detail=f'source={name}:{first}-{last}')
+            self.sources.update(data)
+
+    def prefix(self, key, data):
+        r = _Cursor(data)
+        tag, flags, count = r.u(1), r.u(1), r.u(2)
+        _need(1 <= tag <= 7 and flags in (0, 1, 3) and count, detail=f'node={key} tag={tag} flags={flags}')
+        for _ in range(count):
+            self.data_ref(r.ref(), 7)
+        if flags:
+            sig = r.u()
+            _need(sig in self.signatures, detail='entry signature')
+            args, result = self.signatures[sig]
+            slots = r.take(r.u())
+            _need(slots.startswith(bytes(args)) and all(t in (1, 2, 3) for t in slots)
+                  and (flags != 3 or result != 0), detail='entry layout')
+            self.entries[key] = (flags, args, result, slots)
+        self.nodes[key] = tag, data[r.pos:]
+
+    def binding(self, n, modes, permission):
+        b = self.bindings.get(n)
+        _need(b is not None and b.mode in modes and b.permission & permission,
+              'PACK_CAPABILITY', f'binding={n}')
+        return b.parameters, b.result
+
+    def target(self, ref, pure):
+        _need(ref in self.entries and (not pure or self.entries[ref][0] == 3), detail=f'call={ref}')
+        return self.entries[ref][1:3]
+
+    def slot(self, n):
+        _need(0 < n <= len(self.slots), detail=f'slot={n}')
+        return self.slots[n-1]
+
+    def expr(self, r):
+        # Prefix traversal is bounded by bytes consumed, never by Python recursion.
+        pending, types = [None], []
+        while pending:
+            frame = pending.pop()
+            if frame is not None:
+                op, sig, start = frame
+                args = tuple(types[start:])
+                del types[start:]
+                if sig is None:
+                    types.append(_operator(op, args))
+                else:
+                    _need(sig[0] == args and sig[1] != 0, detail='call argument types')
+                    types.append(sig[1])
+                continue
+            tag = r.u(1)
+            if tag == 1:
+                r.take(8)
+            elif tag == 2:
+                self.data_ref(r.ref(), 3)
+            elif tag == 3:
+                _need(r.u(1) <= 1)
+            elif tag == 5:
+                tag = self.slot(r.u())
+            elif tag in (4, 6, 7, 8):
+                op, sig = 0, None
+                if tag == 6:
+                    op = r.u(1)
+                elif tag == 8:
+                    sig = self.target(r.ref(), True)
+                else:
+                    sig = self.binding(r.u(), (1,), 1 if tag == 4 else 4)
+                n = r.u()
+                _need(n <= len(r.data)-r.pos and n + len(pending) <= len(r.data),
+                      'PACK_BOUNDS', 'expression children')
+                pending.append((op, sig, len(types)))
+                pending.extend([None]*n)
+                continue
+            else:
+                _need(tag == 0, detail=f'expression={tag}')
+            types.append(tag)
+        return types[0]
+
+    def template(self, r):
+        for _ in range(r.u()):
+            tag = r.u(1)
+            if tag == 1:
+                self.data_ref(r.ref(), 3)
+            elif tag == 2:
+                _need(self.expr(r))
+                fmt = r.u()
+                if fmt:
+                    self.symbol(fmt, 9)
+            elif tag == 3:
+                self.binding(r.u(), (6,), 4)
+            else:
+                raise ValueError('PACK_DECODE: segment')
+
+    def step(self, key):
+        tag, data = self.nodes[key]
+        r = _Cursor(data)
+        edges = []
+        def edge(required=True):
+            ref = r.ref()
+            if required or ref != (0, 0):
+                _need(ref in self.nodes, detail=f'edge={ref}')
+                edges.append(ref)
+        _need(not self.pure or tag in (2, 5, 6, 7), detail='impure body')
+        if tag == 1:
+            self.template(r)
+            style = r.u()
+            if style:
+                self.binding(style, (6,), 4)
+            _need(r.u(1) < 8)
+            edge()
+        elif tag == 2:
+            for _ in range(r.u()):
+                _need(self.expr(r) == 3, detail='branch guard')
+                edge()
+            edge()
+        elif tag == 3:
+            _need(r.u())
+            groups = set()
+            for _ in range(r.u()):
+                n = r.u()
+                _need(n not in groups)
+                groups.add(n)
+                edge()
+            _need(groups)
+        elif tag == 4:
+            wait, kind, timing = r.u(), r.u(1), r.u(1)
+            _need(wait and 1 <= kind <= 4 and timing <= 3)
+            _need(not timing or self.view.caps & 8, 'PACK_CAPABILITY', 'timing')
+            self.template(r)
+            pos = r.pos
+            deadline, fallback = self.expr(r), self.expr(r)
+            _need(deadline == 1 if timing & 1 else deadline == 0 or timing == 2 and deadline == 1)
+            if data[pos] == 1:
+                _need(unpack_from('<q', data, pos+1)[0] >= 0)
+            _need((fallback == 0 or kind == 2 or fallback == kind-2) and (not timing & 1 or kind == 1 or fallback))
+            options = set()
+            for _ in range(r.u()):
+                n = r.u()
+                _need(n and n not in options and self.expr(r))
+                options.add(n)
+                self.template(r)
+                edge()
+            _need(bool(options) == (kind == 2))
+            edge(kind != 2)
+            edge(kind == 2)
+            for bit in (1, 2):
+                if timing & bit:
+                    edge()
+                else:
+                    _need(r.ref() == (0, 0))
+        elif tag in (5, 7):
+            cap = r.u() if tag == 5 else None
+            if tag == 7:
+                params, result = self.target(r.ref(), self.pure)
+            elif cap:
+                _need(not self.pure)
+                params, result = self.binding(cap, (2, 3, 4, 6, 7),
+                                              2 if getattr(self.bindings.get(cap), 'mode', 0) in (2, 3) else 4)
+            args = tuple(self.expr(r) for _ in range(r.u()))
+            dest = r.u()
+            if cap == 0:
+                _need(args == (self.slot(dest),), detail='local assignment')
+            else:
+                _need(args == params and (not dest or self.slot(dest) == result), detail='statement signature')
+            edge()
+        else:
+            kind, value, disposition = r.u(1), self.expr(r), r.u(1)
+            _need((kind == value if kind <= 2 else kind == 3 and value) and
+                  (disposition <= 3 or disposition == 255) and value == self.result, detail='return type')
+        r.done()
+        return edges
+
+    def verify(self):
+        view = self.view
+        core = []
+        for n, row in view.blocks.items():
+            kind = row[1]
+            if kind == 4:
+                continue
+            raw = view.block(n)
+            if kind == 2:
+                raise ValueError('PACK_CAPABILITY: no trusted N01Compat schema')
+            for i, data in enumerate(records(raw), 1):
+                if kind == 1:
+                    core.append(((n, i), data))
+                elif kind == 3:
+                    _need(not data.startswith(b'\xef\xbb\xbf') and b'\x00' not in data, detail='invalid text')
+                    data.decode('utf-8')
+                else:
+                    self.catalog_record(kind, data)
+            self.counts[n] = i
+        _need(len(self.bindings) == len(self.grants), 'PACK_CAPABILITY', 'binding count')
+        for key, data in core:
+            self.prefix(key, data)
+        title = None
+        for page in range(len(view.keys)):
+            for row in view.leaf(page):
+                key = tuple(self.symbol(n, role) if n or role not in (2, 5) else ''
+                            for role, n in enumerate((row[0], *row[2:6]), 1))
+                ref = row[6:]
+                _need(ref in self.entries and not self.entries[ref][1], 'PACK_ROUTE', f'entry={ref}')
+                if row[1] == 0xffffffff and key == ('system', '', 'scene', 'SYSTEM_TITLE', ''):
+                    title = ref[0]
+        _need(title in view.boot, 'PACK_ROUTE', 'SYSTEM_TITLE not in BOOT')
+        covered = {}
+        for start, (flags, _, self.result, self.slots) in self.entries.items():
+            self.pure = flags == 3
+            todo = [start]
+            while todo:
+                key = todo.pop()
+                if key in covered:
+                    _need(covered[key] == start, detail='edge crossing frame')
+                    continue
+                covered[key] = start
+                try:
+                    todo.extend(self.step(key))
+                except ValueError as exc:
+                    raise ValueError(f'{exc} block={key[0]} node={key[1]}') from exc
+        _need(covered.keys() == self.nodes.keys(), detail='unreachable core records')
+
+
+def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None) -> dict:
+    """Full import. Caller can independently pin the CSV set; bindings always require grants."""
+    view = PackageView.__new__(PackageView)
+    view._open(BytesIO(data))
+    grants = tuple(sorted(grants, key=lambda b: b.id))
+    if tables is not None:
+        _need(view.abi == host_digest(tables, grants), 'PACK_CAPABILITY', 'ABI/tables mismatch')
+    graph = _Graph(view, grants)
+    try:
+        graph.verify()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f'PACK_DECODE: invalid UTF-8 at {exc.start}') from exc
+    if source_digests is not None:
+        source_digests.update((path, value.hex()) for path, value in graph.paths.items())
+    digest = sha256(data).hexdigest()
+    return dict(view.header_identity, packageSha256=digest, sourceManifestSha256=graph.sources.hexdigest(),
+                contentRevision=digest)

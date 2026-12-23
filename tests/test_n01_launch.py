@@ -13,6 +13,90 @@ from tools.n01 import launch
 from tools.run_player import ROOT, host_command
 
 
+def test_same_candidate(tmp_path):
+    """Exercise both real selectors and the native decoder/VM, not a Godot or UI claim."""
+    from xml.sax.saxutils import quoteattr
+    from tools.n01.batch import Profile, Session as Compiler
+    from tools.n01.pack import compile_pack
+    from tools.run_mounted_trial import register_candidate, mounted_session
+    from tools.run_player import player_session
+
+    game, source, draft, bundle = (tmp_path / name for name in ('game', 'source', 'draft', 'bundle'))
+    for folder in (game, source, draft):
+        (folder / 'CSV').mkdir(parents=True)
+        (folder / 'CSV/GAMEBASE.CSV').write_bytes(b'Code,1234\n')
+    entry = source / 'winter.erb'
+    entry.write_bytes(b'@SYSTEM_TITLE\nPRINTBUTTON @"snow", 73\nINPUT\nRETURN 17\n')
+    profile = Profile.native_rules()
+    (draft / 'winter.story').write_text(Compiler().build(source, profile).draft(entry.name), encoding='utf-8')
+    raw = compile_pack(draft, drafts=True, profile=profile)
+    assert raw[:8] == b'ETWKJ001' and raw == compile_pack(draft, drafts=True, profile=profile)
+    pack = tmp_path / 'native.etw'
+    pack.write_bytes(raw)
+    stamp = register_candidate(bundle, game, pack)
+    assert stamp['pack_sha256'] == sha256(raw).hexdigest()
+    with (player_session(game, pack, tmp_path / 'dev') as dev,
+          mounted_session(bundle, stamp, tmp_path / 'mounted/n01-saves') as mounted):
+        dev.verify()
+        mounted.verify()
+        assert dev.vault != mounted.vault and dev.vault.name == mounted.vault.name
+        assert dev.env['ERATW_N01_IDENTITY'] == mounted.env['ERATW_N01_IDENTITY']
+        paths = [Path(s.env['ERATW_N01_PACK']) for s in (dev, mounted)]
+        assert paths == [pack, bundle / 'mount/n01/native.etw']
+        assert all(not list(p.parent.glob('native*.json')) for p in paths)
+        core = ROOT / 'packages/kojo-core'
+        host = ROOT / 'integrations/gemuera/KojoHost'
+        files = [host / f'{name}.cs' for name in ('PackageReader', 'BlockLease', 'PackageIndex', 'PackageSession')]
+        files += [core / f'{name}.cs' for name in ('Contracts', 'Nodes', 'Verifier', 'Execution', 'Frames')]
+        links = ''.join(f'<Compile Include={quoteattr(str(path))}/>' for path in files)
+        project = tmp_path / 'Choice.csproj'
+        project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+          <OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><UseAppHost>false</UseAppHost>
+          <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><NuGetAudit>false</NuGetAudit>
+          <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources></PropertyGroup>
+          <ItemGroup>{links}</ItemGroup></Project>''', encoding='utf-8')
+        (tmp_path / 'Program.cs').write_text(r'''
+using EraTW.Next.GEmuera;
+using EraTW.Next.KojoCore;
+foreach (var path in args.Skip(2))
+{
+    using var reader = PackageReader.Import(path, args[0]);
+    if (reader.Identity.PackageSha256 != args[1]) throw new Exception("wrong version");
+    using var session = reader.OpenSession();
+    var program = session.Enter(session.Title, out var entry);
+    var ports = new Ports();
+    var vm = new Execution(program, ports, ports);
+    var step = vm.Advance(1, entry);
+    if (step.State != 1 || vm.Waiting is not { Kind: 2 } wait || reader.PinnedPages == 0)
+        throw new Exception($"not a choice: {step}");
+    var choice = wait.Options.Single();
+    if (choice.Label.Single().Value.Text != "snow") throw new Exception("label");
+    var result = vm.Resume(new Answer(step.Key, choice.Id, default, 1));
+    if (result.State != 2 || result.Result != Value.I64(17) || ports.Accepted.Single().Value != Value.I64(73))
+        throw new Exception($"wrong result: {result}");
+    Console.WriteLine("CHOICE " + reader.Identity.PackageSha256);
+}
+sealed class Ports : ICorePorts, IAtomicHost
+{
+    public readonly List<Answer> Accepted = [];
+    public void Accept(in Answer answer) => Accepted.Add(answer);
+    public int Draw(uint site, int count) => throw new Exception();
+    public ulong NextInvocationId() => throw new Exception();
+    public void Say(ReadOnlySpan<Rendered> text, uint style, byte flags) => throw new Exception();
+    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong id) => throw new Exception();
+}
+''', encoding='utf-8')
+        sdk = ROOT / '.local/win-wave1/sdk9/dotnet.exe'
+        abi = launch._receipt(dev.env['ERATW_N01_IDENTITY'])['hostAbiAndTablesSha256']
+        result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
+                                 abi, stamp['pack_sha256'], *map(str, paths)], cwd=tmp_path,
+                                env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
+                                     'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+        assert result.returncode == 0, result.stdout
+        assert result.stdout.splitlines().count('CHOICE ' + stamp['pack_sha256']) == 2, result.stdout
+
+
 class LaunchTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

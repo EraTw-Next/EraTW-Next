@@ -4086,7 +4086,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                   and any(op.kind == 'debug-if' for op in ops)):
                 structured = debug_after_guard(stop)
             elif not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
-                if symbols.native:
+                # Keep the already-bound back edge across a timed input. Turning
+                # it into a synthetic DO/CONTINUE erases the refresh continuation.
+                if dollar and any(o.kind in ('timed-int', 'timed-text') for o in ops):
+                    structured = _native_local(ops, symbols)
+                if symbols.native and structured is None:
                     structured = _forward_ops(ops)
                 # Legacy RESTART may coexist only with verified forward edges.
                 if structured is None and not author and not restart:
@@ -6625,3 +6629,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         reject('conditional-comment', macro_skip[1])
     finish(len(physical_lines))
     return tuple(units)
+
+
+def lower_core(raw: bytes, *, author: bool, aliases: dict[str, int], symbols: Symbols, bindings=()):
+    """Compile one closed source with the normal parser and explicit host grants."""
+    from .kojo_core import lower_units
+
+    units = lower(raw, author=author, aliases=aliases, symbols=symbols)
+    return lower_units(units, bindings=bindings)

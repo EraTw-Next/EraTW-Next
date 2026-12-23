@@ -180,5 +180,63 @@ class EditorMcpTests(unittest.TestCase):
         self.assertEqual((source / "main.erb").read_bytes(), raw)
 
 
+def test_confirmed_text_diff(tmp_path, monkeypatch):
+    import pytest
+
+    source = tmp_path / "source"
+    source.mkdir()
+    original = "场景 SYSTEM_TITLE\n说 A\n说 B\n返回 0\n".encode()
+    (source / "demo.story").write_bytes(original)
+    root = tmp_path / "author"
+    editor = EditorService.create_project(root)
+    tools = EditorTools(editor, source=source)
+    path = "drafts/demo.story"
+    target = root / path
+    revision = sha256(original).hexdigest()
+    tools.call("import_document", dict(path=path, source_path="demo.story", expected_revision=revision))
+    before_pack = tmp_path / "original.pack"
+    assert build_candidate(target.parent, before_pack, drafts=True)["status"] == "generated"
+    previous = before_pack.read_bytes()
+    start = original.index(b"B")
+    change = dict(path=path, expected_revision=revision, edits=[
+        dict(start=start, end=start + 1, expected="B", replacement="C")])
+    change["proposal_id"] = tools.call("propose", change)["proposal_id"]
+    with pytest.raises(AuthoringError) as refused:
+        tools.call("apply", change)
+    assert refused.value.code == "APPROVAL_REQUIRED"
+    assert any(d["code"] == "SLOT_CHANGED" for d in refused.value.details["validation"]["diagnostics"])
+    assert target.read_bytes() == original and before_pack.read_bytes() == previous
+
+    # Only the local editor owns this callback. No request can supply it.
+    corrected = original.replace(b"B", b"C")
+    def confirm(review):
+        assert review["project"] == str(editor.root) and review["path"] == path
+        assert review["before_sha256"] == revision and review["after_sha256"] == sha256(corrected).hexdigest()
+        assert "-说 B" in review["diff"] and "+说 C" in review["diff"]
+        slot, = review["slots"]
+        assert slot["before"]["line"] == 3 and slot["after"]["raw"] == "说 C\n"
+        return True
+
+    monkeypatch.setattr(editor.workspace, "confirm", confirm)
+    assert editor.call("apply", **change)["writes"] is True
+    assert target.read_bytes() == corrected
+
+    concurrent = corrected.replace(b"C", b"D")
+    def concurrent_edit(review):
+        assert review["before_sha256"] == sha256(corrected).hexdigest()
+        target.write_bytes(concurrent)
+        return True
+
+    monkeypatch.setattr(editor.workspace, "confirm", concurrent_edit)
+    edit = dict(path=path, expected_revision=sha256(corrected).hexdigest(), edits=[
+        dict(start=start, end=start + 1, expected="C", replacement="E")])
+    proposal = editor.call("propose", **edit)
+    with pytest.raises(AuthoringError) as conflict:
+        editor.call("apply", **edit, proposal_id=proposal["proposal_id"])
+    assert conflict.value.code == "WRITE_CONFLICT"
+    assert target.read_bytes() == concurrent and before_pack.read_bytes() == previous
+    assert (source / "demo.story").read_bytes() == original
+
+
 if __name__ == "__main__":
     unittest.main()

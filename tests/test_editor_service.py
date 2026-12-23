@@ -3,12 +3,108 @@ import base64
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 
+import pytest
+
 from tools.authoring.document import AuthoringError
 from tools.authoring.editor_service import EditorService
+from tools.authoring.editor_translation import build_candidate, inspect_source
+
+
+@pytest.mark.parametrize("case,body,code,line", [
+    ("good", "说 A", None, None),
+    ("unknown", "若式 FLGA:1 == 1\n说 A\n结束", "expression-symbol", 2),
+    ("talent", "若式 TALENT:TARGET:NotARealTalent == 1\n说 A\n结束", "expression-index", 2),
+    ("validIndex", "若式 TALENT:TARGET:细心 == 1\n说 A\n结束", None, None),
+    ("shadow", "若式 FLAG:1 >= 1\n说 A\n另若式 FLAG:1 >= 2\n说 B\n结束", "branch-shadowed", 4),
+    ("missing", '按钮 "[1] A", 1\n输入整数\n选择 RESULT\n取值 1\n调用 NOWHERE\n结束选择', "unresolved-call", 6),
+    ("forward", '按钮 "[1] A", 1\n输入整数\n选择 RESULT\n取值 1\n前跳 999\n结束选择', "unsupported-transfer", 6),
+    ("unhandled", '按钮 "[1] A", 1\n输入整数\n选择 RESULT\n取值 2\n说 B\n结束选择', "button-unhandled", 2),
+    ("syntax", "若式 FLAG:1 == 0\n说 A", "unclosed-if", 2),
+    ("badwrite", "赋值 CHARANUM = 7\n说 A", "symbol", 2),
+    ("erased", "说 A", "SLOT_LOSS", 3),
+    ("overlap", "若式 FLAG:1 >= 2\n说 A\n另若式 FLAG:1 >= 1\n说 B\n结束", None, None),
+    ("default", '按钮 "[1] A", 1\n输入整数\n选择 RESULT\n取值 2\n说 B\n其余\n说 A\n结束选择', None, None),
+    ("retry", '重试定点 AGAIN\n按钮 "[1] A", 1\n输入整数\n选择 RESULT\n取值 2\n返回 1\n结束选择\n重试转往 AGAIN', None, None),
+    ("optional", "尝试调用 NOWHERE\n说 A", None, None),
+], ids=lambda value: value if isinstance(value, str) and value.isascii() else None)
+def test_story_diagnostics(tmp_path, case, body, code, line):
+    path = "drafts/demo.story"
+    original = "说 A\n说 B" if case == "erased" else "说 plain"
+    initial = f"场景 SYSTEM_TITLE\n{original}\n返回 0\n".encode()
+    candidate = f"场景 SYSTEM_TITLE\n{body}\n返回 0\n".encode()
+    request = dict(path=path, expected_revision=sha256(initial).hexdigest(), edits=[
+        dict(start=0, end=len(initial), expected=initial.decode(), replacement=candidate.decode())])
+    python = [sys.executable, "-B", "-X", "utf8", "-m"]
+    for channel in ("cli", "editor"):
+        root = tmp_path / channel
+        editor = EditorService.create_project(root)
+        if case == "erased":
+            editor.call("import_document", path=path, content_base64=base64.b64encode(initial).decode(),
+                        expected_revision=request["expected_revision"])
+        else:
+            editor.call("create_document", path=path, text=initial.decode())
+        if case in ("validIndex", "talent"):
+            table = root / "drafts/CSV/Talent.csv"
+            table.parent.mkdir()
+            table.write_bytes("7,细心\n".encode())
+        if channel == "cli":
+            proc = subprocess.run([*python, "tools.authoring", "--workspace", root, "--allow-write"],
+                                  input=json.dumps(dict(operation="apply", **request)),
+                                  capture_output=True, encoding="utf-8", timeout=30)
+            assert proc.returncode == (2 if case == "erased" else 0), (proc.stdout, proc.stderr)
+            reply = json.loads(proc.stdout)
+            result = reply["result"] if reply["ok"] else reply["error"]["details"]
+        else:
+            proposal = editor.call("propose", **request)
+            if case == "erased":
+                with pytest.raises(AuthoringError) as error:
+                    editor.call("apply", proposal_id=proposal["proposal_id"], **request)
+                result = error.value.details
+            else:
+                result = editor.call("apply", proposal_id=proposal["proposal_id"], **request)
+        report = result["validation"]
+        assert report["spec"] == "PA-1" and report["revision"] == sha256(candidate).hexdigest()
+        assert report["writes"] is (case != "erased")
+        assert (root / path).read_bytes() == (initial if case == "erased" else candidate)
+        if code:
+            issue = next(d for d in report["diagnostics"] if d["code"] == code)
+            assert issue["source"]["line"] == line
+            if case in ("shadow", "unhandled"):
+                assert [item["line"] for item in issue["related"]] == ([2] if case == "shadow" else [3, 4, 5])
+            if case != "erased":
+                assert report["status"] == "draft-with-errors"
+        else:
+            assert report["syntax_validation"] == "passed"
+
+    drafts = root / "drafts"
+    if case == "erased":
+        # Simulate an external edit, not an approved save. The packer must re-read it.
+        (root / path).write_bytes(candidate)
+    checked = inspect_source(drafts, drafts=True)
+    built = build_candidate(drafts, tmp_path / "service.pack", drafts=True)
+    output = tmp_path / "cli.pack"
+    proc = subprocess.run([*python, "tools.n01.pack", drafts, output, "--drafts", "--native-rules"],
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
+    if code:
+        for stage in (checked, built):
+            assert any(d["code"] == code for d in stage["diagnostics"]), stage
+        assert built["status"] == "blocked" and not (tmp_path / "service.pack").exists()
+        assert proc.returncode == 2 and not output.exists()
+        assert "N01: pack failed:" in proc.stderr and code in proc.stderr and f"demo.story:{line}" in proc.stderr
+    else:
+        assert checked["status"] == built["status"] == "generated", (checked, built)
+        assert proc.returncode == 0, proc.stderr
+        assert output.read_bytes() == (tmp_path / "service.pack").read_bytes() != b""
+        if case == "validIndex":
+            from tools.n01.batch import Profile, Session
+            bound = Session().build(drafts, Profile.native_rules(), drafts=True, native=True)
+            assert "TALENT:TARGET:7" in bound.draft("demo.story")
 
 
 class EditorServiceTests(unittest.TestCase):

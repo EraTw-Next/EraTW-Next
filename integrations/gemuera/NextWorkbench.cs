@@ -235,6 +235,7 @@ public partial class NextWorkbench : Control
         _reviewCancel?.Cancel();
         _control?.Dispose(); _control = null;
         _reader?.Dispose();
+        PrintW3Measurement();
     }
 
     private bool NeedsNativePresentation(NativeFrame frame)
@@ -431,6 +432,7 @@ public partial class NextWorkbench : Control
             RenderTimedInputNotice();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
+            ObserveW3Frame(elapsed, worked);
             if (_test && worked) _projectionSamples.Add(elapsed);
         }
     }

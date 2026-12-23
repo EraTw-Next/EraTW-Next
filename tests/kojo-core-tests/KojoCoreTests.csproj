@@ -1,0 +1,25 @@
+<Project>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <AssemblyName>KojoCoreTests</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsTestProject>true</IsTestProject>
+    <NuGetAudit>false</NuGetAudit>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <ProbeHost Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</ProbeHost>
+    <ProbeHost Condition="'$(ProbeHost)' == ''">dotnet</ProbeHost>
+    <ProbeHost Condition="Exists('$(MSBuildProjectDirectory)/../../.local/win-wave1/sdk9/dotnet.exe')">$(MSBuildProjectDirectory)/../../.local/win-wave1/sdk9/dotnet.exe</ProbeHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../packages/kojo-core/EraTW.Next.KojoCore.csproj" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <!-- Run the assertion executable, not test discovery. Exec propagates every nonzero exit. -->
+  <Target Name="VSTest" DependsOnTargets="Build">
+    <Exec Command="&quot;$(ProbeHost)&quot; &quot;$(TargetPath)&quot;" StandardOutputImportance="High" />
+  </Target>
+</Project>

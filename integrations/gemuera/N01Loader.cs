@@ -10,14 +10,23 @@ using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.GameProc.Function;
 using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
+using Host = EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
+    internal static void ReturnBinary()
+    {
+        var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
+        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(0);
+        else tree.Quit(0);
+    }
+
     internal static void RejectN01()
     {
         var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
-        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(2);
-        else tree.Quit(2);
+        int code = MinorShift.Emuera.GameProc.ErbLoader.BinarySelected ? 1 : 2;
+        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(code);
+        else tree.Quit(code);
     }
 }
 
@@ -72,7 +81,82 @@ namespace MinorShift.Emuera.GameProc
         private static readonly string PackPath = Environment.GetEnvironmentVariable("ERATW_N01_PACK");
         private static readonly string PackHash = Environment.GetEnvironmentVariable("ERATW_N01_SHA256");
         private static readonly string KojoPair = Environment.GetEnvironmentVariable("ERATW_N01_KOJO_PAIR");
-        internal static bool N01Selected => PackPath != null || PackHash != null || KojoPair != null;
+        private static readonly string Wire = Environment.GetEnvironmentVariable("ERATW_N01_IDENTITY");
+        internal static bool BinarySelected => Wire != null || PackPath?.EndsWith(".etw", StringComparison.OrdinalIgnoreCase) == true;
+        internal static bool N01Selected => BinarySelected || PackPath != null || PackHash != null || KojoPair != null;
+        private static Host.PackageReader reader;
+        private static Host.PackageSession package;
+        private static bool installed;
+        internal static Host.PackageIdentity BinaryIdentity => reader?.Identity;
+
+        internal static Func<Host.KojoMount> OpenBinary(string game)
+        {
+            string[] f = Wire?.Split(';');
+            string mode = Environment.GetEnvironmentVariable("ERATW_N01_ADMISSION");
+            string version = Environment.GetEnvironmentVariable("ERATW_N01_VERSION");
+            string workspace = Directory.GetParent(game).FullName;
+            if (reader != null || KojoPair != null || !Hex(version) || mode is not ("import" or "cold") ||
+                string.IsNullOrEmpty(PackPath) || !Path.IsPathFullyQualified(PackPath) ||
+                !PackPath.EndsWith(".etw", StringComparison.OrdinalIgnoreCase) ||
+                f == null || f.Length != 8 || f[0] != "ETWKJ001" || !long.TryParse(f[1], out long length) ||
+                !f.Skip(2).All(Hex) || PackHash != f[2] || f[7] != f[2] ||
+                File.ReadAllText(Path.Combine(workspace, "native.identity")) != Wire)
+                throw new Host.PackageException("PACK_DIGEST", "selection");
+            var identity = new Host.PackageIdentity(length, f[2], f[3], f[4], f[5], f[6], f[7]);
+            string host = Host.NativeN01CheckpointIdentity.HostHash(game);
+            if (mode == "cold")
+            {
+                string receipt = Path.Combine(Directory.GetParent(workspace).FullName, "versions", version);
+                if (!OperatingSystem.IsWindows() || File.ReadAllText(receipt) != Wire)
+                    throw new Host.PackageException("PACK_DIGEST", "unregistered version");
+                reader = Host.PackageReader.OpenCold(PackPath, identity, host);
+            }
+            else reader = Host.PackageReader.Import(PackPath, host);
+            if (reader.Identity != identity) throw new Host.PackageException("PACK_DIGEST", "import identity");
+            package = reader.OpenSession();
+            var key = package.Title;
+            var program = package.Enter(key, out _);
+            var route = new Host.KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
+            return () =>
+            {
+                if (!installed || reader?.Identity != identity) throw new Host.PackageException("PACK_ROUTE", "SYSTEM_TITLE");
+                var ports = new BinaryPorts(workspace);
+                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package),
+                    new Host.CompatDispatch([]), ports, [], route, ports.Publish, ports.Rebind);
+            };
+        }
+
+        internal static void CloseBinary()
+        {
+            installed = false;
+            package?.Dispose(); package = null;
+            reader?.Dispose(); reader = null;
+        }
+
+        private bool InstallBinary(LabelDictionary dictionary)
+        {
+            if (package == null || installed || dictionary.Initialized || dictionary.Count != 0 || Program.AnalysisMode)
+                throw new Host.PackageException("PACK_ROUTE", "unbound title");
+            // The engine runs SYSTEM_TITLE before the owner mailbox exists. Park it
+            // until NextStartKojo binds the actual route; never expose this fence.
+            labelDic = dictionary;
+            string source = BinaryIdentity.PackageSha256 + ".etw";
+            var pos = new ScriptPosition(source, 1);
+            var label = new FunctionLabelLine(pos, "SYSTEM_TITLE", null)
+                { Depth = 0, IsSystem = true, Arg = [], Def = [] };
+            label.ParentLabelLine = label;
+            dictionary.AddFilename(source); dictionary.AddLabel(label); dictionary.SortLabels();
+            if (dictionary.GetNonEventLabel("SYSTEM_TITLE") != label) throw new Host.PackageException("PACK_ROUTE");
+            var fence = new InstructionLine(pos, GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("WAIT"), null)
+                { ParentLabelLine = label, Argument = new VoidArgument() };
+            addLine(new NullLine(), addLine(fence, label));
+            nestCheck(label);
+            dictionary.Initialized = true;
+            setJumpTo(label);
+            if (fence.IsError || !noError || ParserMediator.HasWarning) throw new Host.PackageException("PACK_DECODE", source);
+            installed = true;
+            return true;
+        }
         private static InvalidDataException Reject(string reason) => new("N01: " + reason);
         private static void Require(bool ok, string reason = "invalid shape")
         {
@@ -967,6 +1051,7 @@ namespace MinorShift.Emuera.GameProc
             var partDocuments = pair ? new JsonDocument[2] : null;
             try
             {
+                if (BinarySelected) return InstallBinary(dictionary);
                 Require(N01Selected && Hex(PackHash) && !string.IsNullOrWhiteSpace(PackPath)
                         && Path.IsPathFullyQualified(PackPath) && Path.GetExtension(PackPath).ToLowerInvariant() == ".json", "digest/path");
                 if (pair)
@@ -1320,7 +1405,8 @@ namespace MinorShift.Emuera.GameProc
             catch (Exception e)
             {
                 // A selected package is a process boundary. No interactive legacy error menu or retry.
-                Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}; unit={unitIndex}; op={packageOpIndex}");
+                if (BinarySelected) Console.Error.WriteLine($"Native player could not start: file={PackPath} phase=title cause={e.Message}");
+                else Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}; unit={unitIndex}; op={packageOpIndex}");
                 // The loader can run on the native worker. Only the scene owner may stop it.
                 Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
                 return false;

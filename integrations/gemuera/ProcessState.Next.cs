@@ -11,6 +11,27 @@ internal sealed partial class ProcessState
     internal sealed record NextStack(NativeProgramCounter? Line, SystemStateCode SystemState, BeginType Begin,
         int LineCount, bool CalledWhenNormal, bool SkipBeforeError, NextStackFrame[] Frames);
 
+    // Inspect the entire live chain before copying even the first frame. A root
+    // native system menu has no CalledFunction; the process identifies that root.
+    internal (uint Depth, bool Unknown, bool Dynamic) NextFrameState()
+    {
+        uint depth = (uint)System.Math.Max(functionList.Count, contextStack.Count);
+        bool unknown = isClone || currentMin != 0 || functionList.Count != contextStack.Count ||
+            (currentLine is not null && NativeProgramCounter.Capture(currentLine) is null);
+        bool dynamic = false;
+        foreach (var call in functionList)
+        {
+            unknown |= call.TopLabel is null || call.CurrentLabel is null;
+            dynamic |= !HasOnlyFrameValues(call.TopLabel) || !HasOnlyFrameValues(call.CurrentLabel);
+        }
+        foreach (var frame in contextStack)
+        {
+            unknown |= frame.Function is null;
+            dynamic |= !HasOnlyFrameValues(frame.Function);
+        }
+        return (depth, unknown, dynamic);
+    }
+
     internal NextStack? CaptureNextStack()
     {
         // These transient states or reference-backed variables need a separate binding.

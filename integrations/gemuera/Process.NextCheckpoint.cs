@@ -3,6 +3,8 @@ using System;
 using System.Linq;
 using System.Text.Json;
 using EraTW.Next.GEmuera;
+using Core = EraTW.Next.KojoCore;
+using System.Globalization;
 using MinorShift.Emuera.GameData.Function;
 using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.Runtime.Utils.PluginSystem;
@@ -15,11 +17,14 @@ internal sealed record NativeTrainMenu(int[] Commands, int LastCalled, int LastA
 internal sealed record NativeVmCheckpoint(NativeExecutionCheckpoint Execution, NativeBuiltinWorld World,
     NativeTrainMenu? TrainMenu = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    byte[]? ModState = null)
+    byte[]? ModState = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    KojoCheckpoint? Kojo = null)
 {
     internal sealed record Prepared(InputRequest Request, Action CommitVm);
 
     internal string? ContinuationKey() =>
+        Kojo is not null ? Kojo.ContinuationKey() :
         Execution.Stack.Line is { } line ? JsonSerializer.Serialize(line) :
         IsRootTrainMenu(Execution) && TrainMenu is not null ? "native-train-menu-v1" : null;
 
@@ -49,9 +54,107 @@ internal sealed partial class Process
         state is { CurrentLine: null, SystemState: SystemStateCode.Train_WaitInput,
             isBegun: false, functionCount: 0, ContextStackCount: 0 };
 
+    internal KojoSession? NextKojo { get; private set; }
+
+    private KojoMount? nextMount;
+    private long nextCoreRequest = -1;
+
+    internal void NextBindKojo(KojoMount mount)
+    {
+        if (!NextBridge.IsOwnerThread || NextKojo is not null) throw new InvalidOperationException("Kojo session owner");
+        nextMount = mount;
+        NextKojo = new(mount.Session, mount.Program, mount.Routes, mount.Compat, mount.Ports,
+            mount.Services, () => console.NextIdentity().RequestId);
+        // Cold load attaches the program only. Do not replay the root or draw
+        // before the checkpoint supplies its suspended stack and RNG.
+        if (mount.Entry is { } entry) NextRunKojo(entry);
+    }
+
+    internal Core.Step NextRunKojo(in KojoRoute route) => NextDispatchKojo(NextKojo!.Start(route));
+
+    private Core.Step NextDispatchKojo(Core.Step step)
+    {
+        var owner = NextKojo!;
+        if (step.State == 3) throw new Core.CoreException(step.Code);
+        long before = console.NextIdentity().RequestId;
+        nextCoreRequest = -1;
+        nextMount!.Publish(step, owner.Waiting);
+        if (step.State == 1)
+        {
+            long id = console.NextIdentity().RequestId;
+            if (id < 0 || id == before || !console.NextAccepts(id)) throw new Core.CoreException("CHECKPOINT_NOT_STABLE");
+            nextCoreRequest = id;
+        }
+        return step;
+    }
+
+    internal Core.Step NextContinueKojo(Core.NodeRef cursor) => NextDispatchKojo(NextKojo!.Continue(cursor));
+
+    // The old scheduler owns its own request during a public ERB. Never convert
+    // such a submission into an answer for the suspended parent.
+    internal Core.Step NextResumeKojo(long request, in Core.Answer answer)
+    {
+        if (!NextBridge.IsOwnerThread || request < 0 || request != nextCoreRequest ||
+            !console.NextAccepts(request) || NextKojo?.Waiting?.Key != answer.Key)
+            return new(3, default, default, default, "INPUT_STALE");
+        var step = NextKojo!.Resume(answer);
+        return step.Code == "INPUT_STALE" ? step : NextDispatchKojo(step);
+    }
+
+    internal bool NextKojoInput(long request, string text)
+    {
+        if (request != nextCoreRequest || NextKojo?.Waiting is not { } wait) return false;
+        uint option = 0;
+        Core.Value value = default;
+        switch (wait.Kind)
+        {
+            case 2: // Native buttons carry the option identity, not the authored value.
+                if (!uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out option) ||
+                    option == 0 || !wait.Options.Any(choice => choice.Id == option))
+                {
+                    option = 0;
+                    value = Core.Value.String(text);
+                }
+                break;
+            case 3:
+                if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long number)) return true;
+                value = Core.Value.I64(number);
+                break;
+            case 4: value = Core.Value.String(text); break;
+        }
+        NextResumeKojo(request, new(wait.Key, option, value, 1));
+        return true;
+    }
+
+    internal void NextRebindKojo(long request)
+    {
+        if (NextKojo?.Waiting is not { } wait) return;
+        nextCoreRequest = request;
+        nextMount!.Rebind(wait);
+    }
+
+    internal Core.CaptureDecision NextCheckpointDecision(bool pending) => NextCheckpointDecision(pending, out _);
+
+    private Core.CaptureDecision NextCheckpointDecision(bool pending, out Core.StackState stack)
+    {
+        var (depth, unknown, dynamic) = state?.NextFrameState() ?? (0u, true, false);
+        unknown |= !ReferenceEquals(state, originalState);
+        bool core = NextKojo is { Depth: > 0 };
+        bool atWait = console.IsWaitingInput;
+        // Do not lose a native caller merely because it has no CalledFunction.
+        // Only a request installed for this core wait can be a pure core root.
+        if (depth == 0 && (state?.CurrentLine is not null || (atWait &&
+            (!core || nextCoreRequest < 0 || !console.NextAccepts(nextCoreRequest))))) depth = 1;
+        var decision = WaitCapture.Check(NextKojo, depth, unknown, dynamic, pending, atWait, out stack);
+        if (!decision.Allowed) return decision;
+        return NextSupportsCheckpoint() ? decision : new(false, "CHECKPOINT_UNSUPPORTED");
+    }
+
     internal NativeVmCheckpoint? NextCaptureVmCheckpoint()
     {
-        if (!NextSupportsCheckpoint() || NativeExecutionCheckpoint.CaptureAtWait(state, console) is not { } execution)
+        if (!NextBridge.IsOwnerThread ||
+            !NextCheckpointDecision(global::EmueraThread.instance.NextInputInFlight, out var stack).Allowed ||
+            NativeExecutionCheckpoint.CaptureAtWait(state, console) is not { } execution)
             return null;
         NativeTrainMenu? menu = null;
         if (NativeVmCheckpoint.IsRootTrainMenu(execution))
@@ -60,7 +163,14 @@ internal sealed partial class Process
             menu = new(comAble.ToArray(), lastCalledComable, lastAddCom, printComCount, systemResult,
                 flowinputDef, flowinputDefString, flowinput, flowinputString, flowinputCanSkip, flowinputForceSkip);
         }
-        return new(execution, NativeBuiltinWorld.Capture(vEvaluator.VariableData, vEvaluator.Rand), menu, ModHost.CaptureWait());
+        KojoCheckpoint? kojo = null;
+        if (NextKojo is { Depth: > 0 } owner)
+        {
+            if (execution.Stack.Frames.Length != 0 || execution.Stack.Line is not null) return null;
+            kojo = owner.Capture(stack, NativeRandomCheckpoint.Capture(vEvaluator.Rand).State);
+        }
+        return new(execution, NativeBuiltinWorld.Capture(vEvaluator.VariableData, vEvaluator.Rand), menu,
+            ModHost.CaptureWait(), kojo);
     }
 
     // The caller must prepare the display, retire the old input mailbox, then
@@ -79,6 +189,15 @@ internal sealed partial class Process
         var restoreMods = ModHost.PrepareWait(saved.ModState);
         var commands = menu?.Commands.ToArray();
         var world = saved.World.PrepareInto(vEvaluator.VariableData);
+        Action? installCore = null;
+        if (saved.Kojo is { } kojo)
+        {
+            if (NextKojo is null || saved.Execution.Stack is not { Frames.Length: 0, Line: null } ||
+                kojo.ContinuationKey() is null || kojo.Core.RandomState.IsDefault ||
+                !kojo.Core.RandomState.AsSpan().SequenceEqual(NativeRandomCheckpoint.Capture(world.Random).State)) return null;
+            installCore = NextKojo.PrepareRestore(kojo);
+        }
+        else if (NextKojo is { Depth: > 0 }) return null;
         return new(execution.Request, () =>
         {
             ModHost.Before(ModPoint.Load, "wait");
@@ -101,6 +220,7 @@ internal sealed partial class Process
             state = originalState = execution.State;
             if (exm is not null) PluginManager.GetInstance().SetParent(this, state, exm);
             restoreMods();
+            installCore?.Invoke();
         });
     }
 }

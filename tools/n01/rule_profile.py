@@ -16,6 +16,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import launch
+from .binary_verify import verify_package
+from tools.authoring.publication import publish_new
 
 
 def _receipt(base_digest: str, pack_digest: str, rules: list[dict]) -> bytes:
@@ -42,39 +44,45 @@ def build(source: Path, base: Path, packages: list[Path], output: Path,
     if output.exists() or any(output.is_relative_to(p) for p in (source, base, *packages)):
         raise ValueError('Expected a new profile directory outside the inputs')
     raw = launch._read(base)
-    launch._check_pack(raw)
     merged, records = compile_rules(source, raw, packages, method_source, counter_filter=counter_filter)
     receipt = _receipt(launch._hash(raw), launch._hash(merged), records)
-    output.mkdir(mode=0o700)
-    for name, data in (('native.json', merged), ('receipt.json', receipt)):
-        with (output / name).open('xb') as stream:
-            stream.write(data)
+    with TemporaryDirectory(dir=output.parent) as folder:
+        staged = Path(folder) / 'profile'
+        staged.mkdir(mode=0o700)
+        for name, data in (('native.etw', merged), ('receipt.json', receipt)):
+            member = staged / name
+            with member.open('xb') as stream:
+                stream.write(data)
+            if launch._read(member) != data:
+                raise ValueError('WRITE_CONFLICT: rule profile readback mismatch')
+        publish_new(staged, output)
     return launch._hash(receipt)
 
 
-def _approved(profile: Path, approval: str, base_digest: str, sources: list[dict]) -> bytes:
+def _pinned(profile: Path, approval: str, base_digest: str, member: str) -> bytes:
     root = launch._local(profile)
-    if not root.is_dir() or {p.name for p in root.iterdir()} != {'native.json', 'receipt.json'}:
+    if not root.is_dir() or {p.name for p in root.iterdir()} != {member, 'receipt.json'}:
         raise ValueError('Expected a sealed N01 rule profile')
     receipt = launch._read(root / 'receipt.json')
     if launch._hash(receipt) != approval:
         raise ValueError('Unapproved N01 rule profile')
     rules = launch._decode(receipt).get('rules')
-    raw = launch._read(root / 'native.json')
+    raw = launch._read(root / member)
     digest = launch._hash(raw)
     # Reconstruct the entire receipt from the actual bytes, not a declared ID,
     # schema, filename, or a caller-controlled path inside the receipt.
     if digest == base_digest or _receipt(base_digest, digest, rules) != receipt:
         raise ValueError('Incompatible base or damaged N01 rule profile')
-    merged = launch._check_pack(raw)
-    if (len(merged) != len(sources) + 1 or not isinstance(merged[-1], dict)
-            or merged[-1].get('path') != '～N01_RULES.erb'):
-        raise ValueError('Unknown N01 rule composition')
-    for old, new in zip(sources, merged):
-        if (not isinstance(old, dict) or not isinstance(new, dict) or not isinstance(old.get('path'), str)
-                or old['path'] != new.get('path') or old['path'] == '～N01_RULES.erb'
-                or old['path'].lower().endswith('.csv') and old != new):
-            raise ValueError('Changed N01 source order or CSV dependency')
+    return raw
+
+
+def _approved(profile: Path, approval: str, base_digest: str, sources: dict, abi: str) -> bytes:
+    raw = _pinned(profile, approval, base_digest, 'native.etw')
+    origins = {}
+    merged = verify_package(raw, source_digests=origins)
+    if (merged['hostAbiAndTablesSha256'] != abi or '～N01_RULES.erb' in sources or
+            origins.keys() != sources.keys() | {'～N01_RULES.erb'}):
+        raise ValueError('PACK_CAPABILITY: unknown rule composition or changed table dependencies')
     return raw
 
 
@@ -85,15 +93,15 @@ def selected(profile: Path, approval: str, base_pack: Path, *, expected_base: st
     digest = launch._hash(base)
     if expected_base is not None and digest != expected_base:
         raise ValueError('N01 base changed since launcher verification')
-    sources = launch._check_pack(base)
+    sources = {}
+    abi = verify_package(base, source_digests=sources)['hostAbiAndTablesSha256']
     del base
-    raw = _approved(profile, approval, digest, sources)
-    with TemporaryDirectory(prefix='n01-rules-') as folder:
-        frozen = launch._local(Path(folder) / 'native.json')
-        with frozen.open('xb') as stream:
-            stream.write(raw)
-        del raw
-        yield frozen
+    raw = _approved(profile, approval, digest, sources, abi)
+    member = launch._local(profile / 'native.etw')
+    with launch._stable_pack(member):
+        if launch._read(member) != raw:
+            raise ValueError('WRITE_CONFLICT: selected rule pack changed')
+        yield member
 
 
 def _layout(packet: dict, *, composed: bool) -> bytes:
@@ -152,7 +160,17 @@ def migrate(game: Path, base_pack: Path, data_root: Path, generation: str, outpu
             if approval != base_digest:
                 raise ValueError('Expected the explicit unmodified base digest')
             return vault.name
-        raw = _approved(profile, approval, base_digest, sources)
+        # Offline migration of legacy generations only; never a runtime selection.
+        raw = _pinned(profile, approval, base_digest, 'native.json')
+        merged = launch._check_pack(raw)
+        if (len(merged) != len(sources) + 1 or not isinstance(merged[-1], dict)
+                or merged[-1].get('path') != '～N01_RULES.erb'):
+            raise ValueError('Unknown N01 rule composition')
+        for old, new in zip(sources, merged):
+            if (not isinstance(old, dict) or not isinstance(new, dict) or not isinstance(old.get('path'), str)
+                    or old['path'] != new.get('path') or old['path'] == '～N01_RULES.erb'
+                    or old['path'].lower().endswith('.csv') and old != new):
+                raise ValueError('Changed N01 source order or CSV dependency')
         if _layout(launch._decode(raw), composed=True) != layout:
             raise ValueError('Incompatible native declaration layout')
         return launch._identity(launch._hash(raw), files)

@@ -1,0 +1,231 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using EraTW.Next.KojoCore;
+
+namespace EraTW.Next.GEmuera;
+
+// The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
+// A scheduler wait is outside IAtomicHost: it owns input presentation until Resume.
+internal sealed class KojoSession : IAtomicHost, ICorePorts
+{
+    private const string Violation = "BRIDGE_ATOMIC_VIOLATION";
+    private readonly object gate = new();
+    private readonly int ownerThread = Environment.CurrentManagedThreadId;
+    private CoreProgram program;
+    private bool graphReady = true;
+    private readonly ulong session;
+    private readonly RouteDispatch routes;
+    private readonly CompatDispatch compat;
+    private readonly ICorePorts ports;
+    private readonly Dictionary<uint, (IAtomicHost Endpoint, bool CrossesBridge)> services = new();
+    private readonly Func<long> nativeRequest;
+    private Execution execution;
+    private ulong epoch = 1, lastInvocation, completed;
+    private uint parents, atomicDepth, bridgeDepth;
+    private bool running, violated;
+    private ServiceResult lastResult;
+    private uint lastCapability;
+
+    internal KojoSession(ulong session, CoreProgram program, RouteDispatch routes, CompatDispatch compat,
+        ICorePorts ports, IEnumerable<KeyValuePair<Binding, IAtomicHost>> approved, Func<long> nativeRequest)
+    {
+        this.session = session;
+        this.program = program;
+        this.routes = routes;
+        this.compat = compat;
+        this.ports = ports;
+        this.nativeRequest = nativeRequest;
+        foreach (var (binding, endpoint) in approved)
+        {
+            // Mode 1 covers both Read (bit 0) and Pure (bit 2); the verifier
+            // enforces the specific operation against the trusted descriptor.
+            int permission = binding.Mode switch { 1 => 5, 2 or 3 => 2, 4 or 6 or 7 => 4, _ => 0 };
+            if (binding.Id == 0 || (binding.Permission & permission) == 0 || endpoint is null ||
+                !services.TryAdd(binding.Id, (endpoint, binding.Mode is 2 or 3 or 4)))
+                throw new CoreException("CAPABILITY_DENIED");
+        }
+        execution = new(program, this, this, epoch);
+    }
+
+    private bool IsOwner => Environment.CurrentManagedThreadId == ownerThread;
+    internal uint Depth => execution.Depth;
+    internal PendingWait? Waiting => execution.Waiting;
+    internal ulong Epoch { get { lock (gate) return epoch; } }
+
+    internal Step Start(in KojoRoute route) => routes.Resolve(route, out var entry)
+        ? Run(entry, null, true, route) : new(3, default, default, default, "CAPABILITY_DENIED");
+    internal Step Continue(NodeRef cursor) => Run(cursor, null, false);
+    internal Step Resume(in Answer answer) => Run(default, answer, false);
+
+    private Step Run(NodeRef cursor, Answer? input, bool start, KojoRoute route = default)
+    {
+        lock (gate)
+        {
+            if (atomicDepth != 0 || running)
+            {
+                violated = true;
+                return new(3, cursor, default, default, Violation);
+            }
+            if (!IsOwner || (start ? Depth != 0 : Depth == 0) ||
+                (input is { } answer && Waiting?.Key != answer.Key))
+                return new(3, cursor, default, default, "INPUT_STALE");
+            running = true;
+            violated = false;
+            ++epoch;
+        }
+        try
+        {
+            if (start && routes.Package is { } package && (!graphReady || RouteDispatch.Key(route) != package.Title))
+            {
+                if (parents != 0) throw new CoreException("CHECKPOINT_MIXED_STACK");
+                package.ReleaseGraph();
+                graphReady = false;
+                program = package.Enter(RouteDispatch.Key(route), out cursor);
+                execution = new(program, this, this, epoch);
+                graphReady = true;
+            }
+            var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
+            if (step.State == 2 && routes.Package is { } finished && parents == 0)
+            {
+                finished.ReleaseGraph();
+                graphReady = false;
+            }
+            return step;
+        }
+        finally { lock (gate) running = false; }
+    }
+
+    // Invocation IDs are minted and consumed synchronously in increasing order.
+    // One terminal receipt plus the high-water mark rejects all older requests,
+    // including failures and IDs retired by a cold restore, without a read cache.
+    ulong ICorePorts.NextInvocationId() => checked(++lastInvocation);
+    int ICorePorts.Draw(uint site, int count) => ports.Draw(site, count);
+    void ICorePorts.Say(ReadOnlySpan<Rendered> text, uint style, byte flags) => ports.Say(text, style, flags);
+    void ICorePorts.Accept(in Answer answer) => ports.Accept(answer);
+
+    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
+    {
+        (IAtomicHost Endpoint, bool CrossesBridge) service;
+        lock (gate)
+        {
+            if (atomicDepth != 0)
+            {
+                violated = true;
+                return new(2, default, Violation);
+            }
+            if (!services.TryGetValue(capability, out service)) return new(1, default, "CAPABILITY_DENIED");
+            if (!IsOwner || invocationId == 0 || invocationId != lastInvocation) return new(2, default, Violation);
+            if (invocationId == completed)
+                return lastCapability == capability ? lastResult : new(2, default, Violation);
+            if (!running || invocationId < completed) return new(2, default, Violation);
+            ++atomicDepth;
+            if (service.CrossesBridge) ++bridgeDepth;
+            ++epoch;
+        }
+        ServiceResult result = new(2, default, "HOST_FAULT");
+        try
+        {
+            long before = nativeRequest();
+            RouteCounters.RecordParameterPreparation();
+            result = service.Endpoint.Invoke(capability, args, invocationId);
+            if (nativeRequest() != before || result.State > 2 || result.Code is "WAIT" or "INPUT")
+                result = new(2, default, Violation);
+        }
+        catch (CoreException error) { result = new(2, default, error.Code); }
+        finally
+        {
+            lock (gate)
+            {
+                if (violated) result = new(2, default, Violation);
+                completed = invocationId;
+                lastCapability = capability;
+                lastResult = result;
+                if (service.CrossesBridge) --bridgeDepth;
+                --atomicDepth;
+            }
+        }
+        return result;
+    }
+
+    internal void Schedule(uint target, ReadOnlySpan<Value> args) => compat.Dispatch(this, target, args);
+
+    // Leases belong to this session, not to a ThreadStatic. A yielded public ERB
+    // retains the parent across thread hops, nested callbacks and scheduler turns.
+    internal CompatDispatch.Continuation EnterCompat()
+    {
+        lock (gate)
+        {
+            if (atomicDepth != 0 || running || !IsOwner)
+            {
+                violated = true;
+                throw new CoreException(Violation);
+            }
+            var parent = new CompatDispatch.Continuation(this, Waiting?.Key ?? default, nativeRequest());
+            ++parents;
+            ++epoch;
+            return parent;
+        }
+    }
+
+    internal void LeaveCompat()
+    {
+        lock (gate) { --parents; ++epoch; }
+    }
+
+    internal StackState Stack(uint nativeDepth, bool dynamicOrRef, bool pending, bool stable)
+    {
+        lock (gate)
+            return new(Depth, nativeDepth + parents, bridgeDepth + parents, parents != 0,
+                dynamicOrRef, pending, stable && !running && (Depth == 0 || Waiting != null));
+    }
+
+    internal bool CommitIfCurrent(ulong expected, Action install)
+    {
+        lock (gate)
+        {
+            if (!IsOwner || epoch != expected || running || parents != 0 || atomicDepth != 0) return false;
+            install();
+            return true;
+        }
+    }
+
+    internal KojoCheckpoint Capture(in StackState stack, long[] randomState)
+    {
+        lock (gate)
+        {
+            var live = Stack(stack.CompatDepth, stack.DynamicOrRef, stack.PendingInput, IsOwner && stack.AtStableWait);
+            var decision = new WaitCaptureGuard().CanCapture(live);
+            if (!decision.Allowed) throw new CoreException(decision.Code);
+            return new(execution.Capture(stack, [.. randomState]), lastInvocation);
+        }
+    }
+
+    internal Action PrepareRestore(KojoCheckpoint saved)
+    {
+        if (saved.ContinuationKey() is null || saved.LastInvocation == ulong.MaxValue ||
+            saved.Core.Wait.Key.Epoch == ulong.MaxValue) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        foreach (var frame in saved.Core.Frames)
+        {
+            if (frame is null || frame.Committed.IsDefault) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+            foreach (ulong id in frame.Committed)
+                if (id > saved.LastInvocation) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        }
+        ulong expected = Epoch;
+        ulong next = checked(Math.Max(expected, saved.Core.Wait.Key.Epoch) + 1);
+        var staged = new Execution(program, this, this, next);
+        Step step = staged.Restore(saved.Core, session, next);
+        if (step.State != 1) throw new CoreException(step.Code);
+        return () =>
+        {
+            if (!CommitIfCurrent(expected, () =>
+            {
+                execution = staged;
+                epoch = next;
+                lastInvocation = completed = Math.Max(lastInvocation, saved.LastInvocation);
+                lastCapability = 0;
+                lastResult = default;
+            })) throw new CoreException("CHECKPOINT_NOT_STABLE");
+        };
+    }
+}
