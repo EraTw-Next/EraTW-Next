@@ -369,7 +369,8 @@ PURE_BUILTINS = frozenset('VARSIZE SUMARRAY STRLENS STRFIND STRFINDU SUBSTRING S
 # Native expression builtins whose host handlers keep one evaluation each.
 EXPRESSION_BUILTINS = frozenset('GETTIME GETKEY ENCODETOUNI MAXARRAY'.split()) | ORDERED_BUILTINS
 # Host CanRestructure=false: never fold, hoist or admit as a stable index.
-NON_RESTRUCTURABLE_BUILTINS = frozenset('GETTIME GETKEY MAXARRAY'.split()) | LIVE_BUILTINS
+GAME_QUERIES = frozenset({'CLIENTHEIGHT', 'GETPLATFORM'})
+NON_RESTRUCTURABLE_BUILTINS = frozenset('GETTIME GETKEY MAXARRAY CLIENTHEIGHT'.split()) | LIVE_BUILTINS
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'} | EXPRESSION_BUILTINS
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*([\w？]+)[ \t]*(?=[(,]|$)')
@@ -954,6 +955,31 @@ class Symbols:
             self.time_macros[name] = definition
             if self.engine_ordered:
                 self.time_macros[key] = definition
+
+    def game_columns(self, path, raw, decl):
+        """HeaderFileLoader / UserDefineLoadData: one-dimensional ERH variable, exact CSV keys."""
+        bank = canonical_key(decl.name)
+        if bank in self.seen_tables:
+            raise ValueError(f'{path}:1: duplicate column table')
+        self.seen_tables.add(bank)
+        columns = {}
+        for row, line in enumerate(_dependency_lines(path, raw, True), 1):
+            line = line.strip()
+            if not line or line.startswith(';') and not line.startswith((';#;', ';!;')):
+                continue
+            fields = line.split(',', 2)
+            if len(fields) < 2 or not re.fullmatch(r'[0-9]{1,9}', fields[0].strip()):
+                raise ValueError(f'{path}:{row}: invalid user column')
+            index = int(fields[0])
+            if index >= decl.size:
+                raise ValueError(f'{path}:{row}: user column out of bounds')
+            columns[index] = fields[1].strip(), row
+        for index, (label, row) in columns.items():
+            if not label:
+                continue
+            if (bank, label) in self.names:
+                raise ValueError(f'{path}:{row}: duplicate user column')
+            self.names[bank, label] = Definition(path, row, index)
 
     def game_aliases(self, path, raw):
         """ConstantData.loadAliases: main CSV names first; TryAdd in ALS row order."""

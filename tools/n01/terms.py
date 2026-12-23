@@ -11,7 +11,7 @@ from .expression_rules import BOUND_ARITY, FOLD_MIN, GUARD_MAX
 from .format_rules import (ALIGNMENTS, FIELD_TYPES, INTEGER_CELL, MAX_WIDTH, MISPLACED_PREFIX,
                            OPEN_TEXT_CALL, TEXT_PARAMETER, WRAPPED_CELL)
 from .index_rules import COLUMN_ALIASES, INTEGER_PRIMARIES, LIVE_COLUMNS
-from .symbols import (BUILTINS, EXPRESSION_BUILTINS, INSTRUCTION_METHODS, LETTER_BANKS,
+from .symbols import (BUILTINS, EXPRESSION_BUILTINS, GAME_QUERIES, INSTRUCTION_METHODS, LETTER_BANKS,
                       NON_RESTRUCTURABLE_BUILTINS, PURE_BUILTINS, Shared, Symbols, _IDENTIFIER,
                       canonical_key, ordered_renames, rename_arg_defaults)
 
@@ -451,7 +451,9 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
-    if name in SCALARS:
+    if ordered and symbols.game and name in GAME_QUERIES:
+        valid = not args
+    elif name in SCALARS:
         valid = kinds in SCALARS[name][0]
     elif name in ARRAY_QUERIES:
         family, lo, hi = ARRAY_QUERIES[name]
@@ -575,6 +577,12 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
             raise Invalid('builtin-arguments')
         if type(row) is int:
             _check_builtin_bound(row, rows - 1)
+        elif (ordered and symbols.game and bank in CHAR_ARRAYS and type(row) is Index
+              and type(row.value) is Slot and not is_text(row.value) and row.value.indices == (0,)
+              and symbols.private.get(canonical_key(row.value.bank)) == 1):
+            # Preserve the array head and live character axis, not its scalar value.
+            # The host checks the character at use time; size bounds only the columns.
+            pass
         else:
             # Declared matrices render a named index as (BANK:0). No calls or draws.
             if type(row) is Index and type(row.value) is Slot and row.value.indices == (0,):
@@ -1111,6 +1119,14 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             or 'TARGET' in symbols.macro_names or symbols.has_shared('TARGET')):
         raise Unsupported('implicit-target')
     table = KEYWORDS.get(bank, bank)
+    column_axis = int(character_array)
+    if ordered and symbols.game:
+        if shared_decl is not None and shared_decl.second is None:
+            table = canonical_key(shared_decl.name)
+            column_axis = int(shared_decl.chara)
+        elif canonical_key(bank) in symbols.private:
+            # A same-named local does not inherit the ERH variable's CSV.
+            column_axis = -1
     keyword_axis = _KEYWORD_AXIS.get(bank) if symbols and symbols.native else None
     if ordered and bank in LIVE_COLUMNS:
         keyword_axis = LIVE_COLUMNS[bank]
@@ -1152,7 +1168,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
         elif symbols and symbols.native and not re.fullmatch(r'\w+', part):
             # Punctuated names require exact, unique table evidence, never
             # a macro, variable or declaration with competing ownership.
-            if (not symbols.headers_known or i != int(character_array) or (table, part) not in symbols.names
+            if (not symbols.headers_known or i != column_axis or (table, part) not in symbols.names
                     or key in symbols.reserved or canonical_key(part) in symbols.reserved
                     or key in symbols.private or key in symbols.macros or symbols.has_shared(part)
                     or ordered and _index_shadowed(key, symbols)):
@@ -1183,7 +1199,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             if not 0 <= fixed <= 2147483647:
                 raise Invalid('index')
             indices.append(fixed)
-        elif (symbols and symbols.headers_known and i == int(character_array)
+        elif (symbols and symbols.headers_known and i == column_axis
               and key not in symbols.reserved and key not in symbols.private
               and key not in READONLY | CHAR_ARRAYS | STRINGS | NAMES | {'CSTR', 'NO', 'RAND'}
               # Without parentheses GetFunctionMethod checks REF methods only, not ordinary
@@ -1628,7 +1644,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if not user_method and (not symbols or key in symbols.reserved or (symbols.native and key in symbols.private
                         and not (ordered and token.casefold() in symbols.methods and builtin not in BUILTINS))):
                     raise Unsupported('function')
-                pure = symbols.native and (builtin in PURE_BUILTINS or builtin in EXPRESSION_BUILTINS)
+                pure = symbols.native and (builtin in PURE_BUILTINS or builtin in EXPRESSION_BUILTINS
+                                           or ordered and symbols.game and builtin in GAME_QUERIES)
                 if pure and builtin not in symbols.builtins:
                     raise Unsupported('builtin-shadow')
                 if (symbols.native and token.casefold().upper() in INSTRUCTION_METHODS

@@ -17,7 +17,7 @@ internal sealed class CompatDispatch
     };
 
     internal static int ReadArity(string name) =>
-        name is "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EXP" or "MARK" or "PALAM" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP" ? 2 : 1;
+        name is "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EXP" or "MARK" or "MAXBASE" or "PALAM" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP" ? 2 : 1;
 
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
@@ -36,14 +36,22 @@ internal sealed class CompatDispatch
             };
         if (b is { Mode: 7, Permission: 4 })
             return name == "host.random" && sig.Parameters is [1] && sig.Result == 1;
+        if (b is { Mode: 6, Permission: 4 })
+            return name is "clear-lines" or "font-style" or "foreground" && sig.Parameters is [1] && sig.Result == 0;
+        if (b is { Mode: 1, Permission: 4 })
+            return name switch {
+                "TOSTR" => sig.Parameters is [1] && sig.Result == 2,
+                "GETBIT" => sig.Parameters is [1, 1] && sig.Result == 1,
+                _ => false
+            };
         if (b is not { Mode: 1, Permission: 1 }) return false;
         return name switch
         {
-            "ASSI" or "NO" or "PLAYER" or "FLAG" or "GLOBAL" or "MASTER" or "PREVCOM" or "RESULT" or "TARGET" or "TFLAG"
+            "DAY" or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "FLAG" or "GLOBAL" or "MASTER" or "PREVCOM" or "RESULT" or "TARGET" or "TFLAG"
                 => sig.Result == 1 && sig.Parameters is [1],
-            "EQUIP" or "EXP" or "MARK" or "PALAM" or "ABL" or "BASE" or "CFLAG" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP"
+            "MAXBASE" or "EQUIP" or "EXP" or "MARK" or "PALAM" or "ABL" or "BASE" or "CFLAG" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP"
                 => sig.Result == 1 && sig.Parameters is [1, 1],
-            "CALLNAME" or "NAME" or "NICKNAME" or "TSTR" => sig.Result == 2 && sig.Parameters is [1],
+            "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME" or "TSTR" => sig.Result == 2 && sig.Parameters is [1],
             "CSTR" => sig.Result == 2 && sig.Parameters is [1, 1],
             _ => false
         };
@@ -99,18 +107,20 @@ internal sealed class CompatDispatch
             string name = session.Name(b);
             // The writer orders compatibility pins by D1 ordinal, then
             // reads, the fixed write, and effects by ordinal ASCII name.
-            int rank = b.Mode switch { 5 => Operation(name), 1 => 211, 3 => 212, _ => 213 };
+            int rank = b.Mode switch { 5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
             if (b.Id != next++ || rank == 0 || rank < previous ||
                 (rank == previous && string.CompareOrdinal(lastName, name) >= 0))
                 throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
             previous = rank;
             lastName = name;
             Part(name);
-            Part(b.Mode switch { 5 => "compat", 3 => "write", 1 => "read", _ => "effect" });
+            Part(b.Mode switch { 5 => "compat", 3 => "write", 1 => b.Permission == 1 ? "read" : "pure", _ => "effect" });
             Part(b.Mode switch {
+                1 when name == "GETBIT" => "(I64,I64)->I64", 1 when name == "TOSTR" => "(I64)->Text",
+                6 when name != "style.default" => "(I64)->Void",
                 4 when name is "host.firsttime" or "host.once" => "(Text,I64,I64)->I64",
                 4 when name == "host.sound_volume" => "(I64)->Void", 7 => "(I64)->I64",
-                3 => "(I64)->Void", 1 when name is "CALLNAME" or "NAME" or "NICKNAME" or "TSTR" => "(I64)->Text",
+                3 => "(I64)->Void", 1 when name is "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME" or "TSTR" => "(I64)->Text",
                 1 when name == "CSTR" => "(I64,I64)->Text",
                 1 when ReadArity(name) == 2 => "(I64,I64)->I64", 1 => "(I64)->I64", _ => "()->Void"
             });

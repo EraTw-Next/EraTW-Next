@@ -26,7 +26,7 @@ internal sealed partial class ErbLoader
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
-            if (bank is "CALLNAME" or "NAME" or "NICKNAME" or "TSTR" or "CSTR")
+            if (bank is "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME" or "TSTR" or "CSTR")
                 return value is string text ? new(0, EraTW.Next.KojoCore.Value.String(text), "OK") : new(1, default, "CAPABILITY_DENIED");
             return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
         }
@@ -41,6 +41,29 @@ internal sealed partial class ErbLoader
             var vm = GlobalStatic.VEvaluator;
             switch (service)
             {
+                case "TOSTR" when args is [{ Kind: 1 }]:
+                    return new(0, EraTW.Next.KojoCore.Value.String(args[0].Scalar.ToString()), "OK");
+                case "GETBIT" when args is [{ Kind: 1 }, { Kind: 1 }]:
+                    if (args[1].Scalar is < 0 or > 63) return new(2, default, "HOST_FAULT");
+                    return new(0, EraTW.Next.KojoCore.Value.I64((args[0].Scalar >> (int)args[1].Scalar) & 1), "OK");
+                case "foreground" when args is [{ Kind: 1 }]:
+                    long rgb = args[0].Scalar;
+                    GlobalStatic.Console.SetStringStyle(uEmuera.Drawing.Color.FromArgb(
+                        (int)((rgb >> 16) & 255), (int)((rgb >> 8) & 255), (int)(rgb & 255)));
+                    return new(0, default, "OK");
+                case "font-style" when args is [{ Kind: 1 }]:
+                    var font = uEmuera.Drawing.FontStyle.Regular;
+                    long bits = args[0].Scalar;
+                    if ((bits & 1) != 0) font |= uEmuera.Drawing.FontStyle.Bold;
+                    if ((bits & 2) != 0) font |= uEmuera.Drawing.FontStyle.Italic;
+                    if ((bits & 4) != 0) font |= uEmuera.Drawing.FontStyle.Underline;
+                    if ((bits & 8) != 0) font |= uEmuera.Drawing.FontStyle.Strikeout;
+                    GlobalStatic.Console.SetStringStyle(font);
+                    return new(0, default, "OK");
+                case "clear-lines" when args is [{ Kind: 1 }]:
+                    GlobalStatic.Console.deleteLine(unchecked((int)args[0].Scalar));
+                    GlobalStatic.Console.RefreshStrings(false);
+                    return new(0, default, "OK");
                 case "host.random" when args is [{ Kind: 1, Scalar: > 0 }]:
                     return new(0, EraTW.Next.KojoCore.Value.I64(vm.GetNextRand(args[0].Scalar)), "OK");
                 case "host.firsttime" or "host.once" when args is [{ Kind: 2, Text: not null }, { Kind: 1 }, { Kind: 1 }]:

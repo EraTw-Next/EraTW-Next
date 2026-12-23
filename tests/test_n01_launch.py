@@ -48,7 +48,10 @@ def test_same_candidate(tmp_path):
     write, = (b for b in grants if b.mode == 3)
     assert (write.name, write.parameters, write.result, write.permission) == ('kojo.com-result', (1,), 0, 2)
     grants, sites = native_policy([b.name for b in grants] + ['host.random', 'host.once', 'host.firsttime',
-                                                             'host.stop_bgm', 'host.sound_volume', 'PLAYER', 'EXP'])
+                                                             'host.stop_bgm', 'host.sound_volume', 'PLAYER', 'EXP',
+                                                             'MASTERNAME', 'MAXBASE', 'SELECTCOM', 'TIME', 'TOSTR',
+                                                             'GETBIT', 'foreground', 'font-style', 'clear-lines'])
+    assert {b.name for b in grants if b.mode == 1 and b.permission == 4} == {'GETBIT', 'TOSTR'}
     assert {b.name: (b.mode, b.parameters, b.result) for b in grants if b.mode in (4, 7) and b.result} == {
         'host.random': (7, (1,), 1), 'host.firsttime': (4, (2, 1, 1), 1), 'host.once': (4, (2, 1, 1), 1)}
     original = ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'
@@ -66,6 +69,33 @@ def test_same_candidate(tmp_path):
     identity = verify_package(services, tables=runtime_tables(build), native=True)
     service_pack = tmp_path / 'services.etw'
     service_pack.write_bytes(services)
+
+    # Compile a closed ERB separately: the selector inputs above stay identical.
+    # CLEARMEMORY writes RESULT; sample that register on both sides of the call.
+    from tools.n01.compiler import lower_core
+    from tools.n01.symbols import Symbols
+    effects_source = b'''@SYSTEM_TITLE
+RETURN RESULT:0 + (((0 && WRAP(9)) || (1 || WRAP(8))) ? WRAP(4) # WRAP(7)) + RESULT:0
+@WRAP(ARG)
+#FUNCTION
+RETURNF TOUCH(ARG) + ARG
+@TOUCH(ARG)
+#FUNCTION
+CLEARMEMORY
+RETURNF ARG + RAND:11
+'''
+    effects_grants, _ = native_policy(('RESULT', 'host.clear_memory', 'host.random'))
+    programs = lower_core(effects_source, author=False, aliases={}, bindings=effects_grants,
+                          symbols=Symbols(native=True, compati_rand=False, macro_names=set(),
+                                          methods=frozenset({'wrap', 'touch'})))
+    digest = sha256(effects_source).hexdigest()
+    origins = {p.block: {at: [('effects.erb', digest, at)] for n in p.nodes for at in n.sources}
+               for p in programs}
+    effects = encode_programs(programs, origins, grants=effects_grants, tables=runtime_tables(build))
+    assert effects[:8] == b'ETWKJ001'
+    effect_identity = verify_package(effects, tables=runtime_tables(build), native=True)
+    effect_pack = tmp_path / 'effects.etw'
+    effect_pack.write_bytes(effects)
     stamp = register_candidate(bundle, game, pack)
     assert stamp['pack_sha256'] == sha256(raw).hexdigest()
     with (player_session(game, pack, tmp_path / 'dev') as dev,
@@ -121,7 +151,23 @@ using (var package = reader.OpenSession())
     if (!calls.SequenceEqual(new ushort[] { 36, 89, 179 })) throw new Exception("wrong dispatch");
     Console.WriteLine("SITES " + reader.Identity.PackageSha256);
 }
-foreach (var path in args.Skip(5))
+using (var reader = PackageReader.Import(args[5], args[6], CompatDispatch.Authorize))
+using (var package = reader.OpenSession())
+{
+    var graph = package.Enter(package.Title, out var entry);
+    var calls = graph.Nodes.Values.OfType<Call>().ToArray();
+    if (calls.Length != 5 || calls.Any(c => c.Destination == 0 || graph.Nodes[c.Target].Entry?.Flags != 1) ||
+        graph.Nodes.Values.OfType<Return>().Count(r => r.Kind == 3) != 2)
+        throw new Exception("impure calls or RETURNF not preserved");
+    var probe = new EffectPorts(package.Grants.ToDictionary(b => b.Id, b => package.Name(b)));
+    var step = new Execution(graph, probe, probe).Advance(4, entry);
+    // 10 + ((4 + 3) + 4) + 20, with exactly one write and one draw.
+    if (step.State != 2 || step.Result != Value.I64(41) ||
+        !probe.Trace.SequenceEqual(new[] { "RESULT", "host.clear_memory", "host.random", "RESULT" }))
+        throw new Exception($"bad order or writeback: {step} {string.Join(",", probe.Trace)}");
+    Console.WriteLine("EFFECTS " + reader.Identity.PackageSha256);
+}
+foreach (var path in args.Skip(7))
 {
     using var reader = PackageReader.Import(path, args[0]);
     if (reader.Identity.PackageSha256 != args[1]) throw new Exception("wrong version");
@@ -184,6 +230,32 @@ foreach (var path in args.Skip(5))
     Console.WriteLine("HOT " + System.Text.Json.JsonSerializer.Serialize(measured));
     Console.WriteLine("CHOICE " + reader.Identity.PackageSha256);
 }
+// Deterministic service boundary only. The real decoder and VM own all control flow.
+sealed class EffectPorts(Dictionary<uint, string> names) : ICorePorts, IAtomicHost
+{
+    public readonly List<string> Trace = [];
+    private ulong token;
+    private long result = 10;
+    public ulong NextInvocationId() => ++token;
+    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong id)
+    {
+        if (id != (ulong)Trace.Count + 1) throw new Exception("invocation id");
+        string name = names[capability];
+        Trace.Add(name);
+        switch (name)
+        {
+            case "RESULT" when args is [{ Kind: 1, Scalar: 0 }]: return new(0, Value.I64(result), "OK");
+            case "host.clear_memory" when args.IsEmpty:
+                result = 20;
+                return new(0, default, "OK");
+            case "host.random" when args is [{ Kind: 1, Scalar: 11 }]: return new(0, Value.I64(3), "OK");
+            default: throw new Exception(name);
+        }
+    }
+    public void Accept(in Answer answer) => throw new Exception();
+    public int Draw(uint site, int count) => throw new Exception();
+    public void Say(ReadOnlySpan<Rendered> text, uint style, byte flags) => throw new Exception();
+}
 sealed class Ports : ICorePorts, IAtomicHost
 {
     public readonly List<Answer> Accepted = [];
@@ -198,12 +270,14 @@ sealed class Ports : ICorePorts, IAtomicHost
         abi = launch._receipt(dev.env['ERATW_N01_IDENTITY'])['hostAbiAndTablesSha256']
         result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
                                  abi, stamp['pack_sha256'], str(service_pack), identity['hostAbiAndTablesSha256'],
-                                 grant_digest(grants).hex(), *map(str, paths)], cwd=tmp_path,
+                                 grant_digest(grants).hex(), str(effect_pack), effect_identity['hostAbiAndTablesSha256'],
+                                 *map(str, paths)], cwd=tmp_path,
                                 env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
                                      'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
         assert result.returncode == 0, result.stdout
         assert result.stdout.splitlines().count('SITES ' + identity['packageSha256']) == 1, result.stdout
+        assert result.stdout.splitlines().count('EFFECTS ' + effect_identity['packageSha256']) == 1, result.stdout
         assert result.stdout.splitlines().count('CHOICE ' + stamp['pack_sha256']) == 2, result.stdout
         samples = [json.loads(line[4:]) for line in result.stdout.splitlines() if line.startswith('HOT ')]
         assert len(samples) == len(paths), result.stdout

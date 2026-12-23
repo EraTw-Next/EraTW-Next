@@ -262,3 +262,29 @@ RETURNF ARG
     assert follow(1, (), laps=2, service=service) == 1
     gate = (2, ('gate', 6, 12))
     assert events == [gate, (1, (2,)), (1, (32768,)), (1, (11,)), (3, ('body', 3, 4)), gate]
+
+    # A pure wrapper can consume a captured result, never the pending effect itself.
+    from tools.n01.kojo_core import CoreLoweringError, lower_expr, lower_ops
+    from tools.n01.terms import Format, PaddedInteger
+    draw = Binding(1, 'effect', 'host.random', (I64,), I64, 7, 4)
+    bit = Binding(2, 'pure', 'GETBIT', (I64, I64), I64, 1, 4)
+    text = Binding(3, 'pure', 'TOSTR', (I64,), TEXT, 1, 4)
+    field = Builtin('GETBIT', (Expr('||', (0, Draw(2))), 0))
+    fmt = Format((PaddedInteger(field, 1, None),))
+    formatted = lower_ops((Op('return-text-method', fmt, at),), bindings=(draw, bit, text))
+    assert formatted.node(1).entry.flags == 1
+    assert [n.value.capability for n in formatted.nodes if n.kind == 'effect' and n.value.capability] == [1]
+    assert formatted.node(1).tag == 2
+    returned, = (n.value for n in formatted.nodes if n.tag == 6)
+    conversion = returned.value.args[1]
+    getbit, = conversion.args
+    assert (returned.kind, conversion.tag, conversion.value, getbit.tag, getbit.value) == (3, 7, 3, 7, 2)
+    number = getbit.args[0]
+    assert number.tag == 6 and number.value == 16 and number.args[0].tag == 5
+    for invalid in (draw, draw._replace(access='pure', mode=1)):
+        try:
+            lower_expr(fmt, bindings=(invalid, bit, text))
+        except CoreLoweringError as exc:
+            assert exc.code == ('SPEC_CONFLICT' if invalid == draw else 'CAPABILITY_DENIED')
+        else:
+            raise AssertionError('effect escaped as a pure expression')

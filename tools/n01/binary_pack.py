@@ -14,17 +14,20 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
 from .kojo_core import Binding, NodeRef, lower_units
-from .terms import Builtin, Call, Draw, Slot, Store
+from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store
 
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
 # a host must independently authorize each descriptor before opening the graph.
-_READS = {'ASSI': 1, 'EQUIP': 2, 'EXP': 2, 'MARK': 2, 'NAME': 1, 'NICKNAME': 1, 'NO': 1, 'PALAM': 2, 'PLAYER': 1,
+_READS = {'DAY': 1, 'MASTERNAME': 1, 'MAXBASE': 2, 'PALAMLV': 1, 'SELECTCOM': 1, 'TIME': 1,
+          'ASSI': 1, 'EQUIP': 2, 'EXP': 2, 'MARK': 2, 'NAME': 1, 'NICKNAME': 1, 'NO': 1, 'PALAM': 2, 'PLAYER': 1,
           'ABL': 2, 'BASE': 2, 'CALLNAME': 1, 'CFLAG': 2, 'CSTR': 2, 'FLAG': 1, 'GLOBAL': 1,
           'MASTER': 1, 'NOWEX': 2, 'PREVCOM': 1, 'RESULT': 1, 'TALENT': 2, 'TARGET': 1,
           'TCVAR': 2, 'TEQUIP': 2, 'TFLAG': 1, 'TSTR': 1}
-_TEXT_READS = {'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
-_EFFECTS = {'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
+_PURE = {'GETBIT': ((1, 1), 1), 'TOSTR': ((1,), 2)}
+_TEXT_READS = {'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
+_EFFECTS = {'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
+            'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
             'host.random': ((1,), 1, 7), 'host.stop_bgm': ((), 0, 4), 'host.sound_volume': ((1,), 0, 4)}
 _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a bank write
@@ -45,7 +48,9 @@ def read_requirements(ordered):
             v = todo.pop()
             if isinstance(v, Draw):
                 used.add('host.random')
-            elif isinstance(v, Builtin) and v.name in ('host.firsttime', 'host.once'):
+            elif isinstance(v, (Format, PaddedInteger)):
+                used.add('TOSTR')
+            elif isinstance(v, Builtin) and v.name in (*_PURE, 'host.firsttime', 'host.once'):
                 used.add(v.name)
             if isinstance(v, Slot):
                 used.add(v.bank)
@@ -55,7 +60,7 @@ def read_requirements(ordered):
                 todo.extend(getattr(v, field.name) for field in fields(v))
             elif isinstance(v, tuple):
                 todo.extend(v)
-    return native_policy(used & (_READS.keys() | _EFFECTS.keys()))[0]
+    return native_policy(used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys()))[0]
 
 
 def _frame_unit(unit):
@@ -458,6 +463,9 @@ def native_policy(names):
             sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
     for name in sorted(names & _READS.keys()):
         grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 2 if name in _TEXT_READS else 1, 1, 1))
+    for name in sorted(names & _PURE.keys()):
+        args, result = _PURE[name]
+        grants.append(Binding(len(grants)+1, 'pure', name, args, result, 1, 4))
     if _COM_RESULT in names:
         grants.append(Binding(len(grants)+1, 'write', _COM_RESULT, (1,), 0, 3, 2))
     for name in sorted(names & _EFFECTS.keys()):

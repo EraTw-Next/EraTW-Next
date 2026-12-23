@@ -339,8 +339,8 @@ class _Body:
 
     def axes(self, cell):
         # A bare axis such as MARK:ARG:column means a live ARG:0 read, not text.
-        axes = tuple(self.expr(Slot(v, (0,)) if isinstance(v, str) else
-                               v.value if isinstance(v, Index) else v) for v in cell.indices)
+        axes = tuple(_integer(self.expr(Slot(v, (0,)) if isinstance(v, str) else
+                                        v.value if isinstance(v, Index) else v)) for v in cell.indices)
         _check(all(v.type == I64 for v in axes), 'index type')
         return axes
 
@@ -363,6 +363,13 @@ class _Body:
             args.append(_integer(arg) if target.parameters[i] == I64 else arg)
         _check(tuple(a.type for a in args) == target.parameters, 'call signature')
         return NodeRef(target.block, 1), tuple(args), target.result
+
+    def format_integer(self, field):
+        field = _integer(field)
+        _check(field.type == I64, 'integer format field')
+        if field.tag == 1:
+            return self.expr(str(field.value))
+        return CoreExpr(7, self.host('pure', 'TOSTR', (field,), TEXT), (field,), TEXT)
 
     def expr(self, value):
         if value is None:
@@ -395,6 +402,12 @@ class _Body:
             field = self.expr(raw)
             _check(type(value.width) is int and 0 <= value.width <= MAX_WIDTH and
                    value.align in (None, 'LEFT', 'RIGHT'), 'dynamic format width')
+            # Every decimal integer occupies at least one column. A width of
+            # zero also leaves a live text field (including an empty one) intact.
+            if isinstance(value, PaddedInteger) and value.width <= 1:
+                return self.format_integer(field)
+            if not value.width and field.type == TEXT and not isinstance(value, PaddedInteger):
+                return field
             _check(field.tag == 1 if isinstance(value, PaddedInteger) else
                    field.tag == 2 and field.value.isascii(), 'runtime format width')
             text = str(field.value)
@@ -404,10 +417,9 @@ class _Body:
             # needs a real conversion. Plain Say templates keep live insertions.
             result = self.expr('')
             for item in value.fragments:
-                part = _integer(self.expr(item))
-                if part.type == I64:
-                    part = (self.expr(str(part.value)) if part.tag == 1 else
-                            CoreExpr(7, self.host('pure', 'TOSTR', (part,), TEXT), (part,), TEXT))
+                part = self.expr(item)
+                if part.type in (BOOL, I64):
+                    part = self.format_integer(part)
                 result = _operator('+', (result, part))
             return result
         if isinstance(value, Method):
@@ -433,6 +445,9 @@ class _Body:
                 raise CoreLoweringError(value.name, 'CAPABILITY_DENIED')
             _check(value.name.upper() not in _RANDOM, 'random builtin')
             args = tuple(map(self.expr, value.args))
+            binding = self.grants.get(('pure', value.name))
+            if binding and len(binding.parameters) == len(args):
+                args = tuple(_integer(a) if t == I64 else a for a, t in zip(args, binding.parameters))
             result = TEXT if is_text(value) else I64
             return CoreExpr(7, self.host('pure', value.name, args, result), args, result)
         raise CoreLoweringError(f'unsupported expression {type(value).__name__}')
@@ -443,7 +458,7 @@ class _Body:
         items = value.fragments if isinstance(value, Format) else (value,)
         parts = []
         for item in items:
-            expr = self.expr(item)
+            expr = _integer(self.expr(item))
             _check(expr.type != VOID, 'void template segment')
             parts.append(Segment(1, expr.value) if expr.tag == 2 else Segment(2, expr))
         return tuple(parts)
@@ -840,6 +855,11 @@ def _compile(target, targets, grants):
             _check(k not in _VALUE_EFFECTS, 'result-bearing service requires a typed operand')
             _check(k != 'host.clear_memory' or v is None, 'unexpected clear_memory payload')
             args = () if v is None else tuple(map(body.expr, v)) if type(v) is tuple else (body.expr(v),)
+            if k == 'foreground':
+                args = tuple(map(_integer, args))
+                grant = grants.get(('effect', k))
+                if not grant or (grant.mode, grant.permission, grant.parameters) != (6, 4, (I64,)):
+                    raise CoreLoweringError(k, 'CAPABILITY_DENIED')
             emit(5, Effect(body.host('effect', k, args, VOID), args, 0, ref(i+1)))
         else:
             raise CoreLoweringError(f'{unit.name}:{op.at.line}: {k}')

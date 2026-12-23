@@ -31,7 +31,7 @@ from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        TITLE_DIGEST, BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
-from .symbols import BUILTINS, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
+from .symbols import BUILTINS, GAME_QUERIES, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
                         ROUTED_CALLS, TRY_STEPS)
 from .terms import (BareActuals, BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
@@ -2383,12 +2383,16 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
         if src.path.upper() == 'CSV/_RENAME.CSV':
             symbols.table(src.path, read(src), strict=True)
     aliases = []
+    user_tables = []
     for i, src in enumerate(manifest):
         if src.path in inert or src.path.upper() == 'CSV/_RENAME.CSV':
             continue
         raw = read(src)
         if src.kind == 'csv':
             symbols.table(src.path, raw, strict=True, unbound_train_names=True)
+            table = Path(src.path)
+            if table.parent == Path('CSV') and table.stem.upper() not in TABLES:
+                user_tables.append((src.path, table.stem, raw))
             if src.path == 'CSV/CSTR.csv':
                 symbols.game_cstr = (sha256(raw).hexdigest() == 'a7f1339abb78f80c098ef94d36629ec3be3b5af262bbbb56d007b74adff836ac'
                                      and all((entry := symbols.names.get(('CSTR', label))) is not None and entry.number == n
@@ -2410,11 +2414,15 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
     # duplicate-method proof, independently of private #DIM declarations.
     package.declarations.update(symbols.reserved)
     _game_headers(symbols, rows)
+    for path, stem, raw in user_tables:
+        decl = symbols.shared_decl(stem)
+        if decl is not None and decl.second is None and decl.kind == 'int':
+            symbols.game_columns(path, raw, decl)
     # GetFunctionMethod: a plain @procedure does not hide a builtin. A method
     # does, even if its body later fails lowering. Preserve ambiguous counts.
     methods = package.integer | package.strings
     shadowed = {n.upper() for n in methods}
-    symbols.builtins = package.builtins = BUILTINS - shadowed - symbols.macro_names
+    symbols.builtins = package.builtins = (BUILTINS | GAME_QUERIES) - shadowed - symbols.macro_names
     symbols.methods = frozenset(n for n in package.integer ^ package.strings
         if (package.labels[n] == 1 or n in package.strings) and n.upper() not in symbols.macro_names)
     symbols.text_methods = symbols.methods & package.strings

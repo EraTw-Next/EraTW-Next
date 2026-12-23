@@ -2086,7 +2086,14 @@ def _lookup_update_axis(method, symbols: Symbols) -> bool:
     if type(method) is not Method or len(method.args) != 1:
         return False
     cell = method.args[0]
-    if type(cell) is not Slot or len(cell.indices) != 1 or is_text(cell):
+    if type(cell) is not Slot or is_text(cell):
+        return False
+    if (symbols.game and cell.bank == 'CFLAG' and len(cell.indices) == 2
+            and cell.indices[0] in ('MASTER', 'TARGET') and type(cell.indices[1]) is int):
+        # A stable argument is not a pure method. Keep the call in the Store
+        # axis for bind; core still rejects unproven compound write order.
+        return method.name in symbols.methods and method.name not in symbols.text_methods
+    if len(cell.indices) != 1:
         return False
     decl = symbols.shared_decl(cell.bank)
     return cell.bank == 'FLAG' or (decl is not None and decl.kind == 'int'
@@ -5107,7 +5114,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('foreground' if key == 'SETCOLOR' else 'background', value, at)
         elif symbols.native and symbols.engine_ordered and key == 'FONTSTYLE' and arg and not NUMBER.fullmatch(arg):
             mask = _output_integers(arg, symbols, False)
-            if not isinstance(mask, Builtin) or mask.name != 'TOINT':
+            if not (isinstance(mask, Builtin) and mask.name == 'TOINT'
+                    or symbols.game and not author and type(mask) is Slot and mask.indices == (0,)
+                    and symbols.private.get(canonical_key(mask.bank)) == 1):
                 raise Unsupported('font-style')
             op = Op('font-style', mask, at)
         elif key == 'FONTSTYLE' or (key == 'FONTREGULAR' and not arg):
@@ -5275,6 +5284,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('begin', arg, at)
         elif symbols.native and key == 'QUIT' and not arg:
             op = Op('quit', None, at)
+        elif (title_source and name == 'system_title' and not method and key == 'TINPUTNF'
+              and symbols.headers_known and symbols.macro_names is not None
+              and key not in symbols.macro_names and key not in symbols.reserved
+              and key not in symbols.private and not symbols.has_shared(key)):
+            # Same SP_TINPUT operands, but NoFocus=true. Never send to the
+            # ordinary timed-int path: v1 cannot execute this request yet.
+            op = Op('timed-int-nofocus', parse_timed_input('TINPUT', arg, symbols), at)
         elif symbols.native and symbols.engine_ordered and key in TIMED_INPUTS:
             if method:
                 raise Invalid('unsafe-method')
@@ -5641,7 +5657,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 op = Op('host.sound_volume', _output_integers(arg, symbols, False), at)
         elif (key in ('PLAYSOUND', 'STOPSOUND') and not author and not method
               and symbols.native and symbols.engine_ordered and not symbols.kojo_base
-              and isinstance(symbols, SoundSymbols) and source_name.casefold() in symbols.sound_units):
+              and (isinstance(symbols, SoundSymbols) and source_name.casefold() in symbols.sound_units
+                   or title_source and name == 'system_title' and key == 'STOPSOUND'
+                   and key not in symbols.macro_names and key not in symbols.reserved)):
+            # Parsing the pinned title is not authorization to invoke D1 179.
             if key == 'STOPSOUND':
                 if arg.strip(' \t'):
                     raise Invalid('arity')
