@@ -313,6 +313,43 @@ internal static class Program
             [Root] = new Effect(2, [], 0, At(2)) { Entry = new(1, 1, []) },
             [At(2)] = new Return(1, N(0))
         }, marker, "host.wait_no_focus"), "PACK_DECODE");
+        CoreProgram Typed(string name) => new(new("package", "tables", 3),
+            new Dictionary<NodeRef, Node>
+            {
+                [Root] = new Effect(1, [T("Lookup"), T("fallback"), N(12), T("actual")], 1, At(2))
+                    { Entry = new(1, 1, [2]), Sources = [new(10, 1)] },
+                [At(2)] = new Return(2, new Local(1)) { Sources = [new(10, 2)] }
+            }, [Root], [new(1, [], 2), new(2, [2, 2, 1, 2], 2)], [policy],
+            (b, _) => b == policy, null, _ => name);
+        var typed = Typed("dispatch.s.is");
+        var target = new CoreProgram(new("package", "tables", 3), new Dictionary<NodeRef, Node>
+        {
+            [Root] = new Return(3, new Local(2)) { Entry = new(1, 1, [1, 2]), Sources = [new(10, 1)] }
+        }, [], [new(1, [1, 2], 2)], [], null, null, null, [Root]);
+        host.Resolve = _ => (target, Root);
+        Assert(Start(typed).Result == Value.String("actual"), "method actuals or return lost");
+        host.Resolve = _ => (method, Root);
+        Assert(Start(typed).Code == "CAPABILITY_DENIED", "signature mismatch treated as absence");
+        host.Resolve = _ => null;
+        Assert(Start(typed).Result == Value.String("fallback") &&
+            Start(Typed("dispatch.required_s.is")).Code == "CAPABILITY_DENIED", "method miss contract");
+        Rejected(() => Typed("dispatch.s.si"), "CAPABILITY_DENIED");
+
+        var pin = CompatDispatch.TimedPermits().First();
+        var payload = new LegacyValue(4, Values: [new(1, 20000), new(1, 2), new(1), new(2, Text: "开始播放DEMO")]);
+        var item = new LegacyItem(192, new(7, 1), payload, pin.Site);
+        var approve = CompatDispatch.Policy([pin]);
+        Assert(approve(policy, pin.Site.Route.EventKey, item) &&
+            !approve(policy, pin.Site.Route.EventKey, item with { Site = pin.Site with { Stop = 3152 } }) &&
+            !approve(policy, pin.Site.Route.EventKey, item with { Payload = payload with { Values = [] } }),
+            "native timer site or payload drift");
+        long request = 90;
+        var owner = new KojoSession(12, child, unmounted, new CompatDispatch([]), host, [], () => request);
+        owner.BeginNativeWait(pin, payload, (_, _) => ++request);
+        Assert(WaitCapture.Check(owner, 1, false, false, false, true, out _).Code == "CHECKPOINT_MIXED_STACK" &&
+            !owner.FinishNativeWait(90) && owner.FinishNativeWait(91) && !owner.FinishNativeWait(91), "timer lease");
+        Rejected(() => owner.BeginNativeWait(pin, payload, (_, _) => throw new CoreException("INPUT_STALE")), "INPUT_STALE");
+        Assert(WaitCapture.Check(owner, 1, false, false, false, true, out _).Allowed, "failed timer leaked parent");
         Console.WriteLine("KojoCore: closed dispatch, suspended continuations and NF restore passed");
     }
 

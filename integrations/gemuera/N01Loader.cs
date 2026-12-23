@@ -150,6 +150,8 @@ namespace MinorShift.Emuera.GameProc
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
+                    else if (grant.Mode == 4 && name.StartsWith("dt.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryNativeTable(name)));
                     else if (grant.Mode == 4 && name == "host.clear_memory") reads.Add(new(grant, new BinaryClearMemory()));
                     else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
                         reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));

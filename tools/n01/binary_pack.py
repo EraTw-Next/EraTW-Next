@@ -51,6 +51,18 @@ _EFFECTS = {'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6),
 _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a bank write
 
 
+def dispatch_signature(name):
+    if name in _DISPATCH:
+        return (2,), 3
+    if not name.startswith('dispatch.'):
+        return None
+    from .terms import native_signature
+    shape = native_signature(name)
+    if not shape or shape[2] != 5:
+        raise ValueError('PACK_CAPABILITY: invalid dispatch signature: ' + name)
+    return shape[:2]
+
+
 def read_requirements(ordered):
     used, extra = set(), set()
     for _, unit in ordered:
@@ -78,7 +90,9 @@ def read_requirements(ordered):
         todo = [op.value for op in unit.ops]
         while todo:
             v = todo.pop()
-            if isinstance(v, Draw):
+            if isinstance(v, Builtin) and v.name.startswith('dispatch.'):
+                extra.add(v.name)
+            elif isinstance(v, Draw):
                 used.add('host.random')
             elif isinstance(v, (Format, PaddedInteger)):
                 used.add('TOSTR')
@@ -495,6 +509,28 @@ _NATIVE_SITES = {
 }
 
 
+# D1 192/194 remain core candidates. Only these exact NF variants are pinned
+# legacy sites; a list carries the four already parsed scalar operands.
+_NF_SITES = {
+    'timed-int-nofocus': (192, 'ERB/TITLE.ERB',
+        '02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5',
+        (('SYSTEM_TITLE', Span(88, 3114, 3151)),),
+        'TINPUTNF 20000,2,0,"开始播放DEMO"', ((1, 20000), (1, 2), (1, 0), (2, '开始播放DEMO'))),
+    'timed-text-nofocus': (194, 'ERB/魔改内容/qol/qol_MAP.ERB',
+        '5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777',
+        (('QOL_COM400', Span(54, 1614, 1645)), ('QOL_COM604', Span(417, 11795, 11826))),
+        'TINPUTSNF 2000, "UPDATE", 0, ""', ((1, 2000), (2, 'UPDATE'), (1, 0), (2, ''))),
+}
+
+
+def _legacy_op(name, d1=None):
+    nf = name in _NF_SITES
+    op = (_NF_SITES if nf else _NATIVE_SITES)[name][0]
+    if d1 is not None and d1['op'].get(name.removesuffix('-nofocus')) != (op, not nf):
+        raise ValueError('PACK_CAPABILITY: D1 drift: ' + name)
+    return op
+
+
 def dispatch_name(name):
     # The wire stores the original spelling. Never normalize a lookup key.
     return (0 < len(name) <= 512 and all(c == '_' or c.isalpha() or c.isdecimal() for c in name)
@@ -513,8 +549,17 @@ def native_policy(names):
             grants.append(Binding(n, 'compat', name, (), 0, 5, 4))
             route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
             sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
-    for name in sorted(names & _DISPATCH):
-        grants.append(Binding(len(grants)+1, 'compat', name, (2,), 3, 5, 4))
+    for name, (_, path, digest, pins, _, operands) in _NF_SITES.items():
+        if name not in names:
+            continue
+        n = len(grants)+1
+        grants.append(Binding(n, 'compat', name, tuple(t for t, _ in operands), 0, 5, 4))
+        for owner, span in pins:
+            route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
+            sites.append(LegacyService(route, n, path, digest, ((span, name, (4, operands)),)))
+    for name in sorted(n for n in names if n.startswith('dispatch.')):
+        params, result = dispatch_signature(name)
+        grants.append(Binding(len(grants)+1, 'compat', name, params, result, 5, 4))
     for name in sorted(names & _READS.keys()):
         grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 2 if name in _TEXT_READS else 1, 1, 1))
     for name in sorted(names & _PURE.keys()):
@@ -543,8 +588,9 @@ def native_sites(inventory, d1):
     # calling convention. They cannot resolve a missing core Call.
     manifest = {s.path: s.digest for s in inventory.manifest}
     for name in inventory.verified_sites:
-        op_id, _, path, digest, _ = _NATIVE_SITES[name]
-        if d1['op'].get(name) != (op_id, True) or manifest.get(path) != digest:
+        _legacy_op(name, d1)
+        path, digest = _NF_SITES[name][1:3] if name in _NF_SITES else _NATIVE_SITES[name][2:4]
+        if manifest.get(path) != digest:
             raise ValueError(f'PACK_CAPABILITY: D1 or source drift: {name}')
     return native_policy(inventory.verified_sites)[1]
 
@@ -597,7 +643,7 @@ def _legacy_pages(entries, services, symbols, texts, ids, add):
             key = (ids[7, entry.path], bytes.fromhex(entry.digest), span.line, span.line, 1, span.start, span.stop)
             origin = pack('<II', *refs[sources[key]])
             origins.append(origin)
-            items += pack('<H', routing_table()['op'][label][0]) + origin
+            items += pack('<H', _legacy_op(label, routing_table())) + origin
             items += _legacy_value(value, services, symbols, texts, ids, text_refs)
         rows.append(pack('<BBH', 1, 0, len(origins)) + b''.join(origins) +
                     pack('<II', entry.binding, len(origins)) + items)
@@ -632,7 +678,7 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
         raise ValueError('PACK_ROUTE: missing SYSTEM_TITLE')
     symbols, legacy_texts = set(), {}
     compat = tuple(compat)
-    services = {g.id for g in grants if g.mode == 5 and g.permission == 4 and g.name not in _DISPATCH}
+    services = {g.id for g in grants if g.mode == 5 and g.permission == 4 and not dispatch_signature(g.name)}
     if (compat or any(g.mode == 5 for g in grants)) and native_policy(b.name for b in grants) != (grants, compat):
         raise ValueError('PACK_CAPABILITY: unapproved service descriptor or site')
     if services != {entry.binding for entry in compat} or any(g.mode == 5 and g.permission != 4 for g in grants):
@@ -644,8 +690,7 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
         routes[entry.route] = NodeRef(0, number)  # relocation key only, never written
         symbols.add((7, entry.path))
         for span, label, value in entry.items:
-            if not routing_table()['op'].get(label, (0, False))[1]:
-                raise ValueError(f'PACK_CAPABILITY: not a legacy op: {label}')
+            _legacy_op(label, routing_table())
             _legacy_value(value, services, symbols, legacy_texts)
     for domain, actor, author, event_class, event_key, variant in routes:
         symbols.update((role, text) for role, text in enumerate((domain, author, event_class, event_key, variant), 1) if text)
@@ -917,7 +962,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     bindings, permits = native_policy(approved + [s.items[0][1] for s in compat] + sorted(writes))
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
-    trusted = _bindings(b for b in bindings if b.mode != 5 or b.name in _DISPATCH)
+    trusted = _bindings(b for b in bindings if b.mode != 5 or dispatch_signature(b.name))
     compiled, graph = {}, {}
     for t in targets.values():
         try:
@@ -989,13 +1034,16 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 routes.append((key, block))
             else:
                 inventory.blocked.append((*loc, 'ambiguous author/event or parameterized route'))
-    # Only unique, linked public procedures can be called by the scheduler.
-    # No method, event, named book, system hook or failed declaration is a target.
+    # Public by-value methods use the same exact lookup key as procedures.
+    # Never register a private book, shadowed name, REF, event or system hook.
     dispatch = []
-    if inventory.linked and any(b.name in _DISPATCH for b in bindings):
+    procedures = any(b.name in _DISPATCH for b in bindings)
+    methods = {(b.parameters[2:], b.result) for b in bindings if b.mode == 5 and b.result in (1, 2)}
+    if inventory.linked and (procedures or methods):
         for p in programs:
             u = targets[p.block].unit
-            if (not p.parameters and not u.method and names[u.name] == 1 and books[p.block] is None
+            eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
+            if (eligible and names[u.name] == 1 and books[p.block] is None
                     and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend')
                     and dispatch_name(u.source_name)):
                 dispatch.append((('system', PUBLIC, '', 'dispatch', u.source_name, ''), p.block))

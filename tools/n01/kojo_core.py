@@ -9,7 +9,7 @@ from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Draw, Expr, Format,
                     Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
-                    StyleRead, TextChoice, TextStore, is_text, stable_index)
+                    StyleRead, TextChoice, TextStore, is_text, native_signature, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
 
@@ -216,7 +216,7 @@ class _Target:
     pure: bool = False  # unlinked targets may only be entered with explicit Call
 
 
-_METHOD_OPS = {'store', 'text-store', 'string-store', 'append-text', 'call-method', 'select', 'case',
+_METHOD_OPS = {'store', 'text-store', 'string-store', 'append-text', 'call-method', 'dispatch-method', 'select', 'case',
                'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break', 'for', 'next'}
 _RANDOM = {'RAND', 'RANDDATA', 'RANDRANGE'}
 _VALUE_EFFECTS = {
@@ -259,7 +259,7 @@ def link_purity(targets, resolved, grants):
                     break
                 elif isinstance(value, Builtin) and value.name != 'GROUPMATCH':
                     grant = grants.get(('pure', value.name))
-                    if (value.name.startswith('host.') or value.name.upper() in _RANDOM or
+                    if (value.name.startswith(('host.', 'dt.', 'dispatch.')) or value.name.upper() in _RANDOM or
                             not grant or grant.mode != 1 or not grant.permission & 4):
                         break
                 elif isinstance(value, Slot) and value.bank.upper() in _RANDOM:
@@ -462,6 +462,15 @@ class _Body:
         if isinstance(value, StyleRead) and value.name in ('GETCOLOR', 'GETSTYLE'):
             return CoreExpr(7, self.host('pure', value.name, (), I64), (), I64)
         if isinstance(value, Builtin):
+            if value.name.startswith(('dt.', 'dispatch.')):
+                signature = native_signature(value.name)
+                _check(signature and len(value.args) == len(signature[0]), 'invalid typed service')
+                params, result, mode = signature
+                args = tuple(_integer(self.expr(a)) if t == I64 else self.expr(a)
+                             for a, t in zip(value.args, params))
+                _check(tuple(a.type for a in args) == params, 'service operand type')
+                self.split = True
+                return _PendingCall(self.service(value.name, mode, args, result), args, result)
             if value.name == 'GROUPMATCH':
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 _check(2 <= len(args) <= 256 and args[0].type in (I64, TEXT) and
@@ -798,7 +807,8 @@ def _compile(target, targets, grants):
         op = ops[i-1]
         k, v = op.kind, op.value
         if unit.method:
-            _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and k.startswith('host.'), f'impure {k}')
+            _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
+                k.startswith('host.') or k in _OUTPUT - {'pause-line', 'default-pause-line'}), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
         def emit(tag, value):
@@ -878,6 +888,12 @@ def _compile(target, targets, grants):
             # A plain TRY has no handler; dispatch.call must fault on a miss.
             miss = false_edge(i) if k == 'try-catch-form' else ref(i+1)
             emit(2, Branch(((hit, ref(i+1)),), miss))
+        elif k == 'dispatch-method':
+            _check(isinstance(v, Builtin) and v.name.startswith('dispatch.'), 'dynamic method')
+            # CALLFORMF consumes the return value without touching RESULT(S).
+            pending = body.expr(v)
+            body.types.append(pending.type)
+            emit(5, Effect(pending.value, pending.args, len(body.types), ref(i+1)))
         elif k in ('call', 'call-method', 'trycall'):
             dest, args, _ = body.call(v, exact=op.exact_target)
             emit(7, CoreCall(dest, args, 0, ref(i+1)))
@@ -951,6 +967,17 @@ def _compile(target, targets, grants):
                 emit(5, Effect(body.service('host.wait_no_focus', 6, ()), (), 0, NodeRef(block, len(nodes)+2)))
             emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,
                              options, accepted, retry, expired, refresh))
+        elif k.startswith('aa.'):
+            signature = native_signature(k)
+            args = () if v is None else (body.expr(v),)
+            _check(signature == (tuple(a.type for a in args), VOID, 6), 'invalid aa service')
+            _check((unit.source_name == 'BADAPPLE' and (
+                k == 'aa.play' and op.at.line == 145 and v == Literal('BADAPPLE') or
+                k == 'aa.close' and op.at.line == 167)) or
+                (unit.source_name == 'FONT_AA_49' and (
+                    k == 'aa.show' and type(v) is Literal or k == 'aa.close' and op.at.line in (4982, 5872))),
+                'unapproved aa source')
+            emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k == 'host.play_sound':
             _check(unit.source_name == 'BADAPPLE' and op.at.line == 141 and
                    v == Literal('bad-apple-audio.MP3'), 'unapproved title sound')

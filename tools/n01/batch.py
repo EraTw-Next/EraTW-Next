@@ -1349,6 +1349,44 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 pending.append((path, slot))
     # Specialize before adding dependency edges, never in the lower() cache.
     records = _record_methods(files, sources, names, package, writer_symbols) if engine_order else {}
+    obj = 'ERB/魔改内容/qol/qol_OBJ.ERB'
+    if (engine_order and writer_symbols and writer_symbols.game and sources and package and not package.opaque
+            and sha256(sources.get(obj) or b'').hexdigest() == '188c7e1b6c737a41e08ab23cf87668c7b311e7069d10993cb5b7e7685a75a677'):
+        for key in ('getmeth_int', 'getmeth_str'):
+            if package.labels[key] != 1 or len(names[key]) != 1 or names[key][0][0] != obj:
+                continue
+            loc = names[key][0]
+            u = files[obj][loc[1]]
+            # The three private parameter cells are overwritten on entry. All
+            # reads precede the single dispatch; re-entry cannot alter a later
+            # observation. Project the entry values, never a static allocation.
+            if (u.issues or not u.method or not u.ops or any(calls(u.ops))
+                    or tuple(p.dest.bank for p in u.params) != ('ARG', 'CLASS_NAME', 'O_ID', 'O_DATA')
+                    or tuple(p.default for p in u.params) != (0, Literal(''), 0, Literal(''))
+                    or tuple(d.name for d in u.private) != ('CLASS_NAME', 'O_ID', 'O_DATA')
+                    or any(type(d) not in (Private, PrivateText) or d.const or d.size != 1 or d.initial for d in u.private)):
+                continue
+            slots = (Slot('ARG', (0,)), Slot('ARGS', (0,)), Slot('ARG', (1,)), Slot('ARGS', (1,)))
+            head = u.ops[0]
+            result = key == 'getmeth_str'
+            if head.at.line != (33 if result else 13):
+                continue
+            if result and head.kind == 'return-text-method':
+                dispatch = head.value
+            elif (not result and head.kind == 'text-store' and head.value.dest == Slot('LOCALS', (0,))
+                  and isinstance(head.value.value, Format) and len(head.value.value.fragments) == 1):
+                dispatch = head.value.value.fragments[0]
+            else:
+                continue
+            arg, cls, oid, data = (p.dest for p in u.params)
+            label = Expr('+', (Expr('+', (Literal('F'), cls)), Builtin('TOSTR', (oid,))))
+            if dispatch != Builtin('dispatch.s.is', (label, Literal('' if result else '0'), arg, data)):
+                continue
+            call = Builtin(dispatch.name, (Format(('F', slots[1], slots[2])), dispatch.args[1], slots[0], slots[3]))
+            first = (head._replace(value=call) if result else
+                     head._replace(kind='string-store', value=TextStore(head.value.dest, call)))
+            params = tuple(p._replace(dest=slot) for p, slot in zip(u.params, slots))
+            records[loc] = replace(u, params=params, private=(), ops=(first, *u.ops[1:]))
     if records:
         for (path, index), method in records.items():
             linked[path][index] = method

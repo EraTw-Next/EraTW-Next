@@ -8,7 +8,7 @@ from struct import unpack_from, iter_unpack
 import zlib
 
 from .binary_pack import (HEADER, SECTION, BLOCK, ROUTE, CATALOG, SOURCE, GRANT, STRIDES,
-                          MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest, _DISPATCH, dispatch_name)
+                          MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest, _DISPATCH, dispatch_name, dispatch_signature)
 
 
 def _need(ok, code='PACK_DECODE', detail=''):
@@ -390,7 +390,7 @@ class _Graph:
             elif cap:
                 _need(not self.pure)
                 b = self.bindings.get(cap)
-                _need(b and (b.mode != 5 or b.name in _DISPATCH), 'PACK_CAPABILITY', 'scheduler binding')
+                _need(b and (b.mode != 5 or dispatch_signature(b.name)), 'PACK_CAPABILITY', 'scheduler binding')
                 params, result = self.binding(cap, (2, 3, 4, 5, 6, 7),
                                               2 if getattr(self.bindings.get(cap), 'mode', 0) in (2, 3) else 4)
             args = tuple(self.expr(r) for _ in range(r.u()))
@@ -409,6 +409,8 @@ class _Graph:
                       'PACK_CAPABILITY', 'orphan wait settings')
         else:
             kind, value, disposition = r.u(1), self.expr(r), r.u(1)
+            _need(self.method is None or self.method == (kind == 3), detail='mixed method return')
+            self.method = kind == 3
             _need((kind == value if kind <= 2 else kind == 3 and value) and
                   (disposition <= 3 or disposition == 255) and value == self.result, detail='return type')
         r.done()
@@ -451,14 +453,14 @@ class _Graph:
 
     def legacy(self, data, permit):
         # Runtime reads only the frozen native operation subset, never INPUT_ROOT.
-        from .binary_pack import _NATIVE_SITES
+        from .binary_pack import _legacy_op, _NF_SITES
         r = _Cursor(data)
         _need(r.u(1) == 1 and r.u(1) == 0 and r.u(2) == len(permit.items) > 0)
         origins = [r.ref() for _ in permit.items]
         _need(r.u() == permit.binding and r.u() == len(origins), 'PACK_CAPABILITY', 'legacy binding')
         self.binding(permit.binding, (5,), 4)
         for origin, (span, label, expected) in zip(origins, permit.items):
-            op = _NATIVE_SITES[label][0]
+            op = _legacy_op(label)
             _need(self.bindings[permit.binding].name == label and r.u(2) == op and r.ref() == origin,
                   'PACK_CAPABILITY', 'legacy operation')
             self.data_ref(origin, 7)
@@ -467,7 +469,8 @@ class _Graph:
             _need((self.symbol(path, 7), digest.hex(), first, last, occurrence, start, stop) ==
                   (permit.path, permit.digest, span.line, span.line, 1, span.start, span.stop),
                   'PACK_CAPABILITY', 'legacy call site')
-            _need(expected == (0, None), 'PACK_CAPABILITY', 'legacy payload')
+            payload = (4, _NF_SITES[label][-1]) if label in _NF_SITES else (0, None)
+            _need(expected == payload, 'PACK_CAPABILITY', 'legacy payload')
             self.legacy_value(r, expected, None)
         r.done()
 
@@ -476,7 +479,7 @@ class _Graph:
         core, legacy = [], {}
         permits = {p.route: p for p in compat}
         _need(len(permits) == len(compat) and {p.binding for p in compat} ==
-              {g.id for g in self.grants if g.mode == 5 and g.name not in _DISPATCH} and
+              {g.id for g in self.grants if g.mode == 5 and not dispatch_signature(g.name)} and
               all(g.permission == 4 for g in self.grants if g.mode == 5), 'PACK_CAPABILITY', 'legacy permits')
         for n, row in view.blocks.items():
             kind = row[1]
@@ -501,6 +504,8 @@ class _Graph:
             self.prefix(key, data)
         title = None
         roots, dynamic = set(), set()
+        procedures = any(g.name in _DISPATCH for g in self.grants)
+        methods = {(g.parameters[2:], g.result) for g in self.grants if g.mode == 5 and g.result in (1, 2)}
         for page in range(len(view.keys)):
             for row in view.leaf(page):
                 key = tuple(self.symbol(n, role) if n or role not in (2, 5) else ''
@@ -509,11 +514,11 @@ class _Graph:
                 if key[2] == 'compat':
                     _need(ref in legacy, 'PACK_CAPABILITY', 'compat route targets core')
                 if key[2] == 'dispatch':
-                    _need(ref not in roots and any(g.name in _DISPATCH for g in self.grants),
+                    _need(ref not in roots and (procedures or methods),
                           'PACK_CAPABILITY', 'duplicate or unlicensed dispatch root')
                     dynamic.add(ref)
                     _need((self.view.caps & 2) and key[0] == 'system' and row[1] == 0xffffffff and not key[1]
-                          and not key[4] and dispatch_name(key[3]) and ref in self.entries and self.entries[ref][0] == 1,
+                          and not key[4] and dispatch_name(key[3]) and ref in self.entries,
                           'PACK_CAPABILITY', 'not a registered public procedure')
                 else:
                     _need(ref not in dynamic, 'PACK_CAPABILITY', 'aliased dispatch root')
@@ -525,7 +530,7 @@ class _Graph:
                           'PACK_CAPABILITY', 'legacy route')
                     self.legacy(legacy.pop(ref), permit)
                     continue
-                _need(ref in self.entries and not self.entries[ref][1], 'PACK_ROUTE', f'entry={ref}')
+                _need(ref in self.entries and (ref in dynamic or not self.entries[ref][1]), 'PACK_ROUTE', f'entry={ref}')
                 if row[1] == 0xffffffff and key == ('system', '', 'scene', 'SYSTEM_TITLE', ''):
                     title = ref[0]
         _need(not legacy and not permits, 'PACK_CAPABILITY', 'unmatched legacy routes')
@@ -533,6 +538,7 @@ class _Graph:
         covered = {}
         for start, (flags, _, self.result, self.slots) in self.entries.items():
             self.pure = flags == 3
+            self.method = None
             todo = [start]
             while todo:
                 key = todo.pop()
@@ -544,6 +550,10 @@ class _Graph:
                     todo.extend(self.step(key))
                 except ValueError as exc:
                     raise ValueError(f'{exc} block={key[0]} node={key[1]}') from exc
+            if start in dynamic:
+                allowed = ((self.entries[start][1], self.result) in methods if self.method else
+                           procedures and flags == 1 and not self.entries[start][1])
+                _need(allowed, 'PACK_CAPABILITY', 'dispatch target signature')
         _need(covered.keys() == self.nodes.keys(), detail='unreachable core records')
 
 

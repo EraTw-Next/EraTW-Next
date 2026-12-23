@@ -79,15 +79,51 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         var route = compat.NativeRoute(site);
         if (!routes.Prepare(route, out var call) || !call.IsService)
             throw new CoreException("CAPABILITY_DENIED");
-        return RunService(call);
+        return RunService(call, site);
     }
 
-    private Step RunService(in RouteDispatch.Call call)
+    private Step RunService(in RouteDispatch.Call call, LegacySite? caller = null)
     {
         var body = routes.Package!.ReadCompat(call.Key, call.Entry);
-        compat.DispatchNative(this, call.Key, body);
-        return new(2, call.Entry, default, default, "OK");
+        bool suspended = compat.DispatchNative(this, call.Key, body, caller);
+        return new(suspended ? (byte)1 : (byte)2, call.Entry, default, default, "OK");
     }
+
+    // The old scheduler owns the native request, never a second core WaitKey.
+    private CompatDispatch.Continuation? nativeParent;
+    internal long? NativeWaitRequestId { get; private set; }
+
+    internal void BeginNativeWait(CompatDispatch.Permit permit, LegacyValue payload,
+        Action<CompatDispatch.Permit, LegacyValue> begin)
+    {
+        if (!IsOwner || nativeParent != null) throw new CoreException(Violation);
+        var parent = EnterCompat();
+        nativeParent = parent;
+        try
+        {
+            begin(permit, payload);
+            long request = nativeRequest();
+            if (request < 0 || request == parent.NativeParentRequest) throw new CoreException(Violation);
+            NativeWaitRequestId = request;
+        }
+        catch
+        {
+            nativeParent = null;
+            parent.Dispose();
+            throw;
+        }
+    }
+
+    // Called after native completion, timeout, cancellation or unwind, on the VM owner.
+    internal bool FinishNativeWait(long request)
+    {
+        if (!IsOwner || NativeWaitRequestId != request || nativeParent is not { } parent) return false;
+        NativeWaitRequestId = null;
+        nativeParent = null;
+        parent.Dispose();
+        return true;
+    }
+
     internal Step Continue(NodeRef cursor) => Run(cursor, null, false);
     internal Step Resume(in Answer answer) => Run(default, answer, false);
 
@@ -100,7 +136,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 violated = true;
                 return new(3, cursor, default, default, Violation);
             }
-            if (!IsOwner || (start ? Depth != 0 : Depth == 0) ||
+            if (!IsOwner || nativeParent != null || (start ? Depth != 0 : Depth == 0) ||
                 (!start && parents > executionParents) ||
                 (input is { } answer && Waiting?.Key != answer.Key))
                 return new(3, cursor, default, default, "INPUT_STALE");
@@ -203,7 +239,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     {
         lock (gate)
         {
-            if (atomicDepth != 0 || running || !IsOwner)
+            if (atomicDepth != 0 || running || !IsOwner || nativeParent != null)
             {
                 violated = true;
                 throw new CoreException(Violation);

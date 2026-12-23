@@ -230,21 +230,24 @@ public sealed class Execution : IKojoExecution
     private void Schedule(Effect effect, bool optional)
     {
         if (ports is not ICoreDispatch routes) throw new CoreException("CAPABILITY_DENIED");
-        var name = Eval(effect.Args[0]).Text!;
-        var resolved = routes.ResolveDispatch(name);
+        var signature = program.Service(effect.Capability);
+        bool method = signature.Result != 3;
+        // Evaluate the key, default and actuals exactly once, in source order.
+        var args = Arguments(effect.Args);
+        var resolved = routes.ResolveDispatch(args[0].Text!);
         CheckOwner();
         var caller = Current;
         if (resolved is not { } target)
         {
             Require(optional, "CAPABILITY_DENIED");
-            if (effect.Destination != 0) caller.Locals[effect.Destination - 1] = Value.Bool(false);
+            if (effect.Destination != 0) caller.Locals[effect.Destination - 1] = method ? args[1] : Value.Bool(false);
             caller.Cursor = effect.Next;
             return;
         }
-        Require(target.Program.Identity == rootProgram.Identity && target.Program.IsDispatchTarget(target.Entry),
+        Require(target.Program.Identity == rootProgram.Identity && target.Program.MatchesDispatch(target.Entry, signature),
             "CAPABILITY_DENIED");
         Require(Depth < 64, "CORE_STACK_LIMIT");
-        var child = Frame.Create(target.Program, target.Entry, [], effect.Next, effect.Destination);
+        var child = Frame.Create(target.Program, target.Entry, args.AsSpan(method ? 2 : 1), effect.Next, effect.Destination);
         child.Dispatched = true;
         frames.Add(child);
         ++dispatchDepth;
@@ -320,7 +323,7 @@ public sealed class Execution : IKojoExecution
                     if (f.Dispatched)
                     {
                         --dispatchDepth;
-                        result = Value.Bool(true); // success, not the callee's ERB return value
+                        if (r.Kind != 3) result = Value.Bool(true); // ordinary procedure reports success
                     }
                     var parent = Current;
                     if (f.Destination != 0) parent.Locals[f.Destination - 1] = result;

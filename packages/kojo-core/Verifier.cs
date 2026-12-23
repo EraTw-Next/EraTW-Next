@@ -15,6 +15,7 @@ public sealed class CoreProgram
     private readonly HashSet<(NodeRef Entry, NodeRef Cursor)> reachable = [];
     private readonly HashSet<uint> formats;
     private readonly HashSet<NodeRef> methods = [];
+    private readonly HashSet<NodeRef> dispatchRoots = [];
     private readonly HashSet<(NodeRef Entry, NodeRef Wait)> markedWaits = [];
     private readonly HashSet<(NodeRef Entry, NodeRef Wait)> directWaits = [];
     internal enum SchedulerOp { None, Try, Call, NoFocus, WaitSettings }
@@ -22,8 +23,35 @@ public sealed class CoreProgram
     internal SchedulerOp Operation(uint capability) => scheduler.GetValueOrDefault(capability);
     internal bool ValidFocus(NodeRef entry, NodeRef cursor, bool noFocus) =>
         (noFocus ? markedWaits : directWaits).Contains((entry, cursor));
-    public bool IsDispatchTarget(NodeRef key) => roots.Contains(key) && !methods.Contains(key) &&
-        Nodes[key].Entry is { Flags: 1 } e && signatures[e.SignatureId].Parameters.IsEmpty;
+    public bool IsDispatchTarget(NodeRef key) => (dispatchRoots.Contains(key) || roots.Contains(key)) &&
+        !methods.Contains(key) && Nodes[key].Entry is { Flags: 1 } e && signatures[e.SignatureId].Parameters.IsEmpty;
+
+    // A dispatcher is always an effect, even if the resolved method is pure.
+    public static bool DispatchSignature(string name, Signature sig)
+    {
+        if (name is "dispatch.try" or "dispatch.call") return sig.Parameters is [2] && sig.Result == 3;
+        if (!name.StartsWith("dispatch.", StringComparison.Ordinal)) return false;
+        var tail = name.AsSpan(9);
+        if (tail.StartsWith("required_", StringComparison.Ordinal)) tail = tail[9..];
+        if (tail.Length < 3 || tail[1] != '.' || tail[0] is not ('i' or 's') ||
+            sig.Result != (tail[0] == 'i' ? 1 : 2) || sig.Parameters.Length < 2 ||
+            sig.Parameters[0] != 2 || sig.Parameters[1] != sig.Result) return false;
+        var args = tail[2..];
+        if (args.SequenceEqual("0")) return sig.Parameters.Length == 2;
+        if (args.Length > 254 || args.Length != sig.Parameters.Length - 2) return false;
+        for (int i = 0; i < args.Length; i++)
+            if (args[i] is not ('i' or 's') || sig.Parameters[i + 2] != (args[i] == 'i' ? 1 : 2)) return false;
+        return true;
+    }
+
+    public bool MatchesDispatch(NodeRef key, Signature call)
+    {
+        if (call.Result == 3) return IsDispatchTarget(key);
+        if (!(dispatchRoots.Contains(key) || roots.Contains(key)) || !methods.Contains(key) ||
+            Nodes[key].Entry is not { } entry || call.Parameters.Length < 2) return false;
+        var target = signatures[entry.SignatureId];
+        return target.Result == call.Result && target.Parameters.AsSpan().SequenceEqual(call.Parameters.AsSpan()[2..]);
+    }
     public ProgramIdentity Identity { get; }
 
     public CoreProgram(ProgramIdentity identity, IEnumerable<KeyValuePair<NodeRef, Node>> nodes,
@@ -34,6 +62,12 @@ public sealed class CoreProgram
     public CoreProgram(ProgramIdentity identity, IEnumerable<KeyValuePair<NodeRef, Node>> nodes,
         IEnumerable<NodeRef> routes, IEnumerable<Signature> signatures, IEnumerable<Binding> bindings,
         Func<Binding, Signature, bool>? authorize, IEnumerable<uint>? formatSymbols, Func<Binding, string>? bindingName)
+        : this(identity, nodes, routes, signatures, bindings, authorize, formatSymbols, bindingName, []) { }
+
+    public CoreProgram(ProgramIdentity identity, IEnumerable<KeyValuePair<NodeRef, Node>> nodes,
+        IEnumerable<NodeRef> routes, IEnumerable<Signature> signatures, IEnumerable<Binding> bindings,
+        Func<Binding, Signature, bool>? authorize, IEnumerable<uint>? formatSymbols, Func<Binding, string>? bindingName,
+        IEnumerable<NodeRef> dispatchTargets)
     {
         Check(!string.IsNullOrEmpty(identity.Package) && !string.IsNullOrEmpty(identity.Tables));
         Identity = identity;
@@ -55,6 +89,8 @@ public sealed class CoreProgram
             {
                 "dispatch.try" => SchedulerOp.Try,
                 "dispatch.call" => SchedulerOp.Call,
+                string key when key.StartsWith("dispatch.required_", StringComparison.Ordinal) => SchedulerOp.Call,
+                string key when key.StartsWith("dispatch.", StringComparison.Ordinal) => SchedulerOp.Try,
                 "host.wait_no_focus" => SchedulerOp.NoFocus,
                 "host.wait_options" or "host.wait_display" => SchedulerOp.WaitSettings,
                 _ => SchedulerOp.None
@@ -65,7 +101,7 @@ public sealed class CoreProgram
                 SchedulerOp.NoFocus => b.Mode == 6 && sig.Parameters.IsEmpty && sig.Result == 0,
                 SchedulerOp.WaitSettings => b.Mode == 6 && sig.Result == 0 &&
                     (name == "host.wait_options" ? sig.Parameters is [1, 2] : sig.Parameters is [1]),
-                _ => b.Mode == 5 && sig.Parameters is [2] && sig.Result == 3
+                _ => b.Mode == 5 && DispatchSignature(name!, sig)
             };
             if (!valid || b is not { Scope: 1, Owner: 0, Limit: 0, Permission: 4 })
                 throw new CoreException("CAPABILITY_DENIED");
@@ -88,6 +124,8 @@ public sealed class CoreProgram
                   this.signatures[e.SignatureId].Parameters.IsEmpty));
             roots.Add(route);
         }
+        foreach (var key in dispatchTargets)
+            Check(!roots.Contains(key) && Nodes.TryGetValue(key, out var target) && target.Entry != null && dispatchRoots.Add(key));
         // Verify every entry, not only the routed ones. A pure-to-pure cycle is
         // safe iff each member's full CFG satisfies the same local restrictions.
         var covered = new HashSet<NodeRef>();
@@ -212,6 +250,7 @@ public sealed class CoreProgram
     {
         bool pure = entry?.Flags == 3;
         byte? result = entry == null ? null : signatures[entry.SignatureId].Result;
+        bool? methodReturn = null;
         var work = new Stack<NodeRef>();
         void Edge(NodeRef key, bool marked = false)
         {
@@ -243,7 +282,7 @@ public sealed class CoreProgram
         Edge(root);
         while (work.TryPop(out var key))
         {
-            covered.Add(key);
+            Check(covered.Add(key)); // an ordinary edge cannot borrow another frame
             var node = Nodes[key];
             switch (node)
             {
@@ -298,6 +337,8 @@ public sealed class CoreProgram
                         throw new CoreException("CAPABILITY_DENIED");
                     Edge(a.Next, operation == SchedulerOp.NoFocus); break;
                 case Return { Tag: 6 } r:
+                    methodReturn ??= r.Kind == 3;
+                    Check(methodReturn == (r.Kind == 3));
                     if (r.Kind == 3) methods.Add(root);
                     var type = TypeOf(r.Value, entry);
                     Check((r.Kind <= 2 ? type == r.Kind : r.Kind == 3 && type != 0) &&

@@ -13,7 +13,8 @@ internal sealed class CompatDispatch
     // Fixed D1 operation ordinals (6f8104ec…); no package-defined endpoints.
     internal static ushort Operation(string name) => name switch
     {
-        "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179, _ => 0
+        "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
+        TimedSites.Integer => 192, TimedSites.Text => 194, _ => 0
     };
 
     // This guard never resolves names. Only a separate, exact package route
@@ -47,13 +48,16 @@ internal sealed class CompatDispatch
         }
         if (b.Scope != 1) return false;
         if (b is { Mode: 5, Permission: 4 })
-            return name is "dispatch.try" or "dispatch.call" ? sig.Parameters is [2] && sig.Result == 3
+            return PackageSession.IsDispatch(name) ? CoreProgram.DispatchSignature(name, sig)
+                : name is TimedSites.Integer or TimedSites.Text ? TimedSites.Matches(name, sig)
                 : Operation(name) != 0 && sig.Parameters.IsEmpty && sig.Result == 0;
         if (b is { Mode: 3, Permission: 2 })
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
             return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm" or "host.stop_sound")
                 or (6, "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus");
+        if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))
+            return MinorShift.Emuera.GameProc.ErbLoader.NativeTableSignature(name, sig.Parameters.AsSpan(), sig.Result);
         if (b is { Mode: 4, Permission: 4 })
             return name switch {
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
@@ -114,6 +118,12 @@ internal sealed class CompatDispatch
                 "406566e961eabf2ec4cb566457b97cf44e52068ee43b59029756a35871183825", 42, 920, 929);
     }
 
+    // Timed endpoints require explicit opt-in from the native input owner.
+    internal static IEnumerable<Permit> TimedPermits()
+    {
+        foreach (var (site, op) in TimedSites.All()) yield return new(site, op);
+    }
+
     internal static Func<Binding, string, LegacyItem, bool> Policy(IEnumerable<Permit> permits)
     {
         var sites = new Dictionary<LegacySite, ushort>();
@@ -121,7 +131,8 @@ internal sealed class CompatDispatch
             if (!sites.TryAdd(permit.Site, permit.Operation)) throw new PackageException("PACK_CAPABILITY", "duplicate permit");
         return (b, name, item) => b is { Mode: 5, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
             item.Site.Binding == b.Id && sites.TryGetValue(item.Site, out var op) && op == item.Operation &&
-            op != 0 && op == Operation(name) && item.Payload.Tag == 0;
+            op != 0 && op == Operation(name) &&
+            (op is 192 or 194 ? TimedSites.Valid(name, item) : item.Payload.Tag == 0);
     }
 
     // Reconstruct only descriptors already admitted by the trusted schema.
@@ -142,7 +153,7 @@ internal sealed class CompatDispatch
             string name = session.Name(b);
             // The writer orders compatibility pins by D1 ordinal, then
             // reads, the fixed write, and effects by ordinal ASCII name.
-            int rank = b.Mode switch { 5 when name is "dispatch.try" or "dispatch.call" => 210, 5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
+            int rank = b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210, 5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
             if (b.Id != next++ || rank == 0 || rank < previous ||
                 (rank == previous && string.CompareOrdinal(lastName, name) >= 0))
                 throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
@@ -157,24 +168,26 @@ internal sealed class CompatDispatch
         return System.Security.Cryptography.SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length));
     }
 
-    // Native single-instruction sites have no argument payload and always
-    // complete synchronously. Keep these separate from ID-only ERB schedules.
-    private readonly Dictionary<LegacySite, (PackageKey Key, Binding Grant, ushort Op, Action Execute)> native = new();
+    private readonly Dictionary<LegacySite, (PackageKey Key, Binding Grant, Permit Permit, Action? Execute)> native = new();
+    private Action<Permit, LegacyValue>? beginTimed;
 
-    internal static CompatDispatch BindNative(PackageSession package, Func<Permit, Action> bind)
+    internal static CompatDispatch BindNative(PackageSession package, Func<Permit, Action> bind,
+        Action<Permit, LegacyValue>? beginTimed = null)
     {
-        var dispatch = new CompatDispatch([]);
+        var dispatch = new CompatDispatch([]) { beginTimed = beginTimed };
         foreach (var grant in package.Grants)
         {
-            if (grant.Mode != 5 || package.Name(grant) is "dispatch.try" or "dispatch.call") continue;
+            if (grant.Mode != 5 || PackageSession.IsDispatch(package.Name(grant))) continue;
             ushort operation = Operation(package.Name(grant));
             bool found = false;
-            foreach (var permit in NativeSites())
+            bool timed = operation is 192 or 194;
+            if (timed && beginTimed == null) throw new CoreException("CAPABILITY_DENIED");
+            foreach (var permit in timed ? TimedPermits() : NativeSites())
             {
                 if (permit.Site.Binding != grant.Id || permit.Operation != operation) continue;
                 var key = package.BindSite(permit.Site.Route);
-                var execute = bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
-                dispatch.native.Add(permit.Site, (key, grant, operation, execute));
+                Action? execute = timed ? null : bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
+                dispatch.native.Add(permit.Site, (key, grant, permit, execute));
                 found = true;
             }
             if (!found) throw new PackageException("PACK_CAPABILITY", $"binding={grant.Id}");
@@ -189,16 +202,24 @@ internal sealed class CompatDispatch
         return new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant);
     }
 
-    internal void DispatchNative(KojoSession owner, PackageKey route, LegacyEntry body)
+    internal bool DispatchNative(KojoSession owner, PackageKey route, LegacyEntry body, LegacySite? caller)
     {
         if (body.Items.Length != 1) throw new CoreException("CAPABILITY_DENIED");
         var item = body.Items[0];
-        if (item.Site.Binding != body.Binding.Id || item.Payload.Tag != 0 ||
-            !native.TryGetValue(item.Site, out var target) || target.Key != route ||
-            target.Grant != body.Binding || target.Op != item.Operation)
+        if (item.Site.Binding != body.Binding.Id || !native.TryGetValue(item.Site, out var target) ||
+            target.Key != route || target.Grant != body.Binding || target.Permit.Operation != item.Operation)
             throw new CoreException("CAPABILITY_DENIED");
+        if (item.Operation is 192 or 194)
+        {
+            if (caller != item.Site || beginTimed == null || !TimedSites.Valid(item.Site.Route.EventKey, item))
+                throw new CoreException("CAPABILITY_DENIED");
+            owner.BeginNativeWait(target.Permit, item.Payload, beginTimed);
+            return true;
+        }
+        if (item.Payload.Tag != 0 || target.Execute == null) throw new CoreException("CAPABILITY_DENIED");
         using var parent = owner.EnterCompat();
         target.Execute();
+        return false;
     }
 
     internal delegate void Schedule(ReadOnlySpan<Value> arguments, Continuation parent);

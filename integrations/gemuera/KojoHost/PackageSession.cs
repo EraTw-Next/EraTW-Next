@@ -23,6 +23,49 @@ public readonly record struct LegacySite(LegacyRoute Route, uint Binding, int In
 public sealed record LegacyItem(ushort Operation, DataRef Source, LegacyValue Payload, LegacySite Site);
 public sealed record LegacyEntry(Binding Binding, ImmutableArray<LegacyItem> Items);
 
+// Kept with the decoder so even a permissive host callback cannot widen the
+// two D1 exceptions. Binding numbers are dense among selected legacy grants.
+internal static class TimedSites
+{
+    internal const string Integer = "timed-int-nofocus", Text = "timed-text-nofocus";
+    internal static IEnumerable<(LegacySite Site, ushort Op)> All()
+    {
+        static LegacySite Pin(uint id, string name, string variant, string path, string hash,
+            uint line, ulong start, ulong end) => new(new("system", uint.MaxValue, "", "compat", name, variant),
+                id, 0, 1, path, hash, line, start, end);
+        const string map = "ERB/魔改内容/qol/qol_MAP.ERB";
+        const string digest = "5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777";
+        for (uint id = 1; id <= 4; ++id)
+            yield return (Pin(id, Integer, "SYSTEM_TITLE:88", "ERB/TITLE.ERB",
+                "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 88, 3114, 3151), 192);
+        for (uint id = 1; id <= 5; ++id)
+        {
+            yield return (Pin(id, Text, "QOL_COM400:54", map, digest, 54, 1614, 1645), 194);
+            yield return (Pin(id, Text, "QOL_COM604:417", map, digest, 417, 11795, 11826), 194);
+        }
+    }
+
+    internal static bool Matches(string name, Signature sig) => sig.Result == 0 && (name switch
+    {
+        Integer => sig.Parameters is [1, 1, 1, 2],
+        Text => sig.Parameters is [1, 2, 1, 2],
+        _ => false
+    });
+
+    internal static bool Valid(string name, LegacyItem item)
+    {
+        if (item.Site.Route.EventKey != name || !All().Contains((item.Site, item.Operation)) ||
+            item.Payload.Values.IsDefault || item.Payload.Number != 0 || item.Payload.Text != null ||
+            item.Payload is not { Tag: 4, Values: [var time, var fallback, var display, var caption] } ||
+            display != new LegacyValue(1, 0)) return false;
+        return item.Operation == 192
+            ? time == new LegacyValue(1, 20000) && fallback == new LegacyValue(1, 2) &&
+                caption == new LegacyValue(2, Text: "开始播放DEMO")
+            : time == new LegacyValue(1, 2000) && fallback == new LegacyValue(2, Text: "UPDATE") &&
+                caption == new LegacyValue(2, Text: "");
+    }
+}
+
 // The W2 verifier takes an immutable graph. Build only a routed entry's static
 // closure at run time, and hold its pages until the last frame has returned.
 public sealed class PackageSession : IDisposable
@@ -35,7 +78,7 @@ public sealed class PackageSession : IDisposable
     private readonly Dictionary<string, uint> eventKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<NodeRef, CoreProgram> dispatched = new();
     private readonly uint dispatchClass;
-    private static bool IsDispatch(string name) => name is "dispatch.try" or "dispatch.call";
+    internal static bool IsDispatch(string name) => name.StartsWith("dispatch.", StringComparison.Ordinal);
     internal bool RequiresDispatch => bindings.Any(b => b.Mode == 5 && IsDispatch(Name(b)));
     private bool LegacyBinding(Binding b) => b.Mode == 5 && !IsDispatch(Name(b));
     internal bool DispatchRoute(in PackageKey key) => dispatchClass != 0 && key.EventClass == dispatchClass;
@@ -109,7 +152,7 @@ public sealed class PackageSession : IDisposable
                         reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) == true, "PACK_CAPABILITY");
                     if (b.Mode == 5) Check(b is { Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
                         (reader.Caps & 2) != 0 && (IsDispatch(name)
-                            ? signatures[b.SignatureId] is { Parameters: [2], Result: 3 }
+                            ? CoreProgram.DispatchSignature(name, signatures[b.SignatureId])
                             : reader.ApproveItem != null), "PACK_CAPABILITY");
                     bindings.Add(b);
                 }
@@ -213,6 +256,7 @@ public sealed class PackageSession : IDisposable
         var dynamicRoots = new HashSet<NodeRef>();
         var services = new Dictionary<NodeRef, PackageKey>();
         var admitted = new HashSet<uint>();
+        var timed = new HashSet<LegacySite>();
         reader.Index.Walk((key, target) =>
         {
             Route(key, target);
@@ -236,7 +280,10 @@ public sealed class PackageSession : IDisposable
                 {
                     var target = new NodeRef(id, n);
                     Check(services.TryGetValue(target, out var route), "PACK_CAPABILITY");
-                    admitted.Add(DecodeCompat(route, target, legacy.Record(n)).Binding.Id);
+                    var body = DecodeCompat(route, target, legacy.Record(n));
+                    admitted.Add(body.Binding.Id);
+                    foreach (var item in body.Items)
+                        if (item.Operation is 192 or 194) Check(timed.Add(item.Site), "PACK_CAPABILITY");
                     services.Remove(target);
                 }
                 continue;
@@ -247,8 +294,11 @@ public sealed class PackageSession : IDisposable
                 if (kind == 3) String(page.Record(n)); else pending.Enqueue(new(id, n));
         }
         Check(services.Count == 0 && bindings.All(b => !LegacyBinding(b) || admitted.Contains(b.Id)), "PACK_CAPABILITY");
-        var program = Graph(roots);
-        Check(dynamicRoots.Count == 0 || RequiresDispatch && dynamicRoots.All(program.IsDispatchTarget), "PACK_CAPABILITY");
+        foreach (var (site, _) in TimedSites.All())
+            if (site.Binding <= bindings.Count && Name(bindings[(int)site.Binding - 1]) == site.Route.EventKey)
+                Check(timed.Contains(site), "PACK_CAPABILITY");
+        roots.ExceptWith(dynamicRoots);
+        _ = Graph(roots, dynamicRoots);
         return Hex(manifest.GetHashAndReset());
     }
     private LegacyEntry DecodeCompat(PackageKey key, NodeRef target, ReadOnlySpan<byte> bytes)
@@ -296,7 +346,7 @@ public sealed class PackageSession : IDisposable
         signatures = source.signatures; formats = source.formats;
     }
 
-    private CoreProgram Graph(IEnumerable<NodeRef> roots)
+    private CoreProgram Graph(IEnumerable<NodeRef> roots, HashSet<NodeRef>? dynamicRoots = null)
     {
         var nodes = new Dictionary<NodeRef, Node>();
         while (pending.TryDequeue(out var key))
@@ -323,8 +373,17 @@ public sealed class PackageSession : IDisposable
         }
         try
         {
-            return new(new(Identity.PackageSha256, Identity.HostAbiAndTablesSha256, 0), nodes, roots,
-                signatures.Values, bindings, (b, sig) => b == bindings[(int)b.Id - 1] && sig == signatures[b.SignatureId], formats, Name);
+            var program = new CoreProgram(new(Identity.PackageSha256, Identity.HostAbiAndTablesSha256, 0), nodes, roots,
+                signatures.Values, bindings, (b, sig) => b == bindings[(int)b.Id - 1] && sig == signatures[b.SignatureId],
+                formats, Name, dynamicRoots ?? []);
+            if (dynamicRoots is { Count: > 0 })
+            {
+                var permitted = bindings.Where(b => b.Mode == 5 && IsDispatch(Name(b)))
+                    .Select(b => signatures[b.SignatureId]).ToArray();
+                foreach (var root in dynamicRoots)
+                    Check(permitted.Any(sig => program.MatchesDispatch(root, sig)), "PACK_CAPABILITY");
+            }
+            return program;
         }
         catch (CoreException e)
         {
@@ -375,8 +434,7 @@ public sealed class PackageSession : IDisposable
         {
             Route(key, entry);
             pending.Enqueue(entry);
-            graph = Graph([entry]);
-            if (!graph.IsDispatchTarget(entry)) throw new CoreException("CAPABILITY_DENIED");
+            graph = Graph([], [entry]);
             dispatched.Add(entry, graph);
         }
         return (graph, entry);
@@ -503,12 +561,12 @@ public sealed class PackageSession : IDisposable
             while (items.Count < count)
             {
                 ushort op = H();
-                // D1 compat-only ordinals; host approval below is still mandatory.
+                // 192 and 194 require the additional exact site and payload check below.
                 Check(op is 2 or 3 or 6 or 8 or 9 or 11 or 12 or >= 16 and <= 21 or >= 23 and <= 30 or
                     >= 33 and <= 36 or >= 44 and <= 49 or >= 55 and <= 59 or 63 or >= 65 and <= 69 or 71 or
                     >= 85 and <= 94 or >= 97 and <= 99 or >= 102 and <= 105 or >= 107 and <= 115 or 118 or 119 or
                     121 or 122 or 125 or 126 or 130 or >= 138 and <= 144 or 146 or >= 148 and <= 151 or 153 or 154 or
-                    >= 157 and <= 164 or 167 or 169 or >= 172 and <= 179 or >= 182 and <= 186 or 188 or 190 or
+                    >= 157 and <= 164 or 167 or 169 or >= 172 and <= 179 or >= 182 and <= 186 or 188 or 190 or 192 or 194 or
                     >= 196 and <= 206 or 209 or 210, "PACK_CAPABILITY");
                 var source = new DataRef(U(), U());
                 Check(source == refs[items.Count], "PACK_CAPABILITY");
@@ -516,7 +574,11 @@ public sealed class PackageSession : IDisposable
                 Check(site.First == site.Last && site.Occurrence == 1, "PACK_CAPABILITY");
                 var item = new LegacyItem(op, source, Payload(), new(route, id, items.Count, count,
                     site.Path, site.Digest, site.First, site.Start, site.Stop));
-                if (owner.reader.ApproveItem?.Invoke(binding, owner.Name(binding), item) != true)
+                string name = owner.Name(binding);
+                if (op is 192 or 194 || name is TimedSites.Integer or TimedSites.Text)
+                    Check(TimedSites.Matches(name, owner.signatures[binding.SignatureId]) &&
+                        TimedSites.Valid(name, item), "PACK_CAPABILITY");
+                if (owner.reader.ApproveItem?.Invoke(binding, name, item) != true)
                     throw new PackageException("PACK_CAPABILITY", $"binding={id} op={op}");
                 items.Add(item);
             }

@@ -34,6 +34,12 @@ internal sealed partial class ErbLoader
         }
     }
 
+    private sealed class BinaryNativeTable(string wire) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            => ErbLoader.InvokeNativeTable(wire, args);
+    }
+
     private sealed class BinaryWrite(string bank, byte scope) : EraTW.Next.KojoCore.IAtomicHost
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)

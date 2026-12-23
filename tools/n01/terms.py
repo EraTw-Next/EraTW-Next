@@ -11,7 +11,7 @@ from .expression_rules import BOUND_ARITY, FOLD_MIN, GUARD_MAX
 from .format_rules import (ALIGNMENTS, FIELD_TYPES, INTEGER_CELL, MAX_WIDTH, MISPLACED_PREFIX,
                            OPEN_TEXT_CALL, TEXT_PARAMETER, WRAPPED_CELL)
 from .index_rules import COLUMN_ALIASES, INTEGER_PRIMARIES, LIVE_COLUMNS
-from .symbols import (BUILTINS, EXPRESSION_BUILTINS, GAME_QUERIES, INSTRUCTION_METHODS, LETTER_BANKS,
+from .symbols import (BUILTINS, DT_METHODS, EXPRESSION_BUILTINS, GAME_QUERIES, INSTRUCTION_METHODS, LETTER_BANKS,
                       NON_RESTRUCTURABLE_BUILTINS, PURE_BUILTINS, Shared, Symbols, _IDENTIFIER,
                       canonical_key, ordered_renames, rename_arg_defaults)
 
@@ -363,13 +363,58 @@ _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLA
                           'SOURCE EX STAIN CSTR ITEM'.split())
 
 
+# The table grammar excludes reference destinations, odd name/value lists and
+# both Float methods. DT_SELECT consumes DataTable filters, not SQL commands.
+_DT_SHAPES = {
+    **dict.fromkeys(('DT_CREATE', 'DT_EXIST', 'DT_RELEASE', 'DT_CLEAR', 'DT_COLUMN_LENGTH',
+                     'DT_COLUMN_NAMES', 'DT_ROW_LENGTH', 'DT_TOXML'), 's'),
+    'DT_NOCASE': 'si', 'DT_ROW_REMOVE': 'si', 'DT_COLUMN_ADD': 'ss(?:[is]i?)?',
+    'DT_COLUMN_EXIST': 'ss', 'DT_COLUMN_REMOVE': 'ss',
+    'DT_ROW_ADD': 's(?:s[is])*', 'DT_ROW_SET': 'si(?:s[is])*',
+    'DT_CELL_GET': 'sisi?', 'DT_CELL_GETS': 'sisi?', 'DT_CELL_ISNULL': 'sisi?',
+    'DT_CELL_SET': 'sis(?:[is]i?)?', 'DT_SELECT': 's{1,3}', 'DT_FROMXML': 'sss',
+}
+
+
+def native_signature(name: str) -> tuple[tuple[int, ...], int, int] | None:
+    """Describe one canonical wire name (parameters, result, mode), not a grant."""
+    if name in ('tr.csv', 'tr.taste'):
+        return (2,), 2, 1
+    if name == 'debug.enabled':
+        return (), 1, 1
+    if name in ('aa.play', 'aa.show', 'aa.close'):
+        return ((2,) if name in ('aa.play', 'aa.show') else ()), 0, 6
+    prefix, _, tail = name.partition('.')
+    method, _, types = tail.partition('.')
+    if prefix == 'dt' and method in _DT_SHAPES and len(types) <= 256 and re.fullmatch(_DT_SHAPES[method], types):
+        result = 2 if method in ('DT_CELL_GETS', 'DT_TOXML') else 1
+        return tuple(1 if c == 'i' else 2 for c in types), result, 4
+    if (prefix == 'dispatch' and method in ('i', 's', 'required_i', 'required_s')
+            and (types == '0' or re.fullmatch('[is]{1,254}', types))):
+        result = 2 if method.endswith('s') else 1
+        actuals = () if types == '0' else tuple(1 if c == 'i' else 2 for c in types)
+        return (2, result, *actuals), result, 5
+    return None
+
+
+def method_dispatch(key, default, actuals, *, required: bool) -> Builtin:
+    if not is_text(key) or len(actuals) > 254 or any(v is None for v in actuals):
+        raise Invalid('dispatch-arguments')
+    kind = 's' if is_text(default) else 'i'
+    suffix = ''.join('s' if is_text(v) else 'i' for v in actuals) or '0'
+    prefix = 'required_' if required else ''
+    return Builtin(f'dispatch.{prefix}{kind}.{suffix}', (key, default, *actuals))
+
+
 def is_text(value: Operand | Format) -> bool:
     if isinstance(value, Expr) and len(value.args) == 2:
         if value.op == '*':
             return is_text(value.args[0]) != is_text(value.args[1])
         return value.op == '+' and all(map(is_text, value.args))
     return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText, Format))
-            or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
+            or isinstance(value, Builtin) and (value.name in _TEXT_RESULTS or
+                value.name.startswith(('tr.', 'dt.', 'dispatch.')) and
+                (signature := native_signature(value.name)) is not None and signature[1] == 2)
             or isinstance(value, Slot) and value.bank in STRINGS | _NAME_READS | NAMES | {'CSTR'})
 
 
@@ -453,6 +498,26 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
     if ordered and symbols.game and name in GAME_QUERIES:
+        if name in DT_METHODS:
+            wire = f'dt.{name}.{kinds}'
+            if name in ('DT_CELL_GETF', 'DT_CELL_SETF'):
+                raise Unsupported('dt-float')
+            if native_signature(wire) is None:
+                raise Unsupported('dt-arguments')
+            # Native lookup can fail before it touches later operands. Never
+            # pre-run a conditional side effect just to materialize a value.
+            def passive(v):
+                if isinstance(v, Format):
+                    return all(type(f) is str or passive(f) for f in v.fragments)
+                return stable_index(v)
+            if not all(passive(v) for v in args[1:]):
+                raise Unsupported('dt-lazy-argument')
+            return Builtin(wire, args)
+        if name in ('GETMETH', 'GETMETHS'):
+            if not kinds.startswith('s') or len(args) > 1 and kinds[1] != ('s' if name == 'GETMETHS' else 'i'):
+                raise Invalid('dispatch-arguments')
+            fallback = args[1] if len(args) > 1 else Literal('') if name == 'GETMETHS' else 0
+            return method_dispatch(args[0], fallback, args[2:], required=len(args) == 1)
         if name == 'REGEXPMATCH':
             # A two-operand expression returns only the match count. Statement
             # forms and explicit destinations must never enter a pure expression.
@@ -961,7 +1026,7 @@ def stable_index(value) -> bool:
     if isinstance(value, Slot):
         return all(not isinstance(i, (Index, KeywordIndex)) or stable_index(i.value) for i in value.indices)
     if isinstance(value, (Expr, Builtin)):
-        if isinstance(value, Builtin) and (value.name.startswith('host.') or value.name in NON_RESTRUCTURABLE_BUILTINS):
+        if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'dispatch.')) or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
         return all(map(stable_index, value.args))
     if isinstance(value, Choice):
@@ -1675,7 +1740,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     pos += 1
                 elif tokens[pos] != ')':
                     while True:
-                        if tokens[pos] == ',' and pure and builtin == 'SUMARRAY' and len(actual) == 1:
+                        if (tokens[pos] == ',' and ordered and symbols.game and pure
+                                and builtin in ('GETMETH', 'GETMETHS') and len(actual) >= 2):
+                            actual.append(0)  # explicit holes in the variadic tail
+                        elif tokens[pos] == ',' and pure and builtin == 'SUMARRAY' and len(actual) == 1:
                             # SumArrayMethod: an omitted start is zero. Require an explicit end.
                             if tokens[pos + 1] in (',', ')'):
                                 raise Invalid('builtin-arguments')

@@ -1642,8 +1642,12 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for d in diagnostics:
         problems[d['path']].setdefault(d['line'], d['code'])
     del diagnostics
-    from .binary_pack import _NATIVE_SITES
-    pins = {path: (name, owner, digest, span) for name, (_, owner, path, digest, span) in _NATIVE_SITES.items()}
+    from .binary_pack import _NATIVE_SITES, _NF_SITES
+    pins = defaultdict(list)
+    for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
+        pins[path].append((name, digest, ((owner, span),), name.replace('-', '').upper().encode('ascii')))
+    for name, (_, path, digest, sites, text, _) in _NF_SITES.items():
+        pins[path].append((name, digest, sites, text.encode('utf-8')))
     verified_sites = set()
     inactive = build.inactive_paths | set(build.inert) if build is not None else set()
     source_ranges, units, retained = {}, [], {}
@@ -1669,19 +1673,20 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             # Kind 7 keeps provenance even for dynamic candidates with no
             # static callers. It is not an executable route or a missing gap.
             source_ranges[src.path, first] = last, starts[first-1], starts[last]
-        # These exact no-argument instructions are independent services. A
-        # rejected enclosing ERB never becomes a callable entry by association.
-        if src.path in pins and src.path not in inactive:
-            name, owner, digest, span = pins[src.path]
-            if src.digest == digest and not any(a <= span.line <= b for a, b in pending[src.path]):
+        # One grant covers all its pinned variants. Never admit a missing,
+        # inactive or unresolved sibling just because another site matched.
+        for name, digest, sites, token in pins.get(src.path, ()):
+            if src.digest != digest or src.path in inactive or any(
+                    a <= span.line <= b for _, span in sites for a, b in pending[src.path]):
+                continue
+            for owner, span in sites:
                 header = next((line.strip() for line in reversed(lines[:span.line-1])
                                if line.lstrip().startswith(b'@')), b'')
-                token = name.replace('-', '').upper().encode('ascii')
                 if (header.partition(b'(')[0] != b'@' + owner.encode('ascii') or
                         not starts[span.line-1] <= span.start < span.stop <= starts[span.line] or
                         lines[span.line-1].strip() != token or data[span.start:span.stop] != token):
                     raise ValueError('PACK_CAPABILITY: incompatible pinned instruction: ' + name)
-                verified_sites.add(name)
+            verified_sites.add(name)
         for begin, end in pending[src.path]:
             if not 1 <= begin <= end <= len(lines):
                 raise ValueError(f'W1/D6 span drift: {src.path}:{begin}-{end}')

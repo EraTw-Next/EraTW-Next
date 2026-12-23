@@ -1,0 +1,104 @@
+import hashlib
+import json
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from tools.n01.scan_routes import scan_routes
+from tools.phase_a_e2e import MAX_BYTES, preflight
+
+
+class PhaseARoutes(unittest.TestCase):
+    def test_missing_route_fails_and_output_is_sorted(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "z.erb").write_text("z", encoding="utf-8")
+            (root / "a.erb").write_text("a", encoding="utf-8")
+            route_json = root / "routes.json"
+            route_json.write_text(json.dumps({
+                "format": "ETWKJ001",
+                "routes": [
+                    {"route": "z", "path": "z.erb"},
+                    {"route": "missing", "path": "none.erb"},
+                    {"route": "a", "path": "a.erb"},
+                ]
+            }), encoding="utf-8")
+            result = scan_routes(root, route_json)
+            self.assertEqual(result["status"], "FAIL")
+            self.assertEqual([item["route"] for item in result["present"]], ["a", "z"])
+            self.assertEqual([item["route"] for item in result["missing"]], ["missing"])
+
+    def test_duplicate_route_is_invalid(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.erb").write_text("a", encoding="utf-8")
+            result = scan_routes(root, {"routes": [
+                {"route": "same", "path": "a.erb"},
+                {"route": "same", "path": "a.erb"},
+            ]})
+            self.assertEqual(result["status"], "FAIL")
+            self.assertEqual([item["reason"] for item in result["invalid"]],
+                             ["duplicate-route", "duplicate-route"])
+
+    def test_path_escape_is_invalid(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = scan_routes(root, {"routes": [
+                {"route": "up", "path": "../outside.erb"},
+                {"route": "absolute", "path": str(root.parent / "outside.erb")},
+            ]})
+            self.assertEqual(result["status"], "FAIL")
+            self.assertEqual({item["reason"] for item in result["invalid"]},
+                             {"path-traversal", "path-outside-root"})
+
+    def test_symlink_is_not_a_present_regular_file(self):
+        with TemporaryDirectory() as folder, TemporaryDirectory() as outside:
+            root = Path(folder)
+            target = Path(outside) / "real.erb"
+            target.write_text("real", encoding="utf-8")
+            link = root / "link.erb"
+            try:
+                os.symlink(target, link)
+            except OSError as exc:
+                self.skipTest(f"symlink unavailable: {exc}")
+            result = scan_routes(root, {"routes": [{"route": "link", "path": "link.erb"}]})
+            self.assertEqual(result["status"], "FAIL")
+            self.assertEqual(result["invalid"][0]["reason"], "path-symlink")
+
+    def test_preflight_accepts_matching_package_and_exact_size_ceiling(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.erb").write_text("a", encoding="utf-8")
+            package = root / "candidate.etw"
+            package.write_bytes(b"ETWKJ001\x00")
+            digest = hashlib.sha256(package.read_bytes()).hexdigest()
+            result = preflight(root, {"routes": [{"route": "a", "path": "a.erb"}]},
+                               package, digest, True, MAX_BYTES)
+            self.assertEqual(result["status"], "PASS")
+            self.assertFalse(result["write_performed"])
+
+    def test_preflight_rejects_size_above_ceiling(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.erb").write_text("a", encoding="utf-8")
+            package = root / "candidate.etw"
+            package.write_bytes(b"ETWKJ001\x00")
+            digest = hashlib.sha256(package.read_bytes()).hexdigest()
+            result = preflight(root, {"routes": [{"route": "a", "path": "a.erb"}]},
+                               package, digest, True, MAX_BYTES + 1)
+            self.assertEqual(result["status"], "FAIL")
+            self.assertEqual(result["checks"]["size"]["reason"], "total-size-over-limit")
+
+    def test_missing_evidence_is_unverified_not_pass(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "a.erb").write_text("a", encoding="utf-8")
+            result = preflight(root, {"routes": [{"route": "a", "path": "a.erb"}]})
+            self.assertEqual(result["status"], "UNVERIFIED")
+            self.assertEqual(result["claims"]["baseline"], "UNVERIFIED")
+            self.assertEqual(result["claims"]["live_machine"], "UNVERIFIED")
+
+
+if __name__ == "__main__":
+    unittest.main()

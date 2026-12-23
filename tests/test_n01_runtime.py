@@ -75,6 +75,25 @@ class NativeBehaviorTests(unittest.TestCase):
             drive(restored, True)
 
 
+def test_native_typed_services():
+    from tools.n01.terms import Builtin, Literal, native_signature
+    from tools.n01.compiler import Op, Span
+    from tools.n01.kojo_core import Binding, CoreLoweringError, lower_ops
+
+    assert native_signature('dt.DT_ROW_ADD.ssi') == ((2, 2, 1), 1, 4)
+    assert native_signature('dispatch.required_s.0') == ((2, 2), 2, 5)
+    for name in ('dt.SQL_EXECUTE.s', 'dt.DT_ROW_ADD.ss', 'dt.DT_COLUMN_NAMES.ss',
+                 'dt.DT_CELL_GETF.sis', 'dispatch.i.0i', 'tr.sql', 'aa.clear'):
+        assert native_signature(name) is None
+    wire = 'dt.DT_EXIST.s'
+    ops = [Op('return-method', Builtin(wire, (Literal('table'),)), Span(1, 0, 1))]
+    with unittest.TestCase().assertRaises(CoreLoweringError):
+        lower_ops(ops, bindings=(Binding(1, 'pure', wire, (2,), 1, 1, 4),))
+    program = lower_ops(ops, bindings=(Binding(1, 'effect', wire, (2,), 1, 4, 4),))
+    assert [n.tag for n in program.nodes] == [5, 6]
+    assert program.nodes[0].entry.flags == 1
+
+
 def test_core_execution():
     from tools.n01.compiler import lower_core
     from tools.n01.kojo_core import Binding, I64

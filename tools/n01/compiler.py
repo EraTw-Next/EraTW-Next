@@ -25,14 +25,14 @@ from .output_rules import COLOR_QUERIES, DISPLAY_OWNERS, OUTPUT, SECOND_FORMAT, 
 from .store_rules import LIST_BUILTINS, LIST_OPERATORS, PRIVATE_CELL, ROW_RANKS, UPDATE_OPERATORS, ordered_assignment
 from .array_rules import (HOST_SHORT_RANGE, ORDERED_VECTOR_RANGES, FillShape, declared_kind,
                           fill_shape, ref_rank, vector_capacity)
-from .symbols import BUILTINS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD, canonical_key
+from .symbols import BUILTINS, DT_METHODS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD, canonical_key
 from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Draw, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareActuals, PostIncrementIndex, BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
                     TEXT_BANKS, TOKEN, TextStore, Unsupported, stable_index, tcvar_text_destination,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal, ordered_bound,
-                    has_unresolved_rename, interpolation_end, is_text, parameters, render, resolve_conditional_renames, slot, strip_comment)
+                    has_unresolved_rename, interpolation_end, is_text, method_dispatch, parameters, render, resolve_conditional_renames, slot, strip_comment)
 
 IR_VERSION = 66
 COMPILER = 'n01.77'
@@ -50,6 +50,18 @@ SYSTEM_NUMBER = re.compile(r'(?:com|com_able|ablup)[0-9]+')
 BEGIN_ENTRIES = {'TITLE': 'SYSTEM_TITLE', 'FIRST': 'EVENTFIRST',
                  'AFTERTRAIN': 'EVENTEND', 'TURNEND': 'EVENTTURNEND',
                  'ABLUP': 'SHOW_JUEL'}
+
+
+_TR_FILES = frozenset({
+    '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a',  # CSV
+    'bed83f5c3ef4c4f53ea6122bfed473c8b963830bf52e0d59f285a51739fc4285',  # OBJ
+    'ee646898762d5ae9df690e4f074a8a66275b9b02e9ef77aa7ac4605171ca5003',  # DISH_TASTE
+    '77e8f15be8e831265b37314da069bbb3a7f65ead976877fd4fc0be97041c2703',  # GIFT_TR
+})
+_TR_LOOKUP = {
+    f"""SQL_EXECUTE_SCALAR_STRING("TR_DB", @"SELECT v FROM {table}_MAP WHERE k = '%SAFE_NAME%';")""": 'tr.' + table.lower()
+    for table in ('TASTE', 'CSV')
+}
 
 
 class State(IntEnum):
@@ -4092,7 +4104,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if transfer:
             structured = None
             has_ref = any(isinstance(d, PrivateRef) for d in private)
-            if native_local_ops or dollar and (restart or method or has_ref or any(
+            if native_local_ops or dollar and (static_aa or restart or method or has_ref or any(
                     o.kind in CATCH_OPS or o.kind == 'begin' and o.value in ORDERED_SCENES
                     or o.kind == 'case' and any(type(v) is Expr and v.op in LOGICAL for v in o.value)
                     or o.kind in LOCAL_KINDS and ('「' in o.value
@@ -4208,6 +4220,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         else _ref_leaf_body(ops, params, private) if len(params) == 1
                         else _ref_integer_body(ops, params, private)))):
                 reject('ref-body', header)
+        if (title_source and name == 'badapple' and not errors and not params and len(private) == 1
+                and type(d := private[0]) is Private and d.dynamic and d.size == 1 and not d.initial
+                and d.at.line == 135 and canonical_key(d.name) == 'CHECK_SAVES'
+                and tuple(o.kind for o in ops) == ('host.sound_volume', 'host.play_sound', 'aa.play',
+                                                   'timed-wait', 'aa.close', 'stop-sound', 'return')):
+            # The pinned show never reads or writes this uninitialized dynamic
+            # scratch cell. There is no private state to serialize at the wait.
+            private.clear()
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
                           source_name, returns, empty_candidate, adapted_return,
                           lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE'), tuple(prefix_calls)))
@@ -4673,6 +4693,24 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 bank, indices, operator, rhs = text_set.groups()
                 if symbols.engine_ordered:
                     bank = symbols.private_text.get(canonical_key(bank), bank)
+                # Only the pinned adjacent escape + lookup pair. The immutable
+                # maps take the unescaped key, never the SQL-quoted spelling.
+                if (symbols.game and not author and not aliases and method and returns == 'str'
+                        and bank == 'TR_RESULT' and not indices and operator == "'="
+                        and (lookup := _TR_LOOKUP.get(rhs.strip())) and sha256(raw).hexdigest() in _TR_FILES):
+                    if (not ops or ops[-1].kind != 'string-store' or ops[-1].at.line != at.line - 1
+                            or ops[-1].value.dest != SharedTextSlot('SAFE_NAME', (0,))
+                            or not isinstance(escaped := ops[-1].value.value, Builtin) or escaped.name != 'REPLACE'
+                            or escaped.args[1:] != (Literal("'"), Literal("''"))
+                            or _index_shadowed('SQL_EXECUTE_SCALAR_STRING', symbols)
+                            or not {'SAFE_NAME', 'TR_RESULT'}.issubset(
+                                d.name for d in private if type(d) is PrivateText and d.dynamic and d.size == 1)):
+                        raise Unsupported('tr-template')
+                    key_slot = ops[-1].value.dest
+                    ops[-1] = ops[-1]._replace(value=TextStore(key_slot, escaped.args[0]))
+                    dest = _text_target(bank, indices, symbols)
+                    ops.append(Op('string-store', TextStore(dest, Builtin(lookup, (key_slot,))), at))
+                    return
                 pair = not method and _text_pair(params)
                 writer = (not method and params and type(params[0].dest) is SharedTextSlot
                           and (bank == params[0].dest.bank or pair and bank == params[1].dest.bank)
@@ -5191,6 +5229,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or any(c in arg for c in ';\\%{}')):
                 raise Unsupported('bar-pattern')
             op = Op('custom-bar', formatted(arg, symbols), at)
+        elif (symbols.game and symbols.native and symbols.engine_ordered and not author
+              and (key in DT_METHODS or key in ('GETMETH', 'GETMETHS'))):
+            if key not in symbols.builtins or _index_shadowed(key, symbols):
+                raise Unsupported('builtin-shadow')
+            actuals = tuple(call_value(field, symbols) for field in arguments(',' + arg))
+            value = _builtin(key, actuals, symbols)
+            bank = 'RESULTS' if is_text(value) else 'RESULT'
+            if _index_shadowed(bank, symbols):
+                raise Unsupported('result-shadow')
+            dest = Slot(bank, (0,))
+            op = (Op('string-store', TextStore(dest, value), at) if bank == 'RESULTS'
+                  else Op('store', Store(dest, value), at))
         elif symbols.native and symbols.engine_ordered and not author and key == 'REGEXPMATCH':
             fields = arguments(',' + arg)
             if not 2 <= len(fields) <= 4:
@@ -5817,6 +5867,27 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     not src or not dst or (src.size, src.second) != (dst.size, dst.second)):
                 raise Invalid('copy-shape')
             op = Op('copy-array', CopyArray(source, dest), at)
+        elif symbols.game and not author and key in ('CALLFORMF', 'TRYCALLFORMF'):
+            if _index_shadowed(key, symbols):
+                raise Unsupported('builtin-shadow')
+            form = _form_method(arg, symbols)
+            # Unlike GETMETH, CALLFORMF has no typed fallback. Only admit a
+            # homogeneous method family, or the audited integer OBJ protocols.
+            fragments = form.form.fragments
+            # A fixed prefix/suffix bounds candidate inspection; arbitrary
+            # method names and heterogeneous returns are not inferred.
+            prefix = fragments[0].casefold() if isinstance(fragments[0], str) else ''
+            suffix = fragments[-1].casefold() if isinstance(fragments[-1], str) else ''
+            kinds = {k in symbols.text_methods for k in symbols.methods
+                     if k.startswith(prefix) and k.endswith(suffix)}
+            if (name in ('get_obj', 'objname_to_id') and at.line in (52, 88, 94)
+                    and sha256(raw).hexdigest() == '22e7778e13af8994a5c8058f26c3a037f9da46ddfaa18d607ccf402764fcdb48'):
+                kinds = {False}
+            if (len(kinds) != 1 or not all(stable_index(v) for v in form.args)
+                    or key == 'TRYCALLFORMF' and form.args):
+                raise Unsupported('dispatch-method-family')
+            fallback = Literal('') if True in kinds else 0
+            op = Op('dispatch-method', method_dispatch(form.form, fallback, form.args, required=key == 'CALLFORMF'), at)
         elif symbols.native and key == 'CALLFORMF':
             op = Op('call-form-method', _form_method(arg, symbols), at)
         elif symbols.native and symbols.engine_ordered and key == 'ARRAYMSORT':
@@ -6317,6 +6388,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             yield n, record
 
     physical_lines = text.split('\n')
+    static_aa = (not author and not aliases and symbols.native and symbols.game and symbols.engine_ordered
+                 and 'FONT_AA_49' in text and sha256(raw).hexdigest() ==
+                 '468ccdd062de132c80746b8cbc42b881f8204e090ee562dad82c32160379eb85')
+    page: list[tuple[str, Span]] = []
+
+    def flush_page():
+        if not page:
+            return
+        source = page[0][1]._replace(stop=page[-1][1].stop)
+        if not errors:
+            ops.append(Op('aa.show', Literal('\n'.join(row for row, _ in page)), source))
+        page.clear()
+
     elide_through = 0
     marked_debug: Block | None = None
     macro_skip: tuple[str, Span] | None = None
@@ -6325,6 +6409,43 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         at = Span(number, offset, stop - int(physical.endswith('\r')))
         offset = stop + 1
         raw_line = physical.removesuffix('\r')
+        if title_source and name == 'badapple' and 136 <= number <= 174:
+            # The pinned title owns the entire presentation, including the
+            # introductory blank lines. Both exit edges use the same teardown.
+            if number == 136 and any(_index_shadowed(k, symbols) for k in
+                                     ('SETSOUNDVOLUME', 'PLAYSOUND', 'STOPSOUND')):
+                reject('title-sound-shadow', at)
+            if number not in (140, 141, 174):
+                if not errors:
+                    if number == 145:
+                        ops.append(Op('aa.play', Literal('BADAPPLE'), at))
+                    elif number == 166:
+                        ops.append(Op('timed-wait', (6572 * 33, 0), at))
+                    elif number == 167:
+                        ops.extend((Op('aa.close', None, at), Op('stop-sound', None, at)))
+                continue
+        if static_aa and name == 'font_aa_49':
+            # Read the pinned art literally, before rename and comment parsing.
+            # The separate surface owns its font/colour/redraw. Preserve both
+            # selector trees, the font check, retry labels and every DW wait.
+            row = re.fullmatch(r'(PRINTL|PRINTDL|PRINTDW|PRINTFORMDL)(?:[ \t](.*))?', raw_line.lstrip(' \t'))
+            if row:
+                if single:
+                    reject('aa-single', at)
+                page.append((row[2] or '', at))
+                if row[1] == 'PRINTDW':
+                    flush_page()
+                    if not errors:
+                        ops.append(Op('wait', None, at))
+                continue
+            if raw_line.strip() and not raw_line.lstrip().startswith(';'):
+                flush_page()
+            if 36 <= number <= 39 or number in (4976, 4977, 4983):
+                continue
+            if number in (4982, 5872):
+                if not errors:
+                    ops.append(Op('aa.close', None, at))
+                continue
         if not author and symbols.engine_ordered and '[[' in raw_line:
             raw_line = resolve_conditional_renames(raw_line, symbols)
         line = raw_line.lstrip(' \t')
@@ -6515,6 +6636,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 branch = head in ('IF', 'SIF', 'ELSEIF', 'ELSE', 'ENDIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT')
                 action = (printing or branch or head in ('CALL', 'CALLF', 'RETURN', 'RETURNF')
                           or ASSIGN.fullmatch(body) or STEP.fullmatch(body))
+                if (symbols.game and not aliases and method and returns == 'str' and not single
+                        and line.startswith(';#;') and head == 'PRINTFORML' and marked_debug is None
+                        and sha256(raw).hexdigest() in _TR_FILES):
+                    # ;#; is a conditional normal PRINT, not DEBUGPRINT. Keep
+                    # its argument lazy and preserve the normal output stream.
+                    try:
+                        ops.append(Op('if', Builtin('debug.enabled', ()), at))
+                        statement(body, at)
+                        if not errors:
+                            ops.append(Op('end', None, at))
+                    except (Invalid, Unsupported) as exc:
+                        reject(str(exc), at)
+                    continue
                 if line.startswith(';!;'):
                     # Always enabled. Numeric branch keys still need the normal rename proof.
                     if (action or head == 'GOTO') and (branch or '[[' not in body):
