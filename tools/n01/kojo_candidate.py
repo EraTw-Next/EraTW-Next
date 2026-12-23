@@ -1536,6 +1536,7 @@ class FullInventory:
     linked: bool
     ordered_winners: dict | None = None
     verified_sites: frozenset = frozenset()
+    original_intervals: tuple = ()
 
     def get_owner(self, block):
         src, unit, _ = self.units[block-1]
@@ -1550,7 +1551,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     If global declaration binding fails, file-local compilation is measurement
     only. No resulting graph may be passed off as a linked native candidate.
     """
-    from .batch import game_inputs
+    from .batch import Build, game_inputs
     from .kojo_delta import read_tree, OUTPUT
     from .symbols import Symbols
     from tools.authoring.validation import analyze, DiagnosticReport
@@ -1567,7 +1568,10 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     digests = {s.path: s.digest for s in manifest}
     if {p.relative_to(root).as_posix() for p in paths} != digests.keys():
         raise ValueError('WRITE_CONFLICT: source tree changed during inventory')
+    original = defaultdict(list)
     for r in ledger:
+        if r['coverage_kind'] in ('ORIGINAL_AUTHOR', 'ORIGINAL_DISPATCH', 'RETAIN_DYNAMIC'):
+            original[r['source_path']].append(r)
         if digests.get(r['source_path']) != r['source_sha256']:
             raise ValueError(f"W1 source drift: {r['function_id']} {r['source_path']}")
     books, meta = read_tree(root)
@@ -1600,9 +1604,30 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                     symbols.header(src.path, data, strict=True, source=ordinal)
             except ValueError as exc:
                 blocked.append((src.path, 1, str(exc)))
-    problems = defaultdict(set)
-    for d in report['diagnostics']:
-        problems[d['path']].add(d['line'])
+    # PA-1 must see every declaration at once. A per-file Build fabricates
+    # missing required calls to other files, even when the targets are known.
+    # Analysis of this inventory never upgrades it to a linked Build.
+    if build is None:
+        groups = {}
+        for src in manifest:
+            if src.kind not in ('erb', 'story'):
+                continue
+            data = (root / src.path).read_bytes()
+            if sha256(data).hexdigest() != src.digest:
+                raise ValueError('WRITE_CONFLICT: ' + src.path)
+            try:
+                groups[src.path] = lower(data, author=src.kind == 'story', aliases=dict(profile.aliases), symbols=symbols)
+            except (ValueError, RecursionError) as exc:
+                blocked.append((src.path, 1, str(exc)))
+                groups[src.path] = ()
+        diagnostics = analyze(Build(manifest, profile, groups, 0, symbols), DiagnosticReport())['diagnostics']
+    else:
+        groups = build.files
+        diagnostics = report['diagnostics']
+    problems = defaultdict(dict)
+    for d in diagnostics:
+        problems[d['path']].setdefault(d['line'], d['code'])
+    del diagnostics
     from .binary_pack import _NATIVE_SITES
     pins = {path: (name, owner, digest, span) for name, (_, owner, path, digest, span) in _NATIVE_SITES.items()}
     verified_sites = set()
@@ -1622,6 +1647,14 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         starts = [0]
         for line in lines:
             starts.append(starts[-1]+len(line))
+        for r in original.get(src.path, ()):
+            first, last = int(r['first_line']), int(r['last_line'])
+            if not (1 <= first <= last <= len(lines) and starts[first-1] == int(r['source_byte_start'])
+                    and starts[last] == int(r['source_byte_end'])):
+                raise ValueError(f"W1 original interval drift: {r['function_id']}")
+            # Kind 7 keeps provenance even for dynamic candidates with no
+            # static callers. It is not an executable route or a missing gap.
+            source_ranges[src.path, first] = last, starts[first-1], starts[last]
         # These exact no-argument instructions are independent services. A
         # rejected enclosing ERB never becomes a callable entry by association.
         if src.path in pins and src.path not in inactive:
@@ -1639,28 +1672,21 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             if not 1 <= begin <= end <= len(lines):
                 raise ValueError(f'W1/D6 span drift: {src.path}:{begin}-{end}')
             source_ranges[src.path, begin] = (end, starts[begin-1], starts[end])
-        if build is not None:
-            group = build.files.get(src.path, ())
-        else:
-            try:
-                group = lower(data, author=src.kind == 'story', aliases=dict(profile.aliases), symbols=symbols)
-            except (ValueError, RecursionError) as exc:
-                blocked.append((src.path, 1, str(exc)))
-                group = ()
-            local = DiagnosticReport()
-            from .batch import Build
-            analyze(Build((src,), profile, {src.path: group}, 0, symbols), local)
-            problems[src.path].update(d['line'] for d in local['diagnostics'])
+        group = groups.get(src.path, ())
+        issues = sorted(problems[src.path].items())
+        cursor = 0
         for index, u in enumerate(group):
             loc = src.path, u.header.line
             end = group[index+1].header.line-1 if index+1 < len(group) else len(lines)
+            while cursor < len(issues) and issues[cursor][0] < u.header.line:
+                cursor += 1
             cause = None
             if any(begin <= end and last >= u.header.line for begin, last in pending[src.path]):
                 cause = 'unresolved source/event'
             elif u.issues:
                 cause = f'{u.issues[0].code} at {u.issues[0].at.line}'
-            elif any(u.header.line <= line <= end for line in problems[src.path]):
-                cause = 'PA-1 diagnostic'
+            elif cursor < len(issues) and issues[cursor][0] <= end:
+                cause = 'PA-1: ' + issues[cursor][1]
             elif src.path in meta['unnumbered']:
                 cause = 'unassigned author'
             if cause:
@@ -1690,7 +1716,8 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         winners = {key: (path, build.files[path][slot].header.line)
                    for key, (path, slot) in _ordered_winners(build).items()}
     return FullInventory(manifest, units, blocked, owners, event_keys, gaps, source_ranges, retained,
-                         build is not None, winners, frozenset(verified_sites))
+                         build is not None, winners, frozenset(verified_sites),
+                         tuple(r for group in original.values() for r in group))
 
 
 def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):

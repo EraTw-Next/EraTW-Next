@@ -732,7 +732,8 @@ def _archive(inventory, ids, used, add, metrics):
     # D3/D6 ranges have one physical record and separate accounting reasons.
     ranges = {}
     for (path, first), (last, start, end) in inventory.source_ranges.items():
-        ranges.setdefault(path, []).append((first, last, start, end))
+        if (path, first) in inventory.gaps:
+            ranges.setdefault(path, []).append((first, last, start, end))
     total = 0
     merged = []
     for path, values in ranges.items():
@@ -740,6 +741,9 @@ def _archive(inventory, ids, used, add, metrics):
         for first, last, start, end in sorted(values):
             total += max(0, end-max(prev, start))
             prev = max(prev, end)
+            merged.append(SOURCE.pack(ids[7, path], digests[path], first, last, 1, start, end))
+    for (path, first), (last, start, end) in inventory.source_ranges.items():
+        if (path, first) not in inventory.gaps:
             merged.append(SOURCE.pack(ids[7, path], digests[path], first, last, 1, start, end))
     add(7, merged)
     count = reused = retained = pending = 0
@@ -915,8 +919,23 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # Unit failures alone form the denominator. A file diagnostic or a route
     # lacking a dispatch key is not another failed compilation unit.
     unit_failures = Counter(failed.values())
+    # Measure the adjudicated rows independently from their legacy candidates.
+    # Count each original once, even if multiple entries call the same body.
+    selected = {(r['source_path'], int(r['first_line'])): r for r in inventory.original_intervals}
+    disposition = defaultdict(Counter)
+    for block, (src, unit, _) in enumerate(inventory.units, 1):
+        loc = src.path, unit.header.line
+        row = selected.get(loc)
+        if not row or unit.source_name.casefold() != row['entry'].casefold():
+            continue
+        if books[block] != (int(row['actor']), row['author']):
+            continue
+        selected.pop(loc)
+        disposition[row['coverage_kind']]['blocked' if block in failed else 'compiled'] += 1
+    for row in selected.values():
+        disposition[row['coverage_kind']]['unbound'] += 1
     metrics = dict(titleBound=bound, titleFailure=None if bound else title_failure,
-                   unitFailures=dict(unit_failures),
+                   unitFailures=dict(unit_failures), originalIntervals=dict(disposition),
                    linked=inventory.linked, units=len(inventory.units), compiledUnits=len(programs),
                    blockedUnits=len(failed), routedEvents=len(routes), pendingRouteKeys=len(pending),
                    pendingRouteRecordsBytes=route_bytes, pendingRouteRawBudget=route_bytes +
