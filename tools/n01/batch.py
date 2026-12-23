@@ -621,6 +621,17 @@ def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
     return sorted(files, key=lambda p: p.relative_to(root).as_posix())
 
 
+def game_inputs(root: Path) -> list[Path]:
+    """Only the two roots loaded by Emuera; never the bundled documentation."""
+    paths = []
+    for folder, kinds in (('ERB', {'.erb', '.erh'}), ('CSV', {'.csv'})):
+        directory = root / folder
+        if not directory.is_dir():
+            raise ValueError(f'missing game root: {folder}')
+        paths.extend(p for p in enumerate_inputs(directory, False) if p.suffix.lower() in kinds)
+    return sorted(paths, key=lambda p: p.relative_to(root).as_posix())
+
+
 def engine_order(root: Path, scripts: set[str], *, sorted_mode: bool) -> tuple[str, ...]:
     """Model Config.GetFiles: recursive child directories first, then this layer."""
     result: list[str] = []
@@ -2215,7 +2226,8 @@ class Session:
         if not root.is_dir():
             raise ValueError('directory required')
         # Freeze the full list and read each selected file once, before parsing any unit.
-        paths = enumerate_inputs(root, drafts or native or selecting)
+        full_game = native and not drafts and profile.baseline == 'phase-a-game-4981'
+        paths = game_inputs(root) if full_game else enumerate_inputs(root, drafts or native or selecting)
         if selecting:
             from .variants import method_path_key, select_method_groups
         if native or selecting:
@@ -2228,8 +2240,9 @@ class Session:
                 if selecting and path.suffix.lower() == '.erb':
                     path_key = method_path_key(name)
                 else:
-                    if (not name.isprintable() or '\\' in name or ':' in name
-                            or any(part.endswith((' ', '.')) for part in name.split('/'))):
+                    if (not all(c.isprintable() or c == '\u3000' for c in name) or '\\' in name or ':' in name
+                            or any(part.startswith('\u3000') or part.endswith((' ', '.', '\u3000'))
+                                   for part in name.split('/'))):
                         raise ValueError(f'{name!r}:1: ambiguous source path')
                     path_key = name.casefold()
                 if path_key in seen:

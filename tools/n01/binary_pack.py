@@ -755,7 +755,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                for i, (role, text) in enumerate(sorted(route_symbols), 1)
                                for raw in (text.encode('utf-8'),)))
     symbol_bound = sum(len(_records(page)) + BLOCK.size + CATALOG.size for page in symbol_pages)
+    # Unit failures alone form the denominator. A file diagnostic or a route
+    # lacking a dispatch key is not another failed compilation unit.
+    unit_failures = Counter(failed.values())
     metrics = dict(titleBound=bound, titleFailure=None if bound else title_failure,
+                   unitFailures=dict(unit_failures),
                    linked=inventory.linked, units=len(inventory.units), compiledUnits=len(programs),
                    blockedUnits=len(failed), routedEvents=len(routes), pendingRouteKeys=len(pending),
                    pendingRouteRecordsBytes=route_bytes, pendingRouteRawBudget=route_bytes +

@@ -1548,11 +1548,11 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     If global declaration binding fails, file-local compilation is measurement
     only. No resulting graph may be passed off as a linked native candidate.
     """
-    from .batch import enumerate_inputs
+    from .batch import game_inputs
     from .kojo_delta import read_tree, OUTPUT
     from .symbols import Symbols
     from tools.authoring.validation import analyze, DiagnosticReport
-    paths = enumerate_inputs(root, True)
+    paths = game_inputs(root)
     if build is None:
         manifest = []
         for path in paths:

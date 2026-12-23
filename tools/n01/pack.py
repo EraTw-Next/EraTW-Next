@@ -411,13 +411,21 @@ def _full_gate():
                 'source_path', 'first_line', 'last_line', 'source_sha256', 'source_byte_start', 'source_byte_end')):
             raise ValueError('W1: missing row does not match the source ledger')
     absent = {r['function_id'] for r in missing}
+    if len(absent) != len(missing) or absent != {r['function_id'] for r in rows if r['status'] == 'MISSING'}:
+        raise ValueError('W1: inconsistent missing ledger')
     for f in functions:
         fid = f['函数ID']
         r = by_id[fid]
         if (r['source_path'], r['first_line'], r['last_line']) != (f['路径相对4.981'], f['首行'], f['末行']):
             raise ValueError(f'W1 source identity drift: {fid}')
-        status = 'MISSING' if fid in absent else r['status']
-        if (status not in ('PACKED', 'MAPPED', 'RETIRED') or not r['evidence'] or
+        status = r['status']
+        if (r['actor'], r['author'], r['entry']) != (f['角色'], f['作者'], f['函数']):
+            raise ValueError(f'W1 source owner drift: {fid}')
+        # These dispositions select original inputs, never a historical alias.
+        # Old missing intervals without an independent-source ruling stay pending.
+        original = (status == 'MISSING' and r['coverage_kind'] == 'ORIGINAL_AUTHOR' or
+                    status in ('DIRECT_SOURCE', 'DYNAMIC_CANDIDATE'))
+        if ((not original and status not in ('PACKED', 'MAPPED', 'RETIRED')) or not r['evidence'] or
                 r['source_sha256_verified'] != 'True' or r['source_rows_verified'] != 'True'):
             path, first, last = r['source_path'], int(r['first_line']), int(r['last_line'])
             reasons[path, first].append((last, fid, status))
@@ -443,7 +451,7 @@ def _full_build(root, output, method_source, *, grants=(), compat=()):
         raise ValueError('ROOT must match PA_SOURCE')
     rows, gaps, events = _full_gate()
     routes = routing_table()
-    profile = replace(Profile.native_rules(), load_order='emuera-enumerated-v1')
+    profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
     build, report = inspect_tree(root, profile=profile, method_source=method_source)
     first = next(iter(report['diagnostics']), None)
     if first:
