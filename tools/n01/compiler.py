@@ -5513,7 +5513,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or not author and token != key):
                 raise Unsupported('method-instruction-shadow')
             op = Op('strlen-form', formatted(arg, symbols, dialogue=not author), at)
-        elif symbols.native and key == 'GETMILLISECOND':
+        elif symbols.native and key in ('GETMILLISECOND', 'CLEARMEMORY'):
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
                     or key in symbols.shared or key.casefold() in symbols.methods
@@ -5521,7 +5521,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('method-instruction-shadow')
             if arg.strip(' \t'):
                 raise Invalid('arity')
-            op = Op('get-millisecond', None, at)
+            op = Op('get-millisecond' if key == 'GETMILLISECOND' else 'host.clear_memory', None, at)
         elif symbols.native and not author and key == 'MESSKIP' and not arg.strip(' \t'):
             if (not symbols.headers_known or symbols.macro_names is None or key not in symbols.builtins
                     or key.casefold() in symbols.methods or key in symbols.macro_names or key in symbols.macros

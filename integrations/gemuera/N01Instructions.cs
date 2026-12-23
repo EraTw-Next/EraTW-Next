@@ -21,12 +21,27 @@ internal sealed partial class ErbLoader
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
-            if (args.Length != (bank is "TALENT" or "CFLAG" ? 2 : 1) || args[0].Kind != 1 ||
+            if (args.Length != EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) || args[0].Kind != 1 ||
                 args.Length == 2 && args[1].Kind != 1) return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
+            if (bank is "CALLNAME" or "TSTR" or "CSTR")
+                return value is string text ? new(0, EraTW.Next.KojoCore.Value.String(text), "OK") : new(1, default, "CAPABILITY_DENIED");
             return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
+    private sealed class BinaryClearMemory : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (!args.IsEmpty) return new(1, default, "CAPABILITY_DENIED");
+            long before = GC.GetTotalMemory(false);
+            GC.Collect();
+            long after = GC.GetTotalMemory(false);
+            GlobalStatic.VEvaluator.RESULT = before - after;
+            return new(0, default, "OK");
         }
     }
 
@@ -90,6 +105,7 @@ internal sealed partial class ErbLoader
 
     private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts
     {
+        internal uint DefaultStyle;
         private bool admitted;
         private ulong invocation;
         public ulong NextInvocationId() => checked(++invocation);
@@ -110,11 +126,17 @@ internal sealed partial class ErbLoader
 
         public void Say(ReadOnlySpan<EraTW.Next.KojoCore.Rendered> text, uint style, byte flags)
         {
-            if (style != 0) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            if (style != 0 && style != DefaultStyle) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
             var output = GlobalStatic.Console;
-            output.Print(Render(text));
-            if ((flags & 1) != 0) output.NewLine();
-            else if ((flags & 4) != 0) output.PrintFlush(false);
+            bool user = output.UseUserStyle, color = output.UseSetColorStyle;
+            try
+            {
+                if (style != 0) { output.UseUserStyle = true; output.UseSetColorStyle = false; }
+                output.Print(Render(text));
+                if ((flags & 1) != 0) output.NewLine();
+                else if ((flags & 4) != 0) output.PrintFlush(false);
+            }
+            finally { output.UseSetColorStyle = color; output.UseUserStyle = user; }
         }
 
         public void Accept(in EraTW.Next.KojoCore.Answer answer)

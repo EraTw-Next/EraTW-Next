@@ -1590,20 +1590,33 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         loc = row['路径相对4.981'], int(row['首行'])
         event_keys[loc] = ('kojo', int(row['角色']), row['作者'], 'event', row['入口'], '')
     if build is None:
-        symbols = Symbols(native=True, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
-                          engine_ordered=True)
-        symbols.macro_names = set()
-        for ordinal, src in sorted(enumerate(manifest), key=lambda pair: pair[1].path.upper() != 'CSV/_RENAME.CSV'):
-            if src.kind not in ('csv', 'erh'):
-                continue
-            data = (root / src.path).read_bytes()
-            try:
-                if src.kind == 'csv':
-                    symbols.table(src.path, data, strict=True, unbound_train_names=src.path.upper() == 'CSV/TRAIN.CSV')
-                else:
-                    symbols.header(src.path, data, strict=True, source=ordinal)
-            except ValueError as exc:
-                blocked.append((src.path, 1, str(exc)))
+        from .batch import scan_game_symbols
+        def read(src):
+            raw = (root / src.path).read_bytes()
+            if sha256(raw).hexdigest() != src.digest:
+                raise ValueError('WRITE_CONFLICT: ' + src.path)
+            return raw
+        try:
+            symbols, _ = scan_game_symbols(manifest, read, profile)
+        except ValueError as exc:
+            # Fall back only for measurement. Keep the entire original error.
+            if str(exc).startswith('WRITE_CONFLICT:'):
+                raise
+            blocked.append(('<declarations>', 1, str(exc)))
+            symbols = Symbols(native=True, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
+                              engine_ordered=True)
+            symbols.macro_names = set()
+            for ordinal, src in sorted(enumerate(manifest), key=lambda pair: pair[1].path.upper() != 'CSV/_RENAME.CSV'):
+                if src.kind not in ('csv', 'erh'):
+                    continue
+                data = (root / src.path).read_bytes()
+                try:
+                    if src.kind == 'csv':
+                        symbols.table(src.path, data, strict=True, unbound_train_names=src.path.upper() == 'CSV/TRAIN.CSV')
+                    else:
+                        symbols.header(src.path, data, strict=True, source=ordinal)
+                except ValueError as exc:
+                    blocked.append((src.path, 1, str(exc)))
     # PA-1 must see every declaration at once. A per-file Build fabricates
     # missing required calls to other files, even when the targets are known.
     # Analysis of this inventory never upgrades it to a linked Build.

@@ -142,3 +142,81 @@ def test_core_execution():
                              input=payload.encode('utf-8'), capture_output=True, timeout=15)
         assert run.returncode == 0, run.stderr.decode('utf-8', errors='replace')
         assert json.loads(run.stdout) == {'result': expected, 'caller': 0, 'reads': list(reads)}
+
+    _check_call_order()
+
+
+def _check_call_order():
+    from tools.n01.compiler import lower_core
+    from tools.n01.kojo_core import Binding, I64, VOID
+    from tools.n01.symbols import Symbols
+
+    source = b'''@ORDER_CHECK
+IF (0 && TOUCH(9)) || (1 || TOUCH(8))
+RETURN FLAG:0 + WRAP(2) + (TOUCH(3) ? TOUCH(4) # TOUCH(7))
+ENDIF
+RETURN 0
+@WRAP(ARG)
+#FUNCTION
+RETURNF TOUCH(ARG)
+@TOUCH(ARG)
+#FUNCTION
+FLAG:0 = ARG
+RETURNF ARG
+'''
+    programs = lower_core(source, author=False, aliases={},
+                          symbols=Symbols(native=True, methods=frozenset({'wrap', 'touch'}), macro_names=set()),
+                          bindings=(Binding(1, 'read', 'FLAG', (I64,), I64, 1, 1),
+                                    Binding(2, 'write', 'FLAG', (I64, I64), VOID, 2, 2)))
+    assert all(p.node(1).entry.flags == 1 for p in programs)
+    trace = []
+    flag = 10
+
+    # The existing K38 probe only transports a single pure body. Follow this
+    # fixture's emitted edges, rejecting any implicit call or lazy operator.
+    def follow(block, args):
+        nonlocal flag
+        program = programs[block - 1]
+        slots = dict(enumerate(args, 1))
+
+        def read(e):
+            if e.tag in (1, 3):
+                return e.value
+            if e.tag == 5:
+                return slots[e.value]
+            if e.tag == 4:
+                assert e.value == 1 and list(map(read, e.args)) == [0]
+                trace.append(('read', flag))
+                return flag
+            assert e.tag == 6 and e.value in (1, 7)
+            a, b = map(read, e.args)
+            return a + b if e.value == 1 else a != b
+
+        cursor = program.entry
+        for _ in program.nodes:
+            node = program.node(cursor)
+            assert node.sources
+            v = node.value
+            if node.kind == 'return':
+                assert v.kind == (1 if block == 1 else 3)
+                return read(v.value)
+            if node.kind == 'branch':
+                edge = next((to for guard, to in v.arms if read(guard)), v.otherwise)
+            else:
+                actual = tuple(map(read, v.args))
+                if node.kind == 'call':
+                    assert v.destination and v.target.node == 1
+                    slots[v.destination] = follow(v.target.block, actual)
+                elif v.capability == 0:
+                    slots[v.destination], = actual
+                else:
+                    assert v.capability == 2 and actual[0] == 0
+                    flag = actual[1]
+                    trace.append(('write', flag))
+                edge = v.next
+            assert edge.block == block
+            cursor = edge.node
+        raise AssertionError('unexpected cycle')
+
+    assert follow(1, ()) == 16
+    assert trace == [('read', 10), ('write', 2), ('write', 3), ('write', 4)]

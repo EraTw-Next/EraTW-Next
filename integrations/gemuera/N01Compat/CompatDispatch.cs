@@ -16,6 +16,9 @@ internal sealed class CompatDispatch
         "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179, _ => 0
     };
 
+    internal static int ReadArity(string name) =>
+        name is "ABL" or "BASE" or "CFLAG" or "CSTR" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP" ? 2 : 1;
+
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
         if (b is not { Scope: 1, Owner: 0, Limit: 0 } || sig.Id != b.SignatureId || sig.Role != 8) return false;
@@ -23,12 +26,19 @@ internal sealed class CompatDispatch
             return Operation(name) != 0 && sig.Parameters.IsEmpty && sig.Result == 0;
         if (b is { Mode: 3, Permission: 2 })
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
-        return b is { Mode: 1, Permission: 1 } && sig.Result == 1 && (name switch
+        if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
+            return (b.Mode, name) is (4, "host.clear_memory") or (6, "style.default");
+        if (b is not { Mode: 1, Permission: 1 }) return false;
+        return name switch
         {
-            "FLAG" or "MASTER" or "RESULT" or "TARGET" or "TFLAG" => sig.Parameters is [1],
-            "CFLAG" or "TALENT" => sig.Parameters is [1, 1],
+            "FLAG" or "GLOBAL" or "MASTER" or "PREVCOM" or "RESULT" or "TARGET" or "TFLAG"
+                => sig.Result == 1 && sig.Parameters is [1],
+            "ABL" or "BASE" or "CFLAG" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP"
+                => sig.Result == 1 && sig.Parameters is [1, 1],
+            "CALLNAME" or "TSTR" => sig.Result == 2 && sig.Parameters is [1],
+            "CSTR" => sig.Result == 2 && sig.Parameters is [1, 1],
             _ => false
-        });
+        };
     }
 
     // Supplied only by the trusted mount, never from the package, its receipt
@@ -80,15 +90,22 @@ internal sealed class CompatDispatch
             string name = session.Name(b);
             int rank = b.Mode == 5 ? Operation(name) : (name switch
             {
-                "CFLAG" => 211, "FLAG" => 212, "MASTER" => 213, "RESULT" => 214,
-                "TALENT" => 215, "TARGET" => 216, "TFLAG" => 217, "kojo.com-result" => 218, _ => 0
+                "ABL" => 211, "BASE" => 212, "CALLNAME" => 213, "CFLAG" => 214, "CSTR" => 215,
+                "FLAG" => 216, "GLOBAL" => 217, "MASTER" => 218, "NOWEX" => 219, "PREVCOM" => 220,
+                "RESULT" => 221, "TALENT" => 222, "TARGET" => 223, "TCVAR" => 224, "TEQUIP" => 225,
+                "TFLAG" => 226, "TSTR" => 227, "kojo.com-result" => 228,
+                "host.clear_memory" => 229, "style.default" => 230, _ => 0
             });
             if (b.Id != next++ || rank <= previous)
                 throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
             previous = rank;
-            Part(name); Part(b.Mode == 5 ? "compat" : b.Mode == 3 ? "write" : "read");
-            Part(b.Mode == 5 ? "()->Void" : b.Mode == 3 ? "(I64)->Void" :
-                name is "TALENT" or "CFLAG" ? "(I64,I64)->I64" : "(I64)->I64");
+            Part(name);
+            Part(b.Mode switch { 5 => "compat", 3 => "write", 1 => "read", _ => "effect" });
+            Part(b.Mode switch {
+                3 => "(I64)->Void", 1 when name is "CALLNAME" or "TSTR" => "(I64)->Text",
+                1 when name == "CSTR" => "(I64,I64)->Text",
+                1 when ReadArity(name) == 2 => "(I64,I64)->I64", 1 => "(I64)->I64", _ => "()->Void"
+            });
             writer.Write(b.Id); writer.Write(b.Mode); writer.Write(b.Scope); writer.Write(b.Permission);
         }
         return System.Security.Cryptography.SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length));

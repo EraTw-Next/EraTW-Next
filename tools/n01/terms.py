@@ -130,7 +130,8 @@ def _expression_tokens(text: str, symbols: Symbols) -> list[str]:
         elif (word := _IDENTIFIER.match(text, match.start())) and (
                 (tokens and tokens[-1] == ':') or
                 (word.end() > match.end() and (symbols.constant(word[0]) is not None
-                    or symbols.engine_ordered and canonical_key(word[0]) in symbols.private))):
+                    or symbols.engine_ordered and canonical_key(word[0]) in symbols.private
+                    or symbols.game and (symbols.has_shared(word[0]) or word[0].casefold() in symbols.methods)))):
             # Consume a whole CSV subscript or an exact, proven constant. Keep
             # the spelling until parsing; never splice its value into the text.
             tokens.append(word[0])
@@ -1239,6 +1240,10 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             if not _declared_index(indices, (shared.size, shared.second, shared.third), symbols):
                 raise Invalid('shared-index')
         elif shared.chara or shared.second is not None:
+            if symbols.game and shared.chara and shared.second is not None:
+                if not _declared_index(indices, (2**31, shared.size, shared.second), symbols):
+                    raise Invalid('shared-index')
+                return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
             if len(indices) != 2 or (shared.chara and shared.second is not None):
                 raise Invalid('shared-dimension')
             # Only the column has a declared length. The host resolves the
@@ -1303,6 +1308,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                return_root: bool = False, guard: bool = False) -> Operand | Format:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
+    if symbols and symbols.game_macros:
+        # HeaderFileLoader registers token replacements, not evaluated values.
+        # Do not expand text inside quoted tokens or assume a macro is pure.
+        tokens = [item for t in tokens for item in (TOKEN.findall(symbols.game_macros[canonical_key(t)])
+                  if canonical_key(t) in symbols.game_macros else (t,))]
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
     ordered = bool(symbols and symbols.native and symbols.engine_ordered)
     # Only bounded, fully parsed logical guards get additional column tokens.
@@ -1411,9 +1421,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             # it cannot become a label, method, assignment target or prefix.
             left = literal
         elif (NAME.fullmatch(token) or symbols and symbols.native and symbols.engine_ordered
-              and canonical_key(token) in symbols.private):
+              and (canonical_key(token) in symbols.private or symbols.game and
+                   (symbols.has_shared(token) or token.casefold() in symbols.methods))):
             key = canonical_key(token) if ordered else token.upper()
-            builtin = key if symbols and symbols.native else token
+            user_method = ordered and symbols.game and tokens[pos] == '(' and token.casefold() in symbols.methods
+            builtin = None if user_method else key if symbols and symbols.native else token
             if ordered and key in INSTRUCTION_METHODS:
                 token = key
             shared = symbols.shared_decl(token) if symbols else None
@@ -1431,6 +1443,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     if tokens[pos] != ')':
                         raise Invalid('index-expression')
                     subs.append(Index(value))
+                elif (ordered and symbols.game and pos + 1 < len(tokens) and tokens[pos + 1] == '('
+                      and (tokens[pos].casefold() in symbols.methods or canonical_key(tokens[pos]) in symbols.builtins)):
+                    # ReduceVariableArgument consumes exactly one primary. Preserve
+                    # method invocation and argument order for the actual binder.
+                    value = parse(8)
+                    if is_text(value):
+                        raise Invalid('index-type')
+                    subs.append(Index(value))
+                    continue
                 elif (ordered and pos + 1 < len(tokens) and tokens[pos + 1] == '('
                       and ((primary := canonical_key(tokens[pos])) in INTEGER_PRIMARIES
                            or key == 'RAND' and not subs and primary == 'VARSIZE')):
@@ -1604,7 +1625,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 2
                 left = StyleRead(builtin)
             elif not subs and tokens[pos] == '(':
-                if (not symbols or key in symbols.reserved or (symbols.native and key in symbols.private
+                if not user_method and (not symbols or key in symbols.reserved or (symbols.native and key in symbols.private
                         and not (ordered and token.casefold() in symbols.methods and builtin not in BUILTINS))):
                     raise Unsupported('function')
                 pure = symbols.native and (builtin in PURE_BUILTINS or builtin in EXPRESSION_BUILTINS)

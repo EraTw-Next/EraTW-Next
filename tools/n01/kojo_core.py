@@ -1,13 +1,15 @@
 """Closed, typed W2 IR. Only compiler operands enter here; nothing is evaluated."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from typing import Iterable, NamedTuple
 
 from .compiler import CaseTest, Inclusive, Op, Span, Unit, _returns_on_all_branches
+from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Expr, Format,
-                    Index, Literal, Method, Slot, Store, TextChoice, TextStore, is_text)
+                    Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
+                    TextChoice, TextStore, is_text)
 from .transfer_rules import LOOP_PAIRS
 
 
@@ -165,8 +167,13 @@ def _condition(value):
 
 def _operator(name, args):
     if name == '?:':
+        if len(args) == 3 and {args[1].type, args[2].type} == {I64, BOOL}:
+            args = (args[0], _integer(args[1]), _integer(args[2]))
         _check(len(args) == 3 and args[1].type == args[2].type != VOID, 'choice types')
         return CoreExpr(6, 16, (_condition(args[0]), *args[1:]), args[1].type)
+    if name not in ('&&', '||', '!') and any(a.type == BOOL for a in args) and (
+            name not in ('==', '!=') or any(a.type == I64 for a in args)):
+        args = tuple(map(_integer, args))
     if len(args) == 1 and name == '+' and args[0].type == I64:
         return args[0]
     op = (_UNARY if len(args) == 1 else _BINARY).get(name)
@@ -194,19 +201,91 @@ def _bindings(grants):
     return result
 
 
-class _Target(NamedTuple):
+@dataclass(slots=True)
+class _Target:
     unit: Unit
     block: int
     signature: int
     parameters: tuple[int, ...]
     result: int
+    pure: bool = False  # unlinked targets may only be entered with explicit Call
+
+
+_METHOD_OPS = {'store', 'text-store', 'string-store', 'call-method', 'select', 'case',
+               'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break', 'for', 'next'}
+_RANDOM = {'RAND', 'RANDDATA', 'RANDRANGE'}
+
+
+def link_purity(targets, resolved, grants):
+    """Mark a closed graph in place. resolved[block] is that caller's scoped name map.
+
+    Propagate rejection over reverse edges, including back edges, without using
+    Python recursion or coalescing same-named procedures from different books.
+    The normal lowering pass still checks every signature and binding.
+    """
+    from .terms import Draw, RandomIndex, RandomRange
+
+    reverse = {}
+    for block, t in targets.items():
+        t.pure = False
+        if not t.unit.method or block not in resolved or t.unit.issues:
+            continue
+        todo = []
+        for op in t.unit.ops:
+            if op.kind not in _METHOD_OPS | _IF | _RETURNS | _MARKERS:
+                break
+            if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank not in _FRAME:
+                break
+            todo.append(op.value)
+        else:
+            while todo:
+                value = todo.pop()
+                if isinstance(value, Method):
+                    child = resolved[block].get(value.name.casefold())
+                    if child is None or targets.get(child.block) is not child:
+                        break
+                    reverse.setdefault(child.block, set()).add(block)
+                elif isinstance(value, (Call, Draw, RandomIndex, RandomRange)):
+                    break
+                elif isinstance(value, Builtin):
+                    grant = grants.get(('pure', value.name))
+                    if value.name.upper() in _RANDOM or not grant or grant.mode != 1 or not grant.permission & 4:
+                        break
+                elif isinstance(value, Slot) and value.bank.upper() in _RANDOM:
+                    break
+                if isinstance(value, tuple):
+                    todo.extend(value)
+                elif is_dataclass(value):
+                    todo.extend(getattr(value, f.name) for f in fields(value))
+            else:
+                t.pure = True
+    rejected = [b for b in reverse if not targets[b].pure]
+    while rejected:
+        for parent in reverse.get(rejected.pop(), ()):
+            if targets[parent].pure:
+                targets[parent].pure = False
+                rejected.append(parent)
+
+
+class _PendingCall(NamedTuple):
+    # Compiler-only operand; consumed before a CoreProgram can be published.
+    value: NodeRef
+    args: tuple
+    type: int
+    tag = None
+
+
+def _integer(expr):
+    # ERB booleans are numeric at assignment, argument and RETURNF boundaries.
+    return CoreExpr(6, 16, (expr, CoreExpr(1, 1, (), I64), _ZERO), I64) if expr.type == BOOL else expr
 
 
 class _Body:
     def __init__(self, targets, grants, unit=None):
         self.targets = targets
         self.grants = grants
-        self.pure = unit is not None and unit.method is not None
+        self.pure = False
+        self.split = False
         self.slots = {}
         self.types = []
         # Static #DIM cells are host-owned. An unqualified grant for a bank of
@@ -251,7 +330,9 @@ class _Body:
         target = self.targets.get(call.name.casefold())
         _check(target is not None and (exact is None or exact == target.unit.source_name),
                f'unknown or ambiguous core target {call.name}')
-        if self.pure or expression or isinstance(call, Method):
+        if self.pure:
+            _check(target.pure, f'impure target {call.name}')
+        if expression or isinstance(call, Method):
             _check(target.unit.method is not None, f'impure target {call.name}')
         if isinstance(call, Method):
             _check(target.result == (TEXT if is_text(call) else I64), 'method return type')
@@ -259,7 +340,8 @@ class _Body:
         args = []
         for i, param in enumerate(target.unit.params):
             actual = call.args[i] if i < len(call.args) else None
-            args.append(self.expr(param.default if actual is None else actual))
+            arg = self.expr(param.default if actual is None else actual)
+            args.append(_integer(arg) if target.parameters[i] == I64 else arg)
         _check(tuple(a.type for a in args) == target.parameters, 'call signature')
         return NodeRef(target.block, 1), tuple(args), target.result
 
@@ -279,7 +361,7 @@ class _Body:
         if isinstance(value, Slot):
             if value.bank in _FRAME:
                 return self.local(value)
-            _check(value.bank != 'RAND', 'random read')
+            _check(value.bank.upper() not in _RANDOM, 'random read')
             args = self.axes(value)
             result = TEXT if is_text(value) else I64
             return CoreExpr(4, self.host('read', value.bank, args, result), args, result)
@@ -287,16 +369,36 @@ class _Body:
             return _operator(value.op, tuple(map(self.expr, value.args)))
         if isinstance(value, (Choice, TextChoice, ConditionalText)):
             return _operator('?:', tuple(map(self.expr, (value.test, value.yes, value.no))))
+        if isinstance(value, (PaddedLiteral, PaddedInteger, PaddedText)):
+            # Only fold constant, language-independent widths. Percent fields
+            # otherwise need the host's language-specific display length.
+            raw = value.text if isinstance(value, PaddedLiteral) else value.value
+            field = self.expr(raw)
+            _check(type(value.width) is int and 0 <= value.width <= MAX_WIDTH and
+                   value.align in (None, 'LEFT', 'RIGHT'), 'dynamic format width')
+            _check(field.tag == 1 if isinstance(value, PaddedInteger) else
+                   field.tag == 2 and field.value.isascii(), 'runtime format width')
+            text = str(field.value)
+            return self.expr(text.ljust(value.width) if value.align == 'LEFT' else text.rjust(value.width))
         if isinstance(value, Format):
+            # A format used as a string operand (including conditional arms)
+            # needs a real conversion. Plain Say templates keep live insertions.
             result = self.expr('')
             for item in value.fragments:
-                result = _operator('+', (result, self.expr(item)))
+                part = _integer(self.expr(item))
+                if part.type == I64:
+                    part = (self.expr(str(part.value)) if part.tag == 1 else
+                            CoreExpr(7, self.host('pure', 'TOSTR', (part,), TEXT), (part,), TEXT))
+                result = _operator('+', (result, part))
             return result
         if isinstance(value, Method):
             ref, args, result = self.call(value, expression=True)
-            return CoreExpr(8, ref, args, result)
+            if self.targets[value.name.casefold()].pure:
+                return CoreExpr(8, ref, args, result)
+            self.split = True
+            return _PendingCall(ref, args, result)
         if isinstance(value, Builtin):
-            _check(value.name not in ('RAND', 'RANDDATA', 'RANDRANGE'), 'random builtin')
+            _check(value.name.upper() not in _RANDOM, 'random builtin')
             args = tuple(map(self.expr, value.args))
             result = TEXT if is_text(value) else I64
             return CoreExpr(7, self.host('pure', value.name, args, result), args, result)
@@ -318,6 +420,8 @@ class _Body:
         dest = store.dest
         operator = store.operator if isinstance(store, Store) else '='
         rhs = self.expr(store.value)
+        if not is_text(dest):
+            rhs = _integer(rhs)
         if dest.bank in _FRAME:
             local = self.local(dest)
             if operator != '=':
@@ -325,7 +429,11 @@ class _Body:
                 rhs = _operator(operator[:-1], (local, rhs))
             _check(local.type == rhs.type, 'assignment type')
             return Effect(0, (rhs,), local.value, next_ref)
-        _check(not self.pure and operator == '=' and rhs.type == (TEXT if is_text(dest) else I64),
+        if operator != '=':
+            _check(operator.endswith('=') and all(type(i) is int for i in dest.indices),
+                   'unproven compound write axes')
+            rhs = _operator(operator[:-1], (self.expr(dest), rhs))
+        _check(not self.pure and rhs.type == (TEXT if is_text(dest) else I64),
                'impure or unsupported host assignment')
         args = (*self.axes(dest), rhs)
         return Effect(self.host('write', dest.bank, args, VOID), args, 0, next_ref)
@@ -338,7 +446,8 @@ def lower_expr(value, *, bindings=()) -> CoreExpr:
 _IF = {'if', 'if-flag', 'elseif'}
 _MARKERS = {'else', 'end', 'default', 'end-select', 'do', 'local-label', 'local-point'}
 _LABELS = {'local-label', 'local-point'}
-_OUTPUT = {'text', 'format', 'plain-text', 'plain-format', 'line', 'sif-line', 'newline'}
+_OUTPUT = {'text', 'format', 'plain-text', 'plain-format', 'line', 'sif-line', 'newline',
+           'default-text', 'default-line', 'default-pause-line'}
 _POOLS = {'data-groups', 'data-groups-line', 'data-groups-wait'}
 _WAIT = {'wait': 1, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
          'timed-one-text': 4, 'timed-input': 3, 'timed-wait': 1, 'wait-any-key': 1, 'force-wait': 1}
@@ -389,11 +498,122 @@ def _flow(ops):
     return labels, jumps, alternate, selectors
 
 
+def _split_calls(nodes, block, types, grants):
+    """Keep each original node number as the head of its expanded statement.
+
+    Back edges, entry points, pool picks and skipped arms therefore all enter
+    precisely the same prelude. Appended nodes inherit that statement's spans.
+    """
+    def reserve():
+        nodes.append(None)
+        return NodeRef(block, len(nodes))
+
+    def put(tag, value):
+        nodes[here.node - 1] = CoreNode(tag, source, None, value)
+
+    def temp(kind):
+        types.append(kind)
+        return CoreExpr(5, len(types), (), kind)
+
+    def pending(expr):
+        return isinstance(expr, _PendingCall) or any(map(pending, expr.args))
+
+    def capture(expr):
+        nonlocal here
+        if expr.tag in (0, 1, 2, 3, 5):  # literals and caller-owned slots are stable
+            return expr
+        slot, after = temp(expr.type), reserve()
+        put(5, Effect(0, (expr,), slot.value, after))
+        here = after
+        return slot
+
+    def ordered(args):
+        # Snapshot earlier reads, computations (including errors), and pure calls
+        # before later writes. Leave the suffix to the core's own evaluator.
+        last = next((i for i in reversed(range(len(args))) if pending(args[i])), -1)
+        if last < 0:
+            return args
+        return tuple(capture(split(a)) if i < last else split(a) if i == last else a
+                     for i, a in enumerate(args))
+
+    def split(expr):
+        nonlocal here
+        if isinstance(expr, _PendingCall):
+            args = ordered(expr.args)
+            slot, after = temp(expr.type), reserve()
+            put(7, CoreCall(expr.value, args, slot.value, after))
+            here = after
+            return slot
+        if expr.tag == 6 and expr.value in (12, 13, 16) and any(map(pending, expr.args[1:])):
+            test = split(expr.args[0])
+            yes, no, join = reserve(), reserve(), reserve()
+            put(2, Branch(((test, yes),), no))
+            if expr.value == 16:
+                arms = expr.args[1:]
+            elif expr.value == 12:
+                arms = expr.args[1], CoreExpr(3, False, (), BOOL)
+            else:
+                arms = CoreExpr(3, True, (), BOOL), expr.args[1]
+            slot = temp(expr.type)
+            for start, arm in zip((yes, no), arms):
+                here = start
+                value = split(arm)
+                put(5, Effect(0, (value,), slot.value, join))
+            here = join
+            return slot
+        args = ordered(expr.args)
+        return expr if args is expr.args else CoreExpr(expr.tag, expr.value, args, expr.type)
+
+    def template(parts, save=False):
+        values = tuple(p.value for p in parts if p.tag == 2)
+        terms = iter(ordered(values))
+        return tuple(p if p.tag != 2 else p._replace(value=capture(next(terms)) if save else next(terms))
+                     for p in parts)
+
+    writes = {b.id for b in grants.values() if b.access == 'write'}
+    for index in range(len(nodes)):
+        node = nodes[index]
+        here, source, value = NodeRef(block, index + 1), node.sources, node.value
+        if isinstance(value, Branch):
+            if not any(pending(test) for test, _ in value.arms):
+                continue
+            for n, (test, target) in enumerate(value.arms, 1):
+                guard = split(test)
+                other = value.otherwise if n == len(value.arms) else reserve()
+                put(2, Branch(((guard, target),), other))
+                here = other
+            continue
+        if isinstance(value, Return):
+            value = value._replace(value=split(value.value))
+        elif isinstance(value, (CoreCall, Effect)):
+            args = value.args
+            if isinstance(value, Effect) and value.capability in writes and any(map(pending, args)):
+                # SET evaluates its RHS before resolving the destination axes.
+                rhs = capture(split(args[-1]))
+                args = (*ordered(args[:-1]), rhs)
+            else:
+                args = ordered(args)
+            value = value._replace(args=args)
+        elif isinstance(value, Say):
+            value = value._replace(template=template(value.template))
+        elif isinstance(value, Interact):
+            # Buttons precede INPUT in source order, caption before selection value.
+            if any(pending(o.value) or any(p.tag == 2 and pending(p.value) for p in o.label)
+                   for o in value.options) or pending(value.deadline) or pending(value.default_value):
+                options = tuple(o._replace(label=template(o.label, True), value=capture(split(o.value)))
+                                for o in value.options)
+                deadline, fallback = ordered((value.deadline, value.default_value))
+                value = value._replace(options=options, deadline=deadline, default_value=fallback)
+        put(node.tag, value)
+
+
 def _compile(target, targets, grants):
     from .wait_intent import identify_waits
 
-    unit, block, signature, params, result = target
+    unit, block = target.unit, target.block
+    signature, params, result = target.signature, target.parameters, target.result
     body = _Body(targets, grants, unit)
+    body.pure = target.pure
     for n, p in enumerate(unit.params, 1):
         _check(p.default is not None and body.local(p.dest).value == n, 'non-value or duplicate parameter')
     ops = unit.ops
@@ -419,6 +639,8 @@ def _compile(target, targets, grants):
             buttons[i] = ops[start-1:i-1]
         numbers[i] = count + 1
         count += 1
+        if op.kind == 'default-pause-line':
+            count += 1
         if op.kind in ('for', 'repeat'):
             _check(isinstance(op.value, Counted) and type(op.value.step) is int and op.value.step != 0,
                    'unproven loop stride')
@@ -455,10 +677,8 @@ def _compile(target, targets, grants):
     for i, number in numbers.items():
         op = ops[i-1]
         k, v = op.kind, op.value
-        if body.pure:
-            _check(k in _IF | _RETURNS | {'store', 'text-store', 'string-store', 'call-method', 'select', 'case',
-                   'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break',
-                   'for', 'next'}, f'impure {k}')
+        if unit.method:
+            _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and k.startswith('host.'), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
         def emit(tag, value):
@@ -514,14 +734,24 @@ def _compile(target, targets, grants):
             emit(5, body.store(v, ref(i+1)))
         elif k in _RETURNS:
             expr = body.expr(None if k == 'fallthrough' else v)
-            _check(expr.type == result and (k.endswith('-method') == body.pure), 'return signature')
-            emit(6, Return(3 if body.pure else result, expr))
+            if result == I64:
+                expr = _integer(expr)
+            _check(expr.type == result and (k.endswith('-method') == bool(unit.method)), 'return signature')
+            emit(6, Return(3 if unit.method else result, expr))
         elif k in ('call', 'call-method', 'trycall'):
             dest, args, _ = body.call(v, exact=op.exact_target)
             emit(7, CoreCall(dest, args, 0, ref(i+1)))
         elif k in _OUTPUT:
-            flags = 5 if k in ('line', 'sif-line', 'newline') else 2
-            emit(1, Say(body.template(v), 0, flags, ref(i+1)))
+            flags = 5 if k in ('line', 'sif-line', 'newline', 'default-line', 'default-pause-line') else 2
+            style = 0
+            if k.startswith('default-'):
+                style = body.host('effect', 'style.default', (), VOID)
+                if grants['effect', 'style.default'].mode != 6:
+                    raise CoreLoweringError('style.default', 'CAPABILITY_DENIED')
+            pause = k == 'default-pause-line'
+            emit(1, Say(body.template(v), style, flags, NodeRef(block, number+1) if pause else ref(i+1)))
+            if pause:
+                emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
         elif k in _POOLS:
             lines = []
             groups = []
@@ -567,7 +797,8 @@ def _compile(target, targets, grants):
                 retry = retry or NodeRef(block, number)
             emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,
                              options, accepted, retry, expired, refresh))
-        elif k in ('foreground', 'background', 'font-style', 'redraw', 'clear-lines', 'get-time'):
+        elif k.startswith('host.') or k in ('foreground', 'background', 'font-style', 'redraw', 'clear-lines', 'get-time'):
+            _check(k != 'host.clear_memory' or v is None, 'unexpected clear_memory payload')
             args = () if v is None else tuple(map(body.expr, v)) if type(v) is tuple else (body.expr(v),)
             emit(5, Effect(body.host('effect', k, args, VOID), args, 0, ref(i+1)))
         else:
@@ -575,6 +806,8 @@ def _compile(target, targets, grants):
     _check(nodes and len(nodes) == count, 'empty or invalid node layout')
     if fallthrough:
         nodes.append(CoreNode(6, (ops[-1].at,), None, Return(VOID, _VOID)))
+    if body.split:
+        _split_calls(nodes, block, body.types, grants)
     entry = Entry(3 if body.pure else 1, signature, tuple(body.types))
     first = nodes[0]
     nodes[0] = CoreNode(first.tag, first.sources, entry, first.value)
@@ -582,7 +815,7 @@ def _compile(target, targets, grants):
 
 
 def lower_units(units: Iterable[Unit], *, bindings=()) -> tuple[CoreProgram, ...]:
-    """Resolve every entry before lowering; reject the whole graph on any impure cycle member."""
+    """Resolve every entry and prove transitive purity before lowering."""
     grants = _bindings(bindings)
     targets, signatures = {}, {}
     for block, unit in enumerate(units, 1):
@@ -596,6 +829,8 @@ def lower_units(units: Iterable[Unit], *, bindings=()) -> tuple[CoreProgram, ...
         signature = signatures.setdefault((params, result), len(signatures) + 1)
         targets[unit.name] = _Target(unit, block, signature, params, result)
     _check(targets, 'empty core package')
+    graph = {t.block: t for t in targets.values()}
+    link_purity(graph, dict.fromkeys(graph, targets), grants)
     return tuple(_compile(t, targets, grants) for t in targets.values())
 
 

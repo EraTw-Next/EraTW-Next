@@ -524,16 +524,38 @@ class _Graph:
         _need(covered.keys() == self.nodes.keys(), detail='unreachable core records')
 
 
+def native_profile(view, tables):
+    # Names only select among host-owned descriptors. Check every byte of the
+    # selected grant records, including order, before accepting the table hash.
+    from .binary_pack import native_policy
+    graph = _Graph(view, ())
+    rows = []
+    for n, row in view.blocks.items():
+        if row[1] == 5:
+            for data in records(view.block(n)):
+                graph.catalog_record(5, data)
+        elif row[1] == 6:
+            for data in records(view.block(n)):
+                _need(len(data) == GRANT.size, 'PACK_CAPABILITY', 'grant width')
+                rows.append(data)
+    grants, sites = native_policy(graph.symbol(GRANT.unpack(row)[1], 6) for row in rows)
+    graph.grants = grants
+    for row in rows:
+        graph.catalog_record(6, row)
+    _need(view.abi == host_digest(tables, grants), 'PACK_CAPABILITY', 'unapproved profile or CSV mismatch')
+    return grants, sites
+
+
 def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, compat=(), native=False) -> dict:
     """Full import. Caller can independently pin the CSV set; bindings always require grants."""
     view = PackageView.__new__(PackageView)
     view._open(BytesIO(data))
     grants = tuple(sorted(grants, key=lambda b: b.id))
-    from .binary_pack import native_policy, native_profile
+    from .binary_pack import native_policy
     compat = tuple(compat)
     if native:
         _need(tables is not None and not grants and not compat, 'PACK_CAPABILITY', 'native authority')
-        grants, compat = native_profile(tables, view.abi)
+        grants, compat = native_profile(view, tables)
     elif tables is not None:
         _need(view.abi == host_digest(tables, grants), 'PACK_CAPABILITY', 'ABI/tables mismatch')
     if compat or any(b.mode == 5 for b in grants):

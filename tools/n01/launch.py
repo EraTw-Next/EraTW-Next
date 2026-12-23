@@ -264,9 +264,12 @@ def verify_native(raw, files):
     return verify_package(raw, tables=_native_tables(files), native=True)
 
 
-def _check_native_profile(files, identity):
-    from tools.n01.binary_pack import native_profile
-    native_profile(_native_tables(files), bytes.fromhex(identity['hostAbiAndTablesSha256']))
+def _check_native_profile(pack, files, identity):
+    from tools.n01.binary_verify import PackageView, native_profile
+    if pack is None or pack.suffix.lower() != '.etw':
+        raise ValueError('PACK_CAPABILITY missing binary mount')
+    with pack.open('rb') as stream:
+        native_profile(PackageView(stream, identity), _native_tables(files))
 
 
 def _version(pack: Path, store: Path) -> Path:
@@ -303,7 +306,7 @@ def _binary_selection(pack: Path, store: Path, files: dict[str, bytes]):
     cold = os.name == 'nt' and version.is_file()
     if cold:
         identity = _receipt(_read(version, limit=1024).decode('ascii'))
-        _check_native_profile(files, identity)
+        _check_native_profile(pack, files, identity)
     else:
         try:
             identity = verify_native(_read(pack, limit=171_000_000), files)
@@ -314,14 +317,14 @@ def _binary_selection(pack: Path, store: Path, files: dict[str, bytes]):
     return identity, version, cold
 
 
-def _check_snapshot(root: Path, digest: str, identity: str, *, kojo_pair: bool = False) -> None:
+def _check_snapshot(root: Path, digest: str, identity: str, *, kojo_pair: bool = False, pack=None) -> None:
     receipt = _local(root.parent / 'native.identity')
     if receipt.exists():
         if (root.parent / 'native.json').exists():
             raise ValueError('PACK_VERSION ambiguous snapshot')
         fields = _receipt(_read(receipt, limit=1024).decode('ascii'))
         files = _tables(root / 'CSV')
-        _check_native_profile(files, fields)
+        _check_native_profile(pack, files, fields)
         if (kojo_pair or fields['packageSha256'] != digest or any(_local(root / 'ERB').iterdir())
                 or _identity(digest, files) != identity):
             raise ValueError('PACK_DIGEST changed ETWKJ001 snapshot')
@@ -369,7 +372,8 @@ class Session:
         if self._kojo_pair and (self.env.get('ERATW_N01_KOJO_PAIR') != '2'
                                 or self.env.get('ERATW_N01_LOCAL_LARGE_PACK') != '384'):
             raise ValueError('N01 pair mode changed')
-        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name, kojo_pair=self._kojo_pair)
+        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name, kojo_pair=self._kojo_pair,
+                        pack=self._binary[0] if self._binary else None)
 
     def run(self, command, *, cwd, env) -> int:
         """Run inside prepare's lock. Only a completed publication permits cleanup."""
@@ -564,7 +568,7 @@ def _prepare(game, pack, store, kojo_pair_sha256, sound_root, expected_sha256):
                 shutil.rmtree(work)
 
 
-def _recovery_slots(vault: Path, digest: str, source_id: str, *, kojo_pair: bool = False) -> dict[str, bytes]:
+def _recovery_slots(vault: Path, digest: str, source_id: str, *, kojo_pair: bool = False, pack=None) -> dict[str, bytes]:
     # IDs are single native basenames, never caller-supplied paths or a moving 'current'.
     if not isinstance(source_id, str):
         raise ValueError('Invalid N01 recovery source')
@@ -573,7 +577,7 @@ def _recovery_slots(vault: Path, digest: str, source_id: str, *, kojo_pair: bool
     if not WORKSPACE.fullmatch(source_id):
         raise ValueError('Invalid N01 recovery source')
     root = vault.parent / source_id / 'game'
-    _check_snapshot(root, digest, vault.name, kojo_pair=kojo_pair)
+    _check_snapshot(root, digest, vault.name, kojo_pair=kojo_pair, pack=pack)
     slots = _slots(root, allowed_dirs=('CSV', 'ERB', 'sav'))
     if not slots:
         raise ValueError('No native slots to recover')
@@ -598,7 +602,7 @@ def recovery_sources(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: s
             session = bool(WORKSPACE.fullmatch(source_id))
             root = store / source_id / 'game' if session else vault / source_id
             try:
-                slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None)
+                slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None, pack=pack)
                 modified = max(_local(root / name).stat().st_mtime for name in slots)
             except (OSError, ValueError):
                 continue  # Foreign snapshots and partial writes are not selectable.
@@ -617,7 +621,7 @@ def recover_to(game: Path, pack: Path, store: Path, source_id: str, destination:
         raise ValueError('Expected a new, separate N01 recovery destination')
     vault, _, digest, _ = _selection(game, pack, store, kojo_pair_sha256=kojo_pair_sha256)
     with _locked_store(store):
-        slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None)
+        slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None, pack=pack)
         destination.parent.mkdir(parents=True, exist_ok=True)
         _require_space(destination.parent, sum(map(len, slots.values())) + 64)
         with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:

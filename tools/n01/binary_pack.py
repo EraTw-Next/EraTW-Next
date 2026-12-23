@@ -19,13 +19,22 @@ from .terms import Call, Slot, Store
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
 # a host must independently authorize each descriptor before opening the graph.
-_READS = {'CFLAG': 2, 'FLAG': 1, 'MASTER': 1, 'RESULT': 1, 'TALENT': 2, 'TARGET': 1, 'TFLAG': 1}
+_READS = {'ABL': 2, 'BASE': 2, 'CALLNAME': 1, 'CFLAG': 2, 'CSTR': 2, 'FLAG': 1, 'GLOBAL': 1,
+          'MASTER': 1, 'NOWEX': 2, 'PREVCOM': 1, 'RESULT': 1, 'TALENT': 2, 'TARGET': 1,
+          'TCVAR': 2, 'TEQUIP': 2, 'TFLAG': 1, 'TSTR': 1}
+_TEXT_READS = {'CALLNAME', 'CSTR', 'TSTR'}
+_EFFECTS = {'host.clear_memory': 4, 'style.default': 6}
 _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a bank write
 
 
 def read_requirements(ordered):
     used = set()
     for _, unit in ordered:
+        for op in unit.ops:
+            if op.kind in _EFFECTS:
+                used.add(op.kind)
+            if op.kind in ('default-line', 'default-text', 'default-pause-line'):
+                used.add('style.default')
         if any(op.kind == 'if-flag' for op in unit.ops):
             used.add('FLAG')
         todo = [op.value for op in unit.ops]
@@ -39,8 +48,7 @@ def read_requirements(ordered):
                 todo.extend(getattr(v, field.name) for field in fields(v))
             elif isinstance(v, tuple):
                 todo.extend(v)
-    return tuple(Binding(i, 'read', name, (1,)*_READS[name], 1, 1, 1)
-                 for i, name in enumerate(sorted(used & _READS.keys()), 1))
+    return native_policy(used & (_READS.keys() | _EFFECTS.keys()))[0]
 
 
 def _frame_unit(unit):
@@ -442,9 +450,11 @@ def native_policy(names):
             route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
             sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
     for name in sorted(names & _READS.keys()):
-        grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 1, 1, 1))
+        grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 2 if name in _TEXT_READS else 1, 1, 1))
     if _COM_RESULT in names:
         grants.append(Binding(len(grants)+1, 'write', _COM_RESULT, (1,), 0, 3, 2))
+    for name in sorted(names & _EFFECTS.keys()):
+        grants.append(Binding(len(grants)+1, 'effect', name, (), 0, _EFFECTS[name], 4))
     if len(names) != len(grants):
         raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
     return tuple(grants), tuple(sites)
@@ -459,22 +469,6 @@ def native_sites(inventory, d1):
         if d1['op'].get(name) != (op_id, True) or manifest.get(path) != digest:
             raise ValueError(f'PACK_CAPABILITY: D1 or source drift: {name}')
     return native_policy(inventory.verified_sites)[1]
-
-
-def native_profile(tables, abi):
-    # Select only among independently defined profiles. Hash CSV once and reuse
-    # the sorted suffix across the fixed subsets. No binding from a
-    # package, receipt or environment is used to create a grant.
-    prefix, suffix = _host_parts(tables)
-    names = (*_NATIVE_SITES, *sorted(_READS), _COM_RESULT)
-    for mask in range(1 << len(names)):
-        grants, sites = native_policy(name for i, name in enumerate(names) if mask & (1 << i))
-        digest = prefix.copy()
-        digest.update(grant_digest(grants))
-        digest.update(suffix)
-        if digest.digest() == abi:
-            return grants, sites
-    raise ValueError('PACK_CAPABILITY: unapproved native profile or CSV mismatch')
 
 
 def _legacy_value(value, services, symbols, texts, ids=None, refs=None):
@@ -775,7 +769,7 @@ def _archive(inventory, ids, used, add, metrics):
 def full_layout(inventory, d1, *, compat=(), grants=()):
     """Use W2's linker primitives so a failed unit taints its callers, not unrelated books."""
     from collections import Counter, defaultdict, deque
-    from .kojo_core import _bindings, _Target, _compile, I64, TEXT, VOID
+    from .kojo_core import _bindings, _Target, _compile, link_purity, I64, TEXT, VOID
     from .terms import Method, calls, is_text
     from .pack import _anchor_projected_spans
     from .compiler import EVENTS
@@ -835,7 +829,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
     trusted = _bindings(b for b in bindings if b.mode != 5)
-    compiled = {}
+    compiled, graph = {}, {}
     for t in targets.values():
         try:
             resolved = {}
@@ -858,7 +852,14 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         raise ValueError(f'SPEC_CONFLICT: static target contract {name}')
                     reverse[child].add(t.block)
                     resolved[name] = callee
-            compiled[t.block] = _compile(t, resolved, trusted)
+            graph[t.block] = resolved
+        except (ValueError, RecursionError) as exc:
+            failed[t.block] = str(exc)
+    link_purity(targets, graph, trusted)
+    for block, resolved in graph.items():
+        t = targets[block]
+        try:
+            compiled[block] = _compile(t, resolved, trusted)
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             for op in t.unit.ops:

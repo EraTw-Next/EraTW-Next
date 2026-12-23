@@ -560,6 +560,12 @@ _TCVAR_ALIAS_STORE = re.compile(
     r'[ \t]*(?ai:TCVAR):\w+[ \t]*=[ \t]*(?ai:CFLAG):\[\[([^\[\]]+)\]\]:\w+[ \t]*(?:;.*)?')
 
 
+class _GameRenames(dict[str, str]):
+    # The original game's numeric table has no expansions producing another
+    # marker. Complete non-overlapping keys can be replaced in one pass.
+    pass
+
+
 class _OrderedRenames(dict[str, str]):
     # Only explicit CSV entries participate in normal whole-line replacement.
     # Derived names must not leak into strings, declarations or ordinary text.
@@ -572,6 +578,8 @@ def ordered_renames(line: str, values: dict[str, str]) -> str:
     """EraStreamReader applies the verified decimal table before any lexing."""
     if '[[' not in line or ']]' not in line:
         return line
+    if isinstance(values, _GameRenames):
+        return re.sub(r'\[\[([^\[\]]+)\]\]', lambda m: values.get(m[1], m[0]), line)
     for name, value in values.items():
         line = line.replace('[[' + name + ']]', value)
     if isinstance(values, _OrderedRenames):
@@ -629,6 +637,9 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
     # EraStreamReader.ReadEnabledLine: ReadLine handles CR, LF and CRLF. A
     # brace-only block joins physical lines with spaces, not identifier splices.
     lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    game = isinstance(numeric_renames, _GameRenames)
+    if game and '[[' in text:
+        lines = [ordered_renames(line, numeric_renames) if '[[' in line else line for line in lines]
     if package is not None and erb and '[SKIPSTART]' in text:
         lines = _without_disabled(lines, numeric_renames)
     for physical in lines:
@@ -657,6 +668,12 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
             joined = None
         if line.startswith(('[[', '}')):
             return unknown()
+        if game and line.startswith((';#;', ';!;')):
+            # SkipWhiteSpace strips the prefix before looking for a label.
+            # An @ inside PRINTFORM or a CALL argument is not a declaration.
+            line = line[3:].lstrip()
+            if physical.strip().startswith(';#;') and line.startswith(('@', '#')):
+                return unknown()  # debug-dependent declaration
         if not _DECLARATION.match(line) or line.startswith('@"'):
             continue
         code = _header_code(line).strip()
@@ -675,7 +692,7 @@ def builtin_conflicts(raw: bytes, package: PackageNames | None = None, *, erb: b
                     return unknown()
                 current = head[1].casefold()
                 package.labels[current] += 1
-                if (not label or label[1] != head[1] or head[1].lower() != current
+                if ((not game and (not label or label[1] != head[1])) or head[1].lower() != current
                         or len(current) != len(head[1]) or len(current) > 512):
                     current = None  # not an admissible method declaration
                 elif canonical_key(head[1]) in INSTRUCTION_METHODS:
@@ -809,6 +826,9 @@ class Symbols:
     _characters: list[tuple[str | None, ...]] = field(default_factory=list, repr=False)
     _rename_names: set[str] = field(default_factory=set, repr=False)
     _shared_folded: dict[str, Shared | None] | None = field(default=None, repr=False, init=False)
+    game: bool = False  # Only the explicit phase-a-game-4981 input profile.
+    game_macros: dict[str, str] = field(default_factory=dict)
+    _unbound_train: set[str] = field(default_factory=set, repr=False)
     dialogue_operands: bool = False  # Opt-in for the incoming author's quoted forms only.
 
     def shared_decl(self, name: str) -> Shared | None:
@@ -932,6 +952,80 @@ class Symbols:
             self.time_macros[name] = definition
             if self.engine_ordered:
                 self.time_macros[key] = definition
+
+    def game_aliases(self, path, raw):
+        """ConstantData.loadAliases: main CSV names first; TryAdd in ALS row order."""
+        folder, _, file = path.upper().rpartition('/')
+        bank = file.removesuffix('.ALS')
+        if folder != 'CSV' or bank not in TABLES or bank not in self.seen_tables:
+            raise ValueError(f'{path}:1: alias table without a supported CSV')
+        for row, line in enumerate(_dependency_lines(path, raw, True), 1):
+            line = line.strip()
+            if line.startswith((';#;', ';!;')):
+                raise ValueError(f'{path}:{row}: conditional alias')
+            if not line or line.startswith(';'):
+                continue
+            fields = line.split(',', 2)
+            if len(fields) < 2 or not re.fullmatch(r'[0-9]{1,9}', fields[0].strip()):
+                raise ValueError(f'{path}:{row}: invalid alias')
+            name = fields[1].strip()
+            if not name or name[0].isdigit() or not _IDENTIFIER.fullmatch(name):
+                continue  # Not a bare column token.
+            if bank == 'TRAIN' and name in self._unbound_train:
+                continue  # Never re-grant a name excluded by the TRAIN ambiguity rule.
+            self.names.setdefault((bank, name), Definition(path, row, int(fields[0])))
+
+    def game_header_rows(self, path, raw, source):
+        """EraStreamReader joins after rename. Preserve the opening line for diagnostics."""
+        joined = None
+        for row, line in enumerate(raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n').split('\n'), 1):
+            if '\x00' in line:
+                raise ValueError(f'{path}:{row}: invalid dependency control')
+            line = ordered_renames(line, self.numeric_renames).strip(' \t\u3000')
+            if line == '{' and joined is None:
+                joined, opening = [], row
+                continue
+            if joined is not None:
+                if line == '{':
+                    raise ValueError(f'{path}:{row}: nested header join')
+                if line != '}':
+                    joined.append(line)
+                    continue
+                line, row, joined = ' '.join(joined).strip(), opening, None
+            raw_code = _header_code(line).strip()
+            if not raw_code:
+                continue
+            # Reject unknown directives rather than silently omitting a declaration.
+            if not _DECL_HEAD.match(raw_code):
+                raise ValueError(f'{path}:{row}: unsupported header: {raw_code[:80]}')
+            code = _header_tokens(raw_code)
+            name = _declared(code)
+            if not name or name[0].isdigit() or len(name) > 512 or '[[' in code:
+                raise ValueError(f'{path}:{row}: invalid header declaration: {code[:80]}')
+            key = canonical_key(name)
+            if key in self.reserved:
+                raise ValueError(f'{path}:{row}: duplicate header declaration {name}')
+            self.reserved.add(key)
+            if code.startswith('#DEFINE '):
+                rhs = code[8+len(name):].strip()
+                if not rhs or code[8+len(name)] not in ' \t\u3000':
+                    raise ValueError(f'{path}:{row}: unsupported macro {name}')
+                self.macro_names.add(key)
+                if rhs.isascii() and rhs.isdecimal() and int(rhs) < 2**63:
+                    self.macros[key] = Definition(path, row, int(rhs))
+                elif clock := re.fullmatch(r'(?i:TIME):([0-9]+)', rhs):
+                    self.time_macros[key] = Definition(path, row, int(clock[1]))
+                else:
+                    self.game_macros[key] = rhs
+                continue
+            head = re.fullmatch(r'#(DIMS?) ((?:(?:GLOBAL|CHARADATA|SAVEDATA|CONST) )*)' + re.escape(name) +
+                                r'\s*(?:,\s*([^=]+))?(?:=\s*(.+))?', code)
+            if not head or head[2].split() not in ([], ['CONST'], ['SAVEDATA'], ['GLOBAL'], ['GLOBAL', 'SAVEDATA'],
+                                                   ['CHARADATA'], ['CHARADATA', 'SAVEDATA']):
+                raise ValueError(f'{path}:{row}: unsupported header: {code[:80]}')
+            yield (path, row, source, name, head[1] == 'DIMS', head[2].split(), head[3], head[4])
+        if joined is not None:
+            raise ValueError(f'{path}:{opening}: unclosed header join')
 
     def header(self, path: str, raw: bytes, *, strict: bool = False, source: int = 0) -> None:
         self._shared_folded = None
@@ -1237,6 +1331,20 @@ class Symbols:
         self.seen_tables.add('_RENAME')
         if lines is None:
             return
+        if self.game:
+            entries = _GameRenames()
+            for row, line in enumerate(lines, 1):
+                if not line.strip() or line.startswith(';'):
+                    continue
+                # ParserMediator.LoadEraExRenameFile assigns by key, in file
+                # order. Restrict this fast path to proven numeric entries.
+                parts = line.split(',')
+                if len(parts) != 2 or not re.fullmatch(r'[0-9]+', parts[0].strip()) or not parts[1].strip():
+                    raise ValueError(f'CSV/_Rename.csv:{row}: unsupported rename')
+                entries[parts[1].strip()] = parts[0].strip()
+            self.numeric_renames = entries
+            self._rename_names = set(entries)
+            return
         seen = set()
         values = {}
         for line in lines:
@@ -1278,6 +1386,16 @@ class Symbols:
         if self.native and folder == 'CSV' and filename == 'VARIABLESIZE.CSV':
             lines = _dependency_lines(path, raw, strict)
             self.sum_sizes = {} if bank in self.seen_tables else _sum_sizes(lines)
+            if self.game and lines and bank not in self.seen_tables:
+                # A synchronized PALAM/JUEL pair supplies a known length only
+                # when all three explicit declarations agree.
+                pair = {'PALAMNAME', 'PALAM', 'JUEL'}
+                sizes = [(k.strip(), v.partition(',')[0].strip()) for line in lines
+                         for k, _, v in (line.partition(','),) if k.strip() in pair]
+                if len(sizes) == 3 and {k for k, _ in sizes} == pair and len({v for _, v in sizes}) == 1:
+                    value = sizes[0][1]
+                    if value.isdecimal() and 100 <= int(value) <= 1_000_000:
+                        self.sum_sizes['PALAM'] = self.sum_sizes['JUEL'] = int(value)
             self.seen_tables.add(bank)
             return
         if self.native and folder == 'CSV' and filename == '_RENAME.CSV':
@@ -1328,6 +1446,8 @@ class Symbols:
             if first_index:
                 lowest[label] = min(number, lowest.get(label, number))
             rows.append((label, Definition(path, row, number)))
+        if self.game and bank == 'TRAIN':
+            self._unbound_train.update(label for label, count in labels.items() if count > 1)
         for label, definition in rows:
             # Choose before filtering ambiguous numbers: never fall back to a
             # higher column if the lowest one has conflicting definitions.

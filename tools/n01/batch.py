@@ -31,7 +31,7 @@ from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
-from .symbols import BUILTINS, HOST_FUNCTIONS, INSTRUCTION_METHODS, PackageNames, Shared, Symbols, builtin_conflicts
+from .symbols import BUILTINS, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
                         ROUTED_CALLS, TRY_STEPS)
 from .terms import (BareActuals, BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
@@ -601,7 +601,7 @@ class Build:
                 'sources': [asdict(s) for s in self.manifest]}
 
 
-def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
+def enumerate_inputs(root: Path, drafts: bool, *, game_tables: bool = False) -> list[Path]:
     allowed = {'.erb', '.erh', '.csv'}
     if drafts:
         allowed.add('.story')
@@ -614,7 +614,8 @@ def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
             raise ValueError('linked input')
         if stat.S_ISDIR(info.st_mode):
             todo.extend(path.iterdir())
-        elif path.suffix.lower() in allowed:
+        elif (path.suffix.lower() in allowed or game_tables and path.parent == root
+              and path.suffix.lower() == '.als' and path.stem.upper() in TABLES):
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError('not a regular file')
             files.append(path)
@@ -624,11 +625,12 @@ def enumerate_inputs(root: Path, drafts: bool) -> list[Path]:
 def game_inputs(root: Path) -> list[Path]:
     """Only the two roots loaded by Emuera; never the bundled documentation."""
     paths = []
-    for folder, kinds in (('ERB', {'.erb', '.erh'}), ('CSV', {'.csv'})):
+    for folder, kinds in (('ERB', {'.erb', '.erh'}), ('CSV', {'.csv', '.als'})):
         directory = root / folder
         if not directory.is_dir():
             raise ValueError(f'missing game root: {folder}')
-        paths.extend(p for p in enumerate_inputs(directory, False) if p.suffix.lower() in kinds)
+        paths.extend(p for p in enumerate_inputs(directory, False, game_tables=folder == 'CSV')
+                     if p.suffix.lower() in kinds)
     return sorted(paths, key=lambda p: p.relative_to(root).as_posix())
 
 
@@ -2192,6 +2194,168 @@ def _resolve_const_vectors(symbols: Symbols, *, strict: bool, draft_header: bool
         symbols.shared = {d.name: d for d in declared}
 
 
+def _header_integer(text, scope):
+    """Only compile-time terms. Never call a script method or read a mutable slot."""
+    from .symbols import canonical_key
+    text = text.strip()
+    if re.fullmatch(r'[0-9]{1,19}', text) and int(text) < 2**63:
+        return int(text)
+    if re.fullmatch(r'1[pP]63', text):
+        # Desktop host22 (.NET 8 x64) ReadInt64: same boundary as the ordered legacy header reader.
+        return -(2**63)
+
+    def intrinsic(m):
+        op, name = m[1].upper(), m[2]
+        if op == 'VARSIZE':
+            value = scope.sum_sizes.get(canonical_key(name))
+        else:
+            # System.Drawing.KnownColor, RGB only (ColorFromNameMethod).
+            value = {'dimgray': 0x696969, 'black': 0, 'white': 0xffffff, 'red': 0xff0000,
+                     'green': 0x008000, 'blue': 0x0000ff}.get(name.casefold())
+        if value is None:
+            raise ValueError('unproven constant intrinsic: ' + m[0])
+        return f'({value})'
+
+    text = re.sub(r'\b(VARSIZE|COLOR_FROMNAME)\s*\(\s*"(\w+)"\s*\)', intrinsic, text, flags=re.I)
+    def fold(node):
+        if type(node) is int:
+            return node
+        if type(node) is not Expr or node.op not in ('+', '-', '*', '<<', '|', '&', '^'):
+            raise ValueError('not a constant integer')
+        left = fold(node.args[0])
+        if len(node.args) == 1:
+            result = -left if node.op == '-' else left
+        else:
+            right = fold(node.args[1])
+            if node.op == '<<':
+                if not 0 <= right < 64:
+                    raise ValueError('shift range')
+                result = ((left << right) + 2**63) % 2**64 - 2**63
+            elif node.op in ('|', '&', '^'):
+                result = left | right if node.op == '|' else left & right if node.op == '&' else left ^ right
+            else:
+                result = left + right if node.op == '+' else left - right if node.op == '-' else left * right
+        if not -(2**63) <= result < 2**63:
+            raise ValueError('constant overflow')
+        return result
+    return fold(expression(text, scope))
+
+
+def _game_headers(symbols, rows):
+    from .symbols import Definition, canonical_key, _text_defaults
+    from .terms import arguments
+    # HeaderFileLoader resolves DIM before script labels. Expose only constants
+    # to the expression parser; no runtime variables or #DEFINE substitution.
+    scope = Symbols(native=True, engine_ordered=True, macro_names=set(), sum_sizes=symbols.sum_sizes)
+    while rows:
+        retry = []
+        for record in rows:
+            path, row, source, name, text, flags, extent, rhs = record
+            key = canonical_key(name)
+            if key in SYSTEM_VARIABLES:
+                raise ValueError(f'{path}:{row}: reserved variable {name}')
+            const, chara = 'CONST' in flags, 'CHARADATA' in flags
+            try:
+                axes = tuple(_header_integer(x, scope) for x in arguments(',' + extent)) if extent else ()
+                values = ()
+                if rhs is not None:
+                    rhs = rhs.rstrip().removesuffix(',').rstrip()
+                    if text:
+                        if match := re.fullmatch(r'@"([^"%{}\\]*)\{(\w+)\}([^"%{}\\]*)"', rhs):
+                            values = (match[1] + str(_header_integer(match[2], scope)) + match[3],)
+                        else:
+                            # A formatted literal without fields or escapes is
+                            # ordinary text. Do not strip @ inside quoted data.
+                            items = arguments(',' + rhs)
+                            values = _text_defaults(','.join(x[1:] if re.fullmatch(r'@"[^"{}%\\]*"', x) else x
+                                                            for x in items), unicode_literal=True)
+                    else:
+                        values = tuple(_header_integer(x, scope) for x in arguments(',' + rhs))
+                    if not values or len(axes) > 1 or chara:
+                        raise ValueError('invalid initializer')
+                if not axes:
+                    axes = (len(values) or 1,)
+                if (len(axes) > (2 if chara else 3) or any(n < 1 for n in axes) or len(values) > axes[0]
+                        or const and (len(axes) != 1 or len(values) != axes[0])):
+                    raise ValueError('invalid extent or initializer count')
+            except ValueError as exc:
+                if not retry:
+                    first = f'{path}:{row}: {name}: {exc}'
+                retry.append(record)
+                continue
+            if const and not text and len(values) == 1 and not extent:
+                scope.constants[name] = symbols.constants[name] = Definition(path, row, values[0])
+                scope.constant_keys[key] = symbols.constant_keys[key] = name
+                if re.fullmatch(r'1[pP][0-9]+', rhs):
+                    symbols.powers.add(name)
+                continue
+            decl = Shared(name, 'str' if text else 'int', axes[0], 'SAVEDATA' in flags, source, row,
+                          axes[1] if len(axes) > 1 else None, chara, 'GLOBAL' in flags,
+                          initial=(values if len(values) > 1 else values[0]) if values and not text and not const else None,
+                          const_values=values if const and not text else None,
+                          initial_strings=values if values and text and not const else None,
+                          const_strings=values if const and text else None, third=axes[2] if len(axes) > 2 else None)
+            if decl.cells > 1_000_000:
+                raise ValueError(f'{path}:{row}: excessive array size {name}')
+            symbols.shared[name] = decl
+            if text:
+                symbols.shared_text_headers.add(name)
+            elif const:
+                # An unsubscripted one-dimensional constant array reads cell 0.
+                scope.constants[name] = Definition(path, row, values[0])
+                scope.constant_keys[key] = name
+        if len(retry) == len(rows):
+            raise ValueError(first)
+        rows = retry
+
+
+def scan_game_symbols(manifest, read, profile, *, inert=()):
+    """Read the effective source view in manifest order. Parsing grants only, never a link receipt."""
+    if profile.baseline != 'phase-a-game-4981' or not profile.adapted or profile.load_order == 'unknown':
+        raise ValueError('expected an ordered phase-a-game-4981 profile')
+    symbols = Symbols(native=True, game=True, engine_ordered=True, macro_names=set(),
+                      system_no_target=profile.system_no_target, compati_rand=profile.compati_rand)
+    package = PackageNames()
+    rows = []
+    manifest = tuple(manifest)
+    for src in manifest:
+        if src.path.upper() == 'CSV/_RENAME.CSV':
+            symbols.table(src.path, read(src), strict=True)
+    aliases = []
+    for i, src in enumerate(manifest):
+        if src.path in inert or src.path.upper() == 'CSV/_RENAME.CSV':
+            continue
+        raw = read(src)
+        if src.kind == 'csv':
+            symbols.table(src.path, raw, strict=True, unbound_train_names=True)
+        elif src.kind == 'als':
+            aliases.append((src.path, raw))
+        elif src.kind == 'erh':
+            rows.extend(symbols.game_header_rows(src.path, raw, i))
+        elif src.kind == 'erb':
+            builtin_conflicts(raw, package, erb=True, numeric_renames=symbols.numeric_renames)
+            if package.opaque:
+                raise ValueError(f'{src.path}:1: opaque declaration scan')
+    for path, raw in aliases:
+        symbols.game_aliases(path, raw)
+    # Preserve the entire ERH declaration envelope for bind() and the
+    # duplicate-method proof, independently of private #DIM declarations.
+    package.declarations.update(symbols.reserved)
+    _game_headers(symbols, rows)
+    # GetFunctionMethod: a plain @procedure does not hide a builtin. A method
+    # does, even if its body later fails lowering. Preserve ambiguous counts.
+    methods = package.integer | package.strings
+    shadowed = {n.upper() for n in methods}
+    symbols.builtins = package.builtins = BUILTINS - shadowed - symbols.macro_names
+    symbols.methods = frozenset(n for n in package.integer ^ package.strings
+        if (package.labels[n] == 1 or n in package.strings) and n.upper() not in symbols.macro_names)
+    symbols.text_methods = symbols.methods & package.strings
+    forbidden = HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES | BUILTINS | symbols.reserved
+    symbols.absent_display = frozenset(n for n in MISSING_DISPLAY if n.casefold() not in package.labels
+                                      and n.upper() not in forbidden)
+    return symbols, package
+
+
 class Session:
     """One-generation, in-memory cache of source-local lowering only."""
 
@@ -2312,100 +2476,105 @@ class Session:
             symbols.kojo_base = self._known_train(tuple(snapshot), profile)
         # Keep the effective script/header view (including rejected units) only
         # until this bind. Header bytes are otherwise released after parsing.
-        sources = {s.path: raw for s, raw in snapshot.items() if s.kind != 'csv'} if package else None
-        # Validate the entire rename table before any ERB declaration scan,
-        # independent of manifest order. Do not read or parse the table twice.
-        if package:
-            for src, raw in snapshot.items():
-                if raw is not None and src.path.upper() == 'CSV/_RENAME.CSV':
-                    symbols.table(src.path, raw, strict=native)
-                    snapshot[src] = None
-        for ordinal, (src, raw) in enumerate(snapshot.items()):
-            if raw is None or src.path in inert:
-                continue
-            if src.kind != 'csv':
-                conflicts.update(builtin_conflicts(raw, package, erb=src.kind == 'erb',
-                                                   numeric_renames=symbols.numeric_renames))
-            if src.kind == 'erh':
-                symbols.header(src.path, raw, strict=native, source=ordinal)
-            elif src.kind == 'csv':
-                if (symbols.kojo_base or full_game) and src.path.upper() == 'CSV/TRAIN.CSV':
-                    symbols.table(src.path, raw, strict=True, unbound_train_names=True)
-                else:
-                    symbols.table(src.path, raw, strict=native)
-            if src.kind in ('erh', 'csv'):
+        sources = {s.path: raw for s, raw in snapshot.items() if s.kind not in ('csv', 'als')} if package else None
+        dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv', 'als'))
+        if full_game:
+            symbols, package = scan_game_symbols(snapshot, snapshot.__getitem__, profile, inert=inert)
+            for src in dependencies:
                 snapshot[src] = None
-        for token in list(symbols.constants):
-            if token.upper() in SYSTEM_VARIABLES or token.upper() in PRIVATE_RESERVED:
-                definition = symbols.constants.pop(token)
-                if native:
-                    raise ValueError(f'{definition.path}:{definition.line}: reserved constant')
-        dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv'))
-        # An unrelated source may add/remove a shadow, even when its own lowering fails.
-        symbols.builtins = BUILTINS - conflicts - symbols.reserved
-        if package is not None:
-            package.builtins = symbols.builtins
-            forbidden = HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES
-            label_keys = {key.upper() for key in package.labels}
-            for name in tuple(symbols.constants):
-                key = name.casefold().upper()
-                if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
-                        or key in label_keys or package.declarations[key] != 1):
-                    if native:
-                        definition = symbols.constants[name]
-                        raise ValueError(f'{definition.path}:{definition.line}: constant name conflict')
-                    symbols.constants.pop(name, None)
-            resolve_aliases(symbols, package, forbidden, strict=native)
-            symbols.resolve_time_macros(package, forbidden, strict=native)
-            _resolve_const_vectors(symbols, strict=native, draft_header=drafts)
-            # Ordinary @procedures live in LabelDictionary, not in the
-            # variable/method namespace. Never rename a persisted variable.
-            method_keys = {k.upper() for k in package.integer | package.strings}
-            def shared_conflict(name: str) -> bool:
-                key = name.casefold().upper()
-                return (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
-                        or key in (method_keys if active_order else label_keys) or package.declarations[key] != 1)
-
-            for name, decl in list(symbols.shared.items()):
-                if shared_conflict(name):
-                    if native:
-                        source = tuple(snapshot)[decl.source]
-                        raise ValueError(f'{source.path}:{decl.line}: shared name conflict')
-                    del symbols.shared[name]
-            # Process disables macro expansion in ERH. Only a conflict-checked
-            # integer CONST can restructure into a size; a bare vector reads [0].
-            for name, extent, path, source, line, kind in symbols.saved_text_rows:
-                size = symbols.constant(extent) if active_order or extent in symbols.constants else None
-                vector = symbols.shared.get(extent)
-                if vector is not None and vector.const_values:
-                    size = vector.const_values[0]
-                limit = 1_000_000 if kind == 'int' else 65536
-                if (shared_conflict(name) or shared_conflict(extent) or symbols.macro_names is None
-                        or any(n.upper() in symbols.macro_names or n.casefold() in symbols.methods
-                               or n in symbols.numeric_renames for n in (name, extent))
-                        or size is None or not 1 <= size <= limit):
-                    if native:
-                        raise ValueError(f'{path}:{line}: unresolved or conflicting character text size')
+        else:
+            # Validate the entire rename table before any ERB declaration scan,
+            # independent of manifest order. Do not read or parse the table twice.
+            if package:
+                for src, raw in snapshot.items():
+                    if raw is not None and src.path.upper() == 'CSV/_RENAME.CSV':
+                        symbols.table(src.path, raw, strict=native)
+                        snapshot[src] = None
+            for ordinal, (src, raw) in enumerate(snapshot.items()):
+                if raw is None or src.path in inert:
                     continue
-                symbols.shared[name] = Shared(name, kind, size, True, source, line, chara=True)
-            symbols.saved_text_rows.clear()
-            symbols._shared_folded = None
-            # Ordered output commands also occur in the draft reservation table.
-            # For legacy method lookup, retain the package's unique-label proof.
-            method_reserved = PRIVATE_RESERVED if active_order else PRIVATE_RESERVED - INSTRUCTION_METHODS
-            symbols.methods = package.methods(symbols.reserved | method_reserved | SYSTEM_VARIABLES,
-                                              macro_names=symbols.macro_names if symbols.headers_known else None)
-            # Parsing permission only. link() must see every declaration, all
-            # with one exact spelling and a by-value string method signature.
-            if active_order and not package.opaque and symbols.headers_known:
-                symbols.absent_display = frozenset(k for k in MISSING_DISPLAY
-                                                   if k not in label_keys and k not in HOST_FUNCTIONS
-                                                   and k not in BUILTINS and k not in forbidden)
-                symbols.methods |= frozenset(k for k in package.strings - package.integer
-                    if package.labels[k] > 1 and k.upper() not in (
-                        HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES | symbols.reserved)
-                    and k.upper() not in (symbols.macro_names or ()) and not symbols.has_shared(k))
-            symbols.text_methods = symbols.methods & package.strings
+                if src.kind != 'csv':
+                    conflicts.update(builtin_conflicts(raw, package, erb=src.kind == 'erb',
+                                                       numeric_renames=symbols.numeric_renames))
+                if src.kind == 'erh':
+                    symbols.header(src.path, raw, strict=native, source=ordinal)
+                elif src.kind == 'csv':
+                    if symbols.kojo_base and src.path.upper() == 'CSV/TRAIN.CSV':
+                        symbols.table(src.path, raw, strict=True, unbound_train_names=True)
+                    else:
+                        symbols.table(src.path, raw, strict=native)
+                if src.kind in ('erh', 'csv'):
+                    snapshot[src] = None
+            for token in list(symbols.constants):
+                if token.upper() in SYSTEM_VARIABLES or token.upper() in PRIVATE_RESERVED:
+                    definition = symbols.constants.pop(token)
+                    if native:
+                        raise ValueError(f'{definition.path}:{definition.line}: reserved constant')
+            # An unrelated source may add/remove a shadow, even when its own lowering fails.
+            symbols.builtins = BUILTINS - conflicts - symbols.reserved
+            if package is not None:
+                package.builtins = symbols.builtins
+                forbidden = HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES
+                label_keys = {key.upper() for key in package.labels}
+                for name in tuple(symbols.constants):
+                    key = name.casefold().upper()
+                    if (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
+                            or key in label_keys or package.declarations[key] != 1):
+                        if native:
+                            definition = symbols.constants[name]
+                            raise ValueError(f'{definition.path}:{definition.line}: constant name conflict')
+                        symbols.constants.pop(name, None)
+                resolve_aliases(symbols, package, forbidden, strict=native)
+                symbols.resolve_time_macros(package, forbidden, strict=native)
+                _resolve_const_vectors(symbols, strict=native, draft_header=drafts)
+                # Ordinary @procedures live in LabelDictionary, not in the
+                # variable/method namespace. Never rename a persisted variable.
+                method_keys = {k.upper() for k in package.integer | package.strings}
+                def shared_conflict(name: str) -> bool:
+                    key = name.casefold().upper()
+                    return (package.opaque or not symbols.headers_known or key in forbidden or name.upper() in forbidden
+                            or key in (method_keys if active_order else label_keys) or package.declarations[key] != 1)
+
+                for name, decl in list(symbols.shared.items()):
+                    if shared_conflict(name):
+                        if native:
+                            source = tuple(snapshot)[decl.source]
+                            raise ValueError(f'{source.path}:{decl.line}: shared name conflict')
+                        del symbols.shared[name]
+                # Process disables macro expansion in ERH. Only a conflict-checked
+                # integer CONST can restructure into a size; a bare vector reads [0].
+                for name, extent, path, source, line, kind in symbols.saved_text_rows:
+                    size = symbols.constant(extent) if active_order or extent in symbols.constants else None
+                    vector = symbols.shared.get(extent)
+                    if vector is not None and vector.const_values:
+                        size = vector.const_values[0]
+                    limit = 1_000_000 if kind == 'int' else 65536
+                    if (shared_conflict(name) or shared_conflict(extent) or symbols.macro_names is None
+                            or any(n.upper() in symbols.macro_names or n.casefold() in symbols.methods
+                                   or n in symbols.numeric_renames for n in (name, extent))
+                            or size is None or not 1 <= size <= limit):
+                        if native:
+                            raise ValueError(f'{path}:{line}: unresolved or conflicting character text size')
+                        continue
+                    symbols.shared[name] = Shared(name, kind, size, True, source, line, chara=True)
+                symbols.saved_text_rows.clear()
+                symbols._shared_folded = None
+                # Ordered output commands also occur in the draft reservation table.
+                # For legacy method lookup, retain the package's unique-label proof.
+                method_reserved = PRIVATE_RESERVED if active_order else PRIVATE_RESERVED - INSTRUCTION_METHODS
+                symbols.methods = package.methods(symbols.reserved | method_reserved | SYSTEM_VARIABLES,
+                                                  macro_names=symbols.macro_names if symbols.headers_known else None)
+                # Parsing permission only. link() must see every declaration, all
+                # with one exact spelling and a by-value string method signature.
+                if active_order and not package.opaque and symbols.headers_known:
+                    symbols.absent_display = frozenset(k for k in MISSING_DISPLAY
+                                                       if k not in label_keys and k not in HOST_FUNCTIONS
+                                                       and k not in BUILTINS and k not in forbidden)
+                    symbols.methods |= frozenset(k for k in package.strings - package.integer
+                        if package.labels[k] > 1 and k.upper() not in (
+                            HOST_FUNCTIONS | PRIVATE_RESERVED | SYSTEM_VARIABLES | symbols.reserved)
+                        and k.upper() not in (symbols.macro_names or ()) and not symbols.has_shared(k))
+                symbols.text_methods = symbols.methods & package.strings
         # Parsing permission is not a binding. Never normalize the declaration
         # count; the linker and dynamic coverage need the entire envelope.
         grants = method_candidates(package, symbols, sources) if package and IR_VERSION >= 34 else {}
