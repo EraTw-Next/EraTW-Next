@@ -1534,6 +1534,8 @@ class FullInventory:
     source_ranges: dict
     retained: dict
     linked: bool
+    ordered_winners: dict | None = None
+    verified_sites: frozenset = frozenset()
 
     def get_owner(self, block):
         src, unit, _ = self.units[block-1]
@@ -1573,7 +1575,8 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for book in books:
         for f in book.functions:
             loc = f['path'], f['line']
-            owners[loc] = (book.actor, book.author)
+            if book.directory:
+                owners[loc] = (book.actor, book.author)
             if f['kind'] == 'event' and not f['conflict'] and book.active:
                 event_keys[loc] = ('kojo', book.actor, book.author, 'event', f['key'], '')
     del books
@@ -1592,7 +1595,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             data = (root / src.path).read_bytes()
             try:
                 if src.kind == 'csv':
-                    symbols.table(src.path, data, strict=True)
+                    symbols.table(src.path, data, strict=True, unbound_train_names=src.path.upper() == 'CSV/TRAIN.CSV')
                 else:
                     symbols.header(src.path, data, strict=True, source=ordinal)
             except ValueError as exc:
@@ -1600,6 +1603,10 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     problems = defaultdict(set)
     for d in report['diagnostics']:
         problems[d['path']].add(d['line'])
+    from .binary_pack import _NATIVE_SITES
+    pins = {path: (name, owner, digest, span) for name, (_, owner, path, digest, span) in _NATIVE_SITES.items()}
+    verified_sites = set()
+    inactive = build.inactive_paths | set(build.inert) if build is not None else set()
     source_ranges, units, retained = {}, [], {}
     pending = defaultdict(list)
     for (name, start), entries in gaps.items():
@@ -1615,6 +1622,19 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         starts = [0]
         for line in lines:
             starts.append(starts[-1]+len(line))
+        # These exact no-argument instructions are independent services. A
+        # rejected enclosing ERB never becomes a callable entry by association.
+        if src.path in pins and src.path not in inactive:
+            name, owner, digest, span = pins[src.path]
+            if src.digest == digest and not any(a <= span.line <= b for a, b in pending[src.path]):
+                header = next((line.strip() for line in reversed(lines[:span.line-1])
+                               if line.lstrip().startswith(b'@')), b'')
+                token = name.replace('-', '').upper().encode('ascii')
+                if (header.partition(b'(')[0] != b'@' + owner.encode('ascii') or
+                        not starts[span.line-1] <= span.start < span.stop <= starts[span.line] or
+                        lines[span.line-1].strip() != token or data[span.start:span.stop] != token):
+                    raise ValueError('PACK_CAPABILITY: incompatible pinned instruction: ' + name)
+                verified_sites.add(name)
         for begin, end in pending[src.path]:
             if not 1 <= begin <= end <= len(lines):
                 raise ValueError(f'W1/D6 span drift: {src.path}:{begin}-{end}')
@@ -1664,7 +1684,13 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             retained[src.path] = body
     if set(gaps) - source_ranges.keys():
         raise ValueError('W1/D6: missing source for ' + str(next(iter(set(gaps)-source_ranges.keys()))))
-    return FullInventory(manifest, units, blocked, owners, event_keys, gaps, source_ranges, retained, build is not None)
+    winners = {}
+    if build is not None:
+        from .pack import _ordered_winners
+        winners = {key: (path, build.files[path][slot].header.line)
+                   for key, (path, slot) in _ordered_winners(build).items()}
+    return FullInventory(manifest, units, blocked, owners, event_keys, gaps, source_ranges, retained,
+                         build is not None, winners, frozenset(verified_sites))
 
 
 def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):

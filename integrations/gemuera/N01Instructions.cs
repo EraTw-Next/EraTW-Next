@@ -21,12 +21,29 @@ internal sealed partial class ErbLoader
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
-            if (args.Length != (bank == "TALENT" ? 2 : 1) || args[0].Kind != 1 ||
+            if (args.Length != (bank is "TALENT" or "CFLAG" ? 2 : 1) || args[0].Kind != 1 ||
                 args.Length == 2 && args[1].Kind != 1) return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
             return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
+    // The 4.981 COM decision is one scalar. No caller-supplied index or
+    // token name can reach the underlying variable setter.
+    private sealed class BinaryComResult : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            const int slot = 192;
+            var token = GlobalStatic.IdentifierDictionary?.GetVariableToken("TFLAG", null, false);
+            if (args.Length != 1 || args[0].Kind != 1 || token == null || token.Code != VariableCode.TFLAG ||
+                !token.IsInteger || token.Dimension != 1 || token.IsCalc || token.IsLocal || token.IsPrivate ||
+                token.IsReference || token.IsCharacterData || token.IsConst || token.IsForbid || token.GetLength() <= slot)
+                return new(1, default, "CAPABILITY_DENIED");
+            token.SetValue(args[0].Scalar, [slot]);
+            return new(0, default, "OK");
         }
     }
 

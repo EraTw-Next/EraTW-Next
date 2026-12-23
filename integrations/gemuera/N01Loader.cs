@@ -140,6 +140,7 @@ namespace MinorShift.Emuera.GameProc
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     else if (grant.Mode == 1) reads.Add(new(grant, new BinaryRead(name)));
+                    else if (grant.Mode == 3 && name == "kojo.com-result") reads.Add(new(grant, new BinaryComResult()));
                     else throw new Host.PackageException("PACK_CAPABILITY", name);
                 }
                 return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package),

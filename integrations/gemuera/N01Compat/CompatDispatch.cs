@@ -21,10 +21,12 @@ internal sealed class CompatDispatch
         if (b is not { Scope: 1, Owner: 0, Limit: 0 } || sig.Id != b.SignatureId || sig.Role != 8) return false;
         if (b is { Mode: 5, Permission: 4 })
             return Operation(name) != 0 && sig.Parameters.IsEmpty && sig.Result == 0;
+        if (b is { Mode: 3, Permission: 2 })
+            return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         return b is { Mode: 1, Permission: 1 } && sig.Result == 1 && (name switch
         {
-            "FLAG" or "RESULT" or "TARGET" => sig.Parameters is [1],
-            "TALENT" => sig.Parameters is [1, 1],
+            "FLAG" or "MASTER" or "RESULT" or "TARGET" or "TFLAG" => sig.Parameters is [1],
+            "CFLAG" or "TALENT" => sig.Parameters is [1, 1],
             _ => false
         });
     }
@@ -78,13 +80,15 @@ internal sealed class CompatDispatch
             string name = session.Name(b);
             int rank = b.Mode == 5 ? Operation(name) : (name switch
             {
-                "FLAG" => 211, "RESULT" => 212, "TALENT" => 213, "TARGET" => 214, _ => 0
+                "CFLAG" => 211, "FLAG" => 212, "MASTER" => 213, "RESULT" => 214,
+                "TALENT" => 215, "TARGET" => 216, "TFLAG" => 217, "kojo.com-result" => 218, _ => 0
             });
             if (b.Id != next++ || rank <= previous)
                 throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
             previous = rank;
-            Part(name); Part(b.Mode == 5 ? "compat" : "read");
-            Part(b.Mode == 5 ? "()->Void" : name == "TALENT" ? "(I64,I64)->I64" : "(I64)->I64");
+            Part(name); Part(b.Mode == 5 ? "compat" : b.Mode == 3 ? "write" : "read");
+            Part(b.Mode == 5 ? "()->Void" : b.Mode == 3 ? "(I64)->Void" :
+                name is "TALENT" or "CFLAG" ? "(I64,I64)->I64" : "(I64)->I64");
             writer.Write(b.Id); writer.Write(b.Mode); writer.Write(b.Scope); writer.Write(b.Permission);
         }
         return System.Security.Cryptography.SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length));

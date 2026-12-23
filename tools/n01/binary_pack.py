@@ -14,12 +14,13 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
 from .kojo_core import Binding, NodeRef, lower_units
-from .terms import Call, Slot
+from .terms import Call, Slot, Store
 
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
 # a host must independently authorize each descriptor before opening the graph.
-_READS = {'FLAG': 1, 'TARGET': 1, 'RESULT': 1, 'TALENT': 2}
+_READS = {'CFLAG': 2, 'FLAG': 1, 'MASTER': 1, 'RESULT': 1, 'TALENT': 2, 'TARGET': 1, 'TFLAG': 1}
+_COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a bank write
 
 
 def read_requirements(ordered):
@@ -40,6 +41,97 @@ def read_requirements(ordered):
                 todo.extend(v)
     return tuple(Binding(i, 'read', name, (1,)*_READS[name], 1, 1, 1)
                  for i, name in enumerate(sorted(used & _READS.keys()), 1))
+
+
+def _frame_unit(unit):
+    """Lower only proved by-value cells. W2 assigns dense IDs on first use."""
+    if not unit.private:
+        return unit
+    from .compiler import Private, PrivateMatrix, PrivateText
+    from .symbols import canonical_key
+    from .terms import BareSlot, BorrowedIntVector, BorrowedTextVector, Index, is_text
+    declarations = {}
+    for d in unit.private:
+        key = canonical_key(d.name)
+        if (type(d) not in (Private, PrivateText, PrivateMatrix) or not d.dynamic
+                or getattr(d, 'const', False) or key in declarations or key in ('ARG', 'ARGS', 'LOCAL', 'LOCALS')
+                or any(v != ('' if type(d) is PrivateText else 0) for v in d.initial)):
+            raise ValueError(f'SPEC_CONFLICT: unbound private declaration {d.name}')
+        shape = (d.size, d.second) if type(d) is PrivateMatrix else (d.size,)
+        if any(type(n) is not int or n <= 0 for n in shape) or len(d.initial) > d.size:
+            raise ValueError(f'SPEC_CONFLICT: private extent {d.name}')
+        declarations[key] = (shape, type(d) is PrivateText)
+
+    # Reserve the whole original LOCAL/LOCALS range used anywhere, including
+    # parameters and later reads. The synthetic indices never appear on wire.
+    high = {'LOCAL': unit.local_size or 1, 'LOCALS': unit.locals_size or 1}
+    todo = [unit.params, *(op.value for op in unit.ops)]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector)):
+            raise ValueError('SPEC_CONFLICT: borrowed private frame')
+        if isinstance(v, Slot):
+            if v.bank in high:
+                if len(v.indices) != 1 or type(v.indices[0]) is not int:
+                    raise ValueError('SPEC_CONFLICT: dynamic local aliases private frame')
+                high[v.bank] = max(high[v.bank], v.indices[0]+1)
+            todo.extend(v.indices)
+        elif is_dataclass(v):
+            todo.extend(getattr(v, f.name) for f in fields(v))
+        elif isinstance(v, tuple):
+            todo.extend(v)
+    offsets = {}
+    for key, (shape, text) in declarations.items():
+        bank = 'LOCALS' if text else 'LOCAL'
+        offsets[key] = bank, high[bank]
+        high[bank] += shape[0] * (shape[1] if len(shape) == 2 else 1)
+
+    def rewrite(v):
+        if isinstance(v, Slot):
+            key = canonical_key(v.bank)
+            if key in declarations:
+                shape, text = declarations[key]
+                if (len(v.indices) != len(shape) or is_text(v) != text or
+                        any(type(i) is not int or not 0 <= i < n for i, n in zip(v.indices, shape))):
+                    raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
+                bank, base = offsets[key]
+                index = v.indices[0] if len(shape) == 1 else v.indices[0]*shape[1]+v.indices[1]
+                return Slot(bank, (base+index,))
+            axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and canonical_key(i) in declarations
+                         else rewrite(i) for i in v.indices)
+            return v._replace(indices=axes)
+        if is_dataclass(v):
+            return replace(v, **{f.name: rewrite(getattr(v, f.name)) for f in fields(v) if f.init})
+        if isinstance(v, tuple):
+            items = tuple(map(rewrite, v))
+            if hasattr(v, '_fields'):
+                return type(v)(*items)
+            if type(v) is not tuple and items != v:
+                raise ValueError('SPEC_CONFLICT: unresolved private argument binding')
+            return items if type(v) is tuple else v
+        return v
+
+    params = rewrite(unit.params)
+    ops = tuple(op._replace(value=rewrite(op.value)) for op in unit.ops)
+    return replace(unit, params=params, ops=ops, private=())
+
+
+def _suspending(programs):
+    # Only procedure Call may suspend transitively; expression calls are pure.
+    from collections import defaultdict
+    parents, waits = defaultdict(set), set()
+    for p in programs:
+        for node in p.nodes:
+            if node.tag == 4:
+                waits.add(p.block)
+            elif node.tag == 7:
+                parents[node.value.target.block].add(p.block)
+    pending = list(waits)
+    while pending:
+        for parent in parents[pending.pop()] - waits:
+            waits.add(parent)
+            pending.append(parent)
+    return waits
 
 
 def _closed_unit(unit, targets, ordered):
@@ -351,34 +443,30 @@ def native_policy(names):
             sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
     for name in sorted(names & _READS.keys()):
         grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 1, 1, 1))
+    if _COM_RESULT in names:
+        grants.append(Binding(len(grants)+1, 'write', _COM_RESULT, (1,), 0, 3, 2))
     if len(names) != len(grants):
         raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
     return tuple(grants), tuple(sites)
 
 
 def native_sites(inventory, d1):
-    # Check the linked, unblocked instruction, not a textual match in a rejected
-    # function. A matching file alone never makes a callable service.
-    if not inventory.linked:
-        return ()
-    eligible = set()
-    for name, (op_id, owner, path, digest, span) in _NATIVE_SITES.items():
-        if d1['op'].get(name) != (op_id, True):
-            raise ValueError(f'PACK_CAPABILITY: D1 drift: {name}')
-        for src, unit, cause in inventory.units:
-            if (not cause and src.path == path and src.digest == digest and unit.source_name == owner
-                    and not unit.issues and any(op.at == span and op.kind == name and op.value is None
-                                                for op in unit.ops)):
-                eligible.add(name)
-    return native_policy(eligible)[1]
+    # These pins have independent evidence, not the containing function's
+    # calling convention. They cannot resolve a missing core Call.
+    manifest = {s.path: s.digest for s in inventory.manifest}
+    for name in inventory.verified_sites:
+        op_id, _, path, digest, _ = _NATIVE_SITES[name]
+        if d1['op'].get(name) != (op_id, True) or manifest.get(path) != digest:
+            raise ValueError(f'PACK_CAPABILITY: D1 or source drift: {name}')
+    return native_policy(inventory.verified_sites)[1]
 
 
 def native_profile(tables, abi):
     # Select only among independently defined profiles. Hash CSV once and reuse
-    # the sorted suffix across the 2**7 small, fixed subsets. No binding from a
+    # the sorted suffix across the fixed subsets. No binding from a
     # package, receipt or environment is used to create a grant.
     prefix, suffix = _host_parts(tables)
-    names = (*_NATIVE_SITES, *sorted(_READS))
+    names = (*_NATIVE_SITES, *sorted(_READS), _COM_RESULT)
     for mask in range(1 << len(names)):
         grants, sites = native_policy(name for i, name in enumerate(names) if mask & (1 << i))
         digest = prefix.copy()
@@ -454,12 +542,18 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
     entries = {p.source_name.casefold(): NodeRef(p.block, p.entry) for p in programs}
     mapped = {('system', PUBLIC, '', 'scene', name.upper(), ''): ref for name, ref in entries.items()
               if name in ('system_title', 'system_loadend')}
+    if inventory is not None:
+        # One original label may occur in multiple books. Bind each route to
+        # its exact logical block, never to the last case-folded spelling.
+        entries = {p.block: NodeRef(p.block, p.entry) for p in programs}
     for key, target in routes or ():
+        if inventory is None and isinstance(target, str):
+            target = target.casefold()
         if (not isinstance(key, tuple) or len(key) != 6 or type(key[1]) is not int or
                 not 0 <= key[1] <= PUBLIC or not all(isinstance(key[j], str) for j in (0, 2, 3, 4, 5)) or
-                not isinstance(target, str) or key in mapped or target.casefold() not in entries):
+                type(target) is not (int if inventory is not None else str) or key in mapped or target not in entries):
             raise ValueError(f'PACK_ROUTE: invalid/duplicate key or unresolved entry {key}: {target}')
-        mapped[key] = entries[target.casefold()]
+        mapped[key] = entries[target]
     routes = mapped
     title = ('system', PUBLIC, '', 'scene', 'SYSTEM_TITLE', '')
     if title not in routes and metrics is None:
@@ -587,11 +681,15 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
 
 
 def encode_build(build, ordered, origins, *, routes=(), grants=()):
-    if build.symbols.shared or any(u.private for _, u in ordered):
+    if build.symbols.shared:
         raise ValueError('SPEC_CONFLICT: no trusted storage layout for these declarations')
     targets = {u.name for group in build.files.values() for u in group}
-    programs = lower_units((_closed_unit(u, targets, build.engine_order) for _, u in ordered),
+    programs = lower_units((_frame_unit(_closed_unit(u, targets, build.engine_order)) for _, u in ordered),
                            bindings=grants)
+    if any(u.private for _, u in ordered):
+        for block in _suspending(programs):
+            if ordered[block-1][1].private:
+                raise ValueError('SPEC_CONFLICT: private frame across wait')
     provenance = {}
     for p, (index, u) in zip(programs, ordered):
         source = build.manifest[index]
@@ -606,6 +704,12 @@ def encode_build(build, ordered, origins, *, routes=(), grants=()):
         if (len(u.ops) >= 2 and u.ops[-2].kind == 'local-retry-edge' and
                 u.ops[-1].kind == 'return' and p.nodes[-1].tag == 2):
             spans[u.ops[-2].at].extend(spans[u.ops[-1].at])
+        if u.private:
+            first = p.nodes[0].sources[0]
+            spans[first].extend((source.path, source.digest, d.at) for d in u.private)
+            for record in origins[u.name]:
+                other = build.manifest[record['source']]
+                spans[first].extend((other.path, other.digest, Span(*at)) for at in record['private'])
         provenance[p.block] = spans
     return encode_programs(programs, provenance, tables=runtime_tables(build), routes=routes, grants=grants)
 
@@ -668,47 +772,97 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     """Use W2's linker primitives so a failed unit taints its callers, not unrelated books."""
     from collections import Counter, defaultdict, deque
     from .kojo_core import _bindings, _Target, _compile, I64, TEXT, VOID
-    from .terms import calls, is_text
+    from .terms import Method, calls, is_text
     from .pack import _anchor_projected_spans
-    names = Counter(u.name for _, u, _ in inventory.units)
+    from .compiler import EVENTS
+    # Include failed declarations. A blocked target is a dependency, not an
+    # absent optional TRY, and must not be replaced by another author's body.
+    names, books = Counter(), {}
+    scoped = defaultdict(list)
+    winners = inventory.ordered_winners or {}
+    for block, (src, u, _) in enumerate(inventory.units, 1):
+        loc = src.path, u.header.line
+        book = inventory.owners.get(loc)
+        books[block] = book
+        names[u.name] += 1
+        if u.name not in winners or winners[u.name] == loc:
+            scoped[book, u.name].append(block)
     keys = Counter(inventory.events.values())
     if compat and (tuple(compat) != native_sites(inventory, d1) or any(s.route in keys for s in compat)):
         raise ValueError('PACK_CAPABILITY: unresolved or conflicting legacy site')
     targets, signatures, failed, reverse = {}, {}, {}, defaultdict(set)
     denied = Counter()
+    writes = set()
     for block, (src, u, cause) in enumerate(inventory.units, 1):
-        if not cause and (not u.ops or u.adapted_return or names[u.name] != 1):
+        book = books[block]
+        if not cause and (not u.ops or u.adapted_return or u.name != u.source_name.casefold() or
+                          scoped[book, u.name] != [block] or
+                          (names[u.name] > 1 and (u.name in EVENTS or
+                           (u.name not in winners and (inventory.linked or book is None)))) or
+                          (book is not None and u.name in ('system_title', 'system_loadend'))):
             cause = 'incomplete or ambiguous declaration'
-        if not cause and u.private:
-            cause = 'SPEC_CONFLICT: private storage layout not granted'
+        if not cause:
+            try:
+                u = _frame_unit(_closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked))
+            except (ValueError, RecursionError) as exc:
+                cause = str(exc)
         if cause:
             failed[block] = cause
             continue
-        u = _closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked)
         params = tuple(TEXT if is_text(p.dest) else I64 for p in u.params)
         result = TEXT if u.returns == 'str' else I64 if u.method or any(
             o.kind == 'return' for o in u.ops) else VOID
         signature = signatures.setdefault((params, result), len(signatures)+1)
-        targets[u.name] = _Target(u, block, signature, params, result)
+        if book and book[0] is not None and book[1] and not u.method:
+            # Full game only. Keep evaluation order; the literal axis has no
+            # side effects. Dynamic indices and compound writes need other grants.
+            ops = []
+            for op in u.ops:
+                v = op.value
+                if (op.kind == 'store' and type(v) is Store and v.operator == '=' and
+                        type(v.dest) is Slot and v.dest == Slot('TFLAG', (192,))):
+                    op = op._replace(value=v._replace(dest=Slot(_COM_RESULT, ())))
+                    writes.add(_COM_RESULT)
+                ops.append(op)
+            u = replace(u, ops=tuple(ops))
+        targets[block] = _Target(u, block, signature, params, result)
     reads = read_requirements((t.block, t.unit) for t in targets.values())
-    bindings, permits = native_policy([b.name for b in reads] + [s.items[0][1] for s in compat])
+    bindings, permits = native_policy([b.name for b in reads] + [s.items[0][1] for s in compat] + sorted(writes))
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
     trusted = _bindings(b for b in bindings if b.mode != 5)
     compiled = {}
     for t in targets.values():
         try:
+            resolved = {}
             for op in t.unit.ops:
                 for call in calls(op.value):
-                    callee = targets.get(call.name.casefold())
-                    if callee:
-                        reverse[callee.block].add(t.block)
-            compiled[t.block] = _compile(t, targets, trusted)
+                    name = call.name.casefold()
+                    if name not in names:
+                        raise ValueError(f'SPEC_CONFLICT: missing static target {name}')
+                    candidates = scoped.get((books[t.block], name), ())
+                    if not candidates and (names[name] == 1 or name in winners):
+                        candidates = scoped.get((None, name), ())
+                    if len(candidates) != 1 or name in EVENTS:
+                        raise ValueError(f'SPEC_CONFLICT: ambiguous or foreign static target {name}')
+                    child = candidates[0]
+                    if child not in targets:
+                        raise ValueError(f'blocked dependency: {name}')
+                    callee = targets[child]
+                    if (isinstance(call, Method) != bool(callee.unit.method) or
+                            (call is op.value and op.exact_target and op.exact_target != callee.unit.source_name)):
+                        raise ValueError(f'SPEC_CONFLICT: static target contract {name}')
+                    reverse[child].add(t.block)
+                    resolved[name] = callee
+            compiled[t.block] = _compile(t, resolved, trusted)
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             for op in t.unit.ops:
                 if d1['op'].get(op.kind, (0, False))[1]:
                     denied[op.kind] += 1
+    for block in _suspending(compiled.values()):
+        if inventory.units[block-1][1].private:
+            failed[block] = 'SPEC_CONFLICT: private frame across wait'
     queue = deque(failed)
     while queue:
         child = queue.popleft()
@@ -728,14 +882,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             continue
         program = compiled[block]
         programs.append(program)
-        spans = {op.at: [(src.path, src.digest, op.at)] for op in targets[u.name].unit.ops}
+        spans = {op.at: [(src.path, src.digest, op.at)] for op in targets[block].unit.ops}
+        if u.private:
+            first = program.nodes[0].sources[0]
+            spans[first].extend((src.path, src.digest, d.at) for d in u.private)
         if len(u.ops) >= 2 and u.ops[-2].kind == 'local-retry-edge' and u.ops[-1].at not in spans:
             spans[u.ops[-2].at].append((src.path, src.digest, u.ops[-1].at))
         provenance[block] = spans
         key = inventory.events.get(loc)
         if key:
-            if keys[key] == 1 and not program.parameters and key[2]:
-                routes.append((key, program.source_name))
+            if keys[key] == 1 and not program.parameters and key[2] and books[block] == key[1:3]:
+                routes.append((key, block))
             else:
                 inventory.blocked.append((*loc, 'ambiguous author/event or parameterized route'))
     title = next((p for p in programs if p.source_name.casefold() == 'system_title'), None)

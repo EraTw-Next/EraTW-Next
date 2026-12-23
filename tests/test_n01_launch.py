@@ -41,7 +41,9 @@ def test_same_candidate(tmp_path):
     pack.write_bytes(raw)
     # Separate positive authority probe; never replace the two selector inputs.
     grants, sites = native_policy(('current-redraw', 'get-millisecond', 'stop-sound',
-                                   'FLAG', 'RESULT', 'TALENT', 'TARGET'))
+                                   'CFLAG', 'FLAG', 'MASTER', 'RESULT', 'TALENT', 'TARGET', 'TFLAG', 'kojo.com-result'))
+    write, = (b for b in grants if b.mode == 3)
+    assert (write.name, write.parameters, write.result, write.permission) == ('kojo.com-result', (1,), 0, 2)
     original = ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'
     for site in sites:
         data = (original / site.path).read_bytes()

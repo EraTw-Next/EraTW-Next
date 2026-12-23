@@ -142,6 +142,27 @@ def _anchor_projected_spans(unit, path):
                    private=tuple(anchor(decl) for decl in unit.private))
 
 
+def _ordered_winners(build):
+    profile = build.profile
+    ordered_winners = {}
+    if build.ordered_labels:
+        if profile.load_order == 'unknown':
+            raise ValueError('missing load-order policy')
+        engine_rank = {path: position for position, path in enumerate(build.engine_order)}
+        locations = defaultdict(list)
+        for path, group in build.files.items():
+            for slot, unit in enumerate(group):
+                if unit.name in build.ordered_labels:
+                    locations[unit.name].append((path, slot))
+        for key, sites in locations.items():
+            if len(sites) > 1 and all(path in engine_rank for path, _ in sites):
+                ordered_winners[key] = min(sites, key=lambda loc: (
+                    engine_rank[loc[0]], build.files[loc[0]][loc[1]].header.line, loc[1]))
+    if set(ordered_winners) != build.ordered_labels:
+        raise ValueError('incomplete ordered labels')
+    return ordered_winners
+
+
 def _preflight(build: Build):
     profile = build.profile
     build.check_inert()
@@ -175,22 +196,7 @@ def _preflight(build: Build):
     targets = {}
     origins = {}
     placeholders = {}
-    ordered_winners = {}
-    if build.ordered_labels:
-        if profile.load_order == 'unknown':
-            raise ValueError('missing load-order policy')
-        engine_rank = {path: position for position, path in enumerate(build.engine_order)}
-        locations = defaultdict(list)
-        for path, group in build.files.items():
-            for slot, unit in enumerate(group):
-                if unit.name in build.ordered_labels:
-                    locations[unit.name].append((path, slot))
-        for key, sites in locations.items():
-            if len(sites) > 1 and all(path in engine_rank for path, _ in sites):
-                ordered_winners[key] = min(sites, key=lambda loc: (
-                    engine_rank[loc[0]], build.files[loc[0]][loc[1]].header.line, loc[1]))
-    if set(ordered_winners) != build.ordered_labels:
-        raise ValueError('incomplete ordered labels')
+    ordered_winners = _ordered_winners(build)
     inactive = build.inactive_paths
     for index, source in enumerate(build.manifest):
         if source.path in build.inert or source.path in inactive:

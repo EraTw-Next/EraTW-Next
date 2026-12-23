@@ -2329,7 +2329,7 @@ class Session:
             if src.kind == 'erh':
                 symbols.header(src.path, raw, strict=native, source=ordinal)
             elif src.kind == 'csv':
-                if symbols.kojo_base and src.path.upper() == 'CSV/TRAIN.CSV':
+                if (symbols.kojo_base or full_game) and src.path.upper() == 'CSV/TRAIN.CSV':
                     symbols.table(src.path, raw, strict=True, unbound_train_names=True)
                 else:
                     symbols.table(src.path, raw, strict=native)
