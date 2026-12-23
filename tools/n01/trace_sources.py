@@ -2,7 +2,8 @@
 
 W1 records static provenance only. Exact packaged identity is PACKED and explicit
 source projections are MAPPED. Entry and caller evidence is independent of
-whether the entire function compiles. Ambiguous ownership and unproven callers remain OPEN. Behaviour is verified in W4/W5.
+whether the entire function compiles. The approved D3 dispositions preserve original authors and dynamic candidates.
+Behaviour is verified in W4/W5.
 """
 from __future__ import annotations
 
@@ -656,6 +657,18 @@ def scan(args):
             reason = '活动入口或直接调用已证实，包内无同名、同址、已知改名或正文见证目标'
         else:
             cause, reason = 'BINDING_CONFLICT', '审计绑定和包内目标不能唯一对应'
+        # The 4.981 disposition is about ownership and compilation intent,
+        # never permission to claim the old target or discard a source body.
+        if status == 'OPEN':
+            if cause == 'AUTHOR_CONFLICT':
+                status, coverage = 'MISSING', 'ORIGINAL_AUTHOR'
+                reason = '人工裁定：按 4.981 原作者独立补编，不认领异址版本'
+            elif cause == 'PROJECTION_CONFLICT' or (cause == 'RENAME_CONFLICT' and key == 'F060.006'):
+                status, coverage = 'DIRECT_SOURCE', 'ORIGINAL_DISPATCH'
+                reason = '人工裁定：直编 4.981 原稿，不用重叠文本或专用分派替代'
+            elif cause == 'NO_CALLER':
+                status, coverage = 'DYNAMIC_CANDIDATE', 'RETAIN_DYNAMIC'
+                reason = '人工裁定：作为动态候选保留，不要求静态调用者'
         dest = units[target]['row'] if target else {}
         event_rows = '|'.join(map(str, event_links.get(key, [])))
         choices = sorted(choices | mapped)
@@ -719,7 +732,7 @@ def scan(args):
                  single_path_units=sum(map(len,direct_paths.values())), composite_files=len(composite_paths),
                  composite_units=sum(map(len, composite_paths.values())),
                  no_path=len(paths - direct_paths.keys() - composite_paths.keys()),
-                 **{k:counts[k] for k in ('PACKED','MAPPED','RETIRED','MISSING')}, unresolved=counts['OPEN'],
+                 **{k:counts[k] for k in ('PACKED','MAPPED','RETIRED','MISSING','DIRECT_SOURCE','DYNAMIC_CANDIDATE')}, unresolved=counts['OPEN'],
                  effective_bytes=sum(r['source_bytes'] for r in rows), mapped_targets=len({r['target'] for r in rows if r['target']}),
                  open_or_missing_bytes=raw_bytes, source_zlib_bytes=compressed,
                  missing_source_bytes=sum(r['source_bytes'] for r in missing), missing_increment_bytes=None,
@@ -731,6 +744,9 @@ def scan(args):
     out.mkdir(parents=True, exist_ok=False)
     write_csv(out / 'sources.csv', OUT_FIELDS, rows)
     write_csv(out / 'missing.csv', MISSING_FIELDS, missing)
+    for disposition in ('DIRECT_SOURCE', 'DYNAMIC_CANDIDATE'):
+        write_csv(out / (disposition.lower()+'.csv'), OUT_FIELDS,
+                  (r for r in rows if r['status'] == disposition))
     for name, output_rows in [('bindings', bindings), ('priority-samples', samples),
                               ('unit-evidence', evidence), ('aggregates', aggregates)]:
         write_csv(out / (name+'.csv'), list(output_rows[0]), output_rows)
@@ -746,7 +762,7 @@ def scan(args):
             for author, hits in sorted(authors.items()):
                 print(f"- {author or '公共'} · {hits.total()} 段：{', '.join(sorted(hits))}", file=stream)
         if not pending:
-            print('无', file=stream)
+            print('无。按 4.981 原作者补编、直编及动态保留均不表示已入包。', file=stream)
     print(json.dumps(stats, ensure_ascii=False, sort_keys=True))
     return 1 if counts['OPEN'] else 0
 
