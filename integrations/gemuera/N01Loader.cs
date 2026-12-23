@@ -141,6 +141,8 @@ namespace MinorShift.Emuera.GameProc
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
                     else if (grant.Mode == 4 && name == "host.clear_memory") reads.Add(new(grant, new BinaryClearMemory()));
+                    else if ((grant.Mode == 4 && name is "host.firsttime" or "host.once" or "host.stop_bgm" or "host.sound_volume") ||
+                             (grant.Mode == 7 && name == "host.random")) reads.Add(new(grant, new BinaryEffect(name)));
                     else if (grant.Mode == 1) reads.Add(new(grant, new BinaryRead(name)));
                     else if (grant.Mode == 3 && name == "kojo.com-result") reads.Add(new(grant, new BinaryComResult()));
                     else throw new Host.PackageException("PACK_CAPABILITY", name);

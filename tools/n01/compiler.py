@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from codecs import BOM_UTF8
+from hashlib import sha256
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
@@ -35,6 +36,7 @@ from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call
 
 IR_VERSION = 66
 COMPILER = 'n01.77'
+TITLE_DIGEST = '02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5'
 
 
 # IdentifierDictionary.IsEventLabelName is an exact list, not a prefix test.
@@ -654,6 +656,9 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
     for item in arguments(',' + arg):
         if text:
             if ordered and not item.startswith('"'):
+                if symbols.game and not author and (literal := symbols.text_constant(item)) is not None:
+                    values.append(Literal(literal))
+                    continue
                 term = expression(item, symbols, actual=True)
                 if type(term) is not TextMethod:
                     raise Unsupported('case-value')
@@ -745,7 +750,11 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
                     raise Unsupported('case-value')
             else:
                 bound = _case_bound(item, symbols)
-                if type(bound) is not int and not _case_normal_value(bound):
+                # Evaluate live integer arithmetic only on its own arm. Keep
+                # calls and draws out of this extension, including in subscripts.
+                if type(bound) is not int and not _case_normal_value(bound) and not (
+                        ordered and symbols.game and not author and text is False
+                        and type(bound) is Expr and _case_arithmetic(bound) and stable_index(bound)):
                     raise Unsupported('case-value')
         values.append(CaseTest(match[1], bound) if match else bound)
     return tuple(values)
@@ -3386,6 +3395,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     # Scope is file-local during compilation, and cleared at every header.
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
                       private_parameters=(), local_sizes={}) if symbols is not None else Symbols()
+    title_source = (symbols.game and symbols.game_title and not author and not aliases
+                    and symbols.native and symbols.engine_ordered and sha256(raw).hexdigest() == TITLE_DIGEST)
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
     pure_body = True
     style_slots: set[str] = set()
@@ -4530,6 +4541,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op(INDEXED_DISPLAY[0], value, at))
             return
+        if symbols.game and not author and key in ('PRINTSD', 'PRINTSDL', 'PRINTSDW'):
+            if method and key == 'PRINTSDW':
+                raise Invalid('unsafe-method')
+            # One string expression, not a second PRINTFORM evaluation. The
+            # existing default-pause-line owns its newline and wait edge.
+            value = _ordered_output('PRINTSD', arg, symbols, author, at).value
+            kind = {'PRINTSD': 'default-text', 'PRINTSDL': 'default-line', 'PRINTSDW': 'default-pause-line'}[key]
+            if not errors:
+                ops.append(Op(kind, value if isinstance(value, Format) else Format((value,)), at))
+            return
         if symbols.native and symbols.engine_ordered and (key in OUTPUT or key in SECOND_FORMAT):
             if not errors:
                 ops.append(_ordered_output(key, arg, symbols, author, at))
@@ -5610,6 +5631,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('limit', values, at)
         elif key == 'WAIT' and not arg:
             op = Op('wait', None, at)
+        elif (title_source and not method and (name, key) in (('system_title', 'STOPBGM'), ('badapple', 'SETSOUNDVOLUME'))
+              and key not in symbols.reserved and key.casefold() not in symbols.methods):
+            if key == 'STOPBGM':
+                if arg.strip():
+                    raise Invalid('arity')
+                op = Op('host.stop_bgm', None, at)
+            else:
+                op = Op('host.sound_volume', _output_integers(arg, symbols, False), at)
         elif (key in ('PLAYSOUND', 'STOPSOUND') and not author and not method
               and symbols.native and symbols.engine_ordered and not symbols.kojo_base
               and isinstance(symbols, SoundSymbols) and source_name.casefold() in symbols.sound_units):
@@ -6443,7 +6472,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     continue
                 elif (not single and (not transfer or symbols.engine_ordered) and '[[' not in body
                       and (printing or ';' not in body and (head == 'CALLF' or symbols.engine_ordered
-                           and not method and head in DEBUG_ACTIONS))):
+                           and not method and (head in DEBUG_ACTIONS or title_source and name == 'system_title'
+                                               and head == 'HTML_STR' and body.startswith('HTML_STR += '))))):
                     pure_body = False
                     try:
                         statement('[IF_DEBUG]', at, debug_statement=True, paired=symbols.engine_ordered)

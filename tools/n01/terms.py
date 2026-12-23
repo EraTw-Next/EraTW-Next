@@ -944,7 +944,7 @@ def stable_index(value) -> bool:
     if isinstance(value, Slot):
         return all(not isinstance(i, (Index, KeywordIndex)) or stable_index(i.value) for i in value.indices)
     if isinstance(value, (Expr, Builtin)):
-        if isinstance(value, Builtin) and value.name in NON_RESTRUCTURABLE_BUILTINS:
+        if isinstance(value, Builtin) and (value.name.startswith('host.') or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
         return all(map(stable_index, value.args))
     if isinstance(value, Choice):

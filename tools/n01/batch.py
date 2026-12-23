@@ -30,7 +30,7 @@ from .control_rules import ORDERED_SCENES
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
-                       BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
+                       TITLE_DIGEST, BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
 from .symbols import BUILTINS, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
                         ROUTED_CALLS, TRY_STEPS)
@@ -1258,6 +1258,61 @@ def _try_steps(actuals, params, *, borrow=False):
     return tuple(steps)
 
 
+def _record_methods(files, sources, names, package, symbols):
+    """Closed desktop 4.981 dictionary operations, never a GETVARS/SETVAR grant."""
+    common, misc = 'ERB/COMMON.ERB', 'ERB/魔改内容/Misc.ERB'
+    if (not symbols or not symbols.game or not symbols.game_cstr or not symbols.native or not symbols.engine_ordered
+            or not symbols.headers_known or not sources or not package or package.opaque
+            or sha256(sources.get(common) or b'').hexdigest() != '2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c'
+            or sha256(sources.get(misc) or b'').hexdigest() != '61e7d37de13e7cfb3c5e65813ca1b5dc1eed79285b7b8bd07983e3d9de51ee7e'):
+        return {}
+    # Both whole-file fingerprints also pin SPLIT_F and COND_STR used by
+    # GET_REF_VARNAME. Reject competing definitions and macro substitutions.
+    owners = {'once': common, 'firsttime': common, 'cond_str': common,
+              'set_updatecheck': misc, 'get_ref_varname': misc, 'split_f': misc}
+    if (not owners.keys() <= set(symbols.methods) or symbols.macro_names is None
+            or any(n.upper() in symbols.reserved or n.upper() in symbols.macro_names
+                   for n in (*owners, 'target', 'master', 'cstr', 'strcount', 'getvars', 'setvar', 'split'))
+            or any(package.labels[n] for n in ('strcount', 'getvars', 'setvar', 'split'))):
+        return {}
+    for key, path in owners.items():
+        if package.labels[key] != 1 or len(names.get(key, ())) != 1 or names[key][0][0] != path:
+            return {}
+        unit = files[path][names[key][0][1]]
+        result = 'str' if key in ('get_ref_varname', 'cond_str') else 'int'
+        if (not unit.method or unit.returns != result or unit.source_name != key.upper()
+                or key != 'set_updatecheck' and unit.issues):
+            return {}
+        if key == 'set_updatecheck':
+            # Only the two unsupported dynamic operations are accounted for by
+            # the reviewed service. Keep the original failed unit for every other caller.
+            for issue in unit.issues:
+                line = sources[path][issue.at.start:issue.at.stop].strip()
+                if (issue.code, line) not in (('function', b"TEMP_VARVALUE '= GETVARS(TEMP_VAR)"),
+                                              ('unknown', b'SETVAR TEMP_VAR, @"%TEMP_VARVALUE%%ARGS%/"')):
+                    return {}
+    result = {}
+    for key in ('firsttime', 'once'):
+        loc = names[key][0]
+        unit = files[common][loc[1]]
+        args = (Slot('ARGS', (0,)), Slot('ARG', (0,)), Slot('ARG', (1,)))
+        if (tuple(p.dest for p in unit.params) != args or tuple(p.default for p in unit.params) != (Literal(''), 0, 0)
+                or unit.private or len(unit.ops) < 3 or unit.ops[2].kind != 'return-method'):
+            return {}
+        # First RETURNF is unconditional. The host performs both ARG:1
+        # substitutions, regex lookup, conditional append and final negation.
+        call = Method('set_updatecheck', (args[0], Literal('CSTR:' + key.upper()), args[2], Expr('!', (args[1],))))
+        owner = args[2]
+        first = Store(owner, Choice(owner, owner, Slot('TARGET', (0,))))
+        second = Store(owner, Choice(Expr('==', (owner, Expr('-', (1,)))), Slot('MASTER', (0,)), owner))
+        if (unit.ops[0].kind != 'store' or unit.ops[0].value != first
+                or unit.ops[1].kind != 'store' or unit.ops[1].value != second
+                or unit.ops[2].value != Expr('!', (call,))):
+            return {}
+        result[loc] = replace(unit, ops=(Op('return-method', Builtin('host.' + key, args), unit.ops[2].at),))
+    return result
+
+
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None,
          writer_symbols: Symbols | None = None,
          sources: dict[str, bytes | None] | None = None,
@@ -1292,6 +1347,12 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 ref_targets.add((path, slot))
             if unit.issues:
                 pending.append((path, slot))
+    # Specialize before adding dependency edges, never in the lower() cache.
+    records = _record_methods(files, sources, names, package, writer_symbols) if engine_order else {}
+    if records:
+        for (path, index), method in records.items():
+            linked[path][index] = method
+        files = {**files, **{path: tuple(linked[path]) for path, _ in records}}
     engine_rank = {path: index for index, path in enumerate(engine_order)}
     ordered_winners = {}
     ordered_labels = set()
@@ -2328,14 +2389,21 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
         raw = read(src)
         if src.kind == 'csv':
             symbols.table(src.path, raw, strict=True, unbound_train_names=True)
+            if src.path == 'CSV/CSTR.csv':
+                symbols.game_cstr = (sha256(raw).hexdigest() == 'a7f1339abb78f80c098ef94d36629ec3be3b5af262bbbb56d007b74adff836ac'
+                                     and all((entry := symbols.names.get(('CSTR', label))) is not None and entry.number == n
+                                             for n, label in enumerate(('FIRSTTIME', 'ONCE'))))
         elif src.kind == 'als':
             aliases.append((src.path, raw))
         elif src.kind == 'erh':
             rows.extend(symbols.game_header_rows(src.path, raw, i))
         elif src.kind == 'erb':
+            if src.path == 'ERB/TITLE.ERB':
+                symbols.game_title = sha256(raw).hexdigest() == TITLE_DIGEST
             builtin_conflicts(raw, package, erb=True, numeric_renames=symbols.numeric_renames)
             if package.opaque:
                 raise ValueError(f'{src.path}:1: opaque declaration scan')
+    symbols.game_title &= package.labels['system_title'] == package.labels['badapple'] == 1
     for path, raw in aliases:
         symbols.game_aliases(path, raw)
     # Preserve the entire ERH declaration envelope for bind() and the
@@ -2580,7 +2648,7 @@ class Session:
         grants = method_candidates(package, symbols, sources) if package and IR_VERSION >= 34 else {}
         if grants:
             symbols.methods |= frozenset(grants)
-        context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods,
+        context = (COMPILER, IR_VERSION, profile, dependencies, symbols.builtins, symbols.methods, symbols.game_title,
                    symbols.text_methods, symbols.absent_display, tuple(symbols.shared.values()), frozenset(symbols.constants),
                    frozenset(symbols.time_macros.items()), symbols.macro_names is not None)
         previous = self._cache if context == self._context else {}

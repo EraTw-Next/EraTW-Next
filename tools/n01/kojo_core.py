@@ -7,7 +7,7 @@ from typing import Iterable, NamedTuple
 from .compiler import CaseTest, Inclusive, Op, Span, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
-from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Expr, Format,
+from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Draw, Expr, Format,
                     Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
                     TextChoice, TextStore, is_text)
 from .transfer_rules import LOOP_PAIRS
@@ -214,6 +214,11 @@ class _Target:
 _METHOD_OPS = {'store', 'text-store', 'string-store', 'call-method', 'select', 'case',
                'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break', 'for', 'next'}
 _RANDOM = {'RAND', 'RANDDATA', 'RANDRANGE'}
+_VALUE_EFFECTS = {
+    'host.firsttime': (4, (TEXT, I64, I64)),
+    'host.once': (4, (TEXT, I64, I64)),
+    'host.random': (7, (I64,)),
+}
 
 
 def link_purity(targets, resolved, grants):
@@ -223,7 +228,7 @@ def link_purity(targets, resolved, grants):
     Python recursion or coalescing same-named procedures from different books.
     The normal lowering pass still checks every signature and binding.
     """
-    from .terms import Draw, RandomIndex, RandomRange
+    from .terms import RandomIndex, RandomRange
 
     reverse = {}
     for block, t in targets.items():
@@ -249,7 +254,8 @@ def link_purity(targets, resolved, grants):
                     break
                 elif isinstance(value, Builtin):
                     grant = grants.get(('pure', value.name))
-                    if value.name.upper() in _RANDOM or not grant or grant.mode != 1 or not grant.permission & 4:
+                    if (value.name.startswith('host.') or value.name.upper() in _RANDOM or
+                            not grant or grant.mode != 1 or not grant.permission & 4):
                         break
                 elif isinstance(value, Slot) and value.bank.upper() in _RANDOM:
                     break
@@ -269,7 +275,7 @@ def link_purity(targets, resolved, grants):
 
 class _PendingCall(NamedTuple):
     # Compiler-only operand; consumed before a CoreProgram can be published.
-    value: NodeRef
+    value: NodeRef | int  # static procedure or trusted result-bearing capability
     args: tuple
     type: int
     tag = None
@@ -318,6 +324,19 @@ class _Body:
                f'host signature {name}')
         return b.id
 
+    def value_effect(self, name, actuals):
+        mode, signature = _VALUE_EFFECTS[name]
+        b = self.grants.get(('effect', name))
+        if (self.pure or b is None or b.mode != mode or b.permission != 4 or
+                b.parameters != signature or b.result != I64):
+            raise CoreLoweringError(f'effect {name}', 'CAPABILITY_DENIED')
+        _check(len(actuals) == len(signature), f'host arity {name}')
+        args = tuple(_integer(self.expr(v)) if kind == I64 else self.expr(v)
+                     for v, kind in zip(actuals, signature))
+        _check(tuple(a.type for a in args) == signature, f'host signature {name}')
+        self.split = True
+        return _PendingCall(b.id, args, I64)
+
     def axes(self, cell):
         # A bare axis such as MARK:ARG:column means a live ARG:0 read, not text.
         axes = tuple(self.expr(Slot(v, (0,)) if isinstance(v, str) else
@@ -336,7 +355,7 @@ class _Body:
             _check(target.unit.method is not None, f'impure target {call.name}')
         if isinstance(call, Method):
             _check(target.result == (TEXT if is_text(call) else I64), 'method return type')
-        _check(len(call.args) <= len(target.parameters), 'call arity')
+        _check(len(call.args) <= len(target.parameters) == len(target.unit.params), 'call arity')
         args = []
         for i, param in enumerate(target.unit.params):
             actual = call.args[i] if i < len(call.args) else None
@@ -397,7 +416,21 @@ class _Body:
                 return CoreExpr(8, ref, args, result)
             self.split = True
             return _PendingCall(ref, args, result)
+        if isinstance(value, Draw):
+            _check(type(value.bound) is int and 0 < value.bound < 1 << 63, 'random bound')
+            draw = self.value_effect('host.random', (value.bound,))
+            if value.modulo is None:
+                return draw
+            # CompatiRAND draws from 0..32767 once, then takes the remainder.
+            # RAND:0 is already a literal zero in the source compiler.
+            _check(value.bound == 32768 and type(value.modulo) is int and
+                   0 < value.modulo < 1 << 63, 'random modulo')
+            return _operator('%', (draw, self.expr(value.modulo)))
         if isinstance(value, Builtin):
+            if value.name in ('host.firsttime', 'host.once'):
+                return self.value_effect(value.name, value.args)
+            if value.name.startswith('host.'):
+                raise CoreLoweringError(value.name, 'CAPABILITY_DENIED')
             _check(value.name.upper() not in _RANDOM, 'random builtin')
             args = tuple(map(self.expr, value.args))
             result = TEXT if is_text(value) else I64
@@ -440,7 +473,10 @@ class _Body:
 
 
 def lower_expr(value, *, bindings=()) -> CoreExpr:
-    return _Body({}, _bindings(bindings)).expr(value)
+    body = _Body({}, _bindings(bindings))
+    result = body.expr(value)
+    _check(not body.split, 'effects need a statement continuation')
+    return result
 
 
 _IF = {'if', 'if-flag', 'elseif'}
@@ -541,7 +577,10 @@ def _split_calls(nodes, block, types, grants):
         if isinstance(expr, _PendingCall):
             args = ordered(expr.args)
             slot, after = temp(expr.type), reserve()
-            put(7, CoreCall(expr.value, args, slot.value, after))
+            if isinstance(expr.value, NodeRef):
+                put(7, CoreCall(expr.value, args, slot.value, after))
+            else:
+                put(5, Effect(expr.value, args, slot.value, after))
             here = after
             return slot
         if expr.tag == 6 and expr.value in (12, 13, 16) and any(map(pending, expr.args[1:])):
@@ -798,6 +837,7 @@ def _compile(target, targets, grants):
             emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,
                              options, accepted, retry, expired, refresh))
         elif k.startswith('host.') or k in ('foreground', 'background', 'font-style', 'redraw', 'clear-lines', 'get-time'):
+            _check(k not in _VALUE_EFFECTS, 'result-bearing service requires a typed operand')
             _check(k != 'host.clear_memory' or v is None, 'unexpected clear_memory payload')
             args = () if v is None else tuple(map(body.expr, v)) if type(v) is tuple else (body.expr(v),)
             emit(5, Effect(body.host('effect', k, args, VOID), args, 0, ref(i+1)))

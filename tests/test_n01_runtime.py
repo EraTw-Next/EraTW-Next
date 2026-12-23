@@ -147,9 +147,10 @@ def test_core_execution():
 
 
 def _check_call_order():
-    from tools.n01.compiler import lower_core
-    from tools.n01.kojo_core import Binding, I64, VOID
+    from tools.n01.compiler import Op, Span, Unit, lower_core
+    from tools.n01.kojo_core import Binding, I64, TEXT, VOID, lower_units
     from tools.n01.symbols import Symbols
+    from tools.n01.terms import Builtin, Draw, Expr, Literal, Method, Parameter, Slot, Store
 
     source = b'''@ORDER_CHECK
 IF (0 && TOUCH(9)) || (1 || TOUCH(8))
@@ -174,7 +175,7 @@ RETURNF ARG
 
     # The existing K38 probe only transports a single pure body. Follow this
     # fixture's emitted edges, rejecting any implicit call or lazy operator.
-    def follow(block, args):
+    def follow(block, args, *, laps=1, service=None):
         nonlocal flag
         program = programs[block - 1]
         slots = dict(enumerate(args, 1))
@@ -188,12 +189,17 @@ RETURNF ARG
                 assert e.value == 1 and list(map(read, e.args)) == [0]
                 trace.append(('read', flag))
                 return flag
+            if service is not None and e.tag == 2:
+                return e.value
+            if service is not None and e.tag == 6 and e.value == 5:
+                a, b = map(read, e.args)
+                return a % b
             assert e.tag == 6 and e.value in (1, 7)
             a, b = map(read, e.args)
             return a + b if e.value == 1 else a != b
 
         cursor = program.entry
-        for _ in program.nodes:
+        for _ in range(laps * len(program.nodes)):
             node = program.node(cursor)
             assert node.sources
             v = node.value
@@ -206,9 +212,13 @@ RETURNF ARG
                 actual = tuple(map(read, v.args))
                 if node.kind == 'call':
                     assert v.destination and v.target.node == 1
-                    slots[v.destination] = follow(v.target.block, actual)
+                    slots[v.destination] = follow(v.target.block, actual, service=service)
                 elif v.capability == 0:
                     slots[v.destination], = actual
+                elif service is not None:
+                    assert node.kind == 'effect' and v.destination > 0
+                    assert program.node(1).entry.local_types[v.destination - 1] == I64
+                    slots[v.destination] = service(v.capability, actual)
                 else:
                     assert v.capability == 2 and actual[0] == 0
                     flag = actual[1]
@@ -220,3 +230,35 @@ RETURNF ARG
 
     assert follow(1, ()) == 16
     assert trace == [('read', 10), ('write', 2), ('write', 3), ('write', 4)]
+
+    # Typed linker input, not a name-based substitute for the original ERB.
+    # A second pass through WEND must call the method again, but skip both
+    # the RHS draw and the loop body when the key is no longer new.
+    at = Span(1, 0, 1)
+    params = Slot('ARGS', (0,)), Slot('ARG', (0,)), Slot('ARG', (1,))
+    test = Method('check', (Literal('gate'), 6, 12))
+    local = Slot('LOCAL', (0,))
+    once = Builtin('host.once', (Literal('body'), Draw(32768, 7), Draw(11)))
+    root = Unit('roll', at, (Op('while', Expr('&&', (test, Draw(2))), at),
+                             Op('store', Store(local, once), at), Op('wend', None, at),
+                             Op('return', local, at)), ())
+    method = Unit('check', at, (Op('return-method', Builtin('host.firsttime', params), at),), (),
+                  params=tuple(Parameter(p, d) for p, d in zip(params, (Literal(''), 0, 0))), method=at)
+    programs = lower_units((root, method), bindings=(
+        Binding(1, 'effect', 'host.random', (I64,), I64, 7, 4),
+        Binding(2, 'effect', 'host.firsttime', (TEXT, I64, I64), I64, 4, 4),
+        Binding(3, 'effect', 'host.once', (TEXT, I64, I64), I64, 4, 4)))
+    assert programs[1].node(1).entry.flags == 1
+    events, seen, draws = [], set(), iter((1, 17, 4))
+
+    def service(capability, args):
+        events.append((capability, args))
+        if capability == 1:
+            return next(draws)
+        fresh = args not in seen
+        seen.add(args)
+        return int(fresh)
+
+    assert follow(1, (), laps=2, service=service) == 1
+    gate = (2, ('gate', 6, 12))
+    assert events == [gate, (1, (2,)), (1, (32768,)), (1, (11,)), (3, ('body', 3, 4)), gate]

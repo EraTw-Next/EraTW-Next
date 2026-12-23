@@ -829,6 +829,8 @@ class Symbols:
     game: bool = False  # Only the explicit phase-a-game-4981 input profile.
     game_macros: dict[str, str] = field(default_factory=dict)
     _unbound_train: set[str] = field(default_factory=set, repr=False)
+    game_title: bool = False  # Exact, unique desktop title sources; not a runtime grant.
+    game_cstr: bool = False  # Original FIRSTTIME and ONCE column definitions.
     dialogue_operands: bool = False  # Opt-in for the incoming author's quoted forms only.
 
     def shared_decl(self, name: str) -> Shared | None:

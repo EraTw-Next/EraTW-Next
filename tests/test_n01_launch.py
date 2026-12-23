@@ -47,6 +47,10 @@ def test_same_candidate(tmp_path):
         ('host.clear_memory', 4, (), 0, 4), ('style.default', 6, (), 0, 4)]
     write, = (b for b in grants if b.mode == 3)
     assert (write.name, write.parameters, write.result, write.permission) == ('kojo.com-result', (1,), 0, 2)
+    grants, sites = native_policy([b.name for b in grants] + ['host.random', 'host.once', 'host.firsttime',
+                                                             'host.stop_bgm', 'host.sound_volume', 'PLAYER', 'EXP'])
+    assert {b.name: (b.mode, b.parameters, b.result) for b in grants if b.mode in (4, 7) and b.result} == {
+        'host.random': (7, (1,), 1), 'host.firsttime': (4, (2, 1, 1), 1), 'host.once': (4, (2, 1, 1), 1)}
     original = ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'
     for site in sites:
         data = (original / site.path).read_bytes()

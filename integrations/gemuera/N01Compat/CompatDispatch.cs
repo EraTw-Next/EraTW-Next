@@ -17,7 +17,7 @@ internal sealed class CompatDispatch
     };
 
     internal static int ReadArity(string name) =>
-        name is "ABL" or "BASE" or "CFLAG" or "CSTR" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP" ? 2 : 1;
+        name is "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EXP" or "MARK" or "PALAM" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP" ? 2 : 1;
 
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
@@ -27,15 +27,23 @@ internal sealed class CompatDispatch
         if (b is { Mode: 3, Permission: 2 })
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
-            return (b.Mode, name) is (4, "host.clear_memory") or (6, "style.default");
+            return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm") or (6, "style.default");
+        if (b is { Mode: 4, Permission: 4 })
+            return name switch {
+                "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
+                "host.sound_volume" => sig.Parameters is [1] && sig.Result == 0,
+                _ => false
+            };
+        if (b is { Mode: 7, Permission: 4 })
+            return name == "host.random" && sig.Parameters is [1] && sig.Result == 1;
         if (b is not { Mode: 1, Permission: 1 }) return false;
         return name switch
         {
-            "FLAG" or "GLOBAL" or "MASTER" or "PREVCOM" or "RESULT" or "TARGET" or "TFLAG"
+            "ASSI" or "NO" or "PLAYER" or "FLAG" or "GLOBAL" or "MASTER" or "PREVCOM" or "RESULT" or "TARGET" or "TFLAG"
                 => sig.Result == 1 && sig.Parameters is [1],
-            "ABL" or "BASE" or "CFLAG" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP"
+            "EQUIP" or "EXP" or "MARK" or "PALAM" or "ABL" or "BASE" or "CFLAG" or "NOWEX" or "TALENT" or "TCVAR" or "TEQUIP"
                 => sig.Result == 1 && sig.Parameters is [1, 1],
-            "CALLNAME" or "TSTR" => sig.Result == 2 && sig.Parameters is [1],
+            "CALLNAME" or "NAME" or "NICKNAME" or "TSTR" => sig.Result == 2 && sig.Parameters is [1],
             "CSTR" => sig.Result == 2 && sig.Parameters is [1, 1],
             _ => false
         };
@@ -79,6 +87,7 @@ internal sealed class CompatDispatch
         using var data = new System.IO.MemoryStream();
         using var writer = new System.IO.BinaryWriter(data);
         int previous = 0;
+        string lastName = "";
         uint next = 1;
         void Part(string text)
         {
@@ -88,21 +97,20 @@ internal sealed class CompatDispatch
         foreach (var b in session.Grants)
         {
             string name = session.Name(b);
-            int rank = b.Mode == 5 ? Operation(name) : (name switch
-            {
-                "ABL" => 211, "BASE" => 212, "CALLNAME" => 213, "CFLAG" => 214, "CSTR" => 215,
-                "FLAG" => 216, "GLOBAL" => 217, "MASTER" => 218, "NOWEX" => 219, "PREVCOM" => 220,
-                "RESULT" => 221, "TALENT" => 222, "TARGET" => 223, "TCVAR" => 224, "TEQUIP" => 225,
-                "TFLAG" => 226, "TSTR" => 227, "kojo.com-result" => 228,
-                "host.clear_memory" => 229, "style.default" => 230, _ => 0
-            });
-            if (b.Id != next++ || rank <= previous)
+            // The writer orders compatibility pins by D1 ordinal, then
+            // reads, the fixed write, and effects by ordinal ASCII name.
+            int rank = b.Mode switch { 5 => Operation(name), 1 => 211, 3 => 212, _ => 213 };
+            if (b.Id != next++ || rank == 0 || rank < previous ||
+                (rank == previous && string.CompareOrdinal(lastName, name) >= 0))
                 throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
             previous = rank;
+            lastName = name;
             Part(name);
             Part(b.Mode switch { 5 => "compat", 3 => "write", 1 => "read", _ => "effect" });
             Part(b.Mode switch {
-                3 => "(I64)->Void", 1 when name is "CALLNAME" or "TSTR" => "(I64)->Text",
+                4 when name is "host.firsttime" or "host.once" => "(Text,I64,I64)->I64",
+                4 when name == "host.sound_volume" => "(I64)->Void", 7 => "(I64)->I64",
+                3 => "(I64)->Void", 1 when name is "CALLNAME" or "NAME" or "NICKNAME" or "TSTR" => "(I64)->Text",
                 1 when name == "CSTR" => "(I64,I64)->Text",
                 1 when ReadArity(name) == 2 => "(I64,I64)->I64", 1 => "(I64)->I64", _ => "()->Void"
             });

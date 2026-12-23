@@ -26,9 +26,62 @@ internal sealed partial class ErbLoader
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
-            if (bank is "CALLNAME" or "TSTR" or "CSTR")
+            if (bank is "CALLNAME" or "NAME" or "NICKNAME" or "TSTR" or "CSTR")
                 return value is string text ? new(0, EraTW.Next.KojoCore.Value.String(text), "OK") : new(1, default, "CAPABILITY_DENIED");
             return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
+    // One named, closed service per reviewed effect. Neither a script nor
+    // a package can select a variable, field or CLR method by string.
+    private sealed class BinaryEffect(string service) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            var vm = GlobalStatic.VEvaluator;
+            switch (service)
+            {
+                case "host.random" when args is [{ Kind: 1, Scalar: > 0 }]:
+                    return new(0, EraTW.Next.KojoCore.Value.I64(vm.GetNextRand(args[0].Scalar)), "OK");
+                case "host.firsttime" or "host.once" when args is [{ Kind: 2, Text: not null }, { Kind: 1 }, { Kind: 1 }]:
+                {
+                    long actor = args[2].Scalar == 0 ? vm.TARGET : args[2].Scalar;
+                    if (actor == -1) actor = vm.MASTER;
+                    var token = GlobalStatic.IdentifierDictionary.GetVariableToken("CSTR", null, false);
+                    if (actor < 0 || actor > int.MaxValue || token == null || token.Code != VariableCode.CSTR ||
+                        !token.IsCharacterData || !token.IsString || token.Dimension != 1 || token.IsConst ||
+                        token.IsPrivate || token.IsReference || token.IsForbid || token.IsLocal || token.IsCalc)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    long[] axes = [actor, service == "host.firsttime" ? 0 : 1];
+                    try
+                    {
+                        token.CheckElement(axes);
+                        string before = token.GetStrValue(null, axes);
+                        if (string.IsNullOrEmpty(before)) before = "/";
+                        // STRCOUNT uses a regular expression, not literal Contains.
+                        bool present = EraTW.Next.GEmuera.RegexRuntime.Cache.IsMatch("/" + args[0].Text + "/", before, false);
+                        if (!present && args[1].Scalar == 0)
+                            token.SetValue(before + args[0].Text + "/", axes);
+                        return new(0, EraTW.Next.KojoCore.Value.I64(present ? 0 : 1), "OK");
+                    }
+                    catch (Exception e) when (e is CodeEE or ArgumentException or IndexOutOfRangeException or RegexMatchTimeoutException)
+                    { return new(2, default, "HOST_FAULT"); }
+                }
+                case "host.sound_volume" when args is [{ Kind: 1 }]:
+                    global::GenericUtils.SetSoundVolume(unchecked((int)args[0].Scalar));
+                    return new(0, default, "OK");
+                case "host.stop_bgm" when args.IsEmpty:
+                {
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Bgm);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Bgm, "STOPBGM", 0, null).Cancelled)
+                    {
+                        global::GenericUtils.StopBgm();
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Bgm, "STOPBGM", 0, null);
+                    }
+                    return new(0, default, "OK");
+                }
+                default: return new(1, default, "CAPABILITY_DENIED");
+            }
         }
     }
 
