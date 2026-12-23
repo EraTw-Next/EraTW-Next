@@ -87,9 +87,12 @@ namespace MinorShift.Emuera.GameProc
         private static Host.PackageReader reader;
         private static Host.PackageSession package;
         private static bool installed;
+        internal static InstructionLine BinaryFence { get; private set; }
         internal static Host.PackageIdentity BinaryIdentity => reader?.Identity;
+        internal static byte[] BinaryGrantDigest { get; private set; }
 
-        internal static Func<Host.KojoMount> OpenBinary(string game)
+        internal static Func<Host.KojoMount> OpenBinary(string game,
+            IEnumerable<Host.CompatDispatch.Permit> permits = null)
         {
             string[] f = Wire?.Split(';');
             string mode = Environment.GetEnvironmentVariable("ERATW_N01_ADMISSION");
@@ -103,17 +106,26 @@ namespace MinorShift.Emuera.GameProc
                 File.ReadAllText(Path.Combine(workspace, "native.identity")) != Wire)
                 throw new Host.PackageException("PACK_DIGEST", "selection");
             var identity = new Host.PackageIdentity(length, f[2], f[3], f[4], f[5], f[6], f[7]);
-            string host = Host.NativeN01CheckpointIdentity.HostHash(game);
+            string host = identity.HostAbiAndTablesSha256;
+            var sites = permits?.ToArray() ?? [];
+            if (sites.Except(Host.CompatDispatch.NativeSites()).Any())
+                throw new Host.PackageException("PACK_CAPABILITY", "untrusted compatibility site");
+            var approve = sites.Length == 0 ? null : Host.CompatDispatch.Policy(sites);
             if (mode == "cold")
             {
                 string receipt = Path.Combine(Directory.GetParent(workspace).FullName, "versions", version);
                 if (!OperatingSystem.IsWindows() || File.ReadAllText(receipt) != Wire)
                     throw new Host.PackageException("PACK_DIGEST", "unregistered version");
-                reader = Host.PackageReader.OpenCold(PackPath, identity, host);
+                reader = Host.PackageReader.OpenCold(PackPath, identity, host, Host.CompatDispatch.Authorize,
+                    approveItem: approve);
             }
-            else reader = Host.PackageReader.Import(PackPath, host);
+            else reader = Host.PackageReader.Import(PackPath, host, Host.CompatDispatch.Authorize,
+                approveItem: approve);
             if (reader.Identity != identity) throw new Host.PackageException("PACK_DIGEST", "import identity");
             package = reader.OpenSession();
+            BinaryGrantDigest = Host.CompatDispatch.GrantDigest(package);
+            if (Host.NativeN01CheckpointIdentity.HostHash(game) != host)
+                throw new Host.PackageException("PACK_CAPABILITY", "host grants or CSV");
             var key = package.Title;
             var program = package.Enter(key, out _);
             var route = new Host.KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
@@ -121,13 +133,24 @@ namespace MinorShift.Emuera.GameProc
             {
                 if (!installed || reader?.Identity != identity) throw new Host.PackageException("PACK_ROUTE", "SYSTEM_TITLE");
                 var ports = new BinaryPorts(workspace);
+                var schedules = new List<KeyValuePair<EraTW.Next.KojoCore.Binding, Host.CompatDispatch.Schedule>>();
+                var reads = new List<KeyValuePair<EraTW.Next.KojoCore.Binding, EraTW.Next.KojoCore.IAtomicHost>>();
+                foreach (var grant in package.Grants)
+                {
+                    string name = package.Name(grant);
+                    if (grant.Mode == 5) schedules.Add(new(grant, BinaryOperation(Host.CompatDispatch.Operation(name))));
+                    else if (grant.Mode == 1) reads.Add(new(grant, new BinaryRead(name)));
+                    else throw new Host.PackageException("PACK_CAPABILITY", name);
+                }
                 return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package),
-                    new Host.CompatDispatch([]), ports, [], route, ports.Publish, ports.Rebind);
+                    new Host.CompatDispatch(schedules), ports, reads, route, ports.Publish, ports.Rebind);
             };
         }
 
         internal static void CloseBinary()
         {
+            BinaryGrantDigest = null;
+            BinaryFence = null;
             installed = false;
             package?.Dispose(); package = null;
             reader?.Dispose(); reader = null;
@@ -147,13 +170,14 @@ namespace MinorShift.Emuera.GameProc
             label.ParentLabelLine = label;
             dictionary.AddFilename(source); dictionary.AddLabel(label); dictionary.SortLabels();
             if (dictionary.GetNonEventLabel("SYSTEM_TITLE") != label) throw new Host.PackageException("PACK_ROUTE");
-            var fence = new InstructionLine(pos, GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("WAIT"), null)
+            var fence = new InstructionLine(new ScriptPosition(source, 2), GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("WAIT"), null)
                 { ParentLabelLine = label, Argument = new VoidArgument() };
             addLine(new NullLine(), addLine(fence, label));
             nestCheck(label);
             dictionary.Initialized = true;
             setJumpTo(label);
             if (fence.IsError || !noError || ParserMediator.HasWarning) throw new Host.PackageException("PACK_DECODE", source);
+            BinaryFence = fence;
             installed = true;
             return true;
         }

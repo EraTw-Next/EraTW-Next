@@ -14,6 +14,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private CoreProgram program;
     private bool graphReady = true;
+    private PackageKey? activeRoute;
+    internal PackageSession? StagePackage() => routes.Package?.Stage();
     private readonly ulong session;
     private readonly RouteDispatch routes;
     private readonly CompatDispatch compat;
@@ -22,7 +24,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
     private readonly Func<long> nativeRequest;
     private Execution execution;
     private ulong epoch = 1, lastInvocation, completed;
-    private uint parents, atomicDepth, bridgeDepth;
+    private uint parents, executionParents, atomicDepth, bridgeDepth;
     private bool running, violated;
     private ServiceResult lastResult;
     private uint lastCapability;
@@ -33,6 +35,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
         this.session = session;
         this.program = program;
         this.routes = routes;
+        activeRoute = routes.Package?.Title;
         this.compat = compat;
         this.ports = ports;
         this.nativeRequest = nativeRequest;
@@ -51,14 +54,29 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
     private bool IsOwner => Environment.CurrentManagedThreadId == ownerThread;
     internal uint Depth => execution.Depth;
     internal PendingWait? Waiting => execution.Waiting;
+    internal PendingWait? OwnedWait { get { lock (gate) return parents > executionParents ? null : Waiting; } }
     internal ulong Epoch { get { lock (gate) return epoch; } }
 
-    internal Step Start(in KojoRoute route) => routes.Resolve(route, out var entry)
-        ? Run(entry, null, true, route) : new(3, default, default, default, "CAPABILITY_DENIED");
+    internal Step Start(in KojoRoute route) => Start(route, out _);
+    internal Step Start(in KojoRoute route, out bool service)
+    {
+        service = false;
+        if (!IsOwner) return new(3, default, default, default, "INPUT_STALE");
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (!routes.Prepare(route, out var call)) return new(3, default, default, default, "CAPABILITY_DENIED");
+        if (!call.IsService) return Run(call.Entry, null, true, call.Key, started);
+        // A service invocation is not a return from SYSTEM_TITLE. Its lease
+        // preserves the waiting caller and never goes through Effect/Invoke.
+        service = true;
+        var body = routes.Package!.ReadCompat(call.Key, call.Entry);
+        foreach (var item in body.Items)
+            compat.Dispatch(this, body.Binding.Id, []);
+        return new(2, call.Entry, default, default, "OK");
+    }
     internal Step Continue(NodeRef cursor) => Run(cursor, null, false);
     internal Step Resume(in Answer answer) => Run(default, answer, false);
 
-    private Step Run(NodeRef cursor, Answer? input, bool start, KojoRoute route = default)
+    private Step Run(NodeRef cursor, Answer? input, bool start, PackageKey route = default, long started = 0)
     {
         lock (gate)
         {
@@ -70,23 +88,25 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
             if (!IsOwner || (start ? Depth != 0 : Depth == 0) ||
                 (input is { } answer && Waiting?.Key != answer.Key))
                 return new(3, cursor, default, default, "INPUT_STALE");
+            if (start) executionParents = parents;
             running = true;
             violated = false;
             ++epoch;
         }
         try
         {
-            if (start && routes.Package is { } package && (!graphReady || RouteDispatch.Key(route) != package.Title))
+            if (start && routes.Package is { } package && (!graphReady || route != activeRoute))
             {
-                if (parents != 0) throw new CoreException("CHECKPOINT_MIXED_STACK");
+                // Start requires zero core depth; foreign parents remain tracked for capture.
                 package.ReleaseGraph();
                 graphReady = false;
-                program = package.Enter(RouteDispatch.Key(route), out cursor);
+                program = package.EnterResolved(route, cursor, started);
                 execution = new(program, this, this, epoch);
+                activeRoute = route;
                 graphReady = true;
             }
             var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
-            if (step.State == 2 && routes.Package is { } finished && parents == 0)
+            if (step.State == 2 && routes.Package is { } finished)
             {
                 finished.ReleaseGraph();
                 graphReady = false;
@@ -148,7 +168,12 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
         return result;
     }
 
-    internal void Schedule(uint target, ReadOnlySpan<Value> args) => compat.Dispatch(this, target, args);
+    internal void Schedule(uint target, ReadOnlySpan<Value> args)
+    {
+        // Binary services require a checked route and site, never just an ID.
+        if (routes.Package != null) throw new CoreException("CAPABILITY_DENIED");
+        compat.Dispatch(this, target, args);
+    }
 
     // Leases belong to this session, not to a ThreadStatic. A yielded public ERB
     // retains the parent across thread hops, nested callbacks and scheduler turns.
@@ -197,11 +222,11 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
             var live = Stack(stack.CompatDepth, stack.DynamicOrRef, stack.PendingInput, IsOwner && stack.AtStableWait);
             var decision = new WaitCaptureGuard().CanCapture(live);
             if (!decision.Allowed) throw new CoreException(decision.Code);
-            return new(execution.Capture(stack, [.. randomState]), lastInvocation);
+            return new(execution.Capture(stack, [.. randomState]), lastInvocation, Route: activeRoute);
         }
     }
 
-    internal Action PrepareRestore(KojoCheckpoint saved)
+    internal Action PrepareRestore(KojoCheckpoint saved, PackageSession? stagedPackage = null)
     {
         if (saved.ContinuationKey() is null || saved.LastInvocation == ulong.MaxValue ||
             saved.Core.Wait.Key.Epoch == ulong.MaxValue) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
@@ -213,13 +238,27 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
         }
         ulong expected = Epoch;
         ulong next = checked(Math.Max(expected, saved.Core.Wait.Key.Epoch) + 1);
-        var staged = new Execution(program, this, this, next);
+        var restoredProgram = program;
+        if (routes.Package != null)
+        {
+            if (stagedPackage == null || saved.Route is not { } route || stagedPackage.Identity != routes.Package.Identity)
+                throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+            restoredProgram = stagedPackage.Enter(route, out var root);
+            if (root != saved.Core.Frames[0].Entry) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        }
+        else if (saved.Route != null) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        var staged = new Execution(restoredProgram, this, this, next);
         Step step = staged.Restore(saved.Core, session, next);
         if (step.State != 1) throw new CoreException(step.Code);
         return () =>
         {
             if (!CommitIfCurrent(expected, () =>
             {
+                if (routes.Package is { } live) live.InstallGraph(stagedPackage!);
+                activeRoute = saved.Route;
+                program = restoredProgram;
+                graphReady = true;
+                executionParents = 0;
                 execution = staged;
                 epoch = next;
                 lastInvocation = completed = Math.Max(lastInvocation, saved.LastInvocation);

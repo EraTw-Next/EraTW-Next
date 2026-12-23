@@ -79,7 +79,9 @@ public sealed class PackageIndex
         var page = reader.Pin(root.Page);
         try
         {
-            if (page.Count != root.Count || PackageKey.Read(page.Record(1)) != root.Key) throw new PackageException("PACK_ROUTE");
+            if (page.Count != root.Count || PackageKey.Read(page.Record(1)) != root.Key ||
+                lo < roots.Length && PackageKey.Read(page.Record(page.Count)).CompareTo(roots[lo].Key) >= 0)
+                throw new PackageException("PACK_ROUTE", $"block={root.Page} offset={reader.Offset(root.Page)} event={key}");
             lo = 1; hi = (int)page.Count;
             while (lo <= hi)
             {

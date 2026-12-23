@@ -414,7 +414,7 @@ class _Graph:
         elif tag == 2:
             ref = r.ref()
             self.data_ref(ref, 3)
-            text = self.legacy_text[ref] if ref != (0, 0) else b''
+            text = tuple(records(self.view.block(ref[0])))[ref[1]-1] if ref != (0, 0) else b''
             _need(text == value.encode('utf-8'), 'PACK_CAPABILITY', 'legacy text')
         elif tag == 3:
             _need(type(value) is bool and r.u(1) == value, 'PACK_CAPABILITY')
@@ -440,22 +440,25 @@ class _Graph:
             raise ValueError('PACK_DECODE: legacy tag')
 
     def legacy(self, data, permit):
-        from .binary_pack import routing_table
-        d1 = routing_table()
+        # Runtime reads only the frozen native operation subset, never INPUT_ROOT.
+        from .binary_pack import _NATIVE_SITES
         r = _Cursor(data)
         _need(r.u(1) == 1 and r.u(1) == 0 and r.u(2) == len(permit.items) > 0)
         origins = [r.ref() for _ in permit.items]
         _need(r.u() == permit.binding and r.u() == len(origins), 'PACK_CAPABILITY', 'legacy binding')
         self.binding(permit.binding, (5,), 4)
         for origin, (span, label, expected) in zip(origins, permit.items):
-            op, allowed = d1['op'].get(label, (0, False))
-            _need(allowed and r.u(2) == op and r.ref() == origin, 'PACK_CAPABILITY', 'legacy operation')
+            op = _NATIVE_SITES[label][0]
+            _need(self.bindings[permit.binding].name == label and r.u(2) == op and r.ref() == origin,
+                  'PACK_CAPABILITY', 'legacy operation')
             self.data_ref(origin, 7)
-            path, digest, first, last, occurrence, start, stop = SOURCE.unpack(self.legacy_sources[origin])
+            source = tuple(records(self.view.block(origin[0])))[origin[1]-1]
+            path, digest, first, last, occurrence, start, stop = SOURCE.unpack(source)
             _need((self.symbol(path, 7), digest.hex(), first, last, occurrence, start, stop) ==
                   (permit.path, permit.digest, span.line, span.line, 1, span.start, span.stop),
                   'PACK_CAPABILITY', 'legacy call site')
-            self.legacy_value(r, expected, d1)
+            _need(expected == (0, None), 'PACK_CAPABILITY', 'legacy payload')
+            self.legacy_value(r, expected, None)
         r.done()
 
     def verify(self, compat=()):
@@ -465,7 +468,6 @@ class _Graph:
         _need(len(permits) == len(compat) and {p.binding for p in compat} ==
               {g.id for g in self.grants if g.mode == 5} and
               all(g.permission == 4 for g in self.grants if g.mode == 5), 'PACK_CAPABILITY', 'legacy permits')
-        self.legacy_sources, self.legacy_text = {}, {}
         for n, row in view.blocks.items():
             kind = row[1]
             if kind == 4:
@@ -479,13 +481,9 @@ class _Graph:
                 elif kind == 2:
                     legacy[n, i] = data
                 elif kind == 3:
-                    if compat:
-                        self.legacy_text[n, i] = data
                     _need(not data.startswith(b'\xef\xbb\xbf') and b'\x00' not in data, detail='invalid text')
                     data.decode('utf-8')
                 else:
-                    if compat and kind == 7:
-                        self.legacy_sources[n, i] = data
                     self.catalog_record(kind, data)
             self.counts[n] = i
         _need(len(self.bindings) == len(self.grants), 'PACK_CAPABILITY', 'binding count')
@@ -526,13 +524,20 @@ class _Graph:
         _need(covered.keys() == self.nodes.keys(), detail='unreachable core records')
 
 
-def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, compat=()) -> dict:
+def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, compat=(), native=False) -> dict:
     """Full import. Caller can independently pin the CSV set; bindings always require grants."""
     view = PackageView.__new__(PackageView)
     view._open(BytesIO(data))
     grants = tuple(sorted(grants, key=lambda b: b.id))
-    if tables is not None:
+    from .binary_pack import native_policy, native_profile
+    compat = tuple(compat)
+    if native:
+        _need(tables is not None and not grants and not compat, 'PACK_CAPABILITY', 'native authority')
+        grants, compat = native_profile(tables, view.abi)
+    elif tables is not None:
         _need(view.abi == host_digest(tables, grants), 'PACK_CAPABILITY', 'ABI/tables mismatch')
+    if compat or any(b.mode == 5 for b in grants):
+        _need(native_policy(b.name for b in grants) == (grants, compat), 'PACK_CAPABILITY', 'untrusted site')
     graph = _Graph(view, grants)
     try:
         graph.verify(tuple(compat))

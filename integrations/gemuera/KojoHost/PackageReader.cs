@@ -29,7 +29,7 @@ public sealed class PackageReader : IDisposable
     private readonly Dictionary<uint, BlockLease.Page> cache = new();
     private readonly object gate = new();
     private readonly int capacity;
-    private long clock;
+    private readonly LinkedList<BlockLease.Page> idle = new();
     private bool disposed;
     private byte[] descriptors = [], dependencies = [];
     internal readonly List<uint> Boot = [], Catalog = [];
@@ -45,6 +45,7 @@ public sealed class PackageReader : IDisposable
     public event Action<uint,long,int>? ReadObserved;
     public string FileName => file.Name;
     internal Func<Binding, string, Signature, bool>? Authorize { get; private set; }
+    internal Func<Binding, string, LegacyItem, bool>? ApproveItem { get; private set; }
     private static uint U(ReadOnlySpan<byte> x) => BinaryPrimitives.ReadUInt32LittleEndian(x);
     private static ushort H(ReadOnlySpan<byte> x) => BinaryPrimitives.ReadUInt16LittleEndian(x);
     private static ulong L(ReadOnlySpan<byte> x) => BinaryPrimitives.ReadUInt64LittleEndian(x);
@@ -65,22 +66,24 @@ public sealed class PackageReader : IDisposable
     // No grants are inferred from the file. Without an authority only a program
     // with no host bindings is admissible. The launcher also pins the ABI digest.
     public static PackageReader Import(string path, string? trustedHostSha256 = null,
-        Func<Binding, string, Signature, bool>? authorize = null, int cacheBytes = 8 << 20) =>
-        Open(path, null, trustedHostSha256, authorize, cacheBytes);
+        Func<Binding, string, Signature, bool>? authorize = null, int cacheBytes = 8 << 20,
+        Func<Binding, string, LegacyItem, bool>? approveItem = null) =>
+        Open(path, null, trustedHostSha256, authorize, cacheBytes, approveItem);
 
     // Only a previously admitted version from the host's private store may use this path.
     internal static PackageReader OpenCold(string path, PackageIdentity trusted, string host,
-        Func<Binding, string, Signature, bool>? authorize = null, int cacheBytes = 8 << 20) =>
-        Open(path, trusted, host, authorize, cacheBytes);
+        Func<Binding, string, Signature, bool>? authorize = null, int cacheBytes = 8 << 20,
+        Func<Binding, string, LegacyItem, bool>? approveItem = null) =>
+        Open(path, trusted, host, authorize, cacheBytes, approveItem);
 
     private static PackageReader Open(string path, PackageIdentity? prior, string? host,
-        Func<Binding, string, Signature, bool>? authorize, int capacity)
+        Func<Binding, string, Signature, bool>? authorize, int capacity, Func<Binding, string, LegacyItem, bool>? approveItem)
     {
         PackageReader? r = null;
         try
         {
             Check(capacity >= 0, "PACK_BOUNDS");
-            r = new(path, capacity) { Authorize = authorize };
+            r = new(path, capacity) { Authorize = authorize, ApproveItem = approveItem };
             r.Directory(prior, host);
             if (prior == null)
             {
@@ -280,7 +283,7 @@ public sealed class PackageReader : IDisposable
                 cache.Add(id, page);
                 CachedBytes += page.Bytes.Length;
             }
-            page.Touch = ++clock;
+            if (page.Idle.List != null) idle.Remove(page.Idle);
             if (page.Pins++ == 0) ++PinnedPages;
             Evict(capacity);
             return page;
@@ -290,18 +293,16 @@ public sealed class PackageReader : IDisposable
     {
         lock (gate)
         {
-            if (--page.Pins == 0) --PinnedPages;
+            if (--page.Pins == 0) { --PinnedPages; idle.AddLast(page.Idle); }
             Evict(disposed ? 0 : capacity);
         }
     }
     private void Evict(long limit)
     {
-        while (CachedBytes > limit)
+        while (CachedBytes > limit && idle.First is { } node)
         {
-            BlockLease.Page? victim = null;
-            foreach (var page in cache.Values)
-                if (page.Pins == 0 && (victim == null || page.Touch < victim.Touch)) victim = page;
-            if (victim == null) return;
+            var victim = node.Value;
+            idle.RemoveFirst();
             cache.Remove(victim.Id);
             CachedBytes -= victim.Bytes.Length;
             ++Evictions;

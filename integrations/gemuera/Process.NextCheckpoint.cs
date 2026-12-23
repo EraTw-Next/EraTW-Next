@@ -70,7 +70,11 @@ internal sealed partial class Process
         if (mount.Entry is { } entry) NextRunKojo(entry);
     }
 
-    internal Core.Step NextRunKojo(in KojoRoute route) => NextDispatchKojo(NextKojo!.Start(route));
+    internal Core.Step NextRunKojo(in KojoRoute route)
+    {
+        var step = NextKojo!.Start(route, out bool service);
+        return service ? step : NextDispatchKojo(step);
+    }
 
     private Core.Step NextDispatchKojo(Core.Step step)
     {
@@ -92,18 +96,26 @@ internal sealed partial class Process
 
     // The old scheduler owns its own request during a public ERB. Never convert
     // such a submission into an answer for the suspended parent.
+    internal Core.PendingWait? NextOwnedWait(long request) => request >= 0 && request == nextCoreRequest &&
+        NextKojo is { } owner ? owner.OwnedWait : null;
+
     internal Core.Step NextResumeKojo(long request, in Core.Answer answer)
     {
         if (!NextBridge.IsOwnerThread || request < 0 || request != nextCoreRequest ||
-            !console.NextAccepts(request) || NextKojo?.Waiting?.Key != answer.Key)
+            !console.NextAccepts(request) || NextOwnedWait(request)?.Key != answer.Key)
             return new(3, default, default, default, "INPUT_STALE");
+        if (answer.Cause != 2 && NextBridge.Expired(answer.Key))
+        {
+            NextDispatchKojo(NextKojo!.Resume(new(answer.Key, 0, default, 2)));
+            return new(3, default, default, default, "INPUT_STALE");
+        }
         var step = NextKojo!.Resume(answer);
         return step.Code == "INPUT_STALE" ? step : NextDispatchKojo(step);
     }
 
     internal bool NextKojoInput(long request, string text)
     {
-        if (request != nextCoreRequest || NextKojo?.Waiting is not { } wait) return false;
+        if (NextOwnedWait(request) is not { } wait) return ErbLoader.BinarySelected && state.NextBinaryRoot();
         uint option = 0;
         Core.Value value = default;
         switch (wait.Kind)
@@ -143,7 +155,8 @@ internal sealed partial class Process
         bool atWait = console.IsWaitingInput;
         // Do not lose a native caller merely because it has no CalledFunction.
         // Only a request installed for this core wait can be a pure core root.
-        if (depth == 0 && (state?.CurrentLine is not null || (atWait &&
+        if (core && atWait && console.NextAccepts(nextCoreRequest) && state?.NextBinaryRoot() == true) depth = 0;
+        else if (depth == 0 && (state?.CurrentLine is not null || (atWait &&
             (!core || nextCoreRequest < 0 || !console.NextAccepts(nextCoreRequest))))) depth = 1;
         var decision = WaitCapture.Check(NextKojo, depth, unknown, dynamic, pending, atWait, out stack);
         if (!decision.Allowed) return decision;
@@ -166,8 +179,9 @@ internal sealed partial class Process
         KojoCheckpoint? kojo = null;
         if (NextKojo is { Depth: > 0 } owner)
         {
-            if (execution.Stack.Frames.Length != 0 || execution.Stack.Line is not null) return null;
-            kojo = owner.Capture(stack, NativeRandomCheckpoint.Capture(vEvaluator.Rand).State);
+            if (!state.NextBinaryRoot() && execution.Stack is not { Frames.Length: 0, Line: null }) return null;
+            if (owner.Waiting is not { } wait || NextBridge.CaptureTime(wait.Key) is not { } clock) return null;
+            kojo = owner.Capture(stack, NativeRandomCheckpoint.Capture(vEvaluator.Rand).State) with { Clock = clock };
         }
         return new(execution, NativeBuiltinWorld.Capture(vEvaluator.VariableData, vEvaluator.Rand), menu,
             ModHost.CaptureWait(), kojo);
@@ -175,7 +189,7 @@ internal sealed partial class Process
 
     // The caller must prepare the display, retire the old input mailbox, then
     // commit and install the returned request at the same VM-owner safe point.
-    internal NativeVmCheckpoint.Prepared? NextPrepareVmCheckpoint(NativeVmCheckpoint saved)
+    internal NativeVmCheckpoint.Prepared? NextPrepareVmCheckpoint(NativeVmCheckpoint saved, PackageSession? stagedPackage)
     {
         if (!NextSupportsCheckpoint() || !console.IsWaitingInput ||
             saved.Execution.Restore(console, labelDic) is not { } execution) return null;
@@ -192,10 +206,18 @@ internal sealed partial class Process
         Action? installCore = null;
         if (saved.Kojo is { } kojo)
         {
-            if (NextKojo is null || saved.Execution.Stack is not { Frames.Length: 0, Line: null } ||
+            bool validRoot = ErbLoader.BinaryFence != null ? execution.State.NextBinaryRoot() :
+                saved.Execution.Stack is { Frames.Length: 0, Line: null };
+            if (NextKojo is null || !validRoot || kojo.Clock is not { } time ||
                 kojo.ContinuationKey() is null || kojo.Core.RandomState.IsDefault ||
+                !WaitClock.Valid(time, kojo.Core.Wait, Environment.TickCount64) ||
+                saved.Execution.Wait.Timelimit > 0 || saved.Execution.Wait.Type != (kojo.Core.Wait.Kind switch
+                {
+                    1 => InputType.EnterKey, 2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
+                    _ => throw new Core.CoreException("CHECKPOINT_UNKNOWN_FRAME")
+                }) ||
                 !kojo.Core.RandomState.AsSpan().SequenceEqual(NativeRandomCheckpoint.Capture(world.Random).State)) return null;
-            installCore = NextKojo.PrepareRestore(kojo);
+            installCore = NextKojo.PrepareRestore(kojo, stagedPackage);
         }
         else if (NextKojo is { Depth: > 0 }) return null;
         return new(execution.Request, () =>
@@ -221,6 +243,7 @@ internal sealed partial class Process
             if (exm is not null) PluginManager.GetInstance().SetParent(this, state, exm);
             restoreMods();
             installCore?.Invoke();
+            if (saved.Kojo?.Clock is { } time) NextBridge.RestoreTime(time);
         });
     }
 }

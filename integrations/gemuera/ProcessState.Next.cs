@@ -32,6 +32,19 @@ internal sealed partial class ProcessState
         return (depth, unknown, dynamic);
     }
 
+    // The sole host-owned bootstrap WAIT is not a compat caller. Preserve the
+    // complete frame in the checkpoint and recheck object identity on restore.
+    internal bool NextBinaryRoot()
+    {
+        if (ErbLoader.BinaryFence is not { } fence || !ReferenceEquals(currentLine, fence) ||
+            functionList.Count != 1 || contextStack.Count != 1 || currentMin != 0 || isClone) return false;
+        var label = fence.ParentLabelLine;
+        var call = functionList[0];
+        return label != null && ReferenceEquals(contextStack.Peek().Function, label) &&
+            ReferenceEquals(call.TopLabel, label) && ReferenceEquals(call.CurrentLabel, label) &&
+            call.CaptureNextCall() is { Return: null, IsEvent: false, IsJump: false, VariadicCount: 0 };
+    }
+
     internal NextStack? CaptureNextStack()
     {
         // These transient states or reference-backed variables need a separate binding.

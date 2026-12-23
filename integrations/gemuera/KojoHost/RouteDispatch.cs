@@ -27,15 +27,63 @@ internal sealed class RouteDispatch
                 throw new CoreException("PACK_ROUTE");
     }
 
+    // Sessions staged from the same open reader share immutable route targets,
+    // never a body, page lease, arguments or continuation. Bounded by index lifetime.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PackageIndex, Call[]> boundRoutes = new();
+    private readonly Call[]? slots;
     internal PackageSession? Package { get; }
-    internal RouteDispatch(PackageSession package) => Package = package;
+    internal RouteDispatch(PackageSession package)
+    {
+        Package = package;
+        slots = boundRoutes.GetValue(package.Index, static _ => new Call[64]);
+    }
     internal static PackageKey Key(in KojoRoute key) =>
         new(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
 
+    internal readonly record struct Call(PackageKey Key, NodeRef Entry, bool IsService);
+
+    internal bool Prepare(in KojoRoute key, out Call call)
+    {
+        var probe = new RouteCounters.Probe(true);
+        var bound = Key(key);
+        bool reused = false;
+        bool found;
+        if (slots != null)
+        {
+            lock (slots)
+            {
+                int home = bound.GetHashCode() & (slots.Length - 1);
+                int index = home;
+                do
+                {
+                    if (slots[index].Entry.Block == 0) break;
+                    if (slots[index].Key == bound) { reused = true; break; }
+                    index = (index + 1) % slots.Length;
+                } while (index != home);
+                if (reused) { call = slots[index]; found = true; }
+                else
+                {
+                    found = Package!.Index.Resolve(bound, out var entry);
+                    call = found ? new(bound, entry, Package.IsCompat(entry)) : default;
+                    if (found) slots[index] = call;
+                }
+            }
+        }
+        else
+        {
+            found = entries.TryGetValue(key, out var entry);
+            call = new(bound, entry, false);
+            reused = found;
+        }
+        if (found) probe.Prepared(reused);
+        probe.Route(found);
+        return found;
+    }
+
     internal bool Resolve(in KojoRoute key, out NodeRef entry)
     {
-        bool hit = Package is { } package ? package.Index.Resolve(Key(key), out entry) : entries.TryGetValue(key, out entry);
-        if (hit) RouteCounters.RecordHit(); else RouteCounters.RecordMiss();
-        return hit;
+        bool found = Prepare(key, out var call);
+        entry = call.Entry;
+        return found;
     }
 }

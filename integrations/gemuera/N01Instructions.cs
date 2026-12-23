@@ -15,6 +15,45 @@ namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
+    // Name-to-endpoint selection happens once on the VM owner. NativeRegion
+    // checks shape, bounds, locality and reference flags on every live read.
+    private sealed class BinaryRead(string bank) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (args.Length != (bank == "TALENT" ? 2 : 1) || args[0].Kind != 1 ||
+                args.Length == 2 && args[1].Kind != 1) return new(1, default, "CAPABILITY_DENIED");
+            var value = args.Length == 2
+                ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
+                : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
+            return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
+    private static EraTW.Next.GEmuera.CompatDispatch.Schedule BinaryOperation(ushort operation) => (args, parent) =>
+    {
+        using (parent)
+        {
+            if (!args.IsEmpty) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            switch (operation)
+            {
+                case 36:
+                    GlobalStatic.VEvaluator.RESULT = GlobalStatic.Console.Redraw == GameView.ConsoleRedraw.None ? 0L : 1L;
+                    break;
+                case 89:
+                    GlobalStatic.VEvaluator.RESULT = DateTime.Now.Ticks / TimeSpan.TicksPerMillisecond;
+                    break;
+                case 179:
+                    bool hooks = EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Effect);
+                    if (hooks && EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND").Cancelled) break;
+                    global::GenericUtils.StopSounds();
+                    if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND");
+                    break;
+                default: throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            }
+        }
+    };
+
     private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts
     {
         private bool admitted;

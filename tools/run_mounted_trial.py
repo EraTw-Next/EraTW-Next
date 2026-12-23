@@ -109,14 +109,13 @@ def register_candidate(bundle: Path, game: Path, pack: Path) -> dict:
     """Stage data only, into a fresh mount. Never replace an existing release or engine."""
     import tempfile
     from tools.n01 import launch
-    from tools.n01.binary_verify import verify_package
     bundle, game, pack = map(launch._local, (bundle, game, pack))
     if (bundle / 'mount').exists() or bundle.is_relative_to(game) or game.is_relative_to(bundle) or pack.is_relative_to(bundle):
         raise ValueError('Expected a separate bundle with no existing mount')
     tables = launch._csv(game)
     with launch._stable_pack(pack):
         raw = launch._read(pack, limit=171_000_000)
-        identity = verify_package(raw, tables=(('CSV/' + name, hashlib.sha256(data).digest()) for name, data in tables.items()))
+        identity = launch.verify_native(raw, tables)
     bundle.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=bundle) as tmp:
         stage = Path(tmp) / 'mount'

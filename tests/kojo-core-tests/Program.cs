@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using EraTW.Next.KojoCore;
+using EraTW.Next.GEmuera;
 
 internal delegate ServiceResult TestService(uint id, ReadOnlySpan<Value> args, ulong invocation);
 internal sealed class TestHost : IAtomicHost, ICorePorts
@@ -150,6 +151,7 @@ internal static class Program
         var host = new TestHost { Service = (id, args, token) => id == 1 && args[0].Scalar == 9 && token == 1
             ? new(0, default, "OK") : throw new InvalidOperationException("effect order") };
         var vm = new Execution(Build(), host, host);
+        ExerciseOwner(Build(), wait);
         var held = vm.Advance(3, Root);
         Assert(held.State == 1 && vm.Depth == 3 && host.Invocations == 1 && host.Draws == 1, "wait depth/effects");
         var stack = new StackState(3, 0, 0, false, false, false, true);
@@ -177,6 +179,64 @@ internal static class Program
         var expired = vm.Resume(new(held.Key, 0, default, 2));
         Assert(expired.Result == Value.I64(-1) && host.Accepted[^1].Value == Value.I64(-1) &&
             vm.Resume(old).Code == "INPUT_STALE", "expiry consumed twice");
+    }
+
+    private static void ExerciseOwner(CoreProgram image, Interact node)
+    {
+        var route = new KojoRoute(1, uint.MaxValue, 0, 2, 3, 0);
+        var host = new TestHost { Service = (_, _, _) => new(0, default, "OK") };
+        CompatDispatch.Continuation? parent = null;
+        var grant = new Binding(2, 2, 1, 5, 1, 4);
+        var site = new LegacySite(new("system", uint.MaxValue, "", "service", "clock", ""),
+            grant.Id, 0, 1, "clock.erb", new string('a', 64), 2, 7, 21);
+        var item = new LegacyItem(89, new(3, 1), new(0), site);
+        var approve = CompatDispatch.Policy([new(site, 89)]);
+        Assert(CompatDispatch.Authorize(grant, "get-millisecond", new(1, [], 0)) &&
+            approve(grant, "get-millisecond", item) &&
+            !approve(grant, "get-millisecond", item with { Site = site with { Line = 3 } }) &&
+            !approve(grant, "get-millisecond", item with { Operation = 56 }) &&
+            !approve(grant, "get-millisecond", item with { Payload = new(1, 9) }), "service widened");
+        var compat = new CompatDispatch([new(grant, (_, lease) => parent = lease)]);
+        KojoSession New(ulong id) => new(id, image, new RouteDispatch([new(route, Root)]), compat,
+            host, [new(new(1, 1, 3, 4, 1, 4), host)], () => 71);
+        var owner = New(21);
+        var held = owner.Start(route);
+        var current = owner.Waiting!;
+        var stack = owner.Stack(0, false, false, true);
+        Assert(stack == new StackState(3, 0, 0, false, false, false, true), "host depth");
+        var clock = new WaitClock();
+        var stamp = new WaitStamp(Guid.NewGuid(), 1, 2, 71, 1);
+        clock.Bind(stamp, 10, null, current);
+        Assert(clock.RefreshRevision(stamp, 4) == 4 && clock.RefreshRevision(stamp, 5) == 5 &&
+            clock.Tick(stamp, 40) == default && owner.Waiting?.Key == held.Key, "paint changed input");
+        stamp = stamp with { Revision = 2 };
+        clock.Bind(stamp, 50, null, current);
+        var saved = owner.Capture(stack, [12, 9]) with { Clock = clock.Capture(held.Key, 50) };
+        Assert(saved.Clock?.Remaining == 60 && clock.Due(stamp, 110) == held.Key, "renewed deadline");
+        var epoch = owner.Epoch;
+        owner.Schedule(grant.Id, []);
+        Assert(parent!.ParentRequest == held.Key && parent.NativeParentRequest == 71, "lost parent");
+        Rejected(() => owner.Capture(stack, []), "CHECKPOINT_MIXED_STACK");
+        Task.Run(() => { Assert(WaitCapture.Check(owner, 1, true, true, true, true, out _).Code ==
+            "CHECKPOINT_MIXED_STACK", "cross-thread parent"); parent.Dispose(); }).GetAwaiter().GetResult();
+        Assert(!owner.CommitIfCurrent(epoch, () => throw new Exception("stale slot write")) &&
+            owner.Waiting!.Key == held.Key, "epoch or session lost");
+        var callback = New(22);
+        callback.Schedule(grant.Id, []);
+        Assert(callback.Start(route).State == 1 && WaitCapture.Check(callback, 1, false, false, false, true, out _).Code ==
+            "CHECKPOINT_MIXED_STACK", "callback lost foreign continuation");
+        parent.Dispose();
+        var cold = New(23);
+        cold.PrepareRestore(saved)();
+        var restored = cold.Waiting!;
+        clock.Clear();
+        clock.Restore(saved.Clock!, 500);
+        clock.Bind(stamp, 500, null, restored);
+        Assert(clock.Tick(stamp, 559) == default && clock.Tick(stamp, 560) == restored.Key &&
+            cold.Resume(new(held.Key, 4, default, 1)).Code == "INPUT_STALE" &&
+            cold.Resume(new(restored.Key, node.Options[0].Id, default, 1)).Result == Value.I64(9) &&
+            host.Draws == 2 && host.Accepted.Count == 1, "restore replay or wrong wait");
+        Console.WriteLine("KojoSession: mixed parents, epoch, restore and dual clock passed");
     }
 
     private static int Main(string[] args)

@@ -255,9 +255,18 @@ def _receipt(text: str) -> dict:
     return result
 
 
-def _host_digest(files: dict[str, bytes]) -> str:
-    from tools.n01.binary_pack import host_digest
-    return host_digest(('CSV/' + name, sha256(data).digest()) for name, data in files.items()).hex()
+def _native_tables(files):
+    return tuple(('CSV/' + name, sha256(data).digest()) for name, data in files.items())
+
+
+def verify_native(raw, files):
+    from tools.n01.binary_verify import verify_package
+    return verify_package(raw, tables=_native_tables(files), native=True)
+
+
+def _check_native_profile(files, identity):
+    from tools.n01.binary_pack import native_profile
+    native_profile(_native_tables(files), bytes.fromhex(identity['hostAbiAndTablesSha256']))
 
 
 def _version(pack: Path, store: Path) -> Path:
@@ -291,18 +300,15 @@ def _stable_pack(pack: Path):
 
 def _binary_selection(pack: Path, store: Path, files: dict[str, bytes]):
     version = _version(pack, store)
-    abi = _host_digest(files)
     cold = os.name == 'nt' and version.is_file()
     if cold:
         identity = _receipt(_read(version, limit=1024).decode('ascii'))
+        _check_native_profile(files, identity)
     else:
-        from tools.n01.binary_verify import verify_package
         try:
-            identity = verify_package(_read(pack, limit=171_000_000))
+            identity = verify_native(_read(pack, limit=171_000_000), files)
         except ValueError as error:
             raise ValueError(f'{error} file={pack} phase=preflight') from error
-    if identity['hostAbiAndTablesSha256'] != abi:
-        raise ValueError(f'PACK_CAPABILITY file={pack} ABI/CSV mismatch')
     if identity['fileBytes'] != pack.stat().st_size:
         raise ValueError(f'PACK_BOUNDS file={pack} changed size')
     return identity, version, cold
@@ -315,8 +321,9 @@ def _check_snapshot(root: Path, digest: str, identity: str, *, kojo_pair: bool =
             raise ValueError('PACK_VERSION ambiguous snapshot')
         fields = _receipt(_read(receipt, limit=1024).decode('ascii'))
         files = _tables(root / 'CSV')
+        _check_native_profile(files, fields)
         if (kojo_pair or fields['packageSha256'] != digest or any(_local(root / 'ERB').iterdir())
-                or _host_digest(files) != fields['hostAbiAndTablesSha256'] or _identity(digest, files) != identity):
+                or _identity(digest, files) != identity):
             raise ValueError('PACK_DIGEST changed ETWKJ001 snapshot')
         return
     path = root.parent / 'native.json'

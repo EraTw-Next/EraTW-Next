@@ -16,8 +16,17 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../packages/kojo-core/EraTW.Next.KojoCore.csproj" />
+    <ReaderSources Include="../../integrations/gemuera/KojoHost/PackageReader.cs;../../integrations/gemuera/KojoHost/PackageIndex.cs;../../integrations/gemuera/KojoHost/BlockLease.cs;../../integrations/gemuera/KojoHost/PackageSession.cs" />
+    <Compile Include="@(ReaderSources)" />
+    <Compile Include="../../integrations/gemuera/KojoHost/KojoSession.cs;../../integrations/gemuera/KojoHost/RouteDispatch.cs;../../integrations/gemuera/KojoHost/RouteCounters.cs;../../integrations/gemuera/KojoHost/WaitCapture.cs;../../integrations/gemuera/KojoHost/WaitClock.cs;../../integrations/gemuera/N01Compat/CompatDispatch.cs" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <!-- The pytest reader probe deliberately does not include the host or dispatch code. -->
+  <Target Name="CheckReaderIsolation" BeforeTargets="CoreCompile" Condition="'$(CheckReaderIsolation)' == 'true'">
+    <Csc Sources="@(ReaderSources)" References="@(ReferencePath)" TargetType="Library" NoStandardLib="true"
+         OutputAssembly="$(IntermediateOutputPath)StandaloneReader.dll" LangVersion="$(LangVersion)" />
+    <Message Importance="High" Text="Standalone Reader: four sources compiled without host" />
+  </Target>
   <!-- Run the assertion executable, not test discovery. Exec propagates every nonzero exit. -->
   <Target Name="VSTest" DependsOnTargets="Build">
     <Exec Command="&quot;$(ProbeHost)&quot; &quot;$(TargetPath)&quot;" StandardOutputImportance="High" />

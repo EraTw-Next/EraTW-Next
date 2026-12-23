@@ -259,7 +259,7 @@ public partial class EmueraThread
                 !NextCheckCapture(process, automatic: true)) return false;
             frame = live;
             epoch = process.NextKojo?.Epoch ?? 0;
-            if (nextLocalCheckpointProfile is { } profile && profile.N01 &&
+            if (nextLocalCheckpointProfile is { } profile && profile.N01 && process.NextOwnedWait(id) == null &&
                 (n01Day = NextN01AutomaticDay(process, console, id)) is null) return false;
             saved = NextCaptureTextCheckpoint(process, console);
             if (saved is null) return false;
@@ -364,14 +364,16 @@ public partial class EmueraThread
         ulong epoch = process.NextKojo?.Epoch ?? 0;
         lock (inputGate)
             if (!process.NextCheckpointDecision(pendingInput is not null).Allowed) return false;
+        using var stagedPackage = checkpoint.Vm.Kojo != null ? process.NextKojo?.StagePackage() : null;
         NativeVmCheckpoint.Prepared? vm;
         Action? screen;
         try
         {
-            vm = process.NextPrepareVmCheckpoint(checkpoint.Vm);
+            vm = process.NextPrepareVmCheckpoint(checkpoint.Vm, stagedPackage);
             screen = vm is null ? null : console.NextPrepareTextScreen(checkpoint.Screen);
         }
         catch (InvalidDataException) { return false; }
+        catch (PackageException error) { Godot.GD.PushWarning(error.Message); return false; }
         catch (EraTW.Next.KojoCore.CoreException) { return false; }
         if (vm is null || screen is null) return false;
         if (!NextCommitCheckpoint(process, console, live, epoch, () =>

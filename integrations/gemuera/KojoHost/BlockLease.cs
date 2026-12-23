@@ -14,10 +14,11 @@ public sealed class BlockLease : IDisposable
         internal readonly byte[] Bytes = data;
         internal uint Count;
         internal int Pins;
-        internal long Touch;
+        internal System.Collections.Generic.LinkedListNode<Page> Idle = null!;
 
         internal void Validate()
         {
+            Idle = new(this);
             if (Kind == 4)
             {
                 if ((Bytes.Length % 32) != 0) throw new PackageException("PACK_ROUTE");

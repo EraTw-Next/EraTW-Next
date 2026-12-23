@@ -279,7 +279,10 @@ def _preflight(build: Build):
 
 def _pack(build: Build, *, routes=(), grants=()) -> bytes:
     ordered, _, origins, _, _ = _preflight(build)
-    grants = tuple(sorted(grants, key=lambda b: b.id)) or read_requirements(ordered)
+    supplied = tuple(sorted(grants, key=lambda b: b.id))
+    grants = read_requirements(ordered)
+    if supplied and supplied != grants:
+        raise ValueError('PACK_CAPABILITY: expected exact native read descriptors')
     data = encode_build(build, ordered, origins, routes=routes, grants=grants)
     verify_package(data, tables=runtime_tables(build), grants=grants)
     return data
@@ -446,8 +449,13 @@ def _full_build(root, output, method_source, *, grants=(), compat=()):
     if first:
         print(f'W1 first diagnostic: {first}', file=sys.stderr)
     inventory = full_inventory(root, build, profile, rows, gaps, events, report)
-    compat = tuple(compat)
+    from .binary_pack import native_sites
+    eligible = native_sites(inventory, routes)
+    if compat and tuple(compat) != eligible:
+        raise ValueError('PACK_CAPABILITY: requested site not proven by original linked source')
+    compat = eligible
     data, stats, bindings = full_layout(inventory, routes, grants=grants, compat=compat)
+    stats['authorizedCompatSites'] = [s.route for s in compat]
     stats.update(firstDiagnostic=first, syntax=report['syntax_validation'],
                  excludedIntervals=len(gaps), d6Events=len(events), sourceFiles=len(inventory.manifest),
                  w1Intervals=sum(not fid.startswith('D6:') for items in gaps.values() for _, fid, _ in items),

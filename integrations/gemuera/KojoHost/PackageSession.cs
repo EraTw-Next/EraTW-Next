@@ -12,6 +12,17 @@ using static EraTW.Next.GEmuera.PackageReader;
 
 namespace EraTW.Next.GEmuera;
 
+// Values are data only. The host's static schema, not a field spelling or a
+// D1 ordinal, determines which fully validated items may reach the scheduler.
+public sealed record LegacyValue(byte Tag, long Number = 0, string? Text = null,
+    ImmutableArray<LegacyValue> Values = default, ImmutableArray<string> Fields = default);
+public readonly record struct LegacyRoute(string Domain, uint ActorNo, string Author, string EventClass,
+    string EventKey, string Variant);
+public readonly record struct LegacySite(LegacyRoute Route, uint Binding, int Index, int Count,
+    string Path, string Digest, uint Line, ulong Start, ulong Stop);
+public sealed record LegacyItem(ushort Operation, DataRef Source, LegacyValue Payload, LegacySite Site);
+public sealed record LegacyEntry(Binding Binding, ImmutableArray<LegacyItem> Items);
+
 // The W2 verifier takes an immutable graph. Build only a routed entry's static
 // closure at run time, and hold its pages until the last frame has returned.
 public sealed class PackageSession : IDisposable
@@ -31,6 +42,9 @@ public sealed class PackageSession : IDisposable
     public PackageIdentity Identity => reader.Identity;
     public long FirstEntryTicks { get; private set; }
     public PackageIndex Index => reader.Index;
+    internal IReadOnlyList<Binding> Grants => bindings;
+    internal string Name(Binding binding) => Symbol(binding.NameId, 6);
+    internal bool IsCompat(NodeRef target) => reader.Kind(target.Block) == 2;
     internal PackageSession(PackageReader reader)
     {
         this.reader = reader;
@@ -68,6 +82,8 @@ public sealed class PackageSession : IDisposable
                     string name = Symbol(b.NameId, 6);
                     Check((b.Mode != 3 || (reader.Caps & 16) != 0) &&
                         reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) == true, "PACK_CAPABILITY");
+                    if (b.Mode == 5) Check(b is { Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
+                        (reader.Caps & 2) != 0 && reader.ApproveItem != null, "PACK_CAPABILITY");
                     bindings.Add(b);
                 }
                 r.End();
@@ -94,7 +110,7 @@ public sealed class PackageSession : IDisposable
         Check(!args.Contains((byte)0));
         return new(id, args, TypeOf(name[(split + 3)..]));
     }
-    private void Source(ReadOnlySpan<byte> data)
+    private (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop) Source(ReadOnlySpan<byte> data)
     {
         var r = new Cursor(data, this);
         string path = Symbol(r.U(), 7);
@@ -107,13 +123,14 @@ public sealed class PackageSession : IDisposable
         Check(!path.Contains('\\') && !path.Contains(':') && path.Split('/').All(p => p is not ("" or "." or "..")) &&
             digest.ContainsAnyExcept((byte)0) && (paths.TryAdd(path, hex) || paths[path] == hex) &&
             first != 0 && first <= last && occurrence != 0 && start < end);
+        return (path, hex, first, last, occurrence, start, end);
     }
     private void Route(PackageKey key, NodeRef target)
     {
         Symbol(key.Domain, 1); Symbol(key.EventClass, 3); Symbol(key.EventKey, 4);
         if (key.Author != 0) Symbol(key.Author, 2);
         if (key.Variant != 0) Symbol(key.Variant, 5);
-        Check(target.Node != 0 && reader.Kind(target.Block) == 1, "PACK_ROUTE");
+        Check(target.Node != 0 && (reader.Kind(target.Block) == 1 || key != Title && IsCompat(target)), "PACK_ROUTE");
     }
     private BlockLease Hold(uint id)
     {
@@ -149,20 +166,83 @@ public sealed class PackageSession : IDisposable
             }
         }
         var roots = new HashSet<NodeRef>();
-        reader.Index.Walk((key, target) => { Route(key, target); roots.Add(target); });
+        var services = new Dictionary<NodeRef, PackageKey>();
+        var admitted = new HashSet<uint>();
+        reader.Index.Walk((key, target) =>
+        {
+            Route(key, target);
+            if (IsCompat(target)) Check(services.TryAdd(target, key), "PACK_CAPABILITY");
+            else roots.Add(target);
+        });
         Check(Index.Resolve(Title, out var entry) && reader.Boot.Contains(entry.Block), "PACK_ROUTE");
         for (uint id = 1; id <= reader.Blocks; ++id)
         {
             ushort kind = reader.Kind(id);
-            if (kind == 2) throw new PackageException("PACK_CAPABILITY", $"block={id} no approved compatibility schema");
+            if (kind == 2)
+            {
+                using var legacy = reader.Acquire(id);
+                for (uint n = 1; n <= legacy.Count; ++n)
+                {
+                    var target = new NodeRef(id, n);
+                    Check(services.TryGetValue(target, out var route), "PACK_CAPABILITY");
+                    admitted.Add(DecodeCompat(route, target, legacy.Record(n)).Binding.Id);
+                    services.Remove(target);
+                }
+                continue;
+            }
             if (kind is not (1 or 3)) continue;
             using var page = reader.Acquire(id);
             for (uint n = 1; n <= page.Count; ++n)
                 if (kind == 3) String(page.Record(n)); else pending.Enqueue(new(id, n));
         }
+        Check(services.Count == 0 && bindings.All(b => b.Mode != 5 || admitted.Contains(b.Id)), "PACK_CAPABILITY");
         _ = Graph(roots);
         return Hex(manifest.GetHashAndReset());
     }
+    private LegacyEntry DecodeCompat(PackageKey key, NodeRef target, ReadOnlySpan<byte> bytes)
+    {
+        location = "";
+        try
+        {
+            var cursor = new Cursor(bytes, this);
+            var route = new LegacyRoute(Symbol(key.Domain, 1), key.ActorNo,
+                key.Author == 0 ? "" : Symbol(key.Author, 2), Symbol(key.EventClass, 3),
+                Symbol(key.EventKey, 4), key.Variant == 0 ? "" : Symbol(key.Variant, 5));
+            var result = cursor.Legacy(route);
+            cursor.End();
+            return result;
+        }
+        catch (PackageException error)
+        {
+            throw new PackageException(error.Code,
+                $"event={key} block={target.Block} offset={reader.Offset(target.Block)} record={target.Node} {location}", error);
+        }
+    }
+
+    public LegacyEntry EnterCompat(in PackageKey route)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (!Index.Resolve(route, out var target) || !IsCompat(target))
+            throw new PackageException("PACK_ROUTE", $"event={route}");
+        return ReadCompat(route, target);
+    }
+
+    internal LegacyEntry ReadCompat(in PackageKey route, NodeRef target)
+    {
+        Route(route, target);
+        // Isolate leases from a waiting caller. Materialized scalar/text values
+        // survive eviction; waiting core frames retain their own pages.
+        using var body = new PackageSession(this);
+        return body.DecodeCompat(route, target, body.Hold(target.Block).Record(target.Node));
+    }
+
+    private PackageSession(PackageSession source)
+    {
+        reader = source.reader; Title = source.Title;
+        symbols = source.symbols; bindings = source.bindings;
+        signatures = source.signatures; formats = source.formats;
+    }
+
     private CoreProgram Graph(IEnumerable<NodeRef> roots)
     {
         var nodes = new Dictionary<NodeRef, Node>();
@@ -199,11 +279,19 @@ public sealed class PackageSession : IDisposable
     public CoreProgram Enter(in PackageKey route, out NodeRef entry)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        long started = Stopwatch.GetTimestamp();
+        if (!Index.Resolve(route, out entry)) throw new PackageException("PACK_ROUTE", $"event={route}");
+        return EnterResolved(route, entry, started);
+    }
+
+    internal CoreProgram EnterResolved(in PackageKey route, NodeRef entry, long start)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
         if (held.Count != 0) throw new InvalidOperationException("Release the active graph before switching routes");
-        long start = Stopwatch.GetTimestamp();
+
         try
         {
-            if (!Index.Resolve(route, out entry)) throw new PackageException("PACK_ROUTE", $"event={route}");
+            Check(!IsCompat(entry), "PACK_ROUTE");
             Route(route, entry);
             if (route == Title)
             {
@@ -217,6 +305,17 @@ public sealed class PackageSession : IDisposable
         }
         catch { ReleaseGraph(); throw; }
     }
+    internal PackageSession Stage() => new(this);
+
+    internal void InstallGraph(PackageSession staged)
+    {
+        if (reader != staged.reader || staged == this || staged.disposed || staged.held.Count == 0)
+            throw new PackageException("PACK_DIGEST", "wrong restore session");
+        ReleaseGraph();
+        foreach (var page in staged.held) held.Add(page.Key, page.Value);
+        staged.held.Clear();
+    }
+
     public void ReleaseGraph()
     {
         foreach (var lease in held.Values) lease.Dispose();
@@ -311,6 +410,90 @@ public sealed class PackageSession : IDisposable
                     3 => new Style(U()), _ => throw new PackageException("PACK_DECODE", "segment") });
             return new(parts.MoveToImmutable());
         }
+        internal LegacyEntry Legacy(LegacyRoute route)
+        {
+            Check(B() == 1 && B() == 0);
+            int origins = H();
+            Check(origins > 0 && origins <= rest.Length / 8);
+            var refs = new DataRef[origins];
+            for (int i = 0; i < origins; ++i) refs[i] = new(U(), U());
+            uint id = U();
+            Check(id > 0 && id <= owner.bindings.Count, "PACK_CAPABILITY");
+            var binding = owner.bindings[(int)id - 1];
+            Check(binding.Mode == 5, "PACK_CAPABILITY");
+            int count = Count(11);
+            Check(count == origins, "PACK_CAPABILITY");
+            var items = ImmutableArray.CreateBuilder<LegacyItem>(count);
+            while (items.Count < count)
+            {
+                ushort op = H();
+                // D1 compat-only ordinals; host approval below is still mandatory.
+                Check(op is 2 or 3 or 6 or 8 or 9 or 11 or 12 or >= 16 and <= 21 or >= 23 and <= 30 or
+                    >= 33 and <= 36 or >= 44 and <= 49 or >= 55 and <= 59 or 63 or >= 65 and <= 69 or 71 or
+                    >= 85 and <= 94 or >= 97 and <= 99 or >= 102 and <= 105 or >= 107 and <= 115 or 118 or 119 or
+                    121 or 122 or 125 or 126 or 130 or >= 138 and <= 144 or 146 or >= 148 and <= 151 or 153 or 154 or
+                    >= 157 and <= 164 or 167 or 169 or >= 172 and <= 179 or >= 182 and <= 186 or 188 or 190 or
+                    >= 196 and <= 206 or 209 or 210, "PACK_CAPABILITY");
+                var source = new DataRef(U(), U());
+                Check(source == refs[items.Count], "PACK_CAPABILITY");
+                var site = owner.Source(owner.Data(source, 7));
+                Check(site.First == site.Last && site.Occurrence == 1, "PACK_CAPABILITY");
+                var item = new LegacyItem(op, source, Payload(), new(route, id, items.Count, count,
+                    site.Path, site.Digest, site.First, site.Start, site.Stop));
+                if (owner.reader.ApproveItem?.Invoke(binding, owner.Name(binding), item) != true)
+                    throw new PackageException("PACK_CAPABILITY", $"binding={id} op={op}");
+                items.Add(item);
+            }
+            return new(binding, items.MoveToImmutable());
+        }
+
+        private LegacyValue Payload()
+        {
+            // Decode nested lists and typed records without recursive host calls.
+            var stack = new Stack<(ushort Type, int Count, uint Last, List<string> Names, List<LegacyValue> Values)>();
+            while (true)
+            {
+                if (stack.TryPeek(out var parent) && parent.Type != 0)
+                {
+                    uint field = U();
+                    Check(field > parent.Last);
+                    parent.Names.Add(owner.Symbol(field, 10));
+                    stack.Pop(); parent.Last = field; stack.Push(parent);
+                }
+                byte tag = B();
+                LegacyValue value;
+                switch (tag)
+                {
+                    case 0: value = new(tag); break;
+                    case 1: value = new(tag, I()); break;
+                    case 2: value = new(tag, Text: Text()); break;
+                    case 3: byte flag = B(); Check(flag <= 1); value = new(tag, flag); break;
+                    case 4: case 5:
+                        ushort type = tag == 5 ? H() : (ushort)0;
+                        Check(tag == 4 || type is 1 or 2 or 3 or 6 or 10 or 11 or 14 or 17 or 18 or 19 or 27 or
+                            >= 32 and <= 37 or 40 or 41 or 43 or 47, "PACK_CAPABILITY");
+                        int count = Count(tag == 5 ? 5 : 1);
+                        if (count > 0) { stack.Push((type, count, 0, [], [])); continue; }
+                        value = new(tag, type, Values: [], Fields: []); break;
+                    case 6:
+                        uint target = U();
+                        Check(target > 0 && target <= owner.bindings.Count &&
+                            owner.bindings[(int)target - 1].Mode == 5, "PACK_CAPABILITY");
+                        value = new(tag, target); break;
+                    default: throw new PackageException("PACK_DECODE", "LegacyValue tag");
+                }
+                while (true)
+                {
+                    if (!stack.TryPeek(out var frame)) return value;
+                    frame.Values.Add(value);
+                    if (frame.Values.Count != frame.Count) break;
+                    stack.Pop();
+                    value = new((byte)(frame.Type == 0 ? 4 : 5), frame.Type,
+                        Values: [.. frame.Values], Fields: [.. frame.Names]);
+                }
+            }
+        }
+
         internal Node DecodeNode()
         {
             byte tag = B(), flags = B();

@@ -20,7 +20,7 @@ public partial class NextWorkbench
             {
                 try
                 {
-                    var mount = MinorShift.Emuera.GameProc.ErbLoader.OpenBinary(path);
+                    var mount = MinorShift.Emuera.GameProc.ErbLoader.OpenBinary(path, CompatDispatch.NativeSites());
                     EmueraThread.instance.NextBindKojoProfile(mount);
                     TreeExited += MinorShift.Emuera.GameProc.ErbLoader.CloseBinary;
                 }

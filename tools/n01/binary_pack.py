@@ -12,6 +12,7 @@ import zlib
 
 from dataclasses import dataclass, fields, is_dataclass, replace
 
+from .compiler import Span
 from .kojo_core import Binding, NodeRef, lower_units
 from .terms import Call, Slot
 
@@ -108,24 +109,39 @@ def _signature(args, result):
     return '(' + ','.join(TYPES[k] for k in args) + ')->' + TYPES[result]
 
 
-def host_digest(tables=(), grants=()):
-    """Hash trusted inputs, not descriptions read out of an incoming package."""
-    items = {b'abi/core': sha256(b'ETWKJ001:1.0;Say,Branch,Pool,Interact,Effect,Return,Call;'
-                                 b'Void,I64,Text,Bool,Read,Local,Operator,Pure,CoreCall;op=1..23;depth=64').digest(),
-             b'abi/routes': sha256(b'domain,actorNO,author,eventClass,eventKey,variant;u32le;public=ffffffff').digest()}
+def grant_digest(grants):
     trusted = bytearray()
     for b in grants:
         for part in (b.name, b.access, _signature(b.parameters, b.result)):
             raw = part.encode('utf-8')
             trusted += _u(len(raw)) + raw
         trusted += pack('<IBBH', b.id, b.mode, 1, b.permission)
-    items[b'abi/bindings'] = sha256(trusted).digest()
+    return sha256(trusted).digest()
+
+
+def _host_parts(tables):
+    """Hash trusted inputs, not descriptions read out of an incoming package."""
+    items = {b'abi/core': sha256(b'ETWKJ001:1.0;Say,Branch,Pool,Interact,Effect,Return,Call;'
+                                 b'Void,I64,Text,Bool,Read,Local,Operator,Pure,CoreCall;op=1..23;depth=64').digest(),
+             b'abi/routes': sha256(b'domain,actorNO,author,eventClass,eventKey,variant;u32le;public=ffffffff').digest()}
+    split = b'abi/bindings'
+    items[split] = b''
     for path, digest in tables:
         key = path.encode('utf-8')
         if key in items or len(digest) != 32:
             raise ValueError('PACK_CAPABILITY: invalid table manifest')
         items[key] = digest
-    return sha256(b''.join(_u(len(k)) + k + items[k] for k in sorted(items))).digest()
+    keys = sorted(items)
+    prefix = b''.join(_u(len(k)) + k + items[k] for k in keys if k <= split)
+    suffix = b''.join(_u(len(k)) + k + items[k] for k in keys if k > split)
+    return sha256(prefix), suffix
+
+
+def host_digest(tables=(), grants=()):
+    digest, suffix = _host_parts(tables)
+    digest.update(grant_digest(grants))
+    digest.update(suffix)
+    return digest.digest()
 
 
 def _records(rows):
@@ -311,6 +327,68 @@ class LegacyService:
     items: tuple  # ordered (Span, op label, tagged value) tuples
 
 
+# The mount ships only these pinned, zero-argument instruction sites, not
+# their enclosing procedures. IDs compact in D1 order, followed by sorted reads.
+# Mirrors CompatDispatch.NativeSites. Neither the game nor the package supplies it.
+_NATIVE_SITES = {
+    'current-redraw': (36, 'QOL_KOJO_SELECTION', 'ERB/魔改内容/qol/qol_update.ERB',
+                       '1f42e2289abc9258ed11aba9babe016a5bffe0be9b8ebebbec60f2e6a225bacd', Span(20, 784, 797)),
+    'get-millisecond': (89, 'BATTLE_ATK', 'ERB/BATTLE.ERB',
+                        'b167899aafca64cd823d6708d44263d3456f8ea3ec7f98a7187908cbe648fa2c', Span(86, 2439, 2453)),
+    'stop-sound': (179, 'EVENTLOAD', 'ERB/SYSTEM.ERB',
+                   '406566e961eabf2ec4cb566457b97cf44e52068ee43b59029756a35871183825', Span(42, 920, 929)),
+}
+
+
+def native_policy(names):
+    names = set(names)
+    grants, sites = [], []
+    for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
+        if name in names:
+            n = len(grants)+1
+            grants.append(Binding(n, 'compat', name, (), 0, 5, 4))
+            route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
+            sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
+    for name in sorted(names & _READS.keys()):
+        grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 1, 1, 1))
+    if len(names) != len(grants):
+        raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
+    return tuple(grants), tuple(sites)
+
+
+def native_sites(inventory, d1):
+    # Check the linked, unblocked instruction, not a textual match in a rejected
+    # function. A matching file alone never makes a callable service.
+    if not inventory.linked:
+        return ()
+    eligible = set()
+    for name, (op_id, owner, path, digest, span) in _NATIVE_SITES.items():
+        if d1['op'].get(name) != (op_id, True):
+            raise ValueError(f'PACK_CAPABILITY: D1 drift: {name}')
+        for src, unit, cause in inventory.units:
+            if (not cause and src.path == path and src.digest == digest and unit.source_name == owner
+                    and not unit.issues and any(op.at == span and op.kind == name and op.value is None
+                                                for op in unit.ops)):
+                eligible.add(name)
+    return native_policy(eligible)[1]
+
+
+def native_profile(tables, abi):
+    # Select only among independently defined profiles. Hash CSV once and reuse
+    # the sorted suffix across the 2**7 small, fixed subsets. No binding from a
+    # package, receipt or environment is used to create a grant.
+    prefix, suffix = _host_parts(tables)
+    names = (*_NATIVE_SITES, *sorted(_READS))
+    for mask in range(1 << len(names)):
+        grants, sites = native_policy(name for i, name in enumerate(names) if mask & (1 << i))
+        digest = prefix.copy()
+        digest.update(grant_digest(grants))
+        digest.update(suffix)
+        if digest.digest() == abi:
+            return grants, sites
+    raise ValueError('PACK_CAPABILITY: unapproved native profile or CSV mismatch')
+
+
 def _legacy_value(value, services, symbols, texts, ids=None, refs=None):
     tag, arg = value
     if tag == 0 and arg is None:
@@ -389,6 +467,8 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
     symbols, legacy_texts = set(), {}
     compat = tuple(compat)
     services = {g.id for g in grants if g.mode == 5 and g.permission == 4}
+    if (compat or services) and native_policy(b.name for b in grants) != (grants, compat):
+        raise ValueError('PACK_CAPABILITY: unapproved service descriptor or site')
     if services != {entry.binding for entry in compat} or any(g.mode == 5 and g.permission != 4 for g in grants):
         raise ValueError('PACK_CAPABILITY: missing exact service permit')
     for number, entry in enumerate(compat, 1):
@@ -592,14 +672,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     from .pack import _anchor_projected_spans
     names = Counter(u.name for _, u, _ in inventory.units)
     keys = Counter(inventory.events.values())
-    if compat:
-        sites = {(src.path, src.digest, op.at, op.kind) for src, u, cause in inventory.units
-                 if not cause for op in u.ops}
-        for service in compat:
-            if (service.route in keys or not inventory.linked or
-                    any((service.path, service.digest, span, label) not in sites
-                        for span, label, _ in service.items)):
-                raise ValueError(f'PACK_CAPABILITY: unresolved or conflicting legacy site: {service.path}')
+    if compat and (tuple(compat) != native_sites(inventory, d1) or any(s.route in keys for s in compat)):
+        raise ValueError('PACK_CAPABILITY: unresolved or conflicting legacy site')
     targets, signatures, failed, reverse = {}, {}, {}, defaultdict(set)
     denied = Counter()
     for block, (src, u, cause) in enumerate(inventory.units, 1):
@@ -616,7 +690,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             o.kind == 'return' for o in u.ops) else VOID
         signature = signatures.setdefault((params, result), len(signatures)+1)
         targets[u.name] = _Target(u, block, signature, params, result)
-    bindings = tuple(sorted(grants, key=lambda b: b.id)) or read_requirements((t.block, t.unit) for t in targets.values())
+    reads = read_requirements((t.block, t.unit) for t in targets.values())
+    bindings, permits = native_policy([b.name for b in reads] + [s.items[0][1] for s in compat])
+    if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
+        raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
     trusted = _bindings(b for b in bindings if b.mode != 5)
     compiled = {}
     for t in targets.values():

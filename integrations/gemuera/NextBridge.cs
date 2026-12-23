@@ -97,20 +97,28 @@ internal static class NextBridge
     // Mirror the armed native deadline without polling console state on the UI
     // thread or issuing a new revision when a timer starts after publication.
     private static readonly WaitClock _clock = new();
+    private static WaitStamp Stamp(NativeFrame frame) =>
+        new(frame.SessionId, frame.LoadEpoch, frame.ContentEpoch, frame.RequestId, frame.Revision);
+    internal static WaitTime? CaptureTime(KojoCore.WaitKey key) => _clock.Capture(key, Environment.TickCount64);
+    internal static void RestoreTime(WaitTime time) => _clock.Restore(time, Environment.TickCount64);
+    internal static bool Expired(KojoCore.WaitKey key) => Latest is { } frame &&
+        _clock.Due(Stamp(frame), Environment.TickCount64) == key;
 
     internal static void ScheduleRefresh(long delay, long period) =>
-        _clock.Schedule(MinorShift._Library.WinmmTimer.TickCount, delay, period);
+        _clock.Schedule(Environment.TickCount64, delay, period);
 
     private static void ObserveTimer(EmueraConsole console, NativeFrame frame)
     {
-        var owner = MinorShift.Emuera.GlobalStatic.Process?.NextKojo;
-        var wait = owner?.Waiting;
-        if (owner is not null && owner.Stack(0, false, false, true).ForeignContinuation) wait = null;
-        _clock.Bind(frame, MinorShift._Library.WinmmTimer.TickCount,
-            frame.TimeoutMs > 0 ? console.NextTimerDeadline(frame.RequestId) : null, wait);
+        var wait = MinorShift.Emuera.GlobalStatic.Process?.NextOwnedWait(frame.RequestId);
+        long now = Environment.TickCount64;
+        long? native = console.NextTimerDeadline(frame.RequestId);
+        _clock.Bind(Stamp(frame), now,
+            native is long due ? now + (due - MinorShift._Library.WinmmTimer.TickCount) : null, wait);
     }
 
-    internal static long? RefreshRevision(NativeFrame shown) => _clock.RefreshRevision(shown);
+    internal static long? RefreshRevision(NativeFrame shown) =>
+        Latest is { } live && live.SameInput(shown)
+            ? _clock.RefreshRevision(Stamp(shown), (long)Godot.Engine.GetProcessFrames()) : null;
 
     // Cancellation is a submission for the observed key, not a reset of the
     // current wait. A stale dispatcher must not cancel the subsequent request.
@@ -122,7 +130,7 @@ internal static class NextBridge
     internal static long? RemainingMs(NativeFrame shown)
     {
         if (shown.TimeoutMs <= 0 || Latest is not { } live || !live.SameInput(shown)) return null;
-        return _clock.RemainingMs(shown, MinorShift._Library.WinmmTimer.TickCount);
+        return _clock.RemainingMs(Stamp(shown), Environment.TickCount64);
     }
 
     public static void Publish(EmueraConsole? console, bool force = false)
@@ -132,7 +140,7 @@ internal static class NextBridge
         if (IsOwnerThread && Latest is { } held && held.RequestId == identity.RequestId &&
             held.RequestId >= 0 && held.LoadEpoch == _loadEpoch && held.ContentEpoch == NativeKojo.ContentEpoch)
         {
-            var due = _clock.Tick(held, MinorShift._Library.WinmmTimer.TickCount);
+            var due = _clock.Tick(Stamp(held), Environment.TickCount64);
             if (due != default && MinorShift.Emuera.GlobalStatic.Process is { } process &&
                 process.NextKojo?.Waiting?.Key == due)
             {
@@ -146,13 +154,15 @@ internal static class NextBridge
         }
         if (!force && identity.RequestId == _lastRequest && identity.State == _lastState)
         {
-            if (Latest is { TimeoutMs: > 0 } current && _clock.RemainingMs(current, MinorShift._Library.WinmmTimer.TickCount) is null)
+            if (Latest is { TimeoutMs: > 0 } current && _clock.RemainingMs(Stamp(current), Environment.TickCount64) is null)
                 ObserveTimer(console, current);
             return;
         }
         var frame = console.NextCapture(_session, ++_revision) with { LoadEpoch = _loadEpoch, LastLoadedSlot = _lastLoadedSlot };
         frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot(),
             ContentEpoch = NativeKojo.ContentEpoch };
+        if (MinorShift.Emuera.GlobalStatic.Process?.NextOwnedWait(frame.RequestId) is { Timing: 1 or 3 } wait)
+            frame = frame with { TimeoutMs = wait.Deadline.Scalar, AuthorShowsTimer = true };
         var receipt = LastInput;
         if (receipt is { FollowingRequestId: null } && receipt.SessionId == _session)
         {

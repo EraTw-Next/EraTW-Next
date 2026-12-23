@@ -33,7 +33,7 @@ internal static class NativeN01CheckpointIdentity
             // and Godot profiles. Checkpoints must outlive it, outside that tree.
             var binary = ErbLoader.BinaryIdentity;
             if (binary != null && (digest != binary.PackageSha256 || !Path.GetExtension(pack).Equals(".etw", StringComparison.OrdinalIgnoreCase))) return null;
-            var session = Path.GetDirectoryName(Path.GetFullPath(binary == null ? pack : root))!;
+            var session = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(binary == null ? pack : root)))!;
             if (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))) is not { } parent ||
                 !Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent)).Equals(session,
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
@@ -104,7 +104,7 @@ internal static class NativeN01CheckpointIdentity
         void Add(string name, byte[] hash) => items.Add((System.Text.Encoding.UTF8.GetBytes(name), hash));
         Add("abi/core", SHA256.HashData("ETWKJ001:1.0;Say,Branch,Pool,Interact,Effect,Return,Call;Void,I64,Text,Bool,Read,Local,Operator,Pure,CoreCall;op=1..23;depth=64"u8));
         Add("abi/routes", SHA256.HashData("domain,actorNO,author,eventClass,eventKey,variant;u32le;public=ffffffff"u8));
-        Add("abi/bindings", SHA256.HashData(Array.Empty<byte>()));
+        Add("abi/bindings", ErbLoader.BinaryGrantDigest ?? throw new PackageException("PACK_CAPABILITY", "missing trusted grants"));
         foreach (var (name, hex) in tables) Add("CSV/" + name, Convert.FromHexString(hex));
         items.Sort((x, y) => x.Key.AsSpan().SequenceCompareTo(y.Key));
         using var output = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

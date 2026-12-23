@@ -10,13 +10,93 @@ namespace EraTW.Next.GEmuera;
 // reflection or operation name crosses this boundary. Mode 5 is never an atomic call.
 internal sealed class CompatDispatch
 {
+    // Fixed D1 operation ordinals (6f8104ec…); no package-defined endpoints.
+    internal static ushort Operation(string name) => name switch
+    {
+        "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179, _ => 0
+    };
+
+    internal static bool Authorize(Binding b, string name, Signature sig)
+    {
+        if (b is not { Scope: 1, Owner: 0, Limit: 0 } || sig.Id != b.SignatureId || sig.Role != 8) return false;
+        if (b is { Mode: 5, Permission: 4 })
+            return Operation(name) != 0 && sig.Parameters.IsEmpty && sig.Result == 0;
+        return b is { Mode: 1, Permission: 1 } && sig.Result == 1 && (name switch
+        {
+            "FLAG" or "RESULT" or "TARGET" => sig.Parameters is [1],
+            "TALENT" => sig.Parameters is [1, 1],
+            _ => false
+        });
+    }
+
+    // Supplied only by the trusted mount, never from the package, its receipt
+    // or the environment. A binding grant alone does not grant any call site.
+    internal readonly record struct Permit(LegacySite Site, ushort Operation);
+    // Trusted 4.981 source pins. These are single instruction endpoints, not
+    // grants for the containing procedure. IDs are dense in the selected D1
+    // subset; GrantDigest checks that exact order before any dispatch.
+    internal static IEnumerable<Permit> NativeSites()
+    {
+        static Permit Pin(uint id, string name, string variant, string path, string digest,
+                          uint line, ulong start, ulong stop) =>
+            new(new(new("system", uint.MaxValue, "", "compat", name, variant),
+                    id, 0, 1, path, digest, line, start, stop), Operation(name));
+        yield return Pin(1, "current-redraw", "QOL_KOJO_SELECTION:20", "ERB/魔改内容/qol/qol_update.ERB",
+            "1f42e2289abc9258ed11aba9babe016a5bffe0be9b8ebebbec60f2e6a225bacd", 20, 784, 797);
+        for (uint id = 1; id <= 2; ++id)
+            yield return Pin(id, "get-millisecond", "BATTLE_ATK:86", "ERB/BATTLE.ERB",
+                "b167899aafca64cd823d6708d44263d3456f8ea3ec7f98a7187908cbe648fa2c", 86, 2439, 2453);
+        for (uint id = 1; id <= 3; ++id)
+            yield return Pin(id, "stop-sound", "EVENTLOAD:42", "ERB/SYSTEM.ERB",
+                "406566e961eabf2ec4cb566457b97cf44e52068ee43b59029756a35871183825", 42, 920, 929);
+    }
+
+    internal static Func<Binding, string, LegacyItem, bool> Policy(IEnumerable<Permit> permits)
+    {
+        var sites = new Dictionary<LegacySite, ushort>();
+        foreach (var permit in permits)
+            if (!sites.TryAdd(permit.Site, permit.Operation)) throw new PackageException("PACK_CAPABILITY", "duplicate permit");
+        return (b, name, item) => b is { Mode: 5, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
+            item.Site.Binding == b.Id && sites.TryGetValue(item.Site, out var op) && op == item.Operation &&
+            op != 0 && op == Operation(name) && item.Payload.Tag == 0;
+    }
+
+    // Reconstruct only descriptors already admitted by the trusted schema.
+    internal static byte[] GrantDigest(PackageSession session)
+    {
+        using var data = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(data);
+        int previous = 0;
+        uint next = 1;
+        void Part(string text)
+        {
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            writer.Write(bytes.Length); writer.Write(bytes);
+        }
+        foreach (var b in session.Grants)
+        {
+            string name = session.Name(b);
+            int rank = b.Mode == 5 ? Operation(name) : (name switch
+            {
+                "FLAG" => 211, "RESULT" => 212, "TALENT" => 213, "TARGET" => 214, _ => 0
+            });
+            if (b.Id != next++ || rank <= previous)
+                throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
+            previous = rank;
+            Part(name); Part(b.Mode == 5 ? "compat" : "read");
+            Part(b.Mode == 5 ? "()->Void" : name == "TALENT" ? "(I64,I64)->I64" : "(I64)->I64");
+            writer.Write(b.Id); writer.Write(b.Mode); writer.Write(b.Scope); writer.Write(b.Permission);
+        }
+        return System.Security.Cryptography.SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length));
+    }
+
     internal delegate void Schedule(ReadOnlySpan<Value> arguments, Continuation parent);
     private readonly Dictionary<uint, Schedule> targets = new();
 
     internal CompatDispatch(IEnumerable<KeyValuePair<Binding, Schedule>> allowed)
     {
         foreach (var (binding, target) in allowed)
-            if (binding.Id == 0 || binding.Mode != 5 || (binding.Permission & 4) == 0 ||
+            if (binding.Id == 0 || binding is not { Mode: 5, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } ||
                 target is null || !targets.TryAdd(binding.Id, target))
                 throw new CoreException("CAPABILITY_DENIED");
     }

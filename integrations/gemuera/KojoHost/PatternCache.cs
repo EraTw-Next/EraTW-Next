@@ -10,7 +10,7 @@ internal readonly record struct PatternCacheSnapshot(
     long ConstantRequests, long ConstantHits, long ConstantRegexConstructions,
     long ConstantFirstUses, long ConstantEvictionReentries,
     long DynamicRequests, long DynamicHits, long DynamicRegexConstructions,
-    long HistoryEvictions, int Entries, int Capacity, string[] ProbePoints);
+    long HistoryEvictions, long DynamicChanges, int Entries, int Capacity, string[] ProbePoints);
 
 internal sealed class PatternCache
 {
@@ -21,6 +21,8 @@ internal sealed class PatternCache
     private readonly Dictionary<PatternKey, LinkedListNode<PatternKey>> known = new();
     private readonly LinkedList<PatternKey> knownLru = new();
     private readonly HashSet<string> probes = new(StringComparer.Ordinal);
+    private string? lastDynamic;
+    private long dynamicChanges;
     private long constantRequests, constantHits, constantRegexConstructions;
     private long constantFirstUses, constantEvictionReentries;
     private long dynamicRequests, dynamicHits, dynamicRegexConstructions, historyEvictions;
@@ -42,12 +44,18 @@ internal sealed class PatternCache
     private Regex GetCore(string pattern, RegexOptions options, TimeSpan? timeout, bool constant)
     {
         if (pattern is null) throw new ArgumentNullException(nameof(pattern));
+        var probe = new RouteCounters.Probe(constant);
         string culture = (options & RegexOptions.CultureInvariant) != 0 ? "" : CultureInfo.CurrentCulture.Name;
         var key = new PatternKey(pattern, options, culture, timeout?.Ticks);
         lock (gate)
         {
             if (constant) ++constantRequests;
-            else ++dynamicRequests;
+            else
+            {
+                if (lastDynamic != null && lastDynamic != pattern) ++dynamicChanges;
+                lastDynamic = pattern;
+                ++dynamicRequests;
+            }
             probes.Add("pattern-cache.lookup");
             if (entries.TryGetValue(key, out var hit))
             {
@@ -55,6 +63,7 @@ internal sealed class PatternCache
                 else ++dynamicHits;
                 lru.Remove(hit);
                 lru.AddFirst(hit);
+                probe.Constant(true);
                 return hit.Value.Value;
             }
 
@@ -68,6 +77,7 @@ internal sealed class PatternCache
                 else ++constantFirstUses;
             }
             else ++dynamicRegexConstructions;
+            probe.Constant(false);
             Regex value = timeout is { } limit ? new Regex(pattern, options, limit) : new Regex(pattern, options);
             if (entries.Count == capacity)
             {
@@ -90,7 +100,7 @@ internal sealed class PatternCache
         lock (gate)
             return new(constantRequests, constantHits, constantRegexConstructions,
                 constantFirstUses, constantEvictionReentries, dynamicRequests, dynamicHits,
-                dynamicRegexConstructions, historyEvictions, entries.Count, capacity, [.. probes]);
+                dynamicRegexConstructions, historyEvictions, dynamicChanges, entries.Count, capacity, [.. probes]);
     }
 
     private void Remember(PatternKey key)

@@ -26,11 +26,13 @@ def test_same_candidate(tmp_path):
         (folder / 'CSV').mkdir(parents=True)
         (folder / 'CSV/GAMEBASE.CSV').write_bytes(b'Code,1234\n')
     entry = source / 'winter.erb'
-    entry.write_bytes(b'@SYSTEM_TITLE\nPRINTBUTTON @"snow", 73\nINPUT\nRETURN 17\n')
+    entry.write_bytes(b'@SYSTEM_TITLE\nPRINTBUTTON @"snow", 73\nINPUT\nRETURN 17\n@Frost\nRETURN 29\n')
     profile = Profile.native_rules()
     (draft / 'winter.story').write_text(Compiler().build(source, profile).draft(entry.name), encoding='utf-8')
-    raw = compile_pack(draft, drafts=True, profile=profile)
-    assert raw[:8] == b'ETWKJ001' and raw == compile_pack(draft, drafts=True, profile=profile)
+    routes = ((('kojo', 42, 'east', 'scene', 'snow', ''), 'SYSTEM_TITLE'),
+              (('kojo', 42, 'west', 'scene', 'snow', ''), 'Frost'))
+    raw = compile_pack(draft, drafts=True, profile=profile, routes=routes)
+    assert raw[:8] == b'ETWKJ001' and raw == compile_pack(draft, drafts=True, profile=profile, routes=routes)
     pack = tmp_path / 'native.etw'
     pack.write_bytes(raw)
     stamp = register_candidate(bundle, game, pack)
@@ -47,6 +49,8 @@ def test_same_candidate(tmp_path):
         core = ROOT / 'packages/kojo-core'
         host = ROOT / 'integrations/gemuera/KojoHost'
         files = [host / f'{name}.cs' for name in ('PackageReader', 'BlockLease', 'PackageIndex', 'PackageSession')]
+        files += [host / f'{name}.cs' for name in ('KojoSession', 'RouteDispatch', 'WaitClock', 'WaitCapture', 'RouteCounters', 'PatternCache')]
+        files.append(host.parent / 'N01Compat/CompatDispatch.cs')
         files += [core / f'{name}.cs' for name in ('Contracts', 'Nodes', 'Verifier', 'Execution', 'Frames')]
         links = ''.join(f'<Compile Include={quoteattr(str(path))}/>' for path in files)
         project = tmp_path / 'Choice.csproj'
@@ -65,15 +69,60 @@ foreach (var path in args.Skip(2))
     using var session = reader.OpenSession();
     var program = session.Enter(session.Title, out var entry);
     var ports = new Ports();
-    var vm = new Execution(program, ports, ports);
-    var step = vm.Advance(1, entry);
+    var key = session.Title;
+    var route = new KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
+    var vm = new KojoSession(1, program, new RouteDispatch(session), new CompatDispatch([]), ports, [], () => 1);
+    var step = vm.Start(route);
     if (step.State != 1 || vm.Waiting is not { Kind: 2 } wait || reader.PinnedPages == 0)
         throw new Exception($"not a choice: {step}");
     var choice = wait.Options.Single();
     if (choice.Label.Single().Value.Text != "snow") throw new Exception("label");
+    var snapshot = vm.Capture(vm.Stack(0, false, false, true), [9]);
+    using (var staged = vm.StagePackage()) vm.PrepareRestore(snapshot, staged)();
+    if (vm.Resume(new Answer(step.Key, choice.Id, default, 1)).Code != "INPUT_STALE")
+        throw new Exception("old key accepted");
+    step = step with { Key = vm.Waiting!.Key };
     var result = vm.Resume(new Answer(step.Key, choice.Id, default, 1));
+    if (reader.PinnedPages != 0) throw new Exception("graph not released");
     if (result.State != 2 || result.Result != Value.I64(17) || ports.Accepted.Single().Value != Value.I64(73))
         throw new Exception($"wrong result: {result}");
+    var authors = new List<KojoRoute>();
+    session.Index.Walk((k, _) => {
+        if (k.ActorNo == 42) authors.Add(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+    });
+    if (authors.Count != 2 || authors[0].Author == authors[1].Author) throw new Exception("authors");
+    var cache = RegexRuntime.Cache;
+    var constant = cache.Get("^snow$", true);
+    var label = choice.Label.Single().Value.Text!;
+    if (!cache.IsMatch("^s", label, false) || cache.IsMatch("^z", label, false)) throw new Exception("dynamic");
+    if (vm.Start(authors[0] with { Author = 0 }).Code != "CAPABILITY_DENIED") throw new Exception("fallback");
+    void Replay()
+    {
+        var outer = vm.Start(authors[0]);
+        if (outer.State != 1 || vm.Waiting is not { } pending) throw new Exception("outer");
+        using var child = session.Stage();
+        var sibling = new KojoSession(2, child.Enter(child.Title, out _), new RouteDispatch(child),
+            new CompatDispatch([]), ports, [], () => 2);
+        var inner = sibling.Start(authors[1]);
+        if (inner.State != 2 || inner.Result != Value.I64(29) || vm.Waiting?.Key != outer.Key)
+            throw new Exception("nested author overwrote caller");
+        var option = pending.Options.Single();
+        if (!ReferenceEquals(constant, cache.Get("^snow$", true)) || !constant.IsMatch(option.Label.Single().Value.Text!))
+            throw new Exception("pattern reuse");
+        var done = vm.Resume(new Answer(outer.Key, option.Id, default, 1));
+        if (done.State != 2 || done.Result != Value.I64(17) || ports.Accepted.Last().Value != Value.I64(73))
+            throw new Exception("reentry");
+    }
+    Replay();
+    RouteCounters.BeginSteady();
+    Replay();
+    Task.Run(() => {
+        if (!ReferenceEquals(constant, cache.Get("^snow$", true))) throw new Exception("worker cache");
+    }).GetAwaiter().GetResult();
+    var stats = cache.Snapshot();
+    var measured = RouteCounters.EndSteady(stats.ConstantFirstUses, stats.ConstantEvictionReentries,
+        stats.HistoryEvictions, stats.DynamicRequests, stats.DynamicChanges, 0);
+    Console.WriteLine("HOT " + System.Text.Json.JsonSerializer.Serialize(measured));
     Console.WriteLine("CHOICE " + reader.Identity.PackageSha256);
 }
 sealed class Ports : ICorePorts, IAtomicHost
@@ -95,6 +144,17 @@ sealed class Ports : ICorePorts, IAtomicHost
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
         assert result.returncode == 0, result.stdout
         assert result.stdout.splitlines().count('CHOICE ' + stamp['pack_sha256']) == 2, result.stdout
+        samples = [json.loads(line[4:]) for line in result.stdout.splitlines() if line.startswith('HOT ')]
+        assert len(samples) == len(paths), result.stdout
+        for row in samples:
+            assert row['status'] == 'PASS' and row['complete'] and not row['dropped'], json.dumps(row)
+            assert row['constant_hits'] == row['constant_requests'] == 2 and row['constant_regex_constructions'] == 0
+            assert row['route_hits'] == row['route_preparations'] == row['route_reused'] == len(routes)
+            assert row['route_bytes'] == 0
+            assert row['dynamic_changes'] > 0 and row['route_misses'] > 0 and row['steady_misses'] == 0
+            assert row['probePoints'] and row['unexpectedStacks'] == [] and row['unclassifiedRouteStacks'] == []
+            for name in ('temp_dictionary', 'temp_array', 'concat_key'):
+                assert row[f'route_{name}_allocations'] == row[f'route_{name}_bytes'] == 0
 
 
 class LaunchTests(unittest.TestCase):

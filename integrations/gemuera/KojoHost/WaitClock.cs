@@ -5,14 +5,18 @@ using EraTW.Next.KojoCore;
 
 namespace EraTW.Next.GEmuera;
 
-// Owner writes; the view only reads immutable snapshots. A force-published
-// revision of the same request does not buy more time or restart the phase.
+internal readonly record struct WaitStamp(Guid Session, long Load, long Content, long Request, long Revision);
+internal sealed record WaitTime(long? Remaining, long Period, long Delay);
+
+// Owner writes; a view only observes an immutable snapshot. A republished
+// revision must not renew the real deadline or restart a paint period.
 internal sealed class WaitClock
 {
-    private sealed record Armed(NativeFrame Frame, WaitKey Key, long? Deadline, long Period,
+    private sealed record Armed(WaitStamp Frame, WaitKey Key, long? Deadline, long Period,
         long NextTick, long RefreshRevision);
     private Armed? armed;
     private long period, nextTick;
+    private long? restoredDeadline;
 
     internal void Schedule(long now, long delay, long interval)
     {
@@ -21,36 +25,63 @@ internal sealed class WaitClock
         nextTick = checked(now + delay);
     }
 
-    internal void Bind(NativeFrame frame, long now, long? nativeDeadline, PendingWait? wait)
+    internal void Bind(WaitStamp frame, long now, long? nativeDeadline, PendingWait? wait)
     {
         var previous = armed;
         var key = wait?.Key ?? default;
-        bool same = previous != null && previous.Key == key && previous.Frame.SessionId == frame.SessionId &&
-            previous.Frame.LoadEpoch == frame.LoadEpoch && previous.Frame.ContentEpoch == frame.ContentEpoch &&
-            previous.Frame.RequestId == frame.RequestId;
-        long? deadline = same ? previous!.Deadline : null;
-        deadline ??= nativeDeadline;
-        if (deadline == null && wait != null && (wait.Timing & 1) != 0)
-            deadline = checked(now + wait.Deadline.Scalar);
+        bool same = previous != null && previous.Key == key &&
+            (previous.Frame with { Revision = frame.Revision }) == frame;
+        long? deadline = same ? previous!.Deadline : restoredDeadline;
+        if (wait == null) deadline ??= nativeDeadline;
+        else if ((wait.Timing & 1) != 0) deadline ??= checked(now + wait.Deadline.Scalar);
         if (!same && period == 0 && wait is { Timing: 2, Deadline.Scalar: > 0 })
             Schedule(now, wait.Deadline.Scalar, wait.Deadline.Scalar);
+        // A refresh without an authored interval (including timing 3) subscribes
+        // to the renderer's frame pump. Never treat deadline as a paint period.
+        if (!same && period == 0 && wait is { Timing: 2 or 3 }) period = -1;
         var next = new Armed(frame, key, deadline, same ? previous!.Period : period,
             same ? previous!.NextTick : nextTick, same ? previous!.RefreshRevision : 0);
         period = nextTick = 0;
+        restoredDeadline = null;
         Volatile.Write(ref armed, next);
     }
 
     internal void Clear()
     {
         period = nextTick = 0;
+        restoredDeadline = null;
         Volatile.Write(ref armed, null);
     }
 
-    internal WaitKey Tick(NativeFrame frame, long now)
+    internal WaitTime? Capture(WaitKey key, long now)
+    {
+        var a = armed;
+        if (a == null || a.Key != key || key == default || a.Deadline <= now) return null;
+        return new(a.Deadline - now, a.Period, a.Period > 0 ? Math.Max(1, a.NextTick - now) : 0);
+    }
+
+    internal static bool Valid(WaitTime time, PendingWait wait, long now) =>
+        ((wait.Timing & 1) == 0 ? time.Remaining == null : time.Remaining is long left &&
+            left > 0 && left <= wait.Deadline.Scalar && left <= long.MaxValue - now) &&
+        ((wait.Timing & 2) == 0 ? time.Period == 0 && time.Delay == 0 :
+            time.Period == -1 && time.Delay == 0 || time.Period > 0 && time.Delay > 0 &&
+            time.Delay <= time.Period && time.Period <= long.MaxValue - now);
+
+    internal void Restore(WaitTime time, long now)
+    {
+        restoredDeadline = now + time.Remaining;
+        period = time.Period;
+        nextTick = now + time.Delay;
+    }
+
+    internal WaitKey Due(WaitStamp frame, long now) => armed is { } a && a.Frame == frame &&
+        a.Deadline <= now ? a.Key : default;
+
+    internal WaitKey Tick(WaitStamp frame, long now)
     {
         var current = armed;
-        if (current == null || !ReferenceEquals(current.Frame, frame)) return default;
-        if (current.Key != default && current.Deadline is long due && now >= due) return current.Key;
+        if (current == null || current.Frame != frame) return default;
+        if (current.Key != default && current.Deadline <= now) return current.Key;
         if (current.Period > 0 && now >= current.NextTick)
         {
             long delay = current.Period - (now - current.NextTick) % current.Period;
@@ -60,20 +91,16 @@ internal sealed class WaitClock
         return default;
     }
 
-    internal long? RemainingMs(NativeFrame shown, long now)
+    internal long? RemainingMs(WaitStamp shown, long now)
     {
         var current = Volatile.Read(ref armed);
-        if (current?.Deadline is not long deadline || !current.Frame.SameInput(shown) ||
-            current.Frame.LoadEpoch != shown.LoadEpoch || current.Frame.ContentEpoch != shown.ContentEpoch ||
-            current.Frame.DecisionId != shown.DecisionId) return null;
-        return Math.Max(0L, deadline - now);
+        return current?.Deadline is long deadline && current.Frame == shown ? Math.Max(0L, deadline - now) : null;
     }
 
-    internal long? RefreshRevision(NativeFrame shown)
+    internal long? RefreshRevision(WaitStamp shown, long renderFrame)
     {
         var current = Volatile.Read(ref armed);
-        return current is { Period: > 0 } && current.Frame.SameInput(shown) &&
-            current.Frame.LoadEpoch == shown.LoadEpoch && current.Frame.ContentEpoch == shown.ContentEpoch
-            ? current.RefreshRevision : null;
+        if (current == null || current.Frame != shown || current.Period == 0) return null;
+        return current.Period < 0 ? renderFrame : current.RefreshRevision;
     }
 }
