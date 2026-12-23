@@ -45,6 +45,21 @@ public sealed class PackageSession : IDisposable
     internal IReadOnlyList<Binding> Grants => bindings;
     internal string Name(Binding binding) => Symbol(binding.NameId, 6);
     internal bool IsCompat(NodeRef target) => reader.Kind(target.Block) == 2;
+
+    // Resolve host-owned names once, without walking route leaves or opening
+    // any legacy body. Actual dispatch must still verify the selected record.
+    internal PackageKey BindSite(LegacyRoute route)
+    {
+        uint Id(byte role, string name)
+        {
+            if (name.Length == 0 && role is 2 or 5) return 0;
+            foreach (var pair in symbols)
+                if (pair.Value.Role == role && pair.Value.Name == name) return pair.Key;
+            throw new PackageException("PACK_CAPABILITY", $"missing service symbol {role}:{name}");
+        }
+        return new(Id(1, route.Domain), route.ActorNo, Id(2, route.Author), Id(3, route.EventClass),
+            Id(4, route.EventKey), Id(5, route.Variant));
+    }
     internal PackageSession(PackageReader reader)
     {
         this.reader = reader;

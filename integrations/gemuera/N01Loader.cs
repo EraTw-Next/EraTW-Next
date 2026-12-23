@@ -86,6 +86,7 @@ namespace MinorShift.Emuera.GameProc
         internal static bool N01Selected => BinarySelected || PackPath != null || PackHash != null || KojoPair != null;
         private static Host.PackageReader reader;
         private static Host.PackageSession package;
+        private static Host.CompatDispatch binaryServices;
         private static bool installed;
         internal static InstructionLine BinaryFence { get; private set; }
         internal static Host.PackageIdentity BinaryIdentity => reader?.Identity;
@@ -133,22 +134,22 @@ namespace MinorShift.Emuera.GameProc
             {
                 if (!installed || reader?.Identity != identity) throw new Host.PackageException("PACK_ROUTE", "SYSTEM_TITLE");
                 var ports = new BinaryPorts(workspace);
-                var schedules = new List<KeyValuePair<EraTW.Next.KojoCore.Binding, Host.CompatDispatch.Schedule>>();
                 var reads = new List<KeyValuePair<EraTW.Next.KojoCore.Binding, EraTW.Next.KojoCore.IAtomicHost>>();
                 foreach (var grant in package.Grants)
                 {
                     string name = package.Name(grant);
-                    if (grant.Mode == 5) schedules.Add(new(grant, BinaryOperation(Host.CompatDispatch.Operation(name))));
+                    if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     else if (grant.Mode == 1) reads.Add(new(grant, new BinaryRead(name)));
                     else throw new Host.PackageException("PACK_CAPABILITY", name);
                 }
                 return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package),
-                    new Host.CompatDispatch(schedules), ports, reads, route, ports.Publish, ports.Rebind);
+                    binaryServices, ports, reads, route, ports.Publish, ports.Rebind);
             };
         }
 
         internal static void CloseBinary()
         {
+            binaryServices = null;
             BinaryGrantDigest = null;
             BinaryFence = null;
             installed = false;
@@ -177,6 +178,7 @@ namespace MinorShift.Emuera.GameProc
             dictionary.Initialized = true;
             setJumpTo(label);
             if (fence.IsError || !noError || ParserMediator.HasWarning) throw new Host.PackageException("PACK_DECODE", source);
+            binaryServices = Host.CompatDispatch.BindNative(package, BinaryOperation);
             BinaryFence = fence;
             installed = true;
             return true;

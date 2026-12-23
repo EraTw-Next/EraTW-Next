@@ -65,12 +65,25 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         if (!routes.Prepare(route, out var call)) return new(3, default, default, default, "CAPABILITY_DENIED");
         if (!call.IsService) return Run(call.Entry, null, true, call.Key, started);
-        // A service invocation is not a return from SYSTEM_TITLE. Its lease
-        // preserves the waiting caller and never goes through Effect/Invoke.
         service = true;
+        return RunService(call);
+    }
+
+    // Host scheduler entry for a linked source site. Never allow a forged
+    // mapping to fall through to a core entry or publish a title return.
+    internal Step RunNativeSite(in LegacySite site)
+    {
+        if (!IsOwner) return new(3, default, default, default, "INPUT_STALE");
+        var route = compat.NativeRoute(site);
+        if (!routes.Prepare(route, out var call) || !call.IsService)
+            throw new CoreException("CAPABILITY_DENIED");
+        return RunService(call);
+    }
+
+    private Step RunService(in RouteDispatch.Call call)
+    {
         var body = routes.Package!.ReadCompat(call.Key, call.Entry);
-        foreach (var item in body.Items)
-            compat.Dispatch(this, body.Binding.Id, []);
+        compat.DispatchNative(this, call.Key, body);
         return new(2, call.Entry, default, default, "OK");
     }
     internal Step Continue(NodeRef cursor) => Run(cursor, null, false);

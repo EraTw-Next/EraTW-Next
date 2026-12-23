@@ -18,6 +18,9 @@ def test_same_candidate(tmp_path):
     from xml.sax.saxutils import quoteattr
     from tools.n01.batch import Profile, Session as Compiler
     from tools.n01.pack import compile_pack
+    from tools.n01.binary_pack import encode_programs, grant_digest, native_policy, runtime_tables
+    from tools.n01.binary_verify import verify_package
+    from tools.n01.kojo_core import lower_unit
     from tools.run_mounted_trial import register_candidate, mounted_session
     from tools.run_player import player_session
 
@@ -28,13 +31,32 @@ def test_same_candidate(tmp_path):
     entry = source / 'winter.erb'
     entry.write_bytes(b'@SYSTEM_TITLE\nPRINTBUTTON @"snow", 73\nINPUT\nRETURN 17\n@Frost\nRETURN 29\n')
     profile = Profile.native_rules()
-    (draft / 'winter.story').write_text(Compiler().build(source, profile).draft(entry.name), encoding='utf-8')
+    build = Compiler().build(source, profile)
+    (draft / 'winter.story').write_text(build.draft(entry.name), encoding='utf-8')
     routes = ((('kojo', 42, 'east', 'scene', 'snow', ''), 'SYSTEM_TITLE'),
               (('kojo', 42, 'west', 'scene', 'snow', ''), 'Frost'))
     raw = compile_pack(draft, drafts=True, profile=profile, routes=routes)
     assert raw[:8] == b'ETWKJ001' and raw == compile_pack(draft, drafts=True, profile=profile, routes=routes)
     pack = tmp_path / 'native.etw'
     pack.write_bytes(raw)
+    # Separate positive authority probe; never replace the two selector inputs.
+    grants, sites = native_policy(('current-redraw', 'get-millisecond', 'stop-sound',
+                                   'FLAG', 'RESULT', 'TALENT', 'TARGET'))
+    original = ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'
+    for site in sites:
+        data = (original / site.path).read_bytes()
+        (span, name, payload), = site.items
+        assert sha256(data).hexdigest() == site.digest and payload == (0, None)
+        assert data[span.start:span.stop] == name.replace('-', '').upper().encode('ascii')
+        assert data[:span.start].count(b'\n') + 1 == span.line
+    title, = (u for group in build.files.values() for u in group if u.name.casefold() == 'system_title')
+    program = lower_unit(title)
+    provenance = {program.block: {op.at: [(entry.name, sha256(entry.read_bytes()).hexdigest(), op.at)]
+                                  for op in title.ops}}
+    services = encode_programs([program], provenance, grants=grants, compat=sites, tables=runtime_tables(build))
+    identity = verify_package(services, tables=runtime_tables(build), native=True)
+    service_pack = tmp_path / 'services.etw'
+    service_pack.write_bytes(services)
     stamp = register_candidate(bundle, game, pack)
     assert stamp['pack_sha256'] == sha256(raw).hexdigest()
     with (player_session(game, pack, tmp_path / 'dev') as dev,
@@ -62,7 +84,35 @@ def test_same_candidate(tmp_path):
         (tmp_path / 'Program.cs').write_text(r'''
 using EraTW.Next.GEmuera;
 using EraTW.Next.KojoCore;
-foreach (var path in args.Skip(2))
+// Observe the real dispatch boundary, not a simulated console or save slot.
+using (var reader = PackageReader.Import(args[2], args[3], CompatDispatch.Authorize,
+    approveItem: CompatDispatch.Policy(CompatDispatch.NativeSites())))
+using (var package = reader.OpenSession())
+{
+    if (Convert.ToHexString(CompatDispatch.GrantDigest(package)).ToLowerInvariant() != args[4])
+        throw new Exception("host grant mismatch");
+    var calls = new List<ushort>();
+    KojoSession? owner = null;
+    var dispatch = CompatDispatch.BindNative(package, permit => () => {
+        if (owner!.OwnedWait != null || !owner.Stack(0, false, false, true).ForeignContinuation)
+            throw new Exception("missing compat lease");
+        calls.Add(permit.Operation);
+    });
+    owner = new KojoSession(3, package.Enter(package.Title, out _), new RouteDispatch(package),
+        dispatch, new Ports(), [], () => 3);
+    var held = owner.Start(new(package.Title.Domain, package.Title.ActorNo, package.Title.Author,
+        package.Title.EventClass, package.Title.EventKey, package.Title.Variant));
+    if (held.State != 1) throw new Exception("parent not waiting");
+    foreach (var pin in CompatDispatch.NativeSites().Where(p => p.Site.Binding ==
+        package.Grants.Single(b => b.Mode == 5 && package.Name(b) == p.Site.Route.EventKey).Id))
+    {
+        var result = owner.RunNativeSite(pin.Site);
+        if (result.State != 2 || owner.OwnedWait?.Key != held.Key) throw new Exception("parent changed");
+    }
+    if (!calls.SequenceEqual(new ushort[] { 36, 89, 179 })) throw new Exception("wrong dispatch");
+    Console.WriteLine("SITES " + reader.Identity.PackageSha256);
+}
+foreach (var path in args.Skip(5))
 {
     using var reader = PackageReader.Import(path, args[0]);
     if (reader.Identity.PackageSha256 != args[1]) throw new Exception("wrong version");
@@ -138,11 +188,13 @@ sealed class Ports : ICorePorts, IAtomicHost
         sdk = ROOT / '.local/win-wave1/sdk9/dotnet.exe'
         abi = launch._receipt(dev.env['ERATW_N01_IDENTITY'])['hostAbiAndTablesSha256']
         result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
-                                 abi, stamp['pack_sha256'], *map(str, paths)], cwd=tmp_path,
+                                 abi, stamp['pack_sha256'], str(service_pack), identity['hostAbiAndTablesSha256'],
+                                 grant_digest(grants).hex(), *map(str, paths)], cwd=tmp_path,
                                 env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
                                      'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
         assert result.returncode == 0, result.stdout
+        assert result.stdout.splitlines().count('SITES ' + identity['packageSha256']) == 1, result.stdout
         assert result.stdout.splitlines().count('CHOICE ' + stamp['pack_sha256']) == 2, result.stdout
         samples = [json.loads(line[4:]) for line in result.stdout.splitlines() if line.startswith('HOT ')]
         assert len(samples) == len(paths), result.stdout

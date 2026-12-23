@@ -30,29 +30,46 @@ internal sealed partial class ErbLoader
         }
     }
 
-    private static EraTW.Next.GEmuera.CompatDispatch.Schedule BinaryOperation(ushort operation) => (args, parent) =>
+    // Bind the original handlers once. METHOD owns RESULT, and STOPSOUND
+    // owns clone handling, cancellation and effect hooks. No ERB is parsed.
+    private Action BinaryOperation(EraTW.Next.GEmuera.CompatDispatch.Permit permit)
     {
-        using (parent)
+        string name = permit.Operation switch
         {
-            if (!args.IsEmpty) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
-            switch (operation)
-            {
-                case 36:
-                    GlobalStatic.VEvaluator.RESULT = GlobalStatic.Console.Redraw == GameView.ConsoleRedraw.None ? 0L : 1L;
-                    break;
-                case 89:
-                    GlobalStatic.VEvaluator.RESULT = DateTime.Now.Ticks / TimeSpan.TicksPerMillisecond;
-                    break;
-                case 179:
-                    bool hooks = EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Effect);
-                    if (hooks && EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND").Cancelled) break;
-                    global::GenericUtils.StopSounds();
-                    if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND");
-                    break;
-                default: throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
-            }
+            36 => "CURRENTREDRAW", 89 => "GETMILLISECOND", 179 => "STOPSOUND",
+            _ => throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED")
+        };
+        var fn = GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(name);
+        if (fn?.Instruction == null || fn.Name != name || fn.IsFlowContorol() || labelDic.GetNonEventLabel(name) != null)
+            throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+        Argument argument;
+        if (permit.Operation == 179)
+        {
+            if (fn.Code != FunctionCode.STOPSOUND || fn.Method != null)
+                throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+            argument = new VoidArgument();
         }
-    };
+        else
+        {
+            if (fn.Method == null || !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetLegacyHandlerMethodList()
+                    .TryGetValue(name, out var handler) || !ReferenceEquals(fn.Method, handler) ||
+                handler.CheckArgumentType(name, Array.Empty<IOperandTerm>()) != null)
+                throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+            var term = new MinorShift.Emuera.GameData.Function.FunctionMethodTerm(handler, Array.Empty<IOperandTerm>());
+            if (!term.IsInteger) throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+            argument = new MethodArgument(term);
+        }
+        var pos = new ScriptPosition(permit.Site.Path, checked((int)permit.Site.Line));
+        var line = new InstructionLine(pos, fn, null) { Argument = argument };
+        var mediator = exm;
+        var process = parentProcess;
+        return () =>
+        {
+            if (!ReferenceEquals(process, GlobalStatic.Process) || !EraTW.Next.GEmuera.NextBridge.IsOwnerThread)
+                throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            fn.Instruction.DoInstruction(mediator, line, process.State);
+        };
+    }
 
     private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts
     {

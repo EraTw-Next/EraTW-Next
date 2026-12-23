@@ -90,6 +90,49 @@ internal sealed class CompatDispatch
         return System.Security.Cryptography.SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length));
     }
 
+    // Native single-instruction sites have no argument payload and always
+    // complete synchronously. Keep these separate from ID-only ERB schedules.
+    private readonly Dictionary<LegacySite, (PackageKey Key, ushort Op, Action Execute)> native = new();
+
+    internal static CompatDispatch BindNative(PackageSession package, Func<Permit, Action> bind)
+    {
+        var dispatch = new CompatDispatch([]);
+        foreach (var grant in package.Grants)
+        {
+            if (grant.Mode != 5) continue;
+            ushort operation = Operation(package.Name(grant));
+            bool found = false;
+            foreach (var permit in NativeSites())
+            {
+                if (permit.Site.Binding != grant.Id || permit.Operation != operation) continue;
+                var key = package.BindSite(permit.Site.Route);
+                var execute = bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
+                dispatch.native.Add(permit.Site, (key, operation, execute));
+                found = true;
+            }
+            if (!found) throw new PackageException("PACK_CAPABILITY", $"binding={grant.Id}");
+        }
+        return dispatch;
+    }
+
+    internal KojoRoute NativeRoute(in LegacySite site)
+    {
+        if (!native.TryGetValue(site, out var target)) throw new CoreException("CAPABILITY_DENIED");
+        var k = target.Key;
+        return new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant);
+    }
+
+    internal void DispatchNative(KojoSession owner, PackageKey route, LegacyEntry body)
+    {
+        if (body.Items.Length != 1) throw new CoreException("CAPABILITY_DENIED");
+        var item = body.Items[0];
+        if (item.Site.Binding != body.Binding.Id || item.Payload.Tag != 0 ||
+            !native.TryGetValue(item.Site, out var target) || target.Key != route || target.Op != item.Operation)
+            throw new CoreException("CAPABILITY_DENIED");
+        using var parent = owner.EnterCompat();
+        target.Execute();
+    }
+
     internal delegate void Schedule(ReadOnlySpan<Value> arguments, Continuation parent);
     private readonly Dictionary<uint, Schedule> targets = new();
 
