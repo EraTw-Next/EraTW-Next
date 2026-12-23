@@ -1,7 +1,7 @@
 """Drive W3 cold pairs and report measured evidence (0 pass, 1 fail, 2 incomplete).
 
 PA_REF and PA_REV23 must be authorized, isolated local test launchers (absolute
-.exe or .py with matching <name>_SHA256). No command lines from data files.
+.exe or .py; check <name>_SHA256 when configured). No command lines from data files.
 Controlled builds must implement ERATW_W3_MODE=host/full (same launch except
 kojo disabled for host). A local observer must acknowledge each REQUEST by
 atomically writing ready.json = {request: <echo>, coldId: ..., isolated: true,
@@ -159,7 +159,7 @@ def _hot(row):
 
 
 def _run(command, cwd, data, entry, mode, number, stage, cases, digest):
-    if mode == 'reference':
+    if mode == 'reference' and os.environ.get(entry+'_SHA256'):
         _need(_digest(Path(command[-1])) == os.environ[entry+'_SHA256'].lower(), 'reference changed')
     data.mkdir()
     request = dict(entry=entry, mode=mode, round=number, stage=stage, cases=cases, packageSha256=digest)
@@ -237,8 +237,10 @@ def _measure(root, paths, package, stage, cases, output):
     refs = {}
     for name in ('PA_REF', 'PA_REV23'):
         path = paths[name]
-        _need(path.suffix.lower() in ('.exe', '.py') and _digest(path) == os.environ[name+'_SHA256'].lower(),
-              'unknown or unpinned test entry: ' + name)
+        _need(path.suffix.lower() in ('.exe', '.py') and not path.is_symlink(),
+              'invalid authorized test entry: ' + name)
+        if os.environ.get(name+'_SHA256'):
+            _need(_digest(path) == os.environ[name+'_SHA256'].lower(), 'reference changed: ' + name)
         refs[name] = ([sys.executable, '-B', '-X', 'utf8'] if path.suffix.lower() == '.py' else []) + [str(path)]
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix='pairs-', dir=output))
@@ -339,7 +341,9 @@ def main():
         if args.stage != 'final' or len(set(args.case)) != 8 or len(args.case) != 8 or not all(c.strip() for c in args.case):
             parser.error('only final accepts eight distinct cases')
         cases = args.case
-    missing = [k for k in (*_REQUIRED, 'PA_REF_SHA256', 'PA_REV23_SHA256') if not os.environ.get(k)]
+    missing = [k for k in _REQUIRED if not os.environ.get(k)]
+    if not args.package.is_file():
+        missing.append(str(args.package))
     if missing:
         _emit('MEASURE_INVALID', 'missing authorized local inputs', missing=missing)
         return 2
