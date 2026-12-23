@@ -573,6 +573,20 @@ def scan(args):
                   and units[uid]['package_path'] == mapping['package_path']
                   and units[uid]['digest'] == mapping['digest']
                   and int(units[uid]['row']['行']) == mapping['line']} if mapping else set()
+        # Some private projections replace just the header and preserve every
+        # source line below it. Rebuild the projected bytes; a matching name or
+        # one operation at the right location is not by itself a mapping.
+        for uid in nearby - same:
+            item = units[uid]
+            name = item['row']['名称']
+            if item['paths'] != [path] or not item['provenance'].casefold().endswith('#' + name.casefold()):
+                continue
+            section = source.data[start:end].decode('utf-8-sig').splitlines()
+            if section[0].strip().casefold() != '@' + label:
+                continue
+            projection = '\n' * (first - 1) + '@' + name + '\n' + '\n'.join(section[1:]) + '\n'
+            if sha256(projection.encode()) == item['digest'] and all(first <= n <= last for n in item['lines']):
+                mapped.add(uid)
         text_hits = witness_hits.get(witnesses.get(key, ''), set())
         choices = same | nearby | composite_paths.get(path, set()) | text_hits
         # A unit number from the audited same/linked relation binds one exact
@@ -615,6 +629,10 @@ def scan(args):
             mapping_evidence = (mapping['evidence'] if mapping else
                                 f"D3:{key}:{r['审计绑定']}:{target};{units[target]['provenance']}")
             reason = '已核对静态绑定或投影来源与包内单元区间'
+            if target in nearby - same:
+                cause = 'HEADER_RENAME'
+                mapping_evidence = f"{label}->{units[target]['row']['名称']};reprojected-sha256:{units[target]['digest']}"
+                reason = '仅替换入口名并保留行号后，整段投影字节摘要与包来源完全一致'
             if target in relocated:
                 cause = 'BOOK_RELOCATION'
                 reason = '角色和作者一致；保留作者以下的完整路径，源与目标文件内同名入口各唯一，有正文见证时核对目标'
