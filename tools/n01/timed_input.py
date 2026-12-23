@@ -17,6 +17,8 @@ def presentation_period(delay):
 _SIGNATURES = {
     'TINPUT': ('timed-int', '限时输入整数', 'iiis'),
     'TINPUTS': ('timed-text', '限时输入文本', 'isis'),
+    'TINPUTNF': ('timed-int-nofocus', '无焦点限时输入整数', 'iiis'),
+    'TINPUTSNF': ('timed-text-nofocus', '无焦点限时输入文本', 'isis'),
     'TONEINPUTS': ('timed-one-text', '限时单次输入文本', 'isis'),
 }
 TIMED_INPUTS = {key: (kind, word) for key, (kind, word, _) in _SIGNATURES.items()}

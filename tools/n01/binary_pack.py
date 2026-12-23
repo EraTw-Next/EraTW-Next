@@ -14,19 +14,30 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
 from .kojo_core import Binding, NodeRef, lower_units
-from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store
+from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store, TextStore
 
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
 # a host must independently authorize each descriptor before opening the graph.
-_READS = {'DAY': 1, 'MASTERNAME': 1, 'MAXBASE': 2, 'PALAMLV': 1, 'SELECTCOM': 1, 'TIME': 1,
+_PHOTO = 'add_custom_message_com101::TEMP_INFO'
+_READS = {_PHOTO: 1, 'CHARANUM': 0, 'ITEM': 1, 'MONEY': 1, 'EX': 2, 'SOURCE': 2, 'STAIN': 2,
+          'UP': 1, 'DOWN': 1, 'RESULTS': 1, 'SAVESTR': 1, 'STR': 1,
+          'DAY': 1, 'MASTERNAME': 1, 'MAXBASE': 2, 'PALAMLV': 1, 'SELECTCOM': 1, 'TIME': 1,
           'ASSI': 1, 'EQUIP': 2, 'EXP': 2, 'MARK': 2, 'NAME': 1, 'NICKNAME': 1, 'NO': 1, 'PALAM': 2, 'PLAYER': 1,
           'ABL': 2, 'BASE': 2, 'CALLNAME': 1, 'CFLAG': 2, 'CSTR': 2, 'FLAG': 1, 'GLOBAL': 1,
           'MASTER': 1, 'NOWEX': 2, 'PREVCOM': 1, 'RESULT': 1, 'TALENT': 2, 'TARGET': 1,
           'TCVAR': 2, 'TEQUIP': 2, 'TFLAG': 1, 'TSTR': 1}
-_PURE = {'GETBIT': ((1, 1), 1), 'TOSTR': ((1,), 2)}
-_TEXT_READS = {'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
-_EFFECTS = {'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
+_WRITABLE = frozenset('CFLAG TCVAR TFLAG FLAG BASE MAXBASE PALAM EXP ABL MARK TALENT SOURCE UP DOWN '
+                      'EQUIP TEQUIP STAIN CSTR TSTR STR RESULT RESULTS SAVESTR'.split())
+_DISPATCH = {'dispatch.call', 'dispatch.try'}
+_PURE = {'INRANGE': ((1, 1, 1), 1), 'MIN': ((1, 1), 1), 'MAX': ((1, 1), 1),
+         'STRCOUNT': ((2, 2), 1), 'GETBIT': ((1, 1), 1), 'TOSTR': ((1,), 2)}
+_TEXT_READS = {_PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
+_EFFECTS = {'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
+            'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
+            'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
+            'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
+            'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
             'host.random': ((1,), 1, 7), 'host.stop_bgm': ((), 0, 4), 'host.sound_volume': ((1,), 0, 4)}
@@ -34,9 +45,23 @@ _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a b
 
 
 def read_requirements(ordered):
-    used = set()
+    used, extra = set(), set()
     for _, unit in ordered:
         for op in unit.ops:
+            if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank in _WRITABLE:
+                extra.add('write.' + op.value.dest.bank)
+            if op.kind in ('try-form', 'try-catch-form', 'call-form'):
+                extra.add('dispatch.call' if op.kind == 'call-form' else 'dispatch.try')
+            elif op.kind in ('timed-int-nofocus', 'timed-text-nofocus'):
+                used.add('host.wait_no_focus')
+                if len(op.value) > 2:
+                    used.add('host.wait_display' if len(op.value) == 3 else 'host.wait_options')
+            elif op.kind == 'stop-sound':
+                used.add('host.stop_sound')
+            elif op.kind == 'debug-format-line':
+                used.add('host.debug_line')
+            if op.kind == 'host.regex_photo':
+                used.add(_PHOTO)
             if op.kind in _EFFECTS:
                 used.add(op.kind)
             if op.kind in ('default-line', 'default-text', 'default-pause-line'):
@@ -60,7 +85,7 @@ def read_requirements(ordered):
                 todo.extend(getattr(v, field.name) for field in fields(v))
             elif isinstance(v, tuple):
                 todo.extend(v)
-    return native_policy(used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys()))[0]
+    return native_policy(extra | (used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys())))[0]
 
 
 def _frame_unit(unit):
@@ -71,7 +96,18 @@ def _frame_unit(unit):
     from .symbols import canonical_key
     from .terms import BareSlot, BorrowedIntVector, BorrowedTextVector, Index, is_text
     declarations = {}
+    # The parser has checked the exact original digest, declaration and
+    # statement. TEMP_INFO is persistent; CHARANAME is assigned before its
+    # only use, with no label, call, or wait between the store and the read.
+    photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
+    persistent = []
     for d in unit.private:
+        if (photo and type(d) is PrivateText and not (d.dynamic or d.const or d.initial) and d.size == 1
+                and (d.name, d.at.line) in (('TEMP_INFO', 54), ('CHARANAME', 55))):
+            if d.name == 'TEMP_INFO':
+                persistent.append(d)
+                continue
+            d = d._replace(dynamic=True)
         key = canonical_key(d.name)
         if (type(d) not in (Private, PrivateText, PrivateMatrix) or not d.dynamic
                 or getattr(d, 'const', False) or key in declarations or key in ('ARG', 'ARGS', 'LOCAL', 'LOCALS')
@@ -133,7 +169,7 @@ def _frame_unit(unit):
 
     params = rewrite(unit.params)
     ops = tuple(op._replace(value=rewrite(op.value)) for op in unit.ops)
-    return replace(unit, params=params, ops=ops, private=())
+    return replace(unit, params=params, ops=ops, private=tuple(persistent))
 
 
 def _suspending(programs):
@@ -227,7 +263,7 @@ def grant_digest(grants):
         for part in (b.name, b.access, _signature(b.parameters, b.result)):
             raw = part.encode('utf-8')
             trusted += _u(len(raw)) + raw
-        trusted += pack('<IBBH', b.id, b.mode, 1, b.permission)
+        trusted += pack('<IBBH', b.id, b.mode, b.scope, b.permission)
     return sha256(trusted).digest()
 
 
@@ -452,6 +488,15 @@ _NATIVE_SITES = {
 }
 
 
+def dispatch_name(name):
+    # The wire stores the original spelling. Never normalize a lookup key.
+    return (0 < len(name) <= 512 and all(c == '_' or c.isalpha() or c.isdecimal() for c in name)
+            and not name.upper().startswith(('SYSTEM_', 'EVENT')) and name.upper() not in {
+                'DELETE_SAVE', 'DELETESAVE', 'DO_TRAIN', 'DOTRAIN', 'GCREATE', 'SAVE', 'LOAD',
+                'INIT_RAND', 'INITRAND', 'RANDOMIZE', 'SAVEGLOBAL', 'LOADGLOBAL', 'SWAPCHARA',
+                'SORTCHARA', 'DELCHARA', 'ADDCHARA', 'RESETDATA', 'SAVEDATA', 'LOADDATA'})
+
+
 def native_policy(names):
     names = set(names)
     grants, sites = [], []
@@ -461,6 +506,8 @@ def native_policy(names):
             grants.append(Binding(n, 'compat', name, (), 0, 5, 4))
             route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
             sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
+    for name in sorted(names & _DISPATCH):
+        grants.append(Binding(len(grants)+1, 'compat', name, (2,), 3, 5, 4))
     for name in sorted(names & _READS.keys()):
         grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 2 if name in _TEXT_READS else 1, 1, 1))
     for name in sorted(names & _PURE.keys()):
@@ -468,6 +515,14 @@ def native_policy(names):
         grants.append(Binding(len(grants)+1, 'pure', name, args, result, 1, 4))
     if _COM_RESULT in names:
         grants.append(Binding(len(grants)+1, 'write', _COM_RESULT, (1,), 0, 3, 2))
+    for bank in sorted(_WRITABLE):
+        name = 'write.' + bank
+        if name in names:
+            axes = _READS[bank]
+            # Each invocation may write just one checked scalar. Character
+            # indices are live slots, not persistent NOs or foreign owners.
+            args = (1,)*axes + (2 if bank in _TEXT_READS else 1,)
+            grants.append(Binding(len(grants)+1, 'write', name, args, 0, 3, 2, 2 if axes == 2 else 4))
     for name in sorted(names & _EFFECTS.keys()):
         args, result, mode = _EFFECTS[name]
         grants.append(Binding(len(grants)+1, 'effect', name, args, result, mode, 4))
@@ -570,8 +625,8 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
         raise ValueError('PACK_ROUTE: missing SYSTEM_TITLE')
     symbols, legacy_texts = set(), {}
     compat = tuple(compat)
-    services = {g.id for g in grants if g.mode == 5 and g.permission == 4}
-    if (compat or services) and native_policy(b.name for b in grants) != (grants, compat):
+    services = {g.id for g in grants if g.mode == 5 and g.permission == 4 and g.name not in _DISPATCH}
+    if (compat or any(g.mode == 5 for g in grants)) and native_policy(b.name for b in grants) != (grants, compat):
         raise ValueError('PACK_CAPABILITY: unapproved service descriptor or site')
     if services != {entry.binding for entry in compat} or any(g.mode == 5 and g.permission != 4 for g in grants):
         raise ValueError('PACK_CAPABILITY: missing exact service permit')
@@ -616,12 +671,13 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
 
     add(5, symbol_rows())
     add(6, (GRANT.pack(b.id, ids[6, b.name], ids[8, _signature(b.parameters, b.result)],
-                       b.mode, 1, b.permission, 0, 0) for b in grants))
+                       b.mode, b.scope, b.permission, b.owner, b.limit) for b in grants))
     locations = {}
     pages = []
     caps = 33 | (16 if any(b.mode == 3 for b in grants) else 0)
-    if compat:
+    if any(b.mode == 5 for b in grants):
         caps |= 2
+    if compat:
         refs = _legacy_pages(compat, services, symbols, legacy_texts, ids, add)
         locations.update((NodeRef(0, i+1), ref) for i, ref in refs.items())
     # Coalesce small units, never across a book/boot boundary. References are
@@ -844,7 +900,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     bindings, permits = native_policy([b.name for b in reads] + [s.items[0][1] for s in compat] + sorted(writes))
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
-    trusted = _bindings(b for b in bindings if b.mode != 5)
+    trusted = _bindings(b for b in bindings if b.mode != 5 or b.name in _DISPATCH)
     compiled, graph = {}, {}
     for t in targets.values():
         try:
@@ -916,6 +972,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 routes.append((key, block))
             else:
                 inventory.blocked.append((*loc, 'ambiguous author/event or parameterized route'))
+    # Only unique, linked public procedures can be called by the scheduler.
+    # No method, event, named book, system hook or failed declaration is a target.
+    dispatch = []
+    if inventory.linked and any(b.name in _DISPATCH for b in bindings):
+        for p in programs:
+            u = targets[p.block].unit
+            if (not p.parameters and not u.method and names[u.name] == 1 and books[p.block] is None
+                    and u.name not in EVENTS and dispatch_name(u.source_name)):
+                dispatch.append((('system', PUBLIC, '', 'dispatch', u.source_name, ''), p.block))
     title = next((p for p in programs if p.source_name.casefold() == 'system_title'), None)
     if title and title.parameters:
         title_failure = 'parameterized SYSTEM_TITLE'
@@ -959,7 +1024,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                    pages*(BLOCK.size + ROUTE.size) + symbol_bound, compatCandidates=dict(denied),
                    unknownIncrement='unbound behavior, remaining text and changes to shared pages',
                    totalUpperBound=None, sizeAccepted=False)
-    data = encode_programs(programs, provenance, routes=routes, grants=bindings, compat=compat,
+    metrics['dispatchEntries'] = len(dispatch)
+    data = encode_programs(programs, provenance, routes=routes + dispatch, grants=bindings, compat=compat,
                            tables=runtime_tables(inventory), inventory=inventory, metrics=metrics)
     return data if bound else None, metrics, bindings
 

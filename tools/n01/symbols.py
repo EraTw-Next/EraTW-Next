@@ -369,8 +369,8 @@ PURE_BUILTINS = frozenset('VARSIZE SUMARRAY STRLENS STRFIND STRFINDU SUBSTRING S
 # Native expression builtins whose host handlers keep one evaluation each.
 EXPRESSION_BUILTINS = frozenset('GETTIME GETKEY ENCODETOUNI MAXARRAY'.split()) | ORDERED_BUILTINS
 # Host CanRestructure=false: never fold, hoist or admit as a stable index.
-GAME_QUERIES = frozenset({'CLIENTHEIGHT', 'GETPLATFORM'})
-NON_RESTRUCTURABLE_BUILTINS = frozenset('GETTIME GETKEY MAXARRAY CLIENTHEIGHT'.split()) | LIVE_BUILTINS
+GAME_QUERIES = frozenset({'CLIENTHEIGHT', 'GETPLATFORM', 'GETDOINGFUNCTION'})
+NON_RESTRUCTURABLE_BUILTINS = frozenset('GETTIME GETKEY MAXARRAY CLIENTHEIGHT GETDOINGFUNCTION'.split()) | LIVE_BUILTINS
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'} | EXPRESSION_BUILTINS
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*([\w？]+)[ \t]*(?=[(,]|$)')

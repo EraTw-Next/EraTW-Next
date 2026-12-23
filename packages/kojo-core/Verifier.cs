@@ -14,11 +14,26 @@ public sealed class CoreProgram
     private readonly HashSet<NodeRef> roots = [];
     private readonly HashSet<(NodeRef Entry, NodeRef Cursor)> reachable = [];
     private readonly HashSet<uint> formats;
+    private readonly HashSet<NodeRef> methods = [];
+    private readonly HashSet<(NodeRef Entry, NodeRef Wait)> markedWaits = [];
+    private readonly HashSet<(NodeRef Entry, NodeRef Wait)> directWaits = [];
+    internal enum SchedulerOp { None, Try, Call, NoFocus }
+    private readonly Dictionary<uint, SchedulerOp> scheduler = [];
+    internal SchedulerOp Operation(uint capability) => scheduler.GetValueOrDefault(capability);
+    internal bool ValidFocus(NodeRef entry, NodeRef cursor, bool noFocus) =>
+        (noFocus ? markedWaits : directWaits).Contains((entry, cursor));
+    public bool IsDispatchTarget(NodeRef key) => roots.Contains(key) && !methods.Contains(key) &&
+        Nodes[key].Entry is { Flags: 1 } e && signatures[e.SignatureId].Parameters.IsEmpty;
     public ProgramIdentity Identity { get; }
 
     public CoreProgram(ProgramIdentity identity, IEnumerable<KeyValuePair<NodeRef, Node>> nodes,
         IEnumerable<NodeRef> routes, IEnumerable<Signature> signatures, IEnumerable<Binding> bindings,
         Func<Binding, Signature, bool>? authorize = null, IEnumerable<uint>? formatSymbols = null)
+        : this(identity, nodes, routes, signatures, bindings, authorize, formatSymbols, null) { }
+
+    public CoreProgram(ProgramIdentity identity, IEnumerable<KeyValuePair<NodeRef, Node>> nodes,
+        IEnumerable<NodeRef> routes, IEnumerable<Signature> signatures, IEnumerable<Binding> bindings,
+        Func<Binding, Signature, bool>? authorize, IEnumerable<uint>? formatSymbols, Func<Binding, string>? bindingName)
     {
         Check(!string.IsNullOrEmpty(identity.Package) && !string.IsNullOrEmpty(identity.Tables));
         Identity = identity;
@@ -33,8 +48,21 @@ public sealed class CoreProgram
             Check(b.Id != 0 && b.NameId != 0 && b.Mode is >= 1 and <= 7 && b.Scope is >= 1 and <= 5 &&
                   b.Permission <= 7 && b.Limit >= 0 && this.signatures.ContainsKey(b.SignatureId) &&
                   this.bindings.TryAdd(b.Id, b));
-            if (authorize?.Invoke(b, this.signatures[b.SignatureId]) != true)
+            var sig = this.signatures[b.SignatureId];
+            if (authorize?.Invoke(b, sig) != true) throw new CoreException("CAPABILITY_DENIED");
+            var op = bindingName?.Invoke(b) switch
+            {
+                "dispatch.try" => SchedulerOp.Try,
+                "dispatch.call" => SchedulerOp.Call,
+                "host.wait_no_focus" => SchedulerOp.NoFocus,
+                _ => SchedulerOp.None
+            };
+            if (op == SchedulerOp.None) continue;
+            if (b is not { Scope: 1, Owner: 0, Limit: 0, Permission: 4 } ||
+                (op == SchedulerOp.NoFocus ? b.Mode != 6 || !sig.Parameters.IsEmpty || sig.Result != 0
+                    : b.Mode != 5 || sig.Parameters is not [2] || sig.Result != 3))
                 throw new CoreException("CAPABILITY_DENIED");
+            scheduler.Add(b.Id, op);
         }
         foreach (var (key, n) in nodes)
         {
@@ -178,9 +206,11 @@ public sealed class CoreProgram
         bool pure = entry?.Flags == 3;
         byte? result = entry == null ? null : signatures[entry.SignatureId].Result;
         var work = new Stack<NodeRef>();
-        void Edge(NodeRef key)
+        void Edge(NodeRef key, bool marked = false)
         {
-            Check(Nodes.ContainsKey(key));
+            Check(Nodes.TryGetValue(key, out var next));
+            if (marked) Check(next is Interact);
+            if (next is Interact) (marked ? markedWaits : directWaits).Add((root, key));
             if (reachable.Add((root, key))) work.Push(key);
         }
         void Invoke(Signature sig, ImmutableArray<Expr> args, uint destination)
@@ -189,7 +219,7 @@ public sealed class CoreProgram
             for (int i = 0; i < args.Length; i++) Check(TypeOf(args[i], entry) == sig.Parameters[i]);
             Check(destination == 0 || Slot(entry, destination) == sig.Result);
         }
-        void StyleId(uint id) => Check(Require(id, 4).Mode == 6);
+        void StyleId(uint id) => Check(Require(id, 4).Mode == 6 && Operation(id) == SchedulerOp.None);
         void TemplateOf(Template template)
         {
             Check(!template.Segments.IsDefault);
@@ -249,11 +279,14 @@ public sealed class CoreProgram
                     Check(!a.Args.IsDefault && a.Args.Length == 1 && Slot(entry, a.Destination) == TypeOf(a.Args[0], entry));
                     Edge(a.Next); break;
                 case Effect { Tag: 5 } a when !pure:
-                    if (!bindings.TryGetValue(a.Capability, out var binding) || binding.Mode is 1 or 5)
+                    if (!bindings.TryGetValue(a.Capability, out var binding) || binding.Mode == 1 ||
+                        binding.Mode == 5 && Operation(a.Capability) is not (SchedulerOp.Try or SchedulerOp.Call))
                         throw new CoreException("CAPABILITY_DENIED");
                     Require(a.Capability, binding.Mode is 2 or 3 ? 2 : 4);
-                    Invoke(Service(a.Capability), a.Args, a.Destination); Edge(a.Next); break;
+                    Invoke(Service(a.Capability), a.Args, a.Destination);
+                    Edge(a.Next, Operation(a.Capability) == SchedulerOp.NoFocus); break;
                 case Return { Tag: 6 } r:
+                    if (r.Kind == 3) methods.Add(root);
                     var type = TypeOf(r.Value, entry);
                     Check((r.Kind <= 2 ? type == r.Kind : r.Kind == 3 && type != 0) &&
                           (r.Disposition <= 3 || r.Disposition == 255));

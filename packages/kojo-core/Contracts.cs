@@ -34,7 +34,17 @@ public interface IWaitCaptureGuard
 public readonly record struct Rendered(byte Tag, Value Value, uint Symbol);
 public readonly record struct Choice(uint Id, Value Value, ImmutableArray<Rendered> Label);
 public sealed record PendingWait(WaitKey Key, uint WaitId, byte Kind, byte Timing,
-    ImmutableArray<Rendered> Prompt, Value Deadline, Value DefaultValue, ImmutableArray<Choice> Options);
+    ImmutableArray<Rendered> Prompt, Value Deadline, Value DefaultValue, ImmutableArray<Choice> Options)
+{
+    public bool NoFocus { get; init; }
+}
+
+// Optional scheduler port. Resolution returns a checked graph, never runs a child.
+// Null means an absent key; a forbidden key must raise CAPABILITY_DENIED.
+public interface ICoreDispatch
+{
+    (CoreProgram Program, NodeRef Entry)? ResolveDispatch(string name);
+}
 
 // Session owner supplies IDs, RNG and input commit. Draw returns a zero-based index.
 public interface ICorePorts

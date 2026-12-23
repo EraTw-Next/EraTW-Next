@@ -326,6 +326,7 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
+                           'GETDOINGFUNCTION',
                            'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
@@ -1775,6 +1776,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 left = macro.number
             else:
                 left = _resolve_slot(token, [], symbols, string)
+                if (symbols and symbols.game and type(left) is SharedTextSlot and left.indices == (0,)
+                        and canonical_key(left.bank) not in symbols.private and
+                        (literal := symbols.text_constant(left.bank)) is not None):
+                    left = Literal(literal)
         else:
             raise Unsupported('operator')
         while LEVEL.get(tokens[pos], 0) >= minimum:

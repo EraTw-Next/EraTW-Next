@@ -3,9 +3,12 @@ using EraTW.Next.KojoCore;
 using EraTW.Next.GEmuera;
 
 internal delegate ServiceResult TestService(uint id, ReadOnlySpan<Value> args, ulong invocation);
-internal sealed class TestHost : IAtomicHost, ICorePorts
+internal sealed class TestHost : IAtomicHost, ICorePorts, ICoreDispatch
 {
     public TestService? Service;
+    public Func<string, (CoreProgram Program, NodeRef Entry)?>? Resolve;
+    public (CoreProgram Program, NodeRef Entry)? ResolveDispatch(string name) =>
+        Resolve is null ? throw new InvalidOperationException("unexpected dispatch") : Resolve(name);
     public readonly List<Rendered> Output = [];
     public readonly List<Answer> Accepted = [];
     public ulong Invocations;
@@ -239,6 +242,80 @@ internal static class Program
         Console.WriteLine("KojoSession: mixed parents, epoch, restore and dual clock passed");
     }
 
+    private static void DispatchAndFocus()
+    {
+        var host = new TestHost(); // no atomic services: even a single invocation must fail
+        var policy = new Binding(1, 1, 2, 5, 1, 4);
+        var marker = new Binding(2, 2, 3, 6, 1, 4);
+        CoreProgram Build(Dictionary<NodeRef, Node> nodes, Binding grant, string name) => new(
+            new("package", "tables", 3), nodes.Select(p => KeyValuePair.Create(p.Key,
+                p.Value with { Sources = [new(10, p.Key.Node)] })), [Root],
+            [new(1, [], 1), new(2, [2], 3), new(3, [], 0)], [grant],
+            (b, _) => b == grant, null, _ => name);
+        CoreProgram Caller(string name, string key) => Build(new()
+        {
+            [Root] = new Effect(1, [T(key)], 1, At(2)) { Entry = new(1, 1, [3]) },
+            [At(2)] = new Branch([new(new Local(1), At(3))], At(4)),
+            [At(3)] = new Return(1, N(41)), [At(4)] = new Return(1, N(-1))
+        }, policy, name);
+        Interact Wait(uint n) => new(n, 1, 0, Template.Empty, new Literal(default(Value)),
+            new Literal(default(Value)), [], At(n + 1), default);
+        var child = Build(new()
+        {
+            [Root] = new Effect(2, [], 0, At(2)) { Entry = new(1, 1, []) },
+            [At(2)] = Wait(2), [At(3)] = Wait(3), [At(4)] = new Return(1, N(0))
+        }, marker, "host.wait_no_focus");
+        var caller = Caller("dispatch.try", "Safe");
+        var unmounted = new RouteDispatch(Array.Empty<KeyValuePair<KojoRoute, NodeRef>>());
+        Rejected(() => unmounted.ResolveDispatch("Safe"), "CAPABILITY_DENIED");
+        host.Resolve = name => name switch
+        {
+            "Safe" => (child, Root), "safe" => null,
+            _ => throw new CoreException("CAPABILITY_DENIED")
+        };
+        var vm = new Execution(caller, host, host);
+        var first = vm.Advance(7, Root);
+        Assert(first.State == 1 && vm.Waiting!.NoFocus && vm.Depth == 2 && vm.HasDispatch, "lost child wait");
+        var stack = new StackState(2, 0, 0, false, false, false, true);
+        Rejected(() => vm.Capture(stack, []), "CHECKPOINT_MIXED_STACK");
+        var second = vm.Resume(new(first.Key, 0, default, 1));
+        Assert(second.State == 1 && !vm.Waiting!.NoFocus && vm.HasDispatch, "NF leaked or parent lost");
+        var done = vm.Resume(new(second.Key, 0, default, 1));
+        Assert(done.State == 2 && done.Result == Value.I64(41) && !vm.HasDispatch && vm.Depth == 0,
+            "dispatch success must be true even for RETURN 0");
+        Step Start(CoreProgram image) => new Execution(image, host, host).Advance(8, Root);
+        Assert(Start(Caller("dispatch.try", "safe")).Result == Value.I64(-1), "missing TRY must take CATCH");
+        Assert(Start(Caller("dispatch.call", "safe")).Code == "CAPABILITY_DENIED" &&
+            Start(Caller("dispatch.try", "forbidden")).Code == "CAPABILITY_DENIED", "denied dispatch");
+        Rejected(() => Caller("get-millisecond", "Safe"), "CAPABILITY_DENIED");
+        var method = Image(new() { [Root] = new Return(3, N(1)) { Entry = new(1, 1, []) } }, [new(1, [], 1)]);
+        host.Resolve = _ => (method, Root);
+        Assert(Start(caller).Code == "CAPABILITY_DENIED", "method exposed as procedure");
+        int lookups = 0;
+        host.Resolve = _ => { ++lookups; return (caller, Root); };
+        Assert(Start(caller).Code == "CORE_STACK_LIMIT" && lookups == 64, "recursive dispatch reset depth");
+
+        var plain = new Execution(child, host, host);
+        var held = plain.Advance(9, Root);
+        var saved = plain.Capture(stack with { CoreDepth = 1 }, [1]);
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(saved);
+        saved = System.Text.Json.JsonSerializer.Deserialize<CoreSnapshot>(bytes)!;
+        Assert(saved.Wait.NoFocus, "NF lost on checkpoint serialization");
+        var cold = new Execution(child, host, host);
+        Assert(cold.Restore(saved with { Wait = saved.Wait with { NoFocus = false } }, 9, 2).State == 3,
+            "lost NF bit accepted");
+        var fresh = cold.Restore(saved, 9, 2);
+        Assert(fresh.State == 1 && fresh.Key != held.Key && cold.Waiting!.NoFocus &&
+            cold.Resume(new(fresh.Key, 0, default, 1)).State == 1 && !cold.Waiting!.NoFocus &&
+            host.Invocations == 0, "NF restore, consumption or atomic bypass");
+        Rejected(() => Build(new()
+        {
+            [Root] = new Effect(2, [], 0, At(2)) { Entry = new(1, 1, []) },
+            [At(2)] = new Return(1, N(0))
+        }, marker, "host.wait_no_focus"), "PACK_DECODE");
+        Console.WriteLine("KojoCore: closed dispatch, suspended continuations and NF restore passed");
+    }
+
     private static int Main(string[] args)
     {
         try
@@ -250,6 +327,7 @@ internal static class Program
             DepthLimit();
             Verification();
             WaitAndFrames();
+            DispatchAndFocus();
             Console.WriteLine("KojoCoreTests: operators, depth, verification, waits and cold frames passed");
             return 0;
         }

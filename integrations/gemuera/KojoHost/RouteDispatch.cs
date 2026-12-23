@@ -32,8 +32,13 @@ internal sealed class RouteDispatch
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PackageIndex, Call[]> boundRoutes = new();
     private readonly Call[]? slots;
     internal PackageSession? Package { get; }
-    internal RouteDispatch(PackageSession package)
+    private readonly Func<string, bool>? dispatchAllowed;
+    // Inject CompatDispatch.DispatchAllowed from the trusted mount, never from the package.
+    internal RouteDispatch(PackageSession package, Func<string, bool>? dispatchAllowed = null)
     {
+        if (dispatchAllowed == null && package.RequiresDispatch)
+            throw new CoreException("CAPABILITY_DENIED");
+        this.dispatchAllowed = dispatchAllowed;
         Package = package;
         slots = boundRoutes.GetValue(package.Index, static _ => new Call[64]);
     }
@@ -42,10 +47,19 @@ internal sealed class RouteDispatch
 
     internal readonly record struct Call(PackageKey Key, NodeRef Entry, bool IsService);
 
+    internal (CoreProgram Program, NodeRef Entry)? ResolveDispatch(string name)
+    {
+        if (Package == null || dispatchAllowed?.Invoke(name) != true)
+            throw new CoreException("CAPABILITY_DENIED");
+        return Package.ResolveDispatch(name);
+    }
+
     internal bool Prepare(in KojoRoute key, out Call call)
     {
-        var probe = new RouteCounters.Probe(true);
         var bound = Key(key);
+        // A numeric route must not bypass the scheduler's host name policy.
+        if (Package?.DispatchRoute(bound) == true) { call = default; return false; }
+        var probe = new RouteCounters.Probe(true);
         bool reused = false;
         bool found;
         if (slots != null)

@@ -7,7 +7,7 @@ namespace EraTW.Next.GEmuera;
 
 // The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
 // A scheduler wait is outside IAtomicHost: it owns input presentation until Resume.
-internal sealed class KojoSession : IAtomicHost, ICorePorts
+internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
 {
     private const string Violation = "BRIDGE_ATOMIC_VIOLATION";
     private readonly object gate = new();
@@ -119,7 +119,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
                 graphReady = true;
             }
             var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
-            if (step.State == 2 && routes.Package is { } finished)
+            if ((step.State == 2 || step.State == 3 && Depth == 0) && routes.Package is { } finished)
             {
                 finished.ReleaseGraph();
                 graphReady = false;
@@ -136,6 +136,12 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
     int ICorePorts.Draw(uint site, int count) => ports.Draw(site, count);
     void ICorePorts.Say(ReadOnlySpan<Rendered> text, uint style, byte flags) => ports.Say(text, style, flags);
     void ICorePorts.Accept(in Answer answer) => ports.Accept(answer);
+
+    (CoreProgram Program, NodeRef Entry)? ICoreDispatch.ResolveDispatch(string name)
+    {
+        if (!IsOwner || !running || atomicDepth != 0) throw new CoreException(Violation);
+        return routes.ResolveDispatch(name);
+    }
 
     public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
     {
@@ -214,7 +220,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts
     internal StackState Stack(uint nativeDepth, bool dynamicOrRef, bool pending, bool stable)
     {
         lock (gate)
-            return new(Depth, nativeDepth + parents, bridgeDepth + parents, parents != 0,
+            return new(Depth, nativeDepth + parents, bridgeDepth + parents, parents != 0 || execution.HasDispatch,
                 dynamicOrRef, pending, stable && !running && (Depth == 0 || Waiting != null));
     }
 

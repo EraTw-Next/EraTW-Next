@@ -10,9 +10,11 @@ public sealed record FrameSnapshot(NodeRef Entry, NodeRef Cursor, NodeRef Contin
 public sealed record CoreSnapshot(ProgramIdentity Identity, ImmutableArray<FrameSnapshot> Frames,
     PendingWait Wait, ImmutableArray<long> RandomState);
 
-internal sealed class Frame(NodeRef entry, NodeRef cursor, NodeRef continuation, uint destination,
-    byte returnType, uint signatureId, Value[] locals)
+internal sealed class Frame(CoreProgram program, NodeRef entry, NodeRef cursor, NodeRef continuation,
+    uint destination, byte returnType, uint signatureId, Value[] locals)
 {
+    internal readonly CoreProgram Program = program;
+    internal bool Dispatched;
     internal readonly NodeRef Entry = entry;
     internal NodeRef Cursor = cursor;
     internal readonly NodeRef Continuation = continuation;
@@ -26,12 +28,12 @@ internal sealed class Frame(NodeRef entry, NodeRef cursor, NodeRef continuation,
         NodeRef next = default, uint destination = 0)
     {
         if (program.Nodes[target].Entry is not { } e)
-            return new(target, target, next, destination, 0, 0, []);
+            return new(program, target, target, next, destination, 0, 0, []);
         var locals = new Value[e.LocalTypes.Length];
         args.CopyTo(locals);
         for (int i = args.Length; i < locals.Length; i++)
             locals[i] = e.LocalTypes[i] == 2 ? Value.String("") : new(e.LocalTypes[i], 0, null);
-        return new(target, target, next, destination, program.SignatureOf(e.SignatureId).Result, e.SignatureId, locals);
+        return new(program, target, target, next, destination, program.SignatureOf(e.SignatureId).Result, e.SignatureId, locals);
     }
 
     internal FrameSnapshot Capture() => new(Entry, Cursor, Continuation, Destination,
@@ -64,7 +66,7 @@ internal sealed class Frame(NodeRef entry, NodeRef cursor, NodeRef continuation,
             else
                 Require(program.Nodes[result[^1].Cursor] is Call call && call.Target == item.Entry &&
                         call.Next == item.Continuation && call.Destination == item.Destination);
-            var frame = new Frame(item.Entry, item.Cursor, item.Continuation, item.Destination,
+            var frame = new Frame(program, item.Entry, item.Cursor, item.Continuation, item.Destination,
                 item.ReturnType, item.SignatureId, item.Locals.ToArray());
             foreach (ulong id in item.Committed)
             {
@@ -94,6 +96,7 @@ internal sealed class Frame(NodeRef entry, NodeRef cursor, NodeRef continuation,
                 });
             }
         }
+        Require(program.ValidFocus(top.Entry, top.Cursor, wait.NoFocus));
         Require(wait.Key != default && wait.WaitId == node.WaitId && wait.Kind == node.Kind &&
                 wait.Timing == node.Timing && Matches(node.Deadline, wait.Deadline) && wait.Deadline.Scalar >= 0 &&
                 Matches(node.DefaultValue, wait.DefaultValue) && !wait.Options.IsDefault &&

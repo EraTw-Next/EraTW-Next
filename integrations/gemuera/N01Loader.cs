@@ -135,21 +135,36 @@ namespace MinorShift.Emuera.GameProc
                 if (!installed || reader?.Identity != identity) throw new Host.PackageException("PACK_ROUTE", "SYSTEM_TITLE");
                 var ports = new BinaryPorts(workspace);
                 var reads = new List<KeyValuePair<EraTW.Next.KojoCore.Binding, EraTW.Next.KojoCore.IAtomicHost>>();
+                VariableToken photo = null;
+                if (package.Grants.Any(g => package.Name(g) is Host.CompatDispatch.PhotoCapture or "host.regex_photo"))
+                {
+                    var owner = new FunctionLabelLine(new ScriptPosition(identity.PackageSha256 + ".etw", 53),
+                        "ADD_CUSTOM_MESSAGE_COM101", null);
+                    if (!owner.AddPrivateVariable(new UserDefinedVariableData { Name = "TEMP_INFO", Private = true,
+                            Static = true, Dimension = 1, Lengths = [1], TypeIsStr = true }) ||
+                        (photo = owner.GetPrivateVariable("TEMP_INFO")) == null)
+                        throw new Host.PackageException("PACK_CAPABILITY", "private regex destination");
+                }
                 foreach (var grant in package.Grants)
                 {
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
                     else if (grant.Mode == 4 && name == "host.clear_memory") reads.Add(new(grant, new BinaryClearMemory()));
-                    else if ((grant.Mode == 1 && grant.Permission == 4 && name is "TOSTR" or "GETBIT") ||
-                             (grant.Mode == 6 && name is "foreground" or "font-style" or "clear-lines") ||
-                             (grant.Mode == 4 && name is "host.firsttime" or "host.once" or "host.stop_bgm" or "host.sound_volume") ||
-                             (grant.Mode == 7 && name == "host.random")) reads.Add(new(grant, new BinaryEffect(name)));
+                    else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
+                        reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));
+                    else if (name == "host.wait_no_focus") continue; // Core scheduler operation only.
+                    else if (name is "host.wait_options" or "host.wait_display")
+                        reads.Add(new(grant, new BinaryPorts.WaitOptions(ports, name == "host.wait_options")));
+                    else if (grant.Mode == 3 && name.StartsWith("write.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryWrite(name[6..], grant.Scope)));
+                    else if (grant.Permission == 4 && grant.Mode is 1 or 4 or 6 or 7)
+                        reads.Add(new(grant, new BinaryEffect(name)));
                     else if (grant.Mode == 1) reads.Add(new(grant, new BinaryRead(name)));
                     else if (grant.Mode == 3 && name == "kojo.com-result") reads.Add(new(grant, new BinaryComResult()));
                     else throw new Host.PackageException("PACK_CAPABILITY", name);
                 }
-                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package),
+                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package, Host.CompatDispatch.DispatchAllowed),
                     binaryServices, ports, reads, route, ports.Publish, ports.Rebind);
             };
         }

@@ -5,7 +5,10 @@ namespace EraTW.Next.KojoCore;
 
 public sealed class Execution : IKojoExecution
 {
-    private readonly CoreProgram program;
+    private readonly CoreProgram rootProgram;
+    private CoreProgram program => frames.Count == 0 ? rootProgram : Current.Program;
+    private int dispatchDepth;
+    public bool HasDispatch => dispatchDepth != 0;
     private readonly IAtomicHost host;
     private readonly ICorePorts ports;
     private List<Frame> frames = [];
@@ -13,7 +16,7 @@ public sealed class Execution : IKojoExecution
 
     public Execution(CoreProgram program, IAtomicHost host, ICorePorts ports, ulong epoch = 1)
     {
-        this.program = program;
+        rootProgram = program;
         this.host = host;
         this.ports = ports;
         currentEpoch = epoch;
@@ -39,6 +42,7 @@ public sealed class Execution : IKojoExecution
 
     public CoreSnapshot Capture(in StackState stack, ImmutableArray<long> randomState)
     {
+        Require(!HasDispatch, "CHECKPOINT_MIXED_STACK");
         var decision = new WaitCaptureGuard().CanCapture(stack);
         Require(decision.Allowed, decision.Code);
         Require(stack.CoreDepth == Depth && Depth != 0, "CHECKPOINT_UNKNOWN_FRAME");
@@ -121,6 +125,7 @@ public sealed class Execution : IKojoExecution
             };
             var cursor = Depth == 0 ? entry : Current.Cursor;
             frames.Clear();
+            dispatchDepth = 0;
             Waiting = null;
             return Fault(code, cursor);
         }
@@ -185,7 +190,7 @@ public sealed class Execution : IKojoExecution
         return parts.MoveToImmutable();
     }
 
-    private PendingWait Open(Interact w)
+    private PendingWait Open(Interact w, bool noFocus = false)
     {
         var prompt = Render(w.Prompt);
         var deadline = Eval(w.Deadline);
@@ -195,7 +200,7 @@ public sealed class Execution : IKojoExecution
         foreach (var o in w.Options) choices.Add(new(o.Id, Eval(o.Value), Render(o.Label)));
         request = checked(request + 1);
         return new(new(session, currentEpoch, request, request), w.WaitId, w.Kind, w.Timing,
-                   prompt, deadline, fallback, choices.MoveToImmutable());
+                   prompt, deadline, fallback, choices.MoveToImmutable()) { NoFocus = noFocus };
     }
 
     private Value Invoke(uint id, ReadOnlySpan<Value> args, bool effect)
@@ -220,6 +225,29 @@ public sealed class Execution : IKojoExecution
         var values = new Value[args.Length];
         for (int i = 0; i < args.Length; i++) values[i] = Eval(args[i]);
         return values;
+    }
+
+    private void Schedule(Effect effect, bool optional)
+    {
+        if (ports is not ICoreDispatch routes) throw new CoreException("CAPABILITY_DENIED");
+        var name = Eval(effect.Args[0]).Text!;
+        var resolved = routes.ResolveDispatch(name);
+        CheckOwner();
+        var caller = Current;
+        if (resolved is not { } target)
+        {
+            Require(optional, "CAPABILITY_DENIED");
+            if (effect.Destination != 0) caller.Locals[effect.Destination - 1] = Value.Bool(false);
+            caller.Cursor = effect.Next;
+            return;
+        }
+        Require(target.Program.Identity == rootProgram.Identity && target.Program.IsDispatchTarget(target.Entry),
+            "CAPABILITY_DENIED");
+        Require(Depth < 64, "CORE_STACK_LIMIT");
+        var child = Frame.Create(target.Program, target.Entry, [], effect.Next, effect.Destination);
+        child.Dispatched = true;
+        frames.Add(child);
+        ++dispatchDepth;
     }
 
     private Step Run(int boundary)
@@ -253,6 +281,19 @@ public sealed class Execution : IKojoExecution
                     Waiting = Open(w);
                     return Suspended();
                 case Effect a:
+                    var operation = program.Operation(a.Capability);
+                    if (operation == CoreProgram.SchedulerOp.NoFocus)
+                    {
+                        // Consume the marker and open its sole Interact as one step. No ambient latch.
+                        f.Cursor = a.Next;
+                        Waiting = Open((Interact)program.Nodes[f.Cursor], noFocus: true);
+                        return Suspended();
+                    }
+                    if (operation is CoreProgram.SchedulerOp.Try or CoreProgram.SchedulerOp.Call)
+                    {
+                        Schedule(a, operation == CoreProgram.SchedulerOp.Try);
+                        break;
+                    }
                     Value value = a.Capability == 0 ? Eval(a.Args[0]) : Invoke(a.Capability, Arguments(a.Args), true);
                     if (a.Destination != 0) f.Locals[a.Destination - 1] = value;
                     f.Cursor = a.Next;
@@ -270,6 +311,11 @@ public sealed class Execution : IKojoExecution
                     {
                         if (boundary == 0) Disposition = r.Disposition;
                         return new(2, default, default, result, "OK");
+                    }
+                    if (f.Dispatched)
+                    {
+                        --dispatchDepth;
+                        result = Value.Bool(true); // success, not the callee's ERB return value
                     }
                     var parent = Current;
                     if (f.Destination != 0) parent.Locals[f.Destination - 1] = result;

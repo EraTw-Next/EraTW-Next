@@ -298,7 +298,7 @@ _SAFE_TRY_CALLS = frozenset({'trycall', 'try-form', 'try-form-args', 'try-origin
 _DEBUG_SIF_BODY = frozenset({'store', 'string-store', 'text-store', 'append-text', 'call', 'call-method',
                              'text', 'format', 'sif-line', 'print-string', 'print-string-line'})
 CATCH_OPS = CATCH_STARTS
-CATCH_FLOW = {'TRYCCALLFORM', 'TRYCJUMPFORM', 'CATCH', 'ENDCATCH'}
+CATCH_FLOW = {'TRYCCALLSTR', 'TRYCCALLFORM', 'TRYCJUMPFORM', 'CATCH', 'ENDCATCH'}
 FLOW = CATCH_FLOW | {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
 # Bound nesting for lvalues. Each alternative consumes either a parenthesized
 # atom or a single non-parenthesis, so malformed input cannot split runs many ways.
@@ -4812,6 +4812,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op('catch' if key == 'CATCH' else 'end-catch', None, at))
             return
+        if symbols.native and symbols.engine_ordered and not author and key == 'TRYCCALLSTR':
+            # Only pass the text key. The closed router rejects argument syntax,
+            # unauthorized targets and malformed keys; none is a CATCH miss.
+            if _index_shadowed(key, symbols) or arg.upper() != 'RESULTS' or _index_shadowed('RESULTS', symbols):
+                raise Unsupported('dynamic')
+            target = expression(arg, symbols, actual=True)
+            if target != Slot('RESULTS', (0,)) or not is_text(target):
+                raise Unsupported('dynamic')
+            blocks.append(Block('try-catch', at))
+            if not errors:
+                ops.append(Op('try-catch-form', Format((target,)), at))
+            return
         catching = symbols.native and key in ('TRYCCALLFORM', 'TRYCJUMPFORM')
         if key in FORM_TRANSFERS or catching:
             fixed = None if author or catching else fixed_target(arg)
@@ -4846,7 +4858,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                       and shared_decl.second is None and shared_decl.const_values is None)
                         required = (_required_form(parts, tail, symbols, private)
                                     if symbols.engine_ordered and key == 'CALLFORM' else None)
-                        if required:
+                        if symbols.game and key == 'CALLFORM' and not tail:
+                            kind = 'call-form'
+                        elif required:
                             kind = required
                         elif (key == 'CALLFORM' and not tail and one_int
                                 and isinstance(parts[0], str) and NAME.fullmatch(parts[0])
@@ -5149,6 +5163,30 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or any(c in arg for c in ';\\%{}')):
                 raise Unsupported('bar-pattern')
             op = Op('custom-bar', formatted(arg, symbols), at)
+        elif symbols.native and symbols.engine_ordered and not author and key == 'REGEXPMATCH':
+            fields = arguments(',' + arg)
+            if not 2 <= len(fields) <= 4:
+                raise Invalid('builtin-arguments')
+            if _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):
+                raise Unsupported('builtin-shadow')
+            text, pattern = (call_value(f, symbols) for f in fields[:2])
+            if not is_text(text) or not is_text(pattern):
+                raise Invalid('builtin-arguments')
+            if len(fields) < 4:
+                flag = expression(fields[2], symbols) if len(fields) == 3 else 0
+                if is_text(flag) or len(fields) == 3 and _index_shadowed('RESULTS', symbols):
+                    raise Invalid('builtin-arguments')
+                op = Op('host.regex', (text, pattern, flag), at)
+            elif tuple(map(canonical_key, fields[2:])) == ('RESULT', 'RESULTS') and not _index_shadowed('RESULTS', symbols):
+                op = Op('host.regex_results', (text, pattern), at)
+            elif (symbols.game and source_name == 'ADD_CUSTOM_MESSAGE_COM101' and at.line == 138
+                  and fields[2:] == ('RESULT', 'TEMP_INFO') and not aliases
+                  and sha256(raw).hexdigest() == '7329f5fd22b578e03a55a89bd67162180aa7d9fd94a36c4ab738d0091ea1282a'
+                  and any(type(d) is PrivateText and d.at.line == 54 and d.name == 'TEMP_INFO'
+                          and d.size == 1 and not (d.const or d.dynamic or d.initial) for d in private)):
+                op = Op('host.regex_photo', (text, pattern), at)
+            else:
+                raise Unsupported('regex-destination')
         elif symbols.native and symbols.engine_ordered and key in RESULT_QUERIES:
             if key not in symbols.builtins or _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):
                 raise Unsupported('builtin-shadow')
@@ -5284,13 +5322,6 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('begin', arg, at)
         elif symbols.native and key == 'QUIT' and not arg:
             op = Op('quit', None, at)
-        elif (title_source and name == 'system_title' and not method and key == 'TINPUTNF'
-              and symbols.headers_known and symbols.macro_names is not None
-              and key not in symbols.macro_names and key not in symbols.reserved
-              and key not in symbols.private and not symbols.has_shared(key)):
-            # Same SP_TINPUT operands, but NoFocus=true. Never send to the
-            # ordinary timed-int path: v1 cannot execute this request yet.
-            op = Op('timed-int-nofocus', parse_timed_input('TINPUT', arg, symbols), at)
         elif symbols.native and symbols.engine_ordered and key in TIMED_INPUTS:
             if method:
                 raise Invalid('unsafe-method')
@@ -6365,7 +6396,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     # Reuse statement() below, then check the single lowered store.
                     joined_store = (symbols.native and not data_block and not line.startswith(('CFLAG:', '#'))
                                     and ';' not in line and ASSIGN.fullmatch(line))
-                    expression_join = ordered_join and (JOIN_TEXT.match(line) or JOIN_EXPRESSION.match(line))
+                    expression_join = ordered_join and (JOIN_TEXT.match(line) or JOIN_EXPRESSION.match(line)
+                                                        or symbols.game and re.match(r'(?ai:PRINTFORMDL)[ \t]', line))
                     if (not vector and not joined_store and not expression_join
                             and not re.match(r'(?:SIF|PRINTFORML|CALLF?)[ \t]', line, re.ASCII | re.I)
                             and not (symbols.native and re.match(r'(?ai:PRINTFORMW?|CASE)[ \t]', line))

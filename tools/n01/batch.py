@@ -1550,6 +1550,12 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if not package or package.opaque:
             fail(loc, Issue('dynamic-coverage', op.at))
             return
+        if (engine_order and writer_symbols and writer_symbols.game and
+                op.kind in ('try-form', 'try-catch-form', 'call-form') and isinstance(op.value, Format)):
+            # Only a zero-actual procedure can use the closed mode-5 router.
+            # Keep the live key; () denotes runtime resolution, never a proved miss.
+            rewrites[op_index] = op._replace(routes=())
+            return
         method = isinstance(op.value, FormMethod)
         has_args = isinstance(op.value, (FormMethod, FormCall))
         form = op.value.form if has_args else op.value
@@ -1853,6 +1859,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             tails = {}
             rewrites = {}
             for op_index, op in enumerate(unit.ops):
+                if op.kind == 'host.regex_photo' and (
+                        path != 'ERB/fromEN/Custom_Commands/ADD_CUSTOM_COM101 查看相册.ERB'
+                        or not package or package.opaque or package.labels[unit.name] != 1):
+                    fail(loc, Issue('regex-destination', op.at))
                 if op.kind == 'begin':
                     # A package dependency, NOT a CALL. The host schedules it
                     # only when Return reaches the system dispatcher.

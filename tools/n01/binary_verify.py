@@ -8,7 +8,7 @@ from struct import unpack_from, iter_unpack
 import zlib
 
 from .binary_pack import (HEADER, SECTION, BLOCK, ROUTE, CATALOG, SOURCE, GRANT, STRIDES,
-                          MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest)
+                          MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest, _DISPATCH, dispatch_name)
 
 
 def _need(ok, code='PACK_DECODE', detail=''):
@@ -225,7 +225,8 @@ class _Graph:
             _need(0 < n <= len(self.grants), 'PACK_CAPABILITY', f'no trusted binding={n}')
             grant = self.grants[n-1]
             _need((n, self.symbol(name, 6), self.signatures[sig], mode, scope, perm, owner, limit) ==
-                  (grant.id, grant.name, (grant.parameters, grant.result), grant.mode, 1, grant.permission, 0, 0)
+                  (grant.id, grant.name, (grant.parameters, grant.result), grant.mode, grant.scope, grant.permission, grant.owner, grant.limit)
+                  and (mode != 5 or self.view.caps & 2)
                   and (mode != 3 or self.view.caps & 16), 'PACK_CAPABILITY', f'binding={n}')
             self.bindings[n] = grant
         else:
@@ -388,7 +389,9 @@ class _Graph:
                 params, result = self.target(r.ref(), self.pure)
             elif cap:
                 _need(not self.pure)
-                params, result = self.binding(cap, (2, 3, 4, 6, 7),
+                b = self.bindings.get(cap)
+                _need(b and (b.mode != 5 or b.name in _DISPATCH), 'PACK_CAPABILITY', 'scheduler binding')
+                params, result = self.binding(cap, (2, 3, 4, 5, 6, 7),
                                               2 if getattr(self.bindings.get(cap), 'mode', 0) in (2, 3) else 4)
             args = tuple(self.expr(r) for _ in range(r.u()))
             dest = r.u()
@@ -397,6 +400,13 @@ class _Graph:
             else:
                 _need(args == params and (not dest or self.slot(dest) == result), detail='statement signature')
             edge()
+            if cap and b.name == 'host.wait_no_focus':
+                _need(self.nodes[edges[-1]][0] == 4, 'PACK_CAPABILITY', 'orphan no-focus marker')
+            if cap and b.name in ('host.wait_options', 'host.wait_display'):
+                tag, payload = self.nodes[edges[-1]]
+                _need(tag == 5 and len(payload) >= 4 and
+                      getattr(self.bindings.get(unpack_from('<I', payload)[0]), 'name', '') == 'host.wait_no_focus',
+                      'PACK_CAPABILITY', 'orphan wait settings')
         else:
             kind, value, disposition = r.u(1), self.expr(r), r.u(1)
             _need((kind == value if kind <= 2 else kind == 3 and value) and
@@ -466,7 +476,7 @@ class _Graph:
         core, legacy = [], {}
         permits = {p.route: p for p in compat}
         _need(len(permits) == len(compat) and {p.binding for p in compat} ==
-              {g.id for g in self.grants if g.mode == 5} and
+              {g.id for g in self.grants if g.mode == 5 and g.name not in _DISPATCH} and
               all(g.permission == 4 for g in self.grants if g.mode == 5), 'PACK_CAPABILITY', 'legacy permits')
         for n, row in view.blocks.items():
             kind = row[1]
@@ -495,6 +505,10 @@ class _Graph:
                 key = tuple(self.symbol(n, role) if n or role not in (2, 5) else ''
                             for role, n in enumerate((row[0], *row[2:6]), 1))
                 ref = row[6:]
+                if key[2] == 'dispatch':
+                    _need((self.view.caps & 2) and key[0] == 'system' and row[1] == 0xffffffff and not key[1]
+                          and not key[4] and dispatch_name(key[3]) and ref in self.entries and self.entries[ref][0] == 1,
+                          'PACK_CAPABILITY', 'not a registered public procedure')
                 if ref in legacy:
                     route = (key[0], row[1], *key[1:])
                     permit = permits.pop(route, None)

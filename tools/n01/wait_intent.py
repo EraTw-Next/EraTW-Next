@@ -34,11 +34,12 @@ class WaitIntent:
 
 
 _INPUTS = {'input-int': 'RESULT', 'input-text': 'RESULTS', 'timed-int': 'RESULT',
-           'timed-input': 'RESULT', 'timed-text': 'RESULTS', 'timed-one-text': 'RESULTS'}
-_WAITS = {*_INPUTS, 'wait', 'timed-wait', 'wait-any-key', 'force-wait', 'default-pause-line'}
-_OPEN = {'if', 'if-flag', 'select', 'do', 'while', 'for', 'repeat'}
-_ARMS = {'elseif', 'else', 'case', 'default'}
-_CLOSE = {'end', 'end-select', 'loop', 'wend', 'next', 'rend'}
+           'timed-input': 'RESULT', 'timed-text': 'RESULTS', 'timed-one-text': 'RESULTS',
+           'timed-int-nofocus': 'RESULT', 'timed-text-nofocus': 'RESULTS'}
+_WAITS = {*_INPUTS, 'wait', 'timed-wait', 'wait-any-key', 'force-wait', 'default-pause-line', 'pause-line'}
+_OPEN = {'if', 'if-flag', 'select', 'do', 'while', 'for', 'repeat', 'try-catch-form'}
+_ARMS = {'elseif', 'else', 'case', 'default', 'catch'}
+_CLOSE = {'end', 'end-select', 'loop', 'wend', 'next', 'rend', 'end-catch'}
 
 
 def _identity(op):

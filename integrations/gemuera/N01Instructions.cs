@@ -21,19 +21,107 @@ internal sealed partial class ErbLoader
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
-            if (args.Length != EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) || args[0].Kind != 1 ||
+            if (bank == "CHARANUM" && args.IsEmpty)
+                return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.VEvaluator.CHARANUM), "OK");
+            if (args.IsEmpty || args.Length != EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) || args[0].Kind != 1 ||
                 args.Length == 2 && args[1].Kind != 1) return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
-            if (bank is "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME" or "TSTR" or "CSTR")
+            if (EraTW.Next.GEmuera.CompatDispatch.TextBank(bank))
                 return value is string text ? new(0, EraTW.Next.KojoCore.Value.String(text), "OK") : new(1, default, "CAPABILITY_DENIED");
             return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
         }
     }
 
+    private sealed class BinaryWrite(string bank, byte scope) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            int axes = EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);
+            bool text = EraTW.Next.GEmuera.CompatDispatch.TextBank(bank);
+            if (!EraTW.Next.GEmuera.CompatDispatch.Writable(bank) || scope != (axes == 2 ? 2 : 4) ||
+                args.Length != axes + 1 || args[^1].Kind != (text ? 2 : 1) || text && args[^1].Text == null)
+                return new(1, default, "CAPABILITY_DENIED");
+            long[] indices = new long[axes];
+            for (int i = 0; i < axes; i++)
+            {
+                if (args[i].Kind != 1 || args[i].Scalar is < 0 or > int.MaxValue)
+                    return new(1, default, "CAPABILITY_DENIED");
+                indices[i] = args[i].Scalar;
+            }
+            if (axes == 2 && indices[0] >= GlobalStatic.VEvaluator.CHARANUM) return new(1, default, "CAPABILITY_DENIED");
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (token == null || token.Code.ToString() != bank || token.Dimension != 1 || token.IsCharacterData != (axes == 2)
+                || token.IsReference || token.IsPrivate || token.IsLocal || token.IsCalc || token.IsConst || token.IsForbid
+                || (text ? !token.IsString : !token.IsInteger)) return new(1, default, "CAPABILITY_DENIED");
+            try { token.CheckElement(indices); }
+            catch (Exception e) when (e is CodeEE or IndexOutOfRangeException or ArgumentOutOfRangeException)
+            { return new(1, default, "CAPABILITY_DENIED"); }
+            if (text) token.SetValue(args[^1].Text, indices); else token.SetValue(args[^1].Scalar, indices);
+            return new(0, default, "OK");
+        }
+    }
+
+    // All regex evaluation, group extraction and range checks precede the
+    // first write. Only the VM owner can reach the prepared scalar stores.
+    private static EraTW.Next.KojoCore.ServiceResult MatchRegisters(string text, string pattern, bool output, bool explicitResult, VariableToken capture = null)
+    {
+        var vm = GlobalStatic.VEvaluator;
+        var numbers = vm.RESULT_ARRAY;
+        var strings = vm.RESULTS_ARRAY;
+        if (numbers.Length < (output && !explicitResult ? 2 : 1)) return new(1, default, "CAPABILITY_DENIED");
+        if (capture != null && (capture is not UserDefinedVariableToken { IsStatic: true, IsString: true, IsPrivate: true } || capture.IsReference ||
+            capture.IsConst || capture.IsForbid || !capture.IsArray1D || capture.GetLength() != 1))
+            return new(1, default, "CAPABILITY_DENIED");
+        int capacity = capture?.GetLength() ?? strings.Length;
+        var values = new List<string>();
+        int count, groups;
+        try
+        {
+            var re = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(pattern, false);
+            var matches = re.Matches(text);
+            count = matches.Count;
+            var names = re.GetGroupNames();
+            groups = names.Length;
+            if (output)
+                foreach (Match match in matches)
+                {
+                    foreach (string name in names)
+                    {
+                        if (values.Count == capacity) break;
+                        values.Add(match.Groups[name].Value);
+                    }
+                    if (values.Count == capacity) break;
+                }
+        }
+        catch (Exception error) when (error is ArgumentException or RegexMatchTimeoutException)
+        { return new(2, default, "HOST_FAULT"); }
+        // METHOD overwrites the group count when its explicit target is RESULT:0.
+        if (output && !explicitResult) numbers[1] = groups;
+        if (capture != null)
+        {
+            if (values.Count != 0) capture.SetValue(values[0], [0]);
+        }
+        else for (int i = 0; i < values.Count; ++i) strings[i] = values[i];
+        numbers[0] = count;
+        return new(0, default, "OK");
+    }
+
     // One named, closed service per reviewed effect. Neither a script nor
     // a package can select a variable, field or CLR method by string.
+    private sealed class BinaryPhoto(VariableToken capture, bool match) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (match && args is [{ Kind: 2 }, { Kind: 2 }])
+                return MatchRegisters(args[0].Text, args[1].Text, true, true, capture);
+            if (!match && args is [{ Kind: 1, Scalar: 0 }])
+                return new(0, EraTW.Next.KojoCore.Value.String(capture.GetStrValue(null, [0]) ?? ""), "OK");
+            return new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
     private sealed class BinaryEffect(string service) : EraTW.Next.KojoCore.IAtomicHost
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
@@ -41,6 +129,24 @@ internal sealed partial class ErbLoader
             var vm = GlobalStatic.VEvaluator;
             switch (service)
             {
+                case "host.regex" when args is [{ Kind: 2 }, { Kind: 2 }, { Kind: 1 }]:
+                    return MatchRegisters(args[0].Text, args[1].Text, args[2].Scalar != 0, false);
+                case "host.regex_results" when args is [{ Kind: 2 }, { Kind: 2 }]:
+                    return MatchRegisters(args[0].Text, args[1].Text, true, true);
+                case "STRCOUNT" when args is [{ Kind: 2 }, { Kind: 2 }]:
+                    int count = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[1].Text, false).Matches(args[0].Text).Count;
+                    return new(0, EraTW.Next.KojoCore.Value.I64(count), "OK");
+                case "INRANGE" when args is [{ Kind: 1 }, { Kind: 1 }, { Kind: 1 }]:
+                    return new(0, EraTW.Next.KojoCore.Value.I64(args[0].Scalar >= args[1].Scalar && args[0].Scalar <= args[2].Scalar ? 1 : 0), "OK");
+                case "MIN" or "MAX" when args is [{ Kind: 1 }, { Kind: 1 }]:
+                    return new(0, EraTW.Next.KojoCore.Value.I64(service == "MIN" ? Math.Min(args[0].Scalar, args[1].Scalar)
+                        : Math.Max(args[0].Scalar, args[1].Scalar)), "OK");
+                case "reset-foreground" when args.IsEmpty:
+                    GlobalStatic.Console.SetStringStyle(Config.ForeColor);
+                    return new(0, default, "OK");
+                case "host.debug_line" when args is [{ Kind: 2 }]:
+                    if (Program.DebugMode) { GlobalStatic.Console.DebugPrint(args[0].Text); GlobalStatic.Console.DebugNewLine(); }
+                    return new(0, default, "OK");
                 case "TOSTR" when args is [{ Kind: 1 }]:
                     return new(0, EraTW.Next.KojoCore.Value.String(args[0].Scalar.ToString()), "OK");
                 case "GETBIT" when args is [{ Kind: 1 }, { Kind: 1 }]:
@@ -93,6 +199,16 @@ internal sealed partial class ErbLoader
                 case "host.sound_volume" when args is [{ Kind: 1 }]:
                     global::GenericUtils.SetSoundVolume(unchecked((int)args[0].Scalar));
                     return new(0, default, "OK");
+                case "host.stop_sound" when args.IsEmpty:
+                {
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Effect);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND", 0, null).Cancelled)
+                    {
+                        global::GenericUtils.StopSounds();
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND", 0, null);
+                    }
+                    return new(0, default, "OK");
+                }
                 case "host.stop_bgm" when args.IsEmpty:
                 {
                     bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Bgm);
@@ -182,6 +298,18 @@ internal sealed partial class ErbLoader
     private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts
     {
         internal uint DefaultStyle;
+        private (bool Display, string Message)? settings;
+        private string activeTimeout;
+        internal sealed class WaitOptions(BinaryPorts owner, bool caption) : EraTW.Next.KojoCore.IAtomicHost
+        {
+            public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            {
+                if (owner.settings != null || args.Length != (caption ? 2 : 1) || args[0].Kind != 1 || caption && args[1].Kind != 2)
+                    return new(1, default, "CAPABILITY_DENIED");
+                owner.settings = (args[0].Scalar != 0, caption ? args[1].Text : Config.TimeupLabel);
+                return new(0, default, "OK");
+            }
+        }
         private bool admitted;
         private ulong invocation;
         public ulong NextInvocationId() => checked(++invocation);
@@ -217,6 +345,12 @@ internal sealed partial class ErbLoader
 
         public void Accept(in EraTW.Next.KojoCore.Answer answer)
         {
+            if (answer.Cause == 2 && !string.IsNullOrEmpty(activeTimeout))
+            {
+                GlobalStatic.Console.Print(activeTimeout);
+                GlobalStatic.Console.NewLine();
+            }
+            activeTimeout = null;
             if (answer.Value.Kind == 1) GlobalStatic.VEvaluator.RESULT = answer.Value.Scalar;
             else if (answer.Value.Kind == 2) GlobalStatic.VEvaluator.RESULTS = answer.Value.Text;
         }
@@ -224,8 +358,12 @@ internal sealed partial class ErbLoader
         internal void Rebind(EraTW.Next.KojoCore.PendingWait wait)
         {
             // W2 installs the restored screen and a new native request before this callback.
-            if (!GlobalStatic.Console.NextAccepts(GlobalStatic.Console.NextIdentity().RequestId))
+            var restored = GlobalStatic.Console.NextCaptureCheckpointWait(0);
+            if (restored == null || restored.NoFocus != wait.NoFocus ||
+                !GlobalStatic.Console.NextAccepts(GlobalStatic.Console.NextIdentity().RequestId))
                 throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
+            settings = null;
+            activeTimeout = wait.NoFocus ? restored.TimeUpMessage : null;
         }
 
         internal void Publish(EraTW.Next.KojoCore.Step step, EraTW.Next.KojoCore.PendingWait wait)
@@ -237,11 +375,15 @@ internal sealed partial class ErbLoader
                 foreach (var option in wait.Options) output.PrintButton(Render(option.Label.AsSpan()), (long)option.Id);
                 output.PrintFlush(false);
                 // Only the core clock may expire this request. Never arm an independent native timeout.
-                var input = new InputRequest { InputType = wait.Kind switch
+                if (settings != null && !wait.NoFocus) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                activeTimeout = wait.NoFocus ? settings?.Message ?? Config.TimeupLabel : null;
+                var input = new InputRequest { NoFocus = wait.NoFocus, DisplayTime = wait.NoFocus && (settings?.Display ?? true),
+                    TimeUpMes = activeTimeout, InputType = wait.Kind switch
                 {
                     1 => InputType.EnterKey, 2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
                     _ => throw new EraTW.Next.KojoCore.CoreException("PACK_DECODE")
                 } };
+                settings = null;
                 output.NextInstallCheckpointWait(input);
                 if (!output.NextAccepts(input.ID)) throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
             }

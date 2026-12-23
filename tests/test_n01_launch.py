@@ -54,6 +54,12 @@ def test_same_candidate(tmp_path):
     assert {b.name for b in grants if b.mode == 1 and b.permission == 4} == {'GETBIT', 'TOSTR'}
     assert {b.name: (b.mode, b.parameters, b.result) for b in grants if b.mode in (4, 7) and b.result} == {
         'host.random': (7, (1,), 1), 'host.firsttime': (4, (2, 1, 1), 1), 'host.once': (4, (2, 1, 1), 1)}
+    grants, sites = native_policy([b.name for b in grants] + ['write.CFLAG', 'write.STR', 'host.stop_sound',
+        'host.regex', 'host.regex_photo', 'host.regex_results', 'host.wait_options', 'reset-foreground'])
+    assert {(b.name, b.scope, b.permission) for b in grants if b.name.startswith('write.')} == {
+        ('write.CFLAG', 2, 2), ('write.STR', 4, 2)}
+    with unittest.TestCase().assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+        native_policy(['write.CHARANUM'])
     original = ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'
     for site in sites:
         data = (original / site.path).read_bytes()
@@ -96,6 +102,27 @@ RETURNF ARG + RAND:11
     effect_identity = verify_package(effects, tables=runtime_tables(build), native=True)
     effect_pack = tmp_path / 'effects.etw'
     effect_pack.write_bytes(effects)
+    dispatch_source = b"""@SYSTEM_TITLE
+TRYCCALLSTR RESULTS
+LOCAL = 7
+CATCH
+LOCAL = 8
+ENDCATCH
+RETURN LOCAL
+@PUBLIC_PROC
+TINPUTNF 20,2
+RETURN 1
+"""
+    scheduler, _ = native_policy(('dispatch.try', 'RESULTS', 'host.wait_no_focus'))
+    bodies = lower_core(dispatch_source, author=False, aliases={}, bindings=scheduler,
+                        symbols=Symbols(native=True, game=True, engine_ordered=True, macro_names=set()))
+    digest = sha256(dispatch_source).hexdigest()
+    locations = {p.block: {at: [('dispatch.erb', digest, at)] for n in p.nodes for at in n.sources} for p in bodies}
+    blob = encode_programs(bodies, locations, grants=scheduler,
+                           routes=[(('system', 0xffffffff, '', 'dispatch', 'PUBLIC_PROC', ''), 'PUBLIC_PROC')])
+    dispatch_id = verify_package(blob, tables=(), native=True)
+    dispatch_pack = tmp_path / 'dispatch.etw'
+    dispatch_pack.write_bytes(blob)
     stamp = register_candidate(bundle, game, pack)
     assert stamp['pack_sha256'] == sha256(raw).hexdigest()
     with (player_session(game, pack, tmp_path / 'dev') as dev,
@@ -167,7 +194,31 @@ using (var package = reader.OpenSession())
         throw new Exception($"bad order or writeback: {step} {string.Join(",", probe.Trace)}");
     Console.WriteLine("EFFECTS " + reader.Identity.PackageSha256);
 }
-foreach (var path in args.Skip(7))
+using (var reader = PackageReader.Import(args[7], args[8], CompatDispatch.Authorize))
+using (var package = reader.OpenSession())
+{
+    if (CompatDispatch.DispatchAllowed("DELETE_SAVE") || CompatDispatch.DispatchAllowed("PUBLIC_PROC()"))
+        throw new Exception("dispatch policy");
+    foreach (var name in new[] { "PUBLIC_PROC", "public_proc", "SYSTEM_TITLE" })
+    {
+        var graph = package.Enter(package.Title, out var entry);
+        var read = package.Grants.Single(b => package.Name(b) == "RESULTS");
+        var vm = new KojoSession(4, graph, new RouteDispatch(package, CompatDispatch.DispatchAllowed),
+            new CompatDispatch([]), new Ports(), [new(read, new KeyPort(name))], () => 1);
+        var k = package.Title;
+        var step = vm.Start(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+        if (name == "PUBLIC_PROC")
+        {
+            if (step.State != 1 || !vm.OwnedWait!.NoFocus) throw new Exception("child NF dispatch");
+            step = vm.Resume(new(step.Key, 0, default, 2));
+        }
+        if (name == "SYSTEM_TITLE" ? step.Code != "CAPABILITY_DENIED" :
+            step.State != 2 || step.Result != Value.I64(name == "PUBLIC_PROC" ? 7 : 8))
+            throw new Exception($"dispatch result {step}");
+        package.ReleaseGraph();
+    }
+}
+foreach (var path in args.Skip(9))
 {
     using var reader = PackageReader.Import(path, args[0]);
     if (reader.Identity.PackageSha256 != args[1]) throw new Exception("wrong version");
@@ -231,6 +282,11 @@ foreach (var path in args.Skip(7))
     Console.WriteLine("CHOICE " + reader.Identity.PackageSha256);
 }
 // Deterministic service boundary only. The real decoder and VM own all control flow.
+sealed class KeyPort(string name) : IAtomicHost
+{
+    public ServiceResult Invoke(uint id, ReadOnlySpan<Value> args, ulong invocation) =>
+        args is [{ Kind: 1, Scalar: 0 }] ? new(0, Value.String(name), "OK") : throw new Exception("not RESULTS:0");
+}
 sealed class EffectPorts(Dictionary<uint, string> names) : ICorePorts, IAtomicHost
 {
     public readonly List<string> Trace = [];
@@ -271,7 +327,7 @@ sealed class Ports : ICorePorts, IAtomicHost
         result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
                                  abi, stamp['pack_sha256'], str(service_pack), identity['hostAbiAndTablesSha256'],
                                  grant_digest(grants).hex(), str(effect_pack), effect_identity['hostAbiAndTablesSha256'],
-                                 *map(str, paths)], cwd=tmp_path,
+                                 str(dispatch_pack), dispatch_id['hostAbiAndTablesSha256'], *map(str, paths)], cwd=tmp_path,
                                 env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
                                      'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')

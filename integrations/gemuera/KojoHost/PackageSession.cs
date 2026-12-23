@@ -32,6 +32,13 @@ public sealed class PackageSession : IDisposable
     private readonly Dictionary<uint, (byte Role, string Name)> symbols = new();
     private readonly Dictionary<uint, Signature> signatures = new();
     private readonly List<Binding> bindings = new();
+    private readonly Dictionary<string, uint> eventKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<NodeRef, CoreProgram> dispatched = new();
+    private readonly uint dispatchClass;
+    private static bool IsDispatch(string name) => name is "dispatch.try" or "dispatch.call";
+    internal bool RequiresDispatch => bindings.Any(b => b.Mode == 5 && IsDispatch(Name(b)));
+    private bool LegacyBinding(Binding b) => b.Mode == 5 && !IsDispatch(Name(b));
+    internal bool DispatchRoute(in PackageKey key) => dispatchClass != 0 && key.EventClass == dispatchClass;
     private readonly Dictionary<string, string> paths = new(StringComparer.Ordinal);
     private readonly HashSet<uint> formats = new();
     private readonly Queue<NodeRef> pending = new();
@@ -44,6 +51,7 @@ public sealed class PackageSession : IDisposable
     public PackageIndex Index => reader.Index;
     internal IReadOnlyList<Binding> Grants => bindings;
     internal string Name(Binding binding) => Symbol(binding.NameId, 6);
+    internal string VerifiedSignature(Binding binding) => Symbol(binding.SignatureId, 8);
     internal bool IsCompat(NodeRef target) => reader.Kind(target.Block) == 2;
 
     // Resolve host-owned names once, without walking route leaves or opening
@@ -87,6 +95,8 @@ public sealed class PackageSession : IDisposable
                     if (role == 9) formats.Add(code);
                     if (role == 1 && text == "system") domain = code;
                     if (role == 3 && text == "scene") scene = code;
+                    if (role == 3 && text == "dispatch") dispatchClass = code;
+                    if (role == 4 && dispatchClass != 0) eventKeys.Add(text, code);
                     if (role == 4 && text == "SYSTEM_TITLE") title = code;
                 }
                 else
@@ -98,7 +108,9 @@ public sealed class PackageSession : IDisposable
                     Check((b.Mode != 3 || (reader.Caps & 16) != 0) &&
                         reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) == true, "PACK_CAPABILITY");
                     if (b.Mode == 5) Check(b is { Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
-                        (reader.Caps & 2) != 0 && reader.ApproveItem != null, "PACK_CAPABILITY");
+                        (reader.Caps & 2) != 0 && (IsDispatch(name)
+                            ? signatures[b.SignatureId] is { Parameters: [2], Result: 3 }
+                            : reader.ApproveItem != null), "PACK_CAPABILITY");
                     bindings.Add(b);
                 }
                 r.End();
@@ -143,6 +155,9 @@ public sealed class PackageSession : IDisposable
     private void Route(PackageKey key, NodeRef target)
     {
         Symbol(key.Domain, 1); Symbol(key.EventClass, 3); Symbol(key.EventKey, 4);
+        if (DispatchRoute(key))
+            Check(key.Domain == Title.Domain && key.ActorNo == uint.MaxValue && key.Author == 0 &&
+                key.Variant == 0 && reader.Kind(target.Block) == 1 && (reader.Caps & 2) != 0, "PACK_CAPABILITY");
         if (key.Author != 0) Symbol(key.Author, 2);
         if (key.Variant != 0) Symbol(key.Variant, 5);
         Check(target.Node != 0 && (reader.Kind(target.Block) == 1 || key != Title && IsCompat(target)), "PACK_ROUTE");
@@ -181,6 +196,7 @@ public sealed class PackageSession : IDisposable
             }
         }
         var roots = new HashSet<NodeRef>();
+        var dynamicRoots = new HashSet<NodeRef>();
         var services = new Dictionary<NodeRef, PackageKey>();
         var admitted = new HashSet<uint>();
         reader.Index.Walk((key, target) =>
@@ -188,6 +204,7 @@ public sealed class PackageSession : IDisposable
             Route(key, target);
             if (IsCompat(target)) Check(services.TryAdd(target, key), "PACK_CAPABILITY");
             else roots.Add(target);
+            if (DispatchRoute(key)) dynamicRoots.Add(target);
         });
         Check(Index.Resolve(Title, out var entry) && reader.Boot.Contains(entry.Block), "PACK_ROUTE");
         for (uint id = 1; id <= reader.Blocks; ++id)
@@ -210,8 +227,9 @@ public sealed class PackageSession : IDisposable
             for (uint n = 1; n <= page.Count; ++n)
                 if (kind == 3) String(page.Record(n)); else pending.Enqueue(new(id, n));
         }
-        Check(services.Count == 0 && bindings.All(b => b.Mode != 5 || admitted.Contains(b.Id)), "PACK_CAPABILITY");
-        _ = Graph(roots);
+        Check(services.Count == 0 && bindings.All(b => !LegacyBinding(b) || admitted.Contains(b.Id)), "PACK_CAPABILITY");
+        var program = Graph(roots);
+        Check(dynamicRoots.All(program.IsDispatchTarget), "PACK_CAPABILITY");
         return Hex(manifest.GetHashAndReset());
     }
     private LegacyEntry DecodeCompat(PackageKey key, NodeRef target, ReadOnlySpan<byte> bytes)
@@ -255,6 +273,7 @@ public sealed class PackageSession : IDisposable
     {
         reader = source.reader; Title = source.Title;
         symbols = source.symbols; bindings = source.bindings;
+        dispatchClass = source.dispatchClass; eventKeys = source.eventKeys;
         signatures = source.signatures; formats = source.formats;
     }
 
@@ -286,9 +305,13 @@ public sealed class PackageSession : IDisposable
         try
         {
             return new(new(Identity.PackageSha256, Identity.HostAbiAndTablesSha256, 0), nodes, roots,
-                signatures.Values, bindings, (b, sig) => b == bindings[(int)b.Id - 1] && sig == signatures[b.SignatureId], formats);
+                signatures.Values, bindings, (b, sig) => b == bindings[(int)b.Id - 1] && sig == signatures[b.SignatureId], formats, Name);
         }
-        catch (CoreException e) { throw new PackageException("PACK_DECODE", "W2 verifier", e); }
+        catch (CoreException e)
+        {
+            throw new PackageException(e.Code == "CAPABILITY_DENIED" ? "PACK_CAPABILITY" : "PACK_DECODE",
+                "W2 verifier", e);
+        }
     }
 
     public CoreProgram Enter(in PackageKey route, out NodeRef entry)
@@ -306,6 +329,7 @@ public sealed class PackageSession : IDisposable
 
         try
         {
+            Check(!DispatchRoute(route), "PACK_CAPABILITY");
             Check(!IsCompat(entry), "PACK_ROUTE");
             Route(route, entry);
             if (route == Title)
@@ -319,6 +343,24 @@ public sealed class PackageSession : IDisposable
             return program;
         }
         catch { ReleaseGraph(); throw; }
+    }
+    // Called only by the host scheduler after its name policy. Reuse the active
+    // session's leases: a dynamic child must never replace the caller's graph.
+    internal (CoreProgram Program, NodeRef Entry)? ResolveDispatch(string name)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (!eventKeys.TryGetValue(name, out uint id)) return null;
+        var key = new PackageKey(Title.Domain, uint.MaxValue, 0, dispatchClass, id, 0);
+        if (!Index.Resolve(key, out var entry)) return null;
+        if (!dispatched.TryGetValue(entry, out var graph))
+        {
+            Route(key, entry);
+            pending.Enqueue(entry);
+            graph = Graph([entry]);
+            if (!graph.IsDispatchTarget(entry)) throw new CoreException("CAPABILITY_DENIED");
+            dispatched.Add(entry, graph);
+        }
+        return (graph, entry);
     }
     internal PackageSession Stage() => new(this);
 
@@ -334,7 +376,7 @@ public sealed class PackageSession : IDisposable
     public void ReleaseGraph()
     {
         foreach (var lease in held.Values) lease.Dispose();
-        held.Clear(); pending.Clear(); paths.Clear();
+        held.Clear(); pending.Clear(); paths.Clear(); dispatched.Clear();
     }
     public void Dispose() { ReleaseGraph(); disposed = true; }
 
@@ -435,7 +477,7 @@ public sealed class PackageSession : IDisposable
             uint id = U();
             Check(id > 0 && id <= owner.bindings.Count, "PACK_CAPABILITY");
             var binding = owner.bindings[(int)id - 1];
-            Check(binding.Mode == 5, "PACK_CAPABILITY");
+            Check(owner.LegacyBinding(binding), "PACK_CAPABILITY");
             int count = Count(11);
             Check(count == origins, "PACK_CAPABILITY");
             var items = ImmutableArray.CreateBuilder<LegacyItem>(count);
@@ -493,7 +535,7 @@ public sealed class PackageSession : IDisposable
                     case 6:
                         uint target = U();
                         Check(target > 0 && target <= owner.bindings.Count &&
-                            owner.bindings[(int)target - 1].Mode == 5, "PACK_CAPABILITY");
+                            owner.LegacyBinding(owner.bindings[(int)target - 1]), "PACK_CAPABILITY");
                         value = new(tag, target); break;
                     default: throw new PackageException("PACK_DECODE", "LegacyValue tag");
                 }

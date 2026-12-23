@@ -4,12 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Iterable, NamedTuple
 
-from .compiler import CaseTest, Inclusive, Op, Span, Unit, _returns_on_all_branches
+from .compiler import CaseTest, Inclusive, Op, PrivateText, Span, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Draw, Expr, Format,
                     Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
-                    TextChoice, TextStore, is_text)
+                    TextChoice, TextStore, is_text, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
 
@@ -36,6 +36,9 @@ class Binding(NamedTuple):
     result: int
     mode: int
     permission: int
+    scope: int = 1
+    owner: int = 0
+    limit: int = 0
 
 
 class Entry(NamedTuple):
@@ -192,8 +195,10 @@ def _operator(name, args):
 def _bindings(grants):
     result, ids = {}, set()
     for b in grants:
-        key = b.access, b.name
+        name = b.name.removeprefix('write.') if b.access == 'write' else b.name
+        key = b.access, name
         _check(0 < b.id <= 0xffffffff and b.id not in ids and key not in result and
+               name and b.scope in range(1, 6) and 0 <= b.owner <= 0xffffffff and 0 <= b.limit < 1 << 63 and
                b.mode in range(1, 8) and b.permission in range(8) and b.result in range(4) and
                all(t in (I64, TEXT, BOOL) for t in b.parameters), f'invalid/duplicate binding {key}')
         result[key] = b
@@ -322,6 +327,15 @@ class _Body:
             raise CoreLoweringError(f'{access} {name}', 'CAPABILITY_DENIED')
         _check(b.parameters == tuple(a.type for a in args) and b.result == result,
                f'host signature {name}')
+        return b.id
+
+    def service(self, name, mode, args, result=VOID):
+        access = 'compat' if mode == 5 else 'effect'
+        b = self.grants.get((access, name))
+        if (self.pure or not b or b.mode != mode or b.permission != 4 or
+                b.parameters != tuple(a.type for a in args) or b.result != result or
+                (b.scope, b.owner, b.limit) != (1, 0, 0)):
+            raise CoreLoweringError(f'{access} {name}', 'CAPABILITY_DENIED')
         return b.id
 
     def value_effect(self, name, actuals):
@@ -463,7 +477,7 @@ class _Body:
             parts.append(Segment(1, expr.value) if expr.tag == 2 else Segment(2, expr))
         return tuple(parts)
 
-    def store(self, store, next_ref):
+    def store(self, store, next_ref, *, capture=None, single_cell=False):
         _check(isinstance(store, (Store, TextStore)), 'invalid store')
         dest = store.dest
         operator = store.operator if isinstance(store, Store) else '='
@@ -477,13 +491,21 @@ class _Body:
                 rhs = _operator(operator[:-1], (local, rhs))
             _check(local.type == rhs.type, 'assignment type')
             return Effect(0, (rhs,), local.value, next_ref)
+        axes = self.axes(dest)
+        kind = TEXT if is_text(dest) else I64
         if operator != '=':
-            _check(operator.endswith('=') and all(type(i) is int for i in dest.indices),
-                   'unproven compound write axes')
-            rhs = _operator(operator[:-1], (self.expr(dest), rhs))
-        _check(not self.pure and rhs.type == (TEXT if is_text(dest) else I64),
-               'impure or unsupported host assignment')
-        args = (*self.axes(dest), rhs)
+            _check(operator.endswith('=') and not is_text(dest), 'unknown update')
+            if any(type(i) is not int for i in dest.indices):
+                # PlusValue and character-update bind once. For a binary update
+                # only coalesce stable axes across a side-effect-free RHS.
+                once = single_cell or (operator in ('+=', '-=') and type(store.value) is int and store.value >= 0)
+                _check(capture and (once or stable_index(dest) and not _pending(rhs)),
+                       'unproven compound write axes')
+                axes = tuple(a if type(i) is int else capture(a) for i, a in zip(dest.indices, axes))
+            old = CoreExpr(4, self.host('read', dest.bank, axes, kind), axes, kind)
+            rhs = _operator(operator[:-1], (old, rhs))
+        _check(not self.pure and rhs.type == kind, 'impure or unsupported host assignment')
+        args = (*axes, rhs)
         return Effect(self.host('write', dest.bank, args, VOID), args, 0, next_ref)
 
 
@@ -495,12 +517,14 @@ def lower_expr(value, *, bindings=()) -> CoreExpr:
 
 
 _IF = {'if', 'if-flag', 'elseif'}
-_MARKERS = {'else', 'end', 'default', 'end-select', 'do', 'local-label', 'local-point'}
+_DISPATCH = {'try-form', 'try-catch-form', 'call-form'}
+_NF = {'timed-int-nofocus': 3, 'timed-text-nofocus': 4}
+_MARKERS = {'catch', 'end-catch', 'else', 'end', 'default', 'end-select', 'do', 'local-label', 'local-point'}
 _LABELS = {'local-label', 'local-point'}
 _OUTPUT = {'text', 'format', 'plain-text', 'plain-format', 'line', 'sif-line', 'newline',
-           'default-text', 'default-line', 'default-pause-line'}
+           'default-text', 'default-line', 'pause-line', 'default-pause-line'}
 _POOLS = {'data-groups', 'data-groups-line', 'data-groups-wait'}
-_WAIT = {'wait': 1, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
+_WAIT = {**_NF, 'wait': 1, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
          'timed-one-text': 4, 'timed-input': 3, 'timed-wait': 1, 'wait-any-key': 1, 'force-wait': 1}
 
 
@@ -513,7 +537,15 @@ def _flow(ops):
             key = canonical_key(op.value)
             _check(key not in labels, 'duplicate label')
             labels[key] = i
-        elif k in ('if', 'if-flag', 'select') or k in LOOP_PAIRS.values():
+        elif k == 'catch':
+            _check(stack and stack[-1][0] == 'try-catch-form' and not stack[-1][2], 'unmatched catch')
+            stack[-1][2].append(i)
+        elif k == 'end-catch':
+            _check(stack and stack[-1][0] == 'try-catch-form' and stack[-1][2], 'unmatched end-catch')
+            _, first, (miss,) = stack.pop()
+            alternate[first] = miss
+            jumps[miss] = i + 1
+        elif k in ('if', 'if-flag', 'select', 'try-catch-form') or k in LOOP_PAIRS.values():
             stack.append((k, i, []))
         elif k in ('elseif', 'else', 'case', 'default'):
             allowed = ('select',) if k in ('case', 'default') else ('if', 'if-flag')
@@ -549,6 +581,10 @@ def _flow(ops):
     return labels, jumps, alternate, selectors
 
 
+def _pending(expr):
+    return isinstance(expr, _PendingCall) or any(map(_pending, expr.args))
+
+
 def _split_calls(nodes, block, types, grants):
     """Keep each original node number as the head of its expanded statement.
 
@@ -566,8 +602,7 @@ def _split_calls(nodes, block, types, grants):
         types.append(kind)
         return CoreExpr(5, len(types), (), kind)
 
-    def pending(expr):
-        return isinstance(expr, _PendingCall) or any(map(pending, expr.args))
+    pending = _pending
 
     def capture(expr):
         nonlocal here
@@ -686,15 +721,22 @@ def _compile(target, targets, grants):
             _check(isinstance(op.value, Button), 'untyped button')
             continue
         if i > 1 and ops[i-2].kind == 'button':
-            _check(op.kind in ('input-int', 'input-text', 'timed-int', 'timed-text'), 'unbound buttons')
+            _check(op.kind in ('input-int', 'input-text', 'timed-int', 'timed-text', *_NF), 'unbound buttons')
             start = i - 1
             while start > 1 and ops[start-2].kind == 'button':
                 start -= 1
             buttons[i] = ops[start-1:i-1]
         numbers[i] = count + 1
         count += 1
-        if op.kind == 'default-pause-line':
+        if op.kind in ('default-pause-line', 'pause-line', *_DISPATCH):
             count += 1
+        if (isinstance(op.value, Store) and op.value.operator != '=' and
+                op.kind in ('store', 'character-update') and op.value.dest.bank not in _FRAME):
+            count += sum(type(a) is not int for a in op.value.dest.indices)
+        if op.kind in _NF:
+            count += 1  # The one-shot marker must be the last step before Interact.
+            if len(op.value) > 2:
+                count += 3  # sample time/default, then pass presentation settings
         if op.kind in ('for', 'repeat'):
             _check(isinstance(op.value, Counted) and type(op.value.step) is int and op.value.step != 0,
                    'unproven loop stride')
@@ -737,6 +779,11 @@ def _compile(target, targets, grants):
 
         def emit(tag, value):
             nodes.append(CoreNode(tag, sources, None, value))
+
+        def capture(value):
+            body.types.append(value.type)
+            emit(5, Effect(0, (value,), len(body.types), NodeRef(block, len(nodes)+2)))
+            return CoreExpr(5, len(body.types), (), value.type)
 
         if k in _IF:
             test = body.expr(Slot('FLAG', (v,)) if k == 'if-flag' else v)
@@ -784,25 +831,37 @@ def _compile(target, targets, grants):
         elif k in ('while', 'loop'):
             yes, no = (ref(i+1), ref(alternate[i])) if k == 'while' else (ref(alternate[i]), ref(i+1))
             emit(2, Branch(((_condition(body.expr(v)), yes),), no))
-        elif k in ('store', 'string-store', 'text-store'):
-            emit(5, body.store(v, ref(i+1)))
+        elif k in ('store', 'string-store', 'text-store', 'character-update'):
+            emit(5, body.store(v, ref(i+1), capture=capture, single_cell=k == 'character-update'))
         elif k in _RETURNS:
             expr = body.expr(None if k == 'fallthrough' else v)
             if result == I64:
                 expr = _integer(expr)
             _check(expr.type == result and (k.endswith('-method') == bool(unit.method)), 'return signature')
             emit(6, Return(3 if unit.method else result, expr))
+        elif k in _DISPATCH:
+            _check(isinstance(v, Format) and v.fragments, 'parameterized dispatch')
+            key = body.expr(v.fragments[0] if len(v.fragments) == 1 and is_text(v.fragments[0]) else v)
+            _check(key.type == TEXT, 'dispatch key')
+            name = 'dispatch.call' if k == 'call-form' else 'dispatch.try'
+            cap = body.service(name, 5, (key,), BOOL)
+            body.types.append(BOOL)
+            hit = CoreExpr(5, len(body.types), (), BOOL)
+            emit(5, Effect(cap, (key,), hit.value, NodeRef(block, number+1)))
+            # A plain TRY has no handler; dispatch.call must fault on a miss.
+            miss = false_edge(i) if k == 'try-catch-form' else ref(i+1)
+            emit(2, Branch(((hit, ref(i+1)),), miss))
         elif k in ('call', 'call-method', 'trycall'):
             dest, args, _ = body.call(v, exact=op.exact_target)
             emit(7, CoreCall(dest, args, 0, ref(i+1)))
         elif k in _OUTPUT:
-            flags = 5 if k in ('line', 'sif-line', 'newline', 'default-line', 'default-pause-line') else 2
+            flags = 5 if k in ('line', 'sif-line', 'newline', 'default-line', 'pause-line', 'default-pause-line') else 2
             style = 0
             if k.startswith('default-'):
                 style = body.host('effect', 'style.default', (), VOID)
                 if grants['effect', 'style.default'].mode != 6:
                     raise CoreLoweringError('style.default', 'CAPABILITY_DENIED')
-            pause = k == 'default-pause-line'
+            pause = k in ('pause-line', 'default-pause-line')
             emit(1, Say(body.template(v), style, flags, NodeRef(block, number+1) if pause else ref(i+1)))
             if pause:
                 emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
@@ -828,7 +887,9 @@ def _compile(target, targets, grants):
             _check(intent and intent.timing in range(4), 'missing wait intent')
             # No input flag, timeout caption or wait variant may disappear into a
             # plain wait. Reject variants whose extra semantics have no v1 field.
-            if k.startswith('timed-'):
+            if k in _NF:
+                _check(2 <= len(v) <= 4, 'invalid no-focus options')
+            elif k.startswith('timed-'):
                 _check(len(v) == 2 and k != 'timed-one-text' and (k != 'timed-wait' or v[1] == 0),
                        f'unsupported timed options: {k}')
             accepted = ref(intent.accepted if intent.accepted is not None else len(ops)+1)
@@ -849,8 +910,43 @@ def _compile(target, targets, grants):
             if options:
                 _check(all(o.value.type == required for o in options), 'button value type')
                 retry = retry or NodeRef(block, number)
+            if k in _NF:
+                # Never let call splitting separate the one-shot mark from its wait.
+                _check(not options or all(o.value.tag in (1, 2) and all(p.tag == 1 for p in o.label)
+                                          for o in options), 'live no-focus buttons')
+                if len(v) > 2:
+                    deadline, fallback = capture(deadline), capture(fallback)
+                    settings = (_integer(body.expr(v[2])), *map(body.expr, v[3:]))
+                    name = 'host.wait_options' if len(v) == 4 else 'host.wait_display'
+                    _check(tuple(a.type for a in settings) == (I64, TEXT)[:len(settings)], 'wait options')
+                    emit(5, Effect(body.service(name, 6, settings), settings, 0, NodeRef(block, len(nodes)+2)))
+                _check(not _pending(deadline) and not _pending(fallback), 'effectful no-focus wait')
+                emit(5, Effect(body.service('host.wait_no_focus', 6, ()), (), 0, NodeRef(block, len(nodes)+2)))
             emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,
                              options, accepted, retry, expired, refresh))
+        elif k in ('stop-sound', 'reset-foreground'):
+            _check(v is None, 'unexpected service payload')
+            name, mode = ('host.stop_sound', 4) if k == 'stop-sound' else (k, 6)
+            emit(5, Effect(body.service(name, mode, ()), (), 0, ref(i+1)))
+        elif k == 'debug-format-line':
+            args = (body.expr(v),)
+            _check(args[0].type == TEXT, 'debug line')
+            emit(5, Effect(body.service('host.debug_line', 6, args), args, 0, ref(i+1)))
+        elif k in ('host.regex', 'host.regex_results', 'host.regex_photo'):
+            _check(type(v) is tuple and len(v) == (3 if k == 'host.regex' else 2), 'regex arity')
+            args = tuple(map(body.expr, v[:2]))
+            _check(all(a.type == TEXT for a in args), 'regex operands')
+            if k == 'host.regex_photo':
+                _check(unit.source_name == 'ADD_CUSTOM_MESSAGE_COM101' and op.at.line == 138 and
+                       any(type(d) is PrivateText and d.name == 'TEMP_INFO' and d.at.line == 54 and
+                           d.size == 1 and not (d.dynamic or d.initial or d.const) for d in unit.private),
+                       'unbound photo destination')
+                # The host owns both registers and the certified private cell.
+                # No second Effect can fail after RESULT was already committed.
+            if k == 'host.regex':
+                args = (*args, _integer(body.expr(v[2])))
+                _check(args[2].type == I64, 'regex flag')
+            emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
         elif k.startswith('host.') or k in ('foreground', 'background', 'font-style', 'redraw', 'clear-lines', 'get-time'):
             _check(k not in _VALUE_EFFECTS, 'result-bearing service requires a typed operand')
             _check(k != 'host.clear_memory' or v is None, 'unexpected clear_memory payload')
