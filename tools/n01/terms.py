@@ -326,7 +326,7 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'GETDOINGFUNCTION',
+                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM',
                            'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
@@ -453,7 +453,15 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
     if ordered and symbols.game and name in GAME_QUERIES:
-        valid = not args
+        if name == 'REGEXPMATCH':
+            # A two-operand expression returns only the match count. Statement
+            # forms and explicit destinations must never enter a pure expression.
+            if kinds != 'ss':
+                raise Unsupported('regex-expression-write')
+            if 'STRCOUNT' not in symbols.builtins:
+                raise Unsupported('builtin-shadow')
+            return Builtin('STRCOUNT', args)
+        valid = kinds == 'i' if name == 'GETDISPLAYLINE' else not args
     elif name in SCALARS:
         valid = kinds in SCALARS[name][0]
     elif name in ARRAY_QUERIES:

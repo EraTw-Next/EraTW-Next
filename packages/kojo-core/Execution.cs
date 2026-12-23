@@ -282,11 +282,16 @@ public sealed class Execution : IKojoExecution
                     return Suspended();
                 case Effect a:
                     var operation = program.Operation(a.Capability);
-                    if (operation == CoreProgram.SchedulerOp.NoFocus)
+                    if (operation is CoreProgram.SchedulerOp.NoFocus or CoreProgram.SchedulerOp.WaitSettings)
                     {
-                        // Consume the marker and open its sole Interact as one step. No ambient latch.
-                        f.Cursor = a.Next;
-                        Waiting = Open((Interact)program.Nodes[f.Cursor], noFocus: true);
+                        // Evaluate settings in source order, but publish them only once the
+                        // matching wait is ready. No yield or failed deadline can strand a latch.
+                        bool configured = operation == CoreProgram.SchedulerOp.WaitSettings;
+                        var settings = configured ? Arguments(a.Args) : null;
+                        f.Cursor = configured ? ((Effect)program.Nodes[a.Next]).Next : a.Next;
+                        var ready = Open((Interact)program.Nodes[f.Cursor], noFocus: true);
+                        if (settings != null) Invoke(a.Capability, settings, true);
+                        Waiting = ready;
                         return Suspended();
                     }
                     if (operation is CoreProgram.SchedulerOp.Try or CoreProgram.SchedulerOp.Call)

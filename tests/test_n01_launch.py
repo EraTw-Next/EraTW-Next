@@ -55,7 +55,9 @@ def test_same_candidate(tmp_path):
     assert {b.name: (b.mode, b.parameters, b.result) for b in grants if b.mode in (4, 7) and b.result} == {
         'host.random': (7, (1,), 1), 'host.firsttime': (4, (2, 1, 1), 1), 'host.once': (4, (2, 1, 1), 1)}
     grants, sites = native_policy([b.name for b in grants] + ['write.CFLAG', 'write.STR', 'host.stop_sound',
-        'host.regex', 'host.regex_photo', 'host.regex_results', 'host.wait_options', 'reset-foreground'])
+        'host.regex', 'host.regex_photo', 'host.regex_results', 'host.wait_options', 'reset-foreground',
+        'GETDISPLAYLINE', 'GETSTYLE', 'GETCOLOR', 'SPLIT_ITEM', 'TOLOWER', 'separator-line', 'host.play_sound',
+        'CHILDNAME', 'CHECK_PHOTO', 'Activity_Duration', 'MAIN_MAP'])
     assert {(b.name, b.scope, b.permission) for b in grants if b.name.startswith('write.')} == {
         ('write.CFLAG', 2, 2), ('write.STR', 4, 2)}
     with unittest.TestCase().assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):

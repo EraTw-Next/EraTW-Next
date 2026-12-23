@@ -500,15 +500,24 @@ class _Graph:
         for key, data in core:
             self.prefix(key, data)
         title = None
+        roots, dynamic = set(), set()
         for page in range(len(view.keys)):
             for row in view.leaf(page):
                 key = tuple(self.symbol(n, role) if n or role not in (2, 5) else ''
                             for role, n in enumerate((row[0], *row[2:6]), 1))
                 ref = row[6:]
+                if key[2] == 'compat':
+                    _need(ref in legacy, 'PACK_CAPABILITY', 'compat route targets core')
                 if key[2] == 'dispatch':
+                    _need(ref not in roots and any(g.name in _DISPATCH for g in self.grants),
+                          'PACK_CAPABILITY', 'duplicate or unlicensed dispatch root')
+                    dynamic.add(ref)
                     _need((self.view.caps & 2) and key[0] == 'system' and row[1] == 0xffffffff and not key[1]
                           and not key[4] and dispatch_name(key[3]) and ref in self.entries and self.entries[ref][0] == 1,
                           'PACK_CAPABILITY', 'not a registered public procedure')
+                else:
+                    _need(ref not in dynamic, 'PACK_CAPABILITY', 'aliased dispatch root')
+                roots.add(ref)
                 if ref in legacy:
                     route = (key[0], row[1], *key[1:])
                     permit = permits.pop(route, None)

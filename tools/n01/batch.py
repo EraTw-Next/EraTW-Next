@@ -1367,9 +1367,19 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             text_group = (key in package.strings and key not in package.integer
                           and all(u.method and u.returns == 'str' and u.source_name == units[0].source_name
                                   and all(p.default is not None for p in u.params) for u in units))
-            if (len(locations) != package.labels[key] or key in package.integer or key in package.strings and not text_group
-                    or any(bool(unit.method) != text_group or not unit.source_name or unit.source_name.casefold() != key
-                           or unit.source_name.upper() != key.upper() for unit in units)):
+            # Certified duplicate integer methods also need a real engine-order
+            # winner for binary routing. Never select from a subset of declarations.
+            integer_group = (writer_symbols and writer_symbols.game and key in package.integer
+                             and key not in package.strings and key not in EVENTS
+                             and method_groups and method_groups.get(key) == tuple(locations)
+                             and all(u.method and u.returns == 'int' and u.source_name == units[0].source_name
+                                     and not u.issues and not u.adapted_return
+                                     and all(p.default is not None for p in u.params) for u in units))
+            if (len(locations) != package.labels[key] or key in package.integer and not integer_group
+                    or key in package.strings and not text_group
+                    or any(bool(unit.method) != bool(text_group or integer_group) or not unit.source_name
+                           or unit.source_name.casefold() != key or unit.source_name.upper() != key.upper()
+                           for unit in units)):
                 continue
             ordered = sorted(locations, key=lambda loc: (
                 engine_rank[loc[0]], files[loc[0]][loc[1]].header.line, loc[1]))
@@ -2149,7 +2159,13 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                     args, text_positions = _text_arguments(args, target.params)
                                 values = Call(call.name, args).values_for(target.params)
                                 bare = isinstance(call.args, BareFirst)
-                                if bare or holes or text_positions or (method and len(values) > len(args)):
+                                # After the exact target and every parameter have proved by-value,
+                                # bare positions are no longer borrow evidence. Consume these before
+                                # private frame relocation rewrites the actual slots.
+                                by_value = (engine_order and writer_symbols and writer_symbols.game
+                                            and isinstance(call.args, BareActuals) and (dest, index) not in ref_targets
+                                            and all(p.default is not None for p in target.params))
+                                if bare or by_value or holes or text_positions or (method and len(values) > len(args)):
                                     defaults = tuple(Expr('-', (-v,)) if isinstance(v, int) and v < 0 else v
                                                      for v in values[len(args):])
                                     # Consume source evidence only after signature validation.

@@ -369,8 +369,8 @@ PURE_BUILTINS = frozenset('VARSIZE SUMARRAY STRLENS STRFIND STRFINDU SUBSTRING S
 # Native expression builtins whose host handlers keep one evaluation each.
 EXPRESSION_BUILTINS = frozenset('GETTIME GETKEY ENCODETOUNI MAXARRAY'.split()) | ORDERED_BUILTINS
 # Host CanRestructure=false: never fold, hoist or admit as a stable index.
-GAME_QUERIES = frozenset({'CLIENTHEIGHT', 'GETPLATFORM', 'GETDOINGFUNCTION'})
-NON_RESTRUCTURABLE_BUILTINS = frozenset('GETTIME GETKEY MAXARRAY CLIENTHEIGHT GETDOINGFUNCTION'.split()) | LIVE_BUILTINS
+GAME_QUERIES = frozenset({'CLIENTHEIGHT', 'GETPLATFORM', 'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'REGEXPMATCH'})
+NON_RESTRUCTURABLE_BUILTINS = frozenset('GETTIME GETKEY MAXARRAY CLIENTHEIGHT GETDOINGFUNCTION GETDISPLAYLINE'.split()) | LIVE_BUILTINS
 BUILTINS = PURE_BUILTINS | {'GETNUM', 'GETCOLOR', 'GETSTYLE', 'CSVCSTR'} | EXPRESSION_BUILTINS
 _DECLARATION = re.compile(r'(?:[@#]|(?:字符串)?方法$|场景[ \t]|私有(?:字符串)?[ \t]|;[!#];)')
 _LABEL = re.compile(r'(?:@|场景[ \t])[ \t]*([\w？]+)[ \t]*(?=[(,]|$)')
@@ -1415,6 +1415,11 @@ class Symbols:
             lines = _dependency_lines(path, raw, strict)
             self.sum_sizes = {} if bank in self.seen_tables else _sum_sizes(lines)
             if self.game and lines and bank not in self.seen_tables:
+                # Only a single explicit, enabled bound can certify a LOCALS projection.
+                bounds = [line.split(',', 2)[1].strip() for line in lines
+                          if ',' in line and line.partition(',')[0].strip().upper() == 'LOCALS']
+                if (self.sum_sizes and len(bounds) == 1 and re.fullmatch('[1-9][0-9]{0,5}', bounds[0])):
+                    self.sum_sizes['LOCALS'] = int(bounds[0])
                 # A synchronized PALAM/JUEL pair supplies a known length only
                 # when all three explicit declarations agree.
                 pair = {'PALAMNAME', 'PALAM', 'JUEL'}

@@ -152,12 +152,26 @@ public sealed class PackageSession : IDisposable
             first != 0 && first <= last && occurrence != 0 && start < end);
         return (path, hex, first, last, occurrence, start, end);
     }
+    internal static bool ValidDispatchName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > 512) return false;
+        foreach (char c in name) if (c != '_' && !char.IsLetterOrDigit(c)) return false;
+        string key = name.ToUpperInvariant();
+        return !key.StartsWith("SYSTEM_", StringComparison.Ordinal) && !key.StartsWith("EVENT", StringComparison.Ordinal)
+            && key is not ("DELETE_SAVE" or "DELETESAVE" or "DO_TRAIN" or "DOTRAIN" or "GCREATE" or "SAVE" or "LOAD"
+                or "INIT_RAND" or "INITRAND" or "RANDOMIZE" or "SAVEGLOBAL" or "LOADGLOBAL" or "SWAPCHARA"
+                or "SORTCHARA" or "DELCHARA" or "ADDCHARA" or "RESETDATA" or "SAVEDATA" or "LOADDATA");
+    }
+
     private void Route(PackageKey key, NodeRef target)
     {
-        Symbol(key.Domain, 1); Symbol(key.EventClass, 3); Symbol(key.EventKey, 4);
+        Symbol(key.Domain, 1);
+        string category = Symbol(key.EventClass, 3), name = Symbol(key.EventKey, 4);
+        if (category == "compat") Check(IsCompat(target), "PACK_CAPABILITY");
         if (DispatchRoute(key))
             Check(key.Domain == Title.Domain && key.ActorNo == uint.MaxValue && key.Author == 0 &&
-                key.Variant == 0 && reader.Kind(target.Block) == 1 && (reader.Caps & 2) != 0, "PACK_CAPABILITY");
+                key.Variant == 0 && reader.Kind(target.Block) == 1 && (reader.Caps & 2) != 0 &&
+                ValidDispatchName(name), "PACK_CAPABILITY");
         if (key.Author != 0) Symbol(key.Author, 2);
         if (key.Variant != 0) Symbol(key.Variant, 5);
         Check(target.Node != 0 && (reader.Kind(target.Block) == 1 || key != Title && IsCompat(target)), "PACK_ROUTE");
@@ -203,8 +217,13 @@ public sealed class PackageSession : IDisposable
         {
             Route(key, target);
             if (IsCompat(target)) Check(services.TryAdd(target, key), "PACK_CAPABILITY");
-            else roots.Add(target);
-            if (DispatchRoute(key)) dynamicRoots.Add(target);
+            else
+            {
+                // Never let a harmless spelling alias a scene, book entry or another dispatch key.
+                if (DispatchRoute(key)) Check(!roots.Contains(target) && dynamicRoots.Add(target), "PACK_CAPABILITY");
+                else Check(!dynamicRoots.Contains(target), "PACK_CAPABILITY");
+                roots.Add(target);
+            }
         });
         Check(Index.Resolve(Title, out var entry) && reader.Boot.Contains(entry.Block), "PACK_ROUTE");
         for (uint id = 1; id <= reader.Blocks; ++id)
@@ -229,7 +248,7 @@ public sealed class PackageSession : IDisposable
         }
         Check(services.Count == 0 && bindings.All(b => !LegacyBinding(b) || admitted.Contains(b.Id)), "PACK_CAPABILITY");
         var program = Graph(roots);
-        Check(dynamicRoots.All(program.IsDispatchTarget), "PACK_CAPABILITY");
+        Check(dynamicRoots.Count == 0 || RequiresDispatch && dynamicRoots.All(program.IsDispatchTarget), "PACK_CAPABILITY");
         return Hex(manifest.GetHashAndReset());
     }
     private LegacyEntry DecodeCompat(PackageKey key, NodeRef target, ReadOnlySpan<byte> bytes)

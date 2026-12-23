@@ -1537,6 +1537,7 @@ class FullInventory:
     ordered_winners: dict | None = None
     verified_sites: frozenset = frozenset()
     original_intervals: tuple = ()
+    symbols: object | None = None
 
     def get_owner(self, block):
         src, unit, _ = self.units[block-1]
@@ -1730,7 +1731,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                    for key, (path, slot) in _ordered_winners(build).items()}
     return FullInventory(manifest, units, blocked, owners, event_keys, gaps, source_ranges, retained,
                          build is not None, winners, frozenset(verified_sites),
-                         tuple(r for group in original.values() for r in group))
+                         tuple(r for group in original.values() for r in group), build.symbols if build else None)
 
 
 def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):

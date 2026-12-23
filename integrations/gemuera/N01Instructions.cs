@@ -133,6 +133,40 @@ internal sealed partial class ErbLoader
                     return MatchRegisters(args[0].Text, args[1].Text, args[2].Scalar != 0, false);
                 case "host.regex_results" when args is [{ Kind: 2 }, { Kind: 2 }]:
                     return MatchRegisters(args[0].Text, args[1].Text, true, true);
+                case "GETDISPLAYLINE" when args is [{ Kind: 1 }]:
+                    return new(0, EraTW.Next.KojoCore.Value.String(GlobalStatic.Console.GetDisplayLine(unchecked((int)args[0].Scalar)) ?? ""), "OK");
+                case "GETCOLOR" when args.IsEmpty:
+                    return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.Console.StringStyle.Color.ToArgb() & 0xffffff), "OK");
+                case "GETSTYLE" when args.IsEmpty:
+                    var style = GlobalStatic.Console.StringStyle.FontStyle;
+                    int mask = ((style & uEmuera.Drawing.FontStyle.Bold) != 0 ? 1 : 0)
+                        | ((style & uEmuera.Drawing.FontStyle.Italic) != 0 ? 2 : 0)
+                        | ((style & uEmuera.Drawing.FontStyle.Strikeout) != 0 ? 4 : 0)
+                        | ((style & uEmuera.Drawing.FontStyle.Underline) != 0 ? 8 : 0);
+                    return new(0, EraTW.Next.KojoCore.Value.I64(mask), "OK");
+                case "TOLOWER" when args is [{ Kind: 2 }]:
+                    return new(0, EraTW.Next.KojoCore.Value.String(args[0].Text.ToLower()), "OK");
+                case "SPLIT_ITEM" when args is [{ Kind: 2 }, { Kind: 2, Text: "/" }, { Kind: 1 }, { Kind: 1 }]:
+                    long index = args[2].Scalar;
+                    if (index < 0 || index >= args[3].Scalar) return new(2, default, "HOST_FAULT");
+                    var pieces = args[0].Text.Split('/');
+                    return new(0, EraTW.Next.KojoCore.Value.String(index < pieces.Length ? pieces[index] : ""), "OK");
+                case "separator-line" when args.IsEmpty:
+                    GlobalStatic.Console.PrintBar();
+                    GlobalStatic.Console.NewLine();
+                    return new(0, default, "OK");
+                case "host.play_sound" when args is [{ Kind: 2, Text: "bad-apple-audio.MP3" }]:
+                {
+                    string clip = args[0].Text;
+                    string path = global::GenericUtils.ResolveSoundPath(clip);
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Effect);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Effect, "PLAYSOUND", 1, clip).Cancelled)
+                    {
+                        global::GenericUtils.PlaySoundFile(path, 1);
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Effect, "PLAYSOUND", 1, clip);
+                    }
+                    return new(0, default, "OK");
+                }
                 case "STRCOUNT" when args is [{ Kind: 2 }, { Kind: 2 }]:
                     int count = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[1].Text, false).Matches(args[0].Text).Count;
                     return new(0, EraTW.Next.KojoCore.Value.I64(count), "OK");

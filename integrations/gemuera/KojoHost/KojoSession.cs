@@ -45,6 +45,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             // enforces the specific operation against the trusted descriptor.
             int permission = binding.Mode switch { 1 => 5, 2 or 3 => 2, 4 or 6 or 7 => 4, _ => 0 };
             if (binding.Id == 0 || (binding.Permission & permission) == 0 || endpoint is null ||
+                routes.Package is { } package && (binding.Id > package.Grants.Count ||
+                    package.Grants[(int)binding.Id - 1] != binding) ||
                 !services.TryAdd(binding.Id, (endpoint, binding.Mode is 2 or 3 or 4)))
                 throw new CoreException("CAPABILITY_DENIED");
         }
@@ -99,6 +101,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 return new(3, cursor, default, default, Violation);
             }
             if (!IsOwner || (start ? Depth != 0 : Depth == 0) ||
+                (!start && parents > executionParents) ||
                 (input is { } answer && Waiting?.Key != answer.Key))
                 return new(3, cursor, default, default, "INPUT_STALE");
             if (start) executionParents = parents;

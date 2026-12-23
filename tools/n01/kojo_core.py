@@ -9,7 +9,7 @@ from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Draw, Expr, Format,
                     Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
-                    TextChoice, TextStore, is_text, stable_index)
+                    StyleRead, TextChoice, TextStore, is_text, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
 
@@ -216,7 +216,7 @@ class _Target:
     pure: bool = False  # unlinked targets may only be entered with explicit Call
 
 
-_METHOD_OPS = {'store', 'text-store', 'string-store', 'call-method', 'select', 'case',
+_METHOD_OPS = {'store', 'text-store', 'string-store', 'append-text', 'call-method', 'select', 'case',
                'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break', 'for', 'next'}
 _RANDOM = {'RAND', 'RANDDATA', 'RANDRANGE'}
 _VALUE_EFFECTS = {
@@ -257,7 +257,7 @@ def link_purity(targets, resolved, grants):
                     reverse.setdefault(child.block, set()).add(block)
                 elif isinstance(value, (Call, Draw, RandomIndex, RandomRange)):
                     break
-                elif isinstance(value, Builtin):
+                elif isinstance(value, Builtin) and value.name != 'GROUPMATCH':
                     grant = grants.get(('pure', value.name))
                     if (value.name.startswith('host.') or value.name.upper() in _RANDOM or
                             not grant or grant.mode != 1 or not grant.permission & 4):
@@ -276,6 +276,13 @@ def link_purity(targets, resolved, grants):
             if targets[parent].pure:
                 targets[parent].pure = False
                 rejected.append(parent)
+
+
+class _GroupMatch(NamedTuple):
+    # Compiler-only, expanded in the selected control-flow arm.
+    args: tuple
+    type = I64
+    tag = None
 
 
 class _PendingCall(NamedTuple):
@@ -452,8 +459,16 @@ class _Body:
             _check(value.bound == 32768 and type(value.modulo) is int and
                    0 < value.modulo < 1 << 63, 'random modulo')
             return _operator('%', (draw, self.expr(value.modulo)))
+        if isinstance(value, StyleRead) and value.name in ('GETCOLOR', 'GETSTYLE'):
+            return CoreExpr(7, self.host('pure', value.name, (), I64), (), I64)
         if isinstance(value, Builtin):
-            if value.name in ('host.firsttime', 'host.once'):
+            if value.name == 'GROUPMATCH':
+                args = tuple(_integer(self.expr(a)) for a in value.args)
+                _check(2 <= len(args) <= 256 and args[0].type in (I64, TEXT) and
+                       all(a.type == args[0].type for a in args), 'GROUPMATCH operands')
+                self.split = True
+                return _GroupMatch(args)
+            if value.name in ('host.firsttime', 'host.once', 'host.random'):
                 return self.value_effect(value.name, value.args)
             if value.name.startswith('host.'):
                 raise CoreLoweringError(value.name, 'CAPABILITY_DENIED')
@@ -582,7 +597,7 @@ def _flow(ops):
 
 
 def _pending(expr):
-    return isinstance(expr, _PendingCall) or any(map(_pending, expr.args))
+    return isinstance(expr, (_PendingCall, _GroupMatch)) or any(map(_pending, expr.args))
 
 
 def _split_calls(nodes, block, types, grants):
@@ -624,6 +639,15 @@ def _split_calls(nodes, block, types, grants):
 
     def split(expr):
         nonlocal here
+        if isinstance(expr, _GroupMatch):
+            # One base read. Evaluate all candidates, including duplicates, in
+            # order. A balanced sum keeps 256 operands within the v1 depth bound.
+            base = capture(split(expr.args[0]))
+            counts = [_integer(_operator('==', (base, a))) for a in ordered(expr.args[1:])]
+            while len(counts) > 1:
+                counts = [_operator('+', (a, b)) for a, b in zip(counts[::2], counts[1::2])] + (
+                    counts[-1:] if len(counts) % 2 else [])
+            return counts[0]
         if isinstance(expr, _PendingCall):
             args = ordered(expr.args)
             slot, after = temp(expr.type), reserve()
@@ -831,6 +855,9 @@ def _compile(target, targets, grants):
         elif k in ('while', 'loop'):
             yes, no = (ref(i+1), ref(alternate[i])) if k == 'while' else (ref(alternate[i]), ref(i+1))
             emit(2, Branch(((_condition(body.expr(v)), yes),), no))
+        elif k == 'append-text':
+            _check(isinstance(v, TextStore) and v.dest.bank in _FRAME and is_text(v.dest), 'live text append')
+            emit(5, body.store(TextStore(v.dest, Expr('+', (v.dest, v.value))), ref(i+1)))
         elif k in ('store', 'string-store', 'text-store', 'character-update'):
             emit(5, body.store(v, ref(i+1), capture=capture, single_cell=k == 'character-update'))
         elif k in _RETURNS:
@@ -924,7 +951,12 @@ def _compile(target, targets, grants):
                 emit(5, Effect(body.service('host.wait_no_focus', 6, ()), (), 0, NodeRef(block, len(nodes)+2)))
             emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,
                              options, accepted, retry, expired, refresh))
-        elif k in ('stop-sound', 'reset-foreground'):
+        elif k == 'host.play_sound':
+            _check(unit.source_name == 'BADAPPLE' and op.at.line == 141 and
+                   v == Literal('bad-apple-audio.MP3'), 'unapproved title sound')
+            args = (body.expr(v),)
+            emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
+        elif k in ('stop-sound', 'reset-foreground', 'separator-line'):
             _check(v is None, 'unexpected service payload')
             name, mode = ('host.stop_sound', 4) if k == 'stop-sound' else (k, 6)
             emit(5, Effect(body.service(name, mode, ()), (), 0, ref(i+1)))

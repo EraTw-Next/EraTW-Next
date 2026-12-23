@@ -2625,20 +2625,27 @@ def _shared_matrix_clear(arg: str, symbols: Symbols) -> str | Slot | None:
 
 def _returns_on_all_branches(ops: list[Op], *, terminals: tuple[str, ...] = (
         'return-method', 'return-text-method')) -> bool:
-    """Prove a terminal IF tree, without treating a loop body or SIF as exhaustive."""
+    """Require an explicit fallback and a terminal suffix on every IF/SELECT arm."""
     branches = []
     returned = False
     for op in ops:
-        if op.kind in ('if', 'if-flag'):
-            branches.append((True, False))
+        if op.kind in ('if', 'if-flag', 'select'):
+            branches.append((op.kind == 'select', True, False))
+            # SELECT has no first arm until CASE; its empty prefix is not a path.
+            returned = op.kind == 'select'
+        elif op.kind in ('else', 'elseif', 'case', 'default'):
+            if not branches:
+                return False
+            select, complete, fallback = branches.pop()
+            if fallback or select != (op.kind in ('case', 'default')):
+                return False
+            branches.append((select, complete and returned, op.kind in ('else', 'default')))
             returned = False
-        elif op.kind in ('else', 'elseif'):
-            complete, _ = branches.pop()
-            branches.append((complete and returned, op.kind == 'else'))
-            returned = False
-        elif op.kind == 'end':
-            complete, fallback = branches.pop()
-            returned = complete and fallback and returned
+        elif op.kind in ('end', 'end-select'):
+            if not branches:
+                return False
+            select, complete, fallback = branches.pop()
+            returned = select == (op.kind == 'end-select') and complete and fallback and returned
         else:
             returned = op.kind in terminals
     return returned and not branches
@@ -4157,6 +4164,27 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             reject('invalid-fallthrough', ops[0].at)
         if ops and ops[0].kind == 'placeholder' and len(ops) != 1:
             reject('invalid-placeholder', ops[0].at)
+        if (not errors and symbols.game and not author and not aliases and symbols.compati_rand is False
+                and returns == 'str' and not private and not lengths and len(ops) == 8
+                and symbols.sum_sizes.get('LOCALS') and not _index_shadowed('RESULT', symbols)):
+            # Exact straight-line split/select idiom. '/' is both a literal
+            # delimiter and a single regex character, so field count = matches+1.
+            text, slash, n = Slot('ARGS', (0,)), Literal('/'), Slot('LOCAL', (0,))
+            if (tuple(p.dest for p in params) == (text,)
+                    and ops[0][:2] == ('clear-text', 'LOCALS')
+                    and ops[1][:2] in (('fill', Fill('LOCAL', 0)), ('clear-array', 'LOCAL'))
+                    and ops[2][:2] == ('if', Expr('==', (text, Literal(''))))
+                    and ops[3][:2] == ('return-text-method', Literal('')) and ops[4].kind == 'end'
+                    and ops[5][:2] == ('store', Store(n, Builtin('STRCOUNT', (text, slash))))
+                    and ops[6][:2] == ('split-text', SplitText(text, slash, 'LOCALS', None))
+                    and ops[7][:2] == ('return-text-method', Slot('LOCALS', (Index(RandomIndex(n)),)))):
+                # Only cell zero survives in each frame bank; no calls, aliases
+                # or suspension can observe the other initialized cells.
+                ops[0] = Op('string-store', TextStore(Slot('LOCALS', (0,)), Literal('')), ops[0].at)
+                ops[1] = Op('store', Store(n, 0), ops[1].at)
+                ops[-2] = Op('store', Store(Slot('RESULT', (0,)), Expr('+', (n, 1))), ops[-2].at)
+                index = Builtin('host.random', (n,))
+                ops[-1] = ops[-1]._replace(value=Builtin('SPLIT_ITEM', (text, slash, index, symbols.sum_sizes['LOCALS'])))
         adapted_return = False
         if method and not errors and (not ops or ops[-1].kind != return_kind):
             if symbols.native:
@@ -5686,6 +5714,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 op = Op('host.stop_bgm', None, at)
             else:
                 op = Op('host.sound_volume', _output_integers(arg, symbols, False), at)
+        elif (title_source and not method and name == 'badapple' and at.line == 141 and key == 'PLAYSOUND'
+              and arg == '"bad-apple-audio.MP3"' and not _index_shadowed(key, symbols)):
+            # One certified literal, never a filename supplied by an expression.
+            op = Op('host.play_sound', Literal('bad-apple-audio.MP3'), at)
         elif (key in ('PLAYSOUND', 'STOPSOUND') and not author and not method
               and symbols.native and symbols.engine_ordered and not symbols.kojo_base
               and (isinstance(symbols, SoundSymbols) and source_name.casefold() in symbols.sound_units

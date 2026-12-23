@@ -14,13 +14,18 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
 from .kojo_core import Binding, NodeRef, lower_units
-from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store, TextStore
+from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store, StyleRead, TextStore
 
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
 # a host must independently authorize each descriptor before opening the graph.
 _PHOTO = 'add_custom_message_com101::TEMP_INFO'
-_READS = {_PHOTO: 1, 'CHARANUM': 0, 'ITEM': 1, 'MONEY': 1, 'EX': 2, 'SOURCE': 2, 'STAIN': 2,
+# Reconcile declarations with the independent host registry before allowing
+# a non-builtin bank. Shape, persistence and initialization are not inferred.
+_GAME_FIELDS = {'MAIN_MAP': ('int', 1, True, False), 'Activity_Duration': ('int', 300, True, False),
+                'Activity_Type': ('int', 300, True, False), 'CHILDNAME': ('str', 101, True, True),
+                'CHECK_PHOTO': ('str', 7, False, False)}
+_READS = {**{n: 1 + int(v[3]) for n, v in _GAME_FIELDS.items()}, _PHOTO: 1, 'CHARANUM': 0, 'ITEM': 1, 'MONEY': 1, 'EX': 2, 'SOURCE': 2, 'STAIN': 2,
           'UP': 1, 'DOWN': 1, 'RESULTS': 1, 'SAVESTR': 1, 'STR': 1,
           'DAY': 1, 'MASTERNAME': 1, 'MAXBASE': 2, 'PALAMLV': 1, 'SELECTCOM': 1, 'TIME': 1,
           'ASSI': 1, 'EQUIP': 2, 'EXP': 2, 'MARK': 2, 'NAME': 1, 'NICKNAME': 1, 'NO': 1, 'PALAM': 2, 'PLAYER': 1,
@@ -30,10 +35,12 @@ _READS = {_PHOTO: 1, 'CHARANUM': 0, 'ITEM': 1, 'MONEY': 1, 'EX': 2, 'SOURCE': 2,
 _WRITABLE = frozenset('CFLAG TCVAR TFLAG FLAG BASE MAXBASE PALAM EXP ABL MARK TALENT SOURCE UP DOWN '
                       'EQUIP TEQUIP STAIN CSTR TSTR STR RESULT RESULTS SAVESTR'.split())
 _DISPATCH = {'dispatch.call', 'dispatch.try'}
-_PURE = {'INRANGE': ((1, 1, 1), 1), 'MIN': ((1, 1), 1), 'MAX': ((1, 1), 1),
+_PURE = {'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
+         'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'TOLOWER': ((2,), 2), 'INRANGE': ((1, 1, 1), 1), 'MIN': ((1, 1), 1), 'MAX': ((1, 1), 1),
          'STRCOUNT': ((2, 2), 1), 'GETBIT': ((1, 1), 1), 'TOSTR': ((1,), 2)}
-_TEXT_READS = {_PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
-_EFFECTS = {'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
+_TEXT_READS = {'CHECK_PHOTO', 'CHILDNAME', _PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
+_EFFECTS = {'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6),
+            'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
@@ -75,7 +82,7 @@ def read_requirements(ordered):
                 used.add('host.random')
             elif isinstance(v, (Format, PaddedInteger)):
                 used.add('TOSTR')
-            elif isinstance(v, Builtin) and v.name in (*_PURE, 'host.firsttime', 'host.once'):
+            elif isinstance(v, (Builtin, StyleRead)) and (v.name in _PURE or v.name in ('host.firsttime', 'host.once', 'host.random')):
                 used.add(v.name)
             if isinstance(v, Slot):
                 used.add(v.bank)
@@ -897,7 +904,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             u = replace(u, ops=tuple(ops))
         targets[block] = _Target(u, block, signature, params, result)
     reads = read_requirements((t.block, t.unit) for t in targets.values())
-    bindings, permits = native_policy([b.name for b in reads] + [s.items[0][1] for s in compat] + sorted(writes))
+    approved = []
+    for grant in reads:
+        if grant.name in _GAME_FIELDS:
+            table = getattr(inventory, 'symbols', None)
+            decl = table.shared_decl(grant.name) if table is not None else None
+            if not decl or decl.name != grant.name or (decl.kind, decl.size, decl.save, decl.chara) != _GAME_FIELDS[grant.name] or (
+                    decl.global_save or any(v is not None for v in (decl.second, decl.third, decl.initial,
+                                                                   decl.initial_strings, decl.const_values, decl.const_strings))):
+                continue  # No binding: callers get a normal CAPABILITY_DENIED.
+        approved.append(grant.name)
+    bindings, permits = native_policy(approved + [s.items[0][1] for s in compat] + sorted(writes))
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
     trusted = _bindings(b for b in bindings if b.mode != 5 or b.name in _DISPATCH)
@@ -979,7 +996,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         for p in programs:
             u = targets[p.block].unit
             if (not p.parameters and not u.method and names[u.name] == 1 and books[p.block] is None
-                    and u.name not in EVENTS and dispatch_name(u.source_name)):
+                    and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend')
+                    and dispatch_name(u.source_name)):
                 dispatch.append((('system', PUBLIC, '', 'dispatch', u.source_name, ''), p.block))
     title = next((p for p in programs if p.source_name.casefold() == 'system_title'), None)
     if title and title.parameters:

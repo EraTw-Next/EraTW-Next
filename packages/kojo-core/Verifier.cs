@@ -17,7 +17,7 @@ public sealed class CoreProgram
     private readonly HashSet<NodeRef> methods = [];
     private readonly HashSet<(NodeRef Entry, NodeRef Wait)> markedWaits = [];
     private readonly HashSet<(NodeRef Entry, NodeRef Wait)> directWaits = [];
-    internal enum SchedulerOp { None, Try, Call, NoFocus }
+    internal enum SchedulerOp { None, Try, Call, NoFocus, WaitSettings }
     private readonly Dictionary<uint, SchedulerOp> scheduler = [];
     internal SchedulerOp Operation(uint capability) => scheduler.GetValueOrDefault(capability);
     internal bool ValidFocus(NodeRef entry, NodeRef cursor, bool noFocus) =>
@@ -50,17 +50,24 @@ public sealed class CoreProgram
                   this.bindings.TryAdd(b.Id, b));
             var sig = this.signatures[b.SignatureId];
             if (authorize?.Invoke(b, sig) != true) throw new CoreException("CAPABILITY_DENIED");
-            var op = bindingName?.Invoke(b) switch
+            var name = bindingName?.Invoke(b);
+            var op = name switch
             {
                 "dispatch.try" => SchedulerOp.Try,
                 "dispatch.call" => SchedulerOp.Call,
                 "host.wait_no_focus" => SchedulerOp.NoFocus,
+                "host.wait_options" or "host.wait_display" => SchedulerOp.WaitSettings,
                 _ => SchedulerOp.None
             };
             if (op == SchedulerOp.None) continue;
-            if (b is not { Scope: 1, Owner: 0, Limit: 0, Permission: 4 } ||
-                (op == SchedulerOp.NoFocus ? b.Mode != 6 || !sig.Parameters.IsEmpty || sig.Result != 0
-                    : b.Mode != 5 || sig.Parameters is not [2] || sig.Result != 3))
+            bool valid = op switch
+            {
+                SchedulerOp.NoFocus => b.Mode == 6 && sig.Parameters.IsEmpty && sig.Result == 0,
+                SchedulerOp.WaitSettings => b.Mode == 6 && sig.Result == 0 &&
+                    (name == "host.wait_options" ? sig.Parameters is [1, 2] : sig.Parameters is [1]),
+                _ => b.Mode == 5 && sig.Parameters is [2] && sig.Result == 3
+            };
+            if (!valid || b is not { Scope: 1, Owner: 0, Limit: 0, Permission: 4 })
                 throw new CoreException("CAPABILITY_DENIED");
             scheduler.Add(b.Id, op);
         }
@@ -284,7 +291,12 @@ public sealed class CoreProgram
                         throw new CoreException("CAPABILITY_DENIED");
                     Require(a.Capability, binding.Mode is 2 or 3 ? 2 : 4);
                     Invoke(Service(a.Capability), a.Args, a.Destination);
-                    Edge(a.Next, Operation(a.Capability) == SchedulerOp.NoFocus); break;
+                    var operation = Operation(a.Capability);
+                    if (operation == SchedulerOp.WaitSettings &&
+                        (!Nodes.TryGetValue(a.Next, out var marker) || marker is not Effect nf ||
+                         Operation(nf.Capability) != SchedulerOp.NoFocus))
+                        throw new CoreException("CAPABILITY_DENIED");
+                    Edge(a.Next, operation == SchedulerOp.NoFocus); break;
                 case Return { Tag: 6 } r:
                     if (r.Kind == 3) methods.Add(root);
                     var type = TypeOf(r.Value, entry);

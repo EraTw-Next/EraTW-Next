@@ -18,26 +18,17 @@ internal sealed class CompatDispatch
 
     // This guard never resolves names. Only a separate, exact package route
     // registered as a dispatch entry may subsequently supply an executable root.
-    internal static bool DispatchAllowed(string name)
-    {
-        if (string.IsNullOrEmpty(name) || name.Length > 512) return false;
-        foreach (char c in name) if (c != '_' && !char.IsLetterOrDigit(c)) return false;
-        string key = name.ToUpperInvariant();
-        return !key.StartsWith("SYSTEM_", StringComparison.Ordinal) && !key.StartsWith("EVENT", StringComparison.Ordinal)
-            && key is not ("DELETE_SAVE" or "DELETESAVE" or "DO_TRAIN" or "DOTRAIN" or "GCREATE" or "SAVE" or "LOAD"
-                or "INIT_RAND" or "INITRAND" or "RANDOMIZE" or "SAVEGLOBAL" or "LOADGLOBAL" or "SWAPCHARA"
-                or "SORTCHARA" or "DELCHARA" or "ADDCHARA" or "RESETDATA" or "SAVEDATA" or "LOADDATA");
-    }
+    internal static bool DispatchAllowed(string name) => PackageSession.ValidDispatchName(name);
 
     internal static int ReadArity(string name) => name switch
     {
         "CHARANUM" => 0,
-        "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EX" or "EXP" or "MARK" or "MAXBASE" or "PALAM"
+        "CHILDNAME" or "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EX" or "EXP" or "MARK" or "MAXBASE" or "PALAM"
             or "NOWEX" or "SOURCE" or "STAIN" or "TALENT" or "TCVAR" or "TEQUIP" => 2,
         _ => 1
     };
     internal const string PhotoCapture = "add_custom_message_com101::TEMP_INFO";
-    internal static bool TextBank(string name) => name is PhotoCapture or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
+    internal static bool TextBank(string name) => name is PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
     internal static bool Writable(string name) => name is "CFLAG" or "TCVAR" or "TFLAG" or "FLAG" or "BASE"
         or "MAXBASE" or "PALAM" or "EXP" or "ABL" or "MARK" or "TALENT" or "SOURCE" or "UP" or "DOWN"
@@ -62,10 +53,11 @@ internal sealed class CompatDispatch
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
             return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm" or "host.stop_sound")
-                or (6, "style.default" or "reset-foreground" or "host.wait_no_focus");
+                or (6, "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus");
         if (b is { Mode: 4, Permission: 4 })
             return name switch {
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
+                "host.play_sound" => sig.Parameters is [2] && sig.Result == 0,
                 "host.sound_volume" => sig.Parameters is [1] && sig.Result == 0,
                 "host.regex" => sig.Parameters is [2, 2, 1] && sig.Result == 0,
                 "host.regex_results" or "host.regex_photo" => sig.Parameters is [2, 2] && sig.Result == 0,
@@ -82,6 +74,10 @@ internal sealed class CompatDispatch
             };
         if (b is { Mode: 1, Permission: 4 })
             return name switch {
+                "GETDISPLAYLINE" => sig.Parameters is [1] && sig.Result == 2,
+                "GETSTYLE" or "GETCOLOR" => sig.Parameters.IsEmpty && sig.Result == 1,
+                "TOLOWER" => sig.Parameters is [2] && sig.Result == 2,
+                "SPLIT_ITEM" => sig.Parameters is [2, 2, 1, 1] && sig.Result == 2,
                 "TOSTR" => sig.Parameters is [1] && sig.Result == 2,
                 "GETBIT" or "MIN" or "MAX" => sig.Parameters is [1, 1] && sig.Result == 1,
                 "INRANGE" => sig.Parameters is [1, 1, 1] && sig.Result == 1,
@@ -89,7 +85,7 @@ internal sealed class CompatDispatch
                 _ => false
             };
         if (b is not { Mode: 1, Permission: 1 }) return false;
-        if (!Writable(name) && !TextBank(name) && name is not ("CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
+        if (!Writable(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
             or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"
             or "PREVCOM" or "TARGET" or "NOWEX")) return false;
         return sig.Result == (TextBank(name) ? 2 : 1) && (ReadArity(name) switch
@@ -163,7 +159,7 @@ internal sealed class CompatDispatch
 
     // Native single-instruction sites have no argument payload and always
     // complete synchronously. Keep these separate from ID-only ERB schedules.
-    private readonly Dictionary<LegacySite, (PackageKey Key, ushort Op, Action Execute)> native = new();
+    private readonly Dictionary<LegacySite, (PackageKey Key, Binding Grant, ushort Op, Action Execute)> native = new();
 
     internal static CompatDispatch BindNative(PackageSession package, Func<Permit, Action> bind)
     {
@@ -178,7 +174,7 @@ internal sealed class CompatDispatch
                 if (permit.Site.Binding != grant.Id || permit.Operation != operation) continue;
                 var key = package.BindSite(permit.Site.Route);
                 var execute = bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
-                dispatch.native.Add(permit.Site, (key, operation, execute));
+                dispatch.native.Add(permit.Site, (key, grant, operation, execute));
                 found = true;
             }
             if (!found) throw new PackageException("PACK_CAPABILITY", $"binding={grant.Id}");
@@ -198,7 +194,8 @@ internal sealed class CompatDispatch
         if (body.Items.Length != 1) throw new CoreException("CAPABILITY_DENIED");
         var item = body.Items[0];
         if (item.Site.Binding != body.Binding.Id || item.Payload.Tag != 0 ||
-            !native.TryGetValue(item.Site, out var target) || target.Key != route || target.Op != item.Operation)
+            !native.TryGetValue(item.Site, out var target) || target.Key != route ||
+            target.Grant != body.Binding || target.Op != item.Operation)
             throw new CoreException("CAPABILITY_DENIED");
         using var parent = owner.EnterCompat();
         target.Execute();

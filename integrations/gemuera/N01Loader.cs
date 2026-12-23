@@ -183,6 +183,35 @@ namespace MinorShift.Emuera.GameProc
         {
             if (package == null || installed || dictionary.Initialized || dictionary.Count != 0 || Program.AnalysisMode)
                 throw new Host.PackageException("PACK_ROUTE", "unbound title");
+            // The package can request, but never define, these audited ERH layouts.
+            // Use the same native factories and reset/save ownership as DeclareShared.
+            var required = package.Grants.Where(b => b.Mode == 1 && b.Permission == 1)
+                .Select(package.Name).ToHashSet(StringComparer.Ordinal);
+            void Declare(string name, int size, bool text, bool character, bool save)
+            {
+                if (!required.Contains(name)) return;
+                var ids = GlobalStatic.IdentifierDictionary;
+                string error = "";
+                int severity = 0;
+                ids.CheckUserVarName(ref error, ref severity, name.ToUpperInvariant());
+                Require(severity == 0 && !Banks.Contains(name.ToUpperInvariant()), "binary shared conflict");
+                var decl = new UserDefinedVariableData {
+                    Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = text, Dimension = 1,
+                    Lengths = [size], Save = save, CharaData = character
+                };
+                var data = parentProcess.VEvaluator.VariableData;
+                VariableToken token = character ? data.CreateUserDefCharaVariable(decl) : data.CreateUserDefVariable(decl);
+                Require(!token.IsPrivate && !token.IsReference && !token.IsConst && !token.IsGlobal &&
+                    token.IsSavedata == save && token.IsCharacterData == character && token.Dimension == 1 &&
+                    token.GetLength(0) == size && (text ? token.IsString : token.IsInteger), "binary shared storage");
+                ids.AddUseDefinedVariable(token);
+                Require(ids.GetVariableToken(name, null, false) == token, "binary shared registration");
+            }
+            Declare("MAIN_MAP", 1, false, false, true);
+            Declare("Activity_Duration", 300, false, false, true);
+            Declare("Activity_Type", 300, false, false, true);
+            Declare("CHILDNAME", 101, true, true, true);
+            Declare("CHECK_PHOTO", 7, true, false, false);
             // The engine runs SYSTEM_TITLE before the owner mailbox exists. Park it
             // until NextStartKojo binds the actual route; never expose this fence.
             labelDic = dictionary;
