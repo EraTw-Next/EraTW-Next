@@ -546,6 +546,12 @@ def dispatch_name(name):
                 'SORTCHARA', 'DELCHARA', 'ADDCHARA', 'RESETDATA', 'SAVEDATA', 'LOADDATA'})
 
 
+def _scope_declaration_ok(book, name, block, names, scoped, events):
+    """Admit one identity only when its own book scope is unique."""
+    return (tuple(scoped.get((book, name), ())) == (block,)
+            and (name not in events or names[name] <= 1))
+
+
 def native_policy(names):
     names = set(names)
     grants, sites = [], []
@@ -933,9 +939,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         book = books[block]
         if not cause and (not u.ops or u.adapted_return or u.name != u.source_name.casefold() or
-                          scoped[book, u.name] != [block] or
-                          (names[u.name] > 1 and (u.name in EVENTS or
-                           (u.name not in winners and (inventory.linked or book is None)))) or
+                          not _scope_declaration_ok(book, u.name, block, names, scoped, EVENTS) or
                           (book is not None and u.name in ('system_title', 'system_loadend'))):
             cause = 'incomplete or ambiguous declaration'
         if not cause:

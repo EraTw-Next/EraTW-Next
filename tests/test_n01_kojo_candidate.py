@@ -11,6 +11,24 @@ from tools.n01.kojo_delta import BASE, PERSONAL, run
 from tools.n01.pack import _pack
 
 
+def test_w3_scope_declaration_keeps_books_separate():
+    from collections import Counter
+    from tools.n01.binary_pack import _scope_declaration_ok
+
+    names = Counter(shared=2, event=2)
+    scoped = {
+        ((7, 'alpha'), 'shared'): [1],
+        ((7, 'beta'), 'shared'): [2],
+        ((7, 'alpha'), 'same_book_duplicate'): [3, 4],
+        ((7, 'alpha'), 'event'): [5],
+        ((7, 'beta'), 'event'): [6],
+    }
+    assert _scope_declaration_ok((7, 'alpha'), 'shared', 1, names, scoped, set())
+    assert _scope_declaration_ok((7, 'beta'), 'shared', 2, names, scoped, set())
+    assert not _scope_declaration_ok((7, 'alpha'), 'same_book_duplicate', 3, names, scoped, set())
+    assert not _scope_declaration_ok((7, 'alpha'), 'event', 5, names, scoped, {'event'})
+
+
 def test_projection_failure(tmp_path, capsys):
     from tools.n01 import kojo22_h as h, kojo_candidate
     from tools.n01.symbols import PackageNames, Symbols
