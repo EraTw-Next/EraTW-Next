@@ -1,8 +1,8 @@
 """Trace Phase A source intervals against the frozen D0-D6 ledgers and rev23 package.
 
-The scanner is deliberately evidence-conservative. Candidate names and byte overlap
-produce leads; only exact packaged provenance or directly inspectable identity is
-reported as PACKED. Everything else remains OPEN for a human decision.
+W1 records static provenance only. Exact packaged identity is PACKED and explicit
+source projections are MAPPED. Entry and caller evidence is independent of
+whether the entire function compiles. Ambiguous ownership and unproven callers remain OPEN. Behaviour is verified in W4/W5.
 """
 from __future__ import annotations
 
@@ -40,11 +40,15 @@ OUT_FIELDS = [
     'source_byte_start', 'source_byte_end', 'source_bytes', 'source_chars', 'status',
     'target', 'target_byte_start', 'target_byte_end', 'target_bytes', 'evidence',
     'direct_cause', 'event_rows', 'candidate_ids', 'candidate_paths', 'candidate_byte_ranges',
-    'source_sha256_verified', 'source_rows_verified',
+    'source_sha256_verified', 'source_rows_verified', 'actor', 'author', 'entry',
+    'root_cause', 'activity_evidence', 'mapping_evidence', 'coverage_kind',
+    'package_source_paths', 'package_source_sha256', 'package_unit_count',
 ]
 MISSING_FIELDS = [
     'function_id', 'file_id', 'source_path', 'source_sha256', 'first_line', 'last_line',
     'source_byte_start', 'source_byte_end', 'source_bytes', 'direct_cause', 'evidence',
+    'actor', 'author', 'entry', 'root_cause', 'activity_evidence', 'mapping_evidence',
+    'coverage_kind',
 ]
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -229,7 +233,41 @@ def _units(data, part, index_digest):
         raise ValueError(f"{part['file']}: unit count mismatch")
 
 
-def package_index(root, candidates):
+def _strings(value):
+    """Read stored text without confusing identifiers with dialogue."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            if key not in {'type', 'kind', 'name', 'bank', 'op', 'operator', 'exact_target'}:
+                yield from _strings(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _strings(child)
+
+
+def source_witnesses(files, functions):
+    """An unchanged literal outside a known origin is a relocation lead, not a match."""
+    from .kojo_delta import OUTPUT
+    result = {}
+    for row in functions:
+        if not int(row['字符']):
+            continue
+        src = files[row['文件ID']]
+        start, stop = interval_for_lines(src, int(row['首行']), int(row['末行']))
+        for line in src.data[start:stop].decode('utf-8-sig').splitlines():
+            line = line.lstrip()
+            match = OUTPUT.match(line)
+            if not match or match[1].upper().startswith(('PRINTBUTTON', 'PRINT_IMG', 'PRINTDATA')):
+                continue
+            literal = re.split(r'[%{\\]', line[match.end():], maxsplit=1)[0].strip()
+            if len(literal) >= 24 and len(set(literal[:24])) >= 8:
+                result[row['函数ID']] = literal[:24]
+                break
+    return result
+
+
+def package_index(root, candidates, witnesses=()):
     native = (root / 'native.json').read_bytes()
     receipt = json.loads((root / 'receipt.json').read_bytes())
     manifest = json.loads(native)
@@ -242,7 +280,11 @@ def package_index(root, candidates):
     expected = {(r['分片'], int(r['起始字节含'])): r for r in candidates}
     found, callers, targets = {}, defaultdict(set), defaultdict(set)
     by_path, by_name = defaultdict(set), defaultdict(set)
-    total = 0
+    witness_hits = defaultdict(set)
+    needles = defaultdict(set)
+    for text in witnesses:
+        needles[text[:4]].add(text)
+    total = matched = 0
     for part in manifest['parts']:
         shard = part['file']
         if shard not in ('native.0.json', 'native.1.json') or part['first'] != total:
@@ -258,26 +300,208 @@ def package_index(root, candidates):
                 callers[callee].add(uid)
                 targets[uid].add(callee)
             row = expected.get((shard, start))
-            if row is None:
-                continue
+            matched += row is not None
             source = sources[unit['source']]
             origin = provenance.get(source['path'], source['path'])
-            if (int(row['结束字节不含']) != end or row['名称'] != unit['name']
+            if row is not None and (int(row['结束字节不含']) != end or row['名称'] != unit['name']
                     or int(row['行']) != unit['header'][0] or int(row['旧操作数']) != len(unit['ops'])
                     or row['路径'] != origin or row['旧U'] != uid):
                 raise ValueError(f'{shard}:{start}..{end}: D4 {row["旧U"]} differs from {uid} {unit["name"]} {origin}')
+            if row is None:
+                row = dict(旧U=uid, 分片=shard, 起始字节含=str(start), 结束字节不含=str(end),
+                           路径=origin, 行=str(unit['header'][0]), 名称=unit['name'], 旧操作数=str(len(unit['ops'])))
             paths = [normalize_path(p.partition('#')[0]) for p in origin.split(' + ')]
             for path in paths:
                 by_path[path].add(uid)
             by_name[unit['name'].casefold()].add(uid)
+            for text in _strings(unit['ops']):
+                if len(text) >= 24:
+                    for i in range(len(text)-23):
+                        if text[i:i+4] in needles and text[i:i+24] in needles[text[i:i+4]]:
+                            witness_hits[text[i:i+24]].add(uid)
             found[uid] = dict(row=row, paths=paths, digest=source['digest'],
+                              package_path=source['path'], provenance=origin,
                               lines=[op['at'][0] for op in unit['ops']],
                               kinds=Counter(op['kind'] for op in unit['ops']),
                               span=f'{shard}:{start}:{end}')
         del data
-    if total != manifest['count'] or len(found) != len(candidates):
-        raise ValueError(f'D4 units found {len(found)}/{len(candidates)}; package units {total}')
-    return found, by_path, by_name, callers, targets
+    if total != manifest['count'] or matched != len(candidates):
+        raise ValueError(f'D4 units found {matched}/{len(candidates)}; package units {total}')
+    return found, by_path, by_name, callers, targets, witness_hits
+
+
+def _book(path):
+    parts = path.replace('\\', '/').split('/')
+    try:
+        tail = parts[parts.index('個人口上') + 1:]
+    except ValueError:
+        return ''
+    if len(tail) < 2:
+        return ''
+    return normalize_path('/'.join(tail[:1] if tail[0].startswith('【') else tail[:2]))
+
+
+def source_index(root, inventory, files, functions, baseline):
+    """Index physical declarations and literal calls even in non-lowerable bodies."""
+    from .kojo_delta import SLOT, TEMPLATE, OUTPUT, HEAD, QUALIFIED, ANCHOR
+    from .terms import strip_comment
+    selected = {row['函数'].casefold() for row in functions}
+    data_by_path = {normalize_path(s.path): s.data for s in files.values()}
+    records, names, incoming = {}, defaultdict(set), defaultdict(list)
+    registered = set()
+    prefixes, patterns = defaultdict(set), {}
+    forwarding, arguments = defaultdict(set), []
+    # Match complete interpolation fields, not unbounded fragments. A literal
+    # author prefix is resolved through its own selector, never another book.
+    form = re.compile(r'^(?:TRYC?)?(?:CALL|JUMP)FORM\s+([^\s,(]+)', re.I)
+    arg_pair = re.compile(r'^(?:TRYC?)?(?:CALL|JUMP)(?:FORM)?\s+([\w.]+)\s*\(\s*"([\w.]+)"\s*,\s*"([\w.]*)"', re.I)
+    selector = re.compile(r"RESULTS(?::0)?\s*'?=\s*\"?(_[\w.-]+)\"?\s*$", re.I)
+    # Only a complete instruction or an expression token outside quotes is an edge.
+    direct = re.compile(r'^(?:CALL|JUMP|CALLF|CALLFORM|JUMPFORM)\s+([^\s,;(]+)(?=[(,\s]|$)', re.I)
+    methods = re.compile(r'(?<![\w.])([\w.]+)\s*\(')
+    quoted = re.compile(r'@?"(?:\\.|[^"\\])*"')
+    for item in inventory:
+        path = item['path']
+        if not path.lower().endswith('.erb'):
+            continue
+        normalized = normalize_path(path)
+        raw = data_by_path.get(normalized)
+        if raw is None:
+            raw = (root / path).read_bytes()
+        text = raw.decode('utf-8-sig')
+        book = _book(path)
+        caller, skip = None, 0
+        for n, line in enumerate(text.split('\n'), 1):
+            line = line.lstrip(' \t')
+            if not line or line.startswith(';'):
+                continue
+            if line.startswith('['):
+                marker = strip_comment(line).strip().upper()
+                skip += (marker == '[SKIPSTART]') - (marker == '[SKIPEND]')
+                continue
+            if skip:
+                continue
+            if head := HEAD.match(line):
+                caller = head[1].casefold()
+                names[caller].add((normalized, n))
+                if caller in selected:
+                    records[normalized, n] = caller
+                slot = SLOT.fullmatch(caller)
+                actor = re.match(r'(\d+)\s', book)
+                if slot and actor and int(actor[1]) == int(slot[1]) and not TEMPLATE.search(path):
+                    registered.add(book)
+                continue
+            if caller is None or OUTPUT.match(line) or line.startswith(('#', '@"')):
+                continue
+            unquoted = strip_comment(line).strip()
+            if SLOT.fullmatch(caller) and (prefix := selector.fullmatch(unquoted)):
+                prefixes[book].add(prefix[1].casefold())
+            if args := arg_pair.match(unquoted):
+                arguments.append((book, path, n, caller, *(v.casefold() for v in args.groups())))
+            if template := form.match(unquoted):
+                stem = template[1].casefold()
+                if stem == '%value1%%value%%value2%':
+                    forwarding[book, caller].add('dispatch')
+                if stem.startswith(('kojo', 'm_kojo', 'chara_info_kojo')) and ('%' in stem or '{' in stem):
+                    patterns.setdefault((book, stem), (path, n))
+            if re.fullmatch(r'VALUE\s*=', unquoted, re.I):
+                forwarding[book, caller].add('empty')
+            code = quoted.sub(' ', unquoted).strip()
+            call = direct.match(code)
+            if call:
+                edges = [call[1]]
+            elif re.match(r'^(?:IF|ELSEIF|SIF|RETURNF?|WHILE|SELECTCASE)\s', code, re.I) or '=' in code:
+                edges = methods.findall(code)
+            else:
+                continue
+            for label in edges:
+                label = label.casefold()
+                if label in selected and caller != label:
+                    incoming[label].append((book, path, n, caller))
+    for book, path, line, caller, wrapper, left, right in arguments:
+        if forwarding[book, wrapper] == {'dispatch', 'empty'} and left + right in selected:
+            incoming[left + right].append((book, path, line, caller + '->' + wrapper))
+    public = defaultdict(list)
+    for (owner, stem), (path, n) in patterns.items():
+        if owner and owner not in registered:
+            continue
+        if not re.search(r'_k(?:\{no:|\d)', stem):
+            continue
+        for book in ([owner] if owner else registered):
+            m = re.match(r'(\d+)\s', book)
+            if not m:
+                continue
+            for prefix in prefixes[book] or {''}:
+                name = stem.replace('%kojo_name%', prefix).replace('%results%', prefix)
+                name = re.sub(r'\{no:(?:target|master|arg(?::\d+)?)\}', str(int(m[1])), name)
+                if '%' in name or re.search(r'\{(?!arg(?::\d+)?\})', name):
+                    continue
+                pieces = re.split(r'\{arg(?::\d+)?\}', name)
+                if sum(map(len, pieces)) >= 10:
+                    public[book].append((re.compile(r'[0-9]+'.join(map(re.escape, pieces))), path, n))
+    coverage = defaultdict(list)
+    with (baseline / 'coverage.csv').open(encoding='utf-8-sig', newline='') as stream:
+        for n, r in enumerate(csv.DictReader(stream), 2):
+            label = r['name'].casefold()
+            if label in selected:
+                coverage[r['actor'], r['author'], label].append((n, r))
+    activity = {}
+    for r in functions:
+        path, label = r['路径相对4.981'], r['函数'].casefold()
+        key = normalize_path(path), int(r['首行'])
+        if records.get(key) != label:
+            raise ValueError(f"D3 declaration mismatch {r['函数ID']} {path}:{key[1]}")
+        book = _book(path)
+        matches = coverage[r['角色'], r['作者'], label]
+        if len(matches) == 1:
+            n, row = matches[0]
+            if row['kind'] in ('event', 'resolver') and book in registered and not TEMPLATE.search(path):
+                activity[key] = f"coverage.csv:{n}:{row['kind']}:{row['status']};selector:{book}"
+        qualified = QUALIFIED.match(label)
+        if (key not in activity and book in registered and qualified and r['角色'].isdigit()
+                and int(qualified[3]) == int(r['角色']) and not TEMPLATE.search(path)):
+            family = qualified[2]
+            for prefix in prefixes[book] or {''}:
+                namespace = prefix.lstrip('_')
+                if namespace and not family.startswith(namespace + '_'):
+                    continue
+                role = family[len(namespace)+1:] if namespace else family
+                if ANCHOR.fullmatch(role.upper()) or re.fullmatch(
+                        r'(?:irai(?:_\d+)?|success_com|message_(?:counter_)?messagecheck_com|com_(?:able|name)|can_com)', role):
+                    activity[key] = f'author-entry:{book}:{label}'
+                    break
+        if r['事件账CSV行']:
+            activity[key] = 'D6:' + r['事件账CSV行']
+        if key not in activity:
+            for template, src, line in public.get(book, ()):
+                if template.fullmatch(label):
+                    activity[key] = f'author-dispatch:{src}:{line}:{book}:{label}'
+                    break
+        if key not in activity:
+            local = [c for c in incoming[label] if c[0] == book]
+            edges = local or (incoming[label] if len(names[label]) == 1 else [])
+            if edges:
+                _, origin, line, caller = edges[0]
+                activity[key] = f'call:{origin}:{line}:{caller}->{label}'
+    return records, names, activity, coverage
+
+
+def relation_mappings(root):
+    # The existing projection checks every original digest and builds the composite
+    # in memory. Require both physical headers and the package-side digest below.
+    from .kojo_relations import SATORI, SCRIPT, script
+    projected = script(root)
+    headers = {}
+    from .kojo_delta import HEAD
+    for n, line in enumerate(projected.decode('utf-8-sig').splitlines(), 1):
+        if match := HEAD.match(line):
+            headers.setdefault(match[1].casefold(), []).append(n)
+    result = {}
+    for old, new in (('陷落状态', 'kj98fallcore'), ('陥落状態', 'kj98fallstat')):
+        if len(headers.get(new, [])) == 1:
+            result[normalize_path(SATORI), old] = dict(name=new, package_path=SCRIPT,
+                digest=sha256(projected), line=headers[new][0], evidence=f'kojo_relations.script:{old}->{new}')
+    return result
 
 
 def _source_headers(files, functions, extras):
@@ -320,7 +544,10 @@ def scan(args):
     event_links = validate_event_foreign_keys(functions, events)
     files = load_sources(root, d2)
     headers = _source_headers(files, functions, extras)
-    units, by_path, by_name, callers, targets = package_index(baseline, d4)
+    records, source_names, activity, audit = source_index(root, d0, files, functions, baseline)
+    witnesses = source_witnesses(files, functions)
+    units, by_path, by_name, callers, targets, witness_hits = package_index(baseline, d4, witnesses.values())
+    mappings = relation_mappings(root)
     rows, bindings, samples = [], [], []
     direct_paths, composite_paths = defaultdict(set), defaultdict(set)
     for path in paths:
@@ -339,25 +566,81 @@ def scan(args):
         same = by_name[label]
         local = by_path[path]
         nearby = {uid for uid in local if int(units[uid]['row']['行']) == first}
-        choices = sorted(same | nearby | composite_paths.get(path, set()))
-        exact = [uid for uid in same & nearby if units[uid]['paths'] == [path]
-                 and units[uid]['digest'] == source.actual_sha256 and units[uid]['lines']
-                 and all(first <= n <= last for n in units[uid]['lines'])]
-        status, target = 'OPEN', ''
+        source_key = path, first
+        active_via = activity.get(source_key, '')
+        mapping = mappings.get((path, label))
+        mapped = {uid for uid in by_name[mapping['name']] if path in units[uid]['paths']
+                  and units[uid]['package_path'] == mapping['package_path']
+                  and units[uid]['digest'] == mapping['digest']
+                  and int(units[uid]['row']['行']) == mapping['line']} if mapping else set()
+        text_hits = witness_hits.get(witnesses.get(key, ''), set())
+        choices = same | nearby | composite_paths.get(path, set()) | text_hits
+        # A unit number from the audited same/linked relation binds one exact
+        # declaration, unlike a bare label or a base-only changed body.
+        bound = 'U' + r['审计单元']
+        owner = audit[r['角色'], r['作者'], label]
+        proven = {uid for uid in same & nearby if units[uid]['paths'] == [path]
+                  and all(first <= n <= last for n in units[uid]['lines'])}
+        exact = [uid for uid in proven if units[uid]['digest'] == source.actual_sha256]
+        linked = r['审计绑定'] == 'linked' and len(owner) == 1 and owner[0][1]['linked'] == 'True'
+        if (r['审计绑定'] == 'same' or linked) and bound in units:
+            if bound in same or linked and units[bound]['row']['名称'].casefold() == owner[0][1]['runtime'].casefold():
+                mapped.add(bound)
+        relocated = set()
+        # Old personal roots use 【NO】author in place of NO Name/author.
+        # A changed base-only version is never evidence for the new body.
+        if r['审计绑定'] == 'unmapped' and same and r['作者'] and r['角色'].isdigit():
+            old_root = f"【{int(r['角色'])}】{r['作者']}".casefold()
+            book = _book(path)
+            # Preserve the entire path below the author's folder: releases can
+            # have identically named files in both the main and inactive trees.
+            if book and f'/{book}/' in path:
+                old_path = path.replace(f'/{book}/', f'/{old_root}/', 1)
+                relocated = {uid for uid in same if units[uid]['paths'] == [old_path]
+                             and units[uid]['lines']
+                             and (key not in witnesses or uid in text_hits)}
+                if len(relocated) == 1 and sum(p == path for p, _ in source_names[label]) == 1:
+                    mapped.update(relocated)
+        if not exact and len(proven) == 1 and r['审计绑定'] == 'linked' and bound in proven and linked:
+            exact = [bound]
+        elif not exact and not mapped and len(proven) == 1:
+            mapped.update(proven)
+        status, target, mapping_evidence, coverage = 'OPEN', '', '', 'UNPROVEN'
         if len(exact) == 1:
-            status, target, reason = 'PACKED', exact[0], '同一来源摘要、入口、标签与操作区间'
-        elif path in composite_paths:
-            reason = '复合来源未证明逐段贡献，需核对拆合与调用时点'
-        elif nearby:
-            reason = '同址候选未证明输出、等待和状态完整'
-        elif same:
-            reason = '异址同名不能认领，需核作者、入口和正文'
-        elif int(r['字符']):
-            reason = '未找到直接正文目标，需核外移、内联和触发依据'
+            status, target, reason = 'PACKED', exact[0], '同一来源路径、入口与操作区间；源摘要或精确 linked 绑定已核对'
+            cause, coverage = 'EXACT_SOURCE', 'SOURCE_INTERVAL'
+        elif len(mapped) == 1:
+            status, target = 'MAPPED', next(iter(mapped))
+            cause, coverage = 'STATIC_BINDING', 'PROJECTED_INTERVAL'
+            mapping_evidence = (mapping['evidence'] if mapping else
+                                f"D3:{key}:{r['审计绑定']}:{target};{units[target]['provenance']}")
+            reason = '已核对静态绑定或投影来源与包内单元区间'
+            if target in relocated:
+                cause = 'BOOK_RELOCATION'
+                reason = '角色和作者一致；保留作者以下的完整路径，源与目标文件内同名入口各唯一，有正文见证时核对目标'
+        elif r['审计绑定'] == 'base-only' and active_via and bound in same and r['增量状态'] == 'changed':
+            status, cause, coverage = 'MISSING', 'BASE_ONLY_CHANGE', 'CHANGED_BODY'
+            reason = '仅旧版本单元，活动入口变更未绑定'
+        elif same or nearby or mapped or mapping or text_hits:
+            if nearby and not same.intersection(nearby):
+                cause, reason = 'RENAME_CONFLICT', '同址异名，须核对投影范围'
+            elif same and not any(path in units[u]['paths'] for u in same):
+                cause, reason = 'AUTHOR_CONFLICT', '异址同名，无唯一作者绑定'
+            else:
+                cause, reason = 'PROJECTION_CONFLICT', '投影或正文有候选，贡献范围不唯一'
+        elif not active_via:
+            cause, reason = 'NO_CALLER', '未找到活动入口或确定调用者，不自动废弃'
+        elif len(source_names[label]) > 1 and sum(_book(p) == _book(path) for p, _ in source_names[label]) > 1:
+            cause, reason = 'DUPLICATE_ENTRY', '同一作者有重名声明，需确认有效入口'
+        elif r['审计绑定'] == 'unmapped':
+            status, coverage = 'MISSING', 'NO_BOUND_TARGET'
+            cause = 'EVENT_NOT_LINKED' if active_via.startswith(('coverage.', 'D6:', 'author-')) else 'CALLEE_NOT_LINKED'
+            reason = '活动入口或直接调用已证实，包内无同名、同址、已知改名或正文见证目标'
         else:
-            reason = '无直接正文，需核必调、状态与静默条件'
+            cause, reason = 'BINDING_CONFLICT', '审计绑定和包内目标不能唯一对应'
         dest = units[target]['row'] if target else {}
         event_rows = '|'.join(map(str, event_links.get(key, [])))
+        choices = sorted(choices | mapped)
         ids = '|'.join(choices)
         row = dict(function_id=key, file_id=fid, source_path=source.path, source_sha256=source.actual_sha256,
                    first_line=first, last_line=last, source_byte_start=start, source_byte_end=end,
@@ -368,20 +651,35 @@ def scan(args):
                    event_rows=event_rows, candidate_ids=ids,
                    candidate_paths='|'.join(dict.fromkeys(units[u]['row']['路径'] for u in choices)),
                    candidate_byte_ranges='|'.join(f"{u}:{units[u]['span']}" for u in choices),
-                   source_sha256_verified=True, source_rows_verified=True)
+                   source_sha256_verified=True, source_rows_verified=True,
+                   actor=r['角色'], author=r['作者'], entry=r['函数'], root_cause=cause,
+                   activity_evidence=active_via, mapping_evidence=mapping_evidence, coverage_kind=coverage,
+                   package_source_paths='|'.join(dict.fromkeys(units[u]['package_path'] for u in choices)),
+                   package_source_sha256='|'.join(dict.fromkeys(units[u]['digest'] for u in choices)),
+                   package_unit_count=len(choices))
         rows.append(row)
         bindings.append(dict(function_id=key, actor=r['角色'], author=r['作者'], entry=r['函数'],
                              binding=r['审计绑定'], audit_unit=r['审计单元'], event_rows=event_rows,
                              same_path='|'.join(sorted(local)), same_label='|'.join(sorted(same)),
-                             same_line='|'.join(sorted(nearby))))
+                             same_line='|'.join(sorted(nearby)), root_cause=cause,
+                             activity_evidence=active_via, mapping_evidence=mapping_evidence,
+                             parsed_source_candidates=len(source_names[label])))
         if fid in {'F001','F002','F003','F004','F005','F006','F007','F037','F060'}:
             samples.append(dict(function_id=key, entry=r['函数'], first=first, last=last,
                                 source_bytes=end-start, candidate_ids=ids, status=status, cause=reason))
+    evidence_ids = {u for row in rows for u in row['candidate_ids'].split('|') if u} | {r['旧U'] for r in d4}
     evidence = [dict(unit_id=uid, shard_range=item['span'], name=item['row']['名称'],
                      raw_path=item['row']['路径'], source_components='|'.join(item['paths']),
                      operations=json.dumps(item['kinds'], sort_keys=True),
                      callers='|'.join(sorted(callers[uid])), targets='|'.join(sorted(targets[uid])))
-                for uid, item in units.items()]
+                for uid, item in units.items() if uid in evidence_ids]
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row['file_id'], row['actor'], row['author'], row['root_cause'], row['status']].append(row)
+    aggregates = [dict(file_id=fid, actor=actor, author=author, root_cause=cause, status=status,
+                       intervals=len(group), source_bytes=sum(r['source_bytes'] for r in group),
+                       source_chars=sum(r['source_chars'] for r in group))
+                  for (fid, actor, author, cause, status), group in sorted(grouped.items())]
     missing = [{k:r[k] for k in MISSING_FIELDS} for r in rows if r['status'] == 'MISSING']
     counts = Counter(r['status'] for r in rows)
     # Measure only source intervals. They are not a substitute for compiled v1 blocks.
@@ -406,13 +704,31 @@ def scan(args):
                  **{k:counts[k] for k in ('PACKED','MAPPED','RETIRED','MISSING')}, unresolved=counts['OPEN'],
                  effective_bytes=sum(r['source_bytes'] for r in rows), mapped_targets=len({r['target'] for r in rows if r['target']}),
                  open_or_missing_bytes=raw_bytes, source_zlib_bytes=compressed,
-                 missing_increment_bytes=None if counts['OPEN'] else sum(r['source_bytes'] for r in missing),
-                 slot_keys=None, route_keys=None, index_bytes=None, v1_upper_bound_bytes=None)
+                 missing_source_bytes=sum(r['source_bytes'] for r in missing), missing_increment_bytes=None,
+                 indexed_declarations=len(records), missing_classification='STATIC',
+                 root_causes=dict(Counter(r['root_cause'] for r in rows)),
+                 slot_keys=len({(r['actor'], r['author']) for r in rows}),
+                 route_keys=len({(r['actor'], r['author'], r['entry']) for r in rows if r['activity_evidence']}),
+                 index_bytes=None, v1_upper_bound_bytes=None)
     out.mkdir(parents=True, exist_ok=False)
     write_csv(out / 'sources.csv', OUT_FIELDS, rows)
     write_csv(out / 'missing.csv', MISSING_FIELDS, missing)
-    for name, records in [('bindings',bindings), ('priority-samples',samples), ('unit-evidence',evidence)]:
-        write_csv(out / (name+'.csv'), list(records[0]), records)
+    for name, output_rows in [('bindings', bindings), ('priority-samples', samples),
+                              ('unit-evidence', evidence), ('aggregates', aggregates)]:
+        write_csv(out / (name+'.csv'), list(output_rows[0]), output_rows)
+    pending = defaultdict(lambda: defaultdict(Counter))
+    for r in rows:
+        if r['status'] == 'OPEN':
+            pending[r['root_cause']][r['author']][r['file_id']] += 1
+    with (out / 'NEEDS_HUMAN_REVIEW.md').open('x', encoding='utf-8') as stream:
+        print('# W1 · 静态待裁定（按冲突类型、作者和文件聚合）\n', file=stream)
+        print('多目标须确认对应作者或映射范围；无调用者默认保留，只有明确授权才可废弃。详见 sources.csv。', file=stream)
+        for why, authors in sorted(pending.items()):
+            print(f'\n## {why} · {sum(c.total() for c in authors.values())} 段\n', file=stream)
+            for author, hits in sorted(authors.items()):
+                print(f"- {author or '公共'} · {hits.total()} 段：{', '.join(sorted(hits))}", file=stream)
+        if not pending:
+            print('无', file=stream)
     print(json.dumps(stats, ensure_ascii=False, sort_keys=True))
     return 1 if counts['OPEN'] else 0
 
