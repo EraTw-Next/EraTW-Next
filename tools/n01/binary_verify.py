@@ -404,23 +404,88 @@ class _Graph:
         r.done()
         return edges
 
-    def verify(self):
+    def legacy_value(self, r, expected, d1):
+        tag, value = expected
+        _need(r.u(1) == tag, 'PACK_CAPABILITY', 'legacy value tag')
+        if tag == 0:
+            _need(value is None)
+        elif tag == 1:
+            _need(type(value) is int and int.from_bytes(r.take(8), 'little', signed=True) == value, 'PACK_CAPABILITY')
+        elif tag == 2:
+            ref = r.ref()
+            self.data_ref(ref, 3)
+            text = self.legacy_text[ref] if ref != (0, 0) else b''
+            _need(text == value.encode('utf-8'), 'PACK_CAPABILITY', 'legacy text')
+        elif tag == 3:
+            _need(type(value) is bool and r.u(1) == value, 'PACK_CAPABILITY')
+        elif tag == 4:
+            _need(r.u() == len(value), 'PACK_CAPABILITY')
+            for child in value:
+                self.legacy_value(r, child, d1)
+        elif tag == 5:
+            label, members = value
+            number, allowed = d1['type'].get(label, (0, False))
+            _need(allowed and label != 'Builtin' and r.u(2) == number and r.u() == len(members),
+                  'PACK_CAPABILITY', 'legacy type')
+            previous = 0
+            for field, child in members:
+                n = r.u()
+                _need(n > previous and self.symbol(n, 10) == field, 'PACK_CAPABILITY', 'legacy field')
+                previous = n
+                self.legacy_value(r, child, d1)
+        elif tag == 6:
+            _need(r.u() == value, 'PACK_CAPABILITY')
+            self.binding(value, (5,), 4)
+        else:
+            raise ValueError('PACK_DECODE: legacy tag')
+
+    def legacy(self, data, permit):
+        from .binary_pack import routing_table
+        d1 = routing_table()
+        r = _Cursor(data)
+        _need(r.u(1) == 1 and r.u(1) == 0 and r.u(2) == len(permit.items) > 0)
+        origins = [r.ref() for _ in permit.items]
+        _need(r.u() == permit.binding and r.u() == len(origins), 'PACK_CAPABILITY', 'legacy binding')
+        self.binding(permit.binding, (5,), 4)
+        for origin, (span, label, expected) in zip(origins, permit.items):
+            op, allowed = d1['op'].get(label, (0, False))
+            _need(allowed and r.u(2) == op and r.ref() == origin, 'PACK_CAPABILITY', 'legacy operation')
+            self.data_ref(origin, 7)
+            path, digest, first, last, occurrence, start, stop = SOURCE.unpack(self.legacy_sources[origin])
+            _need((self.symbol(path, 7), digest.hex(), first, last, occurrence, start, stop) ==
+                  (permit.path, permit.digest, span.line, span.line, 1, span.start, span.stop),
+                  'PACK_CAPABILITY', 'legacy call site')
+            self.legacy_value(r, expected, d1)
+        r.done()
+
+    def verify(self, compat=()):
         view = self.view
-        core = []
+        core, legacy = [], {}
+        permits = {p.route: p for p in compat}
+        _need(len(permits) == len(compat) and {p.binding for p in compat} ==
+              {g.id for g in self.grants if g.mode == 5} and
+              all(g.permission == 4 for g in self.grants if g.mode == 5), 'PACK_CAPABILITY', 'legacy permits')
+        self.legacy_sources, self.legacy_text = {}, {}
         for n, row in view.blocks.items():
             kind = row[1]
             if kind == 4:
                 continue
             raw = view.block(n)
             if kind == 2:
-                raise ValueError('PACK_CAPABILITY: no trusted N01Compat schema')
+                _need(permits, 'PACK_CAPABILITY', 'no trusted N01Compat schema')
             for i, data in enumerate(records(raw), 1):
                 if kind == 1:
                     core.append(((n, i), data))
+                elif kind == 2:
+                    legacy[n, i] = data
                 elif kind == 3:
+                    if compat:
+                        self.legacy_text[n, i] = data
                     _need(not data.startswith(b'\xef\xbb\xbf') and b'\x00' not in data, detail='invalid text')
                     data.decode('utf-8')
                 else:
+                    if compat and kind == 7:
+                        self.legacy_sources[n, i] = data
                     self.catalog_record(kind, data)
             self.counts[n] = i
         _need(len(self.bindings) == len(self.grants), 'PACK_CAPABILITY', 'binding count')
@@ -432,9 +497,17 @@ class _Graph:
                 key = tuple(self.symbol(n, role) if n or role not in (2, 5) else ''
                             for role, n in enumerate((row[0], *row[2:6]), 1))
                 ref = row[6:]
+                if ref in legacy:
+                    route = (key[0], row[1], *key[1:])
+                    permit = permits.pop(route, None)
+                    _need(permit is not None and route != ('system', 0xffffffff, '', 'scene', 'SYSTEM_TITLE', ''),
+                          'PACK_CAPABILITY', 'legacy route')
+                    self.legacy(legacy.pop(ref), permit)
+                    continue
                 _need(ref in self.entries and not self.entries[ref][1], 'PACK_ROUTE', f'entry={ref}')
                 if row[1] == 0xffffffff and key == ('system', '', 'scene', 'SYSTEM_TITLE', ''):
                     title = ref[0]
+        _need(not legacy and not permits, 'PACK_CAPABILITY', 'unmatched legacy routes')
         _need(title in view.boot, 'PACK_ROUTE', 'SYSTEM_TITLE not in BOOT')
         covered = {}
         for start, (flags, _, self.result, self.slots) in self.entries.items():
@@ -453,7 +526,7 @@ class _Graph:
         _need(covered.keys() == self.nodes.keys(), detail='unreachable core records')
 
 
-def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None) -> dict:
+def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, compat=()) -> dict:
     """Full import. Caller can independently pin the CSV set; bindings always require grants."""
     view = PackageView.__new__(PackageView)
     view._open(BytesIO(data))
@@ -462,7 +535,7 @@ def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None) 
         _need(view.abi == host_digest(tables, grants), 'PACK_CAPABILITY', 'ABI/tables mismatch')
     graph = _Graph(view, grants)
     try:
-        graph.verify()
+        graph.verify(tuple(compat))
     except UnicodeDecodeError as exc:
         raise ValueError(f'PACK_DECODE: invalid UTF-8 at {exc.start}') from exc
     if source_digests is not None:

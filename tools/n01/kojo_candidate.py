@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import csv
 from collections import Counter, defaultdict, deque
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -1523,6 +1523,150 @@ def inspect_candidate(directory):
     return result
 
 
+@dataclass
+class FullInventory:
+    manifest: tuple
+    units: list
+    blocked: list
+    owners: dict
+    events: dict
+    gaps: dict
+    source_ranges: dict
+    retained: dict
+    linked: bool
+
+    def get_owner(self, block):
+        src, unit, _ = self.units[block-1]
+        if unit.name in ('system_title', 'system_loadend'):
+            return ('system', unit.name)
+        return self.owners.get((src.path, unit.header.line), (None, src.path))
+
+
+def full_inventory(root, build, profile, ledger, gaps, events, report):
+    """Preserve every source, including failed declarations and unselected books.
+
+    If global declaration binding fails, file-local compilation is measurement
+    only. No resulting graph may be passed off as a linked native candidate.
+    """
+    from .batch import enumerate_inputs
+    from .kojo_delta import read_tree, OUTPUT
+    from .symbols import Symbols
+    from tools.authoring.validation import analyze, DiagnosticReport
+    paths = enumerate_inputs(root, True)
+    if build is None:
+        manifest = []
+        for path in paths:
+            data = path.read_bytes()
+            manifest.append(Source(path.relative_to(root).as_posix(), sha256(data).hexdigest(),
+                                   'utf-8-sig' if data.startswith(b'\xef\xbb\xbf') else 'utf-8'))
+        manifest = tuple(manifest)
+    else:
+        manifest = build.manifest
+    digests = {s.path: s.digest for s in manifest}
+    if {p.relative_to(root).as_posix() for p in paths} != digests.keys():
+        raise ValueError('WRITE_CONFLICT: source tree changed during inventory')
+    for r in ledger:
+        if digests.get(r['source_path']) != r['source_sha256']:
+            raise ValueError(f"W1 source drift: {r['function_id']} {r['source_path']}")
+    books, meta = read_tree(root)
+    owners, event_keys, blocked = {}, {}, []
+    for book in books:
+        for f in book.functions:
+            loc = f['path'], f['line']
+            owners[loc] = (book.actor, book.author)
+            if f['kind'] == 'event' and not f['conflict'] and book.active:
+                event_keys[loc] = ('kojo', book.actor, book.author, 'event', f['key'], '')
+    del books
+    for path in meta['unnumbered']:
+        blocked.append((path, 1, 'unassigned author'))
+    for row in events:
+        loc = row['路径相对4.981'], int(row['首行'])
+        event_keys[loc] = ('kojo', int(row['角色']), row['作者'], 'event', row['入口'], '')
+    if build is None:
+        symbols = Symbols(native=True, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
+                          engine_ordered=True)
+        symbols.macro_names = set()
+        for ordinal, src in sorted(enumerate(manifest), key=lambda pair: pair[1].path.upper() != 'CSV/_RENAME.CSV'):
+            if src.kind not in ('csv', 'erh'):
+                continue
+            data = (root / src.path).read_bytes()
+            try:
+                if src.kind == 'csv':
+                    symbols.table(src.path, data, strict=True)
+                else:
+                    symbols.header(src.path, data, strict=True, source=ordinal)
+            except ValueError as exc:
+                blocked.append((src.path, 1, str(exc)))
+    problems = defaultdict(set)
+    for d in report['diagnostics']:
+        problems[d['path']].add(d['line'])
+    source_ranges, units, retained = {}, [], {}
+    pending = defaultdict(list)
+    for (name, start), entries in gaps.items():
+        pending[name].append((start, max(end for end, _, _ in entries)))
+    for src in manifest:
+        if src.kind not in ('erb', 'story'):
+            continue
+        data = (root / src.path).read_bytes()
+        if sha256(data).hexdigest() != src.digest:
+            raise ValueError('WRITE_CONFLICT: ' + src.path)
+        # Union by physical source line, not by caller, label or identical text.
+        lines = data.splitlines(keepends=True)
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1]+len(line))
+        for begin, end in pending[src.path]:
+            if not 1 <= begin <= end <= len(lines):
+                raise ValueError(f'W1/D6 span drift: {src.path}:{begin}-{end}')
+            source_ranges[src.path, begin] = (end, starts[begin-1], starts[end])
+        if build is not None:
+            group = build.files.get(src.path, ())
+        else:
+            try:
+                group = lower(data, author=src.kind == 'story', aliases=dict(profile.aliases), symbols=symbols)
+            except (ValueError, RecursionError) as exc:
+                blocked.append((src.path, 1, str(exc)))
+                group = ()
+            local = DiagnosticReport()
+            from .batch import Build
+            analyze(Build((src,), profile, {src.path: group}, 0, symbols), local)
+            problems[src.path].update(d['line'] for d in local['diagnostics'])
+        for index, u in enumerate(group):
+            loc = src.path, u.header.line
+            end = group[index+1].header.line-1 if index+1 < len(group) else len(lines)
+            cause = None
+            if any(begin <= end and last >= u.header.line for begin, last in pending[src.path]):
+                cause = 'unresolved source/event'
+            elif u.issues:
+                cause = f'{u.issues[0].code} at {u.issues[0].at.line}'
+            elif any(u.header.line <= line <= end for line in problems[src.path]):
+                cause = 'PA-1 diagnostic'
+            elif src.path in meta['unnumbered']:
+                cause = 'unassigned author'
+            if cause:
+                blocked.append((*loc, cause))
+            units.append((src, u, cause))
+        # Keep inert literal output of failed or unreachable units. Never insert
+        # commands, expressions, labels, or a whole ERB file as a text record.
+        body = []
+        for n, line in enumerate(lines, 1):
+            try:
+                raw = line.rstrip(b'\r\n').decode('utf-8-sig').lstrip(' \t')
+            except UnicodeDecodeError:
+                blocked.append((src.path, n, 'encoding: text not recoverable as strict UTF-8'))
+                break
+            match = OUTPUT.match(raw)
+            if match and match[1].upper() in ('PRINT', 'PRINTL', 'PRINTW', 'DATA'):
+                text = raw[match.end():].encode('utf-8')
+                if text and b'\0' not in text and not text.startswith(b'\xef\xbb\xbf'):
+                    body.append((n, starts[n-1], starts[n], text))
+        if body:
+            retained[src.path] = body
+    if set(gaps) - source_ranges.keys():
+        raise ValueError('W1/D6: missing source for ' + str(next(iter(set(gaps)-source_ranges.keys()))))
+    return FullInventory(manifest, units, blocked, owners, event_keys, gaps, source_ranges, retained, build is not None)
+
+
 def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):
     old, new, out = old.resolve(), new.resolve(), out.resolve()
     if any(out.is_relative_to(root) for root in (old, new, baseline.resolve())):
@@ -1682,7 +1826,14 @@ def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_
         result.update(build_ok=False, phase_a_passed=False, complete=False)
         return report_result(result)
     try:
-        _full_gate()
+        _, pending, _ = _full_gate()
+        conflicts = [(path, unit.header.line) for path, group in build.files.items() for unit in group
+                     if (path, unit.header.line) in pending]
+        report['non_executable_intervals'] = len(pending)
+        if conflicts:
+            report['blocked_intersections'] = conflicts
+            result.update(build_ok=False, publishable=False, phase_a_passed=False, complete=False)
+            return report_result(result)
         data = _pack(build)
     except (ValueError, OSError) as exc:
         report['error'] = str(exc)

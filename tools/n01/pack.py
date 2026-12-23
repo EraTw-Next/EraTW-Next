@@ -12,7 +12,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from .batch import Build, Profile, same_body
-from .binary_pack import encode_build, runtime_tables
+from .binary_pack import encode_build, read_requirements, runtime_tables
 from .binary_verify import verify_package
 from tools.authoring.validation import inspect_tree
 from .equivalence import equal_ir
@@ -279,7 +279,7 @@ def _preflight(build: Build):
 
 def _pack(build: Build, *, routes=(), grants=()) -> bytes:
     ordered, _, origins, _, _ = _preflight(build)
-    grants = tuple(sorted(grants, key=lambda b: b.id))
+    grants = tuple(sorted(grants, key=lambda b: b.id)) or read_requirements(ordered)
     data = encode_build(build, ordered, origins, routes=routes, grants=grants)
     verify_package(data, tables=runtime_tables(build), grants=grants)
     return data
@@ -376,34 +376,113 @@ def _publish(output: Path, data: bytes) -> None:
 
 
 def _full_gate():
-    """Preflight the independent W1 and D6 ledgers before opening the full source tree."""
+    """Resolve source and event evidence. Gaps are exclusions, not compilation failures."""
     import csv
     import io
+    from .binary_pack import frozen_table
     evidence = Path(os.environ.get('PA_OUT', 'D:/AI_studio/ERATW-NEXT-work/phase-a')) / 'W1'
-    inputs = Path(os.environ.get('INPUT_ROOT', 'D:/AI_studio/ERATW-NEXT-inputs/phase-a'))
     with (evidence / 'sources.csv').open(encoding='utf-8-sig', newline='') as f:
         rows = list(csv.DictReader(f))
     with (evidence / 'missing.csv').open(encoding='utf-8-sig', newline='') as f:
         missing = list(csv.DictReader(f))
-    raw = (inputs / '04-events-123.csv').read_bytes()
-    events = list(csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
-    if (len(events) != 123 or sha256(raw).hexdigest() !=
-            '4f55e788454cac6aa65ca32b176b40e69f90ae5263bd14a0802d5bf1766fe5cf'):
-        raise ValueError('D6: event table drift')
-    if len(rows) != 2595 or len({r.get('function_id') for r in rows}) != 2595:
-        raise ValueError('W1: incomplete source ledger')
-    unresolved = [r for r in rows if r.get('status') in (None, '', 'OPEN') or
-                  r.get('source_sha256_verified') != 'True' or r.get('source_rows_verified') != 'True']
-    for r in unresolved + missing:
-        print(f"W1 non-executable {r['function_id']} {r['source_path']}:{r['first_line']}-{r['last_line']}", file=sys.stderr)
+    functions = frozen_table('04-functions-2595.csv', 2595,
+                             '8eef6fb7580df11cdf469dc83353498bf3291edb2fed6dee1ca783812ee391f7')
+    events = frozen_table('04-events-123.csv', 123,
+                          '4f55e788454cac6aa65ca32b176b40e69f90ae5263bd14a0802d5bf1766fe5cf')
+    for row in events:
+        if int(row['共因组']) in (13, 19, 29, 46, 47):
+            row['分层'] = 'Tier 2'
+    effective = io.StringIO(newline='')
+    writer = csv.DictWriter(effective, fieldnames=list(events[0]))
+    writer.writeheader()
+    writer.writerows(events)
+    if sha256(effective.getvalue().encode('utf-8-sig')).hexdigest() != (
+            '0ae74b2019d47e19302e9187c69eca370cb2b04f3a1c18b0caeb50a868fb6612'):
+        raise ValueError('D6: effective projection drift')
+    by_id = {r['function_id']: r for r in rows}
+    if len(rows) != len(by_id) or set(by_id) != {r['函数ID'] for r in functions}:
+        raise ValueError('W1: incomplete or duplicate source ledger')
+    reasons = defaultdict(list)
+    for r in missing:
+        if r['function_id'] not in by_id or any(r[k] != by_id[r['function_id']][k] for k in (
+                'source_path', 'first_line', 'last_line', 'source_sha256', 'source_byte_start', 'source_byte_end')):
+            raise ValueError('W1: missing row does not match the source ledger')
+    absent = {r['function_id'] for r in missing}
+    for f in functions:
+        fid = f['函数ID']
+        r = by_id[fid]
+        if (r['source_path'], r['first_line'], r['last_line']) != (f['路径相对4.981'], f['首行'], f['末行']):
+            raise ValueError(f'W1 source identity drift: {fid}')
+        status = 'MISSING' if fid in absent else r['status']
+        if (status not in ('PACKED', 'MAPPED', 'RETIRED') or not r['evidence'] or
+                r['source_sha256_verified'] != 'True' or r['source_rows_verified'] != 'True'):
+            path, first, last = r['source_path'], int(r['first_line']), int(r['last_line'])
+            reasons[path, first].append((last, fid, status))
+            print(f'W1 non-executable {fid} {status} {path}:{first}-{last}', file=sys.stderr)
     for r in events:
-        print(f"D6 pending {r['跳过CSV行']} {r['作者']} {r['入口']} {r['路径相对4.981']}:{r['首行']}-{r['末行']}",
+        path, first, last = r['路径相对4.981'], int(r['首行']), int(r['末行'])
+        reasons[path, first].append((last, 'D6:' + r['跳过CSV行'], r['分层']))
+        print(f"D6 non-executable {r['跳过CSV行']} {r['分层']} {r['作者']} {r['入口']} {path}:{first}-{last}",
               file=sys.stderr)
-    if unresolved or missing:
-        raise ValueError(f'W1 unresolved={len(unresolved)} missing={len(missing)}; D6={len(events)}; '
-                         'full publication and size verdict blocked')
-    if events:
-        raise ValueError('SPEC_CONFLICT: D6 executable routes and their size increment are not proven')
+    return rows, reasons, events
+
+
+def _full_build(root, output, method_source, *, grants=(), compat=()):
+    from .binary_pack import LIMIT, full_layout, routing_table
+    from .kojo_candidate import full_inventory
+    from tools.authoring import validation
+    root = root.resolve(strict=True)
+    output = output.absolute()
+    if output.resolve().is_relative_to(root) or output.exists():
+        raise ValueError('Expected a fresh, isolated candidate path outside PA_SOURCE')
+    expected = os.environ.get('PA_SOURCE')
+    if expected and root != Path(expected).resolve(strict=True):
+        raise ValueError('ROOT must match PA_SOURCE')
+    rows, gaps, events = _full_gate()
+    routes = routing_table()
+    profile = replace(Profile.native_rules(), load_order='emuera-enumerated-v1')
+    build, report = inspect_tree(root, profile=profile, method_source=method_source)
+    first = next(iter(report['diagnostics']), None)
+    if first:
+        print(f'W1 first diagnostic: {first}', file=sys.stderr)
+    inventory = full_inventory(root, build, profile, rows, gaps, events, report)
+    compat = tuple(compat)
+    data, stats, bindings = full_layout(inventory, routes, grants=grants, compat=compat)
+    stats.update(firstDiagnostic=first, syntax=report['syntax_validation'],
+                 excludedIntervals=len(gaps), d6Events=len(events), sourceFiles=len(inventory.manifest),
+                 w1Intervals=sum(not fid.startswith('D6:') for items in gaps.values() for _, fid, _ in items),
+                 isolated=True, publishable=False)
+    # Conservation is independent of syntax. A failed binder may never license a write.
+    if report['status'] != 'passed':
+        guard = validation.publication(validation._workspace(root),
+                                       {s.path: s.digest for s in inventory.manifest}, compiled=True)
+        if guard['status'] != 'passed':
+            stats['conservationError'] = guard['diagnostics'][0]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    report_file = output.with_name(output.name + '.report.json')
+    if report_file.exists():
+        raise ValueError('Expected a new assessment path')
+    print(json.dumps(stats, ensure_ascii=True))
+    evidence = dict(stats, exclusions=inventory.blocked, diagnostics=report['diagnostics'],
+                    nonExecutable=[(path, first, last, fid, status) for (path, first), items in gaps.items()
+                                   for last, fid, status in items],
+                    pendingEvents=[(row['跳过CSV行'], row['角色'], row['作者'], row['入口']) for row in events])
+    _publish(report_file, json.dumps(evidence, ensure_ascii=False, separators=(',', ':')).encode())
+    if stats.get('conservationError'):
+        raise ValueError(f"W1 conservation: {stats['conservationError']}")
+    if not stats['titleBound']:
+        raise ValueError(f"SPEC_CONFLICT: no executable SYSTEM_TITLE: {stats['titleFailure']}; layout measured only")
+    if data is None or stats['fileBytes'] > LIMIT:
+        raise ValueError(f"PACK_BOUNDS: candidate bytes={stats['fileBytes']}")
+    actual = {}
+    verify_package(data, tables=runtime_tables(inventory), grants=bindings, compat=compat, source_digests=actual)
+    expected_sources = {s.path: s.digest for s in inventory.manifest}
+    if any(expected_sources.get(path) != digest for path, digest in actual.items()):
+        raise ValueError('PACK_DIGEST: source manifest drift')
+    _publish(output, data)
+    if output.read_bytes() != data:
+        raise ValueError('WRITE_CONFLICT: isolated package readback mismatch')
+    return 0
 
 
 def main() -> int:
@@ -412,17 +491,18 @@ def main() -> int:
     parser.add_argument('output', type=Path)
     parser.add_argument('--drafts', action='store_true')
     parser.add_argument('--native-rules', action='store_true')
-    parser.add_argument('--full', action='store_true', help='Require complete W1 source and event coverage')
+    parser.add_argument('--full', action='store_true', help='Compile an isolated full-source candidate and measure unresolved work')
     parser.add_argument('--method-source', action='append', help='One exact relative ERB path per independent method pair (native import only)')
     args = parser.parse_args()
     try:
         if args.full:
             if args.drafts or not args.native_rules:
                 raise ValueError('--full requires --native-rules and the original tree')
-            _full_gate()
         method_source = tuple(args.method_source) if args.method_source else None
         if args.output.suffix.lower() in ('.story', '.erb', '.erh', '.csv', '.sav'):
             raise ValueError('output must not be a source or save file')
+        if args.full:
+            return _full_build(args.root, args.output, method_source)
         profile = Profile.native_rules() if args.native_rules else Profile()
         build, report = inspect_tree(args.root, drafts=args.drafts, profile=profile, method_source=method_source)
         _require_valid(report)

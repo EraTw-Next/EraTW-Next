@@ -54,10 +54,10 @@ def test_projection_failure(tmp_path, capsys):
     session = KojoSession(old, new, json.loads((delta / 'inventory.json').read_bytes()), None, 1000000)
     profile = replace(Profile.native_rules(), load_order='emuera-enumerated-v1')
     build = session.build(old, profile, native=True)
-    units = {u['name']: u for u in json.loads(_pack(build))['units']}
-    assert all('prior' in str(units[prefix + str(i)]['ops']) for i in (1, 2, 3))
-    assert 'current' in str(units[prefix + '4']['ops'])
-    assert 'trycall' in [op['kind'] for op in units[prefix + '4']['ops']]
+    units = {u.source_name: u for group in build.files.values() for u in group}
+    assert all(any(op.value == 'prior' for op in units[prefix + str(i)].ops) for i in (1, 2, 3))
+    assert any(op.value == 'current' for op in units[prefix + '4'].ops)
+    assert any(op.kind == 'trycall' and op.value.name == 'optionalmissing' for op in units[prefix + '4'].ops)
     assert {name for _, _, name in session.optional_misses} == {'optionalmissing'}
     failure, = [d for d in session.diagnostics if d['code'] == 'REQUIRED_DEPENDENCY']
     assert failure['source']['first'] == text.splitlines().index('CALL MissingDependency') + 1
