@@ -2306,35 +2306,43 @@ def _integer_vector_capacity(dest: Slot, symbols: Symbols) -> int | None:
     return shape if type(shape) is int and shape >= 1 else None
 
 
-def _integer_row_capacity(dest: Slot, symbols: Symbols) -> int | None:
+def _integer_row_capacity(dest: Slot, symbols: Symbols, private=()) -> int | None:
     if (type(dest) is not Slot or is_text(dest) or not symbols.native
             or not symbols.headers_known or not symbols.engine_ordered
             or len(dest.indices) not in ROW_RANKS):
         return None
     decl = symbols.shared.get(dest.bank)
-    if (decl is None or decl.name != dest.bank or decl.kind != 'int' or decl.chara
-            or decl.second is None or (decl.third is not None) != (len(dest.indices) == 3)
-            or decl.const_values is not None or decl.const_strings is not None
+    if decl is not None:
+        if (decl.name != dest.bank or decl.kind != 'int' or decl.chara
+                or decl.second is None or (decl.third is not None) != (len(dest.indices) == 3)
+                or decl.const_values is not None or decl.const_strings is not None):
+            return None
+        return getattr(decl, ROW_RANKS[len(dest.indices)]) \
+            if type(dest.indices[-1]) is int and dest.indices[-1] == 0 else None
+    matrix = next((item for item in private
+                   if isinstance(item, PrivateMatrix)
+                   and canonical_key(item.name) == canonical_key(dest.bank)), None)
+    if (matrix is None or len(dest.indices) != 2
             or type(dest.indices[-1]) is not int or dest.indices[-1] != 0):
         return None
-    return getattr(decl, ROW_RANKS[len(dest.indices)])
+    return matrix.second
 
 
-def _integer_list_target(dest: Slot, symbols: Symbols) -> tuple[Slot, int] | None:
+def _integer_list_target(dest: Slot, symbols: Symbols, private=()) -> tuple[Slot, int] | None:
     capacity = _integer_vector_capacity(dest, symbols)
     if capacity is not None:
         return Slot(dest.bank, (0,)), capacity
-    capacity = _integer_row_capacity(dest, symbols)
+    capacity = _integer_row_capacity(dest, symbols, private)
     if capacity is not None:
         return dest, capacity
     return None
 
 
-def _ordered_integer_list(dest, fields, symbols, lengths):
+def _ordered_integer_list(dest, fields, symbols, lengths, private=()):
     # One SP_SET: evaluate the complete RHS before writing any element.
     if not symbols.headers_known or symbols.macro_names is None:
         raise Unsupported('integer-list')
-    target = _integer_list_target(dest, symbols)
+    target = _integer_list_target(dest, symbols, private)
     if dest.bank in LIST_BANKS and len(dest.indices) == 1 and type(dest.indices[0]) is int:
         key = LIST_BANKS[dest.bank]
         capacity = lengths.get(key, symbols.sum_sizes.get(dest.bank))
@@ -4283,10 +4291,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Invalid('integer-list')
             dest = _write_slot(fields[0].strip(' \t'), symbols)
             if symbols.engine_ordered:
-                op = Op('integer-list-store', _ordered_integer_list(dest, fields[1:], symbols, lengths), at)
+                op = Op('integer-list-store', _ordered_integer_list(dest, fields[1:], symbols, lengths, private), at)
             else:
                 fixed = tuple(_static_integer(part, symbols) for part in fields[1:])
-                target = _integer_list_target(dest, symbols)
+                target = _integer_list_target(dest, symbols, private)
                 if (None in fixed or target is None or not 2 <= len(fixed) <= min(target[1], 65536)):
                     raise Unsupported('integer-list')
                 op = Op('integer-list-store', (target[0], fixed), at)
@@ -6310,7 +6318,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         and len(fields := arguments(',' + source)) > 1):
                     if (debug_statement or paired or marked_debug or any(b.kind in ('debug', 'empty-debug') for b in blocks)):
                         raise Unsupported('integer-list')
-                    values = _ordered_integer_list(dest, fields, symbols, lengths)
+                    values = _ordered_integer_list(dest, fields, symbols, lengths, private)
                     if not errors:
                         ops.append(Op('integer-list-store', values, at))
                     return
@@ -6321,7 +6329,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             or physical_lines[at.line - 1].removesuffix('\r').strip(' \t') != line
                             or not symbols.headers_known or symbols.macro_names is None):
                         fields = arguments(',' + source)
-                        target = _integer_list_target(dest, symbols)
+                        target = _integer_list_target(dest, symbols, private)
                         fixed = tuple(_static_integer(part, symbols) for part in fields)
                         if (target is not None and None not in fixed
                                 and 2 <= len(fixed) <= min(target[1], 65536)):

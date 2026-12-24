@@ -3873,7 +3873,8 @@ internal sealed partial class ErbLoader
                             && (hostList || startColumn == 0 && tokenList is UserDefinedVariableToken
                                 && (tokenList.IsArray1D && (tokenList.IsPrivate || sharedNames.Contains(storeBank))
                                     || engineOrder && sharedNames.Contains(storeBank)
-                                        && (tokenList.IsArray2D && axes.Length == 2 || tokenList.IsArray3D && axes.Length == 3))),
+                                        && (tokenList.IsArray2D && axes.Length == 2 || tokenList.IsArray3D && axes.Length == 3)
+                                    || engineOrder && tokenList.IsArray2D && tokenList.IsPrivate && axes.Length == 2)),
                             "integer list destination");
                     var valuesJson = Items(pair[1], 65536, 2);
                     int rowCapacity = tokenList.IsArray1D ? tokenList.GetLength() : tokenList.GetLength(axes.Length - 1);
