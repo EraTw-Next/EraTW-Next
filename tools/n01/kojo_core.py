@@ -7,7 +7,7 @@ from typing import Iterable, NamedTuple
 from .compiler import CaseTest, Inclusive, Op, PrivateText, Span, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
-from .terms import (Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Draw, Expr, Format,
+from .terms import (BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Draw, Expr, Format,
                     Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
                     StyleRead, TextChoice, TextStore, is_text, native_signature, stable_index)
 from .transfer_rules import LOOP_PAIRS
@@ -233,12 +233,15 @@ def link_purity(targets, resolved, grants):
     Python recursion or coalescing same-named procedures from different books.
     The normal lowering pass still checks every signature and binding.
     """
-    from .terms import RandomIndex, RandomRange
+    from .compiler import PrivateRef
+    from .terms import BorrowedIntVector, BorrowedTextVector, RandomIndex, RandomRange
 
     reverse = {}
     for block, t in targets.items():
         t.pure = False
-        if not t.unit.method or block not in resolved or t.unit.issues:
+        if (not t.unit.method or block not in resolved or t.unit.issues
+                or any(isinstance(d, PrivateRef) for d in t.unit.private)
+                or any(p.default is None for p in t.unit.params)):
             continue
         todo = []
         for op in t.unit.ops:
@@ -255,7 +258,8 @@ def link_purity(targets, resolved, grants):
                     if child is None or targets.get(child.block) is not child:
                         break
                     reverse.setdefault(child.block, set()).add(block)
-                elif isinstance(value, (Call, Draw, RandomIndex, RandomRange)):
+                elif isinstance(value, (Call, Draw, RandomIndex, RandomRange, BareSlot,
+                                        BorrowedIntVector, BorrowedTextVector)):
                     break
                 elif isinstance(value, Builtin) and value.name != 'GROUPMATCH':
                     grant = grants.get(('pure', value.name))
@@ -406,6 +410,7 @@ class _Body:
             value.encode('utf-8', 'strict')
             return CoreExpr(2, value, (), TEXT)
         if isinstance(value, Slot):
+            _check(not isinstance(value, BareSlot), 'unbound bare array argument')
             if value.bank in _FRAME:
                 return self.local(value)
             _check(value.bank.upper() not in _RANDOM, 'random read')
@@ -978,6 +983,12 @@ def _compile(target, targets, grants):
                     k == 'aa.show' and type(v) is Literal or k == 'aa.close' and op.at.line in (4982, 5872))),
                 'unapproved aa source')
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
+        elif k == 'host.split_count':
+            _check(len(v) == 4 and type(v[2]) is int and 1 <= v[2] <= 512 and isinstance(v[3], Slot)
+                   and v[3].bank == 'LOCAL', 'split preflight')
+            args = tuple(map(body.expr, v[:3]))
+            _check(tuple(a.type for a in args) == (TEXT, TEXT, I64), 'split operands')
+            emit(5, Effect(body.service(k, 4, args, I64), args, body.local(v[3]).value, ref(i+1)))
         elif k == 'host.play_sound':
             _check(unit.source_name == 'BADAPPLE' and op.at.line == 141 and
                    v == Literal('bad-apple-audio.MP3'), 'unapproved title sound')

@@ -152,11 +152,37 @@ internal sealed partial class ErbLoader
                     return new(0, EraTW.Next.KojoCore.Value.I64(mask), "OK");
                 case "TOLOWER" when args is [{ Kind: 2 }]:
                     return new(0, EraTW.Next.KojoCore.Value.String(args[0].Text.ToLower()), "OK");
-                case "SPLIT_ITEM" when args is [{ Kind: 2 }, { Kind: 2, Text: "/" }, { Kind: 1 }, { Kind: 1 }]:
+                case "host.split_count" when args is [{ Kind: 2 }, { Kind: 2, Text: { Length: > 0 } },
+                                                       { Kind: 1, Scalar: > 0 and <= 512 }]:
+                {
+                    // Native SPLIT reports the full count; only destination writes are clipped.
+                    string input = args[0].Text, delimiter = args[1].Text;
+                    int fields = 1, start = 0;
+                    while (true)
+                    {
+                        int next = input.IndexOf(delimiter, start, StringComparison.Ordinal);
+                        if (next < 0) return new(0, EraTW.Next.KojoCore.Value.I64(fields), "OK");
+                        fields++;
+                        start = next + delimiter.Length;
+                    }
+                }
+                case "SPLIT_ITEM" when args is [{ Kind: 2 }, { Kind: 2, Text: { Length: > 0 } }, { Kind: 1 }, { Kind: 1 }]:
+                {
                     long index = args[2].Scalar;
                     if (index < 0 || index >= args[3].Scalar) return new(2, default, "HOST_FAULT");
-                    var pieces = args[0].Text.Split('/');
-                    return new(0, EraTW.Next.KojoCore.Value.String(index < pieces.Length ? pieces[index] : ""), "OK");
+                    // Ordinal, non-overlapping delimiters. Preserve empty fields without
+                    // allocating the entire vector on every checked frame lookup.
+                    string input = args[0].Text, delimiter = args[1].Text;
+                    int start = 0;
+                    while (index-- > 0)
+                    {
+                        int next = input.IndexOf(delimiter, start, StringComparison.Ordinal);
+                        if (next < 0) return new(0, EraTW.Next.KojoCore.Value.String(""), "OK");
+                        start = next + delimiter.Length;
+                    }
+                    int end = input.IndexOf(delimiter, start, StringComparison.Ordinal);
+                    return new(0, EraTW.Next.KojoCore.Value.String(end < 0 ? input[start..] : input[start..end]), "OK");
+                }
                 case "separator-line" when args.IsEmpty:
                     GlobalStatic.Console.PrintBar();
                     GlobalStatic.Console.NewLine();

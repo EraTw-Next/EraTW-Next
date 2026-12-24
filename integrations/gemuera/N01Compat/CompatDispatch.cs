@@ -80,6 +80,8 @@ internal sealed class CompatDispatch
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
         if (b.Owner != 0 || b.Limit != 0 || sig.Id != b.SignatureId || sig.Role != 8) return false;
+        if (name == "host.split_count")
+            return b is { Mode: 4, Scope: 1, Permission: 4 } && sig.Parameters is [2, 2, 1] && sig.Result == 1;
         if (b is { Mode: 3, Permission: 2 } && name.StartsWith("write.", StringComparison.Ordinal))
         {
             string bank = name[6..];

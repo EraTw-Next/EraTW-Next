@@ -127,3 +127,64 @@ class PrivateFrameTests(unittest.TestCase):
             private=(Private('Cursor', 1, False, at),))
         with self.assertRaisesRegex(ValueError, 'unbound private declaration Cursor'):
             _frame_unit(unit)
+
+    def test_split_frame_parameter_and_checked_index(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.compiler import Op, PrivateText, Span, Unit
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.terms import Literal, Parameter, SharedTextSlot, SplitText
+
+        at = Span(1, 0, 8)
+        arg = SharedTextSlot('Words', (0,))
+        part = SharedTextSlot('Parts', ('LOCAL',))
+        unit = Unit('show', at, (
+            Op('split-text', SplitText(arg, Literal('|'), 'Parts', None), at),
+            Op('text', part, at), Op('return', 0, at)), (), (Parameter(arg, Literal('')),),
+            (PrivateText('Words', 10, True, at, (), False), PrivateText('Parts', 300, True, at, (), False)))
+        grants = read_requirements([(0, unit)])
+        ids = {g.name: g.id for g in grants}
+        framed = _frame_unit(unit)
+        nodes = lower_unit(framed, bindings=grants).nodes
+        source, count, publish, first = nodes[:4]
+        self.assertEqual(source.value.args[0].value, 1)
+        self.assertEqual(count.value.capability, ids['host.split_count'])
+        self.assertEqual((count.value.args[0].value, count.value.args[1].value, count.value.args[2].value),
+                         (source.value.destination, '|', 300))
+        self.assertEqual(next(g.mode for g in grants if g.name == 'host.split_count'), 4)
+        self.assertEqual(publish.value.capability, ids['write.RESULT'])
+        self.assertEqual(publish.value.args[-1].value, count.value.destination)
+        item = first.value.args[0].args[1]
+        self.assertEqual((item.value, item.args[1].value, item.args[3].value), (ids['SPLIT_ITEM'], '|', 300))
+        self.assertEqual(len(nodes[3:-2]), 300)
+        self.assertEqual(nodes[-2].value.template[0].value.args[0].args[0].args[3].value, 300)
+        self.assertEqual(grants, read_requirements([(0, framed)]))
+
+    def test_local_fill_does_not_clobber_private_vector(self):
+        from tools.n01.binary_pack import _frame_unit
+        from tools.n01.compiler import Op, Private, Span, Unit
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.terms import Builtin, Fill, Slot
+
+        at = Span(1, 0, 8)
+        unit = Unit('total', at, (
+            Op('fill', Fill('Vec', 9), at), Op('fill', Fill('LOCAL', 0), at),
+            Op('return', Builtin('SUMARRAY', (Slot('Vec', (0,)),)), at)), (),
+            private=(Private('Vec', 2, True, at),), local_size=1)
+        a, b, clear, ret = lower_unit(_frame_unit(unit)).nodes
+        self.assertEqual(len({a.value.destination, b.value.destination, clear.value.destination}), 3)
+        self.assertEqual(tuple(x.value for x in ret.value.value.args), (a.value.destination, b.value.destination))
+        with self.assertRaisesRegex(ValueError, 'local extent LOCAL'):
+            _frame_unit(replace(unit, local_size=None))
+
+    def test_whole_bank_does_not_authorize_static_or_unbound_borrow(self):
+        from tools.n01.binary_pack import _frame_unit
+        from tools.n01.compiler import Op, Private, Span, Unit
+        from tools.n01.terms import BorrowedIntVector, Call, Fill
+
+        at = Span(1, 0, 8)
+        unit = Unit('use', at, (Op('fill', Fill('FLAG', 0), at),), (), private=(Private('Vec', 2, False, at),))
+        self.assertEqual(_frame_unit(unit).ops, unit.ops)
+        with self.assertRaisesRegex(ValueError, 'non-frame vector'):
+            _frame_unit(replace(unit, ops=(Op('fill', Fill('Vec', 0), at),)))
+        with self.assertRaisesRegex(ValueError, 'unbound private borrow'):
+            _frame_unit(replace(unit, ops=(Op('call', Call('leaf', (BorrowedIntVector('Vec'),)), at),)))

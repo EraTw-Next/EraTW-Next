@@ -44,6 +44,7 @@ _EFFECTS = {'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6),
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
+            'host.split_count': ((2, 2, 1), 1, 4),
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
             'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
@@ -66,6 +67,7 @@ def dispatch_signature(name):
 
 def read_requirements(ordered):
     from .symbols import canonical_key
+    from .terms import SplitText
     used, extra, typed = set(), set(), set()
     for _, unit in ordered:
         # Drafts collect requirements before relocation; full builds do so after it.
@@ -73,6 +75,15 @@ def read_requirements(ordered):
         for op in unit.ops:
             if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank in _WRITABLE:
                 extra.add('write.' + op.value.dest.bank)
+            if (isinstance(op.value, SplitText) and (canonical_key(op.value.dest) in private
+                                                     or op.value.dest == 'LOCALS' and unit.locals_size)):
+                used.update(('SPLIT_ITEM', 'host.split_count'))
+                count = op.value.count if op.value.count is not None else Slot('RESULT', (0,))
+                if isinstance(count, Slot) and count.bank in _WRITABLE and canonical_key(count.bank) not in private:
+                    # Same requirements as the lowered Store, including the
+                    # implicit RESULT:0 operand absent from the draft tree.
+                    used.add(count.bank)
+                    extra.add('write.' + count.bank)
             if op.kind in ('try-form', 'try-catch-form', 'call-form'):
                 extra.add('dispatch.call' if op.kind == 'call-form' else 'dispatch.try')
             elif op.kind in ('timed-int-nofocus', 'timed-text-nofocus'):
@@ -97,6 +108,11 @@ def read_requirements(ordered):
         while todo:
             v = todo.pop()
             if isinstance(v, Builtin):
+                if v.args and isinstance(v.args[0], Slot) and canonical_key(v.args[0].bank) in private:
+                    if v.name in ('MINARRAY', 'FINDELEMENT'):
+                        used.add('MIN')
+                    elif v.name in ('MAXARRAY', 'FINDLAST', 'FINDLASTELEMENT'):
+                        used.add('MAX')
                 if v.name.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(v.name) is not None:
                     typed.add(v.name)
                 if v.name.startswith('dispatch.'):
@@ -219,12 +235,13 @@ def _private_read(axis, cells):
 
 def _frame_unit(unit):
     """Lower only proved by-value cells. W2 assigns dense IDs on first use."""
-    if not unit.private:
+    if not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
+                                                'split-text', 'remove-array', 'array-shift', 'array-sort') for op in unit.ops):
         return unit
-    from .compiler import Op, Private, PrivateMatrix, PrivateText
+    from .compiler import Op, Private, PrivateMatrix, PrivateText, RowFill
     from .symbols import canonical_key
-    from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, CopyArray, Counted,
-                        Expr, Fill, Index, RemoveArray, SplitText, is_text)
+    from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
+                        Expr, Fill, Index, RemoveArray, SplitText, TextChoice, is_text)
     declarations, persistent, seen = {}, [], set()
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
     for d in unit.private:
@@ -249,19 +266,47 @@ def _frame_unit(unit):
 
     # Reserve the whole original LOCAL/LOCALS range used anywhere, including
     # parameters and later reads. The synthetic indices never appear on wire.
-    high = {'LOCAL': unit.local_size or 1, 'LOCALS': unit.locals_size or 1}
+    extent = {'LOCAL': unit.local_size, 'LOCALS': unit.locals_size}
+    high = {bank: size or 1 for bank, size in extent.items()}
+    frame_names = seen | extent.keys()
     for v in _private_terms((unit.params, *(op.value for op in unit.ops))):
-        if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector, CopyArray, Fill, RemoveArray, SplitText)):
-            raise ValueError('SPEC_CONFLICT: borrowed or whole-bank private frame')
+        if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector)) and canonical_key(v.bank) in frame_names:
+            raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
         if isinstance(v, Slot) and v.bank in high:
-            if len(v.indices) != 1 or type(v.indices[0]) is not int:
+            if len(v.indices) != 1 or type(v.indices[0]) is not int or v.indices[0] < 0:
                 raise ValueError('SPEC_CONFLICT: dynamic local aliases private frame')
             high[v.bank] = max(high[v.bank], v.indices[0]+1)
+    original = high.copy()
     offsets, static, initial = {}, {}, {}
     for key, (d, shape, text) in declarations.items():
         bank = 'LOCALS' if text else 'LOCAL'
         offsets[key] = bank, high[bank]
         high[bank] += shape[0] * (shape[1] if len(shape) == 2 else 1)
+
+    # A vector is a closed set of typed, fixed cells in THIS activation. No
+    # name, base address or capacity supplied by the package reaches a writer.
+    def vector(name):
+        key = canonical_key(name)
+        if key in declarations:
+            d, shape, text = declarations[key]
+            if not d.dynamic or len(shape) != 1 or getattr(d, 'const', False):
+                raise ValueError(f'SPEC_CONFLICT: non-frame vector {name}')
+            bank, base = offsets[key]
+            size = shape[0]
+        elif key in extent:
+            bank, base = key, 0
+            # Observed scalar accesses prove a lower bound, never the capacity.
+            size = extent[key]
+            if type(size) is not int or original[key] > size:
+                raise ValueError(f'SPEC_CONFLICT: local extent {name}')
+        else:
+            raise ValueError(f'SPEC_CONFLICT: no trusted vector layout {name}')
+        if type(size) is not int or not 1 <= size <= 512:
+            raise ValueError(f'SPEC_CONFLICT: unbounded frame vector {name}')
+        cells = tuple(Slot(bank, (base + i,)) for i in range(size))
+        if key in declarations:
+            initial.update((cell, val) for cell, val in zip(cells, d.initial) if val)
+        return cells
 
     def frame_axis(value):
         return (type(value) is int or isinstance(value, Slot) and value.bank in ('LOCAL', 'ARG')
@@ -284,9 +329,13 @@ def _frame_unit(unit):
                 start += i
             else:
                 # Bound expansion per access, not the declared size of fixed banks.
-                if axis is not None or n > 64 or not isinstance(i, (str, Index)):
+                if axis is not None or n > 512 or not isinstance(i, (str, Index)):
                     raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
                 axis = rewrite(Slot(i, (0,)) if isinstance(i, str) else i.value)
+                # Larger balanced reads repeat the axis in every comparison.
+                # Permit only fixed local reads; never multiply an expression tree.
+                if n > 64 and not (d.dynamic and text and len(shape) == 1 and isinstance(axis, Slot)):
+                    raise ValueError(f'SPEC_CONFLICT: oversized indexed frame expression {v.bank}')
                 if not frame_axis(axis):
                     raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
                 count, stride = n, 1
@@ -301,7 +350,63 @@ def _frame_unit(unit):
             cells.append(cell)
         return axis, cells
 
+    def query(v):
+        head, *args = v.args
+        cells = vector(head.bank)
+        if head.indices != (0,) or is_text(head) != is_text(cells[0]):
+            raise ValueError('SPEC_CONFLICT: frame query head')
+        search = v.name in ('MATCH', 'FINDELEMENT', 'FINDLAST', 'FINDLASTELEMENT')
+        if search:
+            if not args:
+                raise ValueError('SPEC_CONFLICT: missing search value')
+            needle = rewrite(args.pop(0))
+            # Repetition must not duplicate a host read, call or random draw.
+            if not (type(needle) is int or isinstance(needle, Literal) or isinstance(needle, Slot)
+                    and needle.bank in ('ARG', 'ARGS', 'LOCAL', 'LOCALS') and len(needle.indices) == 1
+                    and type(needle.indices[0]) is int) or is_text(needle) != is_text(head):
+                raise ValueError('SPEC_CONFLICT: unstable frame query')
+            if is_text(head) and v.name != 'MATCH':
+                raise ValueError('SPEC_CONFLICT: text search requires regex semantics')
+        elif is_text(head):
+            raise ValueError('SPEC_CONFLICT: numeric frame query')
+        start = args[0] if args else 0
+        end = args[1] if len(args) > 1 else len(cells)
+        if (len(args) > 2 or type(start) is not int or type(end) is not int
+                or not 0 <= start < end <= len(cells)):
+            raise ValueError('SPEC_CONFLICT: frame query bounds')
+        values = cells[start:end]
+        if search:
+            tests = [Expr('==', (cell, needle)) for cell in values]
+            if v.name != 'MATCH':
+                # A balanced selection of matching indices, with a miss sentinel.
+                first = v.name == 'FINDELEMENT'
+                miss = len(cells) if first else -1
+                values = [Choice(test, i, miss) for i, test in enumerate(tests, start)]
+            else:
+                values = [Choice(test, 1, 0) for test in tests]
+        if v.name in ('SUMARRAY', 'MATCH'):
+            def combine(a, b):
+                return Expr('+', (a, b))
+        else:
+            minimum = v.name in ('MINARRAY', 'FINDELEMENT')
+            def combine(a, b):
+                return Builtin('MIN' if minimum else 'MAX', (a, b))
+        while len(values) > 1:
+            values = [combine(values[i], values[i+1]) if i+1 < len(values) else values[i]
+                      for i in range(0, len(values), 2)]
+        if v.name == 'FINDELEMENT':
+            return Choice(Expr('==', (values[0], len(cells))), -1, values[0])
+        return values[0]
+
     def rewrite(v):
+        if isinstance(v, Builtin) and v.args:
+            head = v.args[0]
+            if (v.name == 'VARSIZE' and type(head) is Literal and canonical_key(head.text) in declarations
+                    and v.args[1:] in ((), (0,))):
+                return len(vector(head.text))
+            if (v.name in ('SUMARRAY', 'MINARRAY', 'MAXARRAY', 'MATCH', 'FINDELEMENT', 'FINDLAST', 'FINDLASTELEMENT')
+                    and isinstance(head, Slot) and canonical_key(head.bank) in declarations):
+                return query(v)
         if isinstance(v, Slot):
             if canonical_key(v.bank) in declarations:
                 axis, cells = address(v)
@@ -324,11 +429,116 @@ def _frame_unit(unit):
     if any(not isinstance(p.dest, Slot) or p.default is None for p in params):
         raise ValueError('SPEC_CONFLICT: non-value private parameter')
     ops = []
+
+    def put(cell, rhs):
+        if is_text(cell) != is_text(rhs):
+            raise ValueError('SPEC_CONFLICT: frame vector element type')
+        ops.append(Op('string-store', TextStore(cell, rhs), op.at) if is_text(cell)
+                   else Op('store', Store(cell, rhs), op.at))
+
+    def save(rhs):
+        bank = 'LOCALS' if is_text(rhs) else 'LOCAL'
+        temp = Slot(bank, (high[bank],))
+        high[bank] += 1
+        put(temp, rhs)
+        return temp
+
     for op in unit.ops:
         v = op.value
+        # Only consume whole-bank identities here. Unrelated host operations
+        # retain their identities and still require their own lowering/grant.
+        if op.kind in ('clear-array', 'clear-text', 'fill', 'fill-row'):
+            name = v.dest.bank if isinstance(v, RowFill) else v.bank if isinstance(v, Fill) else v
+            if isinstance(name, str) and canonical_key(name) in frame_names:
+                bounded = isinstance(v, RowFill) and (v.start is not None or v.end is not None)
+                cells = vector(name)
+                if isinstance(v, RowFill) and (v.dest.indices != (0,) or is_text(v.dest) != is_text(cells[0])):
+                    raise ValueError('SPEC_CONFLICT: frame fill head')
+                if bounded:
+                    if type(v.start) is not int or type(v.end) is not int or not 0 <= v.start < v.end <= len(cells):
+                        raise ValueError('SPEC_CONFLICT: frame fill bounds')
+                    cells = cells[v.start:v.end]
+                rhs = rewrite(v.value) if isinstance(v, (Fill, RowFill)) else Literal('') if is_text(cells[0]) else 0
+                if type(rhs) not in (int, Literal):
+                    rhs = save(rhs)
+                for cell in cells:
+                    put(cell, rhs)
+                continue
+        if isinstance(v, CopyArray) and any(canonical_key(name) in frame_names for name in v):
+            source, dest = vector(v.source), vector(v.dest)
+            if len(source) != len(dest):
+                raise ValueError('SPEC_CONFLICT: frame copy shape')
+            for cell, rhs in zip(dest, source):
+                put(cell, rhs)
+            continue
+        if isinstance(v, SplitText) and canonical_key(v.dest) in frame_names:
+            cells = vector(v.dest)
+            if (not is_text(cells[0]) or not is_text(v.text) or type(v.delimiter) is not Literal
+                    or not v.delimiter.text):
+                raise ValueError('SPEC_CONFLICT: frame split type or delimiter')
+            count = rewrite(v.count) if v.count is not None else Slot('RESULT', (0,))
+            if not isinstance(count, Slot) or is_text(count) or any(type(i) is not int for i in count.indices):
+                raise ValueError('SPEC_CONFLICT: frame split count')
+            # Snapshot the input once, then preflight the entire literal split before writing.
+            text = save(rewrite(v.text))
+            total = Slot('LOCAL', (high['LOCAL'],))
+            high['LOCAL'] += 1
+            ops.append(Op('host.split_count', (text, v.delimiter, len(cells), total), op.at))
+            put(count, total)
+            for j, cell in enumerate(cells):
+                item = Builtin('SPLIT_ITEM', (text, v.delimiter, j, len(cells)))
+                put(cell, TextChoice(Expr('>', (total, j)), item, cell))
+            continue
+        if op.kind == 'array-sort' and isinstance(v[0], Slot) and canonical_key(v[0].bank) in frame_names:
+            head, direction, start, count = v
+            cells = vector(head.bank)
+            if (head.indices != (0,) or is_text(cells[0]) or is_text(head) or direction not in ('FORWARD', 'BACK')
+                    or type(start) is not int or count is not None and type(count) is not int):
+                raise ValueError('SPEC_CONFLICT: frame sort head')
+            end = len(cells) if count is None else start + count
+            if not 0 <= start < end <= len(cells) or end - start > 16:
+                raise ValueError('SPEC_CONFLICT: frame sort bounds')
+            # Bounded adjacent exchanges; use only signed comparisons and frame writes.
+            compare = '>' if direction == 'FORWARD' else '<'
+            for stop in range(end - 1, start, -1):
+                for j in range(start, stop):
+                    left, right = cells[j:j+2]
+                    ops.append(Op('if', Expr(compare, (left, right)), op.at))
+                    temp = save(left)
+                    put(left, right)
+                    put(right, temp)
+                    ops.append(Op('end', None, op.at))
+            if end == start + 1:
+                put(cells[start], cells[start])
+            continue
+        if (isinstance(v, RemoveArray) and canonical_key(v.bank) in frame_names
+                or op.kind == 'array-shift' and isinstance(v[0], Slot) and canonical_key(v[0].bank) in frame_names):
+            if isinstance(v, RemoveArray):
+                cells = vector(v.bank)
+                start = v.start
+                if (type(start) is not int or type(v.count) is not int or v.count <= 0
+                        or not 0 <= start < start + v.count <= len(cells)):
+                    raise ValueError('SPEC_CONFLICT: frame removal bounds')
+                shift, fill = -v.count, Literal('') if is_text(cells[0]) else 0
+            else:
+                head, shift, fill, *tail = v
+                cells = vector(head.bank)
+                start = tail[0] if tail else 0
+                if (head.indices != (0,) or is_text(head) != is_text(cells[0]) or len(tail) > 1
+                        or type(start) is not int or not 0 <= start < len(cells) or type(shift) is not int
+                        or not 0 < abs(shift) <= len(cells) - start):
+                    raise ValueError('SPEC_CONFLICT: frame shift bounds')
+                fill = save(rewrite(fill))
+            # Move toward the vacated end, never read an already overwritten cell.
+            order = range(start, len(cells))
+            for j in (reversed(order) if shift > 0 else order):
+                put(cells[j], cells[j-shift] if j-shift in order else fill)
+            continue
         if (isinstance(v, (Store, TextStore)) and canonical_key(v.dest.bank) in declarations
                 and any(type(i) is not int for i in v.dest.indices)):
             axis, cells = address(v.dest)
+            if len(cells) > 64:
+                raise ValueError('SPEC_CONFLICT: oversized indexed frame write')
             if op.kind not in ('store', 'character-update', 'text-store', 'string-store', 'append-text'):
                 raise ValueError('SPEC_CONFLICT: unsupported indexed store')
             # SET evaluates the RHS before binding its target. Capture it once,
