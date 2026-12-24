@@ -171,5 +171,53 @@ class PhaseARoutes(unittest.TestCase):
             self.assertIn("duplicate-package-route", {item["reason"] for item in result["invalid"]})
 
 
+def test_w4_missing_ledger_provenance_blocks_present_slot():
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        source = root / "author.erb"
+        source.write_text("@EVENT\nbody\n", encoding="utf-8")
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        header = (
+            "function_id,source_path,source_sha256,first_line,last_line,"
+            "source_byte_start,source_byte_end,actor,author,entry,status\n"
+        )
+        row = f"F001,author.erb,{digest},1,2,0,{source.stat().st_size},1,A,slot,PACKED\n"
+        (root / "sources.csv").write_text(header + row, encoding="utf-8")
+        missing_header = (
+            "function_id,source_path,source_sha256,first_line,last_line,"
+            "source_byte_start,source_byte_end,actor,author,entry\n"
+        )
+        missing_row = f"F001,author.erb,{digest},1,2,0,{source.stat().st_size},1,A,slot\n"
+        (root / "missing.csv").write_text(missing_header + missing_row, encoding="utf-8")
+        route = {
+            "domain": "kojo", "actorNO": 1, "author": "A",
+            "eventClass": "event", "eventKey": "EVENT", "variant": "",
+        }
+        package = root / "package.json"
+        package.write_text(json.dumps({"routes": [{
+            "route": route, "target": {"block": 1, "node": 1},
+        }]}), encoding="utf-8")
+        inputs = root / "inputs.json"
+        inputs.write_text(json.dumps({"slots": [{
+            **route, "slot": "slot", "menu_entry": "menu",
+            "source_path": "author.erb", "source_lines": [1, 2],
+            "body_state": "present",
+            "body": {
+                "text": "body", "author": "A", "route": route,
+                "source": {"path": "author.erb", "lines": [1, 2]},
+                "target": {"block": 1, "node": 1},
+            },
+            "public_dependencies": {"verified": True},
+            "return_evidence": {"verified": True},
+            "cutout_evidence": {"verified": True},
+        }]}), encoding="utf-8")
+        result = scan_author_slots(package, root / "sources.csv", inputs)
+        assert result["slots"][0]["body_state"] == "PRESENT_BODY"
+        assert result["slots"][0]["missing_ledger_provenance"] == ["F001"]
+        assert "MISSING_SOURCE_UNVERIFIED" in result["slots"][0]["gaps"]
+        assert result["present"] == []
+        assert result["slots"][0]["first_gap"]["missing_ledger_provenance"] == ["F001"]
+
+
 if __name__ == "__main__":
     unittest.main()

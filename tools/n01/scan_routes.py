@@ -35,6 +35,7 @@ _GAP_ORDER = (
     "PUBLIC_DEPENDENCY_MISSING",
     "RETURN_OR_CUTOUT_MISSING",
     "SILENT_UNPROVEN",
+    "MISSING_SOURCE_UNVERIFIED",
     "SOURCE_LEDGER_INCOMPLETE",
 )
 _INPUT_MANIFEST_NAMES = (
@@ -1086,6 +1087,8 @@ def _first_gap(slot: dict[str, Any], reasons: list[str]) -> dict[str, Any] | Non
         "source_path": slot.get("source_path"),
         "source_lines": slot.get("source_lines"),
         "source_status": slot.get("source_status"),
+        "source_provenance": slot.get("source_provenance"),
+        "missing_ledger_provenance": slot.get("missing_ledger_provenance"),
         "eventClass": slot.get("eventClass"),
         "eventKey": slot.get("eventKey"),
         "variant": slot.get("variant"),
@@ -1210,6 +1213,9 @@ def scan_author_slots(
                     continue
                 source_matches.append(candidate)
         source = source_matches[0] if source_matches else None
+        missing_matches = [
+            item for item in source_matches if item["function_id"] in missing_ids
+        ]
         if source is not None:
             source_path = source["source_path"]
             source_lines = source["source_lines"]
@@ -1259,6 +1265,7 @@ def scan_author_slots(
             "cutout_evidence": selected["raw"].get("cutout_evidence") if declaration else None,
             "silent_evidence": selected["raw"].get("silent_evidence") if declaration else None,
             "source_provenance": [item["function_id"] for item in source_matches],
+            "missing_ledger_provenance": [item["function_id"] for item in missing_matches],
             "declaration_provenance": [
                 {
                     "source_path": item.get("source_path"),
@@ -1289,6 +1296,8 @@ def scan_author_slots(
             reasons.append("RETURN_OR_CUTOUT_MISSING")
         if body_state == "SILENT_UNPROVEN":
             reasons.append("SILENT_UNPROVEN")
+        if missing_matches:
+            reasons.append("MISSING_SOURCE_UNVERIFIED")
         if not source_matches:
             reasons.append("SOURCE_LEDGER_INCOMPLETE")
         reasons = sorted(set(reasons), key=lambda value: _GAP_ORDER.index(value) if value in _GAP_ORDER else len(_GAP_ORDER))
