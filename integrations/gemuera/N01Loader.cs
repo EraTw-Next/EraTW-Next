@@ -156,10 +156,14 @@ namespace MinorShift.Emuera.GameProc
                     else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
                         reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));
                     else if (name == "host.wait_no_focus") continue; // Core scheduler operation only.
+                    else if (grant.Mode == 6 && name is ("force-wait" or "wait-any-key"))
+                        reads.Add(new(grant, new BinaryPorts.KeyMode(ports, name)));
                     else if (name is "host.wait_options" or "host.wait_display")
                         reads.Add(new(grant, new BinaryPorts.WaitOptions(ports, name == "host.wait_options")));
                     else if (grant.Mode == 3 && name.StartsWith("write.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryWrite(name[6..], grant.Scope)));
+                    else if (grant.Permission == 4 && grant.Mode == 1 && name != "SPLIT_ITEM")
+                        reads.Add(new(grant, new BinaryPure(name)));
                     else if (grant.Permission == 4 && grant.Mode is 1 or 4 or 6 or 7)
                         reads.Add(new(grant, new BinaryEffect(name)));
                     else if (grant.Mode == 1) reads.Add(new(grant, new BinaryRead(name)));

@@ -194,6 +194,7 @@ class Unit:
     # Non-executable lexical evidence. A later rejection must not erase
     # a parsed literal caller from the callback domain of another unit.
     prefix_calls: tuple[Op, ...] = ()
+    author: bool = field(default=False, compare=False, repr=False)
 
     @property
     def state(self) -> State:
@@ -4252,7 +4253,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             private.clear()
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
                           source_name, returns, empty_candidate, adapted_return,
-                          lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE'), tuple(prefix_calls)))
+                          lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE'), tuple(prefix_calls), author=author))
         prefix_calls.clear()
         lengths.clear()
         tcvar_owners.clear()

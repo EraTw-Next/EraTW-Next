@@ -77,6 +77,64 @@ internal sealed class CompatDispatch
         return true;
     }
 
+    // Closed scalar surface. Only non-primary overloads carry a type suffix;
+    // the suffix must agree with the independently decoded argument vector.
+    internal static byte PureResult(string wire, ReadOnlySpan<byte> args)
+    {
+        if (wire == "text.mult.si" && args is [2, 1] || wire == "text.mult.is" && args is [1, 2]) return 2;
+        int dot = wire.IndexOf('.');
+        if (dot >= 0)
+        {
+            var tail = wire.AsSpan(dot + 1);
+            if (tail.Length != args.Length || tail.Length is 0 or > 256) return 0;
+            for (int i = 0; i < args.Length; i++)
+                if (args[i] is not (1 or 2) || tail[i] != (args[i] == 1 ? 'i' : 's')) return 0;
+            return wire[..dot] switch
+            {
+                "MIN" or "MAX" when args.Length != 2 && !args.Contains((byte)2) => 1,
+                "GROUPMATCH" or "NOSAMES" or "ALLSAMES" when args.Length >= 2 &&
+                    (!args.Contains((byte)1) || !args.Contains((byte)2)) => 1,
+                "SUBSTRING" or "SUBSTRINGU" when args is [2, 1] or [2, 1, 1] => 2,
+                "TOSTR" or "MONEYSTR" when args is [1, 2] => 2,
+                "STRFIND" or "STRFINDU" when args is [2, 2, 1] => 1,
+                "ENCODETOUNI" or "HTML_STRINGLEN" when args is [2, 1] => 1,
+                "EXISTCSV" or "GETCHARA" when args is [1, 1] => 1,
+                "CSVNAME" or "CSVNICKNAME" or "CSVCALLNAME" or "CSVMASTERNAME" when args is [1, 1] => 2,
+                "CSVCSTR" when args is [1, 1, 1] => 2,
+                "CSVABL" or "CSVBASE" or "CSVCFLAG" or "CSVEXP" or "CSVMARK" or "CSVRELATION" or
+                    "CSVEQUIP" or "CSVJUEL" or "CSVTALENT" when args is [1, 1, 1] => 1,
+                _ => 0
+            };
+        }
+        return wire switch
+        {
+            "GETFONT" or "CURRENTALIGN" when args.IsEmpty => 2,
+            "GETSTYLE" or "GETCOLOR" or "GETBGCOLOR" or "GETDEFBGCOLOR" or "GETFOCUSCOLOR" or "GETDEFCOLOR" or
+                "LINEISEMPTY" or "ISSKIP" or "MESSKIP" or "CURRENTREDRAW" or "PRINTCPERLINE" or
+                "PRINTCLENGTH" or "CLIENTWIDTH" or "CLIENTHEIGHT" or "GETPLATFORM" when args.IsEmpty => 1,
+            "SUBSTRING" or "SUBSTRINGU" or "ESCAPE" or "HTML_ESCAPE" or "HTML_TOPLAINTEXT" or "GETLINESTR" or
+                "TOLOWER" or "TOUPPER" or "TOFULL" or "TOHALF" when args is [2] => 2,
+            "STRLENS" or "STRLENSU" or "TOINT" or "ISNUMERIC" or "ENCODETOUNI" or "UNICODEBYTE" or "COLOR_FROMNAME" or
+                "HTML_STRINGLEN" or "CHKFONT" or "SPRITEWIDTH" or "SPRITEHEIGHT" or "SPRITECREATED" when args is [2] => 1,
+            "GETDISPLAYLINE" or "HTML_GETPRINTEDSTR" or "UNICODE" or "TOSTR" or "MONEYSTR" or "CSVNAME" or
+                "CSVNICKNAME" or "CSVCALLNAME" or "CSVMASTERNAME" when args is [1] => 2,
+            "ABS" or "SIGN" or "SQRT" or "CBRT" or "LOG" or "LOG10" or "EXPONENT" or "SIN" or "COS" or "TAN" or
+                "ASIN" or "ACOS" or "ATAN" or "FLOOR" or "CEIL" or "ROUND" or "UNCHECKED_NEG" or "GETCHARA" or
+                "GETSPCHARA" or "EXISTCSV" when args is [1] => 1,
+            "GETBIT" or "MIN" or "MAX" or "POWER" or "GETPALAMLV" or "GETEXPLV" or "UNCHECKED_ADD" or
+                "UNCHECKED_SUB" or "UNCHECKED_MUL" or "CSVABL" or "CSVBASE" or "CSVCFLAG" or "CSVEXP" or "CSVMARK" or
+                "CSVRELATION" or "CSVEQUIP" or "CSVJUEL" or "CSVTALENT" when args is [1, 1] => 1,
+            "CONVERT" or "CSVCSTR" when args is [1, 1] => 2,
+            "CHARATU" when args is [2, 1] => 2,
+            "STRCOUNT" or "STRFIND" or "STRFINDU" when args is [2, 2] => 1,
+            "REPLACE" when args is [2, 2, 2] => 2,
+            "LIMIT" or "INRANGE" or "COLOR_FROMRGB" when args is [1, 1, 1] => 1,
+            "BARSTR" when args is [1, 1, 1] => 2,
+            "SPLIT_ITEM" when args is [2, 2, 1, 1] => 2,
+            _ => 0
+        };
+    }
+
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
         if (b.Owner != 0 || b.Limit != 0 || sig.Id != b.SignatureId || sig.Role != 8) return false;
@@ -99,7 +157,8 @@ internal sealed class CompatDispatch
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
             return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm" or "host.stop_sound")
-                or (6, "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus");
+                or (6, "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus"
+                    or "add-bold" or "add-italic" or "force-wait" or "wait-any-key");
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))
             return NativeTableSignature(name, sig.Parameters.AsSpan(), sig.Result);
         if (b is { Mode: 4, Permission: 4 })
@@ -117,21 +176,13 @@ internal sealed class CompatDispatch
             return name switch {
                 "clear-lines" or "font-style" or "foreground" or "host.wait_display" => sig.Parameters is [1],
                 "host.wait_options" => sig.Parameters is [1, 2],
-                "host.debug_line" => sig.Parameters is [2],
+                "button.i" or "button-c.i" or "button-lc.i" => sig.Parameters is [2, 1],
+                "button.s" or "button-c.s" or "button-lc.s" => sig.Parameters is [2, 2],
+                "host.debug_line" or "plain-text" or "plain-format" or "html-buffer" or "html-print" => sig.Parameters is [2],
                 _ => false
             };
         if (b is { Mode: 1, Permission: 4 })
-            return name switch {
-                "GETDISPLAYLINE" => sig.Parameters is [1] && sig.Result == 2,
-                "GETSTYLE" or "GETCOLOR" => sig.Parameters.IsEmpty && sig.Result == 1,
-                "TOLOWER" => sig.Parameters is [2] && sig.Result == 2,
-                "SPLIT_ITEM" => sig.Parameters is [2, 2, 1, 1] && sig.Result == 2,
-                "TOSTR" => sig.Parameters is [1] && sig.Result == 2,
-                "GETBIT" or "MIN" or "MAX" => sig.Parameters is [1, 1] && sig.Result == 1,
-                "INRANGE" => sig.Parameters is [1, 1, 1] && sig.Result == 1,
-                "STRCOUNT" => sig.Parameters is [2, 2] && sig.Result == 1,
-                _ => false
-            };
+            return sig.Result != 0 && sig.Result == PureResult(name, sig.Parameters.AsSpan());
         if (b is not { Mode: 1, Permission: 1 }) return false;
         if (!Writable(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
             or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"

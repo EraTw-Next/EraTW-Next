@@ -34,7 +34,7 @@ from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, 
 from .symbols import BUILTINS, GAME_QUERIES, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
                         ROUTED_CALLS, TRY_STEPS)
-from .terms import (BareActuals, BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
+from .terms import (_GAME_SCALARS, BareActuals, BareFirst, BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Builtin, Button, Call, CopyArray, Counted, DataGroups, Expr, Fill, Format,
                     Choice, FormArgs, FormCall, FormMethod, GetNum, Index, Invalid, Literal, Method, StyleRead, stable_index,
                     LEVEL, NAME, PaddedLiteral, RemoveArray, SharedTextSlot, Slot, SplitText, Store, TextMethod, TextStore,
                     BINARY_POWER, TOKEN, Unsupported, calls, expression, integer_literal, is_text, render)
@@ -2596,7 +2596,7 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
     # does, even if its body later fails lowering. Preserve ambiguous counts.
     methods = package.integer | package.strings
     shadowed = {n.upper() for n in methods}
-    symbols.builtins = package.builtins = (BUILTINS | GAME_QUERIES) - shadowed - symbols.macro_names
+    symbols.builtins = package.builtins = (BUILTINS | GAME_QUERIES | _GAME_SCALARS.keys()) - shadowed - symbols.macro_names
     symbols.methods = frozenset(n for n in package.integer ^ package.strings
         if (package.labels[n] == 1 or n in package.strings) and n.upper() not in symbols.macro_names)
     symbols.text_methods = symbols.methods & package.strings

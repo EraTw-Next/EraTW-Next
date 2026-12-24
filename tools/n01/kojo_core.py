@@ -7,9 +7,9 @@ from typing import Iterable, NamedTuple
 from .compiler import CaseTest, Inclusive, Op, PrivateText, Span, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
-from .terms import (BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, DataGroups, Draw, Expr, Format,
+from .terms import (BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
                     Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
-                    StyleRead, TextChoice, TextStore, is_text, native_signature, stable_index)
+                    StyleRead, TextChoice, TextStore, is_text, native_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
 
@@ -262,7 +262,7 @@ def link_purity(targets, resolved, grants):
                                         BorrowedIntVector, BorrowedTextVector)):
                     break
                 elif isinstance(value, Builtin) and value.name != 'GROUPMATCH':
-                    grant = grants.get(('pure', value.name))
+                    grant = grants.get(('pure', pure_wire(value)))
                     if (value.name.startswith(('host.', 'dt.', 'dispatch.')) or value.name.upper() in _RANDOM or
                             not grant or grant.mode != 1 or not grant.permission & 4):
                         break
@@ -418,7 +418,12 @@ class _Body:
             result = TEXT if is_text(value) else I64
             return CoreExpr(4, self.host('read', value.bank, args, result), args, result)
         if isinstance(value, Expr):
-            return _operator(value.op, tuple(map(self.expr, value.args)))
+            args = tuple(map(self.expr, value.args))
+            if value.op == '*' and is_text(value):
+                args = tuple(map(_integer, args))
+                name = 'text.mult.si' if args[0].type == TEXT else 'text.mult.is'
+                return CoreExpr(7, self.host('pure', name, args, TEXT), args, TEXT)
+            return _operator(value.op, args)
         if isinstance(value, (Choice, TextChoice, ConditionalText)):
             return _operator('?:', tuple(map(self.expr, (value.test, value.yes, value.no))))
         if isinstance(value, (PaddedLiteral, PaddedInteger, PaddedText)):
@@ -464,6 +469,8 @@ class _Body:
             _check(value.bound == 32768 and type(value.modulo) is int and
                    0 < value.modulo < 1 << 63, 'random modulo')
             return _operator('%', (draw, self.expr(value.modulo)))
+        if isinstance(value, CsvText):
+            value = Builtin('CSVCSTR', (value.number, value.index))
         if isinstance(value, StyleRead) and value.name in ('GETCOLOR', 'GETSTYLE'):
             return CoreExpr(7, self.host('pure', value.name, (), I64), (), I64)
         if isinstance(value, Builtin):
@@ -476,7 +483,8 @@ class _Body:
                 _check(tuple(a.type for a in args) == params, 'service operand type')
                 self.split = True
                 return _PendingCall(self.service(value.name, mode, args, result), args, result)
-            if value.name == 'GROUPMATCH':
+            wire = pure_wire(value)
+            if value.name == 'GROUPMATCH' and ('pure', wire) not in self.grants:
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 _check(2 <= len(args) <= 256 and args[0].type in (I64, TEXT) and
                        all(a.type == args[0].type for a in args), 'GROUPMATCH operands')
@@ -488,11 +496,11 @@ class _Body:
                 raise CoreLoweringError(value.name, 'CAPABILITY_DENIED')
             _check(value.name.upper() not in _RANDOM, 'random builtin')
             args = tuple(map(self.expr, value.args))
-            binding = self.grants.get(('pure', value.name))
+            binding = self.grants.get(('pure', wire))
             if binding and len(binding.parameters) == len(args):
                 args = tuple(_integer(a) if t == I64 else a for a, t in zip(args, binding.parameters))
             result = TEXT if is_text(value) else I64
-            return CoreExpr(7, self.host('pure', value.name, args, result), args, result)
+            return CoreExpr(7, self.host('pure', wire, args, result), args, result)
         raise CoreLoweringError(f'unsupported expression {type(value).__name__}')
 
     def template(self, value):
@@ -550,11 +558,42 @@ _DISPATCH = {'try-form', 'try-catch-form', 'call-form'}
 _NF = {'timed-int-nofocus': 3, 'timed-text-nofocus': 4}
 _MARKERS = {'catch', 'end-catch', 'else', 'end', 'default', 'end-select', 'do', 'local-label', 'local-point'}
 _LABELS = {'local-label', 'local-point'}
-_OUTPUT = {'text', 'format', 'plain-text', 'plain-format', 'line', 'sif-line', 'newline',
+_PAUSE = {'pause-line', 'default-pause-line', 'print-string-wait'}
+_OUTPUT = {'text', 'format', 'print-string', 'print-string-line', 'print-string-wait', 'line', 'sif-line', 'newline',
            'default-text', 'default-line', 'pause-line', 'default-pause-line'}
 _POOLS = {'data-groups', 'data-groups-line', 'data-groups-wait'}
 _WAIT = {**_NF, 'wait': 1, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
          'timed-one-text': 4, 'timed-input': 3, 'timed-wait': 1, 'wait-any-key': 1, 'force-wait': 1}
+
+
+_BUTTONS = {'button', 'button-c', 'button-lc'}
+
+
+def button_layout(ops):
+    # Only the old contiguous PRINTBUTTON + INPUT pattern is an option list.
+    # A marker (even a zero-width label) or a styled cell ends that pattern.
+    folded, standalone = {}, {}
+    start = None
+    for i, op in enumerate(ops, 1):
+        if op.kind in _BUTTONS:
+            if start is None:
+                start = i
+            continue
+        if start is not None:
+            if (op.kind in ('input-int', 'input-text', 'timed-int', 'timed-text', *_NF)
+                    and all(b.kind == 'button' for b in ops[start-1:i-1])):
+                folded[i] = ops[start-1:i-1]
+            else:
+                standalone.update((j, ops[j-1]) for j in range(start, i))
+            start = None
+    if start is not None:
+        standalone.update((j, ops[j-1]) for j in range(start, len(ops)+1))
+    return folded, standalone
+
+
+def button_wire(op):
+    _check(isinstance(op.value, Button), 'untyped button')
+    return op.kind + ('.s' if is_text(op.value.value) else '.i')
 
 
 def _flow(ops):
@@ -750,23 +789,27 @@ def _compile(target, targets, grants):
         ops = ops[:-1]
     labels, jumps, alternate, selectors = _flow(ops)
     waits = {w.operation_index: w for w in identify_waits(ops)}
-    numbers, buttons = {}, {}
+    buttons, standalone = button_layout(ops)
+    _check(not unit.author or not standalone, 'unbound buttons')
+    # Buffered buttons can outlive a callee. Never interpret their authored
+    # values as synthetic option IDs at a later ERB wait in the same package.
+    if buttons and not unit.author and all(('effect', button_wire(b)) in grants
+                                           for group in buttons.values() for b in group):
+        for end, group in buttons.items():
+            standalone.update(enumerate(group, end - len(group)))
+        buttons = {}
+    numbers = {}
     count = 0
     for i, op in enumerate(ops, 1):
         if op.kind in _MARKERS:
             continue
-        if op.kind == 'button':
+        if op.kind in _BUTTONS:
             _check(isinstance(op.value, Button), 'untyped button')
-            continue
-        if i > 1 and ops[i-2].kind == 'button':
-            _check(op.kind in ('input-int', 'input-text', 'timed-int', 'timed-text', *_NF), 'unbound buttons')
-            start = i - 1
-            while start > 1 and ops[start-2].kind == 'button':
-                start -= 1
-            buttons[i] = ops[start-1:i-1]
+            if i not in standalone:
+                continue
         numbers[i] = count + 1
         count += 1
-        if op.kind in ('default-pause-line', 'pause-line', *_DISPATCH):
+        if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'force-wait', 'wait-any-key'):
             count += 1
         if (isinstance(op.value, Store) and op.value.operator != '=' and
                 op.kind in ('store', 'character-update') and op.value.dest.bank not in _FRAME):
@@ -783,7 +826,6 @@ def _compile(target, targets, grants):
             _check(isinstance(op.value, DataGroups) and op.value.dest is None and op.value.groups
                    and all(op.value.groups), 'empty or storing pool')
             count += sum(map(len, op.value.groups)) + int(op.kind == 'data-groups-wait')
-    _check(sum(map(len, buttons.values())) == sum(o.kind == 'button' for o in ops), 'unbound button')
 
     fallthrough = False
 
@@ -813,7 +855,7 @@ def _compile(target, targets, grants):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k.startswith('host.') or k in _OUTPUT - {'pause-line', 'default-pause-line'}), f'impure {k}')
+                k.startswith('host.') or k in _OUTPUT - _PAUSE or k in ('plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
         def emit(tag, value):
@@ -899,17 +941,31 @@ def _compile(target, targets, grants):
             pending = body.expr(v)
             body.types.append(pending.type)
             emit(5, Effect(pending.value, pending.args, len(body.types), ref(i+1)))
-        elif k in ('call', 'call-method', 'trycall'):
-            dest, args, _ = body.call(v, exact=op.exact_target)
-            emit(7, CoreCall(dest, args, 0, ref(i+1)))
+        elif k in ('call', 'call-method', 'trycall', 'jump', 'tryjump'):
+            dest, args, child_result = body.call(v, exact=op.exact_target)
+            if k in ('jump', 'tryjump'):
+                # v1 has no tail opcode. A void procedure can return directly
+                # after its resolved child; never synthesize a RESULT value.
+                _check(result == child_result == VOID and not targets[v.name.casefold()].unit.method, 'jump signature')
+                emit(7, CoreCall(dest, args, 0, NodeRef(block, number+1)))
+                emit(6, Return(VOID, _VOID))
+            else:
+                emit(7, CoreCall(dest, args, 0, ref(i+1)))
+        elif k in _BUTTONS:
+            args = (body.expr(v.text), _integer(body.expr(v.value)))
+            _check(args[0].type == TEXT and args[1].type in (I64, TEXT), 'button operands')
+            emit(5, Effect(body.service(button_wire(op), 6, args), args, 0, ref(i+1)))
+        elif k in ('html-buffer', 'html-print', 'plain-text', 'plain-format', 'add-bold', 'add-italic'):
+            args = () if v is None else (body.expr(v),)
+            emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k in _OUTPUT:
-            flags = 5 if k in ('line', 'sif-line', 'newline', 'default-line', 'pause-line', 'default-pause-line') else 2
+            flags = 5 if k in _PAUSE or k in ('line', 'sif-line', 'newline', 'default-line', 'print-string-line') else 2
             style = 0
             if k.startswith('default-'):
                 style = body.host('effect', 'style.default', (), VOID)
                 if grants['effect', 'style.default'].mode != 6:
                     raise CoreLoweringError('style.default', 'CAPABILITY_DENIED')
-            pause = k in ('pause-line', 'default-pause-line')
+            pause = k in _PAUSE
             emit(1, Say(body.template(v), style, flags, NodeRef(block, number+1) if pause else ref(i+1)))
             if pause:
                 emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
@@ -970,6 +1026,8 @@ def _compile(target, targets, grants):
                     emit(5, Effect(body.service(name, 6, settings), settings, 0, NodeRef(block, len(nodes)+2)))
                 _check(not _pending(deadline) and not _pending(fallback), 'effectful no-focus wait')
                 emit(5, Effect(body.service('host.wait_no_focus', 6, ()), (), 0, NodeRef(block, len(nodes)+2)))
+            if k in ('force-wait', 'wait-any-key'):
+                emit(5, Effect(body.service(k, 6, ()), (), 0, NodeRef(block, number+1)))
             emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,
                              options, accepted, retry, expired, refresh))
         elif k.startswith('aa.'):

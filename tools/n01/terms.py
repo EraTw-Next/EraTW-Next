@@ -326,14 +326,22 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM',
+                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
                            'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
+# Additional scalar methods are visible only in the ordered game profile.
+_GAME_SCALARS = {
+    **dict.fromkeys('CBRT LOG EXPONENT SIN COS TAN ASIN ACOS ATAN FLOOR CEIL ROUND UNCHECKED_NEG GETSPCHARA'.split(), ('i',)),
+    **dict.fromkeys(('UNCHECKED_ADD', 'UNCHECKED_SUB', 'UNCHECKED_MUL'), ('ii',)),
+    'BARSTR': ('iii',), 'CURRENTALIGN': ('',), 'PRINTCLENGTH': ('',),
+    'UNICODEBYTE': ('s',), 'GETLINESTR': ('s',),
+}
 _SIGNATURES = {
+    **_GAME_SCALARS,
     'STRFINDU': ('ss', 'ssi'), 'UNICODE': ('i',), 'SPRITEHEIGHT': ('s',), 'SPRITEWIDTH': ('s',),
-    'EXISTCSV': ('i',), 'SPRITECREATED': ('s',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
+    'EXISTCSV': ('i', 'ii'), 'SPRITECREATED': ('s',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
     'SQRT': ('i',), 'SIGN': ('i',), 'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'), 'GCREATED': ('i',),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
@@ -348,6 +356,55 @@ _SIGNATURES = {
     'TOINT': ('s',), 'ISNUMERIC': ('s',), 'REPLACE': ('sss',),
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
 }
+
+# Only by-value, non-writing native handlers. Being parseable (e.g. GETTIME,
+# CHKDATA or a reference query) is not itself permission to run as Expr 7.
+_PURE_SHAPES = {
+    **_GAME_SCALARS,
+    **{name: _SIGNATURES[name] for name in (
+        'STRFINDU UNICODE SPRITEHEIGHT SPRITEWIDTH EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL '
+        'SQRT SIGN POWER CSVABL CSVBASE CSVCFLAG CSVCALLNAME CHKFONT GETPALAMLV CSVEXP LINEISEMPTY '
+        'CSVMARK CSVRELATION CSVEQUIP CSVJUEL CSVNAME CSVNICKNAME CSVMASTERNAME TOLOWER TOHALF GETEXPLV '
+        'GETBGCOLOR GETDEFBGCOLOR GETFOCUSCOLOR ISSKIP MESSKIP CURRENTREDRAW GETFONT GETDEFCOLOR '
+        'TOUPPER CHARATU STRLENSU STRCOUNT STRLENS STRFIND TOSTR SUBSTRING SUBSTRINGU TOINT ISNUMERIC '
+        'REPLACE ABS LIMIT INRANGE GETBIT').split()},
+    **{name: SCALARS[name][0] for name in (
+        'HTML_STRINGLEN HTML_GETPRINTEDSTR COLOR_FROMNAME HTML_ESCAPE HTML_TOPLAINTEXT CONVERT '
+        'COLOR_FROMRGB PRINTCPERLINE CLIENTWIDTH LOG10 GETCHARA').split()},
+    'ENCODETOUNI': ('s', 'si'), 'CSVTALENT': ('ii', 'iii'), 'CSVCSTR': ('ii', 'iii'),
+    'CLIENTHEIGHT': ('',), 'GETPLATFORM': ('',), 'MIN': ('ii',), 'MAX': ('ii',),
+}
+_VARIADIC = {'MIN', 'MAX', 'GROUPMATCH', 'NOSAMES', 'ALLSAMES'}
+
+
+def pure_wire(value):
+    # Keep v1 primary spellings. Overloads must coexist in one grant set.
+    name = value.name
+    shapes = _PURE_SHAPES.get(name)
+    if name not in _VARIADIC and (not shapes or len(shapes) == 1):
+        return name
+    kinds = ''.join('s' if is_text(a) else 'i' for a in value.args)
+    return name if shapes and kinds == shapes[0] else name + '.' + kinds
+
+
+def pure_signature(wire):
+    name, dot, kinds = wire.partition('.')
+    shapes = _PURE_SHAPES.get(name, ())
+    if not dot:
+        if not shapes:
+            return None
+        kinds = shapes[0]
+    elif name in ('MIN', 'MAX'):
+        if not 1 <= len(kinds) <= 256 or kinds == 'ii' or set(kinds) != {'i'}:
+            return None
+    elif name in _VARIADIC:
+        if not 2 <= len(kinds) <= 256 or set(kinds) not in ({'i'}, {'s'}):
+            return None
+    elif kinds not in shapes[1:]:
+        return None
+    return tuple(2 if c == 's' else 1 for c in kinds), 2 if name in _TEXT_RESULTS else 1
+
+
 # Verified non-character 1D heads only (VariableData and VariableCode).
 # ff3ce7e VariableData: Str1DConstantToken arrays for search heads and literal
 # VARSIZE. Direct read-only cells have separate admission checks.
@@ -527,6 +584,8 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                 raise Unsupported('builtin-shadow')
             return Builtin('STRCOUNT', args)
         valid = kinds == 'i' if name == 'GETDISPLAYLINE' else not args
+    elif ordered and symbols.game and name == 'HTML_GETPRINTEDSTR' and not args:
+        return Builtin(name, (0,))
     elif name in SCALARS:
         valid = kinds in SCALARS[name][0]
     elif name in ARRAY_QUERIES:
@@ -1409,7 +1468,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
     chain_guard = (guard and ordered and 128 < len(tokens) <= 384
                    and FOLD_MIN - 1 <= tokens.count('&&') + tokens.count('||') < GUARD_MAX)
     canonical_only = False
-    if not chain_guard and len(tokens) > 128 and (not symbols or not symbols.native or 'GROUPMATCH' not in tokens
+    if not chain_guard and len(tokens) > 128 and (not symbols or not symbols.native or _VARIADIC.isdisjoint(tokens)
                               or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128):
         # Drafts parenthesize every operator and spell out implicit indices.
         # Give only canonical native guards a bounded punctuation allowance;
@@ -1719,7 +1778,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         and not (ordered and token.casefold() in symbols.methods and builtin not in BUILTINS))):
                     raise Unsupported('function')
                 pure = symbols.native and (builtin in PURE_BUILTINS or builtin in EXPRESSION_BUILTINS
-                                           or ordered and symbols.game and builtin in GAME_QUERIES)
+                                           or ordered and symbols.game and (builtin in GAME_QUERIES or builtin in _GAME_SCALARS))
                 if pure and builtin not in symbols.builtins:
                     raise Unsupported('builtin-shadow')
                 if (symbols.native and token.casefold().upper() in INSTRUCTION_METHODS
@@ -1743,6 +1802,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         if (tokens[pos] == ',' and ordered and symbols.game and pure
                                 and builtin in ('GETMETH', 'GETMETHS') and len(actual) >= 2):
                             actual.append(0)  # explicit holes in the variadic tail
+                        elif tokens[pos] == ',' and ordered and pure and builtin in ('SUBSTRING', 'SUBSTRINGU') and len(actual) == 1:
+                            actual.append(0)
                         elif tokens[pos] == ',' and pure and builtin == 'SUMARRAY' and len(actual) == 1:
                             # SumArrayMethod: an omitted start is zero. Require an explicit end.
                             if tokens[pos + 1] in (',', ')'):
@@ -1806,7 +1867,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         # A single trailing separator is not another omitted value.
                         # A final omitted slot also terminates the outer CALLF list;
                         # keep its None for the linker's arity and default checks.
-                        if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH')
+                        if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH' or ordered and builtin in _PURE_SHAPES)
                                 and (actual[-1] is not None or (callf and not pure and pos == len(tokens) - 2))):
                             break
                 if tokens[pos] != ')':

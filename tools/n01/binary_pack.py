@@ -13,8 +13,9 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
-from .kojo_core import Binding, NodeRef, lower_units
-from .terms import Builtin, Call, Draw, Format, Literal, PaddedInteger, Slot, Store, StyleRead, TextStore, native_signature
+from .kojo_core import Binding, NodeRef, button_layout, button_wire, lower_units
+from .terms import (Builtin, Call, CsvText, Draw, Expr, Format, Literal, PaddedInteger, Slot, Store, StyleRead,
+                    TextStore, is_text, native_signature, pure_signature, pure_wire)
 
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
@@ -37,10 +38,13 @@ _WRITABLE = frozenset('CFLAG TCVAR TFLAG FLAG BASE MAXBASE PALAM EXP ABL MARK TA
 _DISPATCH = {'dispatch.call', 'dispatch.try'}
 _TYPED_NATIVE_PREFIXES = ('dt.', 'tr.', 'aa.')
 _PURE = {'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
-         'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'TOLOWER': ((2,), 2), 'INRANGE': ((1, 1, 1), 1), 'MIN': ((1, 1), 1), 'MAX': ((1, 1), 1),
-         'STRCOUNT': ((2, 2), 1), 'GETBIT': ((1, 1), 1), 'TOSTR': ((1,), 2)}
+         'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'text.mult.si': ((2, 1), 2), 'text.mult.is': ((1, 2), 2)}
 _TEXT_READS = {'CHECK_PHOTO', 'CHILDNAME', _PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
-_EFFECTS = {'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6),
+_EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
+               for suffix, t in (('.s', 2), ('.i', 1))},
+            **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
+            **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
+            'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6),
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
@@ -69,9 +73,14 @@ def read_requirements(ordered):
     from .symbols import canonical_key
     from .terms import SplitText
     used, extra, typed = set(), set(), set()
+    buffered_buttons, adjacent_buttons = set(), set()
     for _, unit in ordered:
         # Drafts collect requirements before relocation; full builds do so after it.
         private = {canonical_key(d.name) for d in unit.private}
+        if not unit.author:
+            adjacent, buffered = button_layout(unit.ops)
+            buffered_buttons.update(button_wire(op) for op in buffered.values())
+            adjacent_buttons.update(button_wire(op) for group in adjacent.values() for op in group)
         for op in unit.ops:
             if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank in _WRITABLE:
                 extra.add('write.' + op.value.dest.bank)
@@ -107,12 +116,19 @@ def read_requirements(ordered):
         todo = [op.value for op in unit.ops]
         while todo:
             v = todo.pop()
+            if isinstance(v, Expr) and v.op == '*' and is_text(v):
+                used.add('text.mult.si' if is_text(v.args[0]) else 'text.mult.is')
+            if isinstance(v, CsvText):
+                extra.add('CSVCSTR')
             if isinstance(v, Builtin):
+                wire = pure_wire(v)
+                if pure_signature(wire):
+                    extra.add(wire)
                 if v.args and isinstance(v.args[0], Slot) and canonical_key(v.args[0].bank) in private:
                     if v.name in ('MINARRAY', 'FINDELEMENT'):
-                        used.add('MIN')
+                        extra.add('MIN')
                     elif v.name in ('MAXARRAY', 'FINDLAST', 'FINDLASTELEMENT'):
-                        used.add('MAX')
+                        extra.add('MAX')
                 if v.name.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(v.name) is not None:
                     typed.add(v.name)
                 if v.name.startswith('dispatch.'):
@@ -120,7 +136,7 @@ def read_requirements(ordered):
             elif isinstance(v, Draw):
                 used.add('host.random')
             elif isinstance(v, (Format, PaddedInteger)):
-                used.add('TOSTR')
+                extra.add('TOSTR')
             if isinstance(v, (Builtin, StyleRead)) and (v.name in _PURE or v.name in ('host.firsttime', 'host.once', 'host.random')):
                 used.add(v.name)
             if isinstance(v, Slot):
@@ -133,6 +149,8 @@ def read_requirements(ordered):
                 todo.extend(getattr(v, field.name) for field in fields(v))
             elif isinstance(v, tuple):
                 todo.extend(v)
+    if buffered_buttons:
+        used.update(buffered_buttons | adjacent_buttons)
     return native_policy(extra | typed | (used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys())))[0]
 
 
@@ -962,8 +980,11 @@ def native_policy(names):
         grants.append(Binding(len(grants)+1, 'compat', name, params, result, 5, 4))
     for name in sorted(names & _READS.keys()):
         grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 2 if name in _TEXT_READS else 1, 1, 1))
-    for name in sorted(names & _PURE.keys()):
-        args, result = _PURE[name]
+    for name in sorted(names):
+        shape = _PURE.get(name) or pure_signature(name)
+        if not shape:
+            continue
+        args, result = shape
         grants.append(Binding(len(grants)+1, 'pure', name, args, result, 1, 4))
     if _COM_RESULT in names:
         grants.append(Binding(len(grants)+1, 'write', _COM_RESULT, (1,), 0, 3, 2))
@@ -1215,7 +1236,9 @@ def encode_build(build, ordered, origins, *, routes=(), grants=()):
                            bindings=grants)
     if any(u.private for _, u in ordered):
         for block in _suspending(programs):
-            if ordered[block-1][1].private:
+            # Dynamic cells have all passed _frame_unit's by-value proof and
+            # are part of Frame.Locals. Static/borrowed storage is not.
+            if any(not d.dynamic for d in ordered[block-1][1].private):
                 raise ValueError('SPEC_CONFLICT: private frame across wait')
     provenance = {}
     for p, (index, u) in zip(programs, ordered):
@@ -1489,7 +1512,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 if d1['op'].get(op.kind, (0, False))[1]:
                     denied[op.kind] += 1
     for block in _suspending(compiled.values()):
-        if inventory.units[block-1][1].private:
+        if any(not d.dynamic for d in inventory.units[block-1][1].private):
             failed[block] = 'SPEC_CONFLICT: private frame across wait'
     queue = deque(failed)
     while queue:

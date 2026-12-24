@@ -114,6 +114,53 @@ internal sealed partial class ErbLoader
         return new(0, default, "OK");
     }
 
+    // Resolve only a mode-1 scalar from the active engine dialect. Never look
+    // up user functions, reparse ERB or pass variable tokens to an endpoint.
+    private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        private readonly string name = wire.Split('.')[0];
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (args.Length > 256) return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
+            byte result = EraTW.Next.GEmuera.CompatDispatch.PureResult(wire, kinds);
+            if (result == 0) return new(1, default, "CAPABILITY_DENIED");
+            // UNICODE prints a diagnostic for control characters; never let an
+            // expression write to the console, even for a computed code point.
+            if (name == "UNICODE" && args[0].Scalar is (< 31 and not (10 or 13)) or (>= 127 and <= 159))
+                return new(2, default, "HOST_FAULT");
+            var terms = new IOperandTerm[args.Length];
+            for (int i = 0; i < args.Length; i++)
+                terms[i] = args[i].Kind == 2 ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
+            try
+            {
+                if (wire is "text.mult.si" or "text.mult.is")
+                {
+                    var product = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Mult, terms[0], terms[1]);
+                    return new(0, EraTW.Next.KojoCore.Value.String(product.GetStrValue(GlobalStatic.EMediator)), "OK");
+                }
+                if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue(name, out var handler) || handler.ReturnType != (result == 2 ? EraType.String : EraType.Integer) ||
+                    handler.CheckArgumentType(name, terms) != null)
+                    return new(1, default, "CAPABILITY_DENIED");
+                if (name is "REPLACE" or "STRCOUNT")
+                {
+                    var re = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[1].Text, false);
+                    return name == "REPLACE"
+                        ? new(0, EraTW.Next.KojoCore.Value.String(re.Replace(args[0].Text, args[2].Text)), "OK")
+                        : new(0, EraTW.Next.KojoCore.Value.I64(re.Matches(args[0].Text).Count), "OK");
+                }
+                var mediator = GlobalStatic.EMediator;
+                return result == 2
+                    ? new(0, EraTW.Next.KojoCore.Value.String(handler.GetStrValue(mediator, terms)), "OK")
+                    : new(0, EraTW.Next.KojoCore.Value.I64(handler.GetIntValue(mediator, terms)), "OK");
+            }
+            catch (Exception e) when (e is CodeEE or ArgumentException or ArithmeticException or FormatException or RegexMatchTimeoutException)
+            { return new(2, default, "HOST_FAULT"); }
+        }
+    }
+
     // One named, closed service per reviewed effect. Neither a script nor
     // a package can select a variable, field or CLR method by string.
     private sealed class BinaryPhoto(VariableToken capture, bool match) : EraTW.Next.KojoCore.IAtomicHost
@@ -139,19 +186,6 @@ internal sealed partial class ErbLoader
                     return MatchRegisters(args[0].Text, args[1].Text, args[2].Scalar != 0, false);
                 case "host.regex_results" when args is [{ Kind: 2 }, { Kind: 2 }]:
                     return MatchRegisters(args[0].Text, args[1].Text, true, true);
-                case "GETDISPLAYLINE" when args is [{ Kind: 1 }]:
-                    return new(0, EraTW.Next.KojoCore.Value.String(GlobalStatic.Console.GetDisplayLine(unchecked((int)args[0].Scalar)) ?? ""), "OK");
-                case "GETCOLOR" when args.IsEmpty:
-                    return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.Console.StringStyle.Color.ToArgb() & 0xffffff), "OK");
-                case "GETSTYLE" when args.IsEmpty:
-                    var style = GlobalStatic.Console.StringStyle.FontStyle;
-                    int mask = ((style & uEmuera.Drawing.FontStyle.Bold) != 0 ? 1 : 0)
-                        | ((style & uEmuera.Drawing.FontStyle.Italic) != 0 ? 2 : 0)
-                        | ((style & uEmuera.Drawing.FontStyle.Strikeout) != 0 ? 4 : 0)
-                        | ((style & uEmuera.Drawing.FontStyle.Underline) != 0 ? 8 : 0);
-                    return new(0, EraTW.Next.KojoCore.Value.I64(mask), "OK");
-                case "TOLOWER" when args is [{ Kind: 2 }]:
-                    return new(0, EraTW.Next.KojoCore.Value.String(args[0].Text.ToLower()), "OK");
                 case "host.split_count" when args is [{ Kind: 2 }, { Kind: 2, Text: { Length: > 0 } },
                                                        { Kind: 1, Scalar: > 0 and <= 512 }]:
                 {
@@ -183,6 +217,33 @@ internal sealed partial class ErbLoader
                     int end = input.IndexOf(delimiter, start, StringComparison.Ordinal);
                     return new(0, EraTW.Next.KojoCore.Value.String(end < 0 ? input[start..] : input[start..end]), "OK");
                 }
+                case "button.i" or "button-c.i" or "button-lc.i" when args is [{ Kind: 2 }, { Kind: 1 }]:
+                case "button.s" or "button-c.s" or "button-lc.s" when args is [{ Kind: 2 }, { Kind: 2 }]:
+                {
+                    if (GlobalStatic.Process.SkipPrint) return new(0, default, "OK");
+                    var output = GlobalStatic.Console;
+                    output.UseUserStyle = output.UseSetColorStyle = true;
+                    string caption = args[0].Text.Replace("\n", "");
+                    if (service == "button.i") output.PrintButton(caption, args[1].Scalar);
+                    else if (service == "button.s") output.PrintButton(caption, args[1].Text);
+                    else if (args[1].Kind == 1) output.PrintButtonC(caption, args[1].Scalar, service == "button-c.i");
+                    else output.PrintButtonC(caption, args[1].Text, service == "button-c.s");
+                    return new(0, default, "OK");
+                }
+                case "plain-text" or "plain-format" when args is [{ Kind: 2 }]:
+                    if (!GlobalStatic.Process.SkipPrint)
+                    {
+                        GlobalStatic.Console.UseUserStyle = GlobalStatic.Console.UseSetColorStyle = true;
+                        GlobalStatic.Console.PrintPlain(args[0].Text);
+                    }
+                    return new(0, default, "OK");
+                case "html-buffer" or "html-print" when args is [{ Kind: 2 }]:
+                    if (!GlobalStatic.Process.SkipPrint) GlobalStatic.Console.PrintHtml(args[0].Text, service == "html-buffer");
+                    return new(0, default, "OK");
+                case "add-bold" or "add-italic" when args.IsEmpty:
+                    GlobalStatic.Console.SetStringStyle(GlobalStatic.Console.StringStyle.FontStyle |
+                        (service == "add-bold" ? uEmuera.Drawing.FontStyle.Bold : uEmuera.Drawing.FontStyle.Italic));
+                    return new(0, default, "OK");
                 case "separator-line" when args.IsEmpty:
                     GlobalStatic.Console.PrintBar();
                     GlobalStatic.Console.NewLine();
@@ -199,25 +260,12 @@ internal sealed partial class ErbLoader
                     }
                     return new(0, default, "OK");
                 }
-                case "STRCOUNT" when args is [{ Kind: 2 }, { Kind: 2 }]:
-                    int count = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[1].Text, false).Matches(args[0].Text).Count;
-                    return new(0, EraTW.Next.KojoCore.Value.I64(count), "OK");
-                case "INRANGE" when args is [{ Kind: 1 }, { Kind: 1 }, { Kind: 1 }]:
-                    return new(0, EraTW.Next.KojoCore.Value.I64(args[0].Scalar >= args[1].Scalar && args[0].Scalar <= args[2].Scalar ? 1 : 0), "OK");
-                case "MIN" or "MAX" when args is [{ Kind: 1 }, { Kind: 1 }]:
-                    return new(0, EraTW.Next.KojoCore.Value.I64(service == "MIN" ? Math.Min(args[0].Scalar, args[1].Scalar)
-                        : Math.Max(args[0].Scalar, args[1].Scalar)), "OK");
                 case "reset-foreground" when args.IsEmpty:
                     GlobalStatic.Console.SetStringStyle(Config.ForeColor);
                     return new(0, default, "OK");
                 case "host.debug_line" when args is [{ Kind: 2 }]:
                     if (Program.DebugMode) { GlobalStatic.Console.DebugPrint(args[0].Text); GlobalStatic.Console.DebugNewLine(); }
                     return new(0, default, "OK");
-                case "TOSTR" when args is [{ Kind: 1 }]:
-                    return new(0, EraTW.Next.KojoCore.Value.String(args[0].Scalar.ToString()), "OK");
-                case "GETBIT" when args is [{ Kind: 1 }, { Kind: 1 }]:
-                    if (args[1].Scalar is < 0 or > 63) return new(2, default, "HOST_FAULT");
-                    return new(0, EraTW.Next.KojoCore.Value.I64((args[0].Scalar >> (int)args[1].Scalar) & 1), "OK");
                 case "foreground" when args is [{ Kind: 1 }]:
                     long rgb = args[0].Scalar;
                     GlobalStatic.Console.SetStringStyle(uEmuera.Drawing.Color.FromArgb(
@@ -366,6 +414,16 @@ internal sealed partial class ErbLoader
         internal uint DefaultStyle;
         private (bool Display, string Message)? settings;
         private string activeTimeout;
+        private string keyMode;
+        internal sealed class KeyMode(BinaryPorts owner, string mode) : EraTW.Next.KojoCore.IAtomicHost
+        {
+            public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            {
+                if (!args.IsEmpty || owner.keyMode != null) return new(1, default, "CAPABILITY_DENIED");
+                owner.keyMode = mode;
+                return new(0, default, "OK");
+            }
+        }
         internal sealed class WaitOptions(BinaryPorts owner, bool caption) : EraTW.Next.KojoCore.IAtomicHost
         {
             public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
@@ -401,7 +459,9 @@ internal sealed partial class ErbLoader
             bool user = output.UseUserStyle, color = output.UseSetColorStyle;
             try
             {
-                if (style != 0) { output.UseUserStyle = true; output.UseSetColorStyle = false; }
+                if (GlobalStatic.Process.SkipPrint) return;
+                output.UseUserStyle = true;
+                output.UseSetColorStyle = style == 0;
                 output.Print(Render(text));
                 if ((flags & 1) != 0) output.NewLine();
                 else if ((flags & 4) != 0) output.PrintFlush(false);
@@ -429,6 +489,7 @@ internal sealed partial class ErbLoader
                 !GlobalStatic.Console.NextAccepts(GlobalStatic.Console.NextIdentity().RequestId))
                 throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
             settings = null;
+            keyMode = null;
             activeTimeout = wait.NoFocus ? restored.TimeUpMessage : null;
         }
 
@@ -437,6 +498,7 @@ internal sealed partial class ErbLoader
             var output = GlobalStatic.Console;
             if (step.State == 1 && wait != null)
             {
+                if (keyMode != null && wait.Kind != 1) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
                 if (!wait.Prompt.IsEmpty) output.Print(Render(wait.Prompt.AsSpan()));
                 foreach (var option in wait.Options) output.PrintButton(Render(option.Label.AsSpan()), (long)option.Id);
                 output.PrintFlush(false);
@@ -444,12 +506,14 @@ internal sealed partial class ErbLoader
                 if (settings != null && !wait.NoFocus) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
                 activeTimeout = wait.NoFocus ? settings?.Message ?? Config.TimeupLabel : null;
                 var input = new InputRequest { NoFocus = wait.NoFocus, DisplayTime = wait.NoFocus && (settings?.Display ?? true),
-                    TimeUpMes = activeTimeout, InputType = wait.Kind switch
+                    TimeUpMes = activeTimeout, StopMesskip = keyMode == "force-wait", InputType = wait.Kind switch
                 {
-                    1 => InputType.EnterKey, 2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
+                    1 => keyMode == "wait-any-key" ? InputType.AnyKey : InputType.EnterKey,
+                    2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
                     _ => throw new EraTW.Next.KojoCore.CoreException("PACK_DECODE")
                 } };
                 settings = null;
+                keyMode = null;
                 output.NextInstallCheckpointWait(input);
                 if (!output.NextAccepts(input.ID)) throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
             }

@@ -400,6 +400,10 @@ class _Graph:
             else:
                 _need(args == params and (not dest or self.slot(dest) == result), detail='statement signature')
             edge()
+            if cap and b.name in ('force-wait', 'wait-any-key'):
+                tag, payload = self.nodes[edges[-1]]
+                _need(tag == 4 and len(payload) >= 6 and payload[4:6] == b'\x01\x00',
+                      'PACK_CAPABILITY', 'orphan key mode')
             if cap and b.name == 'host.wait_no_focus':
                 _need(self.nodes[edges[-1]][0] == 4, 'PACK_CAPABILITY', 'orphan no-focus marker')
             if cap and b.name in ('host.wait_options', 'host.wait_display'):

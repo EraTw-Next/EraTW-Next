@@ -188,3 +188,96 @@ class PrivateFrameTests(unittest.TestCase):
             _frame_unit(replace(unit, ops=(Op('fill', Fill('Vec', 0), at),)))
         with self.assertRaisesRegex(ValueError, 'unbound private borrow'):
             _frame_unit(replace(unit, ops=(Op('call', Call('leaf', (BorrowedIntVector('Vec'),)), at),)))
+
+
+class W3PresentationTests(unittest.TestCase):
+    def test_ordered_scalar_overloads(self):
+        from tools.n01.binary_pack import read_requirements
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.symbols import BUILTINS, Symbols
+        from tools.n01.terms import _GAME_SCALARS
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                          builtins=BUILTINS | _GAME_SCALARS.keys())
+        unit, = lower(b'''@SYSTEM_TITLE
+PRINTS REPLACE(TOLOWER("Ab"), "(a)", "$1!")
+PRINTS SUBSTRING("abc", 1)
+PRINTS SUBSTRING("abc", 0, -1)
+PRINTS TOSTR(LIMIT(MAX(1,2,3),0,255), "X6")
+PRINTS BARSTR(1,2,3)
+RETURN GROUPMATCH("a", "a", "b")
+''', author=False, aliases={}, symbols=symbols)
+        self.assertFalse(unit.issues)
+        grants = read_requirements([(0, unit)])
+        self.assertTrue(all((g.access, g.mode, g.permission) == ('pure', 1, 4) for g in grants))
+        self.assertTrue({'REPLACE', 'TOLOWER', 'SUBSTRING.si', 'SUBSTRING.sii', 'TOSTR.is',
+                         'LIMIT', 'MAX.iii', 'BARSTR', 'GROUPMATCH.sss'} <= {g.name for g in grants})
+        nodes = lower_unit(unit, bindings=grants).nodes
+        self.assertEqual(nodes[0].value.template[0].value.tag, 7)
+        self.assertEqual(nodes[-1].value.value.tag, 7)
+
+    def test_standalone_buttons_and_wait(self):
+        from tools.n01.binary_pack import _frame_unit, encode_programs, read_requirements
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.symbols import BUILTINS, Symbols
+        from hashlib import sha256
+
+        raw = b'''@SYSTEM_TITLE
+#DIMS DYNAMIC Caption
+Caption '= "go"
+FOR LOCAL, 0, 2
+PRINTBUTTON Caption, LOCAL
+FONTBOLD
+PRINTBUTTONC "right", "word"
+PRINTBUTTONLC "left", 7
+NEXT
+HTML_PRINT "<b>ok</b>", 1
+FORCEWAIT
+PRINTS Caption
+INPUT
+RETURN
+'''
+        unit, = lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS))
+        self.assertFalse(unit.issues)
+        grants = read_requirements([(0, unit)])
+        framed = _frame_unit(unit)
+        self.assertEqual(grants, read_requirements([(0, framed)]))
+        program = lower_unit(framed, bindings=grants)
+        effects = [grants[n.value.capability-1] for n in program.nodes if n.tag == 5 and n.value.capability]
+        self.assertEqual([g.name for g in effects], ['button.i', 'add-bold', 'button-c.s', 'button-lc.i',
+                                                     'html-buffer', 'force-wait'])
+        self.assertTrue(all(g.mode == 6 and not g.result for g in effects))
+        self.assertEqual([(n.value.kind, n.value.options) for n in program.nodes if n.tag == 4], [(1, ()), (3, ())])
+        spans = {op.at: [('test.erb', sha256(raw).hexdigest(), op.at)] for op in unit.ops}
+        data = encode_programs([program], {1: spans}, grants=grants)
+        verify_package(data, native=True, tables=())
+
+    def test_adjacent_and_refusals(self):
+        from tools.n01.binary_pack import native_policy, read_requirements
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.terms import Button, Literal
+
+        a, b, c = Span(1, 0, 1), Span(2, 2, 3), Span(3, 4, 5)
+        button = Op('button', Button(Literal('choose'), 19), a)
+        unit = Unit('show', a, (button, Op('input-int', None, b), Op('return', 0, c)), ())
+        self.assertFalse(read_requirements([(0, unit)]))
+        wait = lower_unit(unit).nodes[0]
+        self.assertEqual((wait.tag, wait.sources, wait.value.options[0].value.value), (4, (a, b), 19))
+        detached = replace(unit, ops=(button, unit.ops[-1]))
+        grants = read_requirements([(0, detached)])
+        self.assertEqual(lower_unit(detached, bindings=grants).nodes[0].value.next.node, 2)
+        # A buffered 1 from another routine must not select option 1 (value 19).
+        other = replace(detached, name='other', ops=(Op('button-c', Button(Literal('one'), 1), a), unit.ops[-1]))
+        mixed = read_requirements([(0, unit), (1, other)])
+        emit, read, _ = lower_unit(unit, bindings=mixed).nodes
+        self.assertEqual((emit.tag, emit.value.args[1].value, read.value.kind, read.value.options), (5, 19, 3, ()))
+        with self.assertRaisesRegex(ValueError, 'unbound buttons'):
+            lower_unit(replace(detached, author=True), bindings=grants)
+        for wire in ('TOINT.i', 'GROUPMATCH.si', 'RAND', 'button-c.b'):
+            with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+                native_policy([wire])
