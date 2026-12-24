@@ -159,6 +159,8 @@ def _native_instruction_draft(op: Op) -> str | None:
         return '创建图像 ' + ', '.join(map(render, value))
     if op.kind == 'gdispose':
         return '回收图像 ' + render(value)
+    if op.kind == 'cbgclear':
+        return 'CBGCLEAR'
     if op.kind == 'animation-await':
         return '刷新等候 ' + render(value)
     if op.kind == 'html-buffer':

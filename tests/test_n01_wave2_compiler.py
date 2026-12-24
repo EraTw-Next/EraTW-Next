@@ -64,6 +64,17 @@ class Wave2CompilerTests(unittest.TestCase):
         self.assertEqual(next(op.value for op in unit.ops
                              if op.kind == 'get-millisecond'), None)
 
+    def test_cbgclear_native_method(self):
+        unit = compile_unit('@Work\nCBGCLEAR\nRETURN\n')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual([op.kind for op in unit.ops if op.kind == 'cbgclear'], ['cbgclear'])
+        self.assertIsNone(next(op.value for op in unit.ops if op.kind == 'cbgclear'))
+        for body in ('CBGCLEAR 1', '@Work\n#DIM CBGCLEAR\nCBGCLEAR'):
+            raw = body if body.startswith('@') else '@Work\n' + body
+            self.assertTrue(compile_unit(raw + '\nRETURN\n').issues, body)
+        shadow = compile_unit('@Work\nCBGCLEAR\nRETURN\n', macro_names={'CBGCLEAR'})
+        self.assertTrue(shadow.issues)
+
     def test_four_instruction_rejections(self):
         for body in ('GDISPOSE GID + 1', 'GDISPOSE -1', 'GDISPOSE 1, 2',
                      'SETANIMETIMER -1', 'SETANIMETIMER 32768', 'SETANIMETIMER NOPE',

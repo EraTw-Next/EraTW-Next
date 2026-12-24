@@ -2822,6 +2822,9 @@ internal sealed partial class ErbLoader
                 case "current-redraw":
                     Require(engineOrder && Nil(v), "redraw query");
                     Emit("CURRENTREDRAW", MethodInstruction("CURRENTREDRAW", Array.Empty<IOperandTerm>(), EraType.Integer)); break;
+                case "cbgclear":
+                    Require(Nil(v), "cbgclear arguments");
+                    Emit("CBGCLEAR", MethodInstruction("CBGCLEAR", Array.Empty<IOperandTerm>(), EraType.Integer)); break;
                 case "literal-bar":
                 {
                     Require(engineOrder && v.ValueKind == JsonValueKind.String, "literal line profile");
