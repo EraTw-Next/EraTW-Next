@@ -363,7 +363,8 @@ AUTHOR.update({word: command for command, (_, word) in CORE_ACTIONS.items()})
 AUTHOR.update({word: command for command, (_, word) in FORM_COMMANDS.items()})
 AUTHOR.update({'读取时间': 'GETTIME', '重置污渍': 'RESET_STAIN', '全员写列': 'CVARSET',
                '创建图像': 'GCREATE', '回收图像': 'GDISPOSE', '动画间隔': 'SETANIMETIMER', '插值长度': 'STRLENFORM',
-               '读取毫秒': 'GETMILLISECOND', 'CBGCLEAR': 'CBGCLEAR', '移位数组': 'ARRAYSHIFT', '移除角色': 'DELCHARA'})
+               '读取毫秒': 'GETMILLISECOND', 'CBGCLEAR': 'CBGCLEAR', 'TEXT_BGC_OFF': 'TEXT_BGC_OFF',
+               'TEXT_BGC_ON': 'TEXT_BGC_ON', '移位数组': 'ARRAYSHIFT', '移除角色': 'DELCHARA'})
 
 
 @dataclass
@@ -1209,6 +1210,10 @@ def classify(line: str) -> str:
         return 'gcreate'
     if key == 'CBGCLEAR':
         return 'cbgclear'
+    if key == 'TEXT_BGC_OFF':
+        return 'text-bgc-off'
+    if key == 'TEXT_BGC_ON':
+        return 'text-bgc-on'
     return 'unknown'
 
 
@@ -5555,6 +5560,29 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if arg.strip(' \t'):
                 raise Invalid('arity')
             op = Op('cbgclear', None, at)
+        elif symbols.native and key in ('TEXT_BGC_OFF', 'TEXT_BGC_ON'):
+            if (not symbols.headers_known or symbols.macro_names is None
+                    or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
+                    or key in symbols.shared or key.casefold() in symbols.methods
+                    or not author and token != key):
+                raise Unsupported('method-instruction-shadow')
+            if key == 'TEXT_BGC_OFF':
+                if arg.strip(' \t'):
+                    raise Invalid('arity')
+                op = Op('text-bgc-off', None, at)
+            else:
+                fields = arguments(',' + arg)
+                if len(fields) != 2:
+                    raise Invalid('arity')
+                values = tuple(expression(field, symbols) for field in fields)
+                if any(is_text(value) for value in values):
+                    raise Invalid('expected-integer')
+                rgb, alpha = (_static_integer(field, symbols) for field in fields)
+                if rgb is not None and not 0 <= rgb <= 0xffffff:
+                    raise Invalid('text-bgc-rgb')
+                if alpha is not None and not 0 <= alpha <= 100:
+                    raise Invalid('text-bgc-alpha')
+                op = Op('text-bgc-on', values, at)
         elif symbols.native and key == 'GDISPOSE':
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private

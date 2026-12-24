@@ -75,6 +75,32 @@ class Wave2CompilerTests(unittest.TestCase):
         shadow = compile_unit('@Work\nCBGCLEAR\nRETURN\n', macro_names={'CBGCLEAR'})
         self.assertTrue(shadow.issues)
 
+    def test_text_bgc_native_family(self):
+        unit = compile_unit(
+            '@Work\n#DIM RGB\n#DIM ALPHA\nTEXT_BGC_OFF\n'
+            'TEXT_BGC_ON 0, 0\nTEXT_BGC_ON 16777215, 100\n'
+            'TEXT_BGC_ON RGB, ALPHA\nRETURN\n')
+        self.assertFalse(unit.issues, unit.issues)
+        bgc = [op for op in unit.ops if op.kind.startswith('text-bgc-')]
+        self.assertEqual([op.kind for op in bgc],
+                         ['text-bgc-off', 'text-bgc-on', 'text-bgc-on', 'text-bgc-on'])
+        self.assertEqual([bgc[1].value, bgc[2].value], [(0, 0), (16777215, 100)])
+        self.assertEqual(bgc[3].value, (Slot('RGB', (0,)), Slot('ALPHA', (0,))))
+
+    def test_text_bgc_rejections(self):
+        unit = compile_unit(
+            '@Work\nTEXT_BGC_OFF 1\nTEXT_BGC_ON 0\nTEXT_BGC_ON "0", 0\n'
+            'TEXT_BGC_ON -1, 0\nTEXT_BGC_ON 0, 101\nRETURN\n')
+        self.assertGreaterEqual(len(unit.issues), 4)
+        self.assertTrue({'arity', 'expected-integer', 'text-bgc-rgb', 'text-bgc-alpha'}
+                        <= {issue.code for issue in unit.issues})
+        self.assertTrue(compile_unit('@Work\nTEXT_BGC_OFF\nRETURN\n',
+                                     macro_names={'TEXT_BGC_OFF'}).issues)
+        self.assertTrue(compile_unit('@Work\n#DIM TEXT_BGC_OFF\nTEXT_BGC_OFF\nRETURN\n').issues)
+        self.assertTrue(compile_unit('@Work\nTEXT_BGC_OFF\nRETURN\n',
+                                     methods=('text_bgc_off',)).issues)
+        self.assertTrue(compile_unit('@Work\nMAP_SET 1, 2\nRETURN\n').issues)
+
     def test_four_instruction_rejections(self):
         for body in ('GDISPOSE GID + 1', 'GDISPOSE -1', 'GDISPOSE 1, 2',
                      'SETANIMETIMER -1', 'SETANIMETIMER 32768', 'SETANIMETIMER NOPE',

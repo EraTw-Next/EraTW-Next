@@ -2825,6 +2825,19 @@ internal sealed partial class ErbLoader
                 case "cbgclear":
                     Require(Nil(v), "cbgclear arguments");
                     Emit("CBGCLEAR", MethodInstruction("CBGCLEAR", Array.Empty<IOperandTerm>(), EraType.Integer)); break;
+                case "text-bgc-off":
+                    Require(Nil(v), "text background arguments");
+                    Emit("TEXT_BGC_OFF"); break;
+                case "text-bgc-on":
+                {
+                    J[] textBackground = Items(v, 2, 2);
+                    if (textBackground[0].ValueKind == JsonValueKind.Number)
+                        Number(textBackground[0], 0xffffff);
+                    if (textBackground[1].ValueKind == JsonValueKind.Number)
+                        Number(textBackground[1], 100);
+                    Emit("TEXT_BGC_ON", new SpColorAlphaArgument(Integer(textBackground[0]), Integer(textBackground[1])));
+                    break;
+                }
                 case "literal-bar":
                 {
                     Require(engineOrder && v.ValueKind == JsonValueKind.String, "literal line profile");
