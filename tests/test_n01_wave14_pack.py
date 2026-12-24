@@ -281,3 +281,54 @@ RETURN
         for wire in ('TOINT.i', 'GROUPMATCH.si', 'RAND', 'button-c.b'):
             with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
                 native_policy([wire])
+
+
+class W3NativeEndTests(unittest.TestCase):
+    def lower(self, raw):
+        from tools.n01.binary_pack import read_requirements
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.symbols import Symbols
+
+        unit, = lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(),
+            methods=('searchrow', 'pickword', 'nobody'), text_methods=frozenset({'pickword'})))
+        self.assertFalse(unit.issues)
+        grants = read_requirements([(0, unit)])
+        return lower_unit(unit, bindings=grants).nodes, {b.id: b.name for b in grants}
+
+    def test_integer_next_preserves_written_result(self):
+        nodes, names = self.lower(b'''@SearchRow
+#FUNCTION
+FOR LOCAL, 0, 2
+IF LOCAL
+RESULT = 9
+RETURNF 7
+ENDIF
+NEXT
+''')
+        exits = [(n.value.kind, n.value.value.value, n.sources[0].line) for n in nodes if n.tag == 6]
+        self.assertEqual(exits, [(3, 7, 6), (3, 0, 8)])
+        self.assertEqual(nodes[2].value.otherwise.node, len(nodes))
+        self.assertEqual([(names[n.value.capability], n.value.args[-1].value)
+                          for n in nodes if n.tag == 5 and n.value.capability], [('write.RESULT', 9)])
+
+    def test_text_endif_has_no_result_write(self):
+        nodes, names = self.lower(b'@PickWord\n#FUNCTIONS\nIF LOCAL\nRETURNF "kept"\nENDIF\n')
+        self.assertFalse(names)
+        guard, yes, no = nodes
+        self.assertEqual((guard.value.arms[0][1].node, guard.value.otherwise.node), (2, 3))
+        self.assertEqual([(n.value.kind, n.value.value.value) for n in (yes, no)], [(3, 'kept'), (3, '')])
+
+    def test_mixed_procedure_exit(self):
+        nodes, names = self.lower(b'@CheckRow\nIF LOCAL\nRETURN LOCAL + 7\nENDIF\n')
+        guard, saved, write, yes, clear, no = nodes
+        self.assertEqual((guard.value.arms[0][1].node, guard.value.otherwise.node), (2, 5))
+        self.assertEqual([names[n.value.capability] for n in (write, clear)], ['write.RESULT'] * 2)
+        self.assertEqual((saved.value.destination, write.value.args[-1]), (yes.value.value.value, yes.value.value))
+        self.assertEqual([v.value for v in clear.value.args], [0, 0])
+        self.assertEqual((no.value.kind, no.value.value.value, no.sources[0].line), (1, 0, 4))
+
+    def test_empty_method_is_not_a_default(self):
+        with self.assertRaisesRegex(ValueError, 'incomplete/duplicate'):
+            self.lower(b'@NoBody\n#FUNCTION\n')

@@ -78,6 +78,9 @@ def read_requirements(ordered):
         # Drafts collect requirements before relocation; full builds do so after it.
         private = {canonical_key(d.name) for d in unit.private}
         if not unit.author:
+            if unit.native_end is not None and not unit.method:
+                # Process.ScriptProc clears RESULT:0 only on procedure falloff.
+                extra.add('write.RESULT')
             adjacent, buffered = button_layout(unit.ops)
             buffered_buttons.update(button_wire(op) for op in buffered.values())
             adjacent_buttons.update(button_wire(op) for group in adjacent.values() for op in group)
@@ -1419,9 +1422,14 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     writes = set()
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         book = books[block]
-        if not cause and u.adapted_return and _proved_select_falloff(u, inventory):
-            u = replace(u, adapted_return=False)
-        if not cause and (not u.ops or u.adapted_return or u.name != u.source_name.casefold() or
+        if not cause and u.adapted_return:
+            native = (not u.author and getattr(src, 'kind', None) == 'erb' and inventory.linked
+                      and getattr(inventory.symbols, 'native', False))
+            if native and u.native_end is None and _proved_select_falloff(u, inventory):
+                u = replace(u, adapted_return=False)
+            elif not native or not u.native_method_tail():
+                cause = 'incomplete or ambiguous declaration'
+        if not cause and (not u.ops or u.name != u.source_name.casefold() or
                           not _scope_declaration_ok(scope_by_block[block], u.name, block, names, scoped, EVENTS,
                                                      event_routes) or
                           (book is not None and u.name in ('system_title', 'system_loadend'))):

@@ -783,8 +783,13 @@ def _compile(target, targets, grants):
     for n, p in enumerate(unit.params, 1):
         _check(p.default is not None and body.local(p.dest).value == n, 'non-value or duplicate parameter')
     ops = unit.ops
-    # Native lower() emits a structural tail even for an exhaustive RETURNF tree.
-    if (unit.method and len(ops) > 1 and ops[-1].kind in _RETURNS and ops[-1].at == ops[-2].at
+    native_proc = not unit.author and not unit.method and unit.native_end is not None
+    # Do not emit a structural RETURNF behind an unconditional edge. Resolve
+    # end-of-body like any other successor, using the declared method type.
+    if unit.adapted_return:
+        _check(unit.native_method_tail(), 'unproved method falloff')
+        ops = ops[:-1]
+    elif (unit.method and len(ops) > 1 and ops[-1].kind in _RETURNS and ops[-1].at == ops[-2].at
             and _returns_on_all_branches(list(ops[:-1]))):
         ops = ops[:-1]
     labels, jumps, alternate, selectors = _flow(ops)
@@ -809,6 +814,8 @@ def _compile(target, targets, grants):
                 continue
         numbers[i] = count + 1
         count += 1
+        if native_proc and op.kind == 'return':
+            count += 1 if type(op.value) is int else 2  # write + optional evaluated temporary
         if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'force-wait', 'wait-any-key'):
             count += 1
         if (isinstance(op.value, Store) and op.value.operator != '=' and
@@ -840,7 +847,8 @@ def _compile(target, targets, grants):
             else:
                 i += 1
             direct = False
-        if result == VOID:
+        _check(i == len(ops) + 1, f'invalid target {i}')
+        if result == VOID or native_proc and result == I64 or unit.adapted_return:
             fallthrough = True
             return NodeRef(block, count + 1)
         raise CoreLoweringError(f'missing successor in {unit.name}')
@@ -922,6 +930,13 @@ def _compile(target, targets, grants):
             if result == I64:
                 expr = _integer(expr)
             _check(expr.type == result and (k.endswith('-method') == bool(unit.method)), 'return signature')
+            if native_proc and k == 'return':
+                # On the other arm of a mixed exit, RETURN evaluates its
+                # operand once before SetResultX. Never route it via EOF.
+                if type(v) is not int:
+                    expr = capture(expr)
+                args = (_ZERO, expr)
+                emit(5, Effect(body.host('write', 'RESULT', args, VOID), args, 0, NodeRef(block, len(nodes)+2)))
             emit(6, Return(3 if unit.method else result, expr))
         elif k in _DISPATCH:
             _check(isinstance(v, Format) and v.fragments, 'parameterized dispatch')
@@ -1089,9 +1104,43 @@ def _compile(target, targets, grants):
             raise CoreLoweringError(f'{unit.name}:{op.at.line}: {k}')
     _check(nodes and len(nodes) == count, 'empty or invalid node layout')
     if fallthrough:
-        nodes.append(CoreNode(6, (ops[-1].at,), None, Return(VOID, _VOID)))
+        source = (ops[-1].at,)
+        if unit.adapted_return:
+            # ReturnF(null) is converted to 0 or "" by SuperUserDefinedMethodTerm;
+            # it must not touch either RESULT bank, even in an impure method.
+            value = body.expr(unit.ops[-1].value)
+            _check(value.type == result, 'method falloff type')
+            terminal = Return(3, value)
+        else:
+            if native_proc:
+                effect = body.store(Store(Slot('RESULT', (0,)), 0), NodeRef(block, count + 2))
+                nodes.append(CoreNode(5, source, None, effect))
+            terminal = Return(result, _ZERO if result == I64 else _VOID)
+        nodes.append(CoreNode(6, source, None, terminal))
     if body.split:
         _split_calls(nodes, block, body.types, grants)
+    if unit.adapted_return or native_proc and result == I64:
+        # A dead statement can also ask ref() for EOF. Do not publish that
+        # graph (or discard its source) and poison the package-wide verifier.
+        pending, seen = [NodeRef(block, 1)], set()
+        while pending:
+            edge = pending.pop()
+            if edge in seen:
+                continue
+            _check(edge.block == block and 1 <= edge.node <= len(nodes), 'invalid local successor')
+            seen.add(edge)
+            step = nodes[edge.node - 1].value
+            if isinstance(step, Branch):
+                pending.extend(dest for _, dest in step.arms)
+                pending.append(step.otherwise)
+            elif isinstance(step, Pool):
+                pending.extend(dest for _, dest in step.groups)
+            elif isinstance(step, Interact):
+                pending.extend(o.target for o in step.options)
+                pending.extend(e for e in (step.accepted, step.retry, step.expired, step.refresh) if e is not None)
+            elif not isinstance(step, Return):
+                pending.append(step.next)
+        _check(len(seen) == len(nodes), 'unreachable core records')
     entry = Entry(3 if body.pure else 1, signature, tuple(body.types))
     first = nodes[0]
     nodes[0] = CoreNode(first.tag, first.sources, entry, first.value)
@@ -1106,7 +1155,8 @@ def lower_units(units: Iterable[Unit], *, bindings=()) -> tuple[CoreProgram, ...
         if unit.issues:
             issue = unit.issues[0]
             raise CoreLoweringError(f'{unit.name}:{issue.at.line}: {issue.code}')
-        _check(unit.ops and not unit.adapted_return and unit.name not in targets, f'incomplete/duplicate {unit.name}')
+        _check(unit.ops and (not unit.adapted_return or unit.native_method_tail())
+               and unit.name not in targets, f'incomplete/duplicate {unit.name}')
         params = tuple(TEXT if is_text(p.dest) else I64 for p in unit.params)
         result = TEXT if unit.returns == 'str' else I64 if unit.method or any(
             o.kind == 'return' for o in unit.ops) else VOID

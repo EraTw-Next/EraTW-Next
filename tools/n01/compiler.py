@@ -195,6 +195,22 @@ class Unit:
     # a parsed literal caller from the callback domain of another unit.
     prefix_calls: tuple[Op, ...] = ()
     author: bool = field(default=False, compare=False, repr=False)
+    # Only lower() can witness a nonempty native ERB body before it appends
+    # the loader's structural method tail. Not part of the author dialect.
+    native_end: Span | None = field(default=None, compare=False, repr=False)
+
+    def native_method_tail(self) -> bool:
+        if (not self.adapted_return or self.author or not self.method or self.native_end is None
+                or self.issues or self.empty_candidate or self.prefix_calls or len(self.ops) < 2
+                or not self.name or self.source_name.casefold() != self.name):
+            return False
+        tail = self.ops[-1]
+        if tail.at != self.native_end or self.ops[-2].at != tail.at:
+            return False
+        if self.returns == 'int':
+            return tail.kind == 'return-method' and type(tail.value) is int and tail.value == 0
+        return (self.returns == 'str' and tail.kind == 'return-text-method'
+                and type(tail.value) is Literal and tail.value.text == '')
 
     @property
     def state(self) -> State:
@@ -4220,12 +4236,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 ops[-2] = Op('store', Store(Slot('RESULT', (0,)), Expr('+', (n, 1))), ops[-2].at)
                 index = Builtin('host.random', (n,))
                 ops[-1] = ops[-1]._replace(value=Builtin('SPLIT_ITEM', (text, slash, index, symbols.sum_sizes['LOCALS'])))
+        native_end = None
+        if (symbols.native and not author and not errors and not prefix_calls and not empty_candidate
+                and ops and ops[-1].at.start < ops[-1].at.stop and ops[-1].at.line > header.line
+                and ops[-1].kind not in ('placeholder', 'fallthrough', 'return', 'jump', return_kind)
+                and (method or not _returns_on_all_branches(ops, terminals=('return', 'jump')))):
+            native_end = ops[-1].at
         adapted_return = False
         if method and not errors and (not ops or ops[-1].kind != return_kind):
             if symbols.native:
                 # The loader requires a typed structural tail even after THROW.
                 # Never replace THROW with a return or count it as a normal return.
-                # A native adaptation, not a claim about historical fallthrough.
+                # Keep the structural tail distinguishable from a written RETURNF.
                 adapted_return = not _returns_on_all_branches(ops)
                 ops.append(Op(return_kind, Literal('') if returns == 'str' else 0, ops[-1].at if ops else method))
             else:
@@ -4253,7 +4275,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             private.clear()
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
                           source_name, returns, empty_candidate, adapted_return,
-                          lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE'), tuple(prefix_calls), author=author))
+                          lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE'), tuple(prefix_calls),
+                          author=author, native_end=native_end))
         prefix_calls.clear()
         lengths.clear()
         tcvar_owners.clear()
