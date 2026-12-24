@@ -22,7 +22,7 @@ from typing import Any
 
 FORMAT = "ETWKJ001"
 W4_FORMAT = "ETWKJ001-W4-AUTHOR-SLOTS"
-DENOMINATOR = {"declarations": 205, "roles": 137, "slots": 204, "multi_slots": 52}
+DENOMINATOR = {"declarations": 204, "roles": 137, "slots": 204, "multi_slots": 51}
 _PATH_FIELDS = ("path", "file", "source", "sourceFile", "file_path")
 _ROUTE_FIELDS = ("route", "id", "key", "name")
 _REPARSE_POINT = 0x400
