@@ -1596,7 +1596,8 @@ def _build_w3_metadata(build, rows, previous, shared, provenance=None):
         return None
 
     def fallback_scope(path):
-        return ('runtime', path) if not path.startswith(prefix) else ('unscoped', path)
+        normalized = path.replace('\\', '/')
+        return ('public', PUBLIC_ACTOR) if not normalized.startswith(prefix) else ('unscoped', normalized)
 
     by_loc = {(r.get('path'), int(r['line'])): r for r in records if r.get('path') and r.get('line')}
     path_scopes = {}
@@ -1690,12 +1691,15 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     books, meta = read_tree(root)
     owners, event_keys, blocked = {}, {}, []
     scopes, public_actor_nos = {}, {}
+    shared_rows = [dict(f, status='added', book_type=book.category)
+                   for book in books if book.active for f in book.functions]
+    shared_edges = _explicit_shared_edges(shared_rows)
     for book in books:
         for f in book.functions:
             loc = f['path'], f['line']
             if book.directory:
                 owners[loc] = (book.actor, book.author)
-                scopes[loc] = (book.actor, book.author, book.directory)
+                scopes[loc] = (book.actor, book.author, tuple(book.directory.split('/')))
             elif book.actor is None and not book.directory:
                 scopes[loc] = ('public', PUBLIC_ACTOR)
                 public_actor_nos[loc] = PUBLIC_ACTOR
@@ -1776,6 +1780,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     pending = defaultdict(list)
     for (name, start), entries in gaps.items():
         pending[name].append((start, max(end for end, _, _ in entries)))
+    personal_prefix = (BASE / PERSONAL).as_posix() + '/'
     for src in manifest:
         if src.kind not in ('erb', 'story'):
             continue
@@ -1818,6 +1823,9 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         cursor = 0
         for index, u in enumerate(group):
             loc = src.path, u.header.line
+            if not src.path.startswith(personal_prefix):
+                scopes.setdefault(loc, ('public', PUBLIC_ACTOR))
+                public_actor_nos.setdefault(loc, PUBLIC_ACTOR)
             end = group[index+1].header.line-1 if index+1 < len(group) else len(lines)
             while cursor < len(issues) and issues[cursor][0] < u.header.line:
                 cursor += 1
@@ -1862,7 +1870,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         ordered_winners=winners, verified_sites=frozenset(verified_sites),
         original_intervals=tuple(r for group in original.values() for r in group),
         symbols=build.symbols if build else None, scopes=scopes,
-        public_actor_nos=public_actor_nos, shared_edges=_explicit_shared_edges(ledger))
+        public_actor_nos=public_actor_nos, shared_edges=shared_edges)
 
 
 def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):

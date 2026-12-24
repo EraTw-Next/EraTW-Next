@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
 from .kojo_core import Binding, NodeRef, lower_units
-from .terms import Builtin, Call, Draw, Format, PaddedInteger, Slot, Store, StyleRead, TextStore, native_signature
+from .terms import Builtin, Call, Draw, Format, Literal, PaddedInteger, Slot, Store, StyleRead, TextStore, native_signature
 
 
 # Fixed signatures for compiler requirements. This is not a runtime grant:
@@ -922,6 +922,59 @@ def _archive(inventory, ids, used, add, metrics):
                    retainedTextReuseBytes=reused, gapLiteralBytesBeforeReuse=pending)
 
 
+def _proved_select_falloff(unit, inventory):
+    """Prove one native function's CASEELSE falls into its compiler return tail."""
+    from .compiler import _returns_on_all_branches
+
+    if (not unit.adapted_return or unit.method is None or unit.returns not in ('int', 'str')
+            or unit.private or unit.issues or getattr(unit, 'prefix_calls', ())
+            or unit.empty_candidate or not getattr(getattr(inventory, 'symbols', None), 'native', False)
+            or not getattr(inventory, 'linked', False)):
+        return False
+    ops = tuple(unit.ops)
+    if len(ops) < 4:
+        return False
+    terminal_kind = 'return-method' if unit.returns == 'int' else 'return-text-method'
+    tail, end_select = ops[-1], ops[-2]
+    if (tail.kind != terminal_kind or end_select.kind != 'end-select' or ops[0].kind != 'select'
+            or tail.at != end_select.at):
+        return False
+    if unit.returns == 'int':
+        if type(tail.value) is not int or tail.value != 0:
+            return False
+    elif type(tail.value) is not Literal or tail.value.text != '':
+        return False
+
+    body = ops[:-1]
+    depth = 0
+    cases = 0
+    defaults = []
+    for index, op in enumerate(body):
+        if op.kind == 'select':
+            depth += 1
+        elif op.kind == 'end-select':
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 1 and op.kind == 'case':
+            cases += 1
+        elif depth == 1 and op.kind == 'default':
+            defaults.append(index)
+    if depth or cases == 0 or len(defaults) != 1 or _returns_on_all_branches(body):
+        return False
+
+    default_index = defaults[0]
+    end_index = len(body) - 1
+    if default_index >= end_index:
+        return False
+    # Replace only the final operation of the CASEELSE arm. This preserves all
+    # preceding structure and proves the other arms plus the closed SELECT.
+    replacement = end_index - 1 if default_index + 1 < end_index else end_index
+    suffix_start = replacement + 1 if replacement < end_index else replacement
+    swapped = body[:replacement] + (tail,) + body[suffix_start:]
+    return _returns_on_all_branches(swapped)
+
+
 def full_layout(inventory, d1, *, compat=(), grants=()):
     """Use W2's linker primitives so a failed unit taints its callers, not unrelated books."""
     from collections import Counter, defaultdict, deque
@@ -939,6 +992,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     shared_edges = getattr(inventory, 'shared_edges', None) or {}
     scope_by_block = {}
     event_routes = {}
+    public_blocks = defaultdict(list)
     for block, (src, u, _) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         book = inventory.owners.get(loc)
@@ -950,6 +1004,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if loc in public_actor_nos and public_actor_nos[loc] == PUBLIC:
             scope = ('public', PUBLIC)
             scope_by_block[block] = scope
+        if scope == ('public', PUBLIC):
+            public_blocks[u.name].append(block)
         names[u.name] += 1
         if (scope_by_loc is not None or u.name not in winners or winners[u.name] == loc):
             scoped[scope, u.name].append(block)
@@ -963,6 +1019,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     writes = set()
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         book = books[block]
+        if not cause and u.adapted_return and _proved_select_falloff(u, inventory):
+            u = replace(u, adapted_return=False)
         if not cause and (not u.ops or u.adapted_return or u.name != u.source_name.casefold() or
                           not _scope_declaration_ok(scope_by_block[block], u.name, block, names, scoped, EVENTS,
                                                      event_routes) or
@@ -1023,8 +1081,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         provider = shared_edges.get((caller_scope, name)) if isinstance(shared_edges, dict) else None
                         if provider is not None:
                             candidates = scoped.get((provider, name), ())
-                        if not candidates and names[name] == 1:
-                            public = scoped.get(('public', PUBLIC), ())
+                        if not candidates:
+                            public = scoped.get((('public', PUBLIC), name), ())
                             if len(public) == 1:
                                 candidates = public
                     elif not candidates and (names[name] == 1 or name in winners):
@@ -1098,7 +1156,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             u = targets[p.block].unit
             eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
             loc = inventory.units[p.block-1][0].path, u.header.line
-            if (eligible and names[u.name] == 1 and books[p.block] is None
+            if (eligible and len(public_blocks[u.name]) == 1 and books[p.block] is None
                     and public_actor_nos.get(loc) == PUBLIC
                     and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend')
                     and dispatch_name(u.source_name)):

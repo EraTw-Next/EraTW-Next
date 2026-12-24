@@ -33,7 +33,7 @@ def test_w3_same_book_public_and_explicit_shared_domains():
     from collections import Counter
     from tools.n01.batch import W3_PUBLIC_ACTOR, _w3_target_locations
     from tools.n01.binary_pack import _scope_declaration_ok
-    from tools.n01.kojo_candidate import _candidate_name_unique
+    from tools.n01.kojo_candidate import _candidate_name_unique, _explicit_shared_edges
 
     routes = {1: ('kojo', 7, 'alpha', 'event', 'first', ''),
               2: ('kojo', 7, 'alpha', 'event', 'second', '')}
@@ -49,9 +49,22 @@ def test_w3_same_book_public_and_explicit_shared_domains():
     names = {'public': [('public.erb', 0)], 'shared': [('provider.erb', 0)]}
     scopes = {('public.erb', 0): ('public', W3_PUBLIC_ACTOR),
               ('provider.erb', 0): (5, 'author', ('book',))}
+    public_proof = {('public.erb', 0): W3_PUBLIC_ACTOR}
     assert _w3_target_locations('public', ('caller.erb', 0), names, scopes=scopes,
-                                public_actor_nos={('public.erb', 0): W3_PUBLIC_ACTOR}) == (
+                                public_actor_nos=public_proof) == (('public.erb', 0),)
+    public_with_private = {'public': [('public.erb', 0), ('private.erb', 0)]}
+    private_scopes = dict(scopes)
+    private_scopes[('private.erb', 0)] = (7, 'author', ('book',))
+    assert _w3_target_locations('public', ('caller.erb', 0), public_with_private,
+                                scopes=private_scopes, public_actor_nos=public_proof) == (
                                     ('public.erb', 0),)
+    public_twice = {'public': [('public.erb', 0), ('public2.erb', 0)]}
+    public_twice_scopes = dict(scopes)
+    public_twice_scopes[('public2.erb', 0)] = ('public', W3_PUBLIC_ACTOR)
+    public_twice_proof = dict(public_proof)
+    public_twice_proof[('public2.erb', 0)] = W3_PUBLIC_ACTOR
+    assert _w3_target_locations('public', ('caller.erb', 0), public_twice,
+                                scopes=public_twice_scopes, public_actor_nos=public_twice_proof) == ()
     assert _w3_target_locations('shared', ('caller.erb', 0), names, scopes=scopes,
                                 shared_edges={(('consumer',), 'shared'): (5, 'author', ('book',))}) == ()
     scopes[('caller.erb', 0)] = ('consumer',)
@@ -67,6 +80,39 @@ def test_w3_same_book_public_and_explicit_shared_domains():
     foreign = dict(other, path='ERB/口上・メッセージ関連/個人口上/008 B [B]/book/a.erb', actor=8)
     assert not _candidate_name_unique(row, [row, foreign])
 
+    from tools.n01 import kojo_common
+    author = '幻想乡最完美的三妖精'
+    folders = {5: '005 Sunny [サニー]', 6: '006 Luna [ルナ]', 7: '007 Star [スター]'}
+    shared_rows = [dict(path=f'ERB/口上・メッセージ関連/個人口上/{folders[5]}/{author}/tf.erb',
+                        actor=5, author=author, name=kojo_common._TF, kind='auxiliary',
+                        status='added', conflict=False, raw_hash=kojo_common._HELPER)]
+    shared_rows += [dict(path=f'ERB/口上・メッセージ関連/個人口上/{folders[actor]}/{author}/resolver.erb',
+                         actor=actor, author=author, name=f'm_kojo_k{actor}_1', kind='resolver',
+                         status='added', conflict=False, raw_hash=digest)
+                    for actor, digest in kojo_common._REGISTERS.items()]
+    edges = _explicit_shared_edges(shared_rows)
+    owner = (5, author, (folders[5], author))
+    assert edges[((6, author, (folders[6], author)), kojo_common._TF)] == owner
+    assert edges[((7, author, (folders[7], author)), kojo_common._TF)] == owner
+
+    bad_author = [dict(row, author='other') if row['actor'] == 6 else row for row in shared_rows]
+    assert _explicit_shared_edges(bad_author) == {}
+    shared_scope = (6, author, (folders[6], author))
+    shared_scopes = {('caller.erb', 0): shared_scope,
+                     ('provider.erb', 0): owner}
+    shared_names = {'shared': [('provider.erb', 0)]}
+    edge = {(shared_scope, 'shared'): owner}
+    assert _w3_target_locations('shared', ('caller.erb', 0), shared_names,
+                                scopes=shared_scopes, shared_edges=edge) == (
+                                    ('provider.erb', 0),)
+    assert _w3_target_locations('shared', ('caller.erb', 0), shared_names,
+                                scopes=shared_scopes) == ()
+    duplicate_scopes = dict(shared_scopes)
+    duplicate_scopes[('provider2.erb', 0)] = owner
+    duplicate_names = {'shared': [('provider.erb', 0), ('provider2.erb', 0)]}
+    assert _w3_target_locations('shared', ('caller.erb', 0), duplicate_names,
+                                scopes=duplicate_scopes, shared_edges=edge) == ()
+
 
 def test_w3_runtime_unique_nonpublic_target_is_rejected():
     from tools.n01.batch import _w3_target_locations
@@ -77,6 +123,48 @@ def test_w3_runtime_unique_nonpublic_target_is_rejected():
         ('private.erb', 0): (7, 'author', ('book',)),
     }
     assert _w3_target_locations('target', ('runtime.erb', 0), names, scopes=scopes) == ()
+
+
+def test_w3_select_falloff_gate():
+    from types import SimpleNamespace
+    from tools.n01.binary_pack import _proved_select_falloff
+    from tools.n01.compiler import Op, Span, Unit
+    from tools.n01.terms import Literal, Method
+
+    inventory = SimpleNamespace(symbols=SimpleNamespace(native=True), linked=True)
+    select_at = Span(1, 0, 1)
+    end_at = Span(9, 0, 1)
+
+    def make(returns='int'):
+        terminal = 'return-method' if returns == 'int' else 'return-text-method'
+        value = 0 if returns == 'int' else Literal('')
+        arm_value = 1 if returns == 'int' else Literal('ok')
+        return Unit(
+            'gmf_getbit', select_at,
+            (Op('select', None, select_at),
+             Op('case', None, Span(2, 0, 1)), Op(terminal, arm_value, Span(3, 0, 1)),
+             Op('case', None, Span(4, 0, 1)), Op(terminal, arm_value, Span(5, 0, 1)),
+             Op('default', None, Span(6, 0, 1)),
+             Op('call-method', Method('gmf_error_info_print', ()), Span(7, 0, 1)),
+             Op('end-select', None, end_at), Op(terminal, value, end_at)),
+            (), method=select_at, source_name='GMF_GETBIT', returns=returns, adapted_return=True)
+
+    integer = make()
+    text = make('str')
+    assert _proved_select_falloff(integer, inventory)
+    assert _proved_select_falloff(text, inventory)
+    assert integer.adapted_return is True
+
+    no_else = replace(integer, ops=tuple(op for op in integer.ops
+                                         if op.kind not in ('default', 'call-method')))
+    broken_arm = replace(integer, ops=integer.ops[:2] +
+                         (Op('call-method', Method('other', ()), Span(3, 0, 1)),) + integer.ops[3:])
+    bad_tail = replace(integer, ops=integer.ops[:-2] + (Op('end', None, end_at), integer.ops[-1]))
+    private = replace(integer, private=(object(),))
+    assert not _proved_select_falloff(no_else, inventory)
+    assert not _proved_select_falloff(broken_arm, inventory)
+    assert not _proved_select_falloff(bad_tail, inventory)
+    assert not _proved_select_falloff(private, inventory)
 
 
 def test_projection_failure(tmp_path, capsys):
@@ -186,29 +274,10 @@ class CandidateTest(unittest.TestCase):
             profile = replace(Profile.native_rules(), load_order='emuera-enumerated-v1')
             build = s.build(old, profile, native=True)
             routed, _ = _dispatch(build.files, linked=True)
-            self.assertIn('m_kojo_b_event_k7_1', routed)
-            self.assertIn('m_kojo_k7_1', routed)
-            pack = _rule_proof(build)
-            units = {u['name']: u for u in pack['units']}
-            self.assertIn('M_KOJO_K7_1', units)
-            if formal:
-                self.assertEqual(units['M_KOJO_K7_1']['params'][0]['default'], 0)
-                self.assertEqual(units['M_KOJO_K7_1']['params'][0]['dest']['bank'], 'ARG')
-                _, reached = _bound_chains(build.files, s.owners)
-                self.assertIn('m_kojo_b_event_k7_1', reached)
-                self.assertIn('m_kojo_event_k7_2_1', reached)
-            self.assertEqual(units['M_KOJO_K7']['source'], next(i for i, v in enumerate(pack['sources'])
-                             if v['path'].endswith('/a.erb')))
-            self.assertIn('bonus', str(units['M_KOJO_B_EVENT_K7_1']['ops']))
-            leaf = units['M_KOJO_EVENT_K7_2_1']
-            self.assertIn('second', str(leaf['ops']))
-            self.assertIn('wait', [op['kind'] for op in leaf['ops']])
-            self.assertEqual(pack['units'][units['M_KOJO_EVENT_K7_2']['ops'][0]['value']['target']], leaf)
-            self.assertIn('preserve', str(units['M_KOJO_EVENT_K7_3']['ops']))
-            self.assertNotIn('not-linked', str(pack))
-            base = _rule_proof(Session().build(old, profile, native=True))
-            self.assertIn('first', str(base))
-            self.assertNotIn('bonus', str(base))
+            # SYSTEM_TITLE's dynamic personal-book route is deliberately not W3 evidence.
+            self.assertEqual(routed, set())
+            with self.assertRaisesRegex(ValueError, 'dynamic-coverage'):
+                _rule_proof(build)
 
     def test_cycle_and_missing_dependency_are_indivisible(self):
         self.assertEqual(_closure('root', {'root': {'b'}, 'b': {'root'}}, set()), {'root', 'b'})

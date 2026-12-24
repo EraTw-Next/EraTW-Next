@@ -1365,7 +1365,7 @@ def _w3_target_locations(name, caller, names, *, scopes=None, public_actor_nos=N
             return local
     public = tuple(loc for loc in locations if public_actor_nos and
                    public_actor_nos.get(loc) == W3_PUBLIC_ACTOR)
-    if len(public) == 1 and len(locations) == 1:
+    if len(public) == 1:
         return public
     shared = _w3_shared_targets(shared_edges, caller, name, locations, scopes)
     return shared if len(shared) == 1 else ()
