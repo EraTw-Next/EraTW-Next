@@ -11,6 +11,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import stat
 import sys
 from collections import Counter, defaultdict
@@ -41,6 +42,14 @@ _GAP_ORDER = (
 _INPUT_MANIFEST_NAMES = (
     "w4-input.json", "w4_inputs.json", "author_slots.json", "slots.json", "inputs.json",
 )
+_DEFAULT_SOURCE_DIR = "eraTW4.981-261127-SHISHASOSEI-ref"
+
+
+def _default_source_root() -> Path:
+    configured = os.environ.get("PA_SOURCE")
+    if configured:
+        return Path(configured)
+    return Path(__file__).resolve().parents[2] / _DEFAULT_SOURCE_DIR
 
 
 class _InputError(ValueError):
@@ -230,24 +239,26 @@ def scan_routes(
     sources: Path | str | None = None,
     inputs: Path | str | None = None,
     missing: Path | str | None = None,
+    source: Path | str | None = None,
 ) -> dict[str, Any]:
     """Scan legacy routes, or dispatch to the explicit W4 scanner.
 
     The keyword form keeps the historical ``scan_routes(root, routes)`` callers
     intact while exposing the W4 contract through the same public entry point.
     """
-    if any(value is not None for value in (package, sources, inputs, missing)):
+    if any(value is not None for value in (package, sources, inputs, missing, source)):
         if package is None or sources is None or inputs is None:
             report = _base_input_report(
                 {"package": str(package) if package else None,
                  "sources": str(sources) if sources else None,
-                 "inputs": str(inputs) if inputs else None},
+                 "inputs": str(inputs) if inputs else None,
+                 "source": str(source or _default_source_root())},
                 "INPUT_INCOMPLETE", 2,
             )
             report["invalid"] = [{"reason": "package-sources-inputs-required"}]
             report["summary"]["invalid"] = 1
             return report
-        return scan_author_slots(package, sources, inputs, missing)
+        return scan_author_slots(package, sources, inputs, missing, source)
     if root is None or routes is None:
         raise TypeError("legacy scan_routes requires root and routes")
 
@@ -823,21 +834,21 @@ def _validate_ledger_root(root: Path, rows: list[dict[str, Any]]) -> tuple[dict[
     return cache, sorted(set(errors))
 
 
-def _derive_root_inputs(root: Path) -> tuple[dict[str, Any], list[str]]:
-    """Use the existing read-only selector index when INPUT_ROOT has no JSON manifest."""
-    for item in root.rglob("*"):
+def _derive_root_inputs(source_root: Path) -> tuple[dict[str, Any], list[str]]:
+    """Use the read-only selector index from PA_SOURCE when INPUT_ROOT has no manifest."""
+    for item in source_root.rglob("*"):
         try:
             info = item.lstat()
         except OSError as exc:
-            return {}, [f"inputs-tree-unreadable: {exc}"]
+            return {}, [f"source-tree-unreadable: {exc}"]
         if stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT):
-            return {}, ["inputs-tree-symlink"]
+            return {}, ["source-tree-symlink"]
     try:
         from .kojo_delta import read_tree
 
-        books, _ = read_tree(root)
+        books, _ = read_tree(source_root)
     except Exception as exc:
-        return {}, [f"inputs-selector-unavailable: {exc}"]
+        return {}, [f"source-selector-unavailable: {exc}"]
     active = sorted(
         (book for book in books if book.actor is not None and book.active),
         key=lambda book: (book.actor, book.author, book.directory),
@@ -874,7 +885,7 @@ def _derive_root_inputs(root: Path) -> tuple[dict[str, Any], list[str]]:
     return {"menu": menus, "declarations": declarations, "derived_from_selector": True}, errors
 
 
-def _load_inputs(path: Path) -> tuple[dict[str, Any], Path | None, list[str]]:
+def _load_inputs(path: Path, source_root: Path | None = None) -> tuple[dict[str, Any], Path | None, list[str]]:
     errors: list[str] = []
     if path.is_file():
         manifest_path, path_error = _safe_file(path, "inputs")
@@ -898,7 +909,9 @@ def _load_inputs(path: Path) -> tuple[dict[str, Any], Path | None, list[str]]:
                     return {}, None, [candidate_error]
                 break
         if manifest_path is None:
-            document, derive_errors = _derive_root_inputs(base)
+            if source_root is None:
+                return {}, base, ["source-root-missing-for-selector"]
+            document, derive_errors = _derive_root_inputs(source_root)
             return document, base, derive_errors
         try:
             document = _decode_json(manifest_path)
@@ -1101,6 +1114,7 @@ def scan_author_slots(
     sources: Path | str,
     inputs: Path | str,
     missing: Path | str | None = None,
+    source: Path | str | None = None,
 ) -> dict[str, Any]:
     """Scan explicit menu/declaration slots against a package and W1 ledger.
 
@@ -1110,23 +1124,33 @@ def scan_author_slots(
     ``menu_entry``).  This prevents a route index from being used to invent the
     author denominator.
     """
+    source_path = Path(source) if source is not None else _default_source_root()
     input_info = {
         "package": str(Path(package).absolute()),
         "sources": str(Path(sources).absolute()),
         "inputs": str(Path(inputs).absolute()),
+        "source": str(source_path.absolute()),
         "missing": str(Path(missing).absolute()) if missing is not None else None,
     }
     report = _base_input_report(input_info, "INPUT_INCOMPLETE", 2)
     package_path, package_error = _safe_file(package, "package")
     sources_path, sources_error = _safe_file(sources, "sources")
+    source_root, source_error = _root_path(source_path)
     errors = [error for error in (package_error, sources_error) if error]
-    document, root, input_errors = _load_inputs(Path(inputs))
+    document, root, input_errors = _load_inputs(Path(inputs), source_root)
+    # Standalone manifests resolve their own relative source paths unless overridden.
+    if source is None and root is not None and not input_errors and not document.get("derived_from_selector"):
+        source_root, source_error = root, None
+        input_info["source"] = str(root)
+    if source_error:
+        errors.append(f"source-{source_error}")
     errors.extend(input_errors)
-    if root is None:
+    if root is None or source_root is None:
         report["invalid"] = [{"reason": error} for error in sorted(set(errors))]
         report["summary"]["invalid"] = len(report["invalid"])
         return report
     input_info["selected_root"] = root.as_posix()
+    input_info["source_root"] = source_root.as_posix()
     if document.get("derived_from_selector") is True:
         input_info["selector_source"] = "kojo_delta.read_tree"
     report["input"] = input_info
@@ -1149,7 +1173,7 @@ def scan_author_slots(
         else:
             ledger, missing_ids, ledger_errors = _load_ledger(sources_path, safe_missing)
             errors.extend(ledger_errors)
-    source_bytes, source_errors = _validate_ledger_root(root, ledger)
+    source_bytes, source_errors = _validate_ledger_root(source_root, ledger)
     errors.extend(source_errors)
 
     declarations, menus, manifest_errors = _manifest_rows(document)
@@ -1231,7 +1255,7 @@ def scan_author_slots(
         present_package_items = [item for item in package_items if item is not None]
         package_targets = [item["target"] for item in present_package_items if item.get("target") is not None]
         body_state, body_author, body_source, body_reason = _body_info(
-            declaration, route_key, package_targets, source, root
+            declaration, route_key, package_targets, source, source_root
         )
         package_route: Any
         package_target: Any
@@ -1366,10 +1390,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--route-index", type=Path, help="explicit JSON route index")
     parser.add_argument("--sources", type=Path, help="W1 sources.csv")
     parser.add_argument("--missing", type=Path, help="W1 missing.csv; defaults beside sources.csv")
-    parser.add_argument("--inputs", type=Path, help="selected root or explicit W4 input manifest")
+    parser.add_argument("--inputs", type=Path, help="INPUT_ROOT data directory or explicit W4 input manifest")
+    parser.add_argument("--source", type=Path, help="PA_SOURCE source tree; defaults to $PA_SOURCE or the repository reference root")
     args = parser.parse_args(argv)
 
-    new_mode = any(value is not None for value in (args.package, args.route_index, args.sources, args.missing, args.inputs))
+    new_mode = any(value is not None for value in (args.package, args.route_index, args.sources, args.missing, args.inputs, args.source))
     if new_mode:
         package = args.route_index or args.package
         if package is None or args.sources is None or args.inputs is None:
@@ -1382,7 +1407,7 @@ def main(argv: list[str] | None = None) -> int:
             report["summary"]["invalid"] = 1
             print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
             return 2
-        report = scan_author_slots(package, args.sources, args.inputs, args.missing)
+        report = scan_author_slots(package, args.sources, args.inputs, args.missing, source=args.source)
         print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
         return int(report["exit_code"])
 
