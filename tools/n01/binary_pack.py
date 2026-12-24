@@ -65,8 +65,11 @@ def dispatch_signature(name):
 
 
 def read_requirements(ordered):
+    from .symbols import canonical_key
     used, extra, typed = set(), set(), set()
     for _, unit in ordered:
+        # Drafts collect requirements before relocation; full builds do so after it.
+        private = {canonical_key(d.name) for d in unit.private}
         for op in unit.ops:
             if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank in _WRITABLE:
                 extra.add('write.' + op.value.dest.bank)
@@ -105,6 +108,8 @@ def read_requirements(ordered):
             if isinstance(v, (Builtin, StyleRead)) and (v.name in _PURE or v.name in ('host.firsttime', 'host.once', 'host.random')):
                 used.add(v.name)
             if isinstance(v, Slot):
+                if private and canonical_key(v.bank) in private and any(type(i) is not int for i in v.indices):
+                    used.add('SPLIT_ITEM')
                 used.add(v.bank)
                 used.update(x for x in v.indices if isinstance(x, str))
                 todo.extend(v.indices)
@@ -115,71 +120,192 @@ def read_requirements(ordered):
     return native_policy(extra | typed | (used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys())))[0]
 
 
+def _private_terms(value):
+    pending = [value]
+    while pending:
+        v = pending.pop()
+        yield v
+        if isinstance(v, tuple):
+            pending.extend(v)
+        elif is_dataclass(v):
+            pending.extend(getattr(v, f.name) for f in fields(v))
+
+
+def _prove_static_cells(params, ops, static):
+    """A static cell needs no cross-call storage only if its old value is unobservable."""
+    from .terms import Counted, Method
+    if not static:
+        return
+    defined = {p.dest for p in params if p.dest in static}
+    written = set(defined)
+    counters = set()
+    for op in ops:
+        v = op.value
+        if isinstance(v, (Store, TextStore)) and v.dest in static:
+            written.add(v.dest)
+        elif isinstance(v, Counted) and v.counter in static:
+            counters.add(v.counter)
+    written.update(counters)
+    for cell in written:
+        if getattr(static[cell], 'const', False):
+            raise ValueError(f'SPEC_CONFLICT: constant private destination {static[cell].name}')
+    if not written:  # Immutable cells have their declared value on every invocation.
+        return
+
+    def reentry(v):
+        return isinstance(v, (Call, Method)) or isinstance(v, Builtin) and v.name.startswith('dispatch.')
+
+    # Only straight-line definitions dominate a join. No fact about a mutable
+    # static survives a possibly reentrant call, including one on a back edge.
+    calls = any(op.kind in ('call-form', 'try-form', 'try-catch-form') or
+                any(map(reentry, _private_terms(op.value))) for op in ops)
+    if counters and (calls or any(op.kind in ('local-goto', 'local-edge') for op in ops)):
+        # NEXT/BREAK/CONTINUE also read the counter, even without a Slot operand.
+        raise ValueError('SPEC_CONFLICT: unproved static counter lifetime')
+    prefix = None
+    for op in ops:
+        k, v = op.kind, op.value
+        if k in ('if', 'if-flag', 'select', 'for', 'repeat', 'while', 'do', 'try-catch-form') and prefix is None:
+            prefix = defined.copy()
+        if k in ('local-label', 'local-point') or calls and k in ('while', 'do', 'for', 'repeat'):
+            prefix = set()
+        if k in ('local-label', 'local-point', 'elseif', 'else', 'end', 'case', 'default', 'end-select',
+                 'catch', 'end-catch', 'while', 'wend', 'do', 'loop', 'for', 'next', 'repeat', 'rend'):
+            defined = (prefix or set()).copy()
+        dest = None
+        if isinstance(v, (Store, TextStore)) and v.dest in written and k != 'append-text' and getattr(v, 'operator', '=') == '=':
+            dest, v = v.dest, v.value
+        elif isinstance(v, Counted) and v.counter in written:
+            dest, v = v.counter, (v.start, v.limit, v.step)
+        reads = set()
+        barrier = k in ('call-form', 'try-form', 'try-catch-form')
+        for item in _private_terms(v):
+            if isinstance(item, Slot) and item in written:
+                reads.add(item)
+            if reentry(item):
+                barrier = True
+                if item is not v:  # A nested call can precede another operand.
+                    defined.clear()
+        for cell in reads - defined:
+            raise ValueError(f'SPEC_CONFLICT: unbound private declaration {static[cell].name}')
+        if barrier:
+            defined.clear()
+            prefix = set()
+        if dest is not None:
+            defined.add(dest)
+
+
+def _private_selector(axis, size):
+    # SPLIT_ITEM is a typed pure lookup. Its host checks the signed index
+    # against the supplied extent BEFORE returning the decimal dispatch key.
+    return Builtin('SPLIT_ITEM', (Literal('/'.join(map(str, range(size)))), Literal('/'), axis, size))
+
+
+def _private_read(axis, cells):
+    from .terms import Choice, Expr, TextChoice, is_text
+    choose = TextChoice if is_text(cells[0]) else Choice
+
+    def branch(lo, hi):
+        if hi - lo == 1:
+            return cells[lo]
+        mid = (lo + hi) // 2
+        return choose(Expr('<', (axis, mid)), branch(lo, mid), branch(mid, hi))
+
+    # Only frame arithmetic may be repeated. The checked root stays inside
+    # the original expression (including lazy arms); there is no default cell.
+    check = Expr('==', (_private_selector(axis, len(cells)), Literal('0')))
+    return choose(check, cells[0], branch(1, len(cells)) if len(cells) > 1 else cells[0])
+
+
 def _frame_unit(unit):
     """Lower only proved by-value cells. W2 assigns dense IDs on first use."""
     if not unit.private:
         return unit
-    from .compiler import Private, PrivateMatrix, PrivateText
+    from .compiler import Op, Private, PrivateMatrix, PrivateText
     from .symbols import canonical_key
-    from .terms import BareSlot, BorrowedIntVector, BorrowedTextVector, Index, is_text
-    declarations = {}
-    # The parser has checked the exact original digest, declaration and
-    # statement. TEMP_INFO is persistent; CHARANAME is assigned before its
-    # only use, with no label, call, or wait between the store and the read.
+    from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, CopyArray, Counted,
+                        Expr, Fill, Index, RemoveArray, SplitText, is_text)
+    declarations, persistent, seen = {}, [], set()
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
-    persistent = []
     for d in unit.private:
-        if (photo and type(d) is PrivateText and not (d.dynamic or d.const or d.initial) and d.size == 1
-                and (d.name, d.at.line) in (('TEMP_INFO', 54), ('CHARANAME', 55))):
-            if d.name == 'TEMP_INFO':
-                persistent.append(d)
-                continue
-            d = d._replace(dynamic=True)
         key = canonical_key(d.name)
-        if (type(d) not in (Private, PrivateText, PrivateMatrix) or not d.dynamic
-                or getattr(d, 'const', False) or key in declarations or key in ('ARG', 'ARGS', 'LOCAL', 'LOCALS')
-                or any(v != ('' if type(d) is PrivateText else 0) for v in d.initial)):
+        if (type(d) not in (Private, PrivateText, PrivateMatrix) or key in seen
+                or key in ('ARG', 'ARGS', 'LOCAL', 'LOCALS') or type(d.dynamic) is not bool):
             raise ValueError(f'SPEC_CONFLICT: unbound private declaration {d.name}')
+        seen.add(key)
+        # Keep the existing digest-checked host cell; never shadow it with a frame slot.
+        if (photo and type(d) is PrivateText and not (d.dynamic or d.const or d.initial) and d.size == 1
+                and (d.name, d.at.line) == ('TEMP_INFO', 54)):
+            persistent.append(d)
+            continue
         shape = (d.size, d.second) if type(d) is PrivateMatrix else (d.size,)
-        if any(type(n) is not int or n <= 0 for n in shape) or len(d.initial) > d.size:
-            raise ValueError(f'SPEC_CONFLICT: private extent {d.name}')
-        declarations[key] = (shape, type(d) is PrivateText)
+        text = type(d) is PrivateText
+        if (any(type(n) is not int or n <= 0 for n in shape) or len(d.initial) > d.size
+                or getattr(d, 'const', False) and (d.dynamic or len(d.initial) != d.size)
+                or type(d) is PrivateMatrix and d.initial
+                or any(type(x) is not (str if text else int) for x in d.initial)):
+            raise ValueError(f'SPEC_CONFLICT: private extent or initializer {d.name}')
+        declarations[key] = (d, shape, text)
 
     # Reserve the whole original LOCAL/LOCALS range used anywhere, including
     # parameters and later reads. The synthetic indices never appear on wire.
     high = {'LOCAL': unit.local_size or 1, 'LOCALS': unit.locals_size or 1}
-    todo = [unit.params, *(op.value for op in unit.ops)]
-    while todo:
-        v = todo.pop()
-        if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector)):
-            raise ValueError('SPEC_CONFLICT: borrowed private frame')
-        if isinstance(v, Slot):
-            if v.bank in high:
-                if len(v.indices) != 1 or type(v.indices[0]) is not int:
-                    raise ValueError('SPEC_CONFLICT: dynamic local aliases private frame')
-                high[v.bank] = max(high[v.bank], v.indices[0]+1)
-            todo.extend(v.indices)
-        elif is_dataclass(v):
-            todo.extend(getattr(v, f.name) for f in fields(v))
-        elif isinstance(v, tuple):
-            todo.extend(v)
-    offsets = {}
-    for key, (shape, text) in declarations.items():
+    for v in _private_terms((unit.params, *(op.value for op in unit.ops))):
+        if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector, CopyArray, Fill, RemoveArray, SplitText)):
+            raise ValueError('SPEC_CONFLICT: borrowed or whole-bank private frame')
+        if isinstance(v, Slot) and v.bank in high:
+            if len(v.indices) != 1 or type(v.indices[0]) is not int:
+                raise ValueError('SPEC_CONFLICT: dynamic local aliases private frame')
+            high[v.bank] = max(high[v.bank], v.indices[0]+1)
+    offsets, static, initial = {}, {}, {}
+    for key, (d, shape, text) in declarations.items():
         bank = 'LOCALS' if text else 'LOCAL'
         offsets[key] = bank, high[bank]
         high[bank] += shape[0] * (shape[1] if len(shape) == 2 else 1)
 
+    def frame_axis(value):
+        return (type(value) is int or isinstance(value, Slot) and value.bank in ('LOCAL', 'ARG')
+                and len(value.indices) == 1 and type(value.indices[0]) is int and not is_text(value)
+                or isinstance(value, Expr) and all(map(frame_axis, value.args)))
+
+    def address(v):
+        key = canonical_key(v.bank)
+        d, shape, text = declarations[key]
+        bank, base = offsets[key]
+        if len(v.indices) != len(shape) or is_text(v) != text:
+            raise ValueError(f'SPEC_CONFLICT: private rank or type {v.bank}')
+        axis, count, stride, start = None, 1, 0, 0
+        for i, n in zip(v.indices, shape):
+            start *= n
+            stride *= n
+            if type(i) is int:
+                if not 0 <= i < n:
+                    raise ValueError(f'SPEC_CONFLICT: private bounds {v.bank}')
+                start += i
+            else:
+                # Bound expansion per access, not the declared size of fixed banks.
+                if axis is not None or n > 64 or not isinstance(i, (str, Index)):
+                    raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
+                axis = rewrite(Slot(i, (0,)) if isinstance(i, str) else i.value)
+                if not frame_axis(axis):
+                    raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
+                count, stride = n, 1
+        cells = []
+        for j in range(count):
+            index = start + j * stride
+            cell = Slot(bank, (base + index,))
+            if not d.dynamic:
+                static[cell] = d
+            if index < len(d.initial) and d.initial[index]:
+                initial[cell] = d.initial[index]
+            cells.append(cell)
+        return axis, cells
+
     def rewrite(v):
         if isinstance(v, Slot):
-            key = canonical_key(v.bank)
-            if key in declarations:
-                shape, text = declarations[key]
-                if (len(v.indices) != len(shape) or is_text(v) != text or
-                        any(type(i) is not int or not 0 <= i < n for i, n in zip(v.indices, shape))):
-                    raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
-                bank, base = offsets[key]
-                index = v.indices[0] if len(shape) == 1 else v.indices[0]*shape[1]+v.indices[1]
-                return Slot(bank, (base+index,))
+            if canonical_key(v.bank) in declarations:
+                axis, cells = address(v)
+                return cells[0] if axis is None else _private_read(axis, cells)
             axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and canonical_key(i) in declarations
                          else rewrite(i) for i in v.indices)
             return v._replace(indices=axes)
@@ -195,8 +321,49 @@ def _frame_unit(unit):
         return v
 
     params = rewrite(unit.params)
-    ops = tuple(op._replace(value=rewrite(op.value)) for op in unit.ops)
-    return replace(unit, params=params, ops=ops, private=tuple(persistent))
+    if any(not isinstance(p.dest, Slot) or p.default is None for p in params):
+        raise ValueError('SPEC_CONFLICT: non-value private parameter')
+    ops = []
+    for op in unit.ops:
+        v = op.value
+        if (isinstance(v, (Store, TextStore)) and canonical_key(v.dest.bank) in declarations
+                and any(type(i) is not int for i in v.dest.indices)):
+            axis, cells = address(v.dest)
+            if op.kind not in ('store', 'character-update', 'text-store', 'string-store', 'append-text'):
+                raise ValueError('SPEC_CONFLICT: unsupported indexed store')
+            # SET evaluates the RHS before binding its target. Capture it once,
+            # even when it reads the same vector or the checked lookup faults.
+            bank = cells[0].bank
+            temp = Slot(bank, (high[bank],))
+            high[bank] += 1
+            rhs = rewrite(v.value)
+            if isinstance(v, TextStore):
+                capture = Op('string-store', TextStore(temp, rhs), op.at)
+            else:
+                capture = Op('store', Store(temp, rhs), op.at)
+            select = Op('select', _private_selector(axis, len(cells)), op.at)
+            update = op.kind == 'append-text' or getattr(v, 'operator', '=') != '='
+            ops.extend((select,) if update else (capture, select))
+            for j, cell in enumerate(cells):
+                ops.append(Op('case', (Literal(str(j)),), op.at))
+                ops.append(op._replace(value=v._replace(dest=cell, value=rhs if update else temp)))
+            ops.append(Op('end-select', None, op.at))
+            continue
+        value = rewrite(v)
+        if isinstance(value, Counted) and not isinstance(value.counter, Slot):
+            raise ValueError('SPEC_CONFLICT: dynamic private counter')
+        ops.append(op._replace(value=value))
+    _prove_static_cells(params, ops, static)
+    # W2 clears frame slots, then binds the actuals. Never overwrite a parameter
+    # with its declaration initializer. Anchor generated stores to the first op;
+    # both pack paths attach all declaration origins to the entry node.
+    for p in params:
+        initial.pop(p.dest, None)
+    if initial and ops:
+        at = ops[0].at
+        ops[:0] = [Op('string-store', TextStore(cell, Literal(x)), at) if type(x) is str
+                   else Op('store', Store(cell, x), at) for cell, x in initial.items()]
+    return replace(unit, params=params, ops=tuple(ops), private=tuple(persistent))
 
 
 def _suspending(programs):
