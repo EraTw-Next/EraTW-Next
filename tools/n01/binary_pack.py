@@ -546,10 +546,21 @@ def dispatch_name(name):
                 'SORTCHARA', 'DELCHARA', 'ADDCHARA', 'RESETDATA', 'SAVEDATA', 'LOADDATA'})
 
 
-def _scope_declaration_ok(book, name, block, names, scoped, events):
-    """Admit one identity only when its own book scope is unique."""
-    return (tuple(scoped.get((book, name), ())) == (block,)
-            and (name not in events or names[name] <= 1))
+def _scope_declaration_ok(book, name, block, names, scoped, events, event_routes=None):
+    """Admit one identity inside its book; event routes may differ within that book."""
+    scoped_blocks = tuple(scoped.get((book, name), ()))
+    if name not in events or event_routes is None:
+        if scoped_blocks != (block,):
+            return False
+        return name not in events or names[name] <= 1
+    occurrences = [(scope, candidate) for (scope, key), blocks in scoped.items() if key == name
+                   for candidate in blocks]
+    if block not in scoped_blocks:
+        return False
+    routes = [event_routes.get(candidate) for _, candidate in occurrences]
+    return (len(occurrences) == len(routes) and all(route is not None for route in routes)
+            and len({scope for scope, _ in occurrences}) == 1
+            and len(set(routes)) == len(routes))
 
 
 def native_policy(names):
@@ -923,13 +934,27 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     names, books = Counter(), {}
     scoped = defaultdict(list)
     winners = inventory.ordered_winners or {}
+    scope_by_loc = getattr(inventory, 'scopes', None)
+    public_actor_nos = getattr(inventory, 'public_actor_nos', None) or {}
+    shared_edges = getattr(inventory, 'shared_edges', None) or {}
+    scope_by_block = {}
+    event_routes = {}
     for block, (src, u, _) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         book = inventory.owners.get(loc)
         books[block] = book
+        scope = (scope_by_loc.get(loc) if scope_by_loc is not None else book)
+        if scope is None and scope_by_loc is not None:
+            scope = ('unscoped', src.path)
+        scope_by_block[block] = scope
+        if loc in public_actor_nos and public_actor_nos[loc] == PUBLIC:
+            scope = ('public', PUBLIC)
+            scope_by_block[block] = scope
         names[u.name] += 1
-        if u.name not in winners or winners[u.name] == loc:
-            scoped[book, u.name].append(block)
+        if (scope_by_loc is not None or u.name not in winners or winners[u.name] == loc):
+            scoped[scope, u.name].append(block)
+        if loc in inventory.events:
+            event_routes[block] = inventory.events[loc]
     keys = Counter(inventory.events.values())
     if compat and (tuple(compat) != native_sites(inventory, d1) or any(s.route in keys for s in compat)):
         raise ValueError('PACK_CAPABILITY: unresolved or conflicting legacy site')
@@ -939,7 +964,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         book = books[block]
         if not cause and (not u.ops or u.adapted_return or u.name != u.source_name.casefold() or
-                          not _scope_declaration_ok(book, u.name, block, names, scoped, EVENTS) or
+                          not _scope_declaration_ok(scope_by_block[block], u.name, block, names, scoped, EVENTS,
+                                                     event_routes) or
                           (book is not None and u.name in ('system_title', 'system_loadend'))):
             cause = 'incomplete or ambiguous declaration'
         if not cause:
@@ -991,8 +1017,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     name = call.name.casefold()
                     if name not in names:
                         raise ValueError(f'SPEC_CONFLICT: missing static target {name}')
-                    candidates = scoped.get((books[t.block], name), ())
-                    if not candidates and (names[name] == 1 or name in winners):
+                    caller_scope = scope_by_block[t.block]
+                    candidates = scoped.get((caller_scope, name), ())
+                    if not candidates and scope_by_loc is not None:
+                        provider = shared_edges.get((caller_scope, name)) if isinstance(shared_edges, dict) else None
+                        if provider is not None:
+                            candidates = scoped.get((provider, name), ())
+                        if not candidates and names[name] == 1:
+                            public = scoped.get(('public', PUBLIC), ())
+                            if len(public) == 1:
+                                candidates = public
+                    elif not candidates and (names[name] == 1 or name in winners):
                         candidates = scoped.get((None, name), ())
                     if len(candidates) != 1 or name in EVENTS:
                         raise ValueError(f'SPEC_CONFLICT: ambiguous or foreign static target {name}')
@@ -1062,7 +1097,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         for p in programs:
             u = targets[p.block].unit
             eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
+            loc = inventory.units[p.block-1][0].path, u.header.line
             if (eligible and names[u.name] == 1 and books[p.block] is None
+                    and public_actor_nos.get(loc) == PUBLIC
                     and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend')
                     and dispatch_name(u.source_name)):
                 dispatch.append((('system', PUBLIC, '', 'dispatch', u.source_name, ''), p.block))

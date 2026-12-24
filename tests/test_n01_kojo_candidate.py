@@ -8,7 +8,7 @@ import unittest
 from tools.n01.batch import Profile, Session
 from tools.n01.kojo_candidate import KojoSession, _bound_chains, _closure, _dispatch, _through_unchanged
 from tools.n01.kojo_delta import BASE, PERSONAL, run
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 
 
 def test_w3_scope_declaration_keeps_books_separate():
@@ -27,6 +27,56 @@ def test_w3_scope_declaration_keeps_books_separate():
     assert _scope_declaration_ok((7, 'beta'), 'shared', 2, names, scoped, set())
     assert not _scope_declaration_ok((7, 'alpha'), 'same_book_duplicate', 3, names, scoped, set())
     assert not _scope_declaration_ok((7, 'alpha'), 'event', 5, names, scoped, {'event'})
+
+
+def test_w3_same_book_public_and_explicit_shared_domains():
+    from collections import Counter
+    from tools.n01.batch import W3_PUBLIC_ACTOR, _w3_target_locations
+    from tools.n01.binary_pack import _scope_declaration_ok
+    from tools.n01.kojo_candidate import _candidate_name_unique
+
+    routes = {1: ('kojo', 7, 'alpha', 'event', 'first', ''),
+              2: ('kojo', 7, 'alpha', 'event', 'second', '')}
+    scoped = {((7, 'alpha'), 'event'): [1, 2]}
+    assert _scope_declaration_ok((7, 'alpha'), 'event', 1, Counter(event=2), scoped,
+                                {'event'}, routes)
+    assert _scope_declaration_ok((7, 'alpha'), 'event', 2, Counter(event=2), scoped,
+                                {'event'}, routes)
+    cross = {((7, 'alpha'), 'event'): [1], ((7, 'beta'), 'event'): [2]}
+    assert not _scope_declaration_ok((7, 'alpha'), 'event', 1, Counter(event=2), cross,
+                                    {'event'}, routes)
+
+    names = {'public': [('public.erb', 0)], 'shared': [('provider.erb', 0)]}
+    scopes = {('public.erb', 0): ('public', W3_PUBLIC_ACTOR),
+              ('provider.erb', 0): (5, 'author', ('book',))}
+    assert _w3_target_locations('public', ('caller.erb', 0), names, scopes=scopes,
+                                public_actor_nos={('public.erb', 0): W3_PUBLIC_ACTOR}) == (
+                                    ('public.erb', 0),)
+    assert _w3_target_locations('shared', ('caller.erb', 0), names, scopes=scopes,
+                                shared_edges={(('consumer',), 'shared'): (5, 'author', ('book',))}) == ()
+    scopes[('caller.erb', 0)] = ('consumer',)
+    assert _w3_target_locations('shared', ('caller.erb', 0), names, scopes=scopes,
+                                shared_edges={(('consumer',), 'shared'): (5, 'author', ('book',))}) == (
+                                    ('provider.erb', 0),)
+
+    row = {'path': 'ERB/口上・メッセージ関連/個人口上/007 A [A]/book/a.erb',
+           'actor': 7, 'author': 'A', 'name': 'event', 'kind': 'event',
+           'route': ('event', 'one', '')}
+    other = dict(row, line=2, route=('event', 'two', ''))
+    assert _candidate_name_unique(row, [row, other])
+    foreign = dict(other, path='ERB/口上・メッセージ関連/個人口上/008 B [B]/book/a.erb', actor=8)
+    assert not _candidate_name_unique(row, [row, foreign])
+
+
+def test_w3_runtime_unique_nonpublic_target_is_rejected():
+    from tools.n01.batch import _w3_target_locations
+
+    names = {'target': [('private.erb', 0)]}
+    scopes = {
+        ('runtime.erb', 0): ('runtime', 'ERB/runtime.erb'),
+        ('private.erb', 0): (7, 'author', ('book',)),
+    }
+    assert _w3_target_locations('target', ('runtime.erb', 0), names, scopes=scopes) == ()
 
 
 def test_projection_failure(tmp_path, capsys):
@@ -138,7 +188,7 @@ class CandidateTest(unittest.TestCase):
             routed, _ = _dispatch(build.files, linked=True)
             self.assertIn('m_kojo_b_event_k7_1', routed)
             self.assertIn('m_kojo_k7_1', routed)
-            pack = json.loads(_pack(build))
+            pack = _rule_proof(build)
             units = {u['name']: u for u in pack['units']}
             self.assertIn('M_KOJO_K7_1', units)
             if formal:
@@ -156,7 +206,7 @@ class CandidateTest(unittest.TestCase):
             self.assertEqual(pack['units'][units['M_KOJO_EVENT_K7_2']['ops'][0]['value']['target']], leaf)
             self.assertIn('preserve', str(units['M_KOJO_EVENT_K7_3']['ops']))
             self.assertNotIn('not-linked', str(pack))
-            base = json.loads(_pack(Session().build(old, profile, native=True)))
+            base = _rule_proof(Session().build(old, profile, native=True))
             self.assertIn('first', str(base))
             self.assertNotIn('bonus', str(base))
 

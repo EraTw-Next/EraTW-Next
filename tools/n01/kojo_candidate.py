@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import csv
 from collections import Counter, defaultdict, deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -513,7 +513,7 @@ class KojoSession(Session):
             if ((actor not in old_roles or old_roles[actor] != new_roles.get(actor))
                     and not kojo_alternate.identified(projection, r)):
                 reason = 'actor-identity'
-            elif (actor, author) not in resolver or unique[k] != 1 or r['conflict']:
+            elif (actor, author) not in resolver or not _candidate_name_unique(r, rows) or r['conflict']:
                 reason = 'ambiguous-owner'
             elif not helper and (not k.startswith('m_kojo_') or not re.fullmatch(r'\w+', k) or k.upper() != r['name'].upper()):
                 reason = 'outside-kojo'
@@ -1389,7 +1389,10 @@ class KojoSession(Session):
             merged = kojo_finish.install(merged, sources)
         if self.baseline:
             merged = ext22.append(merged, sources, self.extension_header, self.selected)
-        return merged
+        scopes, public_actor_nos, shared_edges = _build_w3_metadata(
+            merged, rows, previous, shared, self.provenance)
+        return replace(merged, scopes=scopes, public_actor_nos=public_actor_nos,
+                       shared_edges=shared_edges)
 
     def _merge(self, build, package, sources, old, frozen, index):
         files = dict(build.files)
@@ -1523,6 +1526,111 @@ def inspect_candidate(directory):
     return result
 
 
+PUBLIC_ACTOR = 0xffffffff
+
+
+def _route_identity(row):
+    """Return only an explicitly supplied route tuple; never infer it from a name."""
+    for key in ('route', 'event_route', 'route_key'):
+        if row.get(key) is not None:
+            value = row[key]
+            return tuple(value) if isinstance(value, list) else value
+    fields_ = ('eventClass', 'eventKey', 'variant')
+    if all(row.get(key) is not None for key in fields_):
+        return tuple(row[key] for key in fields_)
+    return None
+
+
+def _candidate_name_unique(row, rows):
+    """Allow same-book routed events only; a cross-book duplicate never wins by count."""
+    book = kc._book(row)
+    matches = [other for other in rows if other.get('name', '').casefold() == row['name'].casefold()]
+    if not book or any(kc._book(other) != book for other in matches):
+        return False
+    if len(matches) == 1:
+        return True
+    if any(other.get('kind') != 'event' for other in matches):
+        return False
+    routes = [_route_identity(other) for other in matches]
+    return all(route is not None for route in routes) and len(set(routes)) == len(routes)
+
+
+def _explicit_shared_edges(rows):
+    """Materialize only the existing kojo_common.share proof as scope-level edges."""
+    names = Counter(row.get('name', '').casefold() for row in rows)
+    helper = next((row for row in rows if row.get('name', '').casefold() == kojo_common._TF), None)
+    if (not helper or names[kojo_common._TF] != 1 or helper.get('kind') != 'auxiliary'
+            or helper.get('actor') != 5 or helper.get('status') != 'added' or helper.get('conflict')
+            or helper.get('raw_hash') != kojo_common._HELPER
+            or helper.get('author') != '幻想乡最完美的三妖精' or not kc._book(helper)):
+        return {}
+    books = {}
+    for actor, digest_ in kojo_common._REGISTERS.items():
+        key = f'm_kojo_k{actor}_1'
+        matches = [row for row in rows if row.get('name', '').casefold() == key]
+        if (len(matches) != 1 or names[key] != 1 or matches[0].get('kind') != 'resolver'
+                or matches[0].get('status') != 'added' or matches[0].get('conflict')
+                or matches[0].get('actor') != actor or matches[0].get('author') != helper['author']
+                or matches[0].get('raw_hash') != digest_ or not kc._book(matches[0])):
+            return {}
+        books[actor] = kc._book(matches[0])
+    if books[5] != kc._book(helper):
+        return {}
+    return {(books[actor], kojo_common._TF): books[5] for actor in (6, 7)}
+
+
+def _build_w3_metadata(build, rows, previous, shared, provenance=None):
+    prefix = (BASE / PERSONAL).as_posix() + '/'
+    provenance = provenance or {}
+    records = list(rows) + list(previous.values())
+
+    def logical_book(row):
+        path = row.get('old_path') or row.get('path')
+        if not path:
+            return None
+        return kc._book({**row, 'path': path})
+
+    def public_scope(row):
+        if row.get('actor') == PUBLIC_ACTOR or (row.get('kind') == 'public' and row.get('actor') is None):
+            return ('public', PUBLIC_ACTOR)
+        return None
+
+    def fallback_scope(path):
+        return ('runtime', path) if not path.startswith(prefix) else ('unscoped', path)
+
+    by_loc = {(r.get('path'), int(r['line'])): r for r in records if r.get('path') and r.get('line')}
+    path_scopes = {}
+    for row in records:
+        path = row.get('path')
+        if not path:
+            continue
+        scope = public_scope(row) or logical_book(row) or fallback_scope(path)
+        path_scopes.setdefault(path, scope)
+        canonical = row.get('old_path')
+        if canonical:
+            path_scopes.setdefault(canonical, scope)
+    scopes, public_actor_nos = {}, {}
+    for path, group in build.files.items():
+        source_path = provenance.get(path, path)
+        fallback = path_scopes.get(source_path, fallback_scope(source_path))
+        for slot, unit in enumerate(group):
+            scope = path_scopes.get(source_path, fallback)
+            row = by_loc.get((source_path, unit.header.line)) or by_loc.get((path, unit.header.line))
+            if row:
+                scope = public_scope(row) or logical_book(row) or fallback_scope(source_path)
+            scopes[path, slot] = scope
+            if scope == ('public', PUBLIC_ACTOR):
+                public_actor_nos[path, slot] = PUBLIC_ACTOR
+    shared_edges = {}
+    for consumer, owner in shared.items():
+        owner_book = logical_book(owner)
+        consumer_row = next((row for row in records if kc._book(row) == consumer), None)
+        consumer_book = logical_book(consumer_row) if consumer_row else consumer
+        if consumer_book and owner_book:
+            shared_edges[(consumer_book, kojo_common._TF)] = owner_book
+    return scopes, public_actor_nos, shared_edges
+
+
 @dataclass
 class FullInventory:
     manifest: tuple
@@ -1538,6 +1646,10 @@ class FullInventory:
     verified_sites: frozenset = frozenset()
     original_intervals: tuple = ()
     symbols: object | None = None
+    # W3 identity/evidence maps retain the real directory boundary and public actor proof.
+    scopes: dict | None = None
+    public_actor_nos: dict | None = None
+    shared_edges: dict = field(default_factory=dict)
 
     def get_owner(self, block):
         src, unit, _ = self.units[block-1]
@@ -1577,11 +1689,18 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             raise ValueError(f"W1 source drift: {r['function_id']} {r['source_path']}")
     books, meta = read_tree(root)
     owners, event_keys, blocked = {}, {}, []
+    scopes, public_actor_nos = {}, {}
     for book in books:
         for f in book.functions:
             loc = f['path'], f['line']
             if book.directory:
                 owners[loc] = (book.actor, book.author)
+                scopes[loc] = (book.actor, book.author, book.directory)
+            elif book.actor is None and not book.directory:
+                scopes[loc] = ('public', PUBLIC_ACTOR)
+                public_actor_nos[loc] = PUBLIC_ACTOR
+            else:
+                scopes[loc] = ('unassigned', book.directory)
             if f['kind'] == 'event' and not f['conflict'] and book.active:
                 event_keys[loc] = ('kojo', book.actor, book.author, 'event', f['key'], '')
     del books
@@ -1590,6 +1709,9 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for row in events:
         loc = row['路径相对4.981'], int(row['首行'])
         event_keys[loc] = ('kojo', int(row['角色']), row['作者'], 'event', row['入口'], '')
+        book = kc._book(dict(path=loc[0], actor=int(row['角色']), author=row['作者']))
+        if book:
+            scopes.setdefault(loc, book)
     if build is None:
         from .batch import scan_game_symbols
         def read(src):
@@ -1734,9 +1856,13 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         from .pack import _ordered_winners
         winners = {key: (path, build.files[path][slot].header.line)
                    for key, (path, slot) in _ordered_winners(build).items()}
-    return FullInventory(manifest, units, blocked, owners, event_keys, gaps, source_ranges, retained,
-                         build is not None, winners, frozenset(verified_sites),
-                         tuple(r for group in original.values() for r in group), build.symbols if build else None)
+    return FullInventory(
+        manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys,
+        gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
+        ordered_winners=winners, verified_sites=frozenset(verified_sites),
+        original_intervals=tuple(r for group in original.values() for r in group),
+        symbols=build.symbols if build else None, scopes=scopes,
+        public_actor_nos=public_actor_nos, shared_edges=_explicit_shared_edges(ledger))
 
 
 def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):

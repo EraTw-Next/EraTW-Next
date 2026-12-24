@@ -207,6 +207,10 @@ class Build:
     method_groups: dict[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
     engine_order: tuple[str, ...] = ()
     ordered_labels: frozenset[str] = frozenset()
+    # W3 routing metadata is opt-in. Legacy callers remain unchanged when it is absent.
+    scopes: dict | None = None
+    public_actor_nos: dict | None = None
+    shared_edges: dict | tuple = ()
 
     @property
     def inactive_paths(self) -> frozenset[str]:
@@ -1313,11 +1317,66 @@ def _record_methods(files, sources, names, package, symbols):
     return result
 
 
+W3_PUBLIC_ACTOR = 0xffffffff
+
+
+def _w3_shared_targets(shared_edges, caller, name, locations, scopes):
+    """Return only targets named by an explicit consumer→provider edge."""
+    if not shared_edges:
+        return ()
+    values = []
+    if isinstance(shared_edges, dict):
+        for key in ((caller, name), (scopes.get(caller), name) if scopes is not None else None):
+            if key is not None and key in shared_edges:
+                values.append(shared_edges[key])
+    else:
+        for edge in shared_edges:
+            if not isinstance(edge, (tuple, list)):
+                continue
+            if len(edge) == 3 and scopes is not None and edge[:2] == (scopes.get(caller), name):
+                values.append(edge[2])
+            elif len(edge) == 3 and edge[:2] == (caller, name):
+                values.append(edge[2])
+            elif len(edge) == 2 and edge[0] in (caller, scopes.get(caller) if scopes is not None else None):
+                values.append(edge[1])
+    if len(values) != 1:
+        return ()
+    provider = values[0]
+    direct = tuple(loc for loc in locations if loc == provider)
+    if direct:
+        return direct
+    if scopes is None:
+        return ()
+    return tuple(loc for loc in locations if scopes.get(loc) == provider)
+
+
+def _w3_target_locations(name, caller, names, *, scopes=None, public_actor_nos=None,
+                         shared_edges=(), ordered_winners=None):
+    """Resolve a name inside one book, then through explicit public/shared evidence."""
+    locations = tuple(names.get(name, ()))
+    if scopes is None:
+        if ordered_winners and name in ordered_winners:
+            return (ordered_winners[name],)
+        return locations if len(locations) == 1 else ()
+    if caller is not None:
+        caller_scope = scopes.get(caller)
+        local = tuple(loc for loc in locations if scopes.get(loc) == caller_scope)
+        if local:
+            return local
+    public = tuple(loc for loc in locations if public_actor_nos and
+                   public_actor_nos.get(loc) == W3_PUBLIC_ACTOR)
+    if len(public) == 1 and len(locations) == 1:
+        return public
+    shared = _w3_shared_targets(shared_edges, caller, name, locations, scopes)
+    return shared if len(shared) == 1 else ()
+
+
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None,
          writer_symbols: Symbols | None = None,
          sources: dict[str, bytes | None] | None = None,
          method_groups: dict[str, tuple[tuple[str, int], ...]] | None = None,
-         engine_order: tuple[str, ...] = ()) -> dict[str, tuple[Unit, ...]]:
+         engine_order: tuple[str, ...] = (), scopes: dict | None = None,
+         public_actor_nos: dict | None = None, shared_edges: dict | tuple = ()) -> dict[str, tuple[Unit, ...]]:
     """Link afresh, never cache a resolution. Propagate failures through calls, including cycles."""
     domains = method_domains(files, sources, package) if sources and package else {}
     names = defaultdict(list)
@@ -1421,6 +1480,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 continue
             ordered = sorted(locations, key=lambda loc: (
                 engine_rank[loc[0]], files[loc[0]][loc[1]].header.line, loc[1]))
+            if scopes is not None and len({scopes.get(loc) for loc in locations}) > 1:
+                continue
             if key in EVENTS:
                 event_groups.add(key)
                 ordered_labels.add(key)
@@ -1451,6 +1512,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     if package and not package.opaque:
         for key, locations in names.items():
             if len(locations) < 2 or len(locations) != package.labels[key]:
+                continue
+            if scopes is not None and len({scopes.get(loc) for loc in locations}) > 1:
                 continue
             # Preserve every spelling before any representative replaces the group.
             # Never infer procedure status from absence in the admitted method set.
@@ -1496,11 +1559,26 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     ref_guards = []
     ref_hazards = ref_targets.copy()
 
-    def resolved_location(name: str):
-        if name in ordered_winners:
-            return ordered_winners[name]
-        locations = names.get(name, ())
+    def resolved_location(name: str, caller=None):
+        locations = _w3_target_locations(
+            name, caller, names, scopes=scopes, public_actor_nos=public_actor_nos,
+            shared_edges=shared_edges, ordered_winners=ordered_winners)
         return locations[0] if len(locations) == 1 else None
+
+    def runtime_route_location(name: str, caller, form, routed):
+        """Keep explicit M_KOJO host routes dynamic, not static W3 resolution."""
+        scope = scopes.get(caller) if scopes is not None else None
+        if (not routed or not isinstance(scope, tuple) or not scope or scope[0] != 'runtime'
+                or not isinstance(form, Format) or not form.fragments
+                or not isinstance(form.fragments[0], str)
+                or not form.fragments[0].casefold().startswith('m_kojo')
+                or not any(not isinstance(part, str) for part in form.fragments)):
+            return None
+        locations = tuple(names.get(name, ()))
+        return locations[0] if len(locations) == 1 else None
+
+    def route_location(name: str, caller, form, routed):
+        return runtime_route_location(name, caller, form, routed) or resolved_location(name, caller)
 
     callback_sites = {}
 
@@ -1611,6 +1689,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             form = _method_domain(files[loc[0]][loc[1]], form)
         compound = op.kind in ('call-form', 'call-compound-args', 'try-catch-jump-form', 'try-catch-jump-form-args')
         required = op.kind in ('call-form', 'call-form-args', 'call-compound-args')
+        routed = engine_order and not method and not required
         actuals = op.value.args if has_args else ()
         live = engine_order and required and live_required(files[loc[0]][loc[1]], op, form.fragments, actuals)
         suffix = (engine_order and op.kind == 'call-form-args' and len(form.fragments) == 2
@@ -1681,7 +1760,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             # Never put this call site's result into the shared template cache.
             candidates = tuple(sorted(s.casefold() for s in domain))
             for name in candidates:
-                location = resolved_location(name)
+                location = route_location(name, loc, form, routed)
                 if (location is None or name in event_groups
                         or (package.labels[name] != 1 and name not in equivalent_methods
                             and name not in ordered_winners)):
@@ -1708,7 +1787,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 for name in candidates:
                     if name in repeated_procedures:
                         continue  # every spelling proved unreachable above
-                    location = resolved_location(name)
+                    location = route_location(name, loc, form, routed)
                     if (location is None or name in event_groups
                             or (package.labels[name] != 1 and name not in equivalent_methods
                                 and name not in ordered_winners)):
@@ -1734,15 +1813,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         # A rejected site has no usable dispatch graph. Publishing a prefix
         # would make reverse reachability depend on the first bad spelling.
         resolved = []
-        routed = engine_order and not method and not required
         routes = []
         width = None
         pair = engine_order and op.kind == 'call-compound-args' and len(actuals) == 2
-        single_writer = live and not callback and bool(actuals) and any(resolved_location(k) in ordered_refs for k in candidates)
+        single_writer = live and not callback and bool(actuals) and any(
+            route_location(k, loc, form, routed) in ordered_refs for k in candidates)
         variable_rows = routed and _variable_rows(op.kind, form, actuals)
         # A closed TRY envelope can mix writers with by-value, drop and miss rows.
         borrow = pair or single_writer or (routed and op.kind in ('try-form-args', 'try-catch-form-args')
-                          and any(resolved_location(key) in ordered_refs for key in candidates))
+                          and any(route_location(key, loc, form, routed) in ordered_refs for key in candidates))
         if borrow and (not isinstance(actuals, BareActuals) or len(actuals) not in (1, 2)):
             fail(loc, Issue('ref-argument', op.at))
             return
@@ -1750,7 +1829,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                     and len(form.fragments) == 2 and isinstance(form.fragments[0], str)
                     and form.fragments[1] == Slot('SELECTCOM', (0,)))
         for name in candidates:
-            location = resolved_location(name)
+            location = route_location(name, loc, form, routed)
             if (location is None or name in event_groups
                     or (package.labels[name] != 1 and name not in equivalent
                         and name not in equivalent_methods and name not in ordered_winners)):
@@ -1827,7 +1906,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             fail(loc, Issue('dispatch', op.at))
             return
         if routed and len(form.fragments) == 1 and isinstance(form.fragments[0], str) and candidates:
-            path, slot = resolved_location(candidates[0])
+            path, slot = route_location(candidates[0], loc, form, routed)
             form = Format((files[path][slot].source_name,))
             op = op._replace(value=FormCall(form, actuals) if has_args else form)
         if callback:
@@ -1846,14 +1925,18 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         for target_loc in resolved:
             callers[target_loc].append((loc, op.at))
 
-    def equivalent_direct_targets(name: str):
+    def equivalent_direct_targets(name: str, caller=None):
         # Only ordinary direct CALL may fold duplicate roots; every candidate
         # must be one by-value procedure with the same spelling, signature and body.
         if not package or package.opaque:
             return None
-        locations = names.get(name, ())
+        locations = (_w3_target_locations(
+            name, caller, names, scopes=scopes, public_actor_nos=public_actor_nos,
+            shared_edges=shared_edges, ordered_winners=ordered_winners)
+                     if scopes is not None else names.get(name, ()))
         if (len(locations) < 2 or name in EVENTS or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name)
-                or name in ordered_winners or name in event_groups):
+                or name in ordered_winners or name in event_groups
+                or scopes is not None and len({scopes.get(loc) for loc in names.get(name, ())}) > 1):
             return None
         first = files[locations[0][0]][locations[0][1]]
         if first.method or first.issues:
@@ -1896,9 +1979,11 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     for path, group in files.items():
         for slot, unit in enumerate(group):
             loc = (path, slot)
-            if ((unit.name and len(names[unit.name]) > 1
+            cross_scope_duplicate = (scopes is not None and unit.name and
+                                     len({scopes.get(candidate) for candidate in names[unit.name]}) > 1)
+            if ((unit.name and (cross_scope_duplicate or len(names[unit.name]) > 1)
                     and unit.name not in ordered_winners and unit.name not in event_groups
-                    and equivalent_direct_targets(unit.name) is None)
+                    and equivalent_direct_targets(unit.name, loc) is None)
                     or unit.method and package and package.labels[unit.name] != 1 and unit.name not in equivalent_methods
                     and unit.name not in ordered_winners):
                 fail(loc, Issue('ambiguous', unit.header))
@@ -1925,12 +2010,14 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                                  and SYSTEM_NUMBER.fullmatch(k)) if op.value == 'TRAIN' else ()
                         for entry in required_entries + optional_entries + events + numbered_entries:
                             key = entry.casefold()
-                            matches = names.get(key, ())
+                            matches = _w3_target_locations(
+                                key, loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
+                                shared_edges=shared_edges, ordered_winners=ordered_winners)
                             if (package and package.labels[key] != len(matches)
                                     or not matches and entry in required_entries):
                                 fail(loc, Issue('begin-entry', op.at))
                                 continue
-                            if key in ordered_winners:
+                            if scopes is None and key in ordered_winners:
                                 matches = (ordered_winners[key],)
                             if len(matches) > 1 and key not in event_groups:
                                 fail(loc, Issue('begin-entry', op.at))
@@ -1947,7 +2034,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         entries = (('SHOW_JUEL', 'SHOW_ABLUP_SELECT', 'USERABLUP')
                                    + tuple(f'ABLUP{i}' for i in range(100)))
                         for entry in entries:
-                            matches = names.get(entry.casefold(), ())
+                            matches = _w3_target_locations(
+                                entry.casefold(), loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
+                                shared_edges=shared_edges, ordered_winners=ordered_winners)
                             if package and (package.opaque or package.labels[entry.casefold()] != len(matches)):
                                 fail(loc, Issue('begin-entry', op.at))
                                 continue
@@ -1955,7 +2044,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 if entry in ('SHOW_JUEL', 'SHOW_ABLUP_SELECT', 'USERABLUP'):
                                     fail(loc, Issue('begin-entry', op.at))
                                 continue
-                            if entry.casefold() in ordered_winners:
+                            if scopes is None and entry.casefold() in ordered_winners:
                                 matches = [ordered_winners[entry.casefold()]]
                             if len(matches) != 1:
                                 fail(loc, Issue('begin-entry', op.at))
@@ -1969,8 +2058,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 callers[dest, index].append((loc, op.at))
                         continue
                     entry = BEGIN_ENTRIES[op.value]
-                    matches = names.get(entry.casefold(), ())
-                    if entry.casefold() in ordered_winners:
+                    matches = _w3_target_locations(
+                        entry.casefold(), loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
+                        shared_edges=shared_edges, ordered_winners=ordered_winners)
+                    if scopes is None and entry.casefold() in ordered_winners:
                         matches = [ordered_winners[entry.casefold()]]
                     if not matches or len(matches) != 1 and entry.casefold() not in event_groups:
                         fail(loc, Issue('begin-entry', op.at))
@@ -1989,10 +2080,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 # operand once, including methods nested in destination indices.
                 operands = (op.value.dest, op.value.value) if op.kind == 'character-update' else op.value
                 for call in calls(operands):
-                    targets = names.get(call.name, [])
-                    if call.name in ordered_winners and len(targets) > 1:
-                        targets = [ordered_winners[call.name]]
-                    folded = (equivalent_direct_targets(call.name)
+                    targets = list(_w3_target_locations(
+                        call.name, loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
+                        shared_edges=shared_edges, ordered_winners=ordered_winners))
+                    folded = (equivalent_direct_targets(call.name, loc)
                               if len(targets) != 1 and op.kind == 'call' and call is op.value
                               and type(call) is Call and op.exact_target is None else None)
                     if (engine_order and not targets and package and not package.opaque
@@ -2077,7 +2168,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 if (loc in ref_targets or not package or package.opaque
                                         or any(isinstance(d, PrivateRef) for d in unit.private)
                                         or package.labels.get(call.name) != 1
-                                        or len(names.get(call.name, ())) != 1
+                                        or resolved_location(call.name, loc) is None
                                         or op.exact_target is not None or type(call) is not Method
                                         or type(call.args) is not BareFirst or len(call.args) != 2
                                         or call.args[1] is None or is_text(call.args[1]) or any(calls(call.args[1]))):
@@ -2129,7 +2220,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                           and d.name == arg.bank), None)
                             if (loc in ref_targets or not package or package.opaque
                                     or package.labels.get(call.name) != 1
-                                    or len(names.get(call.name, ())) != 1
+                                    or resolved_location(call.name, loc) is None
                                     or op.kind not in ('return', 'return-method')
                                     or op.value is not call or type(call) is not Method
                                     or op.exact_target is not None
@@ -2764,7 +2855,9 @@ class Session:
                          method_groups=groups, engine_order=ordered_paths)
         prepared = self._prepare_link(prepared, package, sources)
         linked = bind(prepared.files, package=package, sources=sources, method_groups=prepared.method_groups,
-                      writer_symbols=symbols, engine_order=prepared.engine_order)
+                      writer_symbols=symbols, engine_order=prepared.engine_order,
+                      scopes=prepared.scopes, public_actor_nos=prepared.public_actor_nos,
+                      shared_edges=prepared.shared_edges)
         ordered_labels = linked.ordered_labels if active_order else frozenset()
         if any(s.digest is None for s in dependencies):
             linked = {path: tuple(replace(u, ops=(), issues=u.issues + (Issue('dependency', u.header),))
