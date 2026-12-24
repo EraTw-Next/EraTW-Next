@@ -2730,8 +2730,8 @@ class Session:
                 if src.kind == 'erh':
                     symbols.header(src.path, raw, strict=native, source=ordinal)
                 elif src.kind == 'csv':
-                    if symbols.kojo_base and src.path.upper() == 'CSV/TRAIN.CSV':
-                        symbols.table(src.path, raw, strict=True, unbound_train_names=True)
+                    if src.path.upper() == 'CSV/TRAIN.CSV':
+                        symbols.table(src.path, raw, strict=native, unbound_train_names=native)
                     else:
                         symbols.table(src.path, raw, strict=native)
                 if src.kind in ('erh', 'csv'):

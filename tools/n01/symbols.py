@@ -1476,7 +1476,7 @@ class Symbols:
             # entry but do not grant either spelling via the reverse map below.
             ambiguous = label and labels[label] and not first_index
             if strict and (numbers[number] or ambiguous and not (
-                    unbound_train_names and self.native and self.engine_ordered and bank == 'TRAIN')):
+                    unbound_train_names and self.native and bank == 'TRAIN')):
                 raise ValueError(f'{path}:{row}: ambiguous table entry')
             numbers[number] += 1
             labels[label] += 1
