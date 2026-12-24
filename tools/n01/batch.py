@@ -29,7 +29,7 @@ from .output_rules import OUTPUT_DRAFT, VALUE_FORMAT
 from .control_rules import ORDERED_SCENES
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
-                       RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
+                       SYSTEM_BEGIN_CALLERS, RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        TITLE_DIGEST, BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
 from .symbols import BUILTINS, GAME_QUERIES, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
@@ -1319,7 +1319,6 @@ def _record_methods(files, sources, names, package, symbols):
 
 W3_PUBLIC_ACTOR = 0xffffffff
 
-
 def _w3_shared_targets(shared_edges, caller, name, locations, scopes):
     """Return only targets named by an explicit consumer→provider edge."""
     if not shared_edges:
@@ -1488,6 +1487,17 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             else:
                 ordered_winners[key] = ordered[0]
                 ordered_labels.add(key)
+
+    def begin_targets(name, caller):
+        # Event labels are a host-owned group, not one static procedure winner.
+        # Resolve every exact declaration already certified as that event group;
+        # ordinary calls continue through the W3 scope/public/shared resolver.
+        if name in event_groups:
+            return tuple(names.get(name, ()))
+        return _w3_target_locations(
+            name, caller, names, scopes=scopes, public_actor_nos=public_actor_nos,
+            shared_edges=shared_edges, ordered_winners=ordered_winners)
+
     # Both roles share the same vector. Include literal reads in the leaf
     # even if it follows its caller in the manifest. Ambiguity and missing
     # edges are still rejected by ordinary linking below.
@@ -1979,6 +1989,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     for path, group in files.items():
         for slot, unit in enumerate(group):
             loc = (path, slot)
+            if unit.name == 'system_title' and len(names[unit.name]) != 1:
+                fail(loc, Issue('ambiguous', unit.header))
+                continue
             cross_scope_duplicate = (scopes is not None and unit.name and
                                      len({scopes.get(candidate) for candidate in names[unit.name]}) > 1)
             if ((unit.name and (cross_scope_duplicate or len(names[unit.name]) > 1)
@@ -1997,6 +2010,14 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         or not package or package.opaque or package.labels[unit.name] != 1):
                     fail(loc, Issue('regex-destination', op.at))
                 if op.kind == 'begin':
+                    if unit.method or unit.params:
+                        fail(loc, Issue('begin-entry', op.at))
+                        continue
+                    if (engine_order and writer_symbols and writer_symbols.game
+                            and unit.name not in SYSTEM_BEGIN_CALLERS):
+                        # Ordinary kojo code never owns a system scheduler boundary.
+                        fail(loc, Issue('begin-entry', op.at))
+                        continue
                     # A package dependency, NOT a CALL. The host schedules it
                     # only when Return reaches the system dispatcher.
                     if op.value in ORDERED_SCENES:
@@ -2010,9 +2031,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                                  and SYSTEM_NUMBER.fullmatch(k)) if op.value == 'TRAIN' else ()
                         for entry in required_entries + optional_entries + events + numbered_entries:
                             key = entry.casefold()
-                            matches = _w3_target_locations(
-                                key, loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
-                                shared_edges=shared_edges, ordered_winners=ordered_winners)
+                            matches = begin_targets(key, loc)
                             if (package and package.labels[key] != len(matches)
                                     or not matches and entry in required_entries):
                                 fail(loc, Issue('begin-entry', op.at))
@@ -2058,9 +2077,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 callers[dest, index].append((loc, op.at))
                         continue
                     entry = BEGIN_ENTRIES[op.value]
-                    matches = _w3_target_locations(
-                        entry.casefold(), loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
-                        shared_edges=shared_edges, ordered_winners=ordered_winners)
+                    matches = begin_targets(entry.casefold(), loc)
                     if scopes is None and entry.casefold() in ordered_winners:
                         matches = [ordered_winners[entry.casefold()]]
                     if not matches or len(matches) != 1 and entry.casefold() not in event_groups:

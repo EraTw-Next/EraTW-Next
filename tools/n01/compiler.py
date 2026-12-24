@@ -50,6 +50,13 @@ SYSTEM_NUMBER = re.compile(r'(?:com|com_able|ablup)[0-9]+')
 BEGIN_ENTRIES = {'TITLE': 'SYSTEM_TITLE', 'FIRST': 'EVENTFIRST',
                  'AFTERTRAIN': 'EVENTEND', 'TURNEND': 'EVENTTURNEND',
                  'ABLUP': 'SHOW_JUEL'}
+# BEGIN is reserved for host-owned native system entry units.  File-backed
+# aliases are included because the real source labels are EVENTTRAIN/EVENTEND.
+SYSTEM_BEGIN_CALLERS = frozenset({
+    'system_title', 'eventfirst', 'shop', 'show_shop', 'usershop',
+    'eventcom', 'eventcomend', 'eventturnend', 'beforetrain', 'eventtrain',
+    'aftertra', 'eventend',
+})
 
 
 _TR_FILES = frozenset({
@@ -5397,6 +5404,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or not author and not re.fullmatch(
                     r'BEGIN[ \t]+' + arg, original)):
                 raise Unsupported('begin-scene')
+            if symbols.engine_ordered and name not in SYSTEM_BEGIN_CALLERS:
+                raise Unsupported('begin-owner')
             op = Op('begin', arg, at)
         elif symbols.native and key == 'QUIT' and not arg:
             op = Op('quit', None, at)
