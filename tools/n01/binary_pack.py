@@ -13,8 +13,9 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import BitWrite, Span
-from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, button_layout, button_wire, checked_bit, lower_units
-from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, Draw, Expr, Format, GetNum, KeywordIndex, Literal, PaddedInteger, Slot, Store, StyleRead,
+from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, _POOLS, button_layout, button_wire, checked_bit, lower_units
+from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
+                    PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
 
@@ -385,7 +386,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             **dict.fromkeys(('tooltip-delay', 'tooltip-setduration', 'tooltip-setfontsize', 'tooltip-custom',
                              'tooltip-format', 'tooltip-img'), ((1,), 0, 6)),
             'tooltip-setcolor': ((1, 1), 0, 6), 'tooltip-setfont': ((2,), 0, 6), 'set-font': ((2,), 0, 6),
-            'host.throw': ((2,), 0, 4),
+            'host.times': ((1, 2), 1, 4), 'host.throw': ((2,), 0, 4),
             **dict.fromkeys(('host.tr_connect', 'host.tr_csv', 'host.tr_taste'), ((), 0, 4)),
             'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
@@ -511,6 +512,20 @@ def read_requirements(ordered):
                 extra.add(op.value.counter.bank + '.set')
             if isinstance(op.value, (Store, TextStore, BitWrite)) and op.value.dest.bank + '.set' in FRAME_SERVICES:
                 extra.add(op.value.dest.bank + '.set')
+            if not unit.author and op.kind in _POOLS | {'times'}:
+                if op.kind == 'times':
+                    used.add('host.times')
+                    dest = op.value[0]
+                else:
+                    extra.add('ISSKIP')
+                    if op.kind.startswith('data-groups-d'):
+                        used.add('style.default')
+                    dest = op.value.dest if isinstance(op.value, DataGroups) else None
+                if isinstance(dest, Slot):
+                    if dest.bank in _WRITABLE:
+                        extra.add('write.' + dest.bank)
+                    if dest.bank + '.set' in FRAME_SERVICES:
+                        extra.add(dest.bank + '.set')
             if not unit.author and op.kind == 'print-rect':
                 extra.add('ISSKIP')
                 used.add('print-rect.iiii' if type(op.value) is tuple else 'print-rect.i')
@@ -692,7 +707,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
     from .compiler import Op, Private, PrivateMatrix, PrivateText, RowFill
     from .symbols import canonical_key
     from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
-                        Expr, Fill, Index, Method, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text)
+                        Expr, Fill, Index, Method, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
     declarations, persistent, seen = {}, [], set()
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
     for d in unit.private:
@@ -983,11 +998,21 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
             if type(v.low) is int and type(v.high) is int and 0 <= v.low < v.high < 1 << 63:
                 draw = Draw(v.high - v.low)
                 return Expr('+', (draw, v.low)) if v.low else draw
-        if (defaults is not None and not unit.author and isinstance(v, PaddedInteger)
-                and type(v.width) is int and 1 < v.width <= 4096 and v.align in (None, 'LEFT', 'RIGHT')
-                and isinstance(v.value, Builtin) and v.value.name.startswith('map.')):
-            # FormatCurlyBrace samples the live method exactly once before padding.
-            return Builtin('format.integer', (rewrite(v.value), v.width, int(v.align == 'LEFT')))
+        if defaults is not None and not unit.author and isinstance(v, (PaddedInteger, PaddedText, PaddedLiteral)):
+            from .format_rules import MAX_WIDTH
+            raw = Literal(v.text) if isinstance(v, PaddedLiteral) else v.value
+            numeric = isinstance(v, PaddedInteger)
+            if (v.align not in (None, 'LEFT', 'RIGHT') or is_text(raw) == numeric
+                    or (not isinstance(v.width, int) and (is_text(v.width) or not stable_index(v.width)))
+                    or isinstance(v.width, int) and not 0 <= v.width <= MAX_WIDTH):
+                raise ValueError('SPEC_CONFLICT: dynamic format width')
+            # Preserve language-independent literal folding. Otherwise E formats
+            # the value before reading width; percent fields use language bytes.
+            fixed = type(v.width) is int
+            if not (fixed and (type(raw) is int or type(raw) is Literal and raw.text.isascii()
+                               or numeric and v.width <= 1)):
+                return Builtin('format.integer' if numeric else 'format.text',
+                               (rewrite(raw), rewrite(v.width), int(v.align == 'LEFT')))
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
             if v.name == 'closed.getvars':
@@ -1205,6 +1230,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
             window = windows.get(i)
             if op.kind == 'if' and window is None:
                 window = guarded_result(v)
+        if defaults is not None and not unit.author and op.kind in ('print-data', 'print-data-line'):
+            # Compact DATAFORM rows are individual choices, not one DATALIST.
+            op = op._replace(kind='data-groups-line' if op.kind == 'print-data-line' else 'data-groups')
+            v = DataGroups(tuple((row,) for row in v), None)
         if op.kind in GRAPHICS and graphics_operands(op.kind, v)[1].endswith('m'):
             matrix = v[-1]
             key = canonical_key(matrix.bank) if type(matrix) is Slot else None

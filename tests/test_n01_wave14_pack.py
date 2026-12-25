@@ -1429,3 +1429,97 @@ class Stage9Wave1Tests(unittest.TestCase):
         clear = nodes[write.next.node-1].value
         self.assertEqual((grants[clear.capability], clear.args[-1].value), ('write.RESULT', 0))
         self.assertEqual(nodes[clear.next.node-1].tag, 6)
+
+
+class Stage9Wave2Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+
+    def compile_body(self, body, *fields):
+        unit, _ = self.source(body, *fields)
+        self.assertFalse(unit.issues, unit.issues)
+        return self.compile_frame(unit)
+
+    def test_compact_rows_skip_before_draw_and_only_selected_read(self):
+        p, grants, _ = self.compile_body(b'PRINTDATAL\nDATAFORM {LOCAL}\nDATAFORM other\nENDDATA')
+        guard = p.nodes[0].value
+        test, skipped = guard.arms[0]
+        self.assertEqual(grants[test.args[0].value-1].name, 'ISSKIP')
+        pool, = [n for n in p.nodes if n.tag == 3]
+        self.assertEqual(p.node(guard.otherwise.node), pool)
+        first, other = [p.node(edge.node) for _, edge in pool.value.groups]
+        self.assertEqual((first.tag, grants[first.value.capability-1].name), (5, 'frame.s.i.get'))
+        say = p.node(first.value.next.node).value
+        self.assertEqual((say.output_flags, say.next), (5, skipped))
+        self.assertEqual((other.tag, other.value.next), (1, skipped))
+
+    def test_default_color_group_selection_precedes_lines_and_enter_wait(self):
+        p, grants, _ = self.compile_body(b'PRINTDATADW FLAG:3\nDATALIST\nDATA %literal%\nDATAFORM {FLAG:3}\n'
+                                         b'ENDLIST\nDATA other\nENDDATA')
+        guard = p.nodes[0].value
+        pool = p.node(guard.otherwise.node).value
+        first, second = [p.node(edge.node).value for _, edge in pool.groups]
+        self.assertEqual([(grants[row.capability-1].name, tuple(a.value for a in row.args))
+                          for row in (first, second)], [('write.FLAG', (3, 0)), ('write.FLAG', (3, 1))])
+        literal = p.node(first.next.node).value
+        self.assertEqual(literal.template[0].value, '%literal%')
+        tail, other = p.node(literal.next.node).value, p.node(second.next.node).value
+        self.assertEqual({(grants[line.style-1].name, line.output_flags) for line in (literal, tail, other)},
+                         {('style.default', 5)})
+        self.assertEqual(tail.next, other.next)
+        wait = p.node(tail.next.node)
+        self.assertEqual((wait.tag, wait.value.kind, wait.value.accepted), (4, 1, guard.arms[0][1]))
+        self.assertNotIn('wait-any-key', {g.name for g in grants})
+
+    def test_times_passes_exact_literal_and_commits_only_the_ordered_result(self):
+        p, grants, effects = self.compile_body(b'TIMES FLAG:3, -1.250')
+        grant, times = next((b, e) for b, e in effects if b.name == 'host.times')
+        old, factor = times.args
+        self.assertEqual((grant.mode, grant.result, grants[old.value-1].name, factor.value),
+                         (4, 1, 'FLAG', '-1.250'))
+        write = p.node(times.next.node).value
+        self.assertEqual((grants[write.capability-1].name, write.args[:-1]), ('write.FLAG', old.args))
+        self.assertEqual((write.args[-1].tag, write.args[-1].value), (5, times.destination))
+
+    def test_recorded_word_append_snapshots_old_value_before_live_suffix(self):
+        from tools.n01.symbols import Shared
+
+        p, grants, effects = self.compile_body(b'RECORDED_WORD += "/" + LOCALS',
+                                               Shared('RECORDED_WORD', 'str', 1, False, 0, 1))
+        old = p.nodes[0].value
+        self.assertEqual((old.capability, grants[old.args[0].value-1].name), (0, 'RECORDED_WORD'))
+        suffix = p.node(old.next.node).value
+        self.assertEqual(grants[suffix.capability-1].name, 'frame.s.s.get')
+        concat = p.node(suffix.next.node).value
+        lhs, rhs = concat.args[0].args
+        self.assertEqual((concat.args[0].value, lhs.value, rhs.args[0].value, rhs.args[1].value),
+                         (23, old.destination, '/', suffix.destination))
+        write, = [e for b, e in effects if b.name == 'write.RECORDED_WORD']
+        self.assertEqual((write.args[:-1], write.args[-1].value), (old.args[0].args, concat.destination))
+
+    def test_append_captures_one_live_index_for_read_and_write(self):
+        p, grants, effects = self.compile_body(b'STR:LOCAL += "suffix"')
+        read, = [e for b, e in effects if b.name == 'frame.s.i.get']
+        axis = p.node(read.next.node).value
+        write, = [e for b, e in effects if b.name == 'write.STR']
+        old, suffix = write.args[-1].args
+        self.assertEqual((grants[old.value-1].name, old.args, suffix.value), ('STR', write.args[:-1], 'suffix'))
+        self.assertEqual((axis.args[0].value, old.args[0].value), (read.destination, axis.destination))
+
+    def test_append_write_permission_does_not_imply_read(self):
+        from tools.n01.binary_pack import _frame_unit, native_policy
+        from tools.n01.kojo_core import lower_unit
+
+        unit, _ = self.source(b'STR:0 += "suffix"')
+        self.assertFalse(unit.issues, unit.issues)
+        grants, _ = native_policy(['write.STR', 'write.RESULT'])
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+            lower_unit(_frame_unit(unit, defaults=self.defaults), bindings=grants)
+
+    def test_display_padding_preserves_field_kind_width_and_alignment(self):
+        p, grants, _ = self.compile_body(b'PRINTFORM %LOCALS,20,LEFT%{FLAG:2,5}')
+        say, = [n.value for n in p.nodes if n.tag == 1]
+        self.assertEqual([(grants[x.value.value-1].name, x.value.args[0].type,
+                           x.value.args[1].value, x.value.args[2].value) for x in say.template],
+                         [('format.text', 2, 20, 1), ('format.integer', 1, 5, 0)])

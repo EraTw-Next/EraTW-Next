@@ -674,7 +674,8 @@ _LABELS = {'local-label', 'local-point'}
 _PAUSE = {'pause-line', 'default-pause-line', 'print-string-wait'}
 _OUTPUT = {'text', 'format', 'print-string', 'print-string-line', 'print-string-wait', 'line', 'sif-line', 'newline',
            'default-text', 'default-line', 'pause-line', 'default-pause-line'}
-_POOLS = {'data-groups', 'data-groups-line', 'data-groups-wait'}
+_POOLS = {'data-groups', 'data-groups-line', 'data-groups-wait',
+          'data-groups-d', 'data-groups-d-line', 'data-groups-d-wait'}
 _WAIT = {**_NF, 'wait': 1, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
          'timed-one-text': 4, 'timed-input': 3, 'timed-wait': 1, 'wait-any-key': 1, 'force-wait': 1}
 
@@ -1013,10 +1014,23 @@ def _compile(target, targets, grants, *, title_load=False):
             _check(isinstance(op.value, Counted) and type(op.value.step) is int and op.value.step != 0,
                    'unproven loop stride')
             count += 2  # counter initialization, saved upper bound, test
+        if op.kind in ('times', 'append-text'):
+            dest = op.value[0]
+            _check(isinstance(dest, Slot) and not isinstance(dest, BareSlot), 'update destination')
+            if dest.bank not in _FRAME:
+                count += sum(type(axis) is not int for axis in dest.indices)
         if op.kind in _POOLS:
-            _check(isinstance(op.value, DataGroups) and op.value.dest is None and op.value.groups
-                   and all(op.value.groups), 'empty or storing pool')
-            count += sum(map(len, op.value.groups)) + int(op.kind == 'data-groups-wait')
+            pool = op.value
+            _check(isinstance(pool, DataGroups) and pool.groups and all(pool.groups), 'empty pool')
+            _check(not unit.author or pool.dest is None and not op.kind.startswith('data-groups-d'),
+                   'native print-data only')
+            if pool.dest is not None:
+                _check(isinstance(pool.dest, Slot) and not isinstance(pool.dest, BareSlot) and not is_text(pool.dest),
+                       'print-data destination')
+                count += len(pool.groups)
+            count += sum(map(len, pool.groups)) + int(not unit.author)  # native SkipPrint guard
+            if op.kind.endswith('-wait'):
+                count += 1
 
     fallthrough = False
 
@@ -1047,7 +1061,7 @@ def _compile(target, targets, grants, *, title_load=False):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k == 'set-font' or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
+                k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
@@ -1105,10 +1119,34 @@ def _compile(target, targets, grants, *, title_load=False):
         elif k in ('while', 'loop'):
             yes, no = (ref(i+1), ref(alternate[i])) if k == 'while' else (ref(alternate[i]), ref(i+1))
             emit(2, Branch(((_condition(body.expr(v)), yes),), no))
-        elif k == 'append-text':
-            _check(isinstance(v, TextStore) and is_text(v.dest) and (v.dest.bank in _FRAME or
-                   v.dest.bank.startswith('frame.') and all(type(i) is int for i in v.dest.indices)), 'live text append')
-            emit(5, body.store(TextStore(v.dest, Expr('+', (v.dest, v.value))), ref(i+1)))
+        elif k in ('append-text', 'times'):
+            dest, operand = v
+            append = k == 'append-text'
+            _check(is_text(dest) == append and (isinstance(v, TextStore) if append else type(operand) is str),
+                   'update type')
+            local = dest.bank in _FRAME
+            _check(not unit.author or append and local, 'native update only')
+            if local:
+                old = body.local(dest)
+            else:
+                # Bind the destination before the suffix. Reuse the same captured
+                # axes even if the suffix calls a method that changes an index.
+                _check(stable_index(dest), 'unstable update axes')
+                axes = tuple(a if type(index) is int else capture(a)
+                             for index, a in zip(dest.indices, body.axes(dest)))
+                kind = TEXT if append else I64
+                old = (body.frame_read(dest.bank, axes, kind) if dest.bank.startswith('frame.') else
+                       CoreExpr(4, body.host('read', dest.bank, axes, kind), axes, kind))
+            if append:
+                rhs = _operator('+', (old, body.expr(operand)))
+                _check(rhs.type == TEXT, 'append type')
+            else:
+                # Overflow may print a warning. Keep this an ordered result-bearing
+                # effect, never a pure conversion or a floating point wire value.
+                args = (old, body.expr(operand))
+                body.split = True
+                rhs = _PendingCall(body.service('host.times', 4, args, I64), args, I64)
+            emit(5, Effect(0, (rhs,), old.value, ref(i+1)) if local else body.host_store(dest, axes, rhs, ref(i+1)))
         elif k in _BIT_WRITES:
             for j, bit in enumerate(v.bits, 1):
                 # BIT_ARG checks the position before even evaluating the read axes.
@@ -1209,21 +1247,30 @@ def _compile(target, targets, grants, *, title_load=False):
             if pause:
                 emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
         elif k in _POOLS:
-            lines = []
-            groups = []
-            after_group = (NodeRef(block, number + 1 + sum(map(len, v.groups)))
-                           if k == 'data-groups-wait' else ref(i+1))
+            wait = k.endswith('-wait')
+            newline = wait or k.endswith('-line')
+            style = body.service('style.default', 6, ()) if k.startswith('data-groups-d') else 0
+            if not unit.author:
+                # Skip before the sole draw, the destination address, and every field.
+                skip = _condition(body.expr(Builtin('ISSKIP', ())))
+                emit(2, Branch(((skip, ref(i+1)),), NodeRef(block, number+1)))
+            groups, rows = [], []
+            start = len(nodes) + 2  # first record after the Pool
+            length = sum(map(len, v.groups)) + (len(v.groups) if v.dest is not None else 0)
+            after = NodeRef(block, start + length) if wait else ref(i+1)
             for group_id, group in enumerate(v.groups, 1):
-                groups.append((group_id, NodeRef(block, number + 1 + len(lines))))
+                groups.append((group_id, NodeRef(block, start + len(rows))))
+                if v.dest is not None:
+                    rows.append((5, body.store(Store(v.dest, group_id - 1), NodeRef(block, start + len(rows) + 1))))
                 for j, line in enumerate(group):
-                    last = j == len(group)-1
-                    flags = 2 if last and k == 'data-groups' else 5
-                    next_ref = after_group if last else NodeRef(block, number + 2 + len(lines))
-                    lines.append(Say(body.template(line), 0, flags, next_ref))
+                    last = j == len(group) - 1
+                    dest = after if last else NodeRef(block, start + len(rows) + 1)
+                    rows.append((1, Say(body.template(line), style, 5 if newline or not last else 2, dest)))
             emit(3, Pool(i, tuple(groups)))
-            for line in lines:
-                emit(1, line)
-            if k == 'data-groups-wait':
+            for tag, row in rows:
+                emit(tag, row)
+            if wait:
+                # E calls ReadAnyKey() with anykey=false: ordinary EnterKey, not WAITANYKEY.
                 emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
         elif k in _WAIT:
             intent = waits.get(i)

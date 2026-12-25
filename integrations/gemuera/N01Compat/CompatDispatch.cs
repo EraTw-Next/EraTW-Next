@@ -1372,6 +1372,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return 1;
         }
         if (wire == "format.integer" && args is [1, 1, 1]) return 2;
+        if (wire == "format.text" && args is [2, 1, 1]) return 2;
         if (wire == "VARSIZE" && args is [2] || wire == "VARSIZE.si" && args is [2, 1]) return 1;
         if (wire == "debug.enabled" && args.IsEmpty) return 1;
         if (wire == "text.mult.si" && args is [2, 1] || wire == "text.mult.is" && args is [1, 2]) return 2;
@@ -1616,6 +1617,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return name switch {
                 "host.gcreated" => sig.Parameters is [1] && sig.Result == 1,
                 "host.clock" => sig.Parameters.IsEmpty && sig.Result == 1,
+                "host.times" => sig.Parameters is [1, 2] && sig.Result == 1,
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
                 "host.throw" or "host.play_sound" => sig.Parameters is [2] && sig.Result == 0,
                 "host.sound_volume" => sig.Parameters is [1] && sig.Result == 0,

@@ -421,14 +421,16 @@ internal sealed partial class ErbLoader
             for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
             byte result = EraTW.Next.GEmuera.CompatDispatch.PureResult(wire, kinds);
             if (result == 0) return new(1, default, "CAPABILITY_DENIED");
-            if (wire == "format.integer")
+            if (wire is "format.integer" or "format.text")
             {
-                if (args[1].Scalar is < 0 or > 4096 || args[2].Scalar is not (0 or 1))
-                    return new(1, default, "CAPABILITY_DENIED");
-                string number = args[0].Scalar.ToString();
+                if (args[1].Scalar is < 0 or > 4096 || args[2].Scalar is not (0 or 1) ||
+                    wire == "format.text" && args[0].Text == null) return new(1, default, "CAPABILITY_DENIED");
+                string field = wire == "format.text" ? args[0].Text : args[0].Scalar.ToString();
                 int width = (int)args[1].Scalar;
-                return new(0, EraTW.Next.KojoCore.Value.String(args[2].Scalar == 1
-                    ? number.PadRight(width, ' ') : number.PadLeft(width, ' ')), "OK");
+                // StrForm.FormatPercent measures in the configured language, not UTF-16 units.
+                if (wire == "format.text") width -= MinorShift._Library.LangManager.GetStrlenLang(field) - field.Length;
+                return new(0, EraTW.Next.KojoCore.Value.String(width <= field.Length ? field :
+                    args[2].Scalar == 1 ? field.PadRight(width, ' ') : field.PadLeft(width, ' ')), "OK");
             }
             if (wire == "debug.enabled")
                 return new(0, EraTW.Next.KojoCore.Value.I64(Program.DebugMode ? 1 : 0), "OK");
@@ -885,6 +887,38 @@ internal sealed partial class ErbLoader
                     GlobalStatic.Console.deleteLine(unchecked((int)args[0].Scalar));
                     GlobalStatic.Console.RefreshStrings(false);
                     return new(0, default, "OK");
+                case "host.times" when args is [{ Kind: 1 }, { Kind: 2, Text: { Length: > 0 and <= 32 } }]:
+                {
+                    // TIMES_Instruction, by value: never lend an arbitrary token to the service.
+                    // The caller has separate grants for the original cell read and final store.
+                    string factorText = args[1].Text;
+                    if (!Regex.IsMatch(factorText, @"\A(?:-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,15}|0|[1-9][0-9]{0,14})\z"))
+                        return new(1, default, "CAPABILITY_DENIED");
+                    double scale = double.Parse(factorText, NumberStyles.Float, CultureInfo.InvariantCulture);
+                    long original = args[0].Scalar;
+                    long scaled;
+                    if (Config.TimesNotRigorousCalculation)
+                    {
+                        double product = (double)original * scale;
+                        try { scaled = checked((long)product); }
+                        catch (OverflowException)
+                        {
+                            GlobalStatic.EMediator.Console.PrintWarning($"TIMES整数溢出: {product}", null, 1);
+                            scaled = product > 0 ? long.MaxValue : long.MinValue;
+                        }
+                    }
+                    else
+                    {
+                        decimal product = original * (decimal)scale;
+                        if (product <= long.MaxValue && product >= long.MinValue) scaled = (long)product;
+                        else
+                        {
+                            GlobalStatic.EMediator.Console.PrintWarning($"TIMES整数溢出: {product}", null, 1);
+                            scaled = product > 0 ? long.MaxValue : long.MinValue;
+                        }
+                    }
+                    return new(0, EraTW.Next.KojoCore.Value.I64(scaled), "OK");
+                }
                 case "host.random" when args is [{ Kind: 1, Scalar: > 0 }]:
                     return new(0, EraTW.Next.KojoCore.Value.I64(vm.GetNextRand(args[0].Scalar)), "OK");
                 case "host.firsttime" or "host.once" when args is [{ Kind: 2, Text: not null }, { Kind: 1 }, { Kind: 1 }]:
