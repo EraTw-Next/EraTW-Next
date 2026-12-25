@@ -1202,3 +1202,68 @@ class Stage8Wave2Tests(unittest.TestCase):
             with self.subTest(low=low, high=high), self.assertRaisesRegex(ValueError, 'RandomRange'):
                 self.compile_frame(Unit('pick', at, (Op('return-method', RandomRange(low, high), at),), (),
                                         method=at, returns='int'))
+
+
+class Stage8Wave3Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    units = Stage6Wave2Tests.units
+
+    def test_one_based_loop_reads_declared_slots_once_in_index_order(self):
+        from tools.n01.binary_pack import _frame_unit
+        from tools.n01.terms import Choice, Expr, Slot
+
+        unit, = self.units(b'@PickRow(ARG:2 = 8, ARG:1 = 7)\nFOR LOCAL, 1, 3\n'
+                           b'IF ARG:LOCAL\nRETURN 1\nENDIF\nNEXT\nRETURN 0\n')
+        self.assertFalse(unit.issues)
+        framed = _frame_unit(unit, defaults=self.defaults)
+        self.assertEqual(framed.params, unit.params)
+        pick, = [op.value for op in framed.ops if op.kind == 'if']
+        self.assertIsInstance(pick, Choice)
+        self.assertEqual((pick.yes, pick.no), (Slot('ARG', (1,)), Slot('ARG', (2,))))
+        self.assertEqual(pick.test.source, Expr('-', (Slot('frame.s.i', (1, 200, 0)), 1)))
+        self.assertEqual(pick.test.test.args[0].args[2:], (pick.test.temp, 2))
+        program, _, effects = self.compile_frame(unit)
+        self.assertEqual(program.parameters, (1, 1))
+        # FOR test, the argument selector, and NEXT each read LOCAL once.
+        self.assertEqual(sum(b.name == 'frame.s.i.get' for b, _ in effects), 3)
+
+    def test_mixed_formals_keep_typed_lazy_result_guards(self):
+        from tools.n01.binary_pack import _frame_unit
+        from tools.n01.terms import Choice, Slot, TextChoice
+
+        unit, = self.units(b'@ReadPair(ARGS, ARG, ARGS:1, ARG:1)\n#DIM CONST ChoiceMax = 1\n'
+                           b'FOR LOCAL, 0, (ChoiceMax + 1)\nIF ARGS:(LOCAL:0) != "" && ARG:(LOCAL:0) >= 0\n'
+                           b'RETURN 2\nENDIF\nNEXT\nIF RESULT < 0 || RESULT > ChoiceMax || ARGS:RESULT == "" || ARG:RESULT <= 0\n'
+                           b'RETURN 0\nENDIF\nRETURN 1\n')
+        self.assertFalse(unit.issues)
+        first, guard = [op.value for op in _frame_unit(unit, defaults=self.defaults).ops if op.kind == 'if']
+        self.assertEqual((first.op, guard.op), ('&&', '||'))
+        text, number = guard.args[0].args[1].args[0], guard.args[1].args[0]
+        self.assertIsInstance(text, TextChoice)
+        self.assertIsInstance(number, Choice)
+        self.assertEqual((text.no, number.no), (Slot('ARGS', (1,)), Slot('ARG', (1,))))
+        self.assertEqual(text.test.source, Slot('RESULT', (0,)))
+        self.assertNotEqual(text.test.temp, number.test.temp)
+        program, grants, _ = self.compile_frame(unit)
+        self.assertEqual(program.parameters, (2, 1, 2, 1))
+        self.assertIn('SPLIT_ITEM', {g.name for g in grants})
+
+    def test_hole_is_not_a_zero_filled_formal(self):
+        unit, = self.units(b'@SparseRow(ARG, ARG:2)\nFOR LOCAL, 0, 3\nIF ARG:LOCAL\nRETURN 1\nENDIF\nNEXT\nRETURN 0\n')
+        with self.assertRaisesRegex(ValueError, 'missing argument cell'):
+            self.compile_frame(unit)
+
+    def test_late_counter_write_or_missing_lower_guard_cannot_prove_range(self):
+        for body in (b'FOR LOCAL, 0, 2\nIF ARG:LOCAL\nRETURN 1\nENDIF\nLOCAL = 3\nNEXT\n',
+                     b'IF RESULT > 1 || ARG:RESULT <= 0\nRETURN 1\nENDIF\n'):
+            unit, = self.units(b'@UnsafeRow(ARG, ARG:1)\n' + body + b'RETURN 0\n')
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, 'frame slot must be fixed'):
+                self.compile_frame(unit)
+
+    def test_shared_bulk_writes_do_not_inherit_cell_permissions(self):
+        from tools.n01.binary_pack import native_policy
+
+        for name in ('fill.0.erh.ADD_TOUCH_MARK_REMOVE', 'fill.2.TEQUIP'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+                native_policy([name])

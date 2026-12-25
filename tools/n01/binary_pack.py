@@ -638,7 +638,7 @@ def _frame_unit(unit, *, defaults=None):
     from .compiler import Op, Private, PrivateMatrix, PrivateText, RowFill
     from .symbols import canonical_key
     from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
-                        Expr, Fill, Index, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text)
+                        Expr, Fill, Index, Method, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text)
     declarations, persistent, seen = {}, [], set()
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
     for d in unit.private:
@@ -702,7 +702,11 @@ def _frame_unit(unit, *, defaults=None):
 
     high = {bank: size or 1 for bank, size in extent.items()}
     frame_names = seen | extent.keys()
+    indexed_args = False
     for v in _private_terms((unit.params, *(op.value for op in unit.ops))):
+        if (defaults is not None and not unit.author and isinstance(v, Slot) and v.bank in ('ARG', 'ARGS')
+                and len(v.indices) == 1 and isinstance(v.indices[0], (str, Index))):
+            indexed_args = True
         if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector)) and canonical_key(v.bank) in frame_names:
             raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
         if isinstance(v, Slot) and v.bank in high and v.bank not in hosted:
@@ -861,6 +865,38 @@ def _frame_unit(unit, *, defaults=None):
             return Choice(Expr('==', (values[0], len(cells))), -1, values[0])
         return values[0]
 
+    def fixed_bound(value):
+        if type(value) is int:
+            return value
+        if type(value) is Slot and value.indices == (0,):
+            item = declarations.get(canonical_key(value.bank))
+            if item and type(item[0]) is Private and item[0].const and item[1] == (1,):
+                return item[0].initial[0]
+        if type(value) is Expr and value.op == '+' and len(value.args) == 2:
+            left, right = map(fixed_bound, value.args)
+            if left is not None and right is not None and 0 <= left <= left + right < 1 << 63:
+                return left + right
+        return None
+
+    def guarded_result(test):
+        # In a left-associated OR chain only plain comparisons may intervene
+        # between the two rejecting guards and a RESULT-indexed argument read.
+        result = Slot('RESULT', (0,))
+        while type(test) is Expr and test.op == '||':
+            left, right = test.args
+            if left == Expr('<', (result, 0)) and type(right) is Expr and right.op == '>' and right.args[0] == result:
+                last = fixed_bound(right.args[1])
+                if last is not None:
+                    return result, 0, last + 1
+            if not (type(right) is Expr and right.op in ('==', '!=', '<', '>', '<=', '>=')
+                    and type(right.args[1]) in (int, Literal) and isinstance(right.args[0], Slot)
+                    and right.args[0].bank in ('ARG', 'ARGS') and right.args[0].indices in (('RESULT',), (Index(result),))):
+                break
+            test = left
+        return None
+
+    window = None
+
     def rewrite(v):
         if isinstance(v, Expr) and v.op in ('++', '--'):
             cell, = v.args
@@ -918,6 +954,23 @@ def _frame_unit(unit, *, defaults=None):
                         return Builtin(wire, (*rewrite(bounds), *rewrite(values), *needle))
         if isinstance(v, Slot):
             key = canonical_key(v.bank)
+            if (window and type(v) is Slot and v.bank in ('ARG', 'ARGS') and len(v.indices) == 1
+                    and isinstance(v.indices[0], (str, Index))):
+                axis, start, stop = window
+                if (v.indices[0] not in (Index(axis), axis.bank if axis.indices == (0,) else None)
+                        or not 0 <= start < stop <= defaults.get(v.bank, stop) or stop - start > 64):
+                    raise ValueError('SPEC_CONFLICT: unproved argument range')
+                # Use actual formal destinations, not declaration order or a
+                # zero-filled vector. Omitted actuals were bound by the caller.
+                cells = tuple(Slot(v.bank, (i,)) for i in range(start, stop))
+                if any(cell not in formals for cell in cells):
+                    raise ValueError('SPEC_CONFLICT: missing argument cell')
+                source = rewrite(axis)
+                if start:
+                    source = Expr('-', (source, start))
+                temp = Slot('LOCAL', (high['LOCAL'],))
+                high['LOCAL'] += 1
+                return _private_read(source, cells, temp)
             if key in hosted:
                 cell = host_cell(key, v.indices)
                 if is_text(v) != is_text(cell):
@@ -995,8 +1048,38 @@ def _frame_unit(unit, *, defaults=None):
             bound.append(param)
         params = tuple(bound)
 
-    for op in unit.ops:
+    if indexed_args:
+        formals = {p.dest for p in params if type(p.dest) is Slot and p.dest.bank in ('ARG', 'ARGS')
+                   and len(p.dest.indices) == 1 and type(p.dest.indices[0]) is int
+                   and type(p.default) is (Literal if p.dest.bank == 'ARGS' else int)}
+        # Certify the entire back edge before using any loop-local fact. Even
+        # a write AFTER the last read could change the next iteration's index.
+        windows = {}
+        loop = None
+        for i, op in enumerate(unit.ops):
+            v = op.value
+            if op.kind == 'for' and isinstance(v, Counted):
+                loop = None
+                if (v.counter.bank == 'LOCAL' and len(v.counter.indices) == 1 and type(v.counter.indices[0]) is int
+                        and type(v.start) is int and v.step == 1 and (limit := fixed_bound(v.limit)) is not None):
+                    loop = i, (v.counter, v.start, limit)
+            elif loop and op.kind == 'next':
+                windows.update(dict.fromkeys(range(loop[0] + 1, i), loop[1]))
+                loop = None
+            elif loop and (op.kind not in ('if', 'elseif', 'else', 'end', 'button', 'plain-format', 'format', 'line',
+                                           'text', 'newline', 'foreground', 'reset-foreground', 'store', 'text-store',
+                                           'string-store', 'throw', 'return', 'return-method', 'return-text-method')
+                           or isinstance(v, (Store, TextStore)) and v.dest.bank in ('LOCAL', 'ARG', 'ARGS')
+                           or any(isinstance(x, (Call, Method)) or isinstance(x, Expr) and x.op in ('++', '--')
+                                  or isinstance(x, Builtin) and x.name.startswith('dispatch.')
+                                  for x in _private_terms(v))):
+                loop = None
+    for i, op in enumerate(unit.ops):
         v = op.value
+        if indexed_args:
+            window = windows.get(i)
+            if op.kind == 'if' and window is None:
+                window = guarded_result(v)
         if op.kind in GRAPHICS and graphics_operands(op.kind, v)[1].endswith('m'):
             matrix = v[-1]
             key = canonical_key(matrix.bank) if type(matrix) is Slot else None
