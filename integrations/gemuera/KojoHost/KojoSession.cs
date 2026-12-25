@@ -86,12 +86,21 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         {
             ServiceResult denied = new(1, default, "CAPABILITY_DENIED");
             if (grant.Id != capability || session.Depth == 0 || args.Length < 3 ||
-                args[0] is not { Kind: 1, Scalar: >= 1 and <= 512 } || args[1] is not { Kind: 1, Scalar: >= 1 and <= 512 })
+                args[0] is not { Kind: 1, Scalar: >= 1 and <= 512 } || args[1] is not { Kind: 1, Scalar: >= 1 } ||
+                args[1].Scalar > grant.Limit)
                 return denied;
             long id = args[0].Scalar;
             int size = (int)args[1].Scalar;
             if (id <= 2 && (grant.Mode != 3 || id != kind)) return denied;
             long index = args[2].Scalar;
+            if (action == "offset")
+            {
+                if (args is not [_, _, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }] || index <= 0 || size % index != 0)
+                    return denied;
+                long row = args[3].Scalar, col = args[4].Scalar;
+                if (row < 0 || row >= size / index || col < 0 || col >= index) return new(2, default, "HOST_FAULT");
+                return new(0, Value.I64(row * index + col), "OK");
+            }
             // Endpoints include size; the head itself must denote a real cell.
             // Carry the two 10-bit endpoints and exact flag in a value, never
             // in mutable session scratch: evaluating the needle can re-enter.
@@ -103,7 +112,11 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 return new(0, Value.I64(index | (args[3].Scalar << 10) | (args[4].Scalar == 0 ? 0L : 1L << 20)), "OK");
             }
             bool search = action is "match" or "find" or "last";
-            if (search)
+            if (action is "bind" or "lend")
+            {
+                if (args is not [_, _, { Kind: 1 }, { Kind: 1 }] || grant.Permission != 2) return denied;
+            }
+            else if (search)
             {
                 if (args.Length != 4 || args[2].Kind != 1 || args[3].Kind != kind ||
                     index < 0 || index >= (1L << 21) || (index & 1023) > size || ((index >> 10) & 1023) > size)
@@ -143,7 +156,19 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 if (!session.statics.TryGetValue(entry, out var owned)) session.statics.Add(entry, owned = new());
                 banks = owned;
             }
+            if (action == "bind")
+            {
+                // A weak activation key owns the alias, never a static table or a
+                // return value. Forwarding reuses exactly the original array.
+                var parent = session.execution.BorrowOwner(capability, id);
+                var owner = parent.Mode == 2 ? session.dynamics.GetOrCreateValue(parent.Activation)
+                                             : session.statics[parent.Entry];
+                if (grant.Mode != 2 || !owner.TryGetValue(parent.Number, out var source) || source.Length != size ||
+                    !banks.TryAdd(id, source)) return denied;
+                return new(0, default, "OK");
+            }
             if (!banks.TryGetValue(id, out var cells)) banks.Add(id, cells = new Value[size]);
+            if (action == "lend" && cells.Length == size) return new(0, default, "OK");
             if (cells.Length != size) return denied;
             if (search) return Search(cells, index, args[3]);
             switch (action)

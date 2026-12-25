@@ -1539,9 +1539,11 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             // The endpoint never accepts a function name, address or owner.
             var parts = name.Split('.');
             if (parts.Length != 4 || parts[1] is not ("s" or "d") || parts[2] is not ("s" or "i") ||
-                b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 || b.Limit != 512) return false;
+                b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 || b.Limit is not (512 or 1000)) return false;
             int kind = parts[2] == "s" ? 2 : 1;
             if (parts[3] == "get") return b.Permission == 1 && sig.Result == kind && sig.Parameters is [1, 1, 1];
+            if (parts[3] == "offset") return b.Limit == 1000 && kind == 1 && b.Permission == 1 &&
+                sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1];
             if (parts[3] == "range")
                 return b.Permission == 1 && sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1, 1];
             if (parts[3] is "match" or "find" or "last")
@@ -1553,6 +1555,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return parts[3] switch
             {
                 "set" or "seed" => sig.Parameters is [1, 1, 1, var element] && element == kind,
+                "lend" => b.Limit == 1000 && sig.Parameters is [1, 1, 1, 1],
+                "bind" => b.Mode == 2 && b.Limit == 1000 && sig.Parameters is [1, 1, 1, 1],
                 "remove" => sig.Parameters is [1, 1, 1, 1],
                 "fill" => sig.Parameters is [1, 1, 1, 1, var fill] && fill == kind,
                 "split" => kind == 2 && sig.Parameters is [1, 1, 2, 2],
@@ -1613,8 +1617,16 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return sig.Result != 0 && MapResult(name, sig.Parameters.AsSpan()) == sig.Result;
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))
             return NativeTableSignature(name, sig.Parameters.AsSpan(), sig.Result);
+        if (b is { Mode: 4, Permission: 4 } && sig.Parameters.Length is >= 2 and <= 256 &&
+            name == "host.return." + sig.Parameters.Length.ToString(System.Globalization.CultureInfo.InvariantCulture))
+        {
+            foreach (var type in sig.Parameters) if (type != 1) return false;
+            return sig.Result == 1;
+        }
         if (b is { Mode: 4, Permission: 4 })
             return name switch {
+                "skip-display" => sig.Parameters is [1] && sig.Result == 0,
+                "host.pattern" => sig.Parameters is [2] && sig.Result == 0,
                 "host.gcreated" => sig.Parameters is [1] && sig.Result == 1,
                 "host.clock" => sig.Parameters.IsEmpty && sig.Result == 1,
                 "host.times" => sig.Parameters is [1, 2] && sig.Result == 1,
@@ -1633,6 +1645,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "set-font" or "tooltip-setfont" => sig.Parameters is [2],
                 "tooltip-delay" or "tooltip-setduration" or "tooltip-setfontsize" or "tooltip-custom"
                     or "tooltip-format" or "tooltip-img" => sig.Parameters is [1],
+                "format-c" or "format-lc" or "format-ck" or "format-lck" or "format-cd" or "format-lcd"
+                    or "reuse-line" or "custom-bar" => sig.Parameters is [2],
                 "print-rect.i" => sig.Parameters is [1],
                 "print-rect.iiii" => sig.Parameters is [1, 1, 1, 1],
                 "sprite-create.si" => sig.Parameters is [2, 1],

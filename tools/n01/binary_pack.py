@@ -13,7 +13,7 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import BitWrite, Span
-from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, _POOLS, button_layout, button_wire, checked_bit, lower_units
+from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
@@ -373,6 +373,9 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
             **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
+            **dict.fromkeys(_PRINT_EFFECTS, ((2,), 0, 6)),
+            'skip-display': ((1,), 0, 4), 'host.pattern': ((2,), 0, 4),
+            **{f'host.return.{n}': ((1,) * n, 1, 4) for n in range(2, 257)},
             'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6), 'literal-bar': ((2,), 0, 6),
             'print-rect.i': ((1,), 0, 6), 'print-rect.iiii': ((1, 1, 1, 1), 0, 6),
             'sprite-create.si': ((2, 1), 0, 6), 'sprite-create.siiiii': ((2, 1, 1, 1, 1, 1), 0, 6),
@@ -521,6 +524,20 @@ def read_requirements(ordered):
                     if op.kind.startswith('data-groups-d'):
                         used.add('style.default')
                     dest = op.value.dest if isinstance(op.value, DataGroups) else None
+                if isinstance(dest, Slot):
+                    if dest.bank in _WRITABLE:
+                        extra.add('write.' + dest.bank)
+                    if dest.bank + '.set' in FRAME_SERVICES:
+                        extra.add(dest.bank + '.set')
+            if not unit.author and op.kind in _PRINT_EFFECTS:
+                extra.add('ISSKIP')
+            if not unit.author and op.kind == 'return-values':
+                used.add(f'host.return.{len(op.value)}')
+            if not unit.author and op.kind == 'replace-result':
+                used.add('host.pattern')
+                extra.add('write.RESULTS')
+            if not unit.author and op.kind == 'string-data-groups' and isinstance(op.value, DataGroups):
+                dest = op.value.dest
                 if isinstance(dest, Slot):
                     if dest.bank in _WRITABLE:
                         extra.add('write.' + dest.bank)
@@ -729,7 +746,7 @@ def _inline_frame_borrows(unit, resolve):
         require(all(row.kind in ('if', 'elseif', 'else', 'end', 'store', 'return-method')
                     and row.routes is None and row.exact_target is None for row in unit.ops))
         vector = owned.get(canonical_key(call.args[0].bank))
-        require(vector and 1 < vector.size <= 512 and not vector.initial)
+        require(vector and 1 < vector.size <= 1000 and not vector.initial)
         if store:
             dest = op.value.dest
             require(type(dest) is Slot and dest.indices == (0,) and canonical_key(dest.bank) in owned
@@ -814,19 +831,105 @@ def _inline_frame_borrows(unit, resolve):
     return replace(unit, private=tuple(private), ops=tuple(out))
 
 
-def _frame_unit(unit, *, defaults=None, symbols=None):
+def _ref_layouts(units, defaults, names, scopes, books, events):
+    """Propagate exact owner extents down linked static edges, including reborrows.
+
+    No anchor, incompatible incoming shapes or a cycle without an owner is not
+    a layout. Ordinary graph linking still checks every edge and dependency.
+    """
+    from collections import defaultdict, deque
+    from .compiler import Private, PrivateMatrix, PrivateRef, PrivateText, SYSTEM, SYSTEM_NUMBER, EVENTS
+    from .symbols import canonical_key
+    from .terms import BorrowedIntVector, BorrowedTextVector, calls
+    targets = {}
+    for block, (_, u, cause) in enumerate(units, 1):
+        if (cause or u.author or names[u.name] != 1 or block in events or u.name in EVENTS or
+                u.name in SYSTEM or SYSTEM_NUMBER.fullmatch(u.name)):
+            continue
+        refs = {canonical_key(d.name): d for d in u.private if type(d) is PrivateRef}
+        if refs:
+            targets[u.name] = block, u, refs
+    shapes, forward = defaultdict(set), defaultdict(set)
+    for block, (_, u, cause) in enumerate(units, 1):
+        if cause or u.author:
+            continue
+        owned = {canonical_key(d.name): d for d in u.private}
+        for op in u.ops:
+            if op.routes is not None:
+                continue
+            for call in calls(op.value):
+                if call.name not in targets:
+                    continue
+                child, target, refs = targets[call.name]
+                if scopes[child] != scopes[block] or books[child] != books[block]:
+                    continue
+                for p, arg in zip(target.params, call.args):
+                    key = canonical_key(p.dest.bank)
+                    ref = refs.get(key)
+                    if not ref or type(arg) is not (BorrowedTextVector if ref.text else BorrowedIntVector):
+                        continue
+                    bank = canonical_key(arg.bank)
+                    source = owned.get(bank)
+                    if type(source) is PrivateRef:
+                        if (source.text, source.rank) == (ref.text, ref.rank):
+                            forward[block, bank].add((child, key))
+                        continue
+                    if bank in ('LOCAL', 'LOCALS') and ref.rank == 1 and ref.text == (bank == 'LOCALS'):
+                        shape = ((u.locals_size if ref.text else u.local_size) or defaults.get(bank),)
+                    elif type(source) is (PrivateMatrix if ref.rank == 2 else PrivateText if ref.text else Private) and not getattr(source, 'const', False):
+                        shape = (source.size, source.second) if ref.rank == 2 else (source.size,)
+                    else:
+                        continue
+                    if all(type(n) is int and n > 0 for n in shape) and shape[0] * (shape[1] if ref.rank == 2 else 1) <= 1000:
+                        shapes[child, key].add(shape)
+    queue = deque(shapes)
+    while queue:
+        src = queue.popleft()
+        for dest in forward.get(src, ()):
+            if not shapes[src] <= shapes[dest]:
+                shapes[dest].update(shapes[src])
+                queue.append(dest)
+    result = defaultdict(dict)
+    for (block, key), values in shapes.items():
+        if len(values) == 1:
+            result[block][key] = next(iter(values))
+    return result
+
+
+def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
     if defaults is None and not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
                                                 'split-text', 'remove-array', 'array-shift', 'array-sort') for op in unit.ops):
         return unit
-    from .compiler import Op, Private, PrivateMatrix, PrivateText, RowFill
+    from .compiler import Op, Private, PrivateMatrix, PrivateRef, PrivateText, RowFill
+    from .kojo_core import _FrameBorrow
     from .symbols import canonical_key
     from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
                         Expr, Fill, Index, Method, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
     declarations, persistent, seen = {}, [], set()
+    ref_positions = {}
+    loans = set()
+    if defaults is not None and not unit.author:
+        loans = {canonical_key(x.bank) for op in unit.ops for x in _private_terms(op.value)
+                 if isinstance(x, (BorrowedIntVector, BorrowedTextVector))}
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
     for d in unit.private:
         key = canonical_key(d.name)
+        if type(d) is PrivateRef:
+            shape = (ref_shapes or {}).get(key)
+            positions = [i for i, p in enumerate(unit.params, 1) if canonical_key(p.dest.bank) == key
+                         and p.default is None and p.dest.indices == (0,) and is_text(p.dest) == d.text]
+            if (unit.author or defaults is None or not shape or len(shape) != d.rank or len(positions) != 1
+                    or d.rank not in (1, 2) or d.text and d.rank != 1):
+                raise ValueError(f'SPEC_CONFLICT: unproved frame formal {d.name}')
+            ref_positions[key] = positions[0]
+            loans.add(key)
+            if d.rank == 2:
+                d = PrivateMatrix(d.name, shape[0], True, d.at, shape[1])
+            elif d.text:
+                d = PrivateText(d.name, shape[0], True, d.at, (), False)
+            else:
+                d = Private(d.name, shape[0], True, d.at)
         if (type(d) not in (Private, PrivateText, PrivateMatrix) or key in seen
                 or key in ('ARG', 'ARGS', 'LOCAL', 'LOCALS') or type(d.dynamic) is not bool):
             raise ValueError(f'SPEC_CONFLICT: unbound private declaration {d.name}')
@@ -860,15 +963,25 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
                           and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))
                       and v.args and isinstance(v.args[0], Slot)} if declarations else set()
         for number, (key, (d, shape, text)) in enumerate(declarations.items(), 3):
-            if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,) or key in needs_bank):
+            if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,) or key in needs_bank or key in loans):
                 hosted[key] = ('frame.' + ('d.' if d.dynamic else 's.') + ('s' if text else 'i'), number, shape)
     bound_names = declarations.keys() | hosted.keys()
 
     def host_cell(key, indices):
         bank, number, shape = hosted[key]
         size = shape[0] if len(shape) == 1 else shape[0] * shape[1]
-        if type(size) is not int or not 1 <= size <= 512 or number > 512 or len(indices) != len(shape):
+        if type(size) is not int or not 1 <= size <= 1000 or number > 512 or len(indices) != len(shape):
             raise ValueError(f'SPEC_CONFLICT: frame extent or rank {key}')
+        if len(shape) == 2 and any(type(axis) is not int for axis in indices):
+            axes = []
+            for axis, length in zip(indices, shape):
+                if type(axis) is int and 0 <= axis < length:
+                    axes.append(axis)
+                elif isinstance(axis, (str, Index)):
+                    axes.append(rewrite(Slot(axis, (0,)) if isinstance(axis, str) else axis.value))
+                else:
+                    raise ValueError(f'SPEC_CONFLICT: frame bounds {key}')
+            return Slot(bank, (number, size, Index(Builtin(bank + '.offset', (number, size, shape[1], *axes)))))
         offset = 0
         for axis, length in zip(indices, shape):
             if type(axis) is int:
@@ -891,7 +1004,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
         if (defaults is not None and not unit.author and isinstance(v, Slot) and v.bank in ('ARG', 'ARGS')
                 and len(v.indices) == 1 and isinstance(v.indices[0], (str, Index))):
             indexed_args = True
-        if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector)) and canonical_key(v.bank) in frame_names:
+        if (isinstance(v, BareSlot) and canonical_key(v.bank) in frame_names or
+                isinstance(v, (BorrowedIntVector, BorrowedTextVector)) and canonical_key(v.bank) not in hosted):
             raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
         if isinstance(v, Slot) and v.bank in high and v.bank not in hosted:
             if len(v.indices) != 1 or type(v.indices[0]) is not int or v.indices[0] < 0:
@@ -927,7 +1041,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
                 raise ValueError(f'SPEC_CONFLICT: local extent {name}')
         else:
             raise ValueError(f'SPEC_CONFLICT: no trusted vector layout {name}')
-        if type(size) is not int or not 1 <= size <= 512:
+        if type(size) is not int or not 1 <= size <= 1000:
             raise ValueError(f'SPEC_CONFLICT: unbounded frame vector {name}')
         cells = tuple(Slot(bank, (base + i,)) for i in range(size))
         if key in declarations:
@@ -939,7 +1053,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
                 or len(value.indices) != 3 or not all(type(i) is int for i in value.indices)):
             return False
         number, size, index = value.indices
-        return 0 <= index < size <= 512 and (value.bank, number, (size,)) in hosted.values()
+        return 0 <= index < size <= 1000 and (value.bank, number, (size,)) in hosted.values()
 
     def frame_axis(value):
         return (type(value) is int or isinstance(value, Slot) and value.bank in ('LOCAL', 'ARG')
@@ -962,7 +1076,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
                 start += i
             else:
                 # Bound expansion per access, not the declared size of fixed banks.
-                if axis is not None or n > 512 or not isinstance(i, (str, Index)):
+                if axis is not None or n > 1000 or not isinstance(i, (str, Index)):
                     raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
                 axis = rewrite(Slot(i, (0,)) if isinstance(i, str) else i.value)
                 # Larger balanced reads repeat the axis in every comparison.
@@ -1117,6 +1231,13 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
         split_view = canonical_key(split.dest)
 
     def rewrite(v):
+        if isinstance(v, (BorrowedIntVector, BorrowedTextVector)):
+            key = canonical_key(v.bank)
+            if key not in loans or key not in hosted or hosted[key][0].endswith('.s') != isinstance(v, BorrowedTextVector):
+                raise ValueError('SPEC_CONFLICT: frame loan type')
+            bank, number, shape = hosted[key]
+            size = host_cell(key, (0,) * len(shape)).indices[1]
+            return _FrameBorrow(number, size, shape[1] if len(shape) == 2 else 0, bank.endswith('.s'))
         if isinstance(v, Expr) and v.op in ('++', '--'):
             cell, = v.args
             key = canonical_key(cell.bank)
@@ -1293,8 +1414,18 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
             return items if type(v) is tuple else v
         return v
 
-    params = rewrite(unit.params)
-    if (any(not isinstance(p.dest, Slot) or p.default is None for p in params)
+    params = []
+    for p in unit.params:
+        if canonical_key(p.dest.bank) in ref_positions:
+            # Reserve the signature position, but never copy an element or a
+            # runtime handle into the local. The entry bind owns the alias.
+            p = p._replace(dest=Slot('LOCAL', (high['LOCAL'],)))
+            high['LOCAL'] += 1
+        else:
+            p = rewrite(p)
+        params.append(p)
+    params = tuple(params)
+    if (any(not isinstance(p.dest, Slot) or p.default is None and i not in ref_positions.values() for i, p in enumerate(params, 1))
             or len({p.dest for p in params}) != len(params)):
         raise ValueError('SPEC_CONFLICT: non-value private parameter')
     ops = []
@@ -1519,6 +1650,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
             continue
         if isinstance(v, SplitText) and canonical_key(v.dest) in frame_names:
             cells = vector(v.dest)
+            if len(cells) > 512 and type(v.delimiter) is not Literal:
+                # Large read-only views above have a non-escaping proof. A mutable
+                # destination still needs a statically nonempty separator.
+                raise ValueError('SPEC_CONFLICT: frame extent with unproved split delimiter')
             if (not is_text(cells[0]) or not is_text(v.text) or type(v.delimiter) is not Literal
                     or not v.delimiter.text):
                 raise ValueError('SPEC_CONFLICT: frame split type or delimiter')
@@ -1634,6 +1769,17 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
         at = ops[0].at
         ops[:0] = [Op('string-store', TextStore(cell, Literal(x)), at) if type(x) is str
                    else Op('store', Store(cell, x), at) for cell, x in initial.items()]
+    if loans:
+        declarations_ops = []
+        for key in sorted(loans):
+            if key not in hosted or not ops:
+                raise ValueError('SPEC_CONFLICT: no loan owner')
+            bank, number, shape = hosted[key]
+            size = host_cell(key, (0,) * len(shape)).indices[1]
+            position = ref_positions.get(key, 0)
+            declarations_ops.append(Op(bank + ('.bind' if position else '.lend'),
+                                       (number, size, shape[1] if len(shape) == 2 else 0, position), ops[0].at))
+        ops[:0] = declarations_ops
     return replace(unit, params=params, ops=tuple(ops), private=tuple(persistent))
 
 
@@ -1658,29 +1804,57 @@ def _suspending(programs):
 def _closed_unit(unit, targets, ordered):
     # A bound, absent, literal TRY with no argument evaluation falls through.
     # Keep a real control edge and its source even if this is the only statement.
-    from .compiler import Op
-    from .terms import FormCall
+    from .compiler import Op, RESTART_WORDS
+    from .terms import BorrowedIntVector, BorrowedTextVector, FormCall
     ops, catches = [], []
-    for op in unit.ops:
+    # Forward destinations are zero-based source op indices. Pin them before
+    # expanding any site. RESTART enters after frame setup, not at the Call.
+    points = {}
+    if ordered and not unit.author:
+        for i, row in enumerate(unit.ops):
+            if row.kind == 'forward':
+                if type(row.value) is not int or not i < row.value < len(unit.ops):
+                    raise ValueError('SPEC_CONFLICT: invalid forward target')
+                points[row.value] = f':source:{row.value}'
+            elif row.kind in RESTART_WORDS:
+                points[0] = ':source:0'
+    for index, op in enumerate(unit.ops):
+        if index in points:
+            ops.append(Op('local-point', points[index], op.at))
+        if ordered and not unit.author and (op.kind == 'forward' or op.kind in RESTART_WORDS):
+            ops.append(Op('local-edge', points[op.value if op.kind == 'forward' else 0], op.at))
+            continue
+        if ordered and not unit.author and op.kind == 'local-anchor':
+            ops.append(op._replace(kind='local-point'))
+            continue
+        optional = op.kind in ('try-form-args', 'try-catch-form-args')
         jump = op.kind in ('try-catch-jump-form', 'try-catch-jump-form-args')
         if jump or op.kind in ('try-catch-form', 'try-catch-form-args'):
-            catches.append(jump)
-        if ordered and (jump or op.kind == 'call-form-args' and op.routes):
+            catches.append(jump or optional)
+        if ordered and (jump or optional or op.kind == 'call-form-args' and op.routes):
             if op.routes is None or unit.author:
                 raise ValueError('SPEC_CONFLICT: unlinked procedure form')
             form, args = op.value if isinstance(op.value, FormCall) else (op.value, ())
+            if optional and any(isinstance(a, (BorrowedIntVector, BorrowedTextVector)) for a in args):
+                raise ValueError('SPEC_CONFLICT: indirect frame borrow')
             # SELECT samples the full key before evaluating any actual. Only
             # the selected arm calls a statically re-resolved, typed target.
             ops.append(Op('select', Builtin('TOUPPER', (form,)), op.at, routes=op.routes))
             for name, steps in op.routes:
-                if steps is None and jump:
+                if steps is None and (jump or optional):
                     continue  # ConvertArg failed: same edge as a lookup miss
-                if steps is None or any(step not in ('default', 'drop', 'pass') for step in steps):
+                if (steps is None or any(step not in ('default', 'drop', 'pass', 'text') for step in steps)
+                        or not (optional or jump) and 'text' in steps):
                     raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
-                values = tuple(a for a, step in zip(args, steps) if step == 'pass') if jump else args
+                if (jump or optional) and (len(steps) < len(args) or 'default' in steps[:len(args)]):
+                    raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
+                values = (tuple(Builtin('TOSTR', (a,)) if step == 'text' else a
+                                for a, step in zip(args, steps) if step != 'drop') if jump or optional else args)
                 ops.append(Op('case', (Builtin('TOUPPER', (Literal(name),)),), op.at))
                 ops.append(Op('form-jump' if jump else 'call', Call(name, values), op.at))
-            if not jump:
+            if optional and op.kind == 'try-form-args':
+                ops.append(Op('end-select', None, op.at))
+            elif not jump and not optional:
                 ops.extend((Op('default', None, op.at), Op('host.call_missing', None, op.at),
                             Op('end-select', None, op.at)))
         elif ordered and op.kind == 'catch' and catches and catches[-1]:
@@ -2096,7 +2270,7 @@ def native_policy(names):
             raise ValueError('PACK_CAPABILITY: invalid whole-bank grant ' + name)
         grants.append(Binding(len(grants)+1, 'effect', name, *shape))
     for name in sorted(names & FRAME_SERVICES.keys()):
-        grants.append(Binding(len(grants)+1, 'effect', name, *FRAME_SERVICES[name], limit=512))
+        grants.append(Binding(len(grants)+1, 'effect', name, *FRAME_SERVICES[name], limit=1000))
     if len(names) != len(grants):
         raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
     return tuple(grants), tuple(sites)
@@ -2519,6 +2693,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     denied = Counter()
     writes = set()
     host_bound = set()
+    table = getattr(inventory, 'symbols', None)
+    ref_layouts = (_ref_layouts(inventory.units, table.sum_sizes, names, scope_by_block, books, event_routes)
+                   if inventory.linked and getattr(table, 'game', False) and table.native else {})
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         book = books[block]
         if not cause and u.adapted_return:
@@ -2539,20 +2716,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 defaults = (symbols.sum_sizes if inventory.linked and not u.author and getattr(src, 'kind', None) == 'erb'
                             and getattr(symbols, 'game', False) and symbols.native else None)
                 u = _closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked)
-                if defaults is not None and u.method and u.private and any(
-                        getattr(d, 'dynamic', False) and d.size > 1 for d in u.private):
-                    def resolve_leaf(name):
-                        if names[name] != 1 or name in EVENTS or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
-                            return None
-                        child = declarations[name]
-                        origin, leaf, rejected = inventory.units[child-1]
-                        if (rejected or child == block or child in event_routes or origin != src
-                                or scope_by_block[child] != scope_by_block[block] or books[child] != book
-                                or not _scope_declaration_ok(scope_by_block[child], name, child, names, scoped, EVENTS)):
-                            return None
-                        return leaf
-                    u = _inline_frame_borrows(u, resolve_leaf)
-                u = _frame_unit(u, defaults=defaults, symbols=symbols)
+                u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=ref_layouts.get(block))
                 if defaults is not None and not u.private:
                     host_bound.add(block)
             except (ValueError, RecursionError) as exc:
@@ -2562,7 +2726,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             continue
         params = tuple(TEXT if is_text(p.dest) else I64 for p in u.params)
         result = TEXT if u.returns == 'str' else I64 if u.method or any(
-            o.kind == 'return' for o in u.ops) else VOID
+            o.kind in ('return', 'return-values') for o in u.ops) else VOID
         signature = signatures.setdefault((params, result), len(signatures)+1)
         if book and book[0] is not None and book[1] and not u.method:
             # Full game only. Keep evaluation order; the literal axis has no
@@ -2670,6 +2834,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     if child not in targets:
                         raise ValueError(f'blocked dependency: {name}')
                     callee = targets[child]
+                    if any(p.default is None for p in callee.unit.params) and (
+                            names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
+                            or t.unit.author or child in event_routes or op.routes is not None or
+                            any(raw.at == op.at and raw.routes is not None for raw in inventory.units[t.block-1][1].ops)):
+                        raise ValueError('SPEC_CONFLICT: foreign or indirect frame borrow')
                     if (isinstance(call, Method) != bool(callee.unit.method) or
                             (call is op.value and op.exact_target and op.exact_target != callee.unit.source_name)):
                         raise ValueError(f'SPEC_CONFLICT: static target contract {name}')
@@ -2741,7 +2910,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             u = targets[p.block].unit
             eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
             loc = inventory.units[p.block-1][0].path, u.header.line
-            if (eligible and len(public_blocks[u.name]) == 1 and books[p.block] is None
+            if (eligible and all(p.default is not None for p in u.params) and len(public_blocks[u.name]) == 1 and books[p.block] is None
                     and public_actor_nos.get(loc) == PUBLIC
                     and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend')
                     and dispatch_name(u.source_name)):

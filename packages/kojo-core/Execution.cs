@@ -33,6 +33,20 @@ public sealed class Execution : IKojoExecution
             "CAPABILITY_DENIED");
         return (Current.Entry, Current.Activation);
     }
+    // Resolve only a verified formal on the current static Call. The caller
+    // stays parked on that edge until this frame returns or unwinds.
+    public (NodeRef Entry, object Activation, byte Mode, long Number) BorrowOwner(uint capability, long formal)
+    {
+        FrameOwner(capability);
+        if (frames.Count < 2 || Current.Dispatched || !program.Loans.TryGetValue(Current.Entry, out var layout) ||
+            !layout.TryGetValue(formal, out var bank) || bank.Position == 0 ||
+            program.Nodes[frames[^2].Cursor] is not Call edge || edge.Target != Current.Entry ||
+            edge.Args[bank.Position - 1] is not Literal selector)
+            throw new CoreException("CAPABILITY_DENIED");
+        var parent = frames[^2];
+        long number = selector.Value.Scalar;
+        return (parent.Entry, parent.Activation, program.Loans[parent.Entry][number].Mode, number);
+    }
     public DataRef EffectSource(uint capability)
     {
         FrameOwner(capability);
@@ -326,6 +340,10 @@ public sealed class Execution : IKojoExecution
                 case Call call:
                     Require(Depth < 64, "CORE_STACK_LIMIT");
                     var args = Arguments(call.Args);
+                    // Bank selectors are edge metadata, not values visible to script locals.
+                    if (program.Loans.TryGetValue(call.Target, out var layout))
+                        foreach (var bank in layout.Values)
+                            if (bank.Position != 0) args[bank.Position - 1] = Value.I64(0);
                     frames.Add(Frame.Create(program, call.Target, args, call.Next, call.Destination));
                     break;
                 case Return r:

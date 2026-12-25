@@ -1206,7 +1206,8 @@ def _procedure_borrows(owner, target, call, refs, symbols=None, *, static_try=Fa
     args = tuple(fixed.get(i, arg) for i, arg in enumerate(call.args))
     Call(call.name, args).values_for(target.params)
     declarations = {d.name: d for d in owner.private}
-    bare = {0} if isinstance(call.args, BareFirst) else getattr(call.args, 'bare', ())
+    bare = ({0} if isinstance(call.args, BareFirst) else {0, 1} if isinstance(call.args, BareTextPair)
+            else getattr(call.args, 'bare', ()))
     for i, (param, actual) in enumerate(zip(target.params, args)):
         ref = refs.get(param.dest.bank)
         if ref is None:
@@ -1505,7 +1506,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # edges are still rejected by ordinary linking below.
     # Recount the two borrows against the same package declarations as lower().
     ordered_refs = {(p, i): {d.name: d for d in files[p][i].private if isinstance(d, PrivateRef)}
-                    for p, i in ref_targets if engine_order and files[p][i].returns != 'str' and not files[p][i].issues}
+                    for p, i in ref_targets if engine_order and not files[p][i].issues
+                    and (files[p][i].returns != 'str' or writer_symbols and writer_symbols.game and not files[p][i].author)}
     writers = {(p, i): _writer_extent(u.ops, u.params, symbols=writer_symbols) for p, i in ref_targets
                if not engine_order and not (u := files[p][i]).method and not u.issues}
     mixed = [files[p][i] for p, i in ref_targets if files[p][i].returns == 'int' and not files[p][i].issues]
@@ -2191,7 +2193,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                 if (not package or package.opaque
                                         or not target.method and (call is not op.value or unit.method
                                             or not try_writer and (op.kind != 'call' or op.exact_target is not None))
-                                        or target.method and (package.labels.get(call.name) != 1 or type(call) is not Method)):
+                                        or target.method and (package.labels.get(call.name) != 1
+                                            or type(call) is not (TextMethod if target.returns == 'str' else Method))):
                                     raise Invalid('ref-argument')
                                 refs = ordered_refs[dest, index]
                                 fixed = _procedure_borrows(unit, target, call, refs, writer_symbols, static_try=try_writer)

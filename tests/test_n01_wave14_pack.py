@@ -1630,3 +1630,158 @@ class Stage9Wave3Tests(unittest.TestCase):
     def test_oversize_mutable_split_not_virtualized(self):
         with self.assertRaisesRegex(ValueError, 'frame extent'):
             self.split_method(b'Parts:0 \'= "changed"\nRETURNF Parts:0\n')
+
+
+class Stage10Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+    linked_borrow = Stage9Wave3Tests.linked_borrow
+
+    def layout(self, units):
+        from collections import Counter
+        from tools.n01.binary_pack import _frame_unit, _ref_layouts, read_requirements
+        from tools.n01.kojo_core import lower_units
+
+        scope = dict.fromkeys(range(1, len(units)+1))
+        shapes = _ref_layouts([(None, u, None) for u in units], self.defaults,
+                              Counter(u.name for u in units), scope, scope, {})
+        bound = [_frame_unit(u, defaults=self.defaults, ref_shapes=shapes.get(i))
+                 for i, u in enumerate(units, 1)]
+        grants = read_requirements(enumerate(bound, 1))
+        return lower_units(bound, bindings=grants), grants
+
+    def test_writer_and_reader_are_real_calls_not_pure_expressions(self):
+        owner, leaves = self.linked_borrow()
+        programs, grants = self.layout((owner, *leaves.values()))
+        calls = [n.value for n in programs[0].nodes if n.tag == 7]
+        self.assertEqual({c.target.block for c in calls}, {2, 3})
+        self.assertEqual([(c.args[0].tag, c.args[0].value) for c in calls], [(1, 3), (1, 3)])
+        for p in programs[1:]:
+            first = p.nodes[0]
+            self.assertEqual(first.entry.flags, 1)
+            cap = grants[first.value.capability-1]
+            self.assertEqual((cap.name, cap.mode), ('frame.d.i.bind', 2))
+            self.assertEqual(tuple(a.value for a in first.value.args), (3, 300, 0, 1))
+
+    def test_matrix_reborrow_and_forged_selector(self):
+        from hashlib import sha256
+        from tools.n01.binary_pack import encode_programs
+        from tools.n01.binary_verify import verify_package
+
+        body = ('#DIM MATRIX, 5, 5\nCALL Blend(MATRIX)\nRETURN MATRIX:1:2\n'
+                '@Blend(Colors)\n#DIM REF Colors, 0, 0\nCALL CopyColors(Colors)\nRETURN\n'
+                '@CopyColors(Buffer)\n#DIM REF Buffer, 0, 0\nBuffer:1:2 = 73\nRETURN\n')
+        units = ProcedureBorrowTests.build(self, body).files['test.erb']
+        self.assertFalse([u.issues for u in units if u.issues])
+        programs, grants = self.layout(units)
+        digest = sha256(('@SYSTEM_TITLE\n' + body).encode()).hexdigest()
+        origins = {p.block: {at: [('test.erb', digest, at)] for n in p.nodes for at in n.sources}
+                   for p in programs}
+        verify_package(encode_programs(programs, origins, grants=grants), native=True, tables=())
+        self.assertEqual([tuple(a.value for a in p.nodes[0].value.args) for p in programs],
+                         [(3, 25, 5, 0), (3, 25, 5, 1), (3, 25, 5, 1)])
+        for p, action in ((programs[0], 'frame.s.i.get'), (programs[2], 'frame.d.i.set')):
+            cell, = [n.value for n in p.nodes if n.tag == 5 and n.value.capability
+                     and grants[n.value.capability-1].name == action]
+            self.assertEqual(tuple(a.value for a in cell.args[:3]), (3, 25, 7))
+        middle = programs[1]
+        nodes = list(middle.nodes)
+        index, = [i for i, n in enumerate(nodes) if n.tag == 7]
+        call = nodes[index].value
+        nodes[index] = replace(nodes[index], value=call._replace(args=(replace(call.args[0], value=4),)))
+        forged = (programs[0], replace(middle, nodes=tuple(nodes)), programs[2])
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY: frame borrow'):
+            verify_package(encode_programs(forged, origins, grants=grants), native=True, tables=())
+
+    def test_unanchored_ref_has_no_default_capacity(self):
+        from tools.n01.binary_pack import _frame_unit
+
+        _, leaves = self.linked_borrow()
+        with self.assertRaisesRegex(ValueError, 'unproved frame formal'):
+            _frame_unit(leaves['fillrow'], defaults=self.defaults)
+
+    def test_thousand_is_capacity_not_last_index(self):
+        from tools.n01.binary_pack import _frame_unit
+        from tools.n01.terms import Slot, Store
+
+        unit, _ = self.source(b'#DIM DYNAMIC Bucket, 1000\nBucket:999 = 73')
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        grant, write = next((g, e) for g, e in effects if g.name == 'frame.d.i.set')
+        self.assertEqual((grant.limit, tuple(a.value for a in write.args)), (1000, (3, 1000, 999, 73)))
+        op = unit.ops[0]
+        bad = op._replace(value=Store(Slot(unit.private[0].name, (1000,)), 73))
+        with self.assertRaisesRegex(ValueError, 'frame bounds'):
+            _frame_unit(replace(unit, ops=(bad, *unit.ops[1:])), defaults=self.defaults)
+        with self.assertRaisesRegex(ValueError, 'frame extent'):
+            _frame_unit(replace(unit, private=(unit.private[0]._replace(size=1001),)), defaults=self.defaults)
+
+    def test_skip_precedes_column_reuse_and_bar_operands(self):
+        unit, _ = self.source(b'SKIPDISP 1\nPRINTFORMLC {LOCAL}\nREUSELASTLINE {LOCAL}\nDRAWLINEFORM -')
+        self.assertFalse(unit.issues, unit.issues)
+        p, grants, effects = self.compile_frame(unit)
+        self.assertEqual(p.nodes[0].value.args[0].value, 1)
+        self.assertEqual(grants[p.nodes[0].value.capability-1].name, 'skip-display')
+        guards = [n.value for n in p.nodes if n.tag == 2]
+        self.assertEqual(len(guards), 3)
+        for guard, name in zip(guards, ('format-lc', 'reuse-line', 'custom-bar')):
+            test, skipped = guard.arms[0]
+            self.assertEqual(grants[test.args[0].value-1].name, 'ISSKIP')
+            effect, = [e for g, e in effects if g.name == name]
+            self.assertEqual(effect.next, skipped)
+            if name != 'custom-bar':
+                read = p.node(guard.otherwise.node).value
+                self.assertEqual(grants[read.capability-1].name, 'frame.s.i.get')
+
+    def test_strdata_groups_draw_without_print_skip(self):
+        unit, _ = self.source(b'STRDATA RESULTS:0\nDATALIST\nDATA first\nDATA second\nENDLIST\n'
+                              b'DATAFORM {LOCAL}\nENDDATA')
+        self.assertFalse(unit.issues, unit.issues)
+        p, grants, _ = self.compile_frame(unit)
+        self.assertEqual(p.nodes[0].tag, 3)
+        first, second = [p.node(ref.node).value for _, ref in p.nodes[0].value.groups]
+        self.assertEqual(grants[first.capability-1].name, 'write.RESULTS')
+        self.assertEqual(grants[second.capability-1].name, 'frame.s.i.get')
+        self.assertNotIn('ISSKIP', {b.name for b in grants})
+
+    def test_return_samples_result_before_single_batch_write(self):
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.terms import Slot
+
+        at = Span(2, 8, 30)
+        u = Unit('batchreturn', at, (Op('return-values', (73, Slot('RESULT', (0,))), at),), ())
+        p, grants, effects = self.compile_frame(u)
+        (grant, write), = effects
+        self.assertEqual(grant.name, 'host.return.2')
+        self.assertEqual(grants[write.args[1].value-1].name, 'RESULT')
+        self.assertEqual(p.node(write.next.node).value.value.value, write.destination)
+
+    def test_restart_skips_dynamic_initializer(self):
+        from tools.n01.binary_pack import _closed_unit
+        from tools.n01.compiler import Op, Private, Span, Unit
+        from tools.n01.terms import Slot
+
+        at = Span(3, 30, 36)
+        ops = (Op('if', Slot('Cells', (1,)), at), Op('restart-procedure', None, at),
+               Op('end', None, at), Op('return', 0, at))
+        u = Unit('restartrow', at, ops, (), private=(Private('Cells', 2, True, at, (7,)),))
+        p, grants, _ = self.compile_frame(_closed_unit(u, {}, True))
+        seed = p.nodes[0].value
+        self.assertEqual(grants[seed.capability-1].name, 'frame.d.i.seed')
+        edge, = [n.value for n in p.nodes if n.tag == 2 and not n.value.arms]
+        self.assertEqual(edge.otherwise, seed.next)
+
+    def test_try_failure_does_not_sample_actual(self):
+        from tools.n01.binary_pack import _closed_unit
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.terms import FormCall, Format, Slot
+
+        at = Span(2, 8, 28)
+        form = FormCall(Format(('missing',)), (Slot('LOCAL', (0,)),))
+        ops = (Op('try-form-args', form, at, routes=(('missing', None),)), Op('return', 1, at))
+        linked = _closed_unit(Unit('probe', at, ops, ()), {'missing': 1}, True)
+        p, _, effects = self.compile_frame(linked)
+        self.assertEqual([n.tag for n in p.nodes], [5, 6])
+        self.assertFalse(effects)
+        self.assertEqual(linked.ops[0].routes, (('missing', None),))

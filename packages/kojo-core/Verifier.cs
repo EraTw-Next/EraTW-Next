@@ -13,6 +13,11 @@ public sealed class CoreProgram
     private readonly Dictionary<uint, Binding> bindings = [];
     private readonly HashSet<NodeRef> roots = [];
     private readonly Dictionary<uint, string> frameServices = [];
+    // Only contiguous entry declarations establish lendable storage. A Call's
+    // literal selector is checked against its own entry, never an ancestor ID.
+    internal readonly record struct Bank(byte Mode, byte Kind, long Size, long Columns, int Position);
+    internal readonly Dictionary<NodeRef, Dictionary<long, Bank>> Loans = [];
+    private readonly Dictionary<NodeRef, NodeRef> loanCalls = [];
     internal readonly HashSet<NodeRef> HostFrames = [];
     internal readonly HashSet<NodeRef> DynamicFrames = [];
     private readonly HashSet<(NodeRef Entry, NodeRef Cursor)> reachable = [];
@@ -90,8 +95,8 @@ public sealed class CoreProgram
             var name = bindingName?.Invoke(b);
             if (name != null && name.StartsWith("frame.", StringComparison.Ordinal))
             {
-                Check(b is { Scope: 1, Owner: 0, Limit: 512, Mode: 2 or 3 } &&
-                      b.Permission == (name.Split('.')[^1] is "get" or "range" or "match" or "find" or "last" ? 1 : 2));
+                Check(b is { Scope: 1, Owner: 0, Limit: 512 or 1000, Mode: 2 or 3 } &&
+                      b.Permission == (name.Split('.')[^1] is "get" or "offset" or "range" or "match" or "find" or "last" ? 1 : 2));
                 frameServices.Add(b.Id, name);
             }
             var op = name switch
@@ -141,6 +146,17 @@ public sealed class CoreProgram
         foreach (var (key, n) in Nodes)
             if (n.Entry != null || roots.Contains(key)) VerifyBody(key, n.Entry, covered);
         Check(Nodes.Count > 0 && covered.Count == Nodes.Count);
+        foreach (var (site, caller) in loanCalls)
+        {
+            var call = (Call)Nodes[site];
+            foreach (var formal in Loans[call.Target].Values)
+            {
+                if (formal.Position == 0) continue;
+                Check(call.Args[formal.Position - 1] is Literal { Value.Kind: 1 } selector &&
+                      Loans.TryGetValue(caller, out var owned) && owned.TryGetValue(selector.Value.Scalar, out var source) &&
+                      (source.Kind, source.Size, source.Columns) == (formal.Kind, formal.Size, formal.Columns));
+            }
+        }
     }
 
     internal bool IsRoot(NodeRef key) => roots.Contains(key);
@@ -289,6 +305,7 @@ public sealed class CoreProgram
                     default: throw new CoreException("PACK_DECODE");
                 }
         }
+        NodeRef declaration = root;
         Edge(root);
         while (work.TryPop(out var key))
         {
@@ -347,12 +364,39 @@ public sealed class CoreProgram
                         var parts = service.Split('.');
                         Check(parts.Length == 4 && parts[2] is "s" or "i");
                         byte kind = parts[2] == "s" ? (byte)2 : (byte)1;
-                        Check(number is >= 1 and <= 512 && size is >= 1 and <= 512 &&
+                        Check(number is >= 1 and <= 512 && size >= 1 && size <= binding.Limit &&
                               (number > 2 || binding.Mode == 3 && number == kind));
                         banks ??= [];
                         var shape = (binding.Mode, kind, size);
                         Check(banks.TryAdd(number, shape) || banks[number] == shape);
-                        if (parts[3] == "range")
+                        if (parts[3] is "lend" or "bind")
+                        {
+                            Check(key == declaration && binding.Limit == 1000 && a.Destination == 0 &&
+                                  Service(a.Capability) is { Parameters: [1, 1, 1, 1], Result: 0 } &&
+                                  a.Args is [_, _, Literal, Literal]);
+                            long columns = ((Literal)a.Args[2]).Value.Scalar;
+                            long position = ((Literal)a.Args[3]).Value.Scalar;
+                            Check(columns == 0 || kind == 1 && columns > 0 && size % columns == 0);
+                            if (!Loans.TryGetValue(root, out var owned)) Loans.Add(root, owned = []);
+                            if (parts[3] == "bind")
+                            {
+                                var parameters = signatures[entry.SignatureId].Parameters;
+                                Check(!roots.Contains(root) && !dispatchRoots.Contains(root) && binding.Mode == 2 &&
+                                      number > 2 && position > 0 && position <= parameters.Length &&
+                                      parameters[(int)position - 1] == 1 && owned.Values.All(x => x.Position != position));
+                            }
+                            else Check(position == 0);
+                            Check(owned.TryAdd(number, new(binding.Mode, kind, size, columns, (int)position)));
+                            declaration = a.Next;
+                        }
+                        else if (parts[3] == "offset")
+                        {
+                            Check(kind == 1 && a.Args is [_, _, Literal width, _, _] &&
+                                  width.Value.Scalar > 0 && size % width.Value.Scalar == 0 &&
+                                  (!Loans.TryGetValue(root, out var declared) || !declared.TryGetValue(number, out var bank) ||
+                                   bank.Columns == width.Value.Scalar));
+                        }
+                        else if (parts[3] == "range")
                         {
                             Check(a.Args.Length == 6);
                             for (int j = 2; j <= 3; ++j)
@@ -392,7 +436,10 @@ public sealed class CoreProgram
                     result ??= type;
                     Check(type == result); break;
                 case Call { Tag: 7 } c:
-                    Invoke(Target(c.Target, pure), c.Args, c.Destination); Edge(c.Next); break;
+                    Invoke(Target(c.Target, pure), c.Args, c.Destination);
+                    if (Nodes[c.Target] is Effect first && frameServices.TryGetValue(first.Capability, out var firstService)
+                        && firstService.Split('.')[^1] is "bind" or "lend") loanCalls.Add(key, root);
+                    Edge(c.Next); break;
                 default: throw new CoreException("PACK_DECODE");
             }
         }

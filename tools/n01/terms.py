@@ -2095,7 +2095,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                                 pos += 1
                             if ordered and builtin == 'FINDELEMENT' and not actual and type(arg) is BareTextSlot:
                                 arg = SharedTextSlot(*arg)
-                            if (ordered and not pure and token.casefold() not in symbols.text_methods
+                            if (ordered and not pure and (symbols.game or token.casefold() not in symbols.text_methods)
                                     and isinstance(arg, Slot) and pos == start + 1 and NAME.fullmatch(tokens[start])):
                                 bare_positions.add(len(actual))
                                 if type(arg) is BareTextSlot:

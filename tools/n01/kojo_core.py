@@ -227,10 +227,25 @@ _METHOD_OPS = {'store', 'text-store', 'string-store', 'append-text', 'call-metho
                'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break', 'for', 'next'}
 # Static/dynamic storage is never a pure expression. The host supplies the
 # entry or activation; the two leading literals are varId and extent only.
+@dataclass(frozen=True)
+class _FrameBorrow:
+    # Compiler evidence only. The wire Call selects a declared bank in its own
+    # frame; no runtime value is a handle, and expressions cannot consume this.
+    number: int
+    size: int
+    columns: int
+    text: bool
+
+
 FRAME_SERVICES = {}
 for _life, _mode in (('s', 3), ('d', 2)):
     for _suffix, _kind in (('i', I64), ('s', TEXT)):
         _bank = f'frame.{_life}.{_suffix}.'
+        FRAME_SERVICES[_bank + 'lend'] = ((I64,) * 4, VOID, _mode, 2)
+        if _mode == 2:
+            FRAME_SERVICES[_bank + 'bind'] = ((I64,) * 4, VOID, _mode, 2)
+        if _kind == I64:
+            FRAME_SERVICES[_bank + 'offset'] = ((I64,) * 5, I64, _mode, 1)
         FRAME_SERVICES[_bank + 'get'] = ((I64, I64, I64), _kind, _mode, 1)
         FRAME_SERVICES[_bank + 'range'] = ((I64,) * 6, I64, _mode, 1)
         for _action in ('match', 'find', 'last'):
@@ -407,7 +422,7 @@ class _Body:
     def frame_service(self, name, args, result=VOID):
         b = self.grants.get(('effect', name))
         if (self.pure or b is None or (b.parameters, b.result, b.mode, b.permission) != FRAME_SERVICES.get(name)
-                or (b.scope, b.owner, b.limit) != (1, 0, 512) or b.result != result
+                or (b.scope, b.owner) != (1, 0) or b.limit not in (512, 1000) or b.result != result
                 or tuple(a.type for a in args) != b.parameters):
             raise CoreLoweringError(name, 'CAPABILITY_DENIED')
         return b.id
@@ -456,6 +471,14 @@ class _Body:
         args = []
         for i, param in enumerate(target.unit.params):
             actual = call.args[i] if i < len(call.args) else None
+            if param.default is None:
+                _check(isinstance(actual, _FrameBorrow) and not self.pure and not target.pure,
+                       'unproved static frame actual')
+                suffix = 'frame.d.' + ('s' if actual.text else 'i') + '.bind'
+                _check(any(o.kind == suffix and o.value[1:] == (actual.size, actual.columns, i+1)
+                           for o in target.unit.ops), 'frame argument layout')
+                args.append(self.expr(actual.number))
+                continue
             arg = self.expr(param.default if actual is None else actual)
             args.append(_integer(arg) if target.parameters[i] == I64 else arg)
         _check(tuple(a.type for a in args) == target.parameters, 'call signature')
@@ -558,7 +581,7 @@ class _Body:
             return CoreExpr(7, self.host('pure', value.name, (), I64), (), I64)
         if isinstance(value, Builtin):
             if value.name in FRAME_SERVICES and value.name.endswith((
-                    '.postinc', '.postdec', '.range', '.match', '.find', '.last')):
+                    '.postinc', '.postdec', '.range', '.match', '.find', '.last', '.offset')):
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall
@@ -671,6 +694,8 @@ _DISPATCH = {'try-form', 'try-catch-form', 'call-form'}
 _NF = {'timed-int-nofocus': 3, 'timed-text-nofocus': 4}
 _MARKERS = {'catch', 'end-catch', 'else', 'end', 'default', 'end-select', 'do', 'local-label', 'local-point'}
 _LABELS = {'local-label', 'local-point'}
+_PRINT_EFFECTS = {'format-c', 'format-lc', 'format-ck', 'format-lck', 'format-cd', 'format-lcd',
+                  'reuse-line', 'custom-bar'}
 _PAUSE = {'pause-line', 'default-pause-line', 'print-string-wait'}
 _OUTPUT = {'text', 'format', 'print-string', 'print-string-line', 'print-string-wait', 'line', 'sif-line', 'newline',
            'default-text', 'default-line', 'pause-line', 'default-pause-line'}
@@ -962,7 +987,10 @@ def _compile(target, targets, grants, *, title_load=False):
     body = _Body(targets, grants, unit)
     body.pure = target.pure
     for n, p in enumerate(unit.params, 1):
-        _check(p.default is not None and body.local(p.dest).value == n, 'non-value or duplicate parameter')
+        if p.default is None:
+            _check(not unit.author and not body.pure and any(o.kind in ('frame.d.i.bind', 'frame.d.s.bind')
+                   and o.value[3] == n for o in unit.ops), 'unbound frame parameter')
+        _check(body.local(p.dest).value == n, 'duplicate parameter')
     ops = unit.ops
     native_proc = not unit.author and not unit.method and unit.native_end is not None
     # Do not emit a structural RETURNF behind an unconditional edge. Resolve
@@ -999,6 +1027,14 @@ def _compile(target, targets, grants, *, title_load=False):
             _check(isinstance(op.value, BitWrite) and op.value.bits and isinstance(op.value.dest, Slot)
                    and not is_text(op.value.dest) and not body.pure, 'invalid bit write')
             count += sum(2 if checked_bit(bit) else 4 for bit in op.value.bits) - 1
+        if not unit.author and op.kind in _PRINT_EFFECTS | {'return-values'}:
+            count += 1
+        if not unit.author and op.kind == 'replace-result':
+            count += 3  # base, pattern, regex validation, then replacement + write
+        if not unit.author and op.kind == 'string-data-groups':
+            _check(isinstance(op.value, DataGroups) and op.value.groups and all(op.value.groups)
+                   and isinstance(op.value.dest, Slot) and is_text(op.value.dest), 'string data shape')
+            count += len(op.value.groups)
         if native_proc and op.kind == 'return':
             count += 1 if type(op.value) is int else 2  # write + optional evaluated temporary
         if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'form-jump', 'force-wait', 'wait-any-key', 'print-rect'):
@@ -1061,6 +1097,7 @@ def _compile(target, targets, grants, *, title_load=False):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
+                k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result') or
                 k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
@@ -1170,6 +1207,22 @@ def _compile(target, targets, grants, *, title_load=False):
                     emit(5, body.host_store(v.dest, body.axes(v.dest), rhs, after))
         elif k in ('store', 'string-store', 'text-store', 'character-update'):
             emit(5, body.store(v, ref(i+1), capture=capture, single_cell=k == 'character-update'))
+        elif k == 'return-values' and not unit.author:
+            _check(not unit.method and result == I64 and 2 <= len(v) <= 256, 'multi-return shape')
+            args = tuple(_integer(body.expr(a)) for a in v)
+            cap = body.service(f'host.return.{len(v)}', 4, args, I64)
+            body.types.append(I64)
+            emit(5, Effect(cap, args, len(body.types), NodeRef(block, number+1)))
+            emit(6, Return(I64, CoreExpr(5, len(body.types), (), I64)))
+        elif k == 'replace-result' and not unit.author:
+            _check(isinstance(v, Builtin) and v.name == 'REPLACE' and len(v.args) == 3, 'replacement shape')
+            base = capture(body.expr(v.args[0]))
+            pattern = capture(body.expr(v.args[1]))
+            cap = body.service('host.pattern', 4, (pattern,))
+            emit(5, Effect(cap, (pattern,), 0, NodeRef(block, number+3)))
+            args = (base, pattern, body.expr(v.args[2]))
+            value = CoreExpr(7, body.host('pure', pure_wire(v), args, TEXT), args, TEXT)
+            emit(5, body.host_store(Slot('RESULTS', (0,)), (_ZERO,), value, ref(i+1)))
         elif k in _RETURNS:
             expr = body.expr(None if k == 'fallthrough' else v)
             if result == I64:
@@ -1246,6 +1299,17 @@ def _compile(target, targets, grants, *, title_load=False):
             emit(1, Say(body.template(v), style, flags, NodeRef(block, number+1) if pause else ref(i+1)))
             if pause:
                 emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
+        elif k == 'string-data-groups' and not unit.author:
+            # STRDATA isn't a print instruction. Draw once, evaluate only that
+            # group's terms in source order, then bind the destination.
+            emit(3, Pool(i, tuple((j, NodeRef(block, number+j)) for j in range(1, len(v.groups)+1))))
+            for group in v.groups:
+                fragments = []
+                for line in group:
+                    if fragments:
+                        fragments.append('\n')
+                    fragments.append(line)
+                emit(5, body.store(TextStore(v.dest, Format(tuple(fragments))), ref(i+1)))
         elif k in _POOLS:
             wait = k.endswith('-wait')
             newline = wait or k.endswith('-line')
@@ -1357,7 +1421,7 @@ def _compile(target, targets, grants, *, title_load=False):
             args = tuple(map(body.expr, v[:3]))
             emit(5, Effect(body.frame_service(k, args, I64), args, body.local(v[3]).value, ref(i+1)))
         elif k in FRAME_SERVICES:
-            _check(k.endswith(('.seed', '.fill', '.split', '.remove')), 'invalid frame operation')
+            _check(k.endswith(('.seed', '.fill', '.split', '.remove', '.lend', '.bind')), 'invalid frame operation')
             args = tuple(_integer(body.expr(arg)) for arg in v)
             emit(5, Effect(body.frame_service(k, args), args, 0, ref(i+1)))
         elif k == 'throw':
@@ -1365,11 +1429,19 @@ def _compile(target, targets, grants, *, title_load=False):
             args = (body.expr(v),)
             emit(5, Effect(body.service('host.throw', 4, args), args, 0, ref(i+1)))
         elif k == 'host.split_count':
-            _check(len(v) == 4 and type(v[2]) is int and 1 <= v[2] <= 512 and isinstance(v[3], Slot)
+            _check(len(v) == 4 and type(v[2]) is int and 1 <= v[2] <= 1000 and isinstance(v[3], Slot)
                    and v[3].bank == 'LOCAL', 'split preflight')
             args = tuple(map(body.expr, v[:3]))
             _check(tuple(a.type for a in args) == (TEXT, TEXT, I64), 'split operands')
             emit(5, Effect(body.service(k, 4, args, I64), args, body.local(v[3]).value, ref(i+1)))
+        elif k == 'skip-display' and not unit.author:
+            args = (_integer(body.expr(v)),)
+            emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
+        elif k in _PRINT_EFFECTS and not unit.author:
+            skip = _condition(body.expr(Builtin('ISSKIP', ())))
+            emit(2, Branch(((skip, ref(i+1)),), NodeRef(block, number+1)))
+            args = (body.expr(v),)
+            emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k == 'print-rect':
             _check(not unit.author, 'native rect only')
             # SkipPrint is tested before any parameter (including RNG) runs.
@@ -1507,7 +1579,7 @@ def lower_units(units: Iterable[Unit], *, bindings=()) -> tuple[CoreProgram, ...
                and unit.name not in targets, f'incomplete/duplicate {unit.name}')
         params = tuple(TEXT if is_text(p.dest) else I64 for p in unit.params)
         result = TEXT if unit.returns == 'str' else I64 if unit.method or any(
-            o.kind == 'return' for o in unit.ops) else VOID
+            o.kind in ('return', 'return-values') for o in unit.ops) else VOID
         signature = signatures.setdefault((params, result), len(signatures) + 1)
         targets[unit.name] = _Target(unit, block, signature, params, result)
     _check(targets, 'empty core package')

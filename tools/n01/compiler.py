@@ -3590,7 +3590,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             for d in private if not isinstance(d, PrivateRef))
                     and all(bare and default is None for bank, _, default, bare in specs if bank in refs))
                 ordered_ref_method = (
-                    method is not None and returns == 'int' and symbols.native and symbols.engine_ordered
+                    method is not None and (returns == 'int' or returns == 'str' and symbols.game and not author)
+                    and symbols.native and symbols.engine_ordered
                     and len(private) >= 1 and 1 <= len(specs) <= ORDERED_ARITY
                     and all(d.name in placed for d in all_refs.values())
                     and all(isinstance(d, (Private, PrivateText, PrivateMatrix))
@@ -3612,7 +3613,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                              and (len(specs) == 1 or (specs[1][1] == 0 and specs[1][2] in (None, 0)
                                   and (specs[1][0] == 'ARG' or isinstance(declared.get(specs[1][0]), Private)))))
                 elif returns == 'str':
-                    valid = len(refs) == len(specs)
+                    valid = ordered_ref_method or len(refs) == len(specs)
                 elif returns == 'int':
                     # Existing mixed roles plus one read-only integer vector leaf.
                     leaf_ref = (method is not None and len(refs) == 1 and len(specs) == 1
@@ -4288,8 +4289,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 reject('method-fallthrough', method)
         if not errors and any(isinstance(d, PrivateRef) for d in private):
             ordered_writer = _ordered_writer_body(private, params, method, returns, symbols)
-            ordered_ref_method = (method is not None and returns == 'int'
-                                  and symbols.native and symbols.engine_ordered)
+            ordered_ref_method = (method is not None and symbols.native and symbols.engine_ordered
+                                  and (returns == 'int' or returns == 'str' and symbols.game and not author))
             if (not params or lengths and not ordered_writer and not ordered_ref_method or not (
                     ordered_writer or ordered_ref_method
                     or not method and returns is None and _writer_extent(ops, params, symbols=symbols)
@@ -4470,6 +4471,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             text_decl = key == '#DIMS'
             left, sep, initial = arg.partition('=') if symbols.native else (arg, '', '')
             left = left.strip(' \t')
+            if symbols.native and symbols.engine_ordered and not author:
+                left = re.sub(r'(?ai:^DYNAMIC[ \t]+(?=REF[ \t]))', '', left)
             ref = re.fullmatch(r'(?ai:REF)[ \t]+([^\W\d]\w*)(?P<dims>[ \t]*(?:,[ \t]*0?)*)', left)
             rank = ref_rank(ref.group('dims')) if ref is not None else None
             if rank == 1 and not symbols.engine_ordered and ref.group('dims').strip().endswith(','):

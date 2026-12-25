@@ -683,6 +683,35 @@ internal sealed partial class ErbLoader
                         return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.I64(query.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
                 }
+                case "skip-display" when args is [{ Kind: 1 }]:
+                {
+                    // Let E update skipPrint, userDefinedSkip and RESULT together.
+                    if (BinaryFence == null) return new(1, default, "CAPABILITY_DENIED");
+                    var instruction = new InstructionLine(BinaryFence.Position,
+                        GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("SKIPDISP"), null)
+                    {
+                        ParentLabelLine = BinaryFence.ParentLabelLine,
+                        Argument = new ExpressionArgument(new SingleTerm(args[0].Scalar))
+                    };
+                    GlobalStatic.Process.DoDebugNormalFunction(instruction, false);
+                    return new(0, default, "OK");
+                }
+                case "host.pattern" when args is [{ Kind: 2, Text: not null }]:
+                    try { EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[0].Text, false); }
+                    catch (ArgumentException) { return new(2, default, "HOST_FAULT"); }
+                    return new(0, default, "OK");
+                case string key when args.Length is >= 2 and <= 256 &&
+                        key == "host.return." + args.Length.ToString(CultureInfo.InvariantCulture):
+                {
+                    var values = new List<long>(args.Length);
+                    foreach (var item in args)
+                    {
+                        if (item.Kind != 1) return new(1, default, "CAPABILITY_DENIED");
+                        values.Add(item.Scalar);
+                    }
+                    vm.SetResultX(values);
+                    return new(0, EraTW.Next.KojoCore.Value.I64(vm.RESULT), "OK");
+                }
                 case "host.throw" when args is [{ Kind: 2, Text: not null }]:
                 {
                     // Binary installation parks E at a fence, without the original
@@ -758,7 +787,7 @@ internal sealed partial class ErbLoader
                 case "host.regex_results" when args is [{ Kind: 2 }, { Kind: 2 }]:
                     return MatchRegisters(args[0].Text, args[1].Text, true, true);
                 case "host.split_count" when args is [{ Kind: 2 }, { Kind: 2, Text: { Length: > 0 } },
-                                                       { Kind: 1, Scalar: > 0 and <= 512 }]:
+                                                       { Kind: 1, Scalar: > 0 and <= 1000 }]:
                 {
                     // Native SPLIT reports the full count; only destination writes are clipped.
                     string input = args[0].Text, delimiter = args[1].Text;
@@ -799,6 +828,28 @@ internal sealed partial class ErbLoader
                     else if (service == "button.s") output.PrintButton(caption, args[1].Text);
                     else if (args[1].Kind == 1) output.PrintButtonC(caption, args[1].Scalar, service == "button-c.i");
                     else output.PrintButtonC(caption, args[1].Text, service == "button-c.s");
+                    return new(0, default, "OK");
+                }
+                case "format-c" or "format-lc" or "format-ck" or "format-lck" or "format-cd" or "format-lcd"
+                        or "reuse-line" or "custom-bar" when args is [{ Kind: 2, Text: not null }]:
+                {
+                    if (GlobalStatic.Process.SkipPrint) return new(0, default, "OK");
+                    var output = GlobalStatic.Console;
+                    string text = args[0].Text;
+                    if (service == "reuse-line") output.PrintTemporaryLine(text);
+                    else if (service == "custom-bar")
+                    {
+                        output.printCustomBar(text);
+                        output.NewLine();
+                    }
+                    else
+                    {
+                        output.UseUserStyle = true;
+                        output.UseSetColorStyle = !service.EndsWith("d", StringComparison.Ordinal);
+                        if (service.EndsWith("k", StringComparison.Ordinal)) text = GlobalStatic.EMediator.ConvertStringType(text);
+                        output.PrintC(text, service.StartsWith("format-c", StringComparison.Ordinal));
+                        output.UseSetColorStyle = true;
+                    }
                     return new(0, default, "OK");
                 }
                 case "plain-text" or "plain-format" when args is [{ Kind: 2 }]:

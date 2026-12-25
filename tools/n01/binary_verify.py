@@ -402,7 +402,8 @@ class _Graph:
         elif tag in (5, 7):
             cap = r.u() if tag == 5 else None
             if tag == 7:
-                params, result = self.target(r.ref(), self.pure)
+                target = r.ref()
+                params, result = self.target(target, self.pure)
             elif cap:
                 _need(not self.pure)
                 b = self.bindings.get(cap)
@@ -410,17 +411,36 @@ class _Graph:
                 if b.name.startswith('frame.'):
                     from .kojo_core import FRAME_SERVICES
                     _need((b.parameters, b.result, b.mode, b.permission) == FRAME_SERVICES.get(b.name)
-                          and (b.scope, b.owner, b.limit) == (1, 0, 512), 'PACK_CAPABILITY', 'frame grant')
+                          and (b.scope, b.owner) == (1, 0) and b.limit in (512, 1000), 'PACK_CAPABILITY', 'frame grant')
                     params, result = b.parameters, b.result
                     raw = r.data[r.pos:]
                     _need(len(raw) >= 23 and raw[4] == raw[13] == 1, 'PACK_CAPABILITY', 'frame literals')
                     number, size = unpack_from('<q', raw, 5)[0], unpack_from('<q', raw, 14)[0]
                     _, _, element, action = b.name.split('.')
                     shape = b.mode, 2 if element == 's' else 1, size
-                    _need(1 <= number <= 512 and 1 <= size <= 512 and
+                    _need(1 <= number <= 512 and 1 <= size <= b.limit and
                           (number > 2 or b.mode == 3 and number == shape[1]) and
                           self.banks.setdefault(number, shape) == shape, 'PACK_CAPABILITY', 'frame layout')
-                    if action in ('match', 'find', 'last'):
+                    if action in ('bind', 'lend'):
+                        _need(b.limit == 1000 and key == self.declaration and len(raw) >= 40 and raw[22] == raw[31] == 1,
+                              'PACK_CAPABILITY', 'frame declaration')
+                        width, pos = unpack_from('<q', raw, 23)[0], unpack_from('<q', raw, 32)[0]
+                        _need(width == 0 or element == 'i' and width > 0 and size % width == 0,
+                              'PACK_CAPABILITY', 'frame shape')
+                        layout = self.loans.setdefault(self.start, {})
+                        parameters = self.entries[self.start][1]
+                        _need(number not in layout and (pos == 0 if action == 'lend' else
+                              number > 2 and 0 < pos <= len(parameters) and parameters[pos-1] == 1 and
+                              all(x[0] != pos for x in layout.values())), 'PACK_CAPABILITY', 'frame formal')
+                        layout[number] = pos, (element, size, width)
+                        self.declaration = None
+                    elif action == 'offset':
+                        _need(b.limit == 1000 and len(raw) >= 31 and raw[22] == 1, 'PACK_CAPABILITY', 'matrix width')
+                        width = unpack_from('<q', raw, 23)[0]
+                        layout = self.loans.get(self.start, {})
+                        _need(width > 0 and size % width == 0 and (number not in layout or layout[number][1][2] == width),
+                              'PACK_CAPABILITY', 'matrix shape')
+                    elif action in ('match', 'find', 'last'):
                         _need(raw[22] != 1, 'PACK_CAPABILITY', 'unchecked search range')
                     elif action in ('postinc', 'postdec'):
                         _need(number > 2 and size == 1 and len(raw) >= 31 and raw[22] == 1
@@ -439,7 +459,15 @@ class _Graph:
                               'PACK_BOUNDS', 'frame fill')
                 else:
                     params, result = self.binding(cap, (2, 3, 4, 5, 6, 7), 2 if b.mode in (2, 3) else 4)
-            if cap and b.name.endswith('.range') and b.name.startswith('frame.'):
+            if tag == 7 and target in self.loan_targets:
+                kinds, selectors = [], []
+                for _ in range(r.u()):
+                    pos = r.pos
+                    kinds.append(self.expr(r))
+                    selectors.append(unpack_from('<q', r.data, pos+1)[0] if r.data[pos] == 1 else None)
+                self.loan_calls.append((self.start, target, selectors))
+                args = tuple(kinds)
+            elif cap and b.name.endswith('.range') and b.name.startswith('frame.'):
                 _need(r.u() == 6, 'PACK_CAPABILITY', 'frame range arity')
                 kinds = []
                 for i in range(6):
@@ -457,6 +485,8 @@ class _Graph:
             else:
                 _need(args == params and (not dest or self.slot(dest) == result), detail='statement signature')
             edge()
+            if self.declaration is None:
+                self.declaration = edges[-1]
             if cap and b.name in ('force-wait', 'wait-any-key'):
                 tag, payload = self.nodes[edges[-1]]
                 _need(tag == 4 and len(payload) >= 6 and payload[4:6] == b'\x01\x00',
@@ -608,7 +638,12 @@ class _Graph:
         _need(not legacy and not permits, 'PACK_CAPABILITY', 'unmatched legacy routes')
         _need(title in view.boot, 'PACK_ROUTE', 'SYSTEM_TITLE not in BOOT')
         covered = {}
+        self.loans, self.loan_calls = {}, []
+        self.loan_targets = {k for k in self.entries if self.nodes[k][0] == 5 and len(self.nodes[k][1]) >= 4
+                             and getattr(self.bindings.get(unpack_from('<I', self.nodes[k][1])[0]), 'name', '')
+                             .endswith(('.bind', '.lend'))}
         for start, (flags, _, self.result, self.slots) in self.entries.items():
+            self.start = self.declaration = start
             self.banks = {}
             self.pure = flags == 3
             self.method = None
@@ -627,7 +662,20 @@ class _Graph:
                 allowed = ((self.entries[start][1], self.result) in methods if self.method else
                            procedures and flags == 1 and not self.entries[start][1])
                 _need(allowed, 'PACK_CAPABILITY', 'dispatch target signature')
+        for start, layout in self.loans.items():
+            _need(start not in roots or all(not pos for pos, _ in layout.values()), 'PACK_CAPABILITY', 'routed REF')
+        for caller, target, selectors in self.loan_calls:
+            for pos, shape in self.loans[target].values():
+                if pos:
+                    source = self.loans.get(caller, {}).get(selectors[pos-1])
+                    _need(source and source[1] == shape, 'PACK_CAPABILITY', 'frame borrow')
         _need(covered.keys() == self.nodes.keys(), detail='unreachable core records')
+
+
+def _legacy_frame_profile(grants):
+    if any(g.name.startswith('frame.') and g.name.endswith(('.bind', '.lend', '.offset')) for g in grants):
+        return grants
+    return tuple(g._replace(limit=512) if g.name.startswith('frame.') else g for g in grants)
 
 
 def native_profile(view, tables):
@@ -645,6 +693,11 @@ def native_profile(view, tables):
                 _need(len(data) == GRANT.size, 'PACK_CAPABILITY', 'grant width')
                 rows.append(data)
     grants, sites = native_policy(graph.symbol(GRANT.unpack(row)[1], 6) for row in rows)
+    # Legacy frame descriptors retain their smaller, enforced ceiling. A new
+    # operation can never be smuggled into that profile.
+    if len(rows) == len(grants) and any(g.name.startswith('frame.') and GRANT.unpack(row)[-1] == 512
+                                        for row, g in zip(rows, grants)):
+        grants = _legacy_frame_profile(grants)
     graph.grants = grants
     for row in rows:
         graph.catalog_record(6, row)
@@ -665,7 +718,10 @@ def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, 
     elif tables is not None:
         _need(view.abi == host_digest(tables, grants), 'PACK_CAPABILITY', 'ABI/tables mismatch')
     if compat or any(b.mode == 5 for b in grants):
-        _need(native_policy(b.name for b in grants) == (grants, compat), 'PACK_CAPABILITY', 'untrusted site')
+        expected, sites = native_policy(b.name for b in grants)
+        if any(g.name.startswith('frame.') and g.limit == 512 for g in grants):
+            expected = _legacy_frame_profile(expected)
+        _need((expected, sites) == (grants, compat), 'PACK_CAPABILITY', 'untrusted site')
     graph = _Graph(view, grants)
     try:
         graph.verify(tuple(compat))
