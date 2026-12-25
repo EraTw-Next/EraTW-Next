@@ -11,6 +11,80 @@ from tools.n01.kojo_delta import BASE, PERSONAL, run
 from tools.n01.pack import _rule_proof
 
 
+def test_author_and_aunn():
+    """Lower both real source units; select only their tables, headers and called libraries."""
+    import os
+    from hashlib import sha256
+    import pytest
+    from tools.n01.batch import Source, game_inputs, scan_game_symbols
+    from tools.n01.compiler import lower
+    from tools.n01.kojo_finish_b import pregnancy_reads
+    from tools.n01.kojo_slots import AUNN_COM, AUNN_MENU, AUNN_PARENT, aunn_com300_sources
+    from tools.n01.terms import Slot, calls, slot
+
+    if not (root := os.environ.get('PA_SOURCE')):
+        pytest.skip('PA_SOURCE not mounted')
+    root = Path(root)
+    libs = {'COMMON2.ERB', 'COMMON.ERB', 'SYNONYMS_CN.ERB', 'GRAMMAR_CN.ERB',
+            'IFRAND.ERB', 'GRAMMAR.ERB', 'M_KOJO_K120_FUNC.ERB', 'PANTS.ERB',
+            'PLACE_拠点共通.ERB', 'INFO.ERB'}
+    files = [Source(p.relative_to(root).as_posix(), None, 'utf-8') for p in game_inputs(root)
+             if p.suffix.lower() != '.erb' or p.name in libs]
+    profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
+    scope, _ = scan_game_symbols(files, lambda src: (root / src.path).read_bytes(), profile)
+    data = {path: (root / path).read_bytes() for path in (AUNN_COM, AUNN_MENU)}
+    compiled = {path: lower(raw, author=False, aliases={}, symbols=scope, source_path=path)
+                for path, raw in data.items()}
+    digests = {path: sha256(raw).hexdigest() for path, raw in data.items()}
+    parent, child = (u for u in compiled[AUNN_COM] if u.header.line in (17, 24))
+    assert not parent.issues and not child.issues, [(x.at.line, x.code) for x in (*parent.issues, *child.issues)]
+    keys = aunn_com300_sources(compiled, digests, scope)
+    assert keys == {(AUNN_COM, start, end, fid): ('kojo', 120, '阿吽海外版', 'event', name.upper(), '')
+                    for start, end, fid, name in [(17, 23, 'D6:120', AUNN_PARENT),
+                                                 (24, 7795, 'D6:121', AUNN_PARENT + '_1')]}
+    assert not aunn_com300_sources(compiled | {AUNN_COM: (parent,)}, digests, scope)
+    assert not aunn_com300_sources(compiled | {AUNN_MENU: ()}, digests, scope)
+
+    at = {op.at.line: op for op in child.ops}
+    assert at[1302].value == pregnancy_reads(scope)['BirthEventsCount']
+    assert at[1335].value.args[0] == pregnancy_reads(scope, 120)['WithChildCount']
+    counted = pregnancy_reads(scope, 11)
+    # The W4 group-50 consumer must branch on this litter, not on birth events.
+    marisa = next((root / 'ERB/口上・メッセージ関連/個人口上').glob(
+        '011*/eraTW用霧雨魔理沙口上ver,0.03/M_KOJO_K11_イベント.ERB'))
+    read = marisa.read_text(encoding='utf-8-sig').splitlines()[4362].strip()
+    event, = lower(('@group50\n' + read + '\nRETURN 1\nENDIF\nRETURN 0\n').encode(),
+                   author=False, aliases={}, symbols=scope)
+    assert not event.issues and event.ops[0].value.args[0] == counted['LatestChildCount']
+    assert counted['LatestChildCount'] == slot('CFLAG:11:9172', scope) != counted['BirthEventsCount']
+    assert at[2287].value == (670,) and at[5660].value == (1080,)  # Two map IDs, no interval.
+    names = [call.name for call in calls(at[1529].value)]
+    assert names == ['pantsname', 'it_them_panties', 'pantsname']
+    assert at[593].kind == at[638].kind == 'input-int'
+    assert (at[674].value, at[675].value, at[683].value) == ((99,), at[584].value, at[584].value)
+    assert at[681].value.name == 'ask_yn' and at[682].value == Slot('RESULT', (0,))
+    assert at[32].kind == 'return' and at[7791][:2] == ('return', 1)
+
+
+def test_w4_pregnancy_readback():
+    from tools.n01.kojo_finish_b import pregnancy_reads
+    from tools.n01.symbols import Definition, Symbols
+    from tools.n01.terms import Invalid, slot
+    import pytest
+    scope = Symbols(native=True, game=True, engine_ordered=True, system_no_target=False, macro_names=set())
+    for name, column in [('孩子数', 9170), ('出生事件数', 9171), ('LatestChildCount', 9172)]:
+        scope.names['CFLAG', name] = Definition('CSV/CFLAG.csv', 1, column)
+    counts = pregnancy_reads(scope, 120)
+    assert counts == {key: slot('CFLAG:120:' + str(column), scope)
+                      for key, column in [('WithChildCount', 9170), ('BirthEventsCount', 9171),
+                                          ('LatestChildCount', 9172)]}
+    assert pregnancy_reads(scope)['BirthEventsCount'] != counts['BirthEventsCount']
+    assert pregnancy_reads(replace(scope, names={}), 120) is None
+    scope.names['CFLAG', 'BirthEventsCount'] = Definition('CSV/CFLAG.als', 2, 9172)
+    with pytest.raises(Invalid, match='conflicting pregnancy count'):
+        pregnancy_reads(scope, 120)
+
+
 def test_w3_scope_declaration_keeps_books_separate():
     from collections import Counter
     from tools.n01.binary_pack import _scope_declaration_ok

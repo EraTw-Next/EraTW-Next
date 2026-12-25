@@ -14,6 +14,37 @@ HEADER = 'zz-kojo-delta/u-b.erh'
 SCRIPT = 'zz-kojo-delta/99991.erb'
 HOME = 'ERB/イベント関連/妊娠関連/'
 BIRTH = HOME+'BIRTH.ERB'
+# 4.981 CFLAG.als:301-303. These are distinct saved cells on the original
+# character, not derived values. In particular births != babies in the last litter.
+PREGNANCY_COUNTS = {'WithChildCount': ('孩子数', 9170), 'BirthEventsCount': ('出生事件数', 9171),
+                    'LatestChildCount': ('LatestChildCount', 9172)}
+
+
+def pregnancy_scope(scope):
+    """Expose 4.981 count names only where the installed CFLAG table proves the same columns."""
+    names = scope.names
+    bindings = {}
+    for alias, (primary, column) in PREGNANCY_COUNTS.items():
+        key = 'CFLAG', alias
+        existing = names.get(key)
+        original = names.get(('CFLAG', primary))
+        if any(row.number != column for row in (existing, original) if row is not None):
+            raise Invalid('conflicting pregnancy count column: ' + alias)
+        if existing is None and original is not None:
+            bindings[key] = original
+    return replace(scope, names=names | bindings) if bindings else scope
+
+
+def pregnancy_reads(symbols, actor=None):
+    """Bind the three live native reads together; missing old-save/schema evidence is not zero."""
+    from .terms import slot
+    symbols = pregnancy_scope(symbols)
+    if not all(('CFLAG', name) in symbols.names for name in PREGNANCY_COUNTS):
+        return None
+    prefix = 'CFLAG:' if actor is None else f'CFLAG:{actor}:'
+    return {name: slot(prefix + name, symbols) for name in PREGNANCY_COUNTS}
+
+
 GROW = HOME+'出産経過.ERB'
 ORIGINS = {BIRTH:'73a96094b529b6b7b1d11dedbf5678731e6fc2ec63cf2f6a4c9d91e0437fcba8',
            GROW:'7c3acee1826a2e206d21a2626932dd4c701389aaab0a17c13bb2dff32250a4d0'}
@@ -54,7 +85,7 @@ def header(new):
     # read-only in all projected routines (private, no writer or SAVEDATA).
     return (b'#DIM KFB_DOLL = 0, 1, 2\n#DIM KFB_TOPICS = 7, 7\n'
             b'#DIM CHARADATA SAVEDATA KFB_INDEPENDENT, 11\n'
-            b'#DIM CHARADATA SAVEDATA KFB_BIRTHS, 1\n'
+            b'#DIM CHARADATA SAVEDATA KFB_BIRTHS, 1\n'  # Reserved legacy save slot; no reader/writer.
             b'#DIM CHARADATA SAVEDATA KFB_INITIAL, 6\n'
             b'#DIM SAVEDATA KFB_RANTS, 5\n#DIM SAVEDATA KFB_BREAKUPS\n'
             b'#DIM CHARADATA SAVEDATA KFB_STANDING, 1\n'
@@ -86,12 +117,8 @@ def verify_layout(build,new):
 
 
 def child_update(birth):
-    # A birth event is counted once, irrespective of the child-ring position.
-    body=('SIF INRANGE(NO:ARG, 5, 7) && INRANGE(CHILDNUM, 1, 10)\n'
-          '    KFB_INDEPENDENT:ARG:CHILDNUM = '+str(int(not birth)))
-    if birth:
-        body+='\nSIF NO:ARG == 120\n    KFB_BIRTHS:ARG:0 += 1'
-    return body
+    return ('SIF INRANGE(NO:ARG, 5, 7) && INRANGE(CHILDNUM, 1, 10)\n'
+            '    KFB_INDEPENDENT:ARG:CHILDNUM = '+str(int(not birth)))
 
 
 def writer(path,raw):
@@ -339,7 +366,6 @@ def local(line,actor,state):
     if actor==120:
         line=re.sub(r'\bITEMNAME_TR\(', 'KFB_ITEMNAME_TR(',line)
         line=line.replace('ITEM_EXPLANATION(TFLAG:193)','KFB_CATCH_DESCRIPTION(TFLAG:193)')
-        line=line.replace('CFLAG:BirthEventsCount','KFB_BIRTHS:TARGET:0')
     if actor==60:
         # PARSE with a single CJK word takes SPECIAL_VERBS' miss, then
         # CONJUGATOR(:s,1) -> VERBT_SIMPLE, including its literal final s.
