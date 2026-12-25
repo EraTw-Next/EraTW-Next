@@ -10,6 +10,12 @@ internal interface IPinnedEffect : IAtomicHost
     bool Allows(DataRef source);
 }
 
+internal interface IArtEffect : IAtomicHost
+{
+    ServiceResult Present(PackageKey route, DataRef source, object activation, ReadOnlySpan<Value> args);
+    void Clear();
+}
+
 internal interface IHtmlTags
 {
     string[]? SplitTags(string source);
@@ -23,6 +29,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     private readonly object gate = new();
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private CoreProgram program;
+    private readonly IArtEffect? art;
     private bool graphReady = true;
     private PackageKey? activeRoute;
     internal PackageSession? StagePackage() => routes.Package?.Stage();
@@ -59,6 +66,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                     package.Grants[(int)binding.Id - 1] != binding) ||
                 !services.TryAdd(binding.Id, (endpoint, binding.Mode is 2 or 3 or 4)))
                 throw new CoreException("CAPABILITY_DENIED");
+            if (endpoint is IArtEffect display) art = display;
         }
         execution = new(program, this, this, epoch);
         if (routes.Package is { } mounted)
@@ -372,6 +380,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     internal void RetireTitle(long request)
     {
         if (Waiting?.WaitId != TitleLoadSite.Wait || !FinishNativeWait(request)) throw new CoreException(Violation);
+        art?.Clear();
         retired = true;
         routes.Package!.ReleaseGraph();
     }
@@ -402,7 +411,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 (!start && parents > executionParents) ||
                 (input is { } answer && Waiting?.Key != answer.Key))
                 return new(3, cursor, default, default, "INPUT_STALE");
-            if (start) executionParents = parents;
+            if (start) { art?.Clear(); executionParents = parents; }
             running = true;
             violated = false;
             ++epoch;
@@ -423,6 +432,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             if (step.State == 1) waitingCursor = step.Cursor;
             if ((step.State == 2 || step.State == 3 && Depth == 0) && routes.Package is { } finished)
             {
+                art?.Clear();
                 finished.ReleaseGraph();
                 graphReady = false;
             }
@@ -469,7 +479,9 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         {
             long before = nativeRequest();
             RouteCounters.RecordParameterPreparation();
-            result = service.Endpoint is IPinnedEffect pin && !pin.Allows(execution.EffectSource(capability))
+            result = service.Endpoint is IArtEffect display && activeRoute is { } key
+                ? display.Present(key, execution.EffectSource(capability), execution.FrameOwner(capability).Activation, args)
+                : service.Endpoint is IPinnedEffect pin && !pin.Allows(execution.EffectSource(capability))
                 ? new(1, default, "CAPABILITY_DENIED")
                 : service.Endpoint.Invoke(capability, args, invocationId);
             if (nativeRequest() != before || result.State > 2 || result.Code is "WAIT" or "INPUT")
@@ -581,6 +593,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             if (!CommitIfCurrent(expected, () =>
             {
                 if (routes.Package is { } live) live.InstallGraph(stagedPackage!);
+                art?.Clear();
                 activeRoute = saved.Route;
                 program = restoredProgram;
                 graphReady = true;

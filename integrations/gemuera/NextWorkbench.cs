@@ -183,6 +183,7 @@ public partial class NextWorkbench : Control
         _legacyScaleSize = window.ContentScaleSize;
         ApplyNativeSurface();
         BuildScrollView();
+        BuildCharacterArt();
         BuildPrimitiveInput();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
@@ -228,8 +229,53 @@ public partial class NextWorkbench : Control
             _ = TestColdRestoreWorkbenchAsync(reloadArg["--next-w1-reload-test=".Length..]);
     }
 
+    private readonly CharacterArtPopup _artPopup = new();
+    private PanelContainer? _artPanel;
+    private Label? _artLabel;
+    private F002CharacterArtAdapter.Frame? _renderedArt;
+    private Button? _dismissArt;
+    private Action? _dismissPage;
+
+    private void BuildCharacterArt()
+    {
+        _artPanel = new PanelContainer { Name = "CharacterArtPopup", Visible = false,
+            AnchorLeft = .12f, AnchorRight = .88f, AnchorTop = .07f, AnchorBottom = .72f, ZIndex = 30 };
+        AddChild(_artPanel);
+        var column = new VBoxContainer(); _artPanel.AddChild(column);
+        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
+        column.AddChild(scroll);
+        _artLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Off, AccessibilityName = "等宽字符画" };
+        _artLabel.AddThemeFontOverride("font", new SystemFont {
+            FontNames = ["Sarasa Mono SC", "Noto Sans Mono CJK SC", "MS Gothic", "Consolas", "monospace"] });
+        scroll.AddChild(_artLabel);
+        _dismissArt = new Button { Text = "关闭字符画", AccessibilityName = "关闭字符画，不推进剧情" };
+        column.AddChild(_dismissArt);
+    }
+
+    private void RenderCharacterArt()
+    {
+        if (_artPanel is null) return;
+        var current = F002CharacterArtAdapter.Visible;
+        if (!ReferenceEquals(current, _renderedArt))
+        {
+            if (_dismissPage is not null) _dismissArt!.Pressed -= _dismissPage;
+            _dismissPage = null;
+            _artPopup.Close(_artPopup.Generation, "event");
+            _artLabel!.Text = "";
+            if (current != null && _artPopup.Show(current.Source.Generation, "F002", current.Page, current.Text))
+            {
+                _artLabel.Text = _artPopup.Text;
+                _dismissPage = () => F002CharacterArtAdapter.Skip(current);
+                _dismissArt!.Pressed += _dismissPage;
+            }
+            _renderedArt = current;
+        }
+        _artPanel.Visible = _artPopup.IsVisible && !_legacy && !_transitioning && !_closing && !_historyWindow.Visible;
+    }
+
     public override void _ExitTree()
     {
+        _artPopup.Dispose();
         if (MediaEnabled) DisposeMedia();
         RestoreGameAudioOnExit();
         _reviewCancel?.Cancel();
@@ -329,6 +375,7 @@ public partial class NextWorkbench : Control
 
     public override void _Process(double delta)
     {
+        RenderCharacterArt();
         bool canSubmit = NextBridge.CanSubmitPlayer(_shown);
         if (canSubmit != _playerCanSubmit)
         {

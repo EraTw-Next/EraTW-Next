@@ -12,6 +12,8 @@ public partial class NextWorkbench
     private StageTimeline? _stageTimeline;
     private Guid _stageSession;
     private ulong _stageStart;
+    private long _stageEpoch, _stageContent, _stageLoad;
+    private bool _stageHasEpoch;
     private bool _stageMuted;
     private StageMix _stageMix = new(Device: true);
     private Label? _stageSubtitle;
@@ -131,6 +133,16 @@ public partial class NextWorkbench
     private void ObserveStageEvent(NativeEvent entry)
     {
         if (_stageScore is null) return;
+        if (entry.SessionId != _stageSession || _stageHasEpoch && entry.State is { } frame &&
+            (frame.ContentEpoch != _stageContent || frame.LoadEpoch != _stageLoad))
+        {
+            ClearStage();
+            _stageSession = entry.SessionId;
+            _stageTimeline = new StageTimeline(entry.SessionId);
+            _stageHasEpoch = false;
+        }
+        if (entry.State is { } state)
+            (_stageContent, _stageLoad, _stageHasEpoch) = (state.ContentEpoch, state.LoadEpoch, true);
         if (_stageTail.Count == 64) _stageTail.Dequeue();
         _stageTail.Enqueue(entry);
     }
@@ -153,10 +165,15 @@ public partial class NextWorkbench
     private void RenderStage(bool skip = false)
     {
         if (_stageTimeline is null || _stageSubtitle is null || _stageSkip is null) return;
-        bool stageVisible = !_legacy && !_transitioning && !_closing;
+        bool stageVisible = !_legacy && !_transitioning && !_closing && !_historyWindow.Visible;
         var current = stageVisible ? NextBridge.Latest : null;
         if (!stageVisible) _stageTimeline.Offer(null);
-        if (_stageTimeline.StartPublished(current)) _stageStart = Time.GetTicksMsec();
+        if (_stageTimeline.StartPublished(current))
+        {
+            ++_stageEpoch;
+            foreach (var track in _stagePlaying.Keys.ToArray()) StopStageTrack(track);
+            _stageStart = Time.GetTicksMsec();
+        }
         var view = _stageTimeline.Sample(current,
             (int)Math.Min((ulong)int.MaxValue, Time.GetTicksMsec() - _stageStart), _stageAvailable,
             _stageMix with { Device = AudioServer.GetOutputDevice() != "Dummy", Muted = _stageMuted }, skip);
@@ -186,7 +203,15 @@ public partial class NextWorkbench
                 _stagePlaying[sample.Track] = playing = (sample.StartMs, sample.Value, player);
                 player.VolumeDb = Mathf.LinearToDb(Math.Max(sample.Gain, .0001f));
                 if (sample.Loop && stream.GetLength() > 0)
-                    player.Finished += () => player.Play();
+                {
+                    long epoch = _stageEpoch;
+                    player.Finished += () =>
+                    {
+                        if (epoch == _stageEpoch && _stagePlaying.TryGetValue(sample.Track, out var live) &&
+                            ReferenceEquals(live.Player, player) && !_historyWindow.Visible && !_closing)
+                            player.Play();
+                    };
+                }
                 double offset = sample.OffsetMs / 1000d;
                 if (sample.Loop && stream.GetLength() > 0) offset %= stream.GetLength();
                 if (offset < stream.GetLength()) player.Play((float)offset);
@@ -205,6 +230,7 @@ public partial class NextWorkbench
 
     private void ClearStage()
     {
+        ++_stageEpoch;
         _scroll?.PlayBetaEffect("clear");
         _stageTimeline?.Stop();
         _stageTimeline?.Offer(null);

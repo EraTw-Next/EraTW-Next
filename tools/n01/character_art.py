@@ -11,6 +11,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import re
+import struct
 import zlib
 
 from .trace_sources import SOURCE_DEFAULT
@@ -31,24 +32,68 @@ def _index(key: str, frame: int) -> int:
     raise ValueError('unknown character art key or frame')
 
 
-def _static_pages(source: bytes):
-    # Match the compiler's literal row groups, not CASE/GOTO or selector logic.
-    # Only the first separator belongs to the command; keep even empty rows.
+def _page_spans(source: bytes):
+    # Same byte boundary as compiler.Span; blank/comment rows between prints aren't rendered.
     rows = []
-    for line in source.decode('utf-8-sig').splitlines(keepends=True):
-        line = line.lstrip(' \t')
+    offset = 3 if source.startswith(b'\xef\xbb\xbf') else 0
+    for number, physical in enumerate(source[offset:].splitlines(keepends=True), 1):
+        start = offset
+        offset += len(physical)
+        line = physical.decode('utf-8').lstrip(' \t')
         row = re.fullmatch(r'(PRINTL|PRINTDL|PRINTDW|PRINTFORMDL)(?:[ \t]([^\r\n]*))?(\r?\n)?', line)
         if row:
+            if not rows:
+                first, begin = number, start
+            last, stop = number, start + len(physical.rstrip(b'\r\n'))
             rows.append((row[2] or '') + (row[3] or ''))
             if row[1] != 'PRINTDW':
                 continue
         elif not line.strip() or line.startswith(';'):
             continue
         if rows:
-            yield ''.join(rows).encode('utf-8')
+            yield first, last, begin, stop, ''.join(rows).encode('utf-8')
             rows.clear()
     if rows:
-        yield ''.join(rows).encode('utf-8')
+        yield first, last, begin, stop, ''.join(rows).encode('utf-8')
+
+
+def _static_pages(source: bytes):
+    return (raw for *_, raw in _page_spans(source))
+
+
+# This companion does not change the ETWKJ001 wire. The independently pinned
+# 60-byte rows bind both the executed source span and every page's literal bytes.
+_F002_ROW = struct.Struct('<IIQQI32s')
+_F002_INDEX = '02c3ad9ed87f1b7b75a14c6be1c57a509d55f2d5ff025e066c3273cc56d55fae'
+
+
+# EDGE_VERIFY: W5 checks the installed pair after the successful W3 publisher invokes this hook.
+def publish_f002(source_root: Path, package_path: Path, package_sha256: str) -> Path:
+    source = (source_root / _F002).read_bytes()
+    if sha256(source).hexdigest() != _F002_SHA256:
+        raise ValueError('F002: unexpected source')
+    if not re.fullmatch('[a-fA-F0-9]{64}', package_sha256):
+        raise ValueError('F002: invalid package identity')
+    pages = list(_page_spans(source))
+    index = b''.join(_F002_ROW.pack(first, last, start, stop, len(raw), sha256(raw).digest())
+                     for first, last, start, stop, raw in pages)
+    if len(pages) != F002_PAGES or sha256(index).hexdigest() != _F002_INDEX:
+        raise ValueError('F002: page table mismatch')
+    target = package_path.with_name(package_path.name + '.f002')
+    records = [_record(page[-1]) for page in pages]
+    blob = b'F002AA01' + bytes.fromhex(package_sha256) + index + b''.join(
+        struct.pack('<I', len(record)) + record for record in records)
+    if package_path.stat().st_size + len(blob) > 171_000_000:
+        raise ValueError('F002: combined package size exceeds 171000000 bytes')
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(dir=target.parent, delete=False) as stage:
+        temp = Path(stage.name)
+    try:
+        temp.write_bytes(blob)
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return target
 
 
 def _record(raw: bytes) -> bytes:

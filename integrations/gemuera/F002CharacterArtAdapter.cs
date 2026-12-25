@@ -1,82 +1,102 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 
 namespace EraTW.Next.GEmuera;
 
-/// <summary>UI-thread adapter for an already selected FONT_AA_49 literal group.</summary>
-internal sealed class F002CharacterArtAdapter : IDisposable
+// Per mounted package; open and authenticate the small page index on first use.
+// Each request seeks to and inflates exactly one record; no original ERB at run time.
+internal sealed class F002Archive : IDisposable
 {
-    public const string ResourceKey = "F002";
-    private const string Source = "ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/FONT_AA(通用字符画).erb";
-    private const string SourceSha256 = "468ccdd062de132c80746b8cbc42b881f8204e090ee562dad82c32160379eb85";
-
-    private readonly CharacterArtPopup _popup = new();
-    private ActorBinding? _binding;
-    private int _eventArgument, _page;
-
-    public long Generation => _popup.Generation;
-    public bool IsVisible => _popup.IsVisible;
-    public string? PopupText => _popup.Text;
-
-    /// <summary>
-    /// Owner only. Reserve a strictly newer generation before requesting the resource.
-    /// The host supplies the trusted source identity and executed span, not a CASE guess.
-    /// Returns a one-based resource page, or null on rejection (including UNVERIFIED).
-    /// </summary>
-    public int? Begin(ActorBinding binding, int eventArgument, string sourceSha256)
+    internal const string Source = "ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/FONT_AA(通用字符画).erb";
+    internal const string SourceSha = "468ccdd062de132c80746b8cbc42b881f8204e090ee562dad82c32160379eb85";
+    private const string IndexSha = "02C3AD9ED87F1B7B75A14C6BE1C57A509D55F2D5FF025E066C3273CC56D55FAE";
+    private const int Count = 174, Row = 60;
+    private readonly byte[] table = new byte[Count * Row];
+    private readonly (long Position, int Length)[] pages = new (long, int)[Count];
+    private readonly FileStream stream;
+    internal F002Archive(string path, string packSha)
     {
-        if (binding is null || binding.ActorNo != 49 || binding.SourceRelativePath != Source ||
-            !string.Equals(sourceSha256, SourceSha256, StringComparison.OrdinalIgnoreCase)) return null;
-
-        // character_art.py _static_pages: inclusive source lines, not selector values.
-        int? page = (eventArgument, binding.SourceStartLine, binding.SourceEndLine) switch
+        stream = File.OpenRead(path);
+        try
         {
-            (1001, 94, 132) => 4,
-            (1002, 134, 172) => 5,
-            (1003, 174, 217) => 6,
-            (1004, 219, 247) => 7,
-            (351, 515, 547) => 19,
-            (351, 549, 580) => 20,
-            (351, 582, 619) => 21,
-            _ => null
-        };
-        if (!page.HasValue || !AdvanceGeneration(binding.Generation)) return null;
-        _binding = binding;
-        _eventArgument = eventArgument;
-        _page = page.Value;
-        return page;
+            using var r = new BinaryReader(stream, Encoding.UTF8, true);
+            if (!r.ReadBytes(8).AsSpan().SequenceEqual("F002AA01"u8) ||
+                !r.ReadBytes(32).AsSpan().SequenceEqual(Convert.FromHexString(packSha)))
+                throw new InvalidDataException("F002 package mismatch");
+            stream.ReadExactly(table);
+            if (Convert.ToHexString(SHA256.HashData(table)) != IndexSha)
+                throw new InvalidDataException("F002 source index mismatch");
+            for (int i = 0; i < Count; ++i)
+            {
+                int n = r.ReadInt32();
+                if (n is < 1 or > 16448 || n > stream.Length - stream.Position)
+                    throw new InvalidDataException("F002 page boundary");
+                pages[i] = (stream.Position, n);
+                stream.Position += n;
+            }
+            if (stream.Position != stream.Length) throw new InvalidDataException("F002 trailing bytes");
+        }
+        catch { stream.Dispose(); throw; }
     }
-
-    private bool IsCurrent(ActorBinding callback, int eventArgument) =>
-        _binding is not null && _eventArgument == eventArgument &&
-        _binding.IsCurrentCallback(callback, Generation);
-
-    // The popup also enforces F002 pages 1..174 and a single show per generation.
-    public bool Show(ActorBinding callback, int eventArgument, int page, string text) =>
-        IsCurrent(callback, eventArgument) && page == _page &&
-        _popup.Show(callback.Generation, ResourceKey, page, text);
-
-    public bool Close(ActorBinding callback, int eventArgument) => End(callback, eventArgument, false);
-    public bool Skip(ActorBinding callback, int eventArgument) => End(callback, eventArgument, true);
-
-    private bool End(ActorBinding callback, int eventArgument, bool skip)
+    internal (int Page, int Last, string Text) Read(uint first, uint last, ulong begin, ulong end)
     {
-        if (!IsCurrent(callback, eventArgument)) return false;
-        _binding = null; // Cancel even if the page has not arrived yet.
-        return !IsVisible || (skip ? _popup.Skip(Generation) : _popup.Close(Generation, "close"));
+        for (int i = 0; i < Count; ++i)
+        {
+            var r = table.AsSpan(i * Row, Row);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(r) != first ||
+                BinaryPrimitives.ReadUInt64LittleEndian(r[8..]) != begin ||
+                BinaryPrimitives.ReadUInt64LittleEndian(r[16..]) != end) continue;
+            int trueLast = BinaryPrimitives.ReadInt32LittleEndian(r[4..]);
+            if (last != first && last != trueLast) break;
+            stream.Position = pages[i].Position;
+            var compressed = new byte[pages[i].Length];
+            stream.ReadExactly(compressed);
+            using var z = new ZLibStream(new MemoryStream(compressed), CompressionMode.Decompress);
+            var raw = new byte[BinaryPrimitives.ReadInt32LittleEndian(r[24..])];
+            z.ReadExactly(raw);
+            if (z.ReadByte() != -1 || !SHA256.HashData(raw).AsSpan().SequenceEqual(r[28..]))
+                throw new InvalidDataException($"F002 corrupt page {i + 1}");
+            return (i + 1, trueLast, new UTF8Encoding(false, true).GetString(raw));
+        }
+        throw new InvalidDataException($"F002 unknown executed span {first}:{begin}-{end}");
     }
+    public void Dispose() => stream.Dispose();
+}
 
-    // Owner-only invalidation barrier; the next Begin must use a later generation.
-    public bool AdvanceGeneration(long generation)
-    {
-        if (!_popup.AdvanceGeneration(generation)) return false;
-        _binding = null;
-        return true;
-    }
+internal sealed class F002CharacterArtAdapter(string path, string packSha) : IDisposable
+{
+    internal sealed record Frame(ActorBinding Source, int Page, string Text);
+    private F002Archive? archive;
+    private static long serial;
+    private static Frame? published;
+    private Frame? owned;
+    private object? activation;
+    internal static Frame? Visible => Volatile.Read(ref published);
 
-    public void Dispose()
+    internal void Show(object frame, string eventKey, uint first, uint last, ulong begin, ulong end)
     {
-        _binding = null;
-        _popup.Dispose();
+        var page = (archive ??= new(path, packSha)).Read(first, last, begin, end);
+        var binding = new ActorBinding(49, "天空录觉", eventKey, Interlocked.Increment(ref serial),
+            F002Archive.Source, (int)first, page.Last, packSha);
+        activation = frame;
+        Volatile.Write(ref published, owned = new(binding, page.Page, page.Text));
     }
+    internal void End(object frame)
+    {
+        if (ReferenceEquals(activation, frame)) Clear();
+    }
+    internal void Clear()
+    {
+        activation = null;
+        if (owned is not null) Interlocked.CompareExchange(ref published, null, owned);
+        owned = null;
+    }
+    internal static void Skip(Frame frame) => Interlocked.CompareExchange(ref published, null, frame);
+    public void Dispose() { Clear(); archive?.Dispose(); archive = null; }
 }

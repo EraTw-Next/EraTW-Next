@@ -102,6 +102,42 @@ namespace MinorShift.Emuera.GameProc
         internal static Host.PackageIdentity BinaryIdentity => reader?.Identity;
         internal static byte[] BinaryGrantDigest { get; private set; }
 
+        private static Host.F002CharacterArtAdapter art;
+
+        private static bool ApproveBinary(EraTW.Next.KojoCore.Binding b, string name, EraTW.Next.KojoCore.Signature sig) =>
+            Host.CompatDispatch.Authorize(b, name, sig) ||
+            b is { Mode: 6, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } && b.SignatureId == sig.Id &&
+            sig is { Role: 8, Result: 0 } && (name == "aa.show" && sig.Parameters is [2] ||
+            name == "aa.close" && sig.Parameters.IsEmpty);
+
+        private sealed class BinaryArt(bool show) : Host.IArtEffect
+        {
+            public void Clear() => art?.Clear();
+            public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+                => new(1, default, "CAPABILITY_DENIED"); // Requires actual executing node and route.
+            public EraTW.Next.KojoCore.ServiceResult Present(Host.PackageKey key, EraTW.Next.KojoCore.DataRef source,
+                object activation, ReadOnlySpan<EraTW.Next.KojoCore.Value> args)
+            {
+                var origin = package.ExecutedSource(source);
+                var route = package.RouteIdentity(key);
+                if (origin.Occurrence != 1 || origin.Path != Host.F002Archive.Source ||
+                    !string.Equals(origin.Digest, Host.F002Archive.SourceSha, StringComparison.OrdinalIgnoreCase) ||
+                    !(route.ActorNo == 49 && route.Author == "天空录觉" ||
+                      route.Domain == "system" && route.ActorNo == uint.MaxValue && route.Author.Length == 0))
+                    return new(1, default, "CAPABILITY_DENIED");
+                if (show && args is [{ Kind: 2, Text: not null }])
+                    // System roots can call the private authored body. Its independently pinned file,
+                    // SHA and real byte span establish the owner; the opaque execution activation
+                    // separates even two calls from the same event. Never infer ARG from the page.
+                    art.Show(activation, route.EventKey, origin.First, origin.Last, origin.Start, origin.Stop);
+                else if (!show && args.IsEmpty && origin.Last == origin.First &&
+                    (origin.First, origin.Start, origin.Stop) is (4982, 562973, 562981) or (5872, 671680, 671689))
+                    art.End(activation);
+                else return new(1, default, "CAPABILITY_DENIED");
+                return new(0, default, "OK");
+            }
+        }
+
         internal static Func<Host.KojoMount> OpenBinary(string game,
             IEnumerable<Host.CompatDispatch.Permit> permits = null)
         {
@@ -127,13 +163,14 @@ namespace MinorShift.Emuera.GameProc
                 string receipt = Path.Combine(Directory.GetParent(workspace).FullName, "versions", version);
                 if (!OperatingSystem.IsWindows() || File.ReadAllText(receipt) != Wire)
                     throw new Host.PackageException("PACK_DIGEST", "unregistered version");
-                reader = Host.PackageReader.OpenCold(PackPath, identity, host, Host.CompatDispatch.Authorize,
+                reader = Host.PackageReader.OpenCold(PackPath, identity, host, ApproveBinary,
                     approveItem: approve);
             }
-            else reader = Host.PackageReader.Import(PackPath, host, Host.CompatDispatch.Authorize,
+            else reader = Host.PackageReader.Import(PackPath, host, ApproveBinary,
                 approveItem: approve);
             if (reader.Identity != identity) throw new Host.PackageException("PACK_DIGEST", "import identity");
             package = reader.OpenSession();
+            art = new(PackPath + ".f002", identity.PackageSha256);
             // E also writes RESULT:0 and may fall back to RESULTS when a
             // supplied vector cannot accept the write. No implicit write grant.
             var writable = package.Grants.Where(b => b is { Mode: 3, Scope: 4, Permission: 2, Owner: 0, Limit: 0 })
@@ -195,6 +232,8 @@ namespace MinorShift.Emuera.GameProc
                     else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
                         reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));
                     else if (name == "host.wait_no_focus") continue; // Core scheduler operation only.
+                    else if (grant.Mode == 6 && name is ("aa.show" or "aa.close"))
+                        reads.Add(new(grant, new BinaryArt(name == "aa.show")));
                     else if (grant.Mode == 6 && name is ("force-wait" or "wait-any-key"))
                         reads.Add(new(grant, new BinaryPorts.KeyMode(ports, name)));
                     else if (name is "host.wait_options" or "host.wait_display")
@@ -224,6 +263,7 @@ namespace MinorShift.Emuera.GameProc
 
         internal static void CloseBinary()
         {
+            art?.Dispose(); art = null;
             BinaryQol.Close();
             BinaryGlobals.Clear();
             binaryServices = null;

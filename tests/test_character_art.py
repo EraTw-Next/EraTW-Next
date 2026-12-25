@@ -1,9 +1,12 @@
 """Synthetic art records; --popup probes an already-built host DLL without building it."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+
+import pytest
 
 from tools.n01 import character_art as art
 
@@ -34,6 +37,58 @@ class CharacterArtTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'stream boundary'):
             reader.read('BADAPPLE', 1)
 
+
+def test_mounted_f002_selected_page_and_stale_callbacks(tmp_path):
+    source = Path(os.environ.get('PA_SOURCE', art.SOURCE_DEFAULT))
+    if not (source / art._F002).is_file():
+        pytest.skip('requires the pinned PA_SOURCE FONT_AA_49')
+    if not shutil.which('pwsh'):
+        pytest.skip('requires pwsh for the standalone C# presentation owner')
+    raw = (source / art._F002).read_bytes()
+    pages = list(art._page_spans(raw))
+    assert len(pages) == 174
+    assert (pages[3][:2], pages[75][:2], pages[78][:2], pages[-1][:2]) == (
+        (94, 132), (2463, 2489), (2553, 2567), (5819, 5870))
+    primary = tmp_path / 'native.etw'; primary.write_bytes(b'package-identity fixture')
+    package = art.sha256(primary.read_bytes()).hexdigest()
+    companion = art.publish_f002(source, primary, package)
+    # Exercise the actual C# cold reader, not a second implementation of the file.
+    page_path = tmp_path / 'literal'; page_path.write_bytes(pages[3][-1])
+    probe = tmp_path / 'Probe.cs'
+    probe.write_text(r"""
+using System;
+using System.IO;
+namespace EraTW.Next.GEmuera;
+public static class PageProbe
+{
+    public static void Run(string path, string sha, string expected)
+    {
+        using var a = new F002CharacterArtAdapter(path, sha);
+        object caller = new();
+        a.Show(caller, "evt", 94, 94, 5919, 9449); // existing kind-7 collapsed Last
+        var first = F002CharacterArtAdapter.Visible!;
+        if (first.Page != 4 || first.Source.SourceEndLine != 132 || first.Text != File.ReadAllText(expected))
+            throw new Exception("page lost layout or provenance");
+        object next = new();
+        a.Show(next, "evt", 5819, 5870, 664525, 671666);
+        F002CharacterArtAdapter.Skip(first);
+        a.End(caller);
+        if (F002CharacterArtAdapter.Visible?.Page != 174) throw new Exception("stale skip");
+        a.End(next);
+        if (F002CharacterArtAdapter.Visible != null) throw new Exception("not closed");
+        using var b = new F002CharacterArtAdapter(path, new string('f', 64));
+        try { b.Show("天空录觉", "evt", 94, 94, 5919, 9449); }
+        catch (InvalidDataException) { return; }
+        throw new Exception("foreign package");
+    }
+}""", encoding='utf-8')
+    run = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -Path @('integrations/gemuera/ActorBinding.cs','integrations/gemuera/F002CharacterArtAdapter.cs',$env:PROBE)
+[EraTW.Next.GEmuera.PageProbe]::Run($env:ART,$env:PACK,$env:LITERAL)
+"""
+    subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', run], check=True,
+                   env={**os.environ, 'PROBE':str(probe), 'ART':str(companion), 'PACK':package, 'LITERAL':str(page_path)})
 
 def probe_popup(host: Path):
     script = r'''

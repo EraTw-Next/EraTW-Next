@@ -224,6 +224,13 @@ public sealed class PackageSession : IDisposable
             first != 0 && first <= last && occurrence != 0 && start < end);
         return (path, hex, first, last, occurrence, start, end);
     }
+    internal (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop)
+        ExecutedSource(DataRef reference) => Source(Data(reference, 7));
+
+    internal LegacyRoute RouteIdentity(PackageKey key) => new(Symbol(key.Domain, 1), key.ActorNo,
+        key.Author == 0 ? "" : Symbol(key.Author, 2), Symbol(key.EventClass, 3), Symbol(key.EventKey, 4),
+        key.Variant == 0 ? "" : Symbol(key.Variant, 5));
+
     // Resolve only a cursor already returned by the live verified title graph.
     // The CALL pin excludes indentation; core spans include the physical tabs.
     internal bool TitleWaitAt(NodeRef cursor, bool call)
@@ -407,9 +414,7 @@ public sealed class PackageSession : IDisposable
         try
         {
             var cursor = new Cursor(bytes, this);
-            var route = new LegacyRoute(Symbol(key.Domain, 1), key.ActorNo,
-                key.Author == 0 ? "" : Symbol(key.Author, 2), Symbol(key.EventClass, 3),
-                Symbol(key.EventKey, 4), key.Variant == 0 ? "" : Symbol(key.Variant, 5));
+            var route = RouteIdentity(key);
             var result = cursor.Legacy(route);
             cursor.End();
             return result;
