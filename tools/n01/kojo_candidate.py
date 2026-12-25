@@ -1816,6 +1816,8 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
         token = (_TITLE_CALL if name == _TITLE_LOAD else 'CALL Real_Time_Save' if name == _SHOP_MANAGE else name.replace('.', ' ').upper()
                  if name in _PHASE_SITES else name.replace('-', '').upper())
+        if name == 'shop.save':
+            token = 'CALL Real_Time_Save(1001)'
         pins[path].append((name, digest, ((owner, span),), token.encode('ascii')))
     for name, (_, path, digest, sites, text, _) in _NF_SITES.items():
         pins[path].append((name, digest, sites, text.encode('utf-8')))
@@ -1902,6 +1904,25 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                     body.append((n, starts[n-1], starts[n], text))
         if body:
             retained[src.path] = body
+    if 'shop.save' in verified_sites:
+        # The host implements the qSave=0 path only. Reject a changed dependency,
+        # inactive definition or ambiguous helper, even with an unchanged shop.
+        from .compiler import SAVE_SOURCE, SAVE_DIGEST
+        info = {
+            SAVE_SOURCE: ('real_time_save', SAVE_DIGEST),
+            'ERB/ステータス表示関連/INFO.ERB': ('createsaveinfo', '2436e7874bd1e3c9887c156aba2225ec88be13e24c56378cf6aee1afc8127bf2'),
+            'ERB/日時天候管理.ERB': ('get_month', '1b188dcf42e1eba2a1d5042d5b93ae7198ab8fb49b7f05dc6e34a5271fbe328b'),
+            'ERB/MOVEMENTS/物件関連/COMMON2.ERB': ('get_home_map', '3d428efe2f6b073f9338e6605e9a3dadcba50be9496f768c3a81021c17814d43'),
+            'ERB/MOVEMENTS/物件関連/PLACE_拠点別分岐.ERB': ('get_mapname', '667c8ce6726944cc1909fc58ede3a14c43d344f768f4e9281c1abc5c8dc051c0'),
+            'ERB/DLC/GENSOKYO_MAP_FIX/幻想乡地图重修.ERB': ('gmf_getbit', 'e5622183b2f3ce178ae15cda190079863708a5c3c29bad7b68bf1ef5439c03cd'),
+            'ERB/魔改内容/TRANSLATION/CSV.ERB': ('name_tr', '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a'),
+        }
+        if (build is None or 'ERB/DIM.ERH' in inactive or digests.get('ERB/DIM.ERH') !=
+                'a172c88a9549e17383bda82737cd95e317bd4851a0c0c51af0141eab1c1de14e'
+                or any(path in inactive or digests.get(path) != digest or
+                       [src.path for src, u, _ in units if u.name == name] != [path]
+                       for path, (name, digest) in info.items())):
+            verified_sites.remove('shop.save')
     if set(gaps) - source_ranges.keys():
         raise ValueError('W1/D6: missing source for ' + str(next(iter(set(gaps)-source_ranges.keys()))))
     winners = {}

@@ -1,6 +1,5 @@
 """Wave 52 game-only grants. No change to D1 or public author syntax.
 
-Merge SYNTAX before ORDERED_BUILTINS and link_batch immediately after native_policy.
 KOJO_MESSAGE:265 -> 实用设置.ERB:667 has an unclosed dynamic author target; no engine-name grant.
 """
 from dataclasses import fields, is_dataclass, replace
@@ -38,38 +37,70 @@ SQL = {(p, row): (digest, *rest) for p, digest, sites in (
     ("ERB/魔改内容/qol/qol_wood.ERB", '0f5f267c10c48648cd3f44c9a1d7a9f5b4f7b18da598e6324b89689c7d80282c', ((264,38,'s','r','data','38fe1bbb965e4548','P'),(292,39,'','r','data','2ac652afd91d9876','R'),)),
 ) for row, *rest in sites}
 
+# Pinned v1 source byte ranges, indexed by the audited query number.
+_SQL_RANGES = (
+    (6571, 6697), (9637, 9756), (795, 902), (3029, 3159), (18819, 18976), (20425, 20583),
+    (21637, 21744), (22855, 22968), (41399, 41572), (23093, 23256), (31187, 31331), (32608, 32729),
+    (35750, 35861), (1791, 2001), (3559, 3778), (5243, 5416), (6938, 7148), (9164, 9333),
+    (10281, 10450), (11089, 11273), (11623, 11708), (9440, 9551), (10843, 10958), (13600, 13714),
+    (18058, 18172), (19285, 19400), (20872, 21036), (15526, 15772), (21618, 21808), (2849, 3059),
+    (3501, 3715), (2205, 2361), (2751, 2910), (3392, 3527), (5836, 5989), (6555, 6684),
+    (7409, 7570), (8463, 8596), (12303, 12475), (13552, 13716), (8160, 8271), (14579, 14708),
+)
+SQL_PINS = {'qol.w52.sql' + str(number): (path, digest, line, *_SQL_RANGES[number])
+            for (path, line), (digest, number, *_) in SQL.items()}
+NO_PIN = ('ERB/NEWGAME/NEWGAME_MAKE.ERB', '68ba46083babc215f410ead972ca11bb5b19ae7ade70e38584220db0ae5ecc05', 17, 480, 493)
+
+
+def _descriptor(access, shape, result, mode, scope=1):
+    return (access, tuple(2 if c == 's' else 1 for c in shape), {'i': 1, 's': 2, 'v': 0}[result], mode,
+            {'pure': 4, 'effect': 4, 'read': 1, 'write': 2}[access], scope)
+
+
+# Descriptions, not grants. Neither parsing nor linking changes terms' registries.
+BATCH = {
+    **{'W52_' + name: _descriptor('pure', shape, result, 1) for name, (shape, result) in READ.items()},
+    'W52_FINDLAST_CFLAG': _descriptor('pure', 'iii', 'i', 1),
+    'W52_ERD_SPELL': _descriptor('pure', 'ii', 's', 1),
+    **{'qol.w52.' + name: _descriptor('effect', *spec) for name, spec in EFFECT.items()},
+    **{'qol.w52.sql' + str(number): _descriptor('effect', shape, 'i' if typ == 'r' else typ, 4)
+       for _, number, shape, typ, *_ in SQL.values()},
+    **{'w52.' + b: _descriptor('read', 'i', 's' if b in ('NAME', 'NICKNAME') else 'i', 1) for b in CELLS},
+    **{'write.w52.' + b: _descriptor('write', 'is' if b in ('NAME', 'NICKNAME') else 'ii', 'v', 3,
+                                    2 if b in CHAR else 4) for b in CELLS},
+}
+
+
 def link_batch(inventory, targets, bindings):
     """Resolve only witnessed individual native cells and value calls; return exact v1 grants."""
     from . import terms as t
-    from .kojo_core import Binding
+    from .binary_pack import native_policy
     from .compiler import BitWrite
-    sym = inventory.symbols
-    if not (inventory.linked and sym.native and sym.game and sym.engine_ordered and sym.headers_known
+    sym = getattr(inventory, 'symbols', None)
+    if not (inventory.linked and sym and sym.native and sym.game and sym.engine_ordered and sym.headers_known
             and sym.macro_names is not None):
         return bindings
     csv_ok = any(s.path == 'CSV/VariableSize.csv' and s.digest == CSV_HASH for s in inventory.manifest)
-    grants = {}
-    def grant(name, argtypes, result, mode, access, scope=1):
-        types = tuple(2 if c == 's' else 1 for c in argtypes)
-        grants[name] = (access, name, types, {'i': 1, 's': 2, 'v': 0}[result], mode,
-                        {'pure': 4, 'effect': 4, 'read': 1, 'write': 2}[access], scope)
-        if access == 'effect':
-            t._QOL_SIGNATURES[name] = (types, grants[name][3], mode)
+    existing = {b.name for b in bindings}
+    grants = set()
+    def grant(name):
+        grants.add(name)
         return name
     def visit(x, write=False):
         if isinstance(x, t.Slot):
-            axes = tuple(visit(t.Index(t.Slot(i, (0,)))) if isinstance(i, str) and i in CELLS
+            axes = tuple(visit(t.Index(t.Slot(i, (0,)))) if isinstance(i, str) and i in CELLS and i not in existing
                          else visit(i) for i in x.indices)
             b = x.bank
             if (b not in CELLS or not csv_ok or b in private or b in sym.macro_names or sym.has_shared(b)
-                    or b == 'NO' and write and (src.path, src.digest, op.at.line) != ('ERB/NEWGAME/NEWGAME_MAKE.ERB', '68ba46083babc215f410ead972ca11bb5b19ae7ade70e38584220db0ae5ecc05', 17)
+                    or b == 'NO' and write and (src.path, src.digest, op.at.line) != NO_PIN[:3]
+                    or ('write.' + b if write else b) in existing
                     or len(axes) != 1 or b in LETTERS and sym.sum_sizes.get(b) != 200):
                 return x._replace(indices=axes) if axes != x.indices else x
             kind = 's' if b in ('NAME', 'NICKNAME') else 'i'
             wire = 'w52.' + b
             if write:
-                grant('write.' + wire, 'i' + kind, 'v', 3, 'write', 2 if b in CHAR else 4)
-            grant(wire, 'i', kind, 1, 'read')
+                grant('write.' + wire)
+            grant(wire)
             return (t.SharedTextSlot if kind == 's' else t.Slot)(wire, axes)
         if isinstance(x, (t.Store, t.TextStore)):
             return x._replace(dest=visit(x.dest, True), value=visit(x.value))
@@ -81,12 +112,9 @@ def link_batch(inventory, targets, bindings):
             n, args = x.name, tuple(visit(a) for a in x.args)
             shape = ''.join('s' if t.is_text(a) else 'i' for a in args)
             if n in READ and shape == READ[n][0]:
-                result = READ[n][1]
-                n = grant('W52_' + n, shape, result, 1, 'pure')
-                if result == 's': t._TEXT_RESULTS |= {n}
+                n = grant('W52_' + n)
             elif n in EFFECT and shape == EFFECT[n][0]:
-                _, typ, mode = EFFECT[n]
-                n = grant('qol.w52.' + n, shape, typ, mode, 'effect')
+                n = grant('qol.w52.' + n)
             elif n == 'GETVAR' and args == (t.Literal('nChildrenPresent:LOCAL'),):
                 from .binary_pack import _ERH, _ERH_HEADERS
                 bank = 'erh.nChildrenPresent'
@@ -96,20 +124,21 @@ def link_batch(inventory, targets, bindings):
                         and (inventory.manifest[d.source].path, inventory.manifest[d.source].digest) == _ERH_HEADERS[bank]):
                     prior = next((y.value.dest for y in target.unit.ops if y.at.line == 717 and isinstance(y.value, t.Store)), None)
                     if prior is not None and not t.is_text(prior):
-                        grant(bank, 'i', 'i', 1, 'read')
+                        grant(bank)
                         return t.Slot(bank, (t.Index(prior),))
             elif n == 'FINDLASTCHARA' and len(args) == 4:
                 first, needle, low, high = args
                 if (isinstance(first, t.Slot) and isinstance(needle, t.Slot) and first.bank == needle.bank == 'CFLAG'
                         and len(first.indices) == len(needle.indices) == 2 and type(first.indices[1]) is int
-                        and len(needle.indices) == 2 and needle.indices[0] in ('MASTER', t.Index(t.Slot('MASTER',(0,)))) and needle.indices[1] == first.indices[1] and not (private & {'CFLAG', 'MASTER'})):
-                    n = grant('W52_FINDLAST_CFLAG', 'iii', 'i', 1, 'pure')
+                        and first.indices[0] in (0, 'TARGET', t.Index(t.Slot('TARGET', (0,))))
+                        and needle.indices[0] in ('MASTER', t.Index(t.Slot('MASTER',(0,)))) and needle.indices[1] == first.indices[1] and not (private & {'CFLAG', 'MASTER'})):
+                    n = grant('W52_FINDLAST_CFLAG')
                     args = (first.indices[1], low, high)
             elif n == 'ERDNAME' and len(args) == 3 and isinstance(args[0], t.Slot) and args[0].bank in ('M_SPELL', 'erh.M_SPELL'):
                 d = sym.shared_decl('M_SPELL')
-                if d and (d.kind, d.size, d.second, d.chara) == ('int', 100, 3, False) and 'M_SPELL' not in private:
-                    n = grant('W52_ERD_SPELL', 'ii', 's', 1, 'pure')
-                    t._TEXT_RESULTS |= {n}
+                if ('erh.M_SPELL' in existing and d and (d.kind, d.size, d.second, d.chara, d.save) == ('int', 100, 3, False, True)
+                        and args[0].indices == (0, 0) and 'M_SPELL' not in private):
+                    n = grant('W52_ERD_SPELL')
                     args = args[1:]
             elif n in SQL_NAMES and (row := SQL.get((src.path, op.at.line))) and len(args) >= 2:
                 digest, number, sqlshape, typ, db, qhash, method = row
@@ -124,7 +153,7 @@ def link_batch(inventory, targets, bindings):
                         and (d := sym.shared_decl('GRAPH_DB_NAME')) and d.const_strings == (database,))
                 if (db_ok and src.digest == digest and SQL_NAMES[n] == method and sha256(''.join(fragments).encode()).hexdigest()[:16] == qhash
                         and ''.join('s' if t.is_text(a) else 'i' for a in actual) == sqlshape):
-                    n = grant('qol.w52.sql' + str(number), sqlshape, 'i' if typ == 'r' else typ, 4, 'effect')
+                    n = grant('qol.w52.sql' + str(number))
                     args = tuple(actual)
             return t.Builtin(n, args)
         if is_dataclass(x):
@@ -146,6 +175,4 @@ def link_batch(inventory, targets, bindings):
             value = visit(op.value)
             result.append(op if value == op.value else op._replace(value=value))
         if any(a is not b for a,b in zip(target.unit.ops, result)): target.unit = replace(target.unit, ops=tuple(result))
-    ids = {b.name for b in bindings}
-    extra = [grants[n] for n in sorted(grants.keys() - ids)]
-    return (*bindings, *(Binding(len(bindings)+i, *g) for i, g in enumerate(extra, 1)))
+    return native_policy(existing | grants)[0] if grants - existing else bindings

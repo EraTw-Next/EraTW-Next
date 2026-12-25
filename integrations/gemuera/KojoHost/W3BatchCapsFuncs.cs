@@ -1,4 +1,3 @@
-// Merge: N01Loader.ApproveBinary: W3BatchAllows(b,name,sig) || existing checks.
 using System;
 using MinorShift.Emuera.GameData;
 using MinorShift.Emuera.GameData.Expression;
@@ -91,11 +90,12 @@ internal sealed partial class ErbLoader
             ? new PinnedW3(name, connection) : new W3Endpoint(name, connection) : null;
     private sealed class PinnedW3(string wire, Func<string,string> connection) : W3Endpoint(wire, connection), Host.IPinnedEffect
     {
-        public bool Allows(DataRef source) => Query(wire) is {} q
+        public bool Allows(DataRef source) => Query(Wire) is {} q
             ? BinarySource(source, q.Line, q.Start, q.Stop, q.Digest, System.Text.Encoding.UTF8.GetBytes(q.Path))
             : BinarySource(source, 17, 480, 493, "68BA46083BABC215F410EAD972CA11BB5B19AE7ADE70E38584220DB0AE5ECC05", "ERB/NEWGAME/NEWGAME_MAKE.ERB"u8);
     }
     private class W3Endpoint(string wire, Func<string,string> connection) : IAtomicHost {
+        protected string Wire => wire;
         private static ServiceResult Denied => new(1, default, "CAPABILITY_DENIED");
         public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocation)
         {
@@ -132,9 +132,17 @@ internal sealed partial class ErbLoader
                     for (int i = 0; i < values.Length; ++i) values[i] = args[i].Kind == 2 ? args[i].Text : args[i].Scalar;
                     string sql = q.Sql;
                     if (q.Line == 143 && q.Path.EndsWith("/qol_item.ERB") || q.Line == 283 && q.Path.EndsWith("/qol_mushi.ERB")) {
-                        string col = args[0].Text;
-                        if (q.Line == 143 ? col is not ("types" or "shops") : col is not ("desc1" or "desc2" or "desc3" or "desc4" or "desc5")) return new(2, default, "HOST_FAULT");
-                        sql = q.Line == 143 ? $"SELECT {col} FROM QOL_ITEM_DB WHERE item_id = @0" : $"SELECT {col} FROM QOL_MUSHI_DB WHERE mushi_id = @0";
+                        sql = (q.Line, args[0].Text) switch {
+                            (143, "types") => "SELECT types FROM QOL_ITEM_DB WHERE item_id = @0",
+                            (143, "shops") => "SELECT shops FROM QOL_ITEM_DB WHERE item_id = @0",
+                            (283, "desc1") => "SELECT desc1 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                            (283, "desc2") => "SELECT desc2 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                            (283, "desc3") => "SELECT desc3 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                            (283, "desc4") => "SELECT desc4 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                            (283, "desc5") => "SELECT desc5 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                            _ => null
+                        };
+                        if (sql == null) return new(2, default, "HOST_FAULT");
                         values = values[1..];
                     }
                     if (q.Result == 'r') return new(0,Value.I64(SnakeSqlManager.ExecuteReader(conn, sql, values)),"OK");
@@ -151,7 +159,8 @@ internal sealed partial class ErbLoader
                     name = "FINDLASTCHARA";
                 } else if (name == "ERD_SPELL") {
                     var token = GlobalStatic.IdentifierDictionary.GetVariableToken("M_SPELL", null, false);
-                    if (token == null || token.IsLocal || token.IsPrivate || token.IsReference || !token.IsInteger ||
+                    if (token == null || !BinaryGlobals.TryGetValue("M_SPELL", out var installed) || token != installed ||
+                        token.IsLocal || token.IsPrivate || token.IsReference || !token.IsInteger ||
                         token.IsCharacterData || !token.IsSavedata || token.Dimension != 2 || token.GetLength(0) != 100 || token.GetLength(1) != 3) return Denied;
                     terms = [new VariableTerm(token, [new SingleTerm(0L), new SingleTerm(0L)]), terms[0], terms[1]];
                     name = "ERDNAME";

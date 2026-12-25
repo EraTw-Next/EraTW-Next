@@ -23,19 +23,43 @@ class _Proof:
     def __init__(self, units):
         self.units = units
         self.shapes, self.edges, self.targets, self.arms, self.envelopes = {}, {}, {}, defaultdict(dict), {}
-        self.variants = {}  # Complete per-site owner shapes, including polymorphic callees.
+        self.variants = {}  # (logical caller, span, physical child) -> complete shape
+        self.destinations, self.entries, self.origins = {}, {}, {}
     def get(self, block): return self.shapes.get(block)
-    def frame_for(self, site, *, defaults, symbols=None):
+    def frame_for(self, site, *, defaults, symbols=None, closed=None):
         _, u, cause = self.units[site[2]-1]
         if cause or u.issues: raise ValueError('SPEC_CONFLICT: rejected REF implementation')
-        return _frame_unit(self.bind(site[2], u), defaults=defaults, symbols=symbols, ref_shapes=self.variants[site])
+        if closed is None:
+            closed = self.closed(self.destinations[site], u, {x.name for _, x, _ in self.units}, True)
+        frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site])
+        if self.destinations[site] in self.origins:
+            # Static banks are keyed by entry, not by declaration. Only clone
+            # cells whose previous activation cannot affect this call.
+            from .binary_pack import _private_terms, _prove_static_cells
+            from .compiler import BitWrite
+            from .terms import Builtin
+            static = {}
+            for op in frame.ops:
+                if op.kind.startswith('frame.s.') or (isinstance(op.value, BitWrite)
+                        and op.value.dest.bank.startswith('frame.s.')):
+                    raise ValueError('SPEC_CONFLICT: shared static REF bank')
+                for cell in _private_terms(op.value):
+                    if isinstance(cell, Builtin) and cell.name.startswith('frame.s.'):
+                        raise ValueError('SPEC_CONFLICT: shared static REF operation')
+                    if isinstance(cell, Slot) and cell.bank.startswith('frame.s.'):
+                        if not all(type(i) is int for i in cell.indices):
+                            raise ValueError('SPEC_CONFLICT: indexed static REF cell')
+                        static[cell] = u
+            _prove_static_cells(frame.params, frame.ops, static)
+        return frame
     def closed(self, block, unit, names, ordered):
         from .binary_pack import _closed_unit
+        origin = self.origins.get(block, block)
         ops = []
         for op in unit.ops:
-            if (envelope := self.envelopes.get((block, op.at))) is not None:
+            if (envelope := self.envelopes.get((origin, op.at))) is not None:
                 op = op._replace(routes=envelope)
-            if (arms := self.arms.get((block, op.at))) and op.routes:
+            if (arms := self.arms.get((origin, op.at))) and op.routes:
                 # Preserve the linker's closed key set, order, CATCH and conversion failures.
                 routes = tuple((n, tuple('pass' if s == 'borrow' and i in arms.get(n, ()) else s
                                          for i, s in enumerate(row or ('borrow',)*len(op.value.args)))
@@ -50,14 +74,14 @@ class _Proof:
     def bind(self, block, unit):
         result = []
         for op in unit.ops:
-            child = self.targets.get((block, op.at, op.value.name.casefold())) if type(op.value) is Call else None
+            child = self.targets.get((self.origins.get(block, block), op.at, op.value.name.casefold())) if type(op.value) is Call else None
             if child is None:
                 result.append(op)
                 continue
             if not self.allows(block, op, child): raise ValueError(f'SPEC_CONFLICT: unproved frame actual at {op.at.line}')
             call = op.value
             name, raw, arguments = self.edges[block, op.at, child]
-            if self.arms.get((block, op.at)):
+            if self.arms.get((self.origins.get(block, block), op.at)):
                 raw = tuple(SharedTextSlot(a.bank, (0,)) if type(a) is BorrowedTextVector else
                             Slot(a.bank, (0,)) if type(a) is BorrowedIntVector else a for a in raw)
             elif type(call.args) is not type(raw) or getattr(call.args, 'bare', ()) != getattr(raw, 'bare', ()):
@@ -153,7 +177,7 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 for n, steps in rows:
                     if steps is not None:
                         yield op, Call(n, op.value.args), steps
-    sites, forwards, sizes = {}, defaultdict(set), defaultdict(set)
+    sites, outgoing = {}, defaultdict(list)
     for i, (_, u, _) in enumerate(units, 1):
         if u.author or u.method or isinstance(scopes[i], tuple) and scopes[i][0] in ('unscoped', 'unassigned'):
             continue
@@ -177,6 +201,29 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 continue
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}
+            if name in ('card_trigger', 'card_effect_blank', 'card_effect_trade_winds', 'card_effect_centipede'):
+                # batch.bind authenticates these calls. A blocked DANMAKU_BATTLE
+                # may instead retain its original bare actual in prefix_calls.
+                src, dest = units[i-1][0], units[child-1][0]
+                if (not src or not dest or counts[name] != 1 or len(args) != 3 or set(formals) != {1}
+                        or (dest.path, dest.digest) != ('ERB/魔改内容/qol/qol_card_effect.ERB',
+                            '03c4c7dc3d4df7ddd0bb641bb095812b047f578dfddbb409a845add6340064fa')):
+                    continue
+                if name == 'card_trigger':
+                    if (u.name != 'danmaku_battle' or op.kind != 'call' or formals[1].name != 'MOD_VALUE'
+                            or (src.path, src.digest) != ('ERB/コマンド関連/COMF/日常系/DANMAKU.ERB',
+                                '79c7dee36e4b399323a3d63451c0fec4e915d6d8f86fc2a8b1d2e82f79372c65')):
+                        continue
+                    bank = 'CARD_TRIGGER_DUMMY'
+                    if op.at.line in (218, 485, 544, 658, 726) and bank not in decl[i] and (
+                            args[1] == BorrowedIntVector(bank) or 1 in getattr(args, 'bare', ())
+                            and type(args[1]) is Slot and args[1] == Slot(bank, (0,))):
+                        loans[1] = _Loan(bank, False, (1,))
+                    elif op.at.line != 324 or loans[1] != _Loan('プレイヤー修正値', False, (1,)):
+                        continue
+                elif (src != dest or u.name != 'card_trigger' or op.at.line != 77
+                      or loans[1] != _Loan('L_OUT', False, (1,))):
+                    continue
             if steps == ():
                 if len(args) != len(target.params) or any((is_text(v) or type(v) is BorrowedTextVector) != is_text(p.dest) for v, p in zip(args, target.params)):
                     continue
@@ -187,52 +234,54 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 continue
             site = i, op.at, child
             sites[site] = call, loans, steps
-            if all(loan.dimensions for loan in loans.values()):
-                proof.variants[site] = {key(formals[p].name): loan.dimensions for p, loan in loans.items()}
+            outgoing[i].append(site)
+    # Propagate whole tuples, not independent unions of dimensions. Re-enter
+    # a cycle only for a newly witnessed shape, never for an unanchored REF.
+    layouts = defaultdict(dict)
+    queue = deque((i, i, {}) for i in outgoing if i not in params)
+    while queue:
+        origin, caller, incoming = queue.popleft()
+        for raw_site in outgoing.get(origin, ()):
+            _, span, child = raw_site
+            call, loans, steps = sites[raw_site]
+            args, shape = list(call.args), {}
             for pos, loan in loans.items():
-                dest = child, key(formals[pos].name)
-                if loan.dimensions:
-                    sizes[dest].add(loan.dimensions)
-                else:
-                    forwards[i, loan.bank].add(dest)
-    # Anchored facts only: cycles cannot invent extents or pick a winning owner.
-    queue = deque(sizes)
-    while queue:
-        src = queue.popleft()
-        for dest in forwards[src]:
-            if not sizes[src] <= sizes[dest]:
-                sizes[dest].update(sizes[src])
-                queue.append(dest)
-    ready, queue, dependent = set(), deque(), defaultdict(list)
-    executable = {}
-    for site, (call, loans, steps) in sites.items():
-        i, span, child = site
-        args = list(call.args)
-        for pos, loan in loans.items():
-            expected = sizes[child, key(params[child][pos].name)]
-            incoming = {loan.dimensions} if loan.dimensions else sizes[i, loan.bank]
-            if len(expected) != 1 or incoming != expected:
-                break
-            args[pos] = (BorrowedTextVector if loan.text else BorrowedIntVector)(call.args[pos].bank)
-        else:
-            executable[site] = call.name, call.args, tuple(args)
-            if i in params:
-                dependent[i].append(site)
+                axes = loan.dimensions or incoming.get(loan.bank)
+                if not axes:
+                    break
+                shape[key(params[child][pos].name)] = axes
+                args[pos] = (BorrowedTextVector if loan.text else BorrowedIntVector)(call.args[pos].bank)
             else:
-                queue.append(site)
-    while queue:
-        site = queue.popleft()
-        child = site[2]
-        proof.edges[site] = executable[site]
-        call, loans, steps = sites[site]
-        if steps is not None:
-            proof.arms[site[:2]][call.name] = frozenset(loans)
-        if child not in ready:
-            ready.add(child)
-            proof.shapes[child] = {key(ref.name): next(iter(sizes[child, key(ref.name)]))
-                                   for ref in params[child].values()}
-            queue.extend(dependent[child])
-        proof.variants[site] = proof.shapes[child]
+                site = caller, span, child
+                group = layouts[child]
+                layout = tuple(sorted(shape.items()))
+                if layout not in group:
+                    block = child if not group else len(units) + len(proof.origins) + 1
+                    if block != child:
+                        proof.origins[block] = child
+                    group[layout] = block
+                    proof.entries[block] = site
+                    queue.append((child, block, shape))
+                proof.destinations[site] = group[layout]
+                proof.variants[site] = shape
+                proof.edges[site] = call.name, call.args, tuple(args)
+                if steps is not None:
+                    proof.arms[origin, span][call.name] = frozenset(loans)
+    for child, group in layouts.items():
+        if len(group) == 1:
+            proof.shapes[child] = dict(next(iter(group)))
+    # An unanchored REF caller can still own the entire actual tuple itself.
+    # Preserve that evidence without creating an entry or authorizing an edge.
+    independent = defaultdict(set)
+    for (caller, _, child), (_, loans, steps) in sites.items():
+        if (child not in layouts and caller in params and caller not in proof.entries
+                and steps is None and not units[caller-1][2] and scopes[caller] == scopes[child]
+                and books[caller] == books[child] and all(loan.dimensions for loan in loans.values())):
+            independent[child].add(tuple(sorted((key(params[child][pos].name), loan.dimensions)
+                                                for pos, loan in loans.items())))
+    for child, shapes in independent.items():
+        if len(shapes) == 1:
+            proof.shapes[child] = dict(next(iter(shapes)))
     for site, rows in pending.items():
         if all(n not in wanted or n in proof.arms[site] for n, _ in rows):
             proof.envelopes[site] = tuple((n, sites[(*site, proof.targets[site + (n,)])][2] if n in wanted else r) for n, r in rows)

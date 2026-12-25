@@ -27,7 +27,10 @@ public sealed record LegacyEntry(Binding Binding, ImmutableArray<LegacyItem> Ite
 internal static class TitleLoadSite
 {
     internal const string Name = "title.real_time_save", Manage = "shop.real_time_save";
+    internal const string Save = "shop.save";
     internal const uint ManageWait = uint.MaxValue - 2;
+    internal static LegacySite SaveShop(uint id) => new(new("system", uint.MaxValue, "", "compat", Save, "USERSHOP:412"),
+        id, 0, 1, "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 412, 12736, 12761);
     internal static LegacySite Shop(uint id) => new(new("system", uint.MaxValue, "", "compat", Manage, "USERSHOP:415"),
         id, 0, 1, "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 415, 12793, 12812);
     internal const uint Wait = uint.MaxValue;
@@ -112,6 +115,10 @@ public sealed class PackageSession : IDisposable
     private readonly List<Binding> bindings = new();
     private readonly Dictionary<string, uint> eventKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<NodeRef, CoreProgram> dispatched = new();
+    // Metadata only. These symbols are not dispatch entries and cannot start a graph.
+    private readonly HashSet<string> functions = new(StringComparer.OrdinalIgnoreCase);
+    internal bool HasFunction(string name, bool ignoreCase) =>
+        functions.TryGetValue(name, out var original) && (ignoreCase || original == name);
     private readonly uint dispatchClass;
     internal static bool IsDispatch(string name) => name.StartsWith("dispatch.", StringComparison.Ordinal);
     internal bool RequiresDispatch => bindings.Any(b => b.Mode == 5 && IsDispatch(Name(b)));
@@ -174,7 +181,9 @@ public sealed class PackageSession : IDisposable
                     if (role == 1 && text == "system") domain = code;
                     if (role == 3 && text == "scene") scene = code;
                     if (role == 3 && text == "dispatch") dispatchClass = code;
-                    if (role == 4 && dispatchClass != 0) eventKeys.Add(text, code);
+                    if (role == 4 && text.StartsWith('@'))
+                        Check(text.Length is > 1 and <= 513 && functions.Add(text[1..]), "PACK_SYMBOL");
+                    else if (role == 4 && dispatchClass != 0) eventKeys.Add(text, code);
                     if (role == 4 && text == "SYSTEM_TITLE") title = code;
                 }
                 else
@@ -302,9 +311,9 @@ public sealed class PackageSession : IDisposable
             r.U();
             r.Take(r.Count());
         }
-        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train or TitleLoadSite.Manage or "COM444" => 1UL, _ => 0UL };
+        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train or TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL, _ => 0UL };
         uint wait = pin == PhaseSite.Snapshot ? PhaseSite.SnapshotWait :
-            pin.Route.EventKey == TitleLoadSite.Manage ? TitleLoadSite.ManageWait : PhaseSite.Wait;
+            pin.Route.EventKey is TitleLoadSite.Manage or TitleLoadSite.Save ? TitleLoadSite.ManageWait : PhaseSite.Wait;
         return source.Path == pin.Path && source.Digest == pin.Digest && source.First == pin.Line &&
             source.Last == pin.Line && source.Occurrence == 1 && source.Start + indent == pin.Start &&
             source.Stop == pin.Stop && r.U() == wait;
@@ -455,7 +464,7 @@ public sealed class PackageSession : IDisposable
     {
         reader = source.reader; Title = source.Title;
         symbols = source.symbols; bindings = source.bindings;
-        dispatchClass = source.dispatchClass; eventKeys = source.eventKeys;
+        dispatchClass = source.dispatchClass; eventKeys = source.eventKeys; functions = source.functions;
         signatures = source.signatures; formats = source.formats;
     }
 
@@ -698,8 +707,10 @@ public sealed class PackageSession : IDisposable
                 if (op == 11 || name is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train)
                     Check(op == 11 && item.Site == PhaseSite.Pin(name, id) && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
-                if (name is TitleLoadSite.Name or TitleLoadSite.Manage)
-                    Check(op == 16 && item.Site == (name == TitleLoadSite.Name ? TitleLoadSite.Pin : TitleLoadSite.Shop(id)) && item.Payload.Tag == 0 &&
+                if (op == 16 || name is TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save)
+                    Check(op == 16 && item.Site == (name switch { TitleLoadSite.Name => TitleLoadSite.Pin,
+                        TitleLoadSite.Save => TitleLoadSite.SaveShop(id), TitleLoadSite.Manage => TitleLoadSite.Shop(id),
+                        _ => throw new PackageException("PACK_CAPABILITY", "invalid save site") }) && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                 if (op is 192 or 194 || name is TimedSites.Integer or TimedSites.Text)
                     Check(TimedSites.Matches(name, owner.signatures[binding.SignatureId]) &&

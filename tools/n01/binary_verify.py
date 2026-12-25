@@ -273,7 +273,20 @@ class _Graph:
                       and offsets.get(first) == (start, stop) and self.symbol(path, 7) == 'ERB/BODY_INFO/BBAS_DATASET.ERB'
                       and sha.hex() == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01',
                       'PACK_CAPABILITY', 'XML source')
-            if grant and grant.name.startswith('qol.'):
+            if grant and (grant.name.startswith('qol.w52.') or grant.name == 'write.w52.NO'):
+                from .w3_batch_caps_funcs import BATCH, NO_PIN, SQL_PINS
+                _need(BATCH.get(grant.name) == (grant.access, grant.parameters, grant.result, grant.mode,
+                                                grant.permission, grant.scope) and not grant.owner and not grant.limit,
+                      'PACK_CAPABILITY', 'batch effect')
+                pin = NO_PIN if grant.name == 'write.w52.NO' else SQL_PINS.get(grant.name)
+                if pin:
+                    block, row = first_source
+                    origin = tuple(records(self.view.block(block)))[row-1]
+                    path, sha, first, last, occurrence, start, stop = SOURCE.unpack(origin)
+                    _need(count == 1 and first == last and occurrence == 1 and
+                          (self.symbol(path, 7), sha.hex(), first, start, stop) == pin,
+                          'PACK_CAPABILITY', 'batch source')
+            elif grant and grant.name.startswith('qol.'):
                 from .terms import QOL_SITES, native_signature
                 _need(count == 1 and native_signature(grant.name) == (grant.parameters, grant.result, grant.mode),
                       'PACK_CAPABILITY', 'qol effect')

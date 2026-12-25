@@ -105,7 +105,7 @@ namespace MinorShift.Emuera.GameProc
         private static Host.F002CharacterArtAdapter art;
 
         private static bool ApproveBinary(EraTW.Next.KojoCore.Binding b, string name, EraTW.Next.KojoCore.Signature sig) =>
-            Host.CompatDispatch.Authorize(b, name, sig) ||
+            W3BatchAllows(b, name, sig) || Host.CompatDispatch.Authorize(b, name, sig) ||
             b is { Mode: 6, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } && b.SignatureId == sig.Id &&
             sig is { Role: 8, Result: 0 } && (name == "aa.show" && sig.Parameters is [2] ||
             name == "aa.close" && sig.Parameters.IsEmpty);
@@ -213,6 +213,8 @@ namespace MinorShift.Emuera.GameProc
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
+                    else if (W3BatchEndpoint(name, BinaryQol.BatchConnection) is { } batch)
+                        reads.Add(new(grant, batch));
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
                     else if (grant.Mode == 4 && name == "host.bgi")
                         reads.Add(new(grant, new BinaryBackground(identity, Path.Combine(game, "resources.pak"))));
@@ -292,6 +294,12 @@ namespace MinorShift.Emuera.GameProc
                 if (!endpoint.StartsWith("bulk.", StringComparison.Ordinal)) continue;
                 foreach (string bank in endpoint.Split('.').Skip(2))
                     required.Add(Host.CompatDispatch.Writable(bank) ? bank : "erh." + bank);
+            }
+            if (package.Grants.Any(b => b.Mode == 5 && package.Name(b) == Host.TitleLoadSite.Save))
+            {
+                required.Add("erh.NEW_SAVE_MARK");
+                foreach (string field in new[] { "MAIN_MAP", "GMF_HOME_MAP", "GENSOKYO_MAP_FIX" })
+                    if (!required.Contains("erh." + field)) required.Add(field);
             }
             void Declare(string name, int size, bool text, bool character, bool save)
             {

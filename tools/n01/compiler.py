@@ -26,7 +26,7 @@ from .store_rules import LIST_BUILTINS, LIST_OPERATORS, PRIVATE_CELL, ROW_RANKS,
 from .array_rules import (HOST_SHORT_RANGE, ORDERED_VECTOR_RANGES, FillShape, declared_kind,
                           fill_shape, ref_rank, vector_capacity)
 from .symbols import BUILTINS, DT_METHODS, MAP_METHODS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD, canonical_key
-from .terms import (ARRAYS, CHAR_ARRAYS, GRAPHICS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
+from .terms import (AUDIO_EFFECTS, audio_operand, ARRAYS, CHAR_ARRAYS, GRAPHICS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Draw, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareActuals, PostIncrementIndex, BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
@@ -1008,6 +1008,19 @@ def _form_parts(arg: str, symbols: Symbols) -> tuple[Format, str]:
     form = formatted(arg[:pos].rstrip(' \t'), symbols)
     if not dynamic_name(form):
         raise Unsupported('method-form')
+    if symbols.game and symbols.engine_ordered:
+        # A scalar CONST vector in a decimal name field is a bounded lookup,
+        # not a runtime variable bank. Preserve the live selector exactly once.
+        def fragment(part):
+            if type(part) is Slot and len(part.indices) == 1 and isinstance(part.indices[0], Index):
+                table = symbols.shared_decl(part.bank)
+                if (table and table.kind == 'int' and not table.chara and table.second is None
+                        and table.third is None and table.const_values and table.size == len(table.const_values) <= 256
+                        and stable_index(part)):
+                    return Builtin('SPLIT_ITEM', (Literal('/'.join(map(str, table.const_values))),
+                                                  Literal('/'), part.indices[0].value, table.size))
+            return part
+        form = Format(tuple(map(fragment, form.fragments)))
     return form, arg[pos:]
 
 
@@ -6214,6 +6227,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('limit', values, at)
         elif key == 'WAIT' and not arg:
             op = Op('wait', None, at)
+        elif (symbols.native and symbols.game and symbols.engine_ordered and not author and not method
+              and (wire := 'audio.' + key.lower()) in AUDIO_EFFECTS):
+            if _index_shadowed(key, symbols):
+                raise Unsupported('audio-shadow')
+            signature = AUDIO_EFFECTS[wire][0]
+            if bool(arg.strip()) != bool(signature):
+                raise Invalid('arity')
+            values = ()
+            if signature:
+                operand = call_value(arg, symbols)
+                if signature == (2,):
+                    operand = audio_operand(operand)
+                elif is_text(operand) or not stable_index(operand):
+                    raise Invalid('audio-volume')
+                values = (operand,)
+            op = Op(wire, values, at)
         elif (title_source and not method and (name, key) in (('system_title', 'STOPBGM'), ('badapple', 'SETSOUNDVOLUME'))
               and key not in symbols.reserved and key.casefold() not in symbols.methods):
             if key == 'STOPBGM':

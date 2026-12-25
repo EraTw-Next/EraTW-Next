@@ -7,7 +7,7 @@ from typing import Iterable, NamedTuple
 from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_INIT, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
-from .terms import (GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
+from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
                     GetNum, Index, KeywordIndex, Literal, Method, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
                     StyleRead, TextChoice, TextStore, is_text, native_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
@@ -1329,9 +1329,14 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         elif k in ('call', 'call-method', 'trycall', 'jump', 'tryjump'):
             dest, args, child_result = body.call(v, exact=op.exact_target)
             if title_load and v.name.casefold() == 'real_time_save' and unit.source_name == 'USERSHOP':
-                _check(k == 'call' and op.at.line == 415 and not unit.author and not unit.method and not params
-                       and not v.args and len(args) == 2 and all(a.type == I64 for a in args)
-                       and tuple(p.default for p in targets['real_time_save'].unit.params) == (0, 0), 'shop manage contract')
+                saving = phase_sites and phase_sites.get(op.at) == 'shop.save'
+                _check(k == 'call' and not unit.author and not unit.method and not params
+                       and op.routes is None and op.exact_target is None
+                       and (op.at == Span(412, 12735, 12761) and v.args == (1001,) if saving else
+                            op.at.line == 415 and not v.args)
+                       and len(args) == 2 and all(a.type == I64 for a in args)
+                       and tuple(p.default for p in targets['real_time_save'].unit.params) == (0, 0),
+                       'shop save contract' if saving else 'shop manage contract')
                 emit(4, Interact(0xfffffffd, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
             elif title_load and v.name.casefold() == 'real_time_save':
                 # The D1 call, not a script effect, owns the two literals. An
@@ -1561,6 +1566,11 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             _check(tuple(a.type for a in args) == (TEXT,) + (I64,) * (len(args)-1), 'sprite signature')
             wire = 'sprite-create.s' + 'i' * (len(args)-1)
             emit(5, Effect(body.service(wire, 6, args), args, 0, ref(i+1)))
+        elif k in AUDIO_EFFECTS:
+            _check(not unit.author and not unit.method and type(v) is tuple, 'presentation audio')
+            args = tuple(map(body.expr, v))
+            _check(tuple(a.type for a in args) == AUDIO_EFFECTS[k][0], 'audio signature')
+            emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k == 'host.play_sound':
             _check(unit.source_name == 'BADAPPLE' and op.at.line == 141 and
                    v == Literal('bad-apple-audio.MP3'), 'unapproved title sound')

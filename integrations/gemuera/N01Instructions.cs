@@ -69,6 +69,50 @@ internal sealed partial class ErbLoader
         return checked((int)actor);
     }
 
+    // The only admitted save is Real_Time_Save(1001, 0). Its createSaveInfo(0)
+    // closure is pinned at inventory time; neither SQL nor a variable name is a
+    // script argument. All fields are sampled at confirmation, not on page entry.
+    internal static string NextCreateSaveInfo()
+    {
+        long Number(string bank, long index = 0)
+        {
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (token == null || token.IsReference || token.IsLocal || token.IsPrivate || token.IsCharacterData ||
+                !token.IsInteger || !token.IsArray1D || token.IsForbid ||
+                bank is not ("DAY" or "MASTER") && (!BinaryGlobals.TryGetValue(bank, out var installedToken) || installedToken != token))
+                throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            token.CheckElement([index]);
+            return token.GetIntValue(GlobalStatic.EMediator, [index]);
+        }
+        static string Left(string value, int width) => value.PadRight(Math.Max(value.Length,
+            width + value.Length - MinorShift._Library.LangManager.GetStrlenLang(value)));
+        if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                .TryGetValue("GETTIMES", out var clockText) || clockText.ReturnType != EraType.String ||
+            clockText.CheckArgumentType("GETTIMES", []) != null)
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        string clock = clockText.GetStrValue(GlobalStatic.EMediator, []);
+        long day = Number("DAY"), date = Number("DAY", 3), master = Number("MASTER");
+        string month = Number("DAY", 2) switch
+        {
+            0 => "无之月", 1 => "春之月", 2 => "夏之月", 3 => "秋之月", 4 => "冬之月",
+            _ => throw new EraTW.Next.KojoCore.CoreException("HOST_FAULT")
+        };
+        string place = Number((Number("GENSOKYO_MAP_FIX") & 1) != 0 ? "GMF_HOME_MAP" : "MAIN_MAP") switch
+        {
+            0 => "博丽神社", 1 => "命莲寺", 2 => "人间之里", 3 => "雾之湖～红魔馆", 4 => "迷途竹林",
+            5 => "魔法之森", 6 => "三途之川～冥界", 7 => "妖怪之山·麓", 8 => "妖怪之山·顶",
+            9 => "地底", 10 => "梦之世界～月", 11 => "魔界", _ => "迷之领域"
+        };
+        string translated = QolSql.ExecuteScalarString("TR_DB", "SELECT v FROM CSV_MAP WHERE k = @0", [place]);
+        if (string.IsNullOrEmpty(translated))
+            translated = QolSql.ExecuteScalarString("TR_DB", "SELECT v FROM TASTE_MAP WHERE k = @0", [place]);
+        if (!string.IsNullOrEmpty(translated)) place = translated;
+        if (string.IsNullOrEmpty(clock) || master < 0 || master >= GlobalStatic.VEvaluator.CHARANUM ||
+            EraTW.Next.GEmuera.NativeRegion.ReadValue("NAME", master) is not string player)
+            throw new EraTW.Next.KojoCore.CoreException("HOST_FAULT");
+        return $"{clock} 第{day,3}日({month}{date,2}日) {Left(place, 16)} {Left(player, 14)} Ver 4.981 - 日语交流用画蛇添足版CH20261126 ";
+    }
+
     // Only the native shop owner consumes this token; no package write binding.
     internal static VariableToken NextSaveMark(int slot)
     {
@@ -251,6 +295,8 @@ internal sealed partial class ErbLoader
         // Engine connection names are mount-owned and never exposed to the program.
         private static readonly Dictionary<string, long> Readers = new(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Connections = new(StringComparer.Ordinal);
+        internal static string BatchConnection(string database) =>
+            Connections.TryGetValue(database, out var name) ? name : null;
         internal static void Close()
         {
             foreach (string name in Connections.Values) MinorShift.Emuera.GameData.Function.SnakeSqlManager.Disconnect(name);
@@ -680,6 +726,30 @@ internal sealed partial class ErbLoader
 
     // Resolve only a mode-1 scalar from the active engine dialect. Never look
     // up user functions, reparse ERB or pass variable tokens to an endpoint.
+    // The selected sound directory is a read-only capability, not a search path.
+    // Reject unsafe names before any probe. Never hand a relative path to the player.
+    private static string BinaryAudioPath(string clip)
+    {
+        if (string.IsNullOrWhiteSpace(clip) || clip.Length > 512 || clip.Any(char.IsControl) ||
+            !Regex.IsMatch(clip, @"\A[\p{L}\p{N}_ .()（）-]+\.(?:mp3|ogg|wav)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        if (Regex.IsMatch(clip, @"^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]) *\.",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) || clip.Contains("..", StringComparison.Ordinal))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ERATW_N01_SOUND_ROOT"))) return null;
+        string path = System.IO.Path.Combine(CandidateSoundRoot(), clip);
+        try
+        {
+            var flags = System.IO.File.GetAttributes(path);
+            if ((flags & (System.IO.FileAttributes.ReparsePoint | System.IO.FileAttributes.Device |
+                          System.IO.FileAttributes.Directory)) != 0)
+                throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            return path;
+        }
+        catch (System.IO.FileNotFoundException) { return null; }
+    }
+
     private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IAtomicHost
     {
         private readonly string name = wire.Split('.')[0];
@@ -690,6 +760,21 @@ internal sealed partial class ErbLoader
             for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
             byte result = EraTW.Next.GEmuera.CompatDispatch.PureResult(wire, kinds);
             if (result == 0) return new(1, default, "CAPABILITY_DENIED");
+            if (name == "EXISTSOUND")
+                return new(0, EraTW.Next.KojoCore.Value.I64(BinaryAudioPath(args[0].Text) != null ? 1 : 0), "OK");
+            if (name == "EXISTFUNCTION")
+            {
+                // E has one parameter. 4.981 also supplies a no-lazy flag. Neither
+                // variant may resolve a graph, consult the filesystem or call ERB.
+                if (args[0].Text == null || args.Length == 2 && args[1].Scalar is not (0 or 1))
+                    return new(1, default, "CAPABILITY_DENIED");
+                string label = Config.ICFunction ? args[0].Text.ToUpper() : args[0].Text;
+                long found = package.HasFunction(label, Config.ICFunction) ? 1 : 0;
+                if (GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue(label, out var builtin))
+                    found = builtin.ReturnType == EraType.Integer ? 2 : builtin.ReturnType == EraType.String ? 3 :
+                        builtin.ReturnType == EraType.Float ? 4 : 1;
+                return new(0, EraTW.Next.KojoCore.Value.I64(found), "OK");
+            }
             if (wire is "format.integer" or "format.text")
             {
                 if (args[1].Scalar is < 0 or > 4096 || args[2].Scalar is not (0 or 1) ||
@@ -1244,6 +1329,27 @@ internal sealed partial class ErbLoader
                         GlobalStatic.Console.printCustomBar(GlobalStatic.Console.getStBar(seed), true);
                         GlobalStatic.Console.NewLine();
                     }
+                    return new(0, default, "OK");
+                case "audio.playsound" when args is [{ Kind: 2 }]:
+                case "audio.playbgm" when args is [{ Kind: 2 }]:
+                {
+                    string asset = BinaryAudioPath(args[0].Text);
+                    if (asset == null) return new(2, default, "HOST_FAULT");
+                    if (service == "audio.playbgm") global::GenericUtils.PlayBgmFile(asset);
+                    else global::GenericUtils.PlaySoundFile(asset, 1);
+                    return new(0, default, "OK");
+                }
+                case "audio.stopsound" when args.IsEmpty:
+                    global::GenericUtils.StopSounds();
+                    return new(0, default, "OK");
+                case "audio.stopbgm" when args.IsEmpty:
+                    global::GenericUtils.StopBgm();
+                    return new(0, default, "OK");
+                case "audio.setsoundvolume" when args is [{ Kind: 1 }]:
+                    global::GenericUtils.SetSoundVolume(unchecked((int)args[0].Scalar));
+                    return new(0, default, "OK");
+                case "audio.setbgmvolume" when args is [{ Kind: 1 }]:
+                    global::GenericUtils.SetBgmVolume(unchecked((int)args[0].Scalar));
                     return new(0, default, "OK");
                 case "separator-line" when args.IsEmpty:
                     GlobalStatic.Console.PrintBar();

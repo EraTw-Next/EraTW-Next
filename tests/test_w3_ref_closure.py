@@ -142,3 +142,24 @@ def test_original_map_family_becomes_checked_calls_only_in_selected_case():
     assert [op.value.name for op in branches] == ['map_decor_0', 'map_hakurei_1']
     assert branches[1].value.args == (BorrowedTextVector('AA'),) and branches[0].value.args == ()
     assert all(op.at.line == 55 for op in branches)
+
+
+def test_full_layout_routes_two_extents_through_one_reborrow_without_counting_clones():
+    from hashlib import sha256
+    from tools.n01.batch import Source
+    from tools.n01.binary_pack import full_layout
+    from tools.n01.binary_verify import verify_package
+    from tools.n01.kojo_candidate import FullInventory
+
+    raw = (b'@SYSTEM_TITLE\n#DIM SmallBuf, 3\n#DIM LargeBuf, 7\nCALL Relay(SmallBuf)\nCALL Relay(LargeBuf)\nRETURN\n'
+           b'@Relay(RowBuf)\n#DIM REF RowBuf\nCALL Paint(RowBuf)\nRETURN\n'
+           b'@Paint(DestBuf)\n#DIM REF DestBuf\nDestBuf:1 = 42\nRETURN\n')
+    sym = Symbols(native=True, game=True, engine_ordered=True, macro_names=set())
+    sym.sum_sizes.update(DEFAULTS)
+    src = Source('ERB/Rows.ERB', sha256(raw).hexdigest(), 'utf-8')
+    rows = [(src, u, None) for u in lower(raw, author=False, aliases={}, symbols=sym)]
+    inv = FullInventory((src,), rows, [], {}, {}, {}, {}, {}, True, symbols=sym)
+    data, metrics, _ = full_layout(inv, {'op': {}})
+    assert metrics['titleBound'] and metrics['units'] == metrics['compiledUnits'] == len(inv.units) == 3
+    assert metrics['refSpecializedUnits'] == metrics['compiledRefExtraBlocks'] == 2
+    verify_package(data, native=True, tables=())

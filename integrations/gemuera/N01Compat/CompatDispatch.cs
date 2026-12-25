@@ -14,7 +14,7 @@ internal sealed class CompatDispatch
     internal static ushort Operation(string name) => name switch
     {
         PhaseSite.First or PhaseSite.Shop or PhaseSite.Train => 11,
-        TitleLoadSite.Name or TitleLoadSite.Manage => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
+        TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
         TimedSites.Integer => 192, TimedSites.Text => 194, _ => 0
     };
 
@@ -1572,7 +1572,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "SUBSTRING" or "SUBSTRINGU" when args is [2, 1] or [2, 1, 1] => 2,
                 "TOSTR" or "MONEYSTR" when args is [1, 2] => 2,
                 "STRFIND" or "STRFINDU" when args is [2, 2, 1] => 1,
-                "ENCODETOUNI" or "HTML_STRINGLEN" when args is [2, 1] => 1,
+                "ENCODETOUNI" or "HTML_STRINGLEN" or "EXISTFUNCTION" when args is [2, 1] => 1,
                 "EXISTCSV" or "GETCHARA" when args is [1, 1] => 1,
                 "CSVNAME" or "CSVNICKNAME" or "CSVCALLNAME" or "CSVMASTERNAME" when args is [1, 1] => 2,
                 "CSVCSTR" when args is [1, 1, 1] => 2,
@@ -1583,7 +1583,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         }
         return wire switch
         {
-            "GETCONFIG" when args is [2] => 1,
+            "GETCONFIG" or "EXISTSOUND" or "EXISTFUNCTION" when args is [2] => 1,
             "GETCONFIGS" when args is [2] => 2,
             "GETFONT" or "CURRENTALIGN" when args.IsEmpty => 2,
             "GETSTYLE" or "GETCOLOR" or "GETBGCOLOR" or "GETDEFBGCOLOR" or "GETFOCUSCOLOR" or "GETDEFCOLOR" or
@@ -1794,6 +1794,14 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         if (name.StartsWith("gfx.", StringComparison.Ordinal))
             return b is { Mode: 6, Permission: 4 } && sig.Result == 0 && GraphicsMethod(name, sig.Parameters.AsSpan()) != null;
+        if (name.StartsWith("audio.", StringComparison.Ordinal))
+            return b is { Mode: 6, Permission: 4 } && sig.Result == 0 && (name switch
+            {
+                "audio.playsound" or "audio.playbgm" => sig.Parameters is [2],
+                "audio.stopsound" or "audio.stopbgm" => sig.Parameters.IsEmpty,
+                "audio.setsoundvolume" or "audio.setbgmvolume" => sig.Parameters is [1],
+                _ => false
+            });
         if (name == "literal-bar") return b is { Mode: 6, Permission: 4 } && sig.Parameters is [2] && sig.Result == 0;
         if (b is { Mode: 4, Permission: 4 } && Qol.TryGetValue(name, out var site))
             return sig.Result == (site.Key.Length != 0 || site.Operation is "text" or "columnText" ? 2 : 1) && site.Accepts(sig.Parameters.AsSpan());
@@ -1875,6 +1883,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                     id, 0, 1, path, digest, line, start, stop), Operation(name));
         yield return new(TitleLoadSite.Pin, 16);
         for (uint id = 1; id <= 8; ++id) yield return new(TitleLoadSite.Shop(id), 16);
+        for (uint id = 1; id <= 9; ++id) yield return new(TitleLoadSite.SaveShop(id), 16);
         for (uint id = 1; id <= 7; ++id)
         {
             if (id <= 5) yield return new(PhaseSite.Pin(PhaseSite.First, id), 11);
@@ -1936,6 +1945,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210,
                     // BEGIN was appended after the four original sites. Keep title binding 1.
                     5 when Operation(name) == 11 => 180,
+                    5 when name == TitleLoadSite.Manage => 181,
+                    5 when name == TitleLoadSite.Save => 182,
                     5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
             if (b.Id != next++ || rank == 0 || rank < previous ||
                 (rank == previous && string.CompareOrdinal(lastName, name) >= 0))

@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import BitWrite, Span
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _POOLS, button_layout, button_wire, checked_bit, lower_units
-from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
+from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
@@ -373,7 +373,8 @@ _FILLS = {f'fill.{n}.{bank}': (1,) * n + (2 if bank in _TEXT_READS else 1,)
           for bank in _WRITABLE if _READS[bank] == 1 and bank != 'MASTERNAME' and bank not in _ERH for n in range(3)}
 _FILLS.update({f'fill.0.{wire}': (2 if field.kind == 'str' else 1,)
                for wire, field in _ERH.items() if field.second is not None and not field.chara})
-_EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
+_EFFECTS = {**AUDIO_EFFECTS,
+            **{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc'), ((2,), 0, 6)),
             **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
@@ -2284,6 +2285,7 @@ _NATIVE_SITES.update({wire: (11, *pin[:4]) for wire, pin in _PHASE_SITES.items()
 
 
 _NATIVE_SITES[_SHOP_MANAGE] = (16, *_PHASE_SITES['begin.train'][:3], Span(415, 12793, 12812))
+_NATIVE_SITES['shop.save'] = (16, *_PHASE_SITES['begin.train'][:3], Span(412, 12736, 12761))
 
 
 def _legacy_op(name, d1=None):
@@ -2293,7 +2295,7 @@ def _legacy_op(name, d1=None):
         return 11
     nf = name in _NF_SITES
     op = (_NF_SITES if nf else _NATIVE_SITES)[name][0]
-    operation = 'call' if name in (_TITLE_LOAD, _SHOP_MANAGE) else name.removesuffix('-nofocus')
+    operation = 'call' if name in (_TITLE_LOAD, _SHOP_MANAGE, 'shop.save') else name.removesuffix('-nofocus')
     if d1 is not None and d1['op'].get(operation) != (op, not nf):
         raise ValueError('PACK_CAPABILITY: D1 drift: ' + name)
     return op
@@ -2326,7 +2328,10 @@ def _scope_declaration_ok(book, name, block, names, scoped, events, event_routes
 
 
 def native_policy(names):
+    from .w3_batch_caps_funcs import BATCH
     names = set(names)
+    batch = names.intersection(BATCH)
+    names -= batch
     grants, sites = [], []
     for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
         if name in names:
@@ -2391,6 +2396,9 @@ def native_policy(names):
         grants.append(Binding(len(grants)+1, 'effect', name, *FRAME_SERVICES[name], limit=1000))
     if len(names) != len(grants):
         raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
+    for name in sorted(batch):
+        access, *signature = BATCH[name]
+        grants.append(Binding(len(grants)+1, access, name, *signature))
     return tuple(grants), tuple(sites)
 
 
@@ -2462,7 +2470,7 @@ def _legacy_pages(entries, services, symbols, texts, ids, add):
 
 
 def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
-                    inventory=None, metrics=None, compat=()):
+                    inventory=None, metrics=None, compat=(), function_names=()):
     """provenance[logical block][span] contains ordered (path, digest, span) origins.
     Explicit (key, source label) pairs resolve to W2 entries before physical relocation.
     """
@@ -2488,6 +2496,8 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
     if title not in routes and metrics is None:
         raise ValueError('PACK_ROUTE: missing SYSTEM_TITLE')
     symbols, legacy_texts = set(), {}
+    # Metadata for EXISTFUNCTION only; these symbols are not dispatch routes.
+    symbols.update((4, '@' + name) for name in function_names)
     compat = tuple(compat)
     services = {g.id for g in grants if g.mode == 5 and g.permission == 4 and not dispatch_signature(g.name)}
     if (compat or any(g.mode == 5 for g in grants)) and native_policy(b.name for b in grants) != (grants, compat):
@@ -2573,7 +2583,8 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
             for span in node.sources:
                 origins = provenance[p.block][span]
                 if (node.tag == 5 and node.value.capability and len(origins) > 1
-                        and grants[node.value.capability-1].name.startswith(('qol.', 'host.xml.', 'host.bgi', 'host.menu.'))):
+                        and grants[node.value.capability-1].name.startswith(('qol.', 'host.xml.', 'host.bgi', 'host.menu.'))
+                        and not grants[node.value.capability-1].name.startswith('qol.w52.HTML_')):
                     # A split RETURNF or WHILE keeps the private declarations on
                     # its consumer, just as a split store does. Never discard a
                     # projected origin or lend an unrelated statement its site.
@@ -2835,11 +2846,28 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         raise ValueError('PACK_CAPABILITY: unresolved or conflicting legacy site')
     targets, signatures, failed, reverse = {}, {}, {}, defaultdict(set)
     denied = Counter()
+    denied_blocks = set()
     writes = set()
     host_bound = set()
     table = getattr(inventory, 'symbols', None)
-    ref_layouts = (_ref_layouts(inventory.units, table.sum_sizes, names, scope_by_block, books, event_routes)
-                   if inventory.linked and getattr(table, 'game', False) and table.native else {})
+    from .w3_ref_closure import prove_ref_closure
+    physical = inventory.units
+    ref_layouts = None
+    origins, linked_layouts = {}, {}
+    if inventory.linked and getattr(table, 'game', False) and table.native:
+        ref_layouts = prove_ref_closure(physical, table.sum_sizes, scope_by_block, books, event_routes)
+        # Same-book linked layouts describe storage only. Procedure calls
+        # still require a separately proved edge and destination below.
+        linked_layouts = _ref_layouts(physical, table.sum_sizes, names, scope_by_block, books, event_routes)
+        origins = ref_layouts.origins
+        if origins:
+            rows = list(physical)
+            for block, origin in origins.items():
+                rows.append(physical[origin-1])
+                books[block], scope_by_block[block] = books[origin], scope_by_block[origin]
+            # Only the encoding view is extended. No extra declarations,
+            # symbols, route candidates or public entries are registered.
+            inventory = replace(inventory, units=rows)
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         book = books[block]
@@ -2857,7 +2885,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                               u.name.startswith('com') and SYSTEM_NUMBER.fullmatch(u.name) and winners.get(u.name) == loc
                               and inventory.linked and book is None and not u.author and not u.params and not u.method
                               and scope_by_block[block] in (None, ('public', PUBLIC)))
-                           and not _scope_declaration_ok(scope_by_block[block], u.name, block, names, scoped, EVENTS,
+                           and not _scope_declaration_ok(scope_by_block[block], u.name, origins.get(block, block), names, scoped, EVENTS,
                                                          event_routes)) or
                           (book is not None and u.name in ('system_title', 'system_loadend'))):
             cause = 'incomplete or ambiguous declaration'
@@ -2896,8 +2924,18 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             op = op._replace(value=TextStore(op.value.dest, lookup))
                         bound_ops.append(op)
                     u = replace(u, ops=tuple(bound_ops))
-                u = _closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked)
-                u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=ref_layouts.get(block))
+                u = _anchor_projected_spans(u, src.path)
+                if defaults is not None and ref_layouts is not None:
+                    u = ref_layouts.closed(block, u, names, inventory.linked)
+                else:
+                    u = _closed_unit(u, names, inventory.linked)
+                if ref_layouts is not None and block in ref_layouts.entries:
+                    u = ref_layouts.frame_for(ref_layouts.entries[block], defaults=defaults, symbols=symbols, closed=u)
+                else:
+                    shape = linked_layouts.get(block)
+                    if shape and not u.method and shape != ref_layouts.get(block):
+                        shape = None
+                    u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=shape)
                 if defaults is not None and not u.private:
                     host_bound.add(block)
             except (ValueError, RecursionError) as exc:
@@ -2963,6 +3001,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if all(map(approved_bank, banks)):
             approved.append(grant.name)
     bindings, permits = native_policy(approved + [s.items[0][1] for s in compat] + sorted(writes))
+    from .w3_batch_caps_funcs import link_batch
+    bindings = link_batch(inventory, targets, bindings)
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
     trusted = _bindings(b for b in bindings if b.mode != 5 or dispatch_signature(b.name))
@@ -2970,7 +3010,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     phase_sites, scene_roots = defaultdict(dict), defaultdict(list)
     for t in targets.values():
         try:
-            resolved = {}
+            resolved, redirects = {}, {}
             for op in t.unit.ops:
                 if op.kind == 'save-character':
                     src, caller, _ = inventory.units[t.block-1]
@@ -3035,14 +3075,18 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         from .compiler import SAVE_SOURCE, SAVE_DIGEST
                         source, caller, _ = inventory.units[t.block-1]
                         shop = caller.name == 'usershop'
-                        wire = _SHOP_MANAGE if shop else _TITLE_LOAD
+                        saving = shop and op.at.line == 412
+                        wire = 'shop.save' if saving else _SHOP_MANAGE if shop else _TITLE_LOAD
                         _, owner, path, digest, pin = _NATIVE_SITES[wire]
                         if (not inventory.linked or not any(s.route[4] == wire for s in compat)
                                 or names[name] != 1 or names[owner.casefold()] != 1 or books[t.block] is not None
                                 or caller.source_name != owner or caller.author or caller.method or caller.params
                                 or (source.path, source.digest) != (path, digest) or caller.header.line != (322 if shop else 3)
                                 or op.kind != 'call' or op.routes is not None or call is not op.value
-                                or op.at != Span(pin.line, 12792 if shop else 3725, pin.stop)):
+                                or saving and (call.args != (1001,) or op.exact_target is not None or not all(
+                                    'erh.' + n in _ERH and approved_bank('erh.' + n)
+                                    for n in ('MAIN_MAP', 'GMF_HOME_MAP', 'GENSOKYO_MAP_FIX', 'NEW_SAVE_MARK')))
+                                or op.at != Span(pin.line, 12735 if saving else 12792 if shop else 3725, pin.stop)):
                             raise ValueError('CAPABILITY_DENIED: system-only Real_Time_Save')
                         child = declarations[name]
                         source, loader, cause = inventory.units[child-1]
@@ -3050,6 +3094,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                 or loader.source_name != 'Real_Time_Save' or loader.header.line != 6
                                 or (source.path, source.digest) != (SAVE_SOURCE, SAVE_DIGEST)):
                             raise ValueError('blocked dependency: real_time_save')
+                        if saving:
+                            phase_sites[t.block][op.at] = wire
                     caller_scope = scope_by_block[t.block]
                     candidates = scoped.get((caller_scope, name), ())
                     if not candidates and scope_by_loc is not None:
@@ -3072,10 +3118,16 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     if len(candidates) != 1 or name in EVENTS:
                         raise ValueError(f'SPEC_CONFLICT: ambiguous or foreign static target {name}')
                     child = candidates[0]
+                    declaration = physical[child-1][1]
+                    if not declaration.method and any(p.default is None for p in declaration.params):
+                        if (call is not op.value or ref_layouts is None or t.block not in host_bound
+                                or not ref_layouts.allows(t.block, op, child)):
+                            raise ValueError('SPEC_CONFLICT: foreign or indirect frame borrow')
+                        child = ref_layouts.destinations[t.block, op.at, child]
                     if child not in targets:
                         raise ValueError(f'blocked dependency: {name}')
                     callee = targets[child]
-                    if any(p.default is None for p in callee.unit.params) and (
+                    if declaration.method and any(p.default is None for p in callee.unit.params) and (
                             names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
                             or t.unit.author or child in event_routes or op.routes is not None or
                             any(raw.at == op.at and raw.routes is not None for raw in inventory.units[t.block-1][1].ops)):
@@ -3084,17 +3136,26 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             (call is op.value and op.exact_target and op.exact_target != callee.unit.source_name)):
                         raise ValueError(f'SPEC_CONFLICT: static target contract {name}')
                     reverse[child].add(t.block)
+                    if child in origins:
+                        # _compile looks up by spelling. Disambiguate only this
+                        # call operand after checking the original exact label.
+                        name = f'{name}\0{child}'
+                        redirects[id(op)] = op._replace(value=call._replace(name=name))
                     resolved[name] = callee
+            if redirects:
+                t.unit = replace(t.unit, ops=tuple(redirects.get(id(op), op) for op in t.unit.ops))
             graph[t.block] = resolved
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
-                     if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.')) or key[1] in _FILLS
+                     if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.', 'w52.', 'W52_', 'audio.'))
+                             or key[1] in ('EXISTSOUND', 'EXISTFUNCTION', 'EXISTFUNCTION.si') or key[1] in _FILLS
                              or key[1] == 'host.clock.ms' or key[1].startswith('host.menu.')
                              or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS)
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
-    scoped_grants = {key: b for key, b in trusted.items() if key[1] not in _CELL_LETTERS}
+    scoped_grants = {key: b for key, b in trusted.items() if key[1] not in _CELL_LETTERS
+                     and not key[1].startswith('w52.')}
     link_purity(targets, graph, trusted)
     for block, resolved in graph.items():
         t = targets[block]
@@ -3106,16 +3167,14 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                        title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block))
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
-            for op in t.unit.ops:
-                if d1['op'].get(op.kind, (0, False))[1]:
-                    denied[op.kind] += 1
+            denied_blocks.add(block)
     for block in _suspending(compiled.values()):
         # Hosted banks survive suspension; capture/restore must still reject
         # unsupported state. Keep the legacy guard for non-hosted declarations.
         if targets[block].unit.name in ('card_trigger', 'card_trigger_one', 'card_effect_blank',
                                          'card_effect_trade_winds', 'card_effect_centipede'):
             failed[block] = 'SPEC_CONFLICT: suspended card writeback'
-        elif block not in host_bound and any(not d.dynamic for d in inventory.units[block-1][1].private):
+        elif block not in host_bound and any(not getattr(d, 'dynamic', False) for d in inventory.units[block-1][1].private):
             failed[block] = 'SPEC_CONFLICT: private frame across wait'
     queue = deque(failed)
     while queue:
@@ -3124,11 +3183,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             if parent not in failed:
                 failed[parent] = f'blocked dependency: {inventory.units[child-1][1].name}'
                 queue.append(parent)
+    # Reject only callers of the failed layout. A physical declaration is
+    # excluded once, and only when none of its implementations survived.
+    surviving = {origins.get(b, b) for b in compiled if b not in failed}
+    rejected = {b: cause for b, cause in failed.items() if b not in origins and b not in surviving}
     title_failure = 'missing SYSTEM_TITLE declaration'
     provenance, routes, programs = {}, [], []
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         if block in failed:
+            if block not in rejected:
+                continue
             if not cause:
                 inventory.blocked.append((*loc, failed[block]))
             if u.name == 'system_title':
@@ -3185,12 +3250,14 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     symbol_bound = sum(len(_records(page)) + BLOCK.size + CATALOG.size for page in symbol_pages)
     # Unit failures alone form the denominator. A file diagnostic or a route
     # lacking a dispatch key is not another failed compilation unit.
-    unit_failures = Counter(failed.values())
+    unit_failures = Counter(rejected.values())
+    for block in denied_blocks.intersection(rejected):
+        denied.update(op.kind for op in targets[block].unit.ops if d1['op'].get(op.kind, (0, False))[1])
     # Measure the adjudicated rows independently from their legacy candidates.
     # Count each original once, even if multiple entries call the same body.
     selected = {(r['source_path'], int(r['first_line'])): r for r in inventory.original_intervals}
     disposition = defaultdict(Counter)
-    for block, (src, unit, _) in enumerate(inventory.units, 1):
+    for block, (src, unit, _) in enumerate(physical, 1):
         loc = src.path, unit.header.line
         row = selected.get(loc)
         if not row or unit.source_name.casefold() != row['entry'].casefold():
@@ -3198,20 +3265,32 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if books[block] != (int(row['actor']), row['author']):
             continue
         selected.pop(loc)
-        disposition[row['coverage_kind']]['blocked' if block in failed else 'compiled'] += 1
+        disposition[row['coverage_kind']]['blocked' if block in rejected else 'compiled'] += 1
     for row in selected.values():
         disposition[row['coverage_kind']]['unbound'] += 1
     metrics = dict(titleBound=bound, titleFailure=None if bound else title_failure,
                    unitFailures=dict(unit_failures), originalIntervals=dict(disposition),
-                   linked=inventory.linked, units=len(inventory.units), compiledUnits=len(programs),
-                   blockedUnits=len(failed), routedEvents=len(routes), pendingRouteKeys=len(pending),
+                   linked=inventory.linked, units=len(physical), compiledUnits=len(surviving),
+                   refSpecializedUnits=len(set(origins.values())), refExtraBlocks=len(origins),
+                   compiledRefExtraBlocks=len(programs)-len(surviving),
+                   blockedUnits=len(rejected), routedEvents=len(routes), pendingRouteKeys=len(pending),
                    pendingRouteRecordsBytes=route_bytes, pendingRouteRawBudget=route_bytes +
                    pages*(BLOCK.size + ROUTE.size) + symbol_bound, compatCandidates=dict(denied),
                    unknownIncrement='unbound behavior, remaining text and changes to shared pages',
                    totalUpperBound=None, sizeAccepted=False)
     metrics['dispatchEntries'] = len(dispatch)
+    function_names = set()
+    if inventory.linked and any(b.name in ('EXISTFUNCTION', 'EXISTFUNCTION.si') for b in bindings):
+        for block in surviving:
+            src, u, _ = physical[block-1]
+            loc = src.path, u.header.line
+            if (not u.author and u.source_name and len(u.source_name) <= 512 and names[u.name] == 1
+                    and books[block] is None and scope_by_block[block] == ('public', PUBLIC)
+                    and public_actor_nos.get(loc) == PUBLIC and not u.source_name.startswith('@')):
+                function_names.add(u.source_name)
     data = encode_programs(programs, provenance, routes=routes + dispatch, grants=bindings, compat=compat,
-                           tables=runtime_tables(inventory), inventory=inventory, metrics=metrics)
+                           tables=runtime_tables(inventory), inventory=inventory, metrics=metrics,
+                           function_names=function_names)
     return data if bound else None, metrics, bindings
 
 

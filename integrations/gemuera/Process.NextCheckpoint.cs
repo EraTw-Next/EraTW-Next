@@ -160,9 +160,9 @@ internal sealed partial class Process
         }
         if (step.State == 1 && owner.Waiting?.WaitId == TitleLoadSite.ManageWait)
         {
-            if (!NextShopRoot() || vEvaluator.RESULT != 300 || nextTitleLoad != null)
+            if (!NextShopRoot() || vEvaluator.RESULT is not (200 or 300) || nextTitleLoad != null)
                 throw new Core.CoreException("CAPABILITY_DENIED");
-            var service = owner.RunNativeSite(owner.PhaseCall(TitleLoadSite.Manage));
+            var service = owner.RunNativeSite(owner.PhaseCall(vEvaluator.RESULT == 200 ? TitleLoadSite.Save : TitleLoadSite.Manage));
             if (service.State != 1 || owner.NativeWaitRequestId is not long id || !console.NextAccepts(id))
                 throw new Core.CoreException("CHECKPOINT_NOT_STABLE");
             return service;
@@ -222,9 +222,12 @@ internal sealed partial class Process
     {
         internal readonly long Baseline = baseline, Redraw = redraw;
         internal readonly LegacySite Site = site;
-        internal bool Management => Site.Route.EventKey == TitleLoadSite.Manage;
-        // Zero is the neutral management page, not implicit consent to load.
-        internal int Mode = site.Route.EventKey == TitleLoadSite.Manage ? 0 : 1002;
+        internal bool Management => Site.Route.EventKey is TitleLoadSite.Manage or TitleLoadSite.Save;
+        // Explicit save and neutral management have distinct CALL pins.
+        internal int Mode = site.Route.EventKey switch { TitleLoadSite.Save => 1001, TitleLoadSite.Manage => 0, _ => 1002 };
+        internal bool Saving => Site.Route.EventKey == TitleLoadSite.Save && Mode == 1001;
+        internal Sub.EraDataState CheckedState;
+        internal string? CheckedNote;
         internal bool DeleteMode => Management && Mode == 1003;
         internal bool OnPage(int slot) => slot == 1000 || slot >= (Page - 1) * 40 && slot < Page * 40;
         internal int? FirstYes;
@@ -235,10 +238,11 @@ internal sealed partial class Process
 
     internal void NextBeginTitleLoad(CompatDispatch.Permit permit, LegacyValue payload)
     {
-        bool shop = permit.Site.Route.EventKey == TitleLoadSite.Manage;
+        bool save = permit.Site.Route.EventKey == TitleLoadSite.Save;
+        bool shop = save || permit.Site.Route.EventKey == TitleLoadSite.Manage;
         if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || nextTitleLoad != null ||
             permit.Operation != 16 || payload.Tag != 0 || !ReferenceEquals(state, originalState) || HasSequenceInput ||
-            (shop ? !NextShopRoot() || vEvaluator.RESULT != 300 || NextKojo?.AtManagement(permit.Site, true) != true
+            (shop ? !NextShopRoot() || vEvaluator.RESULT != (save ? 200 : 300) || NextKojo?.AtManagement(permit.Site, true) != true
                   : !nextTitleSelected || NextKojo is not { InTitleService: true } ||
                     permit.Site != TitleLoadSite.Pin || !state.NextBinaryRoot()))
             throw new Core.CoreException("CAPABILITY_DENIED");
@@ -268,7 +272,7 @@ internal sealed partial class Process
     private Sub.EraDataState NextTitleCheck(int slot, bool instruction)
     {
         if (!NextBridge.IsOwnerThread || nextTitleLoad is not { } menu || !NextSaveOwner(menu) || !menu.OnPage(slot) ||
-            slot is < 0 or > 1000 || instruction && menu.Mode is not (1002 or 1003) ||
+            slot is < 0 or > 1000 || instruction && !menu.Saving && menu.Mode is not (1002 or 1003) ||
             !FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("CHKDATA", out var check))
             throw new Core.CoreException("CAPABILITY_DENIED");
         // Both original callers clear RESULT and RESULTS before invoking E. CHKDATA
@@ -301,7 +305,8 @@ internal sealed partial class Process
         menu.Confirm = null;
         menu.Notice = false;
         menu.FirstYes = null;
-        if (menu.Management)
+        if (menu.Saving) console.PrintSingleLine($"请选择要※保存※的存档位置 - 第{menu.Page}/25页");
+        else if (menu.Management)
         {
             console.PrintSingleLine($"存档管理 - 第{menu.Page}/25页");
             console.PrintButton(menu.Mode == 1002 ? "[读取模式] " : "[切换到读取模式] ", 1002L);
@@ -351,8 +356,40 @@ internal sealed partial class Process
         else if (menu.Confirm is int slot)
         {
             if (!cancel && choice is not (0 or 1)) return;
-            if (!menu.OnPage(slot) || slot is < 0 or > 1000 || menu.Mode != 1002 && !menu.DeleteMode)
+            if (!menu.OnPage(slot) || slot is < 0 or > 1000 || menu.Mode != 1002 && !menu.DeleteMode && !menu.Saving)
                 throw new Core.CoreException("CAPABILITY_DENIED");
+            if (menu.Saving)
+            {
+                // Consume confirmation before any I/O. Never turn a partial write
+                // into success or replay a failed write on the next input.
+                menu.Confirm = null;
+                menu.Notice = true;
+                if (cancel || choice != 0) console.PrintSingleLine("未存储存档");
+                else
+                {
+                    var mark = ErbLoader.NextSaveMark(slot);
+                    var before = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+                    if (before.State != menu.CheckedState || before.State is not (Sub.EraDataState.OK or Sub.EraDataState.FILENOTFOUND) ||
+                        before.State == Sub.EraDataState.OK && before.DataMes != menu.CheckedNote)
+                        throw new Core.CoreException("HOST_FAULT");
+                    vEvaluator.RESULTS_ARRAY.Clear();
+                    string note = ErbLoader.NextCreateSaveInfo();
+                    if (!NextSaveOwner(menu) || !vEvaluator.SaveTo(slot, note))
+                        throw new Core.CoreException("HOST_FAULT");
+                    var saved = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+                    if (saved.State != Sub.EraDataState.OK || saved.DataMes != note || !NextSaveOwner(menu))
+                        throw new Core.CoreException("HOST_FAULT");
+                    if (!note.Contains("⭐即时存档⭐", StringComparison.Ordinal))
+                    {
+                        mark.SetValue(1L, [slot]);
+                        if (!vEvaluator.SaveGlobal()) throw new Core.CoreException("HOST_FAULT");
+                    }
+                    console.PrintSingleLine($"已存档{slot}，存档备注信息：{note}");
+                }
+                NextTitleRequest(InputType.EnterKey);
+                owner.RenewTitleWait(request);
+                return;
+            }
             if (menu.DeleteMode)
             {
                 if (!cancel && choice == 0 && menu.FirstYes == null)
@@ -426,15 +463,22 @@ internal sealed partial class Process
             NextDispatchKojo(owner.Resume(new(parent.Key, 0, default, 1)));
             return;
         }
-        else if (menu.Management && choice is >= 1001 and <= 1004)
+        else if (menu.Site.Route.EventKey == TitleLoadSite.Manage && choice is >= 1001 and <= 1004)
         {
             if (choice is not (1002 or 1003)) throw new Core.CoreException("CAPABILITY_DENIED");
             menu.Mode = (int)choice;
             NextTitlePage(menu);
         }
-        else if (choice is >= 0 and <= 1000 && menu.OnPage((int)choice) && (menu.Mode == 1002 || menu.DeleteMode))
+        else if (choice is >= 0 and <= 1000 && menu.OnPage((int)choice) && (menu.Saving || menu.Mode == 1002 || menu.DeleteMode))
         {
-            if (NextTitleCheck((int)choice, true) == Sub.EraDataState.FILENOTFOUND)
+            var status = NextTitleCheck((int)choice, true);
+            if (menu.Saving && status is not (Sub.EraDataState.OK or Sub.EraDataState.FILENOTFOUND))
+            {
+                menu.Notice = true;
+                console.PrintSingleLine("无法确认存档状态，未写入");
+                NextTitleRequest(InputType.EnterKey);
+            }
+            else if (!menu.Saving && status == Sub.EraDataState.FILENOTFOUND)
             {
                 menu.Notice = true;
                 console.PrintSingleLine("此处没有存档文件");
@@ -443,8 +487,12 @@ internal sealed partial class Process
             else
             {
                 menu.Confirm = (int)choice;
-                console.PrintSingleLine($"已存在存档{choice}，备注信息：{vEvaluator.RESULTS}");
-                console.PrintSingleLine(menu.DeleteMode ? $"是否要删除存档{choice}？" : "是否要读取该存档？");
+                menu.CheckedState = status;
+                menu.CheckedNote = vEvaluator.RESULTS;
+                if (status != Sub.EraDataState.FILENOTFOUND)
+                    console.PrintSingleLine($"已存在存档{choice}，备注信息：{vEvaluator.RESULTS}");
+                console.PrintSingleLine(menu.Saving ? (status == Sub.EraDataState.OK ? $"是否覆盖存档{choice}？" : $"是否保存至空位{choice}？") :
+                    menu.DeleteMode ? $"是否要删除存档{choice}？" : "是否要读取该存档？");
                 console.PrintButton("[0] 是  ", 0L);
                 console.PrintButton("[1] 否", 1L);
                 console.NewLine();

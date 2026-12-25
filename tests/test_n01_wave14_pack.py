@@ -2617,3 +2617,102 @@ class Stage12Wave3Tests(unittest.TestCase):
         package = PackageNames(labels=Counter((owner.name, target.name)))
         linked = bind({'copy': (owner, target)}, package=package, writer_symbols=symbols, engine_order=('copy',))
         self.assertEqual(linked['copy'][0].issues[0].code, 'ref-argument')
+
+
+class Stage13Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+
+    def test_sound_query_and_presentation_order(self):
+        unit, _ = self.source(('IF EXISTSOUND("砸瓦鲁多.mp3")\nPLAYSOUND "砸瓦鲁多.mp3"\nENDIF\n'
+                               'STOPSOUND\nSETSOUNDVOLUME 50\nPLAYBGM "a.ogg"\nSETBGMVOLUME 40\nSTOPBGM').encode())
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        self.assertEqual([(b.access, b.parameters, b.result, b.mode) for b in grants if b.name == 'EXISTSOUND'],
+                         [('pure', (2,), 1, 1)])
+        self.assertEqual([(b.name, b.mode, b.result) for b, _ in effects if b.name.startswith('audio.')],
+                         [('audio.' + name, 6, 0) for name in ('playsound', 'stopsound', 'setsoundvolume',
+                                                              'playbgm', 'setbgmvolume', 'stopbgm')])
+        self.assertFalse(any(b.name == 'host.random' or b.access == 'write' for b in grants))
+
+    def test_sound_live_name_is_a_read(self):
+        unit, _ = self.source(b'IF EXISTSOUND(LOCALS)\nPLAYBGM @"%LOCALS%"\nENDIF')
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        self.assertEqual([e.args[0].type for b, e in effects if b.name == 'audio.playbgm'], [2])
+
+    def test_sound_escape_denied_before_probe(self):
+        unit, _ = self.source(b'LOCAL = EXISTSOUND("../clip.mp3")')
+        self.assertTrue(unit.issues)
+
+    def test_sound_device_denied(self):
+        unit, _ = self.source(b'PLAYSOUND "NUL.wav"')
+        self.assertTrue(unit.issues)
+
+    def test_presentation_cannot_draw(self):
+        unit, _ = self.source(b'SETBGMVOLUME RAND:10')
+        self.assertTrue(unit.issues)
+
+    def test_function_both_shapes_no_execution(self):
+        unit, _ = self.source(b'LOCAL = EXISTFUNCTION("ABS")\nIF EXISTFUNCTION("CARD_GRANT_DANMAKU_WIN", 1) == 0\nLOCAL ++\nENDIF')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, _ = self.compile_frame(unit)
+        self.assertEqual([(b.name, b.parameters, b.mode, b.result) for b in grants if b.name.startswith('EXISTFUNCTION')],
+                         [('EXISTFUNCTION', (2,), 1, 1), ('EXISTFUNCTION.si', (2, 1), 1, 1)])
+        self.assertFalse(any(n.tag == 7 for n in program.nodes) or any(b.mode == 5 for b in grants))
+
+    def test_function_unknown_flag_rejected(self):
+        unit, _ = self.source(b'LOCAL = EXISTFUNCTION("ABS", 2)')
+        self.assertTrue(unit.issues)
+
+    def test_pose_retry_keeps_bounded_live_selector(self):
+        from tools.n01.symbols import Shared
+        from tools.n01.terms import Builtin, Literal, Slot
+        table = Shared('POSE_TO_COMNO', 'int', 3, False, 1, 32, const_values=(0, 60, 61))
+        unit, _ = self.source(b'$LOOP_360\nTRYCALLFORM M_KOJO%LOCALS%_MESSAGE_COM_K{NO:TARGET}_{POSE_TO_COMNO:(TEQUIP:TARGET:1)}\n'
+                              b'IF LOCAL\nGOTO LOOP_360\nENDIF', table)
+        self.assertFalse(unit.issues, unit.issues)
+        form, = [op.value for op in unit.ops if op.kind == 'try-form']
+        self.assertEqual(form.fragments[-1], Builtin('SPLIT_ITEM', (Literal('0/60/61'), Literal('/'),
+                                                                  Slot('TEQUIP', ('TARGET', 1)), 3)))
+
+    def test_shop_save_native_pin_only(self):
+        from tools.n01.binary_pack import native_policy, _legacy_op
+        from tools.n01.compiler import Span
+        grants, sites = native_policy({'shop.save'})
+        self.assertEqual([(b.name, b.mode, b.parameters, b.result) for b in grants], [('shop.save', 5, (), 0)])
+        self.assertEqual(_legacy_op('shop.save'), 16)
+        self.assertEqual(sites[0].route[-1], 'USERSHOP:412')
+        self.assertEqual(sites[0].items, ((Span(412, 12736, 12761), 'shop.save', (0, None)),))
+
+    def test_no_direct_save_capability(self):
+        from tools.n01.binary_pack import native_policy
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy({'SAVEDATA'})
+
+    def shop(self, number, pinned):
+        from tools.n01.compiler import Span
+        from tools.n01.kojo_core import _Target, _compile
+        from tools.n01.terms import Parameter, Slot
+        owner, = Stage6Wave2Tests.units(self, f'@USERSHOP\nCALL Real_Time_Save({number})\nRETURN 1\n'.encode())
+        op = owner.ops[0]._replace(at=Span(412, 12735, 12761))
+        owner = replace(owner, ops=(op, *owner.ops[1:]))
+        target = replace(owner, params=tuple(Parameter(Slot('ARG', (i,)), 0) for i in range(2)))
+        return _compile(_Target(owner, 1, 1, (), 1), {'real_time_save': _Target(target, 2, 2, (1, 1), 1)},
+                        {}, title_load=True, phase_sites={op.at: 'shop.save'} if pinned else None)
+
+    def test_shop_save_only_waits(self):
+        program = self.shop(1001, True)
+        self.assertEqual(program.nodes[0].value.wait_id, 0xfffffffd)
+        self.assertFalse(any(n.tag in (5, 7) for n in program.nodes))
+
+    def test_shop_save_needs_exact_site(self):
+        from tools.n01.kojo_core import CoreLoweringError
+        with self.assertRaisesRegex(CoreLoweringError, 'shop manage contract'):
+            self.shop(1001, False)
+
+    def test_shop_save_cannot_load(self):
+        from tools.n01.kojo_core import CoreLoweringError
+        with self.assertRaisesRegex(CoreLoweringError, 'shop save contract'):
+            self.shop(1002, True)

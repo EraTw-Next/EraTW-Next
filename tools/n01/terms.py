@@ -399,6 +399,7 @@ _PURE_SHAPES = {
         'COLOR_FROMRGB PRINTCPERLINE CLIENTWIDTH LOG10 GETCHARA').split()},
     'ENCODETOUNI': ('s', 'si'), 'CSVTALENT': ('ii', 'iii'), 'CSVCSTR': ('ii', 'iii'),
     'GETCONFIG': ('s',), 'GETCONFIGS': ('s',),
+    'EXISTSOUND': ('s',), 'EXISTFUNCTION': ('s', 'si'),
     'CLIENTHEIGHT': ('',), 'GETPLATFORM': ('',), 'MIN': ('ii',), 'MAX': ('ii',),
 }
 _VARIADIC = {'MIN', 'MAX', 'GROUPMATCH', 'NOSAMES', 'ALLSAMES'}
@@ -782,6 +783,10 @@ _QOL_SIGNATURES.update(dict.fromkeys(QOL_TABLES, ((2,), 1, 4)))
 
 def native_signature(name: str) -> tuple[tuple[int, ...], int, int] | None:
     """Describe one canonical wire name (parameters, result, mode), not a grant."""
+    if name.startswith(('W52_', 'qol.w52.')):
+        from .w3_batch_caps_funcs import BATCH
+        spec = BATCH.get(name)
+        return spec[1:4] if spec else None
     if name.startswith('qol.'):
         return _QOL_SIGNATURES.get(name)
     if name in ('tr.csv', 'tr.taste'):
@@ -824,7 +829,7 @@ def is_text(value: Operand | Format) -> bool:
         return value.op == '+' and all(map(is_text, value.args))
     return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText, Format))
             or isinstance(value, Builtin) and (value.name in _TEXT_RESULTS or
-                value.name.startswith(('tr.', 'dt.', 'map.', 'qol.', 'dispatch.')) and
+                value.name.startswith(('tr.', 'dt.', 'map.', 'qol.', 'dispatch.', 'W52_')) and
                 (signature := native_signature(value.name)) is not None and signature[1] == 2)
             or isinstance(value, Slot) and value.bank in STRINGS | _NAME_READS | NAMES | {'CSTR'})
 
@@ -904,6 +909,27 @@ def _match_cflag(args: tuple[Operand | None, ...], symbols: Symbols) -> bool:
             and 0 <= start < end <= 2147483647)
 
 
+AUDIO_EFFECTS = {
+    'audio.playsound': ((2,), 0, 6), 'audio.playbgm': ((2,), 0, 6),
+    'audio.stopsound': ((), 0, 6), 'audio.stopbgm': ((), 0, 6),
+    'audio.setsoundvolume': ((1,), 0, 6), 'audio.setbgmvolume': ((1,), 0, 6),
+}
+
+
+def audio_operand(value):
+    # A single %text% has no formatting or evaluation beyond the cell read.
+    if isinstance(value, Format) and len(value.fragments) == 1:
+        value = value.fragments[0]
+    if isinstance(value, Literal):
+        clip = value.text
+        if (len(clip) > 512 or '..' in clip or not re.fullmatch(r'[\w .()（）-]+\.(?i:mp3|ogg|wav)', clip)
+                or re.match(r'(?i)^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]) *\.', clip)):
+            raise Invalid('sound-name')
+    elif not isinstance(value, Slot) or not is_text(value) or not stable_index(value):
+        raise Unsupported('sound-name')
+    return value
+
+
 def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Operand:
     # FindElementMethod resolves an omitted end to the array length, not zero.
     kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
@@ -953,6 +979,14 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
         # The pinned SET_UPDATECHECK binding relies on the original 'function' diagnostic.
         raise Unsupported('function')
     if ordered and symbols.game and name in GAME_QUERIES:
+        if name in ('EXISTSOUND', 'EXISTFUNCTION'):
+            if kinds not in _PURE_SHAPES[name] or _index_shadowed(name, symbols):
+                raise Invalid('builtin-arguments')
+            if name == 'EXISTSOUND':
+                args = (audio_operand(args[0]),)
+            elif not stable_index(args[0]) or len(args) == 2 and (type(args[1]) is not int or args[1] not in (0, 1)):
+                raise Unsupported('function-lookup')
+            return Builtin(name, args)
         if name in DT_METHODS or name in MAP_METHODS:
             wire = ('map.' if name in MAP_METHODS else 'dt.') + name + '.' + kinds
             if name in ('MAP_GETKEYS', 'MAP_VALUES') and len(args) == 3:
@@ -1854,7 +1888,10 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
                         and 0 < axis.bound <= shared.size):
                     raise Unsupported('index')
             elif not (type(axis) is int or type(axis) is Slot and axis.indices == (0,) and not is_text(axis)
-                      or symbols.native and symbols.headers_known and _const_vector_axis(axis, symbols)):
+                      or symbols.native and symbols.headers_known and _const_vector_axis(axis, symbols)
+                      or symbols.game and symbols.engine_ordered and symbols.headers_known and type(axis) is Slot
+                      and axis.bank == 'TEQUIP' and len(axis.indices) == 2 and stable_index(axis)
+                      and not _index_shadowed(axis.bank, symbols) and shared.size == len(shared.const_values)):
                 raise Unsupported('index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:

@@ -131,3 +131,15 @@ def test_real_w52_closed_query_sites_include_bounded_columns_and_connection_owne
         assert not any(isinstance(x,t.Literal) and 'SELECT ' in x.text for x in u.ops[0].value.args)
         observed['reader' if method.endswith('READER') else 'scalar']+=1
     assert observed=={'scalar':22,'reader':20}
+
+
+def test_effect_signature_roundtrip_does_not_mutate_global_qol_or_text_results():
+    from tools.n01.binary_pack import native_policy
+
+    before = dict(t._QOL_SIGNATURES), t._TEXT_RESULTS
+    expr = t.Builtin('HTML_SUBSTRING', (t.Builtin('GETTEXTBOX', ()), 8))
+    unit, grants = bind(t.TextStore(t.Slot('LOCALS', (0,)), expr), op='string-store')
+    assert (t._QOL_SIGNATURES, t._TEXT_RESULTS) == before
+    assert native_policy(g.name for g in reversed(grants)) == (grants, ())
+    program = lower_unit(unit, bindings=grants)
+    assert grants[program.nodes[0].value.capability - 1].name == 'qol.w52.HTML_SUBSTRING'

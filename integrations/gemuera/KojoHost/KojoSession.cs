@@ -398,7 +398,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
 
     internal bool AtManagement(LegacySite pin, bool leased) => IsOwner && !running && atomicDepth == 0 &&
         parents == (leased ? 1 : 0) && (nativeParent != null) == leased && Depth == 1 && !execution.HasDispatch &&
-        activeRoute is { } root && pin == TitleLoadSite.Shop(pin.Binding) &&
+        activeRoute is { } root && (pin == TitleLoadSite.Shop(pin.Binding) || pin == TitleLoadSite.SaveShop(pin.Binding)) &&
         Waiting is { WaitId: TitleLoadSite.ManageWait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
             Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
         routes.Package?.PhaseWaitAt(waitingCursor, root, pin) == true;
@@ -415,9 +415,9 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             foreach (var binding in package.Grants)
                 if (binding.Mode == 5 && package.Name(binding) == wire)
                 {
-                    if (wire == TitleLoadSite.Manage)
+                    if (wire is TitleLoadSite.Manage or TitleLoadSite.Save)
                     {
-                        var manage = TitleLoadSite.Shop(binding.Id);
+                        var manage = wire == TitleLoadSite.Save ? TitleLoadSite.SaveShop(binding.Id) : TitleLoadSite.Shop(binding.Id);
                         if (AtManagement(manage, false)) return manage;
                         break;
                     }

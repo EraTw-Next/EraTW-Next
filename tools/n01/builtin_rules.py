@@ -30,6 +30,9 @@ ARRAY_QUERIES = {
     'INRANGEARRAY': ('row', 2, 4),
     'INRANGECARRAY': ('character', 2, 4),
 }
+from .w3_batch_caps_funcs import SYNTAX
+
+SCALARS = SCALARS | SYNTAX
 ORDERED_BUILTINS = frozenset(SCALARS) | ARRAY_QUERIES.keys()
 LIVE_BUILTINS = frozenset(k for k, (_, _, fold) in SCALARS.items() if not fold) | {
     'MINARRAY', 'INRANGEARRAY', 'INRANGECARRAY',

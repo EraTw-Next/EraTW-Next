@@ -1499,7 +1499,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         path, slot = loc
         old = linked[path][slot]
         if issue.state > old.state or issue.code == 'ambiguous':
-            linked[path][slot] = replace(old, ops=(), issues=old.issues + (issue,))
+            prefix = old.prefix_calls
+            # A failed sibling dependency retires the body, not the evidence for
+            # a different, statically bound card loan. W3 rechecks both digests,
+            # the physical call site, declaration, owner and bare actual.
+            if (issue.code == 'callee' and old.name == 'danmaku_battle' and not old.author
+                    and path == 'ERB/コマンド関連/COMF/日常系/DANMAKU.ERB' and old.ops):
+                prefix = tuple(o for o in old.ops if o.kind == 'call' and type(o.value) is Call
+                               and o.value.name == 'card_trigger' and o.routes is None and o.exact_target is None)
+            linked[path][slot] = replace(old, ops=(), prefix_calls=prefix, issues=old.issues + (issue,))
             pending.append(loc)
 
     role_procedures = set()
