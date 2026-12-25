@@ -432,6 +432,34 @@ def agent_prompt_source(markdown: Path) -> bytes:
     ).encode("utf-8")
 
 
+def sync_existing_sources(host: Path, own: Path, old: dict, new: dict) -> bool:
+    """Fast path for edits to already validated, verbatim source copies in a private host."""
+    if old.keys() != new.keys():
+        return False
+    marker = host / MANIFEST
+    manifest = json.loads(marker.read_text('utf-8'))
+    changes = {}
+    for source in (name for name in new if new[name] != old[name]):
+        if source.startswith('integrations/gemuera/') and not source.startswith('integrations/gemuera/fixture/'):
+            name = 'Next/' + source.removeprefix('integrations/gemuera/')
+        elif source.startswith('packages/kojo-core/') and source.endswith('.cs'):
+            name = 'Next/kojo-core/' + source.removeprefix('packages/kojo-core/')
+            if (own / 'integrations/gemuera' / name[5:]).exists():
+                return False
+        else:
+            return False  # Includes core csproj: its TFM also changes the upstream project.
+        if not source.endswith(('.cs', '.csproj')) or manifest['files'].get(name) != old[source]:
+            return False
+        changes[name] = (own / source).read_bytes()
+        if digest(changes[name]) != new[source]:
+            raise ValueError(f'Source changed during sync: {source}')
+    for name, data in changes.items():
+        (host / name).write_bytes(data)
+        manifest['files'][name] = digest(data)
+    marker.write_text(json.dumps(manifest, sort_keys=True, indent=2), encoding='utf-8')
+    return True
+
+
 def compose(upstream: Path, own: Path) -> None:
     if __package__:
         from .mod_vm_hooks import EXTRA_PATHS, patch_mod_vm
