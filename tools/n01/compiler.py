@@ -57,6 +57,8 @@ SYSTEM_BEGIN_CALLERS = frozenset({
     'eventcom', 'eventcomend', 'eventturnend', 'beforetrain', 'eventtrain',
     'aftertra', 'eventend',
 })
+# Syntax candidates only. The full linker must also pin each physical site.
+AFTERTRAIN_CALLERS = frozenset({'com403', 'oyasumi', 'scom61'})
 
 
 SAVE_SOURCE = 'ERB/魔改内容/qol/隨時操作存檔.ERB'
@@ -4223,7 +4225,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif not errors and not any(op.kind in ('debug-if', 'restart-method') for op in ops):
                 # Keep the already-bound back edge across a timed input. Turning
                 # it into a synthetic DO/CONTINUE erases the refresh continuation.
-                if dollar and any(o.kind in ('timed-int', 'timed-text') for o in ops):
+                if dollar and any(o.kind in ('timed-int', 'timed-text') or
+                                  o.kind == 'timed-text-nofocus' and len(o.value) == 5 for o in ops):
                     structured = _native_local(ops, symbols)
                 if symbols.native and structured is None:
                     structured = _forward_ops(ops)
@@ -4542,17 +4545,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('method-header')
                 method = at
                 returns = 'str' if key == '#FUNCTIONS' else 'int'
-                # In ordered game ERB the scanned integer method and an ERH scalar
-                # occupy separate dictionaries. Only (...) selects the method.
+                # Parentheses bind the scanned method; an uncalled same-name
+                # ERH integer (including a vector) remains a variable.
                 key_name = canonical_key(source_name)
                 shared_method = (name.upper() in symbols.reserved and not author and symbols.native
-                                 and symbols.engine_ordered and symbols.game and returns == 'int'
+                                 and symbols.engine_ordered and symbols.game
                                  and symbols.macro_names is not None and key_name not in symbols.macro_names
                                  and key_name not in symbols.constant_keys and key_name not in HOST_FUNCTIONS
                                  and key_name not in PRIVATE_RESERVED and key_name not in SYSTEM_VARIABLES
                                  and key_name not in BUILTINS
                                  and (decl := symbols.shared_decl(source_name)) is not None
-                                 and decl.kind == 'int' and not decl.chara and decl.size == 1
+                                 and decl.kind == 'int' and not decl.chara and decl.size > 0
+                                 and (returns == 'str' or decl.size == 1)
                                  and decl.second is None and decl.third is None and decl.const_values is None)
                 if ((returns == 'str') != (name in symbols.text_methods)
                         or name not in symbols.methods or name.upper() in symbols.reserved and not shared_method
@@ -5470,7 +5474,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key == 'SELECTCASE':
             selection = Block('select', at)
             blocks.append(selection)
-            selector = expression(arg, symbols, actual=True)
+            if (symbols.native and symbols.engine_ordered and symbols.game and not author and not method
+                    and (post := re.fullmatch(r'(CFLAG:[\w:]+)[ \t]*(\+\+|--)', arg))):
+                # This is the whole selector, never a reusable expression or a pure call.
+                update = post[2][0] + '='
+                cell = _character_cell(_write_slot(post[1], symbols, update=update))
+                if cell.bank != 'CFLAG' or not stable_index(cell) or _index_shadowed('CFLAG', symbols):
+                    raise Unsupported('update-index')
+                selector = Store(cell, 1, update)
+            else:
+                selector = expression(arg, symbols, actual=True)
             selection.text_selector = is_text(selector)
             op = Op('select', selector, at)
         elif key == 'CASE':
@@ -5685,6 +5698,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # E SP_INPUT checks both integer terms but installs only the first
             # as the default. Retain the original pair until the wait boundary.
             op = Op('input-int', (999999, 1), at)
+        elif (key == 'INPUTS' and symbols.native and symbols.engine_ordered and symbols.game and not author
+              and not method and not _index_shadowed(key, symbols) and re.fullmatch(r'"[\w ]*"[ \t]*,[ \t]*1', arg)
+              and re.fullmatch(r'[ \t]*INPUTS[ \t]+' + re.escape(arg), physical_lines[at.line - 1].removesuffix('\r'))):
+            # SP_INPUTS reads a FormStrEndWith.EoL. Only the omitted-default
+            # form INPUTS ,1 is a pointer flag; quotes and comma here are data.
+            op = Op('input-text', Literal(arg), at)
         elif key in ('INPUT', 'INPUTS') and not arg:
             # WaitInput without a default, not ReadAnyKey or an eager RESULT store.
             op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
@@ -5779,7 +5798,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or not author and not re.fullmatch(
                     r'BEGIN[ \t]+' + arg, original)):
                 raise Unsupported('begin-scene')
-            if symbols.engine_ordered and (author or name not in SYSTEM_BEGIN_CALLERS):
+            aftertrain = symbols.game and arg == 'AFTERTRAIN' and name in AFTERTRAIN_CALLERS and not params
+            if symbols.engine_ordered and (author or name not in SYSTEM_BEGIN_CALLERS and not aftertrain):
                 raise Unsupported('begin-owner')
             op = Op('begin', arg, at)
         elif symbols.native and key == 'QUIT' and not arg:
@@ -5790,7 +5810,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if (not symbols.headers_known or symbols.macro_names is None or key in symbols.reserved
                     or key in symbols.macro_names or key in symbols.private or symbols.has_shared(key)):
                 raise Unsupported('command-shadow')
-            op = Op(TIMED_INPUTS[key][0], parse_timed_input(key, arg, symbols), at)
+            if (symbols.game and not author and key == 'TINPUTSNF'
+                    and len(fields := arguments(',' + arg)) == 5):
+                # E evaluates Mouse before Display and Timeout. A literal flag
+                # can be carried in the same one-shot settings effect.
+                if fields[4].strip() not in ('0', '1'):
+                    raise Unsupported('timed-input-mouse')
+                values = (*parse_timed_input(key, ','.join(fields[:4]), symbols), int(fields[4]))
+            else:
+                values = parse_timed_input(key, arg, symbols)
+            op = Op(TIMED_INPUTS[key][0], values, at)
         elif symbols.native and key in ('GETTIME', 'RESET_STAIN', 'CVARSET', 'TINPUT'):
             if (not symbols.headers_known or symbols.macro_names is None or key in symbols.reserved
                     or key in symbols.macro_names or key in symbols.private or not author and token != key):
@@ -6721,7 +6750,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('update-index')
             # SET can resolve a live axis again after the RHS. Bind it once only
             # when the RHS cannot change it. Preserve STAIN's existing contract.
-            if dest.bank != 'STAIN' and not all(type(i) is int for i in dest.indices) and not stable_index(rhs):
+            # A by-value method owns a different ARG frame. A fixed column
+            # on the caller's ARG cannot move during its evaluation; batch
+            # still rejects REF loans for this update.
+            caller_axis = (symbols.engine_ordered and symbols.game and not author and dest.bank == 'TALENT'
+                           and len(dest.indices) == 2 and dest.indices[0] == 'ARG' and type(dest.indices[1]) is int
+                           and not _index_shadowed('ARG', symbols))
+            if dest.bank != 'STAIN' and not caller_axis and not all(type(i) is int for i in dest.indices) and not stable_index(rhs):
                 raise Unsupported('update-index')
             op = Op('character-update', Store(dest, rhs, '|='), at)
         else:

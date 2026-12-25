@@ -1816,6 +1816,8 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
         token = (_TITLE_CALL if name == _TITLE_LOAD else 'CALL Real_Time_Save' if name == _SHOP_MANAGE else name.replace('.', ' ').upper()
                  if name in _PHASE_SITES else name.replace('-', '').upper())
+        if name in _PHASE_SITES and name.startswith('begin.aftertrain'):
+            token = 'BEGIN AFTERTRAIN'
         if name == 'shop.save':
             token = 'CALL Real_Time_Save(1001)'
         pins[path].append((name, digest, ((owner, span),), token.encode('ascii')))

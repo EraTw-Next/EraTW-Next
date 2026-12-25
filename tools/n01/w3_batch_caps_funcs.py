@@ -62,6 +62,7 @@ BATCH = {
     **{'W52_' + name: _descriptor('pure', shape, result, 1) for name, (shape, result) in READ.items()},
     'W52_FINDLAST_CFLAG': _descriptor('pure', 'iii', 'i', 1),
     'W52_ERD_SPELL': _descriptor('pure', 'ii', 's', 1),
+    'W52_ERD_TALENT': _descriptor('pure', 'i', 's', 1),
     **{'qol.w52.' + name: _descriptor('effect', *spec) for name, spec in EFFECT.items()},
     **{'qol.w52.sql' + str(number): _descriptor('effect', shape, 'i' if typ == 'r' else typ, 4)
        for _, number, shape, typ, *_ in SQL.values()},

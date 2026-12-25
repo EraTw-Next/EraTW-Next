@@ -14,6 +14,7 @@ internal sealed class CompatDispatch
     internal static ushort Operation(string name) => name switch
     {
         PhaseSite.First or PhaseSite.Shop or PhaseSite.Train => 11,
+        _ when PhaseSite.IsAfter(name) => 11,
         TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
         TimedSites.Integer => 192, TimedSites.Text => 194, _ => 0
     };
@@ -1585,7 +1586,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         {
             "GETCONFIG" or "EXISTSOUND" or "EXISTFUNCTION" when args is [2] => 1,
             "GETCONFIGS" when args is [2] => 2,
-            "GETFONT" or "CURRENTALIGN" when args.IsEmpty => 2,
+            "GETFONT" or "CURRENTALIGN" or "MOUSEB" when args.IsEmpty => 2,
             "GETSTYLE" or "GETCOLOR" or "GETBGCOLOR" or "GETDEFBGCOLOR" or "GETFOCUSCOLOR" or "GETDEFCOLOR" or
                 "LINEISEMPTY" or "ISSKIP" or "MESSKIP" or "CURRENTREDRAW" or "PRINTCPERLINE" or
                 "PRINTCLENGTH" or "CLIENTWIDTH" or "CLIENTHEIGHT" or "GETPLATFORM" when args.IsEmpty => 1,
@@ -1852,8 +1853,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "print-rect.iiii" => sig.Parameters is [1, 1, 1, 1],
                 "sprite-create.si" => sig.Parameters is [2, 1],
                 "sprite-create.siiiii" => sig.Parameters is [2, 1, 1, 1, 1, 1],
-                "redraw" or "clear-lines" or "font-style" or "foreground" or "host.wait_display" => sig.Parameters is [1],
+                "redraw" or "clear-lines" or "font-style" or "foreground" or "background" or "host.wait_display" => sig.Parameters is [1],
                 "host.wait_options" => sig.Parameters is [1, 2],
+                "host.wait_mouse_options" => sig.Parameters is [1, 2, 1],
                 "button.i" or "button-c.i" or "button-lc.i" => sig.Parameters is [2, 1],
                 "button.s" or "button-c.s" or "button-lc.s" => sig.Parameters is [2, 2],
                 "host.debug_line" or "plain-text" or "plain-format" or "html-buffer" or "html-print" or "html-printc" or "html-printlc" => sig.Parameters is [2],
@@ -1884,6 +1886,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         yield return new(TitleLoadSite.Pin, 16);
         for (uint id = 1; id <= 8; ++id) yield return new(TitleLoadSite.Shop(id), 16);
         for (uint id = 1; id <= 9; ++id) yield return new(TitleLoadSite.SaveShop(id), 16);
+        foreach (string name in PhaseSite.AfterSites)
+            for (uint id = 1; id <= 13; ++id) yield return new(PhaseSite.Pin(name, id), 11);
         for (uint id = 1; id <= 7; ++id)
         {
             if (id <= 5) yield return new(PhaseSite.Pin(PhaseSite.First, id), 11);
@@ -1939,11 +1943,15 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             bool frame = name.StartsWith("frame.", StringComparison.Ordinal);
             bool bulk = name.StartsWith("bulk.", StringComparison.Ordinal);
             bool fill = name.StartsWith("fill.", StringComparison.Ordinal);
-            int rank = frame ? 218 : bulk ? 217 : fill ? 216 : name.StartsWith("map.", StringComparison.Ordinal) ||
+            // native_policy appends the entire W3 batch in one sorted tail.
+            bool batch = name.StartsWith("W52_", StringComparison.Ordinal) || name.StartsWith("w52.", StringComparison.Ordinal) ||
+                name.StartsWith("write.w52.", StringComparison.Ordinal) || name.StartsWith("qol.w52.", StringComparison.Ordinal);
+            int rank = batch ? 219 : frame ? 218 : bulk ? 217 : fill ? 216 : name.StartsWith("map.", StringComparison.Ordinal) ||
                 name.StartsWith("qol.", StringComparison.Ordinal) || name.StartsWith("dt.", StringComparison.Ordinal) ||
                 name.StartsWith("tr.", StringComparison.Ordinal) || name.StartsWith("aa.", StringComparison.Ordinal) ? 215 :
                 b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210,
                     // BEGIN was appended after the four original sites. Keep title binding 1.
+                    5 when PhaseSite.IsAfter(name) => 183,
                     5 when Operation(name) == 11 => 180,
                     5 when name == TitleLoadSite.Manage => 181,
                     5 when name == TitleLoadSite.Save => 182,

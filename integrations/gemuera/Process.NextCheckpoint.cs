@@ -125,6 +125,23 @@ internal sealed partial class Process
             if (!ErbLoader.BinarySelected || !ReferenceEquals(state, originalState) || nextTitleLoad != null ||
                 state.isBegun || !NextBridge.IsOwnerThread)
                 throw new Core.CoreException("CAPABILITY_DENIED");
+            // Only E's live command frame may abandon the old activation chain.
+            if (nextSceneLine is { } command && state.NextSceneRoot(command) &&
+                (state.SystemState == SystemStateCode.Train_CallComXX &&
+                    (command.ParentLabelLine.LabelName, vEvaluator.SELECTCOM) is ("COM403", 403) or ("COM402", 402) or ("COM490", 490) ||
+                 state.SystemState == SystemStateCode.Train_CallEventComEnd &&
+                    command.ParentLabelLine.LabelName is "USERCOM" or "EVENTCOMEND"))
+            {
+                if (!ReferenceEquals(this, GlobalStatic.Process) || HasSequenceInput ||
+                    labelDic.GetEventLabels("EVENTEND")?.Any(group => group.Count != 0) != true)
+                    throw new Core.CoreException("PACK_ROUTE");
+                var end = owner.RunNativeSite(owner.AfterTrainCall());
+                if (end.State != 2 || owner.Depth != 0 || owner.Waiting != null)
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                state.SetBegin("AFTERTRAIN", false);
+                NextReturnScene(0);
+                return end;
+            }
             // Select by the current E frame, not by the requested phase or by RESULT.
             var (wire, phase) = nextSceneLine switch
             {

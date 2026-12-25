@@ -1090,6 +1090,8 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         if (isinstance(op.value, Store) and op.value.operator != '=' and
                 op.kind in ('store', 'character-update') and op.value.dest.bank not in _FRAME):
             count += sum(type(a) is not int for a in op.value.dest.indices)
+        if op.kind == 'select' and type(op.value) is Store:
+            count += 3 + sum(type(a) is not int for a in op.value.dest.indices)
         if op.kind in _NF:
             count += 1  # The one-shot marker must be the last step before Interact.
             if len(op.value) > 2:
@@ -1162,7 +1164,23 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             test = body.expr(Slot('FLAG', (v,)) if k == 'if-flag' else v)
             emit(2, Branch(((_condition(test), ref(i+1)),), false_edge(i)))
         elif k == 'select':
-            expr = body.expr(v)
+            if type(v) is Store:
+                cell = v.dest
+                _check(not unit.method and not unit.author and cell.bank == 'CFLAG' and len(cell.indices) == 2
+                       and stable_index(cell) and v.operator in ('+=', '-=') and v.value == 1, 'postfix selector')
+                axes = tuple(a if type(idx) is int else capture(a)
+                             for idx, a in zip(cell.indices, body.axes(cell)))
+                old = capture(CoreExpr(4, body.host('read', cell.bank, axes, I64), axes, I64))
+                # E IncrementAfterInt returns SafeSubtract(PlusValue(1), 1),
+                # not the pre-write value at the saturated endpoint.
+                inc = v.operator == '+='
+                limit = body.expr((1 << 63) - 1 if inc else -(1 << 63))
+                step = _operator(v.operator[0], (old, body.expr(1)))
+                new = capture(_operator('?:', (_operator('==', (old, limit)), limit, step)))
+                emit(5, body.host_store(cell, axes, new, NodeRef(block, len(nodes)+2)))
+                expr = _operator('-' if inc else '+', (new, body.expr(1)))
+            else:
+                expr = body.expr(v)
             _check(expr.type != VOID and alternate[i] == i+1, 'invalid selection')
             body.types.append(expr.type)
             selected[i] = CoreExpr(5, len(body.types), (), expr.type)
@@ -1414,7 +1432,8 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             # No input flag, timeout caption or wait variant may disappear into a
             # plain wait. Reject variants whose extra semantics have no v1 field.
             if k in _NF:
-                _check(2 <= len(v) <= 4, 'invalid no-focus options')
+                _check(2 <= len(v) <= 4 or k == 'timed-text-nofocus' and len(v) == 5 and not unit.author
+                       and type(v[4]) is int and v[4] in (0, 1), 'invalid no-focus options')
             elif k.startswith('timed-'):
                 _check(len(v) == 2 and k != 'timed-one-text' and (k != 'timed-wait' or v[1] == 0),
                        f'unsupported timed options: {k}')
@@ -1428,6 +1447,9 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
                 _check(not unit.author and unit.source_name == 'Real_Time_Save' and op.at.line == 31
                        and v == (999999, 1) and not intent.timing, 'unsupported INPUT options')
                 fallback = body.expr(v[0])
+            elif k == 'input-text' and v is not None:
+                _check(not unit.author and type(v) is Literal and not intent.timing, 'unsupported INPUTS default')
+                fallback = body.expr(v)
             else:
                 fallback = body.expr(intent.default_value)
             _check((deadline.type == I64 if intent.timing & 1 else deadline.type == VOID or
@@ -1448,8 +1470,8 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
                 if len(v) > 2:
                     deadline, fallback = capture(deadline), capture(fallback)
                     settings = (_integer(body.expr(v[2])), *map(body.expr, v[3:]))
-                    name = 'host.wait_options' if len(v) == 4 else 'host.wait_display'
-                    _check(tuple(a.type for a in settings) == (I64, TEXT)[:len(settings)], 'wait options')
+                    name = {3: 'host.wait_display', 4: 'host.wait_options', 5: 'host.wait_mouse_options'}[len(v)]
+                    _check(tuple(a.type for a in settings) == (I64, TEXT, I64)[:len(settings)], 'wait options')
                     emit(5, Effect(body.service(name, 6, settings), settings, 0, NodeRef(block, len(nodes)+2)))
                 _check(not _pending(deadline) and not _pending(fallback), 'effectful no-focus wait')
                 emit(5, Effect(body.service('host.wait_no_focus', 6, ()), (), 0, NodeRef(block, len(nodes)+2)))

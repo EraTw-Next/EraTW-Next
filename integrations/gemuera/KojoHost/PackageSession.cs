@@ -46,6 +46,10 @@ internal static class PhaseSite
         0, 0, 1, "ERB/コマンド関連/COMF/日常系/COMF444 女の子を物色.ERB",
         "bca8869a19eba5bf48e33b3b2ff1118f32b5169790cdad3efaa981a33365531a", 94, 2513, 2578);
     internal const string First = "begin.first", Shop = "begin.shop", Train = "begin.train";
+    internal const string After = "begin.aftertrain", End204 = "begin.aftertrain.end204",
+        End527 = "begin.aftertrain.end527", Sleep = "begin.aftertrain.sleep";
+    internal static readonly ImmutableArray<string> AfterSites = [After, End204, End527, Sleep];
+    internal static bool IsAfter(string name) => AfterSites.Contains(name);
     internal static LegacySite Pin(string name, uint id)
     {
         LegacySite Site(string owner, string path, string hash, uint line, ulong start, ulong end) =>
@@ -53,6 +57,10 @@ internal static class PhaseSite
                 id, 0, 1, path, hash, line, start, end);
         return name switch
         {
+            After => Site("COM403", "ERB/コマンド関連/COMF/日常系/COMF403 休憩.ERB", "9079a2e03d6b0b592a0394bec9e4913fe1293996dfb8a8e1d4b9f3741bde917d", 35, 897, 913),
+            Sleep => Site("OYASUMI", "ERB/コマンド関連/COMF/日常系/COMF402 就寝.ERB", "f6142b434978cc08d682679bc62fab63c527d4d4fb9867e3b290993073427bb0", 166, 4364, 4380),
+            End204 => Site("EVENTCOMEND", "ERB/イベント関連/EVENTCOMEND.ERB", "c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006", 204, 8239, 8255),
+            End527 => Site("EVENTCOMEND", "ERB/イベント関連/EVENTCOMEND.ERB", "c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006", 527, 21500, 21516),
             First => Site("SYSTEM_TITLE", TitleLoadSite.Pin.Path, TitleLoadSite.Pin.Digest, 115, 3663, 3674),
             Shop => Site("EVENTFIRST", "ERB/SYSTEM.ERB", "406566e961eabf2ec4cb566457b97cf44e52068ee43b59029756a35871183825", 30, 599, 609),
             Train => Site("USERSHOP", "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 325, 10130, 10141),
@@ -73,10 +81,10 @@ internal static class TimedSites
                 id, 0, 1, path, hash, line, start, end);
         const string map = "ERB/魔改内容/qol/qol_MAP.ERB";
         const string digest = "5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777";
-        for (uint id = 1; id <= 9; ++id)
+        for (uint id = 1; id <= 14; ++id)
             yield return (Pin(id, Integer, "SYSTEM_TITLE:88", "ERB/TITLE.ERB",
                 "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 88, 3114, 3151), 192);
-        for (uint id = 1; id <= 10; ++id)
+        for (uint id = 1; id <= 15; ++id)
         {
             yield return (Pin(id, Text, "QOL_COM400:54", map, digest, 54, 1614, 1645), 194);
             yield return (Pin(id, Text, "QOL_COM604:417", map, digest, 417, 11795, 11826), 194);
@@ -265,7 +273,7 @@ public sealed class PackageSession : IDisposable
     internal IEnumerable<(string Name, int Order, bool Priority, bool Later, PackageKey Key)> SceneEntries()
     {
         var entries = new List<(string Name, int Order, bool Priority, bool Later, PackageKey Key)>();
-        if (!bindings.Any(b => b.Mode == 5 && Name(b) is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train))
+        if (!bindings.Any(b => b.Mode == 5 && (Name(b) is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train || PhaseSite.IsAfter(Name(b)))))
             return entries;
         var seen = new HashSet<NodeRef>();
         Check(reader.Index.Resolve(Title, out var title), "PACK_ROUTE");
@@ -277,7 +285,7 @@ public sealed class PackageSession : IDisposable
             if (name == "SYSTEM_LOADEND") return;
             Check(reader.Kind(target.Block) == 1 && seen.Add(target) && title != target, "PACK_ROUTE");
             int order = 0;
-            bool grouped = name is "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND";
+            bool grouped = name is "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" or "EVENTEND";
             Check(grouped == (key.Variant != 0), "PACK_ROUTE");
             bool priority = false, later = false;
             if (grouped)
@@ -285,7 +293,7 @@ public sealed class PackageSession : IDisposable
                 string variant = Symbol(key.Variant, 5);
                 priority = variant.StartsWith("P", StringComparison.Ordinal);
                 later = variant.StartsWith("L", StringComparison.Ordinal);
-                Check(!later || name is "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND", "PACK_ROUTE");
+                Check(!later || name is "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" or "EVENTEND", "PACK_ROUTE");
                 Check(int.TryParse(priority || later ? variant[1..] : variant, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out order) && order > 0, "PACK_ROUTE");
             }
@@ -298,8 +306,15 @@ public sealed class PackageSession : IDisposable
     {
         if (!held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1 ||
             root.Domain != Title.Domain || root.ActorNo != uint.MaxValue || root.Author != 0 ||
-            root.EventClass != Title.EventClass || root.Variant != 0 ||
-            Symbol(root.EventKey, 4) != pin.Route.Variant.Split(':')[0]) return false;
+            root.EventClass != Title.EventClass) return false;
+        string label = Symbol(root.EventKey, 4);
+        bool allowedRoot = pin.Route.EventKey switch
+        {
+            PhaseSite.End204 or PhaseSite.End527 => label == "EVENTCOMEND" && root.Variant != 0,
+            PhaseSite.Sleep => root.Variant == 0 && label is "COM402" or "COM490" or "USERCOM",
+            _ => root.Variant == 0 && label == pin.Route.Variant.Split(':')[0]
+        };
+        if (!allowedRoot) return false;
         var r = new Cursor(page.Record(cursor.Node), this);
         if (r.B() != 4) return false;
         byte flags = r.B();
@@ -311,7 +326,7 @@ public sealed class PackageSession : IDisposable
             r.U();
             r.Take(r.Count());
         }
-        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train or TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL, _ => 0UL };
+        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train or PhaseSite.After or PhaseSite.End204 or PhaseSite.End527 or TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL, _ => 0UL };
         uint wait = pin == PhaseSite.Snapshot ? PhaseSite.SnapshotWait :
             pin.Route.EventKey is TitleLoadSite.Manage or TitleLoadSite.Save ? TitleLoadSite.ManageWait : PhaseSite.Wait;
         return source.Path == pin.Path && source.Digest == pin.Digest && source.First == pin.Line &&
@@ -704,7 +719,7 @@ public sealed class PackageSession : IDisposable
                 var item = new LegacyItem(op, source, Payload(), new(route, id, items.Count, count,
                     site.Path, site.Digest, site.First, site.Start, site.Stop));
                 string name = owner.Name(binding);
-                if (op == 11 || name is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train)
+                if (op == 11 || PhaseSite.IsAfter(name) || name is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train)
                     Check(op == 11 && item.Site == PhaseSite.Pin(name, id) && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                 if (op == 16 || name is TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save)

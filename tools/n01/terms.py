@@ -327,7 +327,7 @@ Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Litera
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'host.menu.pop', 'host.xml.9', 'host.xml.10', 'host.xml.15', 'host.xml.16', 'GETTIMES', 'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
                            'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'format.integer', 'format.text', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
-                           'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
+                           'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF', 'MOUSEB', 'W52_ERD_TALENT',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
@@ -400,6 +400,7 @@ _PURE_SHAPES = {
     'ENCODETOUNI': ('s', 'si'), 'CSVTALENT': ('ii', 'iii'), 'CSVCSTR': ('ii', 'iii'),
     'GETCONFIG': ('s',), 'GETCONFIGS': ('s',),
     'EXISTSOUND': ('s',), 'EXISTFUNCTION': ('s', 'si'),
+    'MOUSEB': ('',), 'W52_ERD_TALENT': ('i',),
     'CLIENTHEIGHT': ('',), 'GETPLATFORM': ('',), 'MIN': ('ii',), 'MAX': ('ii',),
 }
 _VARIADIC = {'MIN', 'MAX', 'GROUPMATCH', 'NOSAMES', 'ALLSAMES'}
@@ -940,6 +941,16 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
     if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
+    if ordered and symbols.game and name == 'ERDNAME' and kinds == 'ii':
+        # Only a bare, declared character table identifies this ERD. Its
+        # implicit TARGET is metadata, not a cell read or a runtime argument.
+        table = symbols.shared_decl('M_TALENT')
+        if (not table or (table.name, table.kind, table.size, table.chara, table.save) != ('M_TALENT', 'int', 22, True, True)
+                or table.second is not None or table.third is not None or 'M_TALENT' in symbols.private
+                or symbols.macro_names is None or 'M_TALENT' in symbols.macro_names or _index_shadowed(name, symbols)
+                or type(args[0]) is not BareSlot or args[0].bank != 'M_TALENT'):
+            raise Invalid('builtin-arguments')
+        return Builtin('W52_ERD_TALENT', (args[1],))
     if ordered and symbols.game and name == 'TOINT' and kinds == 'i':
         return args[0]
     if name in ORDERED_BUILTINS and not ordered:
@@ -979,6 +990,10 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
         # The pinned SET_UPDATECHECK binding relies on the original 'function' diagnostic.
         raise Unsupported('function')
     if ordered and symbols.game and name in GAME_QUERIES:
+        if name == 'MOUSEB':
+            if args or _index_shadowed(name, symbols):
+                raise Invalid('builtin-arguments')
+            return Builtin(name, ())
         if name in ('EXISTSOUND', 'EXISTFUNCTION'):
             if kinds not in _PURE_SHAPES[name] or _index_shadowed(name, symbols):
                 raise Invalid('builtin-arguments')
@@ -1099,7 +1114,11 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
                             and symbols.private.get(canonical_key(args[0].bank)) == 1
                             and args[0].indices == (0,) and type(args[1]) is int
                             and 0 <= args[1] <= 2147483647 and not _index_shadowed(name, symbols))
-        valid = legacy or direct_arg or live_column or private_template
+        # In a linked game CsvDataMethod takes the live template number
+        # (e.g. NO:ARG), not a character reference or a preloaded CSV value.
+        by_value = (ordered and symbols.game and kinds == 'ii' and not _index_shadowed(name, symbols)
+                    and all(map(stable_index, args)))
+        valid = legacy or direct_arg or live_column or private_template or by_value
     elif name == 'VARSIZE':
         if ordered and symbols.game and kinds in ('s', 'si') and (type(args[0]) is not Literal or
                 len(args) == 2 and args[1] != 0 and canonical_key(args[0].text) not in symbols.private):
@@ -2347,6 +2366,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         else:
                             start = pos
                             arg = parse(1)
+                            if (ordered and symbols.game and pure and builtin == 'ERDNAME' and not actual
+                                    and pos == start + 1 and canonical_key(tokens[start]) == 'M_TALENT'
+                                    and type(arg) is Slot and tokens[pos] == ','):
+                                arg = BareSlot(*arg)
                             if (ordered and symbols.game and pure and builtin in ('CHARATU', 'INRANGE')
                                     and tokens[pos] in ('++', '--') and tokens[pos+1] in (',', ')')):
                                 if (type(arg) is not Slot or is_text(arg) or arg.indices != (0,)

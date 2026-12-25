@@ -143,3 +143,46 @@ def test_effect_signature_roundtrip_does_not_mutate_global_qol_or_text_results()
     assert native_policy(g.name for g in reversed(grants)) == (grants, ())
     program = lower_unit(unit, bindings=grants)
     assert grants[program.nodes[0].value.capability - 1].name == 'qol.w52.HTML_SUBSTRING'
+
+
+def test_Stage13Wave2_aftertrain_physical_pin_and_terminal_rendezvous():
+    from hashlib import sha256
+    from tools.n01.binary_pack import _AFTERTRAIN, _legacy_op, native_policy
+    from tools.n01.kojo_core import _Target, _compile
+
+    grants, sites = native_policy(('begin.aftertrain', 'begin.train'))
+    assert [g.name for g in grants] == ['begin.train', 'begin.aftertrain']
+    assert sites[1].route[5] == 'COM403:35'
+    assert _legacy_op(grants[1].name, {'op': {'begin': (11, True)}}) == 11
+    owner, path, digest, pin, start = _AFTERTRAIN[grants[1].name]
+    raw = (ROOT / path).read_bytes()
+    assert sha256(raw).hexdigest() == digest and raw[start:pin.stop] == b'\tBEGIN AFTERTRAIN'
+    at = Span(pin.line, start, pin.stop)
+    unit = Unit(owner.lower(), at, (Op('begin', 'AFTERTRAIN', at), Op('return', 1, at)), (), author=False)
+    target = _Target(unit, 1, 1, (), 1)
+    with pytest.raises(CoreLoweringError, match='unbound system phase'):
+        _compile(target, {}, {}, phase_sites={at: 'TRAIN'})
+    nodes = _compile(target, {}, {}, phase_sites={at: 'AFTERTRAIN'}).nodes
+    assert nodes[0].tag == 4 and nodes[0].value.wait_id == 0xfffffffe
+    assert not any(n.tag in (5, 7) for n in nodes)
+
+
+def test_Stage13Wave2_background_is_a_presentation_effect():
+    from tools.n01.binary_pack import read_requirements
+
+    unit, _ = bind(0x112233, op='background')
+    grants = read_requirements([(1, unit)])
+    node = lower_unit(unit, bindings=grants).nodes[0]
+    grant = grants[node.value.capability - 1]
+    assert (node.tag, grant.name, grant.mode, grant.parameters, grant.result) == (5, 'background', 6, (1,), 0)
+
+
+def test_Stage13Wave2_readonly_abi_and_no_world_grants():
+    from tools.n01.binary_pack import native_policy
+
+    grants, sites = native_policy(['CSVTALENT', 'W52_ERD_TALENT', 'MOUSEB'])
+    assert not sites and {g.name: (g.parameters, g.result, g.mode) for g in grants} == {
+        'CSVTALENT': ((1, 1), 1, 1), 'W52_ERD_TALENT': ((1,), 2, 1), 'MOUSEB': ((), 2, 1)}
+    for name in ('CHKDATA', 'ADDVOIDCHARA', 'COPYCHARA'):
+        with pytest.raises(ValueError, match='PACK_CAPABILITY'):
+            native_policy([name])

@@ -387,10 +387,12 @@ _EFFECTS = {**AUDIO_EFFECTS,
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
             'animation-await': ((), 0, 6), 'animation-await.i': ((1,), 0, 6),
+            'host.wait_mouse_options': ((1, 2, 1), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
             'host.call_missing': ((), 0, 4), 'host.split_count': ((2, 2, 1), 1, 4),
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
-            'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
+            'foreground': ((1,), 0, 6), 'background': ((1,), 0, 6),
+            'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
             'host.bitmap_cache': ((1,), 1, 4),
             'host.gcreated': ((1,), 1, 4), 'text-bgc-on': ((1, 1), 0, 6), 'text-bgc-off': ((), 0, 6),
             **dict.fromkeys(('tooltip-delay', 'tooltip-setduration', 'tooltip-setfontsize', 'tooltip-custom',
@@ -517,7 +519,7 @@ def read_requirements(ordered):
             elif op.kind in ('timed-int-nofocus', 'timed-text-nofocus'):
                 used.add('host.wait_no_focus')
                 if len(op.value) > 2:
-                    used.add('host.wait_display' if len(op.value) == 3 else 'host.wait_options')
+                    used.add({3: 'host.wait_display', 4: 'host.wait_options', 5: 'host.wait_mouse_options'}[len(op.value)])
             elif op.kind == 'stop-sound':
                 used.add('host.stop_sound')
             elif op.kind == 'debug-format-line':
@@ -2288,6 +2290,22 @@ _NATIVE_SITES[_SHOP_MANAGE] = (16, *_PHASE_SITES['begin.train'][:3], Span(415, 1
 _NATIVE_SITES['shop.save'] = (16, *_PHASE_SITES['begin.train'][:3], Span(412, 12736, 12761))
 
 
+# Keep the old compatibility IDs stable. Each new rendezvous has its own
+# pinned legacy route, but all four request the same E scheduler transition.
+_AFTERTRAIN = {
+    'begin.aftertrain': ('COM403', 'ERB/コマンド関連/COMF/日常系/COMF403 休憩.ERB',
+        '9079a2e03d6b0b592a0394bec9e4913fe1293996dfb8a8e1d4b9f3741bde917d', Span(35, 897, 913), 896),
+    'begin.aftertrain.end204': ('EVENTCOMEND', 'ERB/イベント関連/EVENTCOMEND.ERB',
+        'c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006', Span(204, 8239, 8255), 8238),
+    'begin.aftertrain.end527': ('EVENTCOMEND', 'ERB/イベント関連/EVENTCOMEND.ERB',
+        'c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006', Span(527, 21500, 21516), 21499),
+    'begin.aftertrain.sleep': ('OYASUMI', 'ERB/コマンド関連/COMF/日常系/COMF402 就寝.ERB',
+        'f6142b434978cc08d682679bc62fab63c527d4d4fb9867e3b290993073427bb0', Span(166, 4364, 4380), 4364),
+}
+_PHASE_SITES.update(_AFTERTRAIN)
+_NATIVE_SITES.update({wire: (11, *pin[:4]) for wire, pin in _AFTERTRAIN.items()})
+
+
 def _legacy_op(name, d1=None):
     if name in _PHASE_SITES:
         if d1 is not None and d1['op'].get('begin') != (11, True):
@@ -2829,7 +2847,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # Only host-scheduled public groups use engine ordering instead of book routes.
     # No ordinary CALL is resolved by this index.
     ordered_events = set()
-    for key in ('eventfirst', 'eventshop', 'eventbuy', 'eventtrain', 'eventcom', 'eventcomend'):
+    for key in ('eventfirst', 'eventshop', 'eventbuy', 'eventtrain', 'eventcom', 'eventcomend', 'eventend'):
         members = scene_members.get(key, ())
         if not members or not inventory.linked or not any(s.route[4] in _PHASE_SITES for s in compat):
             continue
@@ -2993,6 +3011,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         return True
 
     for grant in reads:
+        if grant.name == 'W52_ERD_TALENT':
+            # ERDNAME needs the installed table identity, not a cell value.
+            if 'erh.M_TALENT' in _ERH and approved_bank('erh.M_TALENT'):
+                approved.append(grant.name)
+            continue
         if grant.name.startswith('bulk.'):
             _, action, *fields_used = grant.name.split('.')
             banks = [_bulk_bank(n, action) for n in fields_used]
@@ -3008,6 +3031,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     trusted = _bindings(b for b in bindings if b.mode != 5 or dispatch_signature(b.name))
     compiled, graph = {}, {}
     phase_sites, scene_roots = defaultdict(dict), defaultdict(list)
+    emitted_scenes = set()
     for t in targets.values():
         try:
             resolved, redirects = {}, {}
@@ -3026,16 +3050,24 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 if op.kind == 'begin':
                     from .control_rules import ORDERED_SCENES
                     wire = 'begin.' + op.value.lower()
-                    if wire not in _PHASE_SITES or not inventory.linked or not any(s.route[4] == wire for s in compat):
+                    if op.value == 'AFTERTRAIN':
+                        wire = next((w for w, pin in _AFTERTRAIN.items() if pin[3].line == op.at.line), None)
+                    if (wire not in _PHASE_SITES or not inventory.linked or not any(s.route[4] == wire for s in compat)
+                            or wire in _AFTERTRAIN and (op.value != 'AFTERTRAIN' or scope_by_block[t.block] not in (None, ('public', PUBLIC)))):
                         raise ValueError('CAPABILITY_DENIED: unbound BEGIN')
                     owner, path, digest, pin, start = _PHASE_SITES[wire]
                     src, caller, _ = inventory.units[t.block-1]
                     if (caller.source_name != owner or caller.author or caller.method or caller.params
-                            or books[t.block] is not None or names[caller.name] != 1 or op.routes is not None
+                            or books[t.block] is not None or op.routes is not None
+                            or (t.block not in ordered_events if owner == 'EVENTCOMEND' else names[caller.name] != 1)
+                            or wire in _AFTERTRAIN and caller.header.line != {'COM403': 5, 'EVENTCOMEND': 8, 'OYASUMI': 138}[owner]
                             or (src.path, src.digest) != (path, digest) or op.at != Span(pin.line, start, pin.stop)):
                         raise ValueError('CAPABILITY_DENIED: BEGIN origin')
                     required, optional, groups = ((('EVENTFIRST',), (), ()) if op.value == 'FIRST'
+                                                  else ((), (), ('EVENTEND',)) if wire in _AFTERTRAIN
                                                   else ORDERED_SCENES[op.value])
+                    if wire in _AFTERTRAIN and not names['eventend']:
+                        raise ValueError('blocked dependency: scene EVENTEND')
                     numbered = tuple(n.upper() for n in names if n.startswith('com') and SYSTEM_NUMBER.fullmatch(n)) if op.value == 'TRAIN' else ()
                     for entry in required + optional + groups + numbered:
                         key = entry.casefold()
@@ -3150,7 +3182,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
                      if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.', 'w52.', 'W52_', 'audio.'))
-                             or key[1] in ('EXISTSOUND', 'EXISTFUNCTION', 'EXISTFUNCTION.si') or key[1] in _FILLS
+                             or key[1] in ('EXISTSOUND', 'EXISTFUNCTION', 'EXISTFUNCTION.si', 'MOUSEB', 'background', 'host.wait_mouse_options')
+                             or key[1] in _FILLS
                              or key[1] == 'host.clock.ms' or key[1].startswith('host.menu.')
                              or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS)
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
@@ -3208,7 +3241,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if len(u.ops) >= 2 and u.ops[-2].kind == 'local-retry-edge' and u.ops[-1].at not in spans:
             spans[u.ops[-2].at].append((src.path, src.digest, u.ops[-1].at))
         provenance[block] = spans
-        routes.extend(scene_roots.get(block, ()))
+        for scene in scene_roots.get(block, ()):
+            if scene not in emitted_scenes:
+                emitted_scenes.add(scene)
+                routes.append(scene)
         key = inventory.events.get(loc)
         if key:
             if keys[key] == 1 and not program.parameters and key[2] and books[block] == key[1:3]:

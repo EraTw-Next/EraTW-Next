@@ -238,8 +238,8 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryArt(name == "aa.show")));
                     else if (grant.Mode == 6 && name is ("force-wait" or "wait-any-key"))
                         reads.Add(new(grant, new BinaryPorts.KeyMode(ports, name)));
-                    else if (name is "host.wait_options" or "host.wait_display")
-                        reads.Add(new(grant, new BinaryPorts.WaitOptions(ports, name == "host.wait_options")));
+                    else if (name is "host.wait_options" or "host.wait_display" or "host.wait_mouse_options")
+                        reads.Add(new(grant, new BinaryPorts.WaitOptions(ports, name != "host.wait_display", name == "host.wait_mouse_options")));
                     else if (grant.Mode == 1 && name.StartsWith("erh.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryGlobal(name[4..], false)));
                     else if (grant.Mode == 3 && name.StartsWith("write.erh.", StringComparison.Ordinal))
@@ -289,6 +289,7 @@ namespace MinorShift.Emuera.GameProc
             foreach (var binding in package.Grants)
             {
                 string endpoint = package.Name(binding);
+                if (binding.Mode == 1 && endpoint == "W52_ERD_TALENT") required.Add("erh.M_TALENT");
                 if (binding.Mode == 5 && endpoint is Host.TitleLoadSite.Manage or Host.TitleLoadSite.Name)
                     required.Add("erh.NEW_SAVE_MARK");
                 if (!endpoint.StartsWith("bulk.", StringComparison.Ordinal)) continue;
@@ -372,6 +373,7 @@ namespace MinorShift.Emuera.GameProc
                 string phase = name switch
                 {
                     "EVENTFIRST" => Host.PhaseSite.First,
+                    "EVENTEND" => phases.FirstOrDefault(Host.PhaseSite.IsAfter) ?? throw new Host.PackageException("PACK_ROUTE", name),
                     "SHOW_SHOP" or "USERSHOP" or "SYSTEM_AUTOSAVE" or "SAVEINFO" or "EVENTSHOP" or "EVENTBUY" => Host.PhaseSite.Shop,
                     "SHOW_STATUS" or "SHOW_USERCOM" or "USERCOM" or "SOURCE_CHECK" or "CALLTRAINEND" or
                         "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" => Host.PhaseSite.Train,

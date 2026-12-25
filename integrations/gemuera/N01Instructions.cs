@@ -1373,6 +1373,20 @@ internal sealed partial class ErbLoader
                 case "host.debug_line" when args is [{ Kind: 2 }]:
                     if (Program.DebugMode) { GlobalStatic.Console.DebugPrint(args[0].Text); GlobalStatic.Console.DebugNewLine(); }
                     return new(0, default, "OK");
+                case "background" when args is [{ Kind: 1 }]:
+                {
+                    long packed = args[0].Scalar;
+                    var color = uEmuera.Drawing.Color.FromArgb((int)((packed >> 16) & 255),
+                        (int)((packed >> 8) & 255), (int)(packed & 255));
+                    const EraTW.Next.GEmuera.ModPoint point = EraTW.Next.GEmuera.ModPoint.Background;
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(point);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(point, "SETBGCOLOR", color.ToArgb(), null).Cancelled)
+                    {
+                        GlobalStatic.Console.SetBgColor(color);
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(point, "SETBGCOLOR", color.ToArgb(), null);
+                    }
+                    return new(0, default, "OK");
+                }
                 case "foreground" when args is [{ Kind: 1 }]:
                     long rgb = args[0].Scalar;
                     GlobalStatic.Console.SetStringStyle(uEmuera.Drawing.Color.FromArgb(
@@ -1552,7 +1566,7 @@ internal sealed partial class ErbLoader
     {
         public string[] SplitTags(string source) => MinorShift.Emuera.GameView.HtmlManager.HtmlTagSplit(source);
         internal uint DefaultStyle;
-        private (bool Display, string Message)? settings;
+        private (bool Display, string Message, bool Mouse)? settings;
         private string activeTimeout;
         private string keyMode;
         internal sealed class KeyMode(BinaryPorts owner, string mode) : EraTW.Next.KojoCore.IAtomicHost
@@ -1564,13 +1578,14 @@ internal sealed partial class ErbLoader
                 return new(0, default, "OK");
             }
         }
-        internal sealed class WaitOptions(BinaryPorts owner, bool caption) : EraTW.Next.KojoCore.IAtomicHost
+        internal sealed class WaitOptions(BinaryPorts owner, bool caption, bool mouse) : EraTW.Next.KojoCore.IAtomicHost
         {
             public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
             {
-                if (owner.settings != null || args.Length != (caption ? 2 : 1) || args[0].Kind != 1 || caption && args[1].Kind != 2)
+                if (owner.settings != null || args.Length != (mouse ? 3 : caption ? 2 : 1) || args[0].Kind != 1 ||
+                    caption && args[1].Kind != 2 || mouse && (args[2].Kind != 1 || args[2].Scalar is not (0 or 1)))
                     return new(1, default, "CAPABILITY_DENIED");
-                owner.settings = (args[0].Scalar != 0, caption ? args[1].Text : Config.TimeupLabel);
+                owner.settings = (args[0].Scalar != 0, caption ? args[1].Text : Config.TimeupLabel, mouse && args[2].Scalar == 1);
                 return new(0, default, "OK");
             }
         }
@@ -1646,7 +1661,7 @@ internal sealed partial class ErbLoader
                 if (settings != null && !wait.NoFocus) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
                 activeTimeout = wait.NoFocus ? settings?.Message ?? Config.TimeupLabel : null;
                 var input = new InputRequest { NoFocus = wait.NoFocus, DisplayTime = wait.NoFocus && (settings?.Display ?? true),
-                    TimeUpMes = activeTimeout, StopMesskip = keyMode == "force-wait", InputType = wait.Kind switch
+                    MouseInput = settings?.Mouse ?? false, TimeUpMes = activeTimeout, StopMesskip = keyMode == "force-wait", InputType = wait.Kind switch
                 {
                     1 => keyMode == "wait-any-key" ? InputType.AnyKey : InputType.EnterKey,
                     2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
@@ -1658,6 +1673,11 @@ internal sealed partial class ErbLoader
                 {
                     input.HasDefValue = true;
                     input.DefIntValue = wait.DefaultValue.Scalar;
+                }
+                if (wait.Kind == 4 && wait.DefaultValue.Kind == 2)
+                {
+                    input.HasDefValue = true;
+                    input.DefStrValue = wait.DefaultValue.Text;
                 }
                 output.NextInstallCheckpointWait(input);
                 if (!output.NextAccepts(input.ID)) throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");

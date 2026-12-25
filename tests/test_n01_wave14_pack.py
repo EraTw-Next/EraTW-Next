@@ -2716,3 +2716,114 @@ class Stage13Wave1Tests(unittest.TestCase):
         from tools.n01.kojo_core import CoreLoweringError
         with self.assertRaisesRegex(CoreLoweringError, 'shop save contract'):
             self.shop(1002, True)
+
+
+class Stage13Wave2Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+
+    def units(self, text, **kwargs):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), system_no_target=False,
+                          builtins=BUILTINS | GAME_QUERIES, **kwargs)
+        return lower(text.encode(), author=False, aliases={}, symbols=symbols)
+
+    def test_selector_captures_before_one_write(self):
+        unit, = self.units('@ReadFlag\nSELECTCASE CFLAG:1097++\nCASE 0\nRETURN 1\nENDSELECT\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        writes = [e for b, e in effects if b.name == 'write.CFLAG']
+        self.assertEqual(len(writes), 1)
+        write, = writes
+        rows = [n.value for n in program.nodes if n.tag == 5]
+        before, = [e for e in rows if e.args and e.args[0].tag == 4 and grants[e.args[0].value-1].name == 'CFLAG']
+        self.assertEqual(before.args[0].args, write.args[:2])
+        self.assertLess(rows.index(before), rows.index(write))
+        selector = rows[rows.index(write)+1].args[0]
+        self.assertEqual((selector.tag, selector.value, selector.args[0], selector.args[1].value), (6, 2, write.args[2], 1))
+
+    def test_postfix_not_a_general_expression(self):
+        unit, = self.units('@ReadFlag\nRETURN CFLAG:1097++\n')
+        self.assertTrue(unit.issues)
+
+    def test_talent_or_keeps_one_method(self):
+        from tools.n01.terms import Slot, calls
+        unit, = self.units('@Apply(ARG)\nTALENT:ARG:2 |= (COM_TAGS_CHECK(SELECTCOM, 3) ? 2 # 1)\nRETURN 0\n',
+                           methods=frozenset({'com_tags_check'}))
+        self.assertFalse(unit.issues, unit.issues)
+        op = unit.ops[0]
+        self.assertEqual((op.kind, op.value.dest, op.value.operator), ('character-update', Slot('TALENT', ('ARG', 2)), '|='))
+        self.assertEqual([c.name for c in calls(op.value.value)], ['com_tags_check'])
+
+    def test_live_target_or_not_frozen_across_method(self):
+        unit, = self.units('@Apply\nTALENT:TARGET:2 |= CHECK_TAG()\nRETURN 0\n', methods=frozenset({'check_tag'}))
+        self.assertIn('update-index', {i.code for i in unit.issues})
+
+    def test_text_method_and_integer_vector_keep_distinct_scopes(self):
+        from tools.n01.terms import Literal, Slot
+        from tools.n01.symbols import Shared
+        field = Shared('POSE_LABEL', 'int', 5, False, 0, 1)
+        names = frozenset({'pose_label'})
+        method, reader = self.units('@POSE_LABEL(ARG)\n#FUNCTIONS\nSELECTCASE ARG\nCASE 1\nRETURNF "one"\n'
+                                    'ENDSELECT\nRETURNF "other"\n@ReadPose\nRETURN POSE_LABEL:2\n',
+                                    shared={field.name: field}, reserved={field.name}, methods=names, text_methods=names)
+        self.assertFalse(method.issues or reader.issues, (method.issues, reader.issues))
+        self.assertEqual([o.value for o in method.ops if o.kind == 'return-text-method'], [Literal('one'), Literal('other')])
+        self.assertEqual(reader.ops[0].value, Slot('POSE_LABEL', (2,)))
+
+    def test_aftertrain_requires_phase_proof(self):
+        from tools.n01.binary_pack import read_requirements
+        from tools.n01.kojo_core import CoreLoweringError, _bindings, _compile, _Target
+        unit, = self.units('@COM403\nBEGIN AFTERTRAIN\nRETURN 1\n')
+        self.assertFalse(unit.issues, unit.issues)
+        op = unit.ops[0]
+        self.assertEqual((op.kind, op.value), ('begin', 'AFTERTRAIN'))
+        target = _Target(unit, 1, 1, (), 1)
+        grants = _bindings(read_requirements([(1, unit)]))
+        with self.assertRaisesRegex(CoreLoweringError, 'unbound system phase'):
+            _compile(target, {}, grants)
+        program = _compile(target, {}, grants, phase_sites={op.at: 'AFTERTRAIN'})
+        self.assertEqual(program.nodes[0].value.wait_id, 0xfffffffe)
+
+    def test_aftertrain_not_an_arbitrary_command_right(self):
+        unit, = self.units('@COM404\nBEGIN AFTERTRAIN\nRETURN 1\n')
+        self.assertIn('begin-owner', {i.code for i in unit.issues})
+
+    def test_csv_template_number_not_actor_slot(self):
+        from tools.n01.terms import Builtin, Slot
+        unit, = self.units('@ReadTemplate(ARG)\nRETURN CSVTALENT(NO:ARG, 2)\n')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value, Builtin('CSVTALENT', (Slot('NO', ('ARG',)), 2)))
+
+    def test_erd_keeps_only_live_index(self):
+        from tools.n01.symbols import Shared
+        from tools.n01.terms import Builtin, Slot
+        field = Shared('M_TALENT', 'int', 22, True, 0, 19, chara=True)
+        unit, = self.units('@ReadName\nPRINTFORM %ERDNAME(M_TALENT,LOCAL), 10, LEFT%\nRETURN 0\n',
+                           shared={field.name: field})
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value.fragments[0].value, Builtin('W52_ERD_TALENT', (Slot('LOCAL', (0,)),)))
+
+    def test_erd_rejects_computed_head(self):
+        unit, _ = self.source(b'PRINTFORM %ERDNAME(LOCAL + 1,LOCAL), 10, LEFT%')
+        self.assertTrue(unit.issues)
+
+    def test_mouse_timed_text_rejoins_after_ordinary_input(self):
+        unit, _ = self.source(b'IF FLAG:1\nTINPUTSNF 2000, "UPDATE", 0, "", 1\nELSE\nINPUTS "UPDATE", 1\nENDIF\n'
+                              b'IF MOUSEB() != ""\nRETURN 1\nENDIF')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        timed, normal = [n.value for n in program.nodes if n.tag == 4]
+        self.assertEqual((timed.timing, normal.timing, timed.kind, normal.kind), (1, 0, 4, 4))
+        self.assertEqual(timed.accepted, timed.expired)
+        self.assertEqual(timed.accepted, normal.accepted)
+        self.assertEqual(normal.default_value.value, '"UPDATE", 1')
+        self.assertEqual([(b.parameters, b.result, b.mode) for b in grants if b.name == 'MOUSEB'], [((), 2, 1)])
+        self.assertEqual([(b.name, tuple(a.value for a in e.args)) for b, e in effects if b.name.startswith('host.wait_')],
+                         [('host.wait_mouse_options', (0, '', 1)), ('host.wait_no_focus', ())])
+
+    def test_can_skip_is_not_silently_dropped(self):
+        unit, _ = self.source(b'TINPUTSNF 2000, "UPDATE", 0, "", 1, 1')
+        self.assertTrue(unit.issues)

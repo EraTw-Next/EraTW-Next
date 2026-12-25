@@ -404,10 +404,23 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         routes.Package?.PhaseWaitAt(waitingCursor, root, pin) == true;
 
     internal bool AtPhase(LegacySite pin) => IsOwner && !running && atomicDepth == 0 && parents == 0 &&
-        nativeParent == null && Depth == 1 && !execution.HasDispatch && activeRoute is { } root &&
+        nativeParent == null && (pin.Route.EventKey == PhaseSite.Sleep ? Depth > 1 : Depth == 1) &&
+        !execution.HasDispatch && activeRoute is { } root &&
         Waiting is { WaitId: PhaseSite.Wait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
             Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
         routes.Package?.PhaseWaitAt(waitingCursor, root, pin) == true;
+
+    internal LegacySite AfterTrainCall()
+    {
+        if (routes.Package is { } package)
+            foreach (var binding in package.Grants)
+                if (binding.Mode == 5 && PhaseSite.IsAfter(package.Name(binding)))
+                {
+                    var pin = PhaseSite.Pin(package.Name(binding), binding.Id);
+                    if (AtPhase(pin)) return pin;
+                }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
 
     internal LegacySite PhaseCall(string wire)
     {

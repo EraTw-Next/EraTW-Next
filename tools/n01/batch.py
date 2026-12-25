@@ -29,7 +29,7 @@ from .output_rules import OUTPUT_DRAFT, VALUE_FORMAT
 from .control_rules import ORDERED_SCENES
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
-                       SYSTEM_BEGIN_CALLERS, RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
+                       SYSTEM_BEGIN_CALLERS, AFTERTRAIN_CALLERS, RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
                        TITLE_DIGEST, BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
 from .symbols import BUILTINS, GAME_QUERIES, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
@@ -495,6 +495,9 @@ class Build:
                     lines.append(f'求幂写入 {dest.render()}, {render(base)}, {render(exponent)}')
                 elif op.kind == 'try-original-name':
                     lines.append(f'原名尝试调用 {op.exact_target}()')
+                elif (op.kind == 'select' and type(value) is Store or op.kind == 'input-text' and value is not None
+                      or op.kind == 'timed-text-nofocus' and len(value) == 5):
+                    raise ValueError('native-only selector or input')
                 elif isinstance(value, (Call, Store)):
                     word = {'call': '调用', 'jump': '转入', 'trycall': '尝试调用',
                             'tryjump': '尝试转入', 'store': '赋值', 'character-update': '赋值', 'indexed-store': '赋值'}[op.kind]
@@ -2170,7 +2173,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         fail(loc, Issue('begin-entry', op.at))
                         continue
                     if (engine_order and writer_symbols and writer_symbols.game
-                            and unit.name not in SYSTEM_BEGIN_CALLERS):
+                            and unit.name not in SYSTEM_BEGIN_CALLERS and not (
+                                not unit.author and op.value == 'AFTERTRAIN' and unit.name in AFTERTRAIN_CALLERS)):
                         # Ordinary kojo code never owns a system scheduler boundary.
                         fail(loc, Issue('begin-entry', op.at))
                         continue

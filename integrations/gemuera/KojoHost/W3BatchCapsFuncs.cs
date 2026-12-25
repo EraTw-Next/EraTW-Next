@@ -63,6 +63,7 @@ internal sealed partial class ErbLoader
         "W52_GETSOUNDORBGMINFO" => ("ii", 'i', 1), "W52_GETTEXTBOX" => ("", 's', 1),
         "W52_MOUSEX" or "W52_MOUSEY" => ("", 'i', 1), "W52_HTML_STRINGLINES" => ("si", 'i', 1),
         "W52_XML_GET" => ("ss", 'i', 1), "W52_FINDLAST_CFLAG" => ("iii", 'i', 1),
+        "W52_ERD_TALENT" => ("i", 's', 1),
         "W52_ERD_SPELL" => ("ii", 's', 1), "qol.w52.HTML_POPPRINTINGSTR" => ("", 's', 6),
         "qol.w52.HTML_SUBSTRING" => ("si", 's', 4), _ when Query(s) is {} q => (q.Args, q.Result == 'r' ? 'i' : q.Result, 4),
         _ => default };
@@ -157,6 +158,14 @@ internal sealed partial class ErbLoader
                     var zero = new SingleTerm(0L);
                     terms = [new VariableTerm(cflag, [zero, terms[0]]), new VariableTerm(cflag, [new VariableTerm(master, [zero]), terms[0]]), terms[1], terms[2]];
                     name = "FINDLASTCHARA";
+                } else if (name == "ERD_TALENT") {
+                    var talent = GlobalStatic.IdentifierDictionary.GetVariableToken("M_TALENT", null, false);
+                    if (talent is null || !BinaryGlobals.TryGetValue("M_TALENT", out var installed) || talent != installed ||
+                        talent.IsLocal || talent.IsPrivate || talent.IsReference || talent.IsForbid || !talent.IsInteger ||
+                        !talent.IsCharacterData || !talent.IsSavedata || talent.Dimension != 1 || talent.GetLength(0) != 22) return Denied;
+                    // ERDNAME reads only the identifier, never a character cell.
+                    terms = [new VariableTerm(talent, [new SingleTerm(0L), new SingleTerm(0L)]), terms[0]];
+                    name = "ERDNAME";
                 } else if (name == "ERD_SPELL") {
                     var token = GlobalStatic.IdentifierDictionary.GetVariableToken("M_SPELL", null, false);
                     if (token == null || !BinaryGlobals.TryGetValue("M_SPELL", out var installed) || token != installed ||

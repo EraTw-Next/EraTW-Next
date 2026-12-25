@@ -538,7 +538,7 @@ class _Graph:
                       'PACK_CAPABILITY', 'orphan key mode')
             if cap and b.name == 'host.wait_no_focus':
                 _need(self.nodes[edges[-1]][0] == 4, 'PACK_CAPABILITY', 'orphan no-focus marker')
-            if cap and b.name in ('host.wait_options', 'host.wait_display'):
+            if cap and b.name in ('host.wait_options', 'host.wait_display', 'host.wait_mouse_options'):
                 tag, payload = self.nodes[edges[-1]]
                 _need(tag == 5 and len(payload) >= 4 and
                       getattr(self.bindings.get(unpack_from('<I', payload)[0]), 'name', '') == 'host.wait_no_focus',
