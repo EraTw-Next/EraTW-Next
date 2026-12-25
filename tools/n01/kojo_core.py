@@ -308,6 +308,8 @@ def link_purity(targets, resolved, grants):
                     if child is None or targets.get(child.block) is not child:
                         break
                     reverse.setdefault(child.block, set()).add(block)
+                elif isinstance(value, Expr) and value.op == 'predec':
+                    break
                 elif isinstance(value, (Call, Draw, RandomIndex, RandomRange, BareSlot,
                                         BorrowedIntVector, BorrowedTextVector)):
                     break
@@ -347,6 +349,12 @@ class _PendingAxis(NamedTuple):
     tag = None
 
 
+class _PreDecrement(NamedTuple):
+    args: tuple
+    type = I64
+    tag = None
+
+
 class _GroupMatch(NamedTuple):
     # Compiler-only, expanded in the selected control-flow arm.
     args: tuple
@@ -368,7 +376,7 @@ class _FrameRead(_PendingCall):
 
 
 def _read_only_rhs(expr):
-    if isinstance(expr, (_PendingCall, _GroupMatch)) and not isinstance(expr, _FrameRead):
+    if isinstance(expr, (_PendingCall, _GroupMatch, _PreDecrement)) and not isinstance(expr, _FrameRead):
         return False
     return all(map(_read_only_rhs, expr.args))
 
@@ -385,6 +393,7 @@ class _Body:
         self.pure = False
         self.split = False
         self.slots = {}
+        self.mutable_args = set()
         self.types = []
         # Static #DIM cells are host-owned. An unqualified grant for a bank of
         # the same spelling must never authorize access to a private declaration.
@@ -523,6 +532,13 @@ class _Body:
             return CoreExpr(4, self.host('read', value.bank, args, result), args, result)
         if isinstance(value, Expr):
             args = tuple(map(self.expr, value.args))
+            if value.op == 'predec':
+                cell, = value.args
+                _check(not self.pure and type(cell) is Slot and cell.bank == 'ARG'
+                       and args[0].tag == 5 and args[0].type == I64, 'prefix argument')
+                self.mutable_args.add(args[0].value)
+                self.split = True
+                return _PreDecrement(args)
             if value.op == '*' and is_text(value):
                 args = tuple(map(_integer, args))
                 name = 'text.mult.si' if args[0].type == TEXT else 'text.mult.is'
@@ -806,10 +822,10 @@ def _flow(ops):
 
 
 def _pending(expr):
-    return isinstance(expr, (_PendingCall, _PendingAxis, _GroupMatch)) or any(map(_pending, expr.args))
+    return isinstance(expr, (_PendingCall, _PendingAxis, _GroupMatch, _PreDecrement)) or any(map(_pending, expr.args))
 
 
-def _split_calls(nodes, block, types, grants):
+def _split_calls(nodes, block, types, grants, mutable_args):
     """Keep each original node number as the head of its expanded statement.
 
     Back edges, entry points, pool picks and skipped arms therefore all enter
@@ -830,7 +846,7 @@ def _split_calls(nodes, block, types, grants):
 
     def capture(expr):
         nonlocal here
-        if expr.tag in (0, 1, 2, 3, 5):  # literals and caller-owned slots are stable
+        if expr.tag in (0, 1, 2, 3) or expr.tag == 5 and expr.value not in mutable_args:
             return expr
         slot, after = temp(expr.type), reserve()
         put(5, Effect(0, (expr,), slot.value, after))
@@ -848,6 +864,18 @@ def _split_calls(nodes, block, types, grants):
 
     def split(expr):
         nonlocal here
+        if isinstance(expr, _PreDecrement):
+            # LocalInt1DVariableToken.PlusValue saturates; the ordinary Core
+            # subtraction must never see MinValue - 1, even in a lazy arm.
+            cell, = expr.args
+            before = capture(cell)
+            minimum = CoreExpr(1, -(1 << 63), (), I64)
+            minus = _operator('-', (before, CoreExpr(1, 1, (), I64)))
+            result = capture(_operator('?:', (_operator('==', (before, minimum)), minimum, minus)))
+            after = reserve()
+            put(5, Effect(0, (result,), cell.value, after))
+            here = after
+            return result
         if isinstance(expr, _PendingAxis):
             axis = split(expr.args[0])
             after = reserve()
@@ -1585,7 +1613,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             terminal = Return(result, _ZERO if result == I64 else _VOID)
         nodes.append(CoreNode(6, source, None, terminal))
     if body.split:
-        _split_calls(nodes, block, body.types, grants)
+        _split_calls(nodes, block, body.types, grants, body.mutable_args)
     if unit.adapted_return or native_proc and result == I64:
         # Only the native loader witnesses the original falloff. Keep every
         # source operation through dependency binding, lowering and call splits.

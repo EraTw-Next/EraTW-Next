@@ -98,6 +98,7 @@ class Issue(NamedTuple):
     state: State = State.BLOCKED
     # Local manifest key and unit ordinal, never part of the aggregate report.
     via: tuple[str, int] | None = None
+    detail: str = ''  # Keep the stable rejection code independent of target counts.
 
 
 class Inclusive(NamedTuple):
@@ -3518,6 +3519,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     errors: dict[str, Issue] = {}
     blocks: list[Block] = []
     skip: Span | None = None
+    skipped_debug = 0
     single: Span | None = None
     transfer: Span | None = None
     data_block: _PrintData | None = None
@@ -4352,6 +4354,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif (source_path == 'ERB/コマンド関連/USERCOM_コマンド表示処理.ERB' and sha256(raw).hexdigest() ==
               '9883894fb1165d702ac696ff0303fab2e0f57aff0387bcfb30895adbfcec77c6'):
             menu = 'SHOW_USERCOM'
+        elif (source_path == 'ERB/SHOP関連/OPTION_COM_FILTER.ERB' and sha256(raw).hexdigest() ==
+              'fca6068b8e04321dfbfab93e1596365c724c397a80301357bf33ea39285a6ddd'):
+            menu = '过滤器表示'
 
     def qol_operation(line, at):
         module, owner, fixed, queries = qol
@@ -4683,7 +4688,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     blocks.pop()
                     ops.append(Op('end', None, at))
                 return
-            if (key, at.line) in (('HTML_POPPRINTINGSTR', 113), ('SEQUENCEINPUT', 177)):
+            if (menu, key, at.line) in (('SHOW_USERCOM', 'HTML_POPPRINTINGSTR', 113),
+                                        ('过滤器表示', 'HTML_POPPRINTINGSTR', 91),
+                                        ('USERCOM', 'SEQUENCEINPUT', 177)):
                 text = key == 'HTML_POPPRINTINGSTR'
                 register = 'RESULTS' if text else 'RESULT'
                 if _index_shadowed(key, symbols) or _index_shadowed(register, symbols):
@@ -4947,15 +4954,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op('string-store', TextStore(dest, Builtin(f'host.xml.{at.line}', ())), at))
             return
-        # Single dynamic local postfix index: use the existing saturating
-        # frame operation, not a second read of the counter.
+        # SET evaluates the complete integer source before the frame address.
+        # Only the counter mutates; never infer a writable vector from a REF.
         if (symbols.game and symbols.native and symbols.engine_ordered and not author and not single
-                and not aliases and symbols.macro_names is not None and (post := re.fullmatch(r'(\w+):\((\w+)\+\+\)\s*=\s*(\w+)', line))
-                and len({canonical_key(x) for x in post.groups()}) == 3):
+                and not aliases and symbols.macro_names is not None and '++' in line
+                and (post := re.fullmatch(r'(\w+):\((\w+)\+\+\)[ \t]*=(?!=)[ \t]*(.+)', line))):
             bank, index, source = post.groups()
-            locals_ = {d.name: d for d in private if type(d) is Private and d.dynamic and not d.const}
-            if (all(x in locals_ for x in post.groups()) and locals_[index].size == locals_[source].size == 1
-                    and locals_[bank].size > 1 and not any(x in symbols.macro_names for x in post.groups())):
+            locals_ = {canonical_key(d.name): d for d in private if type(d) is Private and d.dynamic and not d.const}
+            dst, key_index = canonical_key(bank), canonical_key(index)
+            if (key_index in locals_ and locals_[key_index].size == 1 and dst != key_index
+                    and (dst in locals_ and locals_[dst].size > 1 or dst == 'LOCAL' and not _index_shadowed(dst, symbols))
+                    and not {dst, key_index}.intersection(symbols.macro_names)):
                 counter = _write_slot(index, symbols)
                 dest = _write_slot(bank, symbols)._replace(indices=(Index(Expr('++', (counter,))),))
                 rhs = expression(source, symbols)
@@ -5139,7 +5148,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                 ops.append(Op('text-list-store', (target, tuple(values)), at))
                             return
                     try:
-                        value = call_value(text, symbols)
+                        if (operator == '+=' and '--' in text and symbols.game and symbols.native
+                                and symbols.engine_ordered and not author and not aliases):
+                            args = tuple(p.dest for p in params if p.default is not None and p.dest.bank == 'ARG')
+                            value = expression(text, symbols, actual=True, append_args=args)
+                        else:
+                            value = call_value(text, symbols)
                     except Unsupported as exc:
                         if (exc.args != ('string-form',) or operator != "'=" or not text.startswith('@"')
                                 or target.indices != (0,) or bank.upper() not in symbols.private_text
@@ -5766,7 +5780,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 column = expression(fields[1], symbols) if len(fields) >= 2 else 0
                 value = expression(fields[2], symbols) if len(fields) >= 3 else 0
                 lookup = isinstance(column, GetNum) and column.bank == dest.bank and isinstance(column.key, Literal)
-                if symbols.engine_ordered and len(fields) <= 3 and not lookup:
+                if (symbols.game and symbols.engine_ordered and not author and lookup and bank == 'TCVAR'
+                        and len(fields) == 3 and re.fullmatch(r'-[1-9][0-9]{0,8}', fields[2])
+                        and value == Expr('-', (int(fields[2][1:]),))):
+                    value = int(fields[2])
+                elif symbols.engine_ordered and len(fields) <= 3 and not lookup:
                     if not all(type(v) is int and 0 <= v <= 2147483647 or type(v) is Slot and not is_text(v)
                                and len(v.indices) == 1 and type(v.indices[0]) is int
                                and type(symbols.private.get(canonical_key(v.bank))) is int for v in (column, value)):
@@ -6654,6 +6672,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 assign = _ORDERED_ASSIGN.fullmatch(statement_text)
             if not assign and symbols.native:
                 assign = _MASK_UPDATE.fullmatch(statement_text)
+                if not assign and symbols.game and symbols.engine_ordered and not author and '^=' in statement_text:
+                    assign = re.fullmatch(r'(RESULT)[ \t]*(\^=)(?!=)(.+)', statement_text)
             if (not assign and symbols.native and (not author or key == 'SET')
                     and (tcvar := _TCVAR_STORE.fullmatch(statement_text))):
                 store = _tcvar_store(tcvar, symbols)
@@ -6789,6 +6809,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif (symbols.native and symbols.engine_ordered and operator in UPDATE_OPERATORS
                     and dest.bank not in ('STAIN', 'EXP') and not any(isinstance(i, KeywordIndex) for i in dest.indices)):
                 # Keep one VariableTerm for native PlusValue or read -> RHS -> SetValue.
+                kind = 'store'
+            elif (symbols.native and symbols.game and symbols.engine_ordered and not author
+                  and operator == '^=' and dest == Slot('RESULT', (0,)) and not _index_shadowed('RESULT', symbols)):
                 kind = 'store'
             elif symbols.native and operator in ('|=', '&=', '^='):
                 if not (dest.bank == 'STAIN' and operator != '|='
@@ -7220,6 +7243,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if marker == '[SKIPEND]':
                 if not skip:
                     reject('unexpected-skip', at)
+                if skipped_debug:
+                    reject('complex-skip', at)
+                    skipped_debug = 0
                 skip = None
                 continue
             # ErbLoader evaluates disabled regions before ParseLabelLine. Inert
@@ -7227,7 +7253,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if skip:
                 # ErbLoader passes Disabled to EraStreamReader.ReadEnabledLine:
                 # braces do not join lines here, but directives still run.
-                if marker:
+                if symbols.game and symbols.native and symbols.engine_ordered and marker in ('[IF_DEBUG]', '[IF_NDEBUG]'):
+                    skipped_debug += 1
+                elif skipped_debug and marker == '[ENDIF]':
+                    skipped_debug -= 1
+                elif marker:
                     reject('complex-skip', at)
                 continue
         if author and symbols.native and re.match(r';#;[ \t]*(?ai:SIF)\b', line):

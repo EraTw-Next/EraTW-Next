@@ -1070,6 +1070,15 @@ def _closed_method_graph(root: Unit, files, names, package: PackageNames, *, pad
                         else op.value.counter.bank)
                 if bank not in local:
                     return False
+            elif (extended and not unit.author and unit.returns == 'str' and root.returns == 'str'
+                  and op.kind in ('format', 'newline')):
+                # The pinned translation helpers emit a normal PRINTFORML
+                # only inside their same-statement debug guard. Keep all edges.
+                start = i - (1 if op.kind == 'format' else 2)
+                group = unit.ops[start:start+4]
+                if (tuple(o.kind for o in group) != ('if', 'format', 'newline', 'end')
+                        or group[0].value != Builtin('debug.enabled', ()) or any(o.at != op.at for o in group)):
+                    return False
             elif (extended and not unit.author and unit.returns == 'int'
                   and op.kind in ('format', 'newline') and any(o.kind == 'throw' for o in unit.ops)):
                 # A nested error reporter still executes its real output/THROW.
@@ -2162,12 +2171,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                             matches = begin_targets(key, loc)
                             if (package and package.labels[key] != len(matches)
                                     or not matches and entry in required_entries):
-                                fail(loc, Issue('begin-entry', op.at))
+                                detail = (f'{entry} labels={package.labels[key] if package else "unknown"} '
+                                          f'matches={len(matches)} required={entry in required_entries}')
+                                fail(loc, Issue('begin-entry', op.at, detail=detail))
                                 continue
                             if key in ordered_winners and ordered_winners[key] in matches:
                                 matches = (ordered_winners[key],)
                             if len(matches) > 1 and key not in event_groups:
-                                fail(loc, Issue('begin-entry', op.at))
+                                detail = f'{entry} matches={len(matches)} without event group or winner'
+                                fail(loc, Issue('begin-entry', op.at, detail=detail))
                                 continue
                             for dest, index in matches:
                                 target = files[dest][index]

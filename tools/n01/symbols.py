@@ -29,7 +29,7 @@ class Definition(NamedTuple):
 # ConstantData.loadNameCsvsInParallel / GetKeywordDictionary. Only these tables
 # have a verified name-column and slot correspondence for this subset.
 TABLES = frozenset('ABL EXP TALENT PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
-                   'SOURCE EX STAIN CSTR ITEM TRAIN'.split())
+                   'SOURCE EX STAIN CSTR ITEM TRAIN DAY TIME'.split())
 
 
 def _dependency_lines(path: str, raw: bytes, strict: bool) -> list[str] | None:
@@ -539,8 +539,17 @@ def _without_disabled(lines: list[str], numeric_renames: dict[str, str] | None =
             if joined:
                 return lines
             if skip:
-                if marker != '[SKIPEND]':
-                    return lines  # nested or conditional directive inside a disabled block
+                # ErbLoader restores Disabled=true after every directive while
+                # skip is set. Still require the inner debug stack to balance.
+                if isinstance(numeric_renames, _GameRenames):
+                    if marker in ('[IF_DEBUG]', '[IF_NDEBUG]'):
+                        conditional += 1
+                        continue
+                    if conditional and marker == '[ENDIF]':
+                        conditional -= 1
+                        continue
+                if marker != '[SKIPEND]' or conditional:
+                    return lines
                 skip = False
                 continue
             if not conditional and marker == '[SKIPSTART]':

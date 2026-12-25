@@ -2030,7 +2030,8 @@ def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_
                     session.diagnostics.append(dict(code=issue.code, severity='error', stage='link',
                         source=dict(path=session.provenance.get(path, path), first=issue.at.line,
                                     last=issue.at.line, actor=None, author=None, event=unit.name),
-                        related=[], via=[[unit.name]], cause=issue.code, message=issue.code, hint='检查原始调用点'))
+                        related=[], via=[[unit.name]], cause=issue.code,
+                        message=f'{issue.code}: {issue.detail}' if issue.detail else issue.code, hint='检查原始调用点'))
         report_result(candidate_result(None, contract_ok=False, build_ok=False, diagnostics=session.diagnostics))
         raise ValueError(f'Candidate not closed: {failures.most_common(8)}')
     core = ext22.previous(build, session.extension_header) if session.baseline else build

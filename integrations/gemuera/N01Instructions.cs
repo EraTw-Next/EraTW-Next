@@ -860,7 +860,10 @@ internal sealed partial class ErbLoader
         {
             "host.menu.pop" => BinarySource(source, 113, 2925, 2944,
                 "9883894FB1165D702AC696FF0303FAB2E0F57AFF0387BCFB30895ADBFCEC77C6",
-                "ERB/コマンド関連/USERCOM_コマンド表示処理.ERB"u8),
+                "ERB/コマンド関連/USERCOM_コマンド表示処理.ERB"u8) ||
+                BinarySource(source, 91, 2489, 2508,
+                    "FCA6068B8E04321DFBFAB93E1596365C724C397A80301357BF33EA39285A6DDD",
+                    "ERB/SHOP関連/OPTION_COM_FILTER.ERB"u8),
             "host.menu.sequence" => BinarySource(source, 177, 4504, 4552,
                 "9C64AF812E28C89CD65622D80C6BB776F63A02D19D1791D1A455E7A65E033E83",
                 "ERB/コマンド関連/USERCOM.ERB"u8),

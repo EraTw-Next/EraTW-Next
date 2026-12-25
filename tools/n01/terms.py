@@ -1381,6 +1381,8 @@ def render(value: Operand | BorrowedIntVector | BorrowedTextVector | Format) -> 
     if len(value.args) == 1:
         if value.op in ('++', '--'):
             return render(value.args[0]) + value.op
+        if value.op == 'predec':
+            return '(--' + render(value.args[0]) + ')'
         return f'({value.op}{render(value.args[0])})'
     left, right = value.args
     return f'({render(left)} {value.op} {render(right)})'
@@ -1487,7 +1489,7 @@ def stable_index(value) -> bool:
     if isinstance(value, Slot):
         return all(not isinstance(i, (Index, KeywordIndex)) or stable_index(i.value) for i in value.indices)
     if isinstance(value, (Expr, Builtin)):
-        if isinstance(value, Expr) and value.op in ('++', '--'):
+        if isinstance(value, Expr) and value.op in ('++', '--', 'predec'):
             return False
         if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
@@ -1862,7 +1864,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
                author_condition: bool = False, percent_field: bool = False, price_field: bool = False,
-               call_head: bool = False, format_field: bool = False,
+               call_head: bool = False, format_field: bool = False, append_args: tuple[Slot, ...] = (),
                return_root: bool = False, guard: bool = False, float_set: bool = False) -> Operand | Format:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
@@ -1924,6 +1926,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if tokens[pos] != ')':
                 raise Invalid('parentheses')
             pos += 1
+        elif token == '--' and ordered and symbols.game and append_args:
+            # Only a fixed, actually bound by-value ARG may be mutated here.
+            if canonical_key(tokens[pos]) != 'ARG' or _index_shadowed('ARG', symbols):
+                raise Unsupported('prefix-destination')
+            child = parse(8)
+            if (type(child) is not Slot or child.bank != 'ARG' or len(child.indices) != 1
+                    or type(child.indices[0]) is not int or child not in append_args):
+                raise Unsupported('prefix-destination')
+            left = Expr('predec', (child,))
         elif token in ('!', '~', '+', '-'):
             child = parse(8)
             if is_text(child):

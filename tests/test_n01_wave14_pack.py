@@ -2115,3 +2115,131 @@ class Stage11Wave2Tests(unittest.TestCase):
         self.assertFalse(unit.issues, unit.issues)
         grants = read_requirements([(1, replace(unit, author=True))])
         self.assertFalse({'A', 'I', 'write.A', 'write.I'} & {g.name for g in grants})
+
+
+class Stage11Wave3Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    source = Stage9Wave1Tests.source
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def test_skip_stays_disabled_through_balanced_debug_sections(self):
+        from tools.n01.symbols import _GameRenames, _without_disabled
+
+        lines = ['@EVENTTRAIN', '[SKIPSTART]', ';#; PRINTFORMW debug', '[IF_DEBUG]',
+                 'PRINTFORML diagnostic', '[ENDIF]', '@EVENTTRAIN', '@EVENTCOMEND', '[SKIPEND]', '@EVENTCOM']
+        self.assertEqual(_without_disabled(lines, _GameRenames()), ['@EVENTTRAIN', '@EVENTCOM'])
+        lines.remove('[ENDIF]')
+        self.assertEqual(_without_disabled(lines, _GameRenames()), lines)
+
+    def test_train_count_mismatch_keeps_target_and_rejection(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import PackageNames, Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set())
+        raw = (b'@USERSHOP\nBEGIN TRAIN\n@SHOW_STATUS\nPRINTL status\n@SHOW_USERCOM\nPRINTL menu\n'
+               b'@USERCOM\nRETURN 1\n@SOURCE_CHECK\nRETURN 0\n@EVENTTRAIN\nRETURN 0\n')
+        units = lower(raw, author=False, aliases={}, symbols=symbols)
+        package = PackageNames(labels=Counter(u.name for u in units))
+        package.labels['eventtrain'] += 1
+        root = bind({'game': units}, package=package, writer_symbols=symbols, engine_order=('game',))['game'][0]
+        self.assertEqual(root.issues[0].code, 'begin-entry')
+        self.assertIn('EVENTTRAIN labels=2 matches=1', root.issues[0].detail)
+        self.assertFalse(root.ops)
+
+    def test_calendar_uses_csv_then_exact_alias(self):
+        from tools.n01.symbols import Symbols
+        from tools.n01.terms import Slot, expression
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set())
+        symbols.table('CSV/DAY.csv', '2,季节\n'.encode(), strict=True)
+        symbols.game_aliases('CSV/DAY.als', '2,季節\n9,季节\n'.encode())
+        self.assertEqual(expression('DAY:季節', symbols), Slot('DAY', (2,)))
+        self.assertEqual(expression('DAY:季节', symbols), Slot('DAY', (2,)))
+
+    def test_area_xor_is_a_read_modify_write(self):
+        from tools.n01.terms import Expr, Slot, Store
+
+        unit, _ = self.source(b'RESULT ^= (1 << 12) - 1')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value, Store(Slot('RESULT', (0,)), Expr('-', (Expr('<<', (1, 12)), 1)), '^='))
+        _, grants, effects = self.compile_frame(unit)
+        self.assertTrue({'RESULT', 'write.RESULT'} <= {g.name for g in grants})
+        mask, = [e.args[-1] for g, e in effects if g.name == 'write.RESULT' and e.args[-1].tag == 6]
+        self.assertEqual((mask.value, mask.args[0].tag, mask.args[1].value), (19, 4, 2))
+
+    def test_filter_path_and_owner_do_not_replace_the_hash(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Symbols
+
+        raw = ('@过滤器表示\n' + '\n' * 89 + 'HTML_POPPRINTINGSTR\nRETURN 0\n').encode()
+        unit, = lower(raw, source_path='ERB/SHOP関連/OPTION_COM_FILTER.ERB', author=False, aliases={},
+                      symbols=Symbols(native=True, engine_ordered=True, game=True, macro_names=set()))
+        self.assertTrue(unit.issues)
+
+    def test_local_postindex_reads_static_source_before_one_increment(self):
+        unit, _ = self.source(b'#DIM DYNAMIC VALID_CHARA_COUNT\n#DIM CHARA\nLOCAL:(VALID_CHARA_COUNT++) = CHARA')
+        self.assertFalse(unit.issues, unit.issues)
+        program, _, effects = self.compile_frame(unit)
+        read, = [e for g, e in effects if g.name == 'frame.s.i.get']
+        inc, = [e for g, e in effects if g.name == 'frame.d.i.postinc']
+        write, = [e for g, e in effects if g.name == 'frame.s.i.set']
+        self.assertEqual(program.node(read.next.node).value, inc)
+        self.assertEqual(program.node(inc.next.node).value, write)
+        self.assertEqual(tuple(a.value for a in write.args), (1, 200, inc.destination, read.destination))
+
+    def test_private_postindex_captures_whole_source_before_resolving_address(self):
+        unit, _ = self.source(b'#DIM DYNAMIC SHUFFLED_CHILDREN, 100\n#DIM DYNAMIC ARRAY_INDEX\n'
+                              b'SHUFFLED_CHILDREN:(ARRAY_INDEX++) = LOCAL:1 * 1000 + LOCAL')
+        self.assertFalse(unit.issues, unit.issues)
+        program, _, effects = self.compile_frame(unit)
+        inc, = [e for g, e in effects if g.name == 'frame.d.i.postinc']
+        write, = [e for g, e in effects if g.name == 'frame.d.i.set']
+        capture, = [n.value for n in program.nodes if n.tag == 5 and not n.value.capability
+                    and program.node(n.value.next.node).value == inc]
+        # The product is captured before the second LOCAL read, not inlined.
+        total = capture.args[0]
+        self.assertEqual((total.tag, total.args[0].tag), (6, 5))
+        product, = [n.value for n in program.nodes if n.tag == 5 and not n.value.capability
+                    and n.value.destination == total.args[0].value]
+        self.assertEqual((total.value, product.args[0].value), (1, 3))
+        self.assertEqual((product.args[0].tag, product.args[0].args[1].value), (6, 1000))
+        second = program.node(product.next.node).value
+        self.assertEqual((second.destination, program.node(second.next.node).value), (total.args[1].value, capture))
+        self.assertEqual(program.node(inc.next.node).value, write)
+        self.assertEqual(tuple(a.value for a in write.args[1:]), (100, inc.destination, capture.destination))
+
+    def test_postindex_rejects_non_scalar_counter(self):
+        unit, _ = self.source(b'#DIM DYNAMIC IDX, 2\nLOCAL:(IDX++) = LOCAL')
+        self.assertTrue(unit.issues)
+
+    def test_predecrement_writes_once_and_only_calls_in_selected_arm(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_core import lower_units
+        from tools.n01.symbols import Symbols
+
+        raw = (b'@MOAN_CN(ARG, ARG:1)\n#FUNCTIONS\n#DIMS DYNAMIC strOut\n'
+               b'strOut += "prefix" + (--ARG:1 > 0 ? UNCAPITALIZE("X") + " " # "")\nRETURNF strOut\n'
+               b'@UNCAPITALIZE(ARGS)\n#FUNCTIONS\nLOCALS \'= ARGS\nRETURNF LOCALS\n')
+        methods = frozenset({'moan_cn', 'uncapitalize'})
+        units = lower(raw, author=False, aliases={}, symbols=Symbols(native=True, game=True, engine_ordered=True,
+                      macro_names=set(), methods=methods, text_methods=methods))
+        self.assertFalse([issue for u in units for issue in u.issues])
+        framed = [_frame_unit(u, defaults=self.defaults) for u in units]
+        program, _ = lower_units(framed, bindings=read_requirements(enumerate(framed, 1)))
+        update, = [n.value for n in program.nodes if n.tag == 5 and not n.value.capability and n.value.destination == 2]
+        calc, = [n.value.args[0] for n in program.nodes if n.tag == 5 and n.value.destination == update.args[0].value]
+        self.assertEqual((calc.value, calc.args[1].value, calc.args[2].value), (16, -(1 << 63), 2))
+        branch = program.node(update.next.node).value
+        (test, yes), = branch.arms
+        self.assertEqual(test.args[0], update.args[0])
+        call, = [n.value for n in program.nodes if n.tag == 7]
+        self.assertEqual(program.node(yes.node).value, call)
+        self.assertEqual(program.node(branch.otherwise.node).value.args[0].value, '')
+        self.assertEqual(program.node(branch.otherwise.node).value.next, program.node(call.next.node).value.next)
+
+    def test_predecrement_does_not_invent_an_argument(self):
+        unit, _ = self.source(b'LOCALS += (--ARG:1 > 0 ? "x" # "")')
+        self.assertTrue(unit.issues)
