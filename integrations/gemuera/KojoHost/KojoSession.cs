@@ -104,6 +104,19 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                     index < 0 || index >= (1L << 21) || (index & 1023) > size || ((index >> 10) & 1023) > size)
                     return denied;
             }
+            else if (action == "remove")
+            {
+                if (grant.Permission != 2 || args is not [_, _, { Kind: 1 }, { Kind: 1 }]) return denied;
+                // Process.ScriptProc casts both operands before the sign checks.
+                int start = unchecked((int)index), count = unchecked((int)args[3].Scalar);
+                if (start < 0 || count < 0) return new(2, default, "HOST_FAULT");
+                if (count == 0) return new(0, default, "OK");
+                // RemoveArray checks integer start explicitly; dense strings use
+                // Array.Copy for the prefix, so start == size is legal for text.
+                if (start > size || start == size && kind == 1 || count > int.MaxValue - start)
+                    return new(2, default, "HOST_FAULT");
+                index = start;
+            }
             else if (action == "html")
             {
                 if (kind != 2 || session.ports is not IHtmlTags || args is not [_, _, { Kind: 2, Text: not null }])
@@ -147,6 +160,15 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                     if (cells[index].Kind == 0) cells[index] = args[3];
                     break;
                 case "set": cells[index] = args[3]; break;
+                case "remove":
+                {
+                    int start = (int)index;
+                    int count = Math.Min(unchecked((int)args[3].Scalar), size - start);
+                    Array.Copy(cells, start + count, cells, start, size - start - count);
+                    // Not an uninitialized seed: a later entry must not re-seed it.
+                    Array.Fill(cells, kind == 2 ? Value.String("") : Value.I64(0), size - count, count);
+                    break;
+                }
                 case "fill": Array.Fill(cells, args[4], (int)index, (int)args[3].Scalar); break;
                 case "html":
                     var tags = ((IHtmlTags)session.ports).SplitTags(args[2].Text!);

@@ -233,6 +233,7 @@ for _life, _mode in (('s', 3), ('d', 2)):
                 FRAME_SERVICES[_bank + _action] = ((I64, I64, I64), I64, _mode, 2)
         for _action in ('set', 'seed'):
             FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), VOID, _mode, 2)
+        FRAME_SERVICES[_bank + 'remove'] = ((I64,) * 4, VOID, _mode, 2)
         FRAME_SERVICES[_bank + 'fill'] = ((I64, I64, I64, I64, _kind), VOID, _mode, 2)
         if _kind == TEXT:
             FRAME_SERVICES[_bank + 'split'] = ((I64, I64, TEXT, TEXT), VOID, _mode, 2)
@@ -953,7 +954,7 @@ def _compile(target, targets, grants):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k.startswith('host.') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
+                k.startswith('host.') or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
@@ -1164,9 +1165,13 @@ def _compile(target, targets, grants):
             args = tuple(map(body.expr, v[:3]))
             emit(5, Effect(body.frame_service(k, args, I64), args, body.local(v[3]).value, ref(i+1)))
         elif k in FRAME_SERVICES:
-            _check(k.endswith(('.seed', '.fill', '.split')), 'invalid frame operation')
+            _check(k.endswith(('.seed', '.fill', '.split', '.remove')), 'invalid frame operation')
             args = tuple(_integer(body.expr(arg)) for arg in v)
             emit(5, Effect(body.frame_service(k, args), args, 0, ref(i+1)))
+        elif k == 'throw':
+            _check(not unit.author and isinstance(v, Format), f'{unit.name}:{op.at.line}: native throw message')
+            args = (body.expr(v),)
+            emit(5, Effect(body.service('host.throw', 4, args), args, 0, ref(i+1)))
         elif k == 'host.split_count':
             _check(len(v) == 4 and type(v[2]) is int and 1 <= v[2] <= 512 and isinstance(v[3], Slot)
                    and v[3].bank == 'LOCAL', 'split preflight')

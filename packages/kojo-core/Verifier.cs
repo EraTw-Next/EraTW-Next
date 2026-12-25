@@ -361,6 +361,10 @@ public sealed class CoreProgram
                         }
                         else if (parts[3] is "match" or "find" or "last")
                             Check(a.Args.Length == 4 && a.Args[2] is not Literal);
+                        else if (parts[3] == "remove")
+                            // E validates the pair after narrowing; zero count has no cell access.
+                            Check(binding.Permission == 2 && a.Args.Length == 4 && a.Destination == 0 &&
+                                  Service(a.Capability).Parameters is [1, 1, 1, 1]);
                         else if (parts[3] is "postinc" or "postdec")
                             Check(number > 2 && size == 1 && kind == 1 && a.Args[2] is Literal { Value.Scalar: 0 });
                         else if (a.Args[2] is Literal { Value.Kind: 1 } index)

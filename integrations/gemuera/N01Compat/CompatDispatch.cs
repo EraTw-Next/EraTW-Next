@@ -265,6 +265,11 @@ internal sealed class CompatDispatch
         ["M_TFLAG"] = (100, false, false, true),
         ["宴会開催回数"] = (100, false, false, true),
         ["锻税_遗物"] = (100, false, false, true),
+        ["锻税_遗物展示"] = (100, false, false, true),
+        ["锻税_遗物_效1"] = (100, false, false, false),
+        ["锻税_遗物_效1A"] = (100, false, false, false),
+        ["锻税_遗物_效2"] = (100, false, false, false),
+        ["锻税_遗物_效2A"] = (100, false, false, false),
         ["锻税_成就"] = (20, false, false, true),
         ["GMF_MAXROOM"] = (20, false, false, true),
         ["GMF_ENTRANCE"] = (20, false, false, true),
@@ -355,6 +360,26 @@ internal sealed class CompatDispatch
     // the suffix must agree with the independently decoded argument vector.
     internal static byte PureResult(string wire, ReadOnlySpan<byte> args)
     {
+        if (wire.StartsWith("fp.", StringComparison.Ordinal))
+        {
+            if (wire.Length > 67 || !wire.AsSpan(3).Contains('d')) return 0;
+            int depth = 0, leaf = 0;
+            foreach (char op in wire.AsSpan(3))
+            {
+                if (op is 'i' or 'd')
+                {
+                    if (leaf >= args.Length || args[leaf++] != (op == 'i' ? 1 : 2)) return 0;
+                    ++depth;
+                }
+                else if (op is 'a' or 's' or 'm' or 'q' or 'p')
+                {
+                    if (depth < 2) return 0;
+                    --depth;
+                }
+                else if (depth == 0 || op is not ('r' or 'c' or 'f' or 'n')) return 0;
+            }
+            return depth == 1 && leaf == args.Length ? (byte)1 : (byte)0;
+        }
         if (wire.StartsWith("query.", StringComparison.Ordinal))
         {
             string[] p = wire.Split('.');
@@ -502,6 +527,7 @@ internal sealed class CompatDispatch
             return parts[3] switch
             {
                 "set" or "seed" => sig.Parameters is [1, 1, 1, var element] && element == kind,
+                "remove" => sig.Parameters is [1, 1, 1, 1],
                 "fill" => sig.Parameters is [1, 1, 1, 1, var fill] && fill == kind,
                 "split" => kind == 2 && sig.Parameters is [1, 1, 2, 2],
                 _ => false
@@ -538,7 +564,7 @@ internal sealed class CompatDispatch
                 "host.gcreated" => sig.Parameters is [1] && sig.Result == 1,
                 "host.clock" => sig.Parameters.IsEmpty && sig.Result == 1,
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
-                "host.play_sound" => sig.Parameters is [2] && sig.Result == 0,
+                "host.throw" or "host.play_sound" => sig.Parameters is [2] && sig.Result == 0,
                 "host.sound_volume" => sig.Parameters is [1] && sig.Result == 0,
                 "host.regex" => sig.Parameters is [2, 2, 1] && sig.Result == 0,
                 "host.regex_results" or "host.regex_photo" => sig.Parameters is [2, 2] && sig.Result == 0,

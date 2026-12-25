@@ -163,6 +163,49 @@ internal sealed partial class ErbLoader
                 terms[i] = args[i].Kind == 2 ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
             try
             {
+                if (name == "fp")
+                {
+                    // PureResult proves the postfix stack and leaf types. Rebuild E terms,
+                    // not an expression string; convert only at the integer SET boundary.
+                    var stack = new Stack<IOperandTerm>();
+                    int leaf = 0;
+                    foreach (char op in wire.AsSpan(3))
+                    {
+                        if (op == 'i') { stack.Push(terms[leaf++]); continue; }
+                        if (op == 'd')
+                        {
+                            string raw = args[leaf++].Text;
+                            if (raw is not { Length: >= 3 and <= 64 } || raw.IndexOf('.') <= 0 || raw[^1] == '.' ||
+                                raw.Any(c => c != '.' && !char.IsAsciiDigit(c)) ||
+                                !double.TryParse(raw, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double d))
+                                return new(1, default, "CAPABILITY_DENIED");
+                            stack.Push(new SingleTerm(d));
+                            continue;
+                        }
+                        var right = stack.Pop();
+                        if (op == 'n')
+                        {
+                            stack.Push(OperatorMethodManager.ReduceUnaryTerm(OperatorCode.Minus, right));
+                            continue;
+                        }
+                        if (op is 'a' or 's' or 'm' or 'q')
+                        {
+                            var code = op switch { 'a' => OperatorCode.Plus, 's' => OperatorCode.Minus,
+                                'm' => OperatorCode.Mult, _ => OperatorCode.Div };
+                            stack.Push(OperatorMethodManager.ReduceBinaryTerm(code, stack.Pop(), right));
+                            continue;
+                        }
+                        string fn = op switch { 'p' => "POWER", 'r' => "ROUND", 'c' => "CEIL", 'f' => "FLOOR", _ => null };
+                        IOperandTerm[] operands = op == 'p' ? [stack.Pop(), right] : [right];
+                        if (fn == null || !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(fn, out var numeric) || numeric.CheckArgumentType(fn, operands) != null)
+                            return new(1, default, "CAPABILITY_DENIED");
+                        stack.Push(new MinorShift.Emuera.GameData.Function.FunctionMethodTerm(numeric, operands));
+                    }
+                    var root = stack.Pop();
+                    if (root.GetEraType() != EraType.Float) return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(root.GetIntValue(GlobalStatic.EMediator)), "OK");
+                }
                 if (name == "query")
                 {
                     // PureResult already checked the closed (operation, bank, bounds) tuple.
@@ -295,6 +338,23 @@ internal sealed partial class ErbLoader
                         query.CheckArgumentType("GCREATED", terms) != null)
                         return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.I64(query.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
+                }
+                case "host.throw" when args is [{ Kind: 2, Text: not null }]:
+                {
+                    // Binary installation parks E at a fence, without the original
+                    // BEFORE_THROW / BEFORE_ERROR labels. Never omit enabled hooks.
+                    if (!Config.DisableBeforeErrorThrow || BinaryFence == null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    var instruction = new InstructionLine(BinaryFence.Position,
+                        GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("THROW"), null)
+                    {
+                        ParentLabelLine = BinaryFence.ParentLabelLine,
+                        Argument = new ExpressionArgument(new SingleTerm(args[0].Text))
+                    };
+                    // E owns pending-throw cleanup and raises CodeEE with the actual
+                    // message. Execution records that exception and the core cursor.
+                    GlobalStatic.Process.DoDebugNormalFunction(instruction, false);
+                    return new(0, default, "OK");
                 }
                 case "host.clock" when args.IsEmpty:
                     if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)

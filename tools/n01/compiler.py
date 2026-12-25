@@ -5930,7 +5930,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key == 'RESETCOLOR' and not arg:
             op = Op('reset-foreground', None, at)
         elif symbols.native and key == 'THROW':
-            op = Op('throw', formatted(arg, symbols) if arg else '', at)
+            message = formatted(arg, symbols) if arg else ''
+            # Preserve a form even for literal native THROW. Synthetic parse
+            # errors are not THROW instructions and must not gain that service.
+            if symbols.game and not author and isinstance(message, str):
+                message = Format((message,))
+            op = Op('throw', message, at)
         elif symbols.native and key in ('SETFONT', 'PRINTS', 'PRINTSL', 'PRINTSW'):
             if method and key == 'PRINTSW':
                 raise Invalid('unsafe-method')
@@ -6443,7 +6448,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     # match for any extra punctuation, as for long IF drafts.
                     rhs = (expression(source.strip(' \t'), symbols, author_condition=True)
                            if author and symbols.engine_ordered and len(TOKEN.findall(source)) > 128
-                           else expression(source, symbols))
+                           else expression(source, symbols, float_set=not author and operator == '='))
             else:
                 raise Invalid('assignment')
             kind = 'store'

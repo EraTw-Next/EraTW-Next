@@ -409,6 +409,11 @@ class _Graph:
                     elif action in ('postinc', 'postdec'):
                         _need(number > 2 and size == 1 and len(raw) >= 31 and raw[22] == 1
                               and unpack_from('<q', raw, 23)[0] == 0, 'PACK_BOUNDS', 'postfix cell')
+                    elif action == 'remove':
+                        # These are E Int32 operands, not a cell index. A zero
+                        # count does not even probe start; check both at invocation.
+                        _need(b.permission == 2 and params == (1, 1, 1, 1) and result == 0,
+                              'PACK_CAPABILITY', 'frame remove')
                     elif action != 'range' and raw[22] == 1:
                         _need(len(raw) >= 31 and 0 <= unpack_from('<q', raw, 23)[0] < size,
                               'PACK_BOUNDS', 'frame index')

@@ -275,6 +275,8 @@ _GAME_READ_ONLY = {
     'M_TFLAG': ('int', 100, True, False),
     '宴会開催回数': ('int', 100, True, False),
     '锻税_遗物': ('int', 100, True, False),
+    '锻税_遗物展示': ('int', 100, True, False),
+    **dict.fromkeys(('锻税_遗物_效1', '锻税_遗物_效1A', '锻税_遗物_效2', '锻税_遗物_效2A'), ('int', 100, False, False)),
     '锻税_成就': ('int', 20, True, False),
     'GMF_MAXROOM': ('int', 20, True, False),
     'GMF_ENTRANCE': ('int', 20, True, False),
@@ -325,6 +327,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
             'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
             'host.gcreated': ((1,), 1, 4), 'text-bgc-on': ((1, 1), 0, 6), 'text-bgc-off': ((), 0, 6),
+            'host.throw': ((2,), 0, 4),
             'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
@@ -384,6 +387,8 @@ def read_requirements(ordered):
                 used.add('host.stop_sound')
             elif op.kind == 'debug-format-line':
                 used.add('host.debug_line')
+            if not unit.author and op.kind == 'throw' and isinstance(op.value, Format):
+                used.add('host.throw')
             if op.kind == 'host.regex_photo':
                 used.add(_PHOTO)
             if op.kind in FRAME_SERVICES:
@@ -1035,6 +1040,15 @@ def _frame_unit(unit, *, defaults=None):
         if (isinstance(v, RemoveArray) and canonical_key(v.bank) in frame_names
                 or op.kind == 'array-shift' and isinstance(v[0], Slot) and canonical_key(v[0].bank) in frame_names):
             if isinstance(v, RemoveArray):
+                key = canonical_key(v.bank)
+                if key in hosted and not unit.author:
+                    # A fixed owner and capacity, never an address from the caller.
+                    # E narrows start/count once and handles zero and clipped tails.
+                    first = host_cell(key, (0,))
+                    if is_text(v.start) or is_text(v.count):
+                        raise ValueError('SPEC_CONFLICT: array removal type')
+                    ops.append(Op(first.bank + '.remove', (*first.indices[:2], rewrite(v.start), rewrite(v.count)), op.at))
+                    continue
                 cells = vector(v.bank)
                 start = v.start
                 if (type(start) is not int or type(v.count) is not int or v.count <= 0

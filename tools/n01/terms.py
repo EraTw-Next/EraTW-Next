@@ -437,7 +437,56 @@ def query_signature(wire):
     return None
 
 
+# A bounded postfix shape, not expression text. Leaves are v1 values;
+# E owns every intermediate operation and the final integer conversion.
+_FP_OPS = {'+': 'a', '-': 's', '*': 'm', '/': 'q', 'POWER': 'p',
+           'ROUND': 'r', 'CEIL': 'c', 'FLOOR': 'f'}
+
+
+def _float_set(tree):
+    leaves = []
+
+    def shape(term):
+        if type(term) is Builtin and term.name == 'fp.d':
+            leaves.append(term.args[0])
+            return 'd'
+        if isinstance(term, (Expr, Builtin)):
+            if isinstance(term, Expr) and term.op in ('+', '-') and len(term.args) == 1:
+                return shape(term.args[0]) + ('n' if term.op == '-' else '')
+            if isinstance(term, Builtin) and term.name not in _FP_OPS:
+                raise Unsupported('float-operand')
+            op = _FP_OPS.get(term.op if isinstance(term, Expr) else term.name)
+            if not op or len(term.args) != (1 if op in 'rcf' else 2):
+                raise Unsupported('float-operation')
+            return ''.join(map(shape, term.args)) + op
+        # A later actual must not run a method or fault before an earlier POW.
+        if not (type(term) is int or type(term) is Slot and not is_text(term)
+                and term.bank in ('ARG', 'LOCAL') and len(term.indices) == 1 and type(term.indices[0]) is int):
+            raise Unsupported('float-operand')
+        leaves.append(term)
+        return 'i'
+
+    wire = 'fp.' + shape(tree)
+    if not pure_signature(wire):
+        raise Unsupported('float-expression')
+    return Builtin(wire, tuple(leaves))
+
+
 def pure_signature(wire):
+    if wire.startswith('fp.'):
+        if len(wire) > 67 or 'd' not in wire[3:]:
+            return None
+        params = []
+        depth = 0
+        for op in wire[3:]:
+            if op in 'id':
+                params.append(1 if op == 'i' else 2)
+                depth += 1
+            elif op in 'asmqp' and depth >= 2:
+                depth -= 1
+            elif op not in 'rcfn' or not depth:
+                return None
+        return (tuple(params), 1) if depth == 1 else None
     if wire.startswith('query.'):
         return query_signature(wire)
     name, dot, kinds = wire.partition('.')
@@ -608,6 +657,8 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
+    if ordered and symbols.game and name == 'TOINT' and kinds == 'i':
+        raise Invalid('builtin-arguments: TOINT requires string')
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
     if ordered and symbols.game and name in GAME_QUERIES:
@@ -1525,7 +1576,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
                author_condition: bool = False, percent_field: bool = False, price_field: bool = False,
                call_head: bool = False, format_field: bool = False,
-               return_root: bool = False, guard: bool = False) -> Operand | Format:
+               return_root: bool = False, guard: bool = False, float_set: bool = False) -> Operand | Format:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
     if symbols and symbols.game_macros:
@@ -1572,8 +1623,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             left = Expr('+', (left, part)) if i else part
         return left
 
+    has_decimal = False
+
     def parse(minimum: int, *, choice: bool = True, radix: bool = False) -> Operand:
-        nonlocal pos, hex_point
+        nonlocal pos, hex_point, has_decimal
         token = tokens[pos]
         if not token or token == ')':
             raise Invalid('operand')
@@ -1617,6 +1670,14 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     or token.casefold() in symbols.methods):
                 raise Unsupported('operator')
             left = 1 << int(token[2:])
+        elif (ordered and symbols.game and token.isascii() and token.isdigit() and tokens[pos] == '.'
+              and tokens[pos+1].isascii() and tokens[pos+1].isdigit()):
+            literal = token + '.' + tokens[pos+1]
+            if len(literal) > 64 or literal not in text or re.search(r'\d[ \t]+\.|\.[ \t]+\d', text):
+                raise Invalid('float-expression')
+            has_decimal = True
+            left = Builtin('fp.d', (Literal(literal),))
+            pos += 2
         elif token.isascii() and token.isdigit():
             # Only the native expression lexer accepts decimal zero padding.
             if symbols and symbols.native and len(token) <= 19:
@@ -2074,6 +2135,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 or not _format_repeat_count(tree.args[1], repeat_parens)):
             raise Unsupported('format-mode')
         _check_unicode_char(chr(hex_point))
+    if has_decimal:
+        if not float_set:
+            raise Unsupported('float-expression')
+        tree = _float_set(tree)
     if not actual and is_text(tree):
         raise Invalid('expected-integer')
     if chain_guard and not (type(tree) is Expr and tree.op in ('&&', '||') and stable_index(tree)):

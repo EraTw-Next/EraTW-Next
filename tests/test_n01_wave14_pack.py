@@ -724,3 +724,121 @@ RETURN
     def test_lazy_coordinates_reject_clock(self):
         with self.assertRaisesRegex(ValueError, 'graphics lazy operands'):
             self.source(b'CBGSETG 42,GETTIME(),0,1')
+
+
+class Stage6Wave2Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage4Wave2Tests.source
+
+    def units(self, raw, text_methods=(), *, int_methods=()):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+        from tools.n01.terms import _GAME_SCALARS
+
+        return lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), methods=text_methods + int_methods,
+            text_methods=frozenset(text_methods), builtins=BUILTINS | _GAME_SCALARS.keys()))
+
+    def test_round_power_preserves_float_tree_until_set(self):
+        unit, = self.units(b'@Scale(ARG)\n#FUNCTION\n#DIM DYNAMIC TotalCost\n'
+                           b'TotalCost = ROUND(500 * POWER(1.4, ARG - 1))\nRETURNF TotalCost\n', int_methods=('scale',))
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, _ = self.compile_frame(unit)
+        helper, = [b for b in grants if b.access == 'pure']
+        self.assertEqual((helper.name, helper.parameters, helper.mode, helper.result),
+                         ('fp.idiispmr', (1, 2, 1, 1), 1, 1))
+        tree, = program.node(1).value.args
+        self.assertEqual((tree.tag, tree.value), (7, helper.id))
+        self.assertEqual([(arg.tag, arg.value) for arg in tree.args], [(1, 500), (2, '1.4'), (5, 1), (1, 1)])
+
+    def test_numeric_toint_reports_original_line(self):
+        unit, = self.units(b'@BadCast\nLOCAL = 3\nLOCAL = TOINT(LOCAL * 0.5)\nRETURN\n')
+        self.assertEqual((unit.issues[0].code, unit.issues[0].at.line),
+                         ('builtin-arguments: TOINT requires string', 3))
+
+    def test_float_helper_cannot_capture_effects_or_invalid_stack(self):
+        from tools.n01.terms import pure_signature
+
+        unit, = self.units(b'@UnsafeScale\nLOCAL = ROUND(1.25 * GETTIME())\nRETURN\n')
+        self.assertEqual(unit.issues[0].code, 'float-operand')
+        self.assertIsNone(pure_signature('fp.dpm'))
+        self.assertIsNone(pure_signature('fp.di'))
+
+    def test_relic_arrays_read_only(self):
+        from tools.n01.binary_pack import native_policy
+
+        names = ['锻税_遗物展示', '锻税_遗物_效1', '锻税_遗物_效1A', '锻税_遗物_效2', '锻税_遗物_效2A']
+        grants, _ = native_policy(names)
+        self.assertEqual({g.name: (g.access, g.parameters, g.result) for g in grants},
+                         dict.fromkeys(names, ('read', (1,), 1)))
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['write.锻税_遗物展示'])
+
+    def test_static_search_remove_and_clear(self):
+        from hashlib import sha256
+        from tools.n01.binary_pack import encode_programs
+        from tools.n01.binary_verify import verify_package
+
+        raw = b'''@SYSTEM_TITLE
+#DIMS LabelList,101
+#DIM AmountList,101
+#DIM FoundAt
+FoundAt = FINDELEMENT(LabelList, ESCAPE(ARGS:0), 1,,1)
+SIF FoundAt <= 0
+    THROW missing %ARGS:0%
+AmountList:FoundAt *= ARG:0
+ARRAYREMOVE LabelList, FoundAt, 1
+ARRAYREMOVE AmountList, FoundAt, 1
+VARSET LabelList
+VARSET AmountList
+RETURN
+'''
+        unit, = self.units(raw)
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        removes = [(b.name, b.permission, e.args[1].value, e.args[2].tag) for b, e in effects if b.name.endswith('.remove')]
+        self.assertCountEqual(removes, [('frame.s.s.remove', 2, 101, 5), ('frame.s.i.remove', 2, 101, 5)])
+        self.assertEqual({b.name for b, _ in effects if b.name.endswith(('.fill', '.find'))},
+                         {'frame.s.s.fill', 'frame.s.i.fill', 'frame.s.s.find'})
+        spans = {op.at: [('test.erb', sha256(raw).hexdigest(), op.at)] for op in unit.ops}
+        verify_package(encode_programs([program], {1: spans}, grants=grants), native=True, tables=())
+
+    def test_zero_count_does_not_dereference_index(self):
+        _, _, effects = self.source(b'#DIM DYNAMIC Bucket,4\nARRAYREMOVE Bucket,4,0')
+        removal, = [e for b, e in effects if b.name == 'frame.d.i.remove']
+        self.assertEqual([a.value for a in removal.args[1:]], [4, 4, 0])
+
+    def test_method_chain_keeps_throw_and_default_text_argument(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.kojo_core import lower_units
+
+        units = self.units(b'''@CreateValue(ARGS, ARG)
+#FUNCTIONS
+RETURNF RelayValue(ARGS, , ARG)
+@RelayValue(ARGS:0, ARGS:1, ARG)
+#FUNCTIONS
+RETURNF KeepValue("NEW", ARGS:0, ARGS:1, ARG)
+@KeepValue(CommandKey, ARGS:0, ARGS:1, ARG:0, ARG:1)
+#FUNCTIONS
+#DIMS CommandKey
+#DIM HistoryList,101
+SELECTCASE CommandKey
+CASE "NEW"
+    SIF !STRLENS(ARGS:0)
+        THROW missing {ARG:0}
+    HistoryList:1 = ARG:0
+CASEELSE
+    THROW unknown
+ENDSELECT
+''', ('createvalue', 'relayvalue', 'keepvalue'))
+        self.assertFalse([issue for u in units for issue in u.issues])
+        framed = [_frame_unit(u, defaults=self.defaults) for u in units]
+        grants = read_requirements(enumerate(framed, 1))
+        create, relay, keep = lower_units(framed, bindings=grants)
+        call, = [n.value for n in create.nodes if n.tag == 7]
+        self.assertEqual((call.args[1].tag, call.args[1].value), (2, ''))
+        self.assertTrue(any(n.tag == 7 for n in relay.nodes))
+        throw, = [b for b in grants if b.name == 'host.throw']
+        self.assertEqual((throw.mode, throw.parameters, throw.result), (4, (2,), 0))
+        self.assertEqual(sum(n.tag == 5 and n.value.capability == throw.id for n in keep.nodes), 2)
