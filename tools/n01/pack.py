@@ -384,7 +384,7 @@ def _publish(output: Path, data: bytes) -> None:
         temp.unlink()
 
 
-def _full_gate():
+def _full_gate(root):
     """Resolve source and event evidence. Gaps are exclusions, not compilation failures."""
     import csv
     import io
@@ -424,12 +424,21 @@ def _full_gate():
         r = by_id[fid]
         if (r['source_path'], r['first_line'], r['last_line']) != (f['路径相对4.981'], f['首行'], f['末行']):
             raise ValueError(f'W1 source identity drift: {fid}')
-        status = r['status']
         if (r['actor'], r['author'], r['entry']) != (f['角色'], f['作者'], f['函数']):
             raise ValueError(f'W1 source owner drift: {fid}')
+    from .kojo_relink import plan
+    from .trace_sources import TABLES
+    frozen_files = {r['路径相对4.981']: r['源SHA256'].lower() for r in
+                    frozen_table('04-files-180.csv', *TABLES['04-files-180.csv'])}
+    if any(frozen_files.get(r['source_path']) != r['source_sha256'] for r in rows):
+        raise ValueError('W4: source SHA differs from D2')
+    links = plan(root, rows, events)
+    for r in rows:
+        fid, status = r['function_id'], r['status']
         # These dispositions select original inputs, never a historical alias.
         # Old missing intervals without an independent-source ruling stay pending.
-        original = (status == 'MISSING' and r['coverage_kind'] == 'ORIGINAL_AUTHOR' or
+        original = ((r['source_path'], int(r['first_line'])) in links.rows or
+                    status == 'MISSING' and r['coverage_kind'] == 'ORIGINAL_AUTHOR' or
                     status in ('DIRECT_SOURCE', 'DYNAMIC_CANDIDATE'))
         if ((not original and status not in ('PACKED', 'MAPPED', 'RETIRED')) or not r['evidence'] or
                 r['source_sha256_verified'] != 'True' or r['source_rows_verified'] != 'True'):
@@ -438,10 +447,12 @@ def _full_gate():
             print(f'W1 non-executable {fid} {status} {path}:{first}-{last}', file=sys.stderr)
     for r in events:
         path, first, last = r['路径相对4.981'], int(r['首行']), int(r['末行'])
+        if (path, first) in links.tier_sources:
+            continue  # source-only admission; D6 event evidence stays on its separate ledger
         reasons[path, first].append((last, 'D6:' + r['跳过CSV行'], r['分层']))
         print(f"D6 non-executable {r['跳过CSV行']} {r['分层']} {r['作者']} {r['入口']} {path}:{first}-{last}",
               file=sys.stderr)
-    return rows, reasons, events
+    return rows, reasons, events, links
 
 
 def _full_build(root, output, method_source, *, grants=(), compat=()):
@@ -455,7 +466,7 @@ def _full_build(root, output, method_source, *, grants=(), compat=()):
     expected = os.environ.get('PA_SOURCE')
     if expected and root != Path(expected).resolve(strict=True):
         raise ValueError('ROOT must match PA_SOURCE')
-    rows, gaps, events = _full_gate()
+    rows, gaps, events, links = _full_gate(root)
     routes = routing_table()
     profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
     build, report = inspect_tree(root, profile=profile, method_source=method_source)
@@ -463,12 +474,18 @@ def _full_build(root, output, method_source, *, grants=(), compat=()):
     if first:
         print(f'W1 first diagnostic: {first}', file=sys.stderr)
     inventory = full_inventory(root, build, profile, rows, gaps, events, report)
+    from .kojo_relink import install
+    install(inventory, links)
     from .binary_pack import native_sites
     eligible = native_sites(inventory, routes)
     if compat and tuple(compat) != eligible:
         raise ValueError('PACK_CAPABILITY: requested site not proven by original linked source')
     compat = eligible
     data, stats, bindings = full_layout(inventory, routes, grants=grants, compat=compat)
+    stats['w4Relink'] = dict(w1SourcesAdmitted=sum(r['coverage_kind'] != 'ORIGINAL_AUTHOR' for r, _ in links.rows.values()),
+                            w1SourceHolds=dict(links.held), parameterEventKeys=sum(k[3] == 'event' for k in inventory.w4_sender_keys),
+                            iraiSenderKeys=sum(k[3] == 'irai' for k in inventory.w4_sender_keys),
+                            declaredSenderEdges=len(inventory.w4_sender_sites), pendingTier1Senders=len(inventory.w4_pending_tier))
     stats['authorizedCompatSites'] = [s.route for s in compat]
     stats.update(firstDiagnostic=first, syntax=report['syntax_validation'],
                  excludedIntervals=len(gaps), d6Events=len(events), sourceFiles=len(inventory.manifest),
