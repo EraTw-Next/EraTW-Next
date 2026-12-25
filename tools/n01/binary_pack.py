@@ -35,16 +35,183 @@ _READS = {**{n: 1 + int(v[3]) for n, v in _GAME_FIELDS.items()}, _PHOTO: 1, 'CHA
           'TCVAR': 2, 'TEQUIP': 2, 'TFLAG': 1, 'TSTR': 1}
 _WRITABLE = frozenset('CFLAG TCVAR TFLAG FLAG BASE MAXBASE PALAM EXP ABL MARK TALENT SOURCE UP DOWN '
                       'EQUIP TEQUIP STAIN CSTR TSTR STR RESULT RESULTS SAVESTR'.split())
+# Fixed PA_SOURCE 4.981 one-dimensional game state, mirrored in CompatDispatch.
+# Only default-initialized declarations with matching persistence are eligible.
+_GAME_STATE = {
+    'BATTLERNAME': ('str', 5, False, False),
+    'BEFORE_MOUSOU_CFLAG': ('int', 1000, True, False),
+    'BEFORE_MOUSOU_CSTR': ('str', 100, True, False),
+    'BEFORE_MOUSOU_EX': ('int', 100, True, False),
+    'BEFORE_MOUSOU_EXP': ('int', 200, True, False),
+    'BEFORE_MOUSOU_TALENT': ('int', 10, True, False),
+    'BONUS_3_ABLE': ('int', 15, False, False),
+    'BONUS_3_DESCRIPTION': ('str', 15, False, False),
+    'BONUS_4_ABLE': ('int', 15, False, False),
+    'BONUS_4_DESCRIPTION': ('str', 15, False, False),
+    'BONUS_5_ABLE': ('int', 15, False, False),
+    'BONUS_5_DESCRIPTION': ('str', 15, False, False),
+    'BONUS_8_ABLE': ('int', 15, False, False),
+    'BONUS_8_DESCRIPTION': ('str', 15, False, False),
+    'BONUS_9_ABLE': ('int', 15, False, False),
+    'BONUS_9_DESCRIPTION': ('str', 15, False, False),
+    'BUFF': ('int', 50, True, True),
+    'BUFFED_RACE': ('str', 1, True, False),
+    'CARD_DECK': ('int', 60, False, False),
+    'CARD_PL_ID': ('int', 10, False, False),
+    'CHARISMA_RATE': ('int', 190, True, False),
+    'CHARISMA_TENDENCY': ('int', 190, True, False),
+    'CHILD_ACT': ('str', 101, True, True),
+    'CHILD_AREA': ('int', 101, True, True),
+    'CHILD_BIRTHDATE': ('int', 101, True, True),
+    'CHILD_BIRTHDAY': ('int', 101, True, True),
+    'CHILD_INTERACTABLE_HERE': ('int', 101, True, True),
+    'CHILD_LOVE': ('int', 101, True, True),
+    'CHILD_SEX': ('int', 101, True, True),
+    'CHILD_SEX_PREG': ('int', 101, True, True),
+    'CHILD_WEATHER': ('str', 101, True, True),
+    'CM_COMMISSION': ('int', 1, True, False),
+    'CM_INT_RATE': ('int', 1, True, False),
+    'CM_LIMIT': ('int', 1, True, False),
+    'CM_SELL_AMT': ('int', 1, True, False),
+    'CM_SELL_MONTH': ('int', 1, True, False),
+    'CM_SELL_PERIOD': ('int', 1, True, False),
+    'CM_SELL_PRICE': ('int', 1, True, False),
+    'COMMON_EFFECT': ('str', 1, True, True),
+    'COM_STR': ('str', 1, False, False),
+    'COOKING_LCOUNT': ('int', 1, True, False),
+    'COUNTCHARA': ('int', 2000, False, False),
+    'COUNTER_SIKOU': ('int', 150, True, True),
+    'DISHNAME': ('str', 1, True, False),
+    'DISH_ASSI': ('int', 1, True, False),
+    'DISH_BASEPOINT': ('int', 1, True, False),
+    'DISH_COMMENT': ('str', 1, True, False),
+    'DISH_DRG': ('int', 1, True, False),
+    'DISH_DRG_2': ('int', 1, True, False),
+    'DISH_ING': ('int', 11, True, False),
+    'DISH_LIMIT': ('int', 1, True, False),
+    'DISH_MAXLIMIT': ('int', 1, True, False),
+    'DISH_NAME': ('str', 1, True, False),
+    'DISH_RANK': ('int', 1, True, False),
+    'DISH_TASTE': ('str', 1, True, False),
+    'DISH_TIME': ('int', 1, True, False),
+    'DISH_TYPE': ('str', 1, True, False),
+    'DT_UFUFU_LOGID': ('int', 1, True, False),
+    'EFFECTIVE_PATTERN_A': ('int', 3, True, True),
+    'EFFECTIVE_PATTERN_V': ('int', 3, True, True),
+    'ENEMY_ATK': ('int', 1, False, False),
+    'ENEMY_ATK_DIRECTION': ('int', 1, False, False),
+    'ENEMY_HP': ('int', 1, False, False),
+    'ENEMY_MAXHP': ('int', 1, False, False),
+    'ENEMY_NAME': ('str', 1, False, False),
+    'ENEMY_NUM': ('int', 1, False, False),
+    'ENEMY_SKILL_ATK': ('int', 1, False, False),
+    'ENEMY_SKILL_NAME': ('str', 1, False, False),
+    'ENEMY_SKILL_SPD': ('int', 1, False, False),
+    'ENEMY_SKILL_WAIT': ('int', 1, False, False),
+    'ENTRANCE': ('int', 1, True, False),
+    'EX_DISH_NAME': ('str', 1, True, False),
+    'FA16_HOLE': ('int', 3, True, False),
+    'FA17_EXIST': ('int', 100, True, False),
+    'FA17_OBJ': ('int', 100, True, False),
+    'FOUND_PANTS_OWNER': ('int', 1, True, False),
+    'FOUND_PANTS_TYPE': ('int', 1, True, False),
+    'GENSOKYO_RAINBOW_SYSTEM': ('int', 10, True, False),
+    'GENSOKYO_WEATHER_SYSTEM': ('int', 10, True, False),
+    'GENSOKYO_WIND_VE_SYSTEM': ('int', 10, True, False),
+    'GIFT_GAVE': ('int', 101, True, True),
+    'GIFT_GAVE_ORI_ADJECT': ('str', 101, True, True),
+    'GIFT_GAVE_ORI_MAIN': ('str', 101, True, True),
+    'GIFT_GOT': ('int', 101, True, True),
+    'GIFT_GOT_ORI_ADJECT': ('str', 101, True, True),
+    'GIFT_GOT_ORI_MAIN': ('str', 101, True, True),
+    'GT_SET': ('str', 1, False, False),
+    'GT_SET2': ('str', 1, False, False),
+    'GT_SET3': ('str', 1, False, False),
+    'HANDICAP_FIXED': ('int', 1, False, False),
+    'HANDICAP_RAND': ('int', 1, False, False),
+    'IRAI_CLIENT': ('int', 10, True, False),
+    'IRAI_DATA': ('int', 10, True, False),
+    'IRAI_DEADLINE': ('int', 10, True, False),
+    'IRAI_EX': ('int', 10, True, False),
+    'IRAI_SLOT': ('int', 10, True, False),
+    'IRAI_STR': ('str', 10, True, False),
+    'IRAI_SUB': ('int', 10, True, False),
+    'JOB_NAME': ('str', 120, True, False),
+    'KEHAI': ('int', 1, True, False),
+    'KOMAFUDA': ('int', 250, True, False),
+    'LIST_BY_DT_XML': ('str', 1, True, False),
+    'LIST_COLOR': ('int', 10, False, False),
+    'MAPNAME': ('str', 15, True, False),
+    'MAP_PAGES': ('int', 1, True, False),
+    'MASTER_COUNTER_RECORD': ('int', 2, True, True),
+    'MAXROOM': ('int', 1, True, False),
+    'MOBGIRL_PLACE': ('int', 20, True, False),
+    'MORIYA_BOX': ('int', 300, True, False),
+    'NEW_CARD': ('int', 1, False, False),
+    'NPC_KIRIFUDA_G': ('int', 1, False, False),
+    'NPC_KIRIFUDA_ID': ('int', 1, False, False),
+    'NPC_KIRIFUDA_X': ('int', 1, False, False),
+    'NPC_LV': ('int', 1, False, False),
+    'NPC_MBP': ('int', 1, False, False),
+    'NUM_CARD': ('int', 1, False, False),
+    'NUM_CARD_PL': ('int', 1, False, False),
+    'NUM_HAND': ('int', 10, False, False),
+    'NUM_JOKER': ('int', 1, False, False),
+    'NUM_OF_INTERACTABLE_CHILD_HERE': ('int', 1, True, False),
+    'PER_PAGE': ('int', 1, False, False),
+    'PRIVATEROOM': ('int', 100, True, False),
+    'RACEBUFF_DAYS': ('int', 1, True, False),
+    'RANDOM_BASE': ('int', 2, True, False),
+    'RANDOM_CHARANUM': ('int', 1, True, False),
+    'RANDOM_TALENT_RATE': ('int', 180, True, False),
+    'RECORDED_WORD': ('str', 1, False, False),
+    'ROOMDATA': ('int', 100, True, False),
+    'SHAFFLE_ARRAY': ('int', 1000, True, False),
+    'STALKED': ('int', 1, True, False),
+    'SUMIKOMI_ROOM': ('int', 1, True, False),
+    'TEMP_CLOTHES': ('int', 100, False, True),
+    'TEMP_COM_DISPLAY_BEHAVIOR': ('int', 1, False, False),
+    'TEMP_COM_DISPLAY_COLOR': ('int', 1, False, False),
+    'TEMP_COM_DISPLAY_NAME': ('str', 1, False, False),
+    'TEMP_COM_DISPLAY_STYLE': ('int', 1, False, False),
+    'TEMP_LOG_ROWS': ('int', 10000, False, False),
+    'TEMP_MLOG_ROWS': ('int', 5000, False, False),
+    'TGFLAG': ('int', 10, True, False),
+    'TGSTR': ('str', 10, True, False),
+    'UFUFU_START_DAY': ('int', 1, False, False),
+    'UFUFU_START_TIME': ('int', 1, False, False),
+    'UFUFU_START_TYPE': ('int', 1, False, False),
+    'UWAKI_ACCEPTED': ('str', 1, True, True),
+    'UWAKI_KNOWN': ('str', 1, True, True),
+    'VAR_FERMENT': ('str', 1, True, False),
+    'VAR_WATER': ('str', 1, True, False),
+    'WITHDRAWN_LIST': ('str', 1, False, False),
+    'YOGORE': ('int', 2000, True, False),
+}
+_GAME_FIELDS.update(_GAME_STATE)
+_TABLE_TEXT = frozenset('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME'.split())
+_NATIVE_READS = {'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
+                 **dict.fromkeys('NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY NEXTCOM'.split(), 1),
+                 **dict.fromkeys('DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION'.split(), 2),
+                 **{n: 1 + int(v[3]) for n, v in _GAME_STATE.items()}}
+_NATIVE_WRITES = frozenset(_GAME_STATE) | frozenset(
+    'TIME DAY MONEY ITEM TARGET NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY '
+    'NEXTCOM DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION NOWEX EX'.split())
+_READS.update(_NATIVE_READS)
+_WRITABLE |= _NATIVE_WRITES
 _DISPATCH = {'dispatch.call', 'dispatch.try'}
 _TYPED_NATIVE_PREFIXES = ('dt.', 'tr.', 'aa.')
 _PURE = {'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
          'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'text.mult.si': ((2, 1), 2), 'text.mult.is': ((1, 2), 2)}
 _TEXT_READS = {'CHECK_PHOTO', 'CHILDNAME', _PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
+_TEXT_READS.update(_TABLE_TEXT | {n for n, v in _GAME_STATE.items() if v[0] == 'str'})
 _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
             **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
             'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6),
+            'print-rect.i': ((1,), 0, 6), 'print-rect.iiii': ((1, 1, 1, 1), 0, 6),
+            'sprite-create.si': ((2, 1), 0, 6), 'sprite-create.siiiii': ((2, 1, 1, 1, 1, 1), 0, 6),
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
@@ -114,6 +281,11 @@ def read_requirements(ordered):
                 extra.add(op.value.counter.bank + '.set')
             if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank + '.set' in FRAME_SERVICES:
                 extra.add(op.value.dest.bank + '.set')
+            if not unit.author and op.kind == 'print-rect':
+                extra.add('ISSKIP')
+                used.add('print-rect.iiii' if type(op.value) is tuple else 'print-rect.i')
+            if not unit.author and op.kind == 'sprite-create':
+                used.add('sprite-create.si' if len(op.value) == 2 else 'sprite-create.siiiii')
             if op.kind in _EFFECTS:
                 used.add(op.kind)
             if op.kind.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(op.kind) is not None:
@@ -564,6 +736,20 @@ def _frame_unit(unit, *, defaults=None):
 
     for op in unit.ops:
         v = op.value
+        if op.kind == 'integer-list-store' and hosted and canonical_key(v[0].bank) in hosted:
+            dest, values = v
+            key = canonical_key(dest.bank)
+            bank, _, shape = hosted[key]
+            if (not bank.endswith('.i') or len(shape) != len(dest.indices)
+                    or not all(type(a) is int for a in dest.indices)
+                    or not 2 <= len(values) <= shape[-1] - dest.indices[-1]):
+                raise ValueError('SPEC_CONFLICT: integer list bounds')
+            # SP_SET evaluates the complete run before changing any cell.
+            cells = [host_cell(key, (*dest.indices[:-1], dest.indices[-1] + j)) for j in range(len(values))]
+            items = [x if type(x) is int else save(rewrite(x)) for x in values]
+            for cell, item in zip(cells, items):
+                put(cell, item)
+            continue
         # Only consume whole-bank identities here. Unrelated host operations
         # retain their identities and still require their own lowering/grant.
         if op.kind in ('clear-array', 'clear-text', 'fill', 'fill-row'):
@@ -595,6 +781,20 @@ def _frame_unit(unit, *, defaults=None):
                 raise ValueError('SPEC_CONFLICT: frame copy shape')
             for cell, rhs in zip(dest, source):
                 put(cell, rhs)
+            continue
+        if op.kind == 'html-tag-split' and hosted and type(v) is tuple and len(v) == 3:
+            source, bank, counter = v
+            key = canonical_key(bank)
+            if (key not in hosted or not hosted[key][0].endswith('.s') or not is_text(source)
+                    or not isinstance(counter, Slot) or is_text(counter) or any(type(i) is not int for i in counter.indices)
+                    or canonical_key(counter.bank) not in frame_names):
+                raise ValueError('SPEC_CONFLICT: unbound html split destination')
+            first = host_cell(key, (0,))
+            count = rewrite(counter)
+            total = Slot('LOCAL', (high['LOCAL'],))
+            high['LOCAL'] += 1
+            ops.append(Op(first.bank + '.html', (*first.indices[:2], rewrite(source), total), op.at))
+            put(count, total)
             continue
         if isinstance(v, SplitText) and canonical_key(v.dest) in frame_names:
             cells = vector(v.dest)
@@ -1581,10 +1781,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     reads = read_requirements((t.block, t.unit) for t in targets.values())
     approved = []
     for grant in reads:
-        if grant.name in _GAME_FIELDS:
+        bank = grant.name.removeprefix('write.')
+        if bank in _GAME_FIELDS:
             table = getattr(inventory, 'symbols', None)
-            decl = table.shared_decl(grant.name) if table is not None else None
-            if not decl or decl.name != grant.name or (decl.kind, decl.size, decl.save, decl.chara) != _GAME_FIELDS[grant.name] or (
+            decl = table.shared_decl(bank) if table is not None else None
+            if not decl or decl.name != bank or (decl.kind, decl.size, decl.save, decl.chara) != _GAME_FIELDS[bank] or (
                     decl.global_save or any(v is not None for v in (decl.second, decl.third, decl.initial,
                                                                    decl.initial_strings, decl.const_values, decl.const_strings))):
                 continue  # No binding: callers get a normal CAPABILITY_DENIED.
@@ -1628,11 +1829,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             graph[t.block] = resolved
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
+    # Native game state is not an extension of the author dialect.
+    author_grants = {key: b for key, b in trusted.items()
+                     if not (key[0] == 'write' and key[1] in _NATIVE_WRITES
+                             or key[0] == 'read' and key[1] in _NATIVE_READS)}
     link_purity(targets, graph, trusted)
     for block, resolved in graph.items():
         t = targets[block]
         try:
-            compiled[block] = _compile(t, resolved, trusted)
+            compiled[block] = _compile(t, resolved, author_grants if t.unit.author else trusted)
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             for op in t.unit.ops:

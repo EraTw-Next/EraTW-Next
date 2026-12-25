@@ -423,6 +423,77 @@ RETURN
         self.assertEqual((grants[write.capability-1].name, write.args[-1].value), ('write.RESULT', row.destination))
 
 
+class Stage4Wave2Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def source(self, body):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        raw = b'@WaveTwo\n' + body + b'\nRETURN\n'
+        unit, = lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS))
+        self.assertFalse(unit.issues, unit.issues)
+        return self.compile_frame(unit)
+
+    def test_native_state_character_and_text_scopes(self):
+        from tools.n01.binary_pack import native_policy
+
+        grants, sites = native_policy(['DOWNBASE', 'LINECOUNT', 'write.COUNTER_SIKOU', 'write.DISH_NAME', 'write.TIME'])
+        self.assertFalse(sites)
+        self.assertEqual({b.name: (b.parameters, b.result, b.mode, b.scope, b.owner) for b in grants}, {
+            'DOWNBASE': ((1, 1), 1, 1, 1, 0), 'LINECOUNT': ((), 1, 1, 1, 0),
+            'write.COUNTER_SIKOU': ((1, 1, 1), 0, 3, 2, 0),
+            'write.DISH_NAME': ((1, 2), 0, 3, 4, 0), 'write.TIME': ((1, 1), 0, 3, 4, 0)})
+
+    def test_no_write_to_pseudo_variable(self):
+        from tools.n01.binary_pack import native_policy
+
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['write.LINECOUNT'])
+
+    def test_skip_rect_does_not_fetch_frame_argument(self):
+        program, grants, effects = self.source(b'PRINT_RECT 0, 15, LOCAL, 70')
+        guard = program.nodes[0].value
+        read, = [e for b, e in effects if b.name == 'frame.s.i.get']
+        draw, = [e for b, e in effects if b.name == 'print-rect.iiii' and b.mode == 6]
+        self.assertEqual(program.node(guard.otherwise.node).value, read)
+        self.assertEqual(program.node(read.next.node).value, draw)
+        self.assertEqual(guard.arms[0][1], draw.next)
+        self.assertEqual(tuple(a.value for a in draw.args), (0, 15, read.destination, 70))
+
+    def test_sprite_crop_is_not_a_pure_function(self):
+        _, _, effects = self.source(b'SPRITECREATE "crop", 42, 0, 2, 80, 60')
+        crop, = [e for b, e in effects if b.name == 'sprite-create.siiiii' and b.mode == 6]
+        self.assertEqual(tuple(a.value for a in crop.args), ('crop', 42, 0, 2, 80, 60))
+
+    def test_html_count_is_not_the_text_element_type(self):
+        program, _, effects = self.source(b'HTML_TAGSPLIT "<b>x</b>", LOCALS, LOCAL')
+        split, = [e for b, e in effects if b.name == 'frame.s.s.html' and b.result == 1]
+        count = program.node(split.next.node).value
+        self.assertEqual(tuple(a.value for a in split.args[:2]), (2, 100))
+        self.assertEqual(tuple(a.value for a in count.args), (1, 200, 0, split.destination))
+
+    def test_matrix_row_materializes_before_first_write(self):
+        program, _, effects = self.source(b'#DIM DYNAMIC MATRIX_DATA, 5, 5\n'
+                                          b'MATRIX_DATA:3:0 = 0, 0, 0, LIMIT(LOCAL, 1, 256), 0')
+        read, = [e for b, e in effects if b.name == 'frame.s.i.get']
+        writes = [e for b, e in effects if b.name == 'frame.d.i.set']
+        saved = program.node(read.next.node).value
+        self.assertEqual(program.node(saved.next.node).value, writes[0])
+        self.assertEqual([e.args[2].value for e in writes], [15, 16, 17, 18, 19])
+        self.assertEqual(writes[3].args[-1].value, saved.destination)
+
+    def test_empty_parentheses_keep_catch_dispatch(self):
+        program, _, effects = self.source(b'TRYCCALLFORM COM_NAME{LOCAL}()\nLOCAL = 1\nCATCH\nLOCAL = 2\nENDCATCH')
+        call, = [e for b, e in effects if b.name == 'dispatch.try' and b.mode == 5]
+        branch = program.node(call.next.node).value
+        self.assertEqual(len(call.args), 1)
+        self.assertEqual(program.node(branch.arms[0][1].node).value.args[-1].value, 1)
+        self.assertEqual(program.node(branch.otherwise.node).value.args[-1].value, 2)
+
+
 class W3NativeEndTests(unittest.TestCase):
     def lower(self, raw):
         from tools.n01.binary_pack import read_requirements

@@ -1199,6 +1199,14 @@ def _ordered_output(key: str, arg: str, symbols: Symbols, author: bool, at: Span
         if not is_text(value):
             raise Invalid('expected-string')
         return Op(kind, value, at)
+    if key == 'PRINT_RECT' and symbols.game and not author:
+        fields = arguments(',' + arg)
+        if len(fields) not in (1, 4):
+            raise Invalid('arity')
+        values = tuple(expression(field, symbols) for field in fields)
+        if any(map(is_text, values)):
+            raise Invalid('expected-integer')
+        return Op(kind, values if len(values) == 4 else values[0], at)
     return Op(kind, _output_integers(arg, symbols, layout == 'triple'), at)
 
 
@@ -2355,7 +2363,7 @@ def _integer_list_target(dest: Slot, symbols: Symbols, private=()) -> tuple[Slot
     return None
 
 
-def _ordered_integer_list(dest, fields, symbols, lengths, private=()):
+def _ordered_integer_list(dest, fields, symbols, lengths, private=(), *, game=False):
     # One SP_SET: evaluate the complete RHS before writing any element.
     if not symbols.headers_known or symbols.macro_names is None:
         raise Unsupported('integer-list')
@@ -2374,7 +2382,8 @@ def _ordered_integer_list(dest, fields, symbols, lengths, private=()):
     values = tuple(fixed if (fixed := _static_integer(part, symbols)) is not None
                    else expression(part, symbols) for part in fields)
     if any(not (type(v) is int or type(v) is Slot and stable_index(v)
-                or type(v) is Builtin and v.name in LIST_BUILTINS and stable_index(v)
+                or type(v) is Builtin and (v.name in LIST_BUILTINS or game and v.name == 'LIMIT'
+                    and len(v.args) == 3 and not any(map(is_text, v.args))) and stable_index(v)
                 or type(v) is Expr and v.op in LIST_OPERATORS and len(v.args) == 2 and stable_index(v))
            for v in values):
         raise Unsupported('integer-list')
@@ -4961,6 +4970,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             form = None
                     if form is not None:
                         kind = 'try-catch-form' if catching else 'try-form'
+                        # The native empty argument list is the same no-actuals
+                        # procedure dispatch; never erase a comma or a hole.
+                        if (symbols.game and symbols.engine_ordered and not author and key == 'TRYCCALLFORM'
+                                and re.fullmatch(r'\([ \t]*\)', tail)):
+                            tail = ''
                         parts = form.fragments
                         one_int = (len(parts) == 2 and type(parts[1]) is Slot and not is_text(parts[1])
                                    and len(parts[1].indices) == 1 and stable_index(parts[1]))
@@ -5335,6 +5349,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                        or type(symbols.private.get(canonical_key(v.bank))) is not int for v in operands):
                     raise Invalid('builtin-arguments')
             op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, operands, symbols)), at)
+        elif (symbols.native and symbols.engine_ordered and symbols.game and not author
+              and key == 'HTML_TAGSPLIT' and len(parts := arguments(',' + arg)) == 3):
+            source = call_value(parts[0], symbols)
+            bank, element = _writable_vector(parts[1].strip(), symbols)
+            count = _write_slot(parts[2].strip(), symbols)
+            if (not is_text(source) or element != 'str' or is_text(count)
+                    or _index_shadowed('HTML_TAGSPLIT', symbols)
+                    or bank == 'LOCALS' and _index_shadowed(bank, symbols)):
+                raise Invalid('html-split-destination')
+            op = Op('html-tag-split', (source, bank, count), at)
         elif symbols.native and symbols.engine_ordered and key in CORE_ACTIONS:
             if method and key in ('DOTRAIN', 'SAVEGAME', 'LOADGAME'):
                 raise Invalid('unsafe-method')
@@ -5778,12 +5802,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('method-instruction-shadow')
             fields = arguments(',' + arg)
             if key == 'SPRITECREATE':
-                if len(fields) != 2:
+                if len(fields) != 2 and not (len(fields) == 6 and symbols.engine_ordered and symbols.game and not author):
                     raise Invalid('arity')
-                sprite_name, gid = call_value(fields[0], symbols), expression(fields[1], symbols)
-                if not is_text(sprite_name) or is_text(gid):
+                sprite_name = call_value(fields[0], symbols)
+                axes = tuple(expression(field, symbols) for field in fields[1:])
+                if not is_text(sprite_name) or any(map(is_text, axes)):
                     raise Invalid('expected-type')
-                values = (sprite_name, gid)
+                values = (sprite_name, *axes)
             elif key == 'SPRITEDISPOSE':
                 if len(fields) != 1:
                     raise Invalid('arity')
@@ -6344,7 +6369,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         and len(fields := arguments(',' + source)) > 1):
                     if (debug_statement or paired or marked_debug or any(b.kind in ('debug', 'empty-debug') for b in blocks)):
                         raise Unsupported('integer-list')
-                    values = _ordered_integer_list(dest, fields, symbols, lengths, private)
+                    values = _ordered_integer_list(dest, fields, symbols, lengths, private, game=symbols.game)
                     if not errors:
                         ops.append(Op('integer-list-store', values, at))
                     return

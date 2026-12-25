@@ -345,7 +345,8 @@ public sealed class CoreProgram
                             throw new CoreException("CAPABILITY_DENIED");
                         long number = id.Value.Scalar, size = length.Value.Scalar;
                         var sig = Service(a.Capability);
-                        byte kind = sig.Result == 0 ? sig.Parameters[^1] : sig.Result;
+                        byte kind = sig.Result == 0 || service.EndsWith(".html", StringComparison.Ordinal)
+                            ? sig.Parameters[^1] : sig.Result;
                         Check(number is >= 1 and <= 512 && size is >= 1 and <= 512 &&
                               (number > 2 || binding.Mode == 3 && number == kind));
                         banks ??= [];

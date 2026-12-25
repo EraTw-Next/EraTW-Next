@@ -21,17 +21,179 @@ internal sealed class CompatDispatch
     // registered as a dispatch entry may subsequently supply an executable root.
     internal static bool DispatchAllowed(string name) => PackageSession.ValidDispatchName(name);
 
+    // Independent mount-side 4.981 ERH layouts. Never supplied by a package.
+    internal static readonly IReadOnlyDictionary<string, (int Size, bool Text, bool Character, bool Save)> GameState =
+        new Dictionary<string, (int, bool, bool, bool)>(StringComparer.Ordinal)
+    {
+        ["BATTLERNAME"] = (5, true, false, false),
+        ["BEFORE_MOUSOU_CFLAG"] = (1000, false, false, true),
+        ["BEFORE_MOUSOU_CSTR"] = (100, true, false, true),
+        ["BEFORE_MOUSOU_EX"] = (100, false, false, true),
+        ["BEFORE_MOUSOU_EXP"] = (200, false, false, true),
+        ["BEFORE_MOUSOU_TALENT"] = (10, false, false, true),
+        ["BONUS_3_ABLE"] = (15, false, false, false),
+        ["BONUS_3_DESCRIPTION"] = (15, true, false, false),
+        ["BONUS_4_ABLE"] = (15, false, false, false),
+        ["BONUS_4_DESCRIPTION"] = (15, true, false, false),
+        ["BONUS_5_ABLE"] = (15, false, false, false),
+        ["BONUS_5_DESCRIPTION"] = (15, true, false, false),
+        ["BONUS_8_ABLE"] = (15, false, false, false),
+        ["BONUS_8_DESCRIPTION"] = (15, true, false, false),
+        ["BONUS_9_ABLE"] = (15, false, false, false),
+        ["BONUS_9_DESCRIPTION"] = (15, true, false, false),
+        ["BUFF"] = (50, false, true, true),
+        ["BUFFED_RACE"] = (1, true, false, true),
+        ["CARD_DECK"] = (60, false, false, false),
+        ["CARD_PL_ID"] = (10, false, false, false),
+        ["CHARISMA_RATE"] = (190, false, false, true),
+        ["CHARISMA_TENDENCY"] = (190, false, false, true),
+        ["CHILD_ACT"] = (101, true, true, true),
+        ["CHILD_AREA"] = (101, false, true, true),
+        ["CHILD_BIRTHDATE"] = (101, false, true, true),
+        ["CHILD_BIRTHDAY"] = (101, false, true, true),
+        ["CHILD_INTERACTABLE_HERE"] = (101, false, true, true),
+        ["CHILD_LOVE"] = (101, false, true, true),
+        ["CHILD_SEX"] = (101, false, true, true),
+        ["CHILD_SEX_PREG"] = (101, false, true, true),
+        ["CHILD_WEATHER"] = (101, true, true, true),
+        ["CM_COMMISSION"] = (1, false, false, true),
+        ["CM_INT_RATE"] = (1, false, false, true),
+        ["CM_LIMIT"] = (1, false, false, true),
+        ["CM_SELL_AMT"] = (1, false, false, true),
+        ["CM_SELL_MONTH"] = (1, false, false, true),
+        ["CM_SELL_PERIOD"] = (1, false, false, true),
+        ["CM_SELL_PRICE"] = (1, false, false, true),
+        ["COMMON_EFFECT"] = (1, true, true, true),
+        ["COM_STR"] = (1, true, false, false),
+        ["COOKING_LCOUNT"] = (1, false, false, true),
+        ["COUNTCHARA"] = (2000, false, false, false),
+        ["COUNTER_SIKOU"] = (150, false, true, true),
+        ["DISHNAME"] = (1, true, false, true),
+        ["DISH_ASSI"] = (1, false, false, true),
+        ["DISH_BASEPOINT"] = (1, false, false, true),
+        ["DISH_COMMENT"] = (1, true, false, true),
+        ["DISH_DRG"] = (1, false, false, true),
+        ["DISH_DRG_2"] = (1, false, false, true),
+        ["DISH_ING"] = (11, false, false, true),
+        ["DISH_LIMIT"] = (1, false, false, true),
+        ["DISH_MAXLIMIT"] = (1, false, false, true),
+        ["DISH_NAME"] = (1, true, false, true),
+        ["DISH_RANK"] = (1, false, false, true),
+        ["DISH_TASTE"] = (1, true, false, true),
+        ["DISH_TIME"] = (1, false, false, true),
+        ["DISH_TYPE"] = (1, true, false, true),
+        ["DT_UFUFU_LOGID"] = (1, false, false, true),
+        ["EFFECTIVE_PATTERN_A"] = (3, false, true, true),
+        ["EFFECTIVE_PATTERN_V"] = (3, false, true, true),
+        ["ENEMY_ATK"] = (1, false, false, false),
+        ["ENEMY_ATK_DIRECTION"] = (1, false, false, false),
+        ["ENEMY_HP"] = (1, false, false, false),
+        ["ENEMY_MAXHP"] = (1, false, false, false),
+        ["ENEMY_NAME"] = (1, true, false, false),
+        ["ENEMY_NUM"] = (1, false, false, false),
+        ["ENEMY_SKILL_ATK"] = (1, false, false, false),
+        ["ENEMY_SKILL_NAME"] = (1, true, false, false),
+        ["ENEMY_SKILL_SPD"] = (1, false, false, false),
+        ["ENEMY_SKILL_WAIT"] = (1, false, false, false),
+        ["ENTRANCE"] = (1, false, false, true),
+        ["EX_DISH_NAME"] = (1, true, false, true),
+        ["FA16_HOLE"] = (3, false, false, true),
+        ["FA17_EXIST"] = (100, false, false, true),
+        ["FA17_OBJ"] = (100, false, false, true),
+        ["FOUND_PANTS_OWNER"] = (1, false, false, true),
+        ["FOUND_PANTS_TYPE"] = (1, false, false, true),
+        ["GENSOKYO_RAINBOW_SYSTEM"] = (10, false, false, true),
+        ["GENSOKYO_WEATHER_SYSTEM"] = (10, false, false, true),
+        ["GENSOKYO_WIND_VE_SYSTEM"] = (10, false, false, true),
+        ["GIFT_GAVE"] = (101, false, true, true),
+        ["GIFT_GAVE_ORI_ADJECT"] = (101, true, true, true),
+        ["GIFT_GAVE_ORI_MAIN"] = (101, true, true, true),
+        ["GIFT_GOT"] = (101, false, true, true),
+        ["GIFT_GOT_ORI_ADJECT"] = (101, true, true, true),
+        ["GIFT_GOT_ORI_MAIN"] = (101, true, true, true),
+        ["GT_SET"] = (1, true, false, false),
+        ["GT_SET2"] = (1, true, false, false),
+        ["GT_SET3"] = (1, true, false, false),
+        ["HANDICAP_FIXED"] = (1, false, false, false),
+        ["HANDICAP_RAND"] = (1, false, false, false),
+        ["IRAI_CLIENT"] = (10, false, false, true),
+        ["IRAI_DATA"] = (10, false, false, true),
+        ["IRAI_DEADLINE"] = (10, false, false, true),
+        ["IRAI_EX"] = (10, false, false, true),
+        ["IRAI_SLOT"] = (10, false, false, true),
+        ["IRAI_STR"] = (10, true, false, true),
+        ["IRAI_SUB"] = (10, false, false, true),
+        ["JOB_NAME"] = (120, true, false, true),
+        ["KEHAI"] = (1, false, false, true),
+        ["KOMAFUDA"] = (250, false, false, true),
+        ["LIST_BY_DT_XML"] = (1, true, false, true),
+        ["LIST_COLOR"] = (10, false, false, false),
+        ["MAPNAME"] = (15, true, false, true),
+        ["MAP_PAGES"] = (1, false, false, true),
+        ["MASTER_COUNTER_RECORD"] = (2, false, true, true),
+        ["MAXROOM"] = (1, false, false, true),
+        ["MOBGIRL_PLACE"] = (20, false, false, true),
+        ["MORIYA_BOX"] = (300, false, false, true),
+        ["NEW_CARD"] = (1, false, false, false),
+        ["NPC_KIRIFUDA_G"] = (1, false, false, false),
+        ["NPC_KIRIFUDA_ID"] = (1, false, false, false),
+        ["NPC_KIRIFUDA_X"] = (1, false, false, false),
+        ["NPC_LV"] = (1, false, false, false),
+        ["NPC_MBP"] = (1, false, false, false),
+        ["NUM_CARD"] = (1, false, false, false),
+        ["NUM_CARD_PL"] = (1, false, false, false),
+        ["NUM_HAND"] = (10, false, false, false),
+        ["NUM_JOKER"] = (1, false, false, false),
+        ["NUM_OF_INTERACTABLE_CHILD_HERE"] = (1, false, false, true),
+        ["PER_PAGE"] = (1, false, false, false),
+        ["PRIVATEROOM"] = (100, false, false, true),
+        ["RACEBUFF_DAYS"] = (1, false, false, true),
+        ["RANDOM_BASE"] = (2, false, false, true),
+        ["RANDOM_CHARANUM"] = (1, false, false, true),
+        ["RANDOM_TALENT_RATE"] = (180, false, false, true),
+        ["RECORDED_WORD"] = (1, true, false, false),
+        ["ROOMDATA"] = (100, false, false, true),
+        ["SHAFFLE_ARRAY"] = (1000, false, false, true),
+        ["STALKED"] = (1, false, false, true),
+        ["SUMIKOMI_ROOM"] = (1, false, false, true),
+        ["TEMP_CLOTHES"] = (100, false, true, false),
+        ["TEMP_COM_DISPLAY_BEHAVIOR"] = (1, false, false, false),
+        ["TEMP_COM_DISPLAY_COLOR"] = (1, false, false, false),
+        ["TEMP_COM_DISPLAY_NAME"] = (1, true, false, false),
+        ["TEMP_COM_DISPLAY_STYLE"] = (1, false, false, false),
+        ["TEMP_LOG_ROWS"] = (10000, false, false, false),
+        ["TEMP_MLOG_ROWS"] = (5000, false, false, false),
+        ["TGFLAG"] = (10, false, false, true),
+        ["TGSTR"] = (10, true, false, true),
+        ["UFUFU_START_DAY"] = (1, false, false, false),
+        ["UFUFU_START_TIME"] = (1, false, false, false),
+        ["UFUFU_START_TYPE"] = (1, false, false, false),
+        ["UWAKI_ACCEPTED"] = (1, true, true, true),
+        ["UWAKI_KNOWN"] = (1, true, true, true),
+        ["VAR_FERMENT"] = (1, true, false, true),
+        ["VAR_WATER"] = (1, true, false, true),
+        ["WITHDRAWN_LIST"] = (1, true, false, false),
+        ["YOGORE"] = (2000, false, false, true),
+    };
+
     internal static int ReadArity(string name) => name switch
     {
-        "CHARANUM" => 0,
+        "CHARANUM" or "LINECOUNT" => 0,
+        "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" => 2,
+        _ when GameState.TryGetValue(name, out var field) => field.Character ? 2 : 1,
         "CHILDNAME" or "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EX" or "EXP" or "MARK" or "MAXBASE" or "PALAM"
             or "NOWEX" or "SOURCE" or "STAIN" or "TALENT" or "TCVAR" or "TEQUIP" => 2,
         _ => 1
     };
     internal const string PhotoCapture = "add_custom_message_com101::TEMP_INFO";
-    internal static bool TextBank(string name) => name is PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
+    internal static bool TextBank(string name) => GameState.TryGetValue(name, out var field) ? field.Text :
+        name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME"
+        or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
-    internal static bool Writable(string name) => name is "CFLAG" or "TCVAR" or "TFLAG" or "FLAG" or "BASE"
+    internal static bool Writable(string name) => GameState.ContainsKey(name) || name is
+        "TIME" or "DAY" or "MONEY" or "ITEM" or "TARGET" or "NOITEM" or "LOSEBASE" or "ITEMSALES" or "BOUGHT" or "PBAND" or "EJAC" or "EXPLV"
+        or "COUNT" or "ASSIPLAY" or "NEXTCOM" or "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" or "NOWEX" or "EX"
+        or "CFLAG" or "TCVAR" or "TFLAG" or "FLAG" or "BASE"
         or "MAXBASE" or "PALAM" or "EXP" or "ABL" or "MARK" or "TALENT" or "SOURCE" or "UP" or "DOWN"
         or "EQUIP" or "TEQUIP" or "STAIN" or "CSTR" or "TSTR" or "STR" or "RESULT" or "RESULTS" or "SAVESTR";
 
@@ -146,6 +308,7 @@ internal sealed class CompatDispatch
                 b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 || b.Limit != 512) return false;
             int kind = parts[2] == "s" ? 2 : 1;
             if (parts[3] == "get") return b.Permission == 1 && sig.Result == kind && sig.Parameters is [1, 1, 1];
+            if (parts[3] == "html") return kind == 2 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 2];
             if (b.Permission != 2 || sig.Result != 0) return false;
             return parts[3] switch
             {
@@ -192,6 +355,10 @@ internal sealed class CompatDispatch
             return name == "host.random" && sig.Parameters is [1] && sig.Result == 1;
         if (b is { Mode: 6, Permission: 4 } && sig.Result == 0)
             return name switch {
+                "print-rect.i" => sig.Parameters is [1],
+                "print-rect.iiii" => sig.Parameters is [1, 1, 1, 1],
+                "sprite-create.si" => sig.Parameters is [2, 1],
+                "sprite-create.siiiii" => sig.Parameters is [2, 1, 1, 1, 1, 1],
                 "clear-lines" or "font-style" or "foreground" or "host.wait_display" => sig.Parameters is [1],
                 "host.wait_options" => sig.Parameters is [1, 2],
                 "button.i" or "button-c.i" or "button-lc.i" => sig.Parameters is [2, 1],
@@ -204,7 +371,7 @@ internal sealed class CompatDispatch
         if (b is not { Mode: 1, Permission: 1 }) return false;
         if (!Writable(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
             or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"
-            or "PREVCOM" or "TARGET" or "NOWEX")) return false;
+            or "PREVCOM" or "TARGET" or "NOWEX" or "LINECOUNT" or "ITEMPRICE")) return false;
         return sig.Result == (TextBank(name) ? 2 : 1) && (ReadArity(name) switch
         { 0 => sig.Parameters.IsEmpty, 1 => sig.Parameters is [1], _ => sig.Parameters is [1, 1] });
     }

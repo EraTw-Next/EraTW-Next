@@ -15,16 +15,36 @@ namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
+    private static bool BinaryCell(VariableToken token, string bank, bool text, int axes)
+    {
+        if (token == null || token.IsPrivate || token.IsReference || token.IsLocal || token.IsForbid ||
+            token.IsCalc || token.IsConst || token.Dimension != 1 || token.IsCharacterData != (axes == 2) ||
+            (text ? !token.IsString : !token.IsInteger)) return false;
+        if (!EraTW.Next.GEmuera.CompatDispatch.GameState.TryGetValue(bank, out var field))
+            return token.Code.ToString() == bank;
+        return token.Name == bank && !token.IsGlobal && token.GetLength(0) == field.Size &&
+            token.IsSavedata == field.Save && text == field.Text && (axes == 2) == field.Character;
+    }
+
     // Name-to-endpoint selection happens once on the VM owner. NativeRegion
     // checks shape, bounds, locality and reference flags on every live read.
     private sealed class BinaryRead(string bank) : EraTW.Next.KojoCore.IAtomicHost
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
+            if (bank == "LINECOUNT" && args.IsEmpty)
+                return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.EMediator.Console.LineCount), "OK");
             if (bank == "CHARANUM" && args.IsEmpty)
                 return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.VEvaluator.CHARANUM), "OK");
             if (args.IsEmpty || args.Length != EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) || args[0].Kind != 1 ||
                 args.Length == 2 && args[1].Kind != 1) return new(1, default, "CAPABILITY_DENIED");
+            if (args[0].Scalar is < 0 or > int.MaxValue || args.Length == 2 &&
+                (args[0].Scalar >= GlobalStatic.VEvaluator.CHARANUM || args[1].Scalar is < 0 or > int.MaxValue))
+                return new(1, default, "CAPABILITY_DENIED");
+            if (EraTW.Next.GEmuera.CompatDispatch.Writable(bank) &&
+                !BinaryCell(GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false), bank,
+                    EraTW.Next.GEmuera.CompatDispatch.TextBank(bank), args.Length))
+                return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
@@ -58,9 +78,7 @@ internal sealed partial class ErbLoader
             }
             if (axes == 2 && indices[0] >= GlobalStatic.VEvaluator.CHARANUM) return new(1, default, "CAPABILITY_DENIED");
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
-            if (token == null || token.Code.ToString() != bank || token.Dimension != 1 || token.IsCharacterData != (axes == 2)
-                || token.IsReference || token.IsPrivate || token.IsLocal || token.IsCalc || token.IsConst || token.IsForbid
-                || (text ? !token.IsString : !token.IsInteger)) return new(1, default, "CAPABILITY_DENIED");
+            if (!BinaryCell(token, bank, text, axes)) return new(1, default, "CAPABILITY_DENIED");
             try { token.CheckElement(indices); }
             catch (Exception e) when (e is CodeEE or IndexOutOfRangeException or ArgumentOutOfRangeException)
             { return new(1, default, "CAPABILITY_DENIED"); }
@@ -237,6 +255,31 @@ internal sealed partial class ErbLoader
                         GlobalStatic.Console.PrintPlain(args[0].Text);
                     }
                     return new(0, default, "OK");
+                case "print-rect.i" when args is [{ Kind: 1 }]:
+                case "print-rect.iiii" when args is [{ Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }]:
+                {
+                    if (!GlobalStatic.Process.SkipPrint)
+                    {
+                        var lengths = new MinorShift.Emuera.GameView.MixedNum[args.Length];
+                        for (int i = 0; i < args.Length; i++) lengths[i] = (int)args[i].Scalar;
+                        GlobalStatic.EMediator.Console.PrintShape("rect", lengths);
+                    }
+                    return new(0, default, "OK");
+                }
+                case "sprite-create.si" when args is [{ Kind: 2 }, { Kind: 1 }]:
+                case "sprite-create.siiiii" when args is [{ Kind: 2 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }]:
+                {
+                    // Only the in-memory graphics method, never the file variant.
+                    var operands = new IOperandTerm[args.Length];
+                    operands[0] = new SingleTerm(args[0].Text);
+                    for (int i = 1; i < args.Length; i++) operands[i] = new SingleTerm(args[i].Scalar);
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue("SPRITECREATE", out var create) || create.ReturnType != EraType.Integer ||
+                        create.CheckArgumentType("SPRITECREATE", operands) != null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    vm.RESULT = create.GetIntValue(GlobalStatic.EMediator, operands);
+                    return new(0, default, "OK");
+                }
                 case "html-buffer" or "html-print" when args is [{ Kind: 2 }]:
                     if (!GlobalStatic.Process.SkipPrint) GlobalStatic.Console.PrintHtml(args[0].Text, service == "html-buffer");
                     return new(0, default, "OK");
@@ -409,8 +452,9 @@ internal sealed partial class ErbLoader
         };
     }
 
-    private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts
+    private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts, EraTW.Next.GEmuera.IHtmlTags
     {
+        public string[] SplitTags(string source) => MinorShift.Emuera.GameView.HtmlManager.HtmlTagSplit(source);
         internal uint DefaultStyle;
         private (bool Display, string Message)? settings;
         private string activeTimeout;

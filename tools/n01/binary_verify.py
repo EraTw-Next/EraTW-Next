@@ -399,7 +399,7 @@ class _Graph:
                     raw = r.data[r.pos:]
                     _need(len(raw) >= 23 and raw[4] == raw[13] == 1, 'PACK_CAPABILITY', 'frame literals')
                     number, size = unpack_from('<q', raw, 5)[0], unpack_from('<q', raw, 14)[0]
-                    shape = b.mode, result or params[-1], size
+                    shape = b.mode, (params[-1] if b.name.endswith('.html') else result or params[-1]), size
                     _need(1 <= number <= 512 and 1 <= size <= 512 and
                           (number > 2 or b.mode == 3 and number == shape[1]) and
                           self.banks.setdefault(number, shape) == shape, 'PACK_CAPABILITY', 'frame layout')

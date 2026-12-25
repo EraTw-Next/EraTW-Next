@@ -5,6 +5,11 @@ using EraTW.Next.KojoCore;
 
 namespace EraTW.Next.GEmuera;
 
+internal interface IHtmlTags
+{
+    string[]? SplitTags(string source);
+}
+
 // The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
 // A scheduler wait is outside IAtomicHost: it owns input presentation until Resume.
 internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
@@ -82,7 +87,12 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             int size = (int)args[1].Scalar;
             if (id <= 2 && (grant.Mode != 3 || id != kind)) return denied;
             long index = args[2].Scalar;
-            if (action == "split")
+            if (action == "html")
+            {
+                if (kind != 2 || session.ports is not IHtmlTags || args is not [_, _, { Kind: 2, Text: not null }])
+                    return denied;
+            }
+            else if (action == "split")
             {
                 if (args is not [_, _, { Kind: 2, Text: not null }, { Kind: 2, Text: { Length: > 0 } }]) return denied;
             }
@@ -110,6 +120,11 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                     break;
                 case "set": cells[index] = args[3]; break;
                 case "fill": Array.Fill(cells, args[4], (int)index, (int)args[3].Scalar); break;
+                case "html":
+                    var tags = ((IHtmlTags)session.ports).SplitTags(args[2].Text!);
+                    if (tags == null) return new(0, Value.I64(-1), "OK");
+                    for (int i = 0; i < Math.Min(tags.Length, size); i++) cells[i] = Value.String(tags[i]);
+                    return new(0, Value.I64(tags.Length), "OK");
                 case "split":
                     // The preceding split_count stored the full count. Only the
                     // clipped prefix is replaced; unused tail cells survive.

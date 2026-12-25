@@ -230,6 +230,7 @@ for _life, _mode in (('s', 3), ('d', 2)):
         FRAME_SERVICES[_bank + 'fill'] = ((I64, I64, I64, I64, _kind), VOID, _mode, 2)
         if _kind == TEXT:
             FRAME_SERVICES[_bank + 'split'] = ((I64, I64, TEXT, TEXT), VOID, _mode, 2)
+            FRAME_SERVICES[_bank + 'html'] = ((I64, I64, TEXT), I64, _mode, 2)
 
 _RANDOM = {'RAND', 'RANDDATA', 'RANDRANGE'}
 _VALUE_EFFECTS = {
@@ -887,7 +888,7 @@ def _compile(target, targets, grants):
         count += 1
         if native_proc and op.kind == 'return':
             count += 1 if type(op.value) is int else 2  # write + optional evaluated temporary
-        if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'force-wait', 'wait-any-key'):
+        if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'force-wait', 'wait-any-key', 'print-rect'):
             count += 1
         if (isinstance(op.value, Store) and op.value.operator != '=' and
                 op.kind in ('store', 'character-update') and op.value.dest.bank not in _FRAME):
@@ -934,7 +935,7 @@ def _compile(target, targets, grants):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k.startswith('host.') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in ('plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
+                k.startswith('host.') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in ('print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
         def emit(tag, value):
@@ -1128,6 +1129,11 @@ def _compile(target, targets, grants):
                     k == 'aa.show' and type(v) is Literal or k == 'aa.close' and op.at.line in (4982, 5872))),
                 'unapproved aa source')
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
+        elif k in FRAME_SERVICES and k.endswith('.html'):
+            _check(not unit.author and len(v) == 4 and type(v[3]) is Slot and v[3].bank == 'LOCAL',
+                   'html split count slot')
+            args = tuple(map(body.expr, v[:3]))
+            emit(5, Effect(body.frame_service(k, args, I64), args, body.local(v[3]).value, ref(i+1)))
         elif k in FRAME_SERVICES:
             _check(k.endswith(('.seed', '.fill', '.split')), 'invalid frame operation')
             args = tuple(_integer(body.expr(arg)) for arg in v)
@@ -1138,6 +1144,25 @@ def _compile(target, targets, grants):
             args = tuple(map(body.expr, v[:3]))
             _check(tuple(a.type for a in args) == (TEXT, TEXT, I64), 'split operands')
             emit(5, Effect(body.service(k, 4, args, I64), args, body.local(v[3]).value, ref(i+1)))
+        elif k == 'print-rect':
+            _check(not unit.author, 'native rect only')
+            # SkipPrint is tested before any parameter (including RNG) runs.
+            skip = _condition(body.expr(Builtin('ISSKIP', ())))
+            emit(2, Branch(((skip, ref(i+1)),), NodeRef(block, number+1)))
+            args = tuple(_integer(body.expr(x)) for x in (v if type(v) is tuple else (v,)))
+            wire = 'print-rect.' + 'i' * len(args)
+            _check(len(args) in (1, 4) and all(a.type == I64 for a in args), 'rectangle signature')
+            emit(5, Effect(body.service(wire, 6, args), args, 0, ref(i+1)))
+        elif k == 'sprite-create':
+            # The engine may return before reading the graphics ID or crop.
+            # Only literal or fixed, already range-checked local cells can move.
+            _check(not unit.author and len(v) in (2, 6) and all(type(a) is int or (
+                type(a) is Slot and a.bank in ('LOCAL', 'ARG', 'frame.s.i', 'frame.d.i')
+                and all(type(index) is int for index in a.indices)) for a in v[1:]), 'sprite lazy operands')
+            args = tuple(map(body.expr, v))
+            _check(tuple(a.type for a in args) == (TEXT,) + (I64,) * (len(args)-1), 'sprite signature')
+            wire = 'sprite-create.s' + 'i' * (len(args)-1)
+            emit(5, Effect(body.service(wire, 6, args), args, 0, ref(i+1)))
         elif k == 'host.play_sound':
             _check(unit.source_name == 'BADAPPLE' and op.at.line == 141 and
                    v == Literal('bad-apple-audio.MP3'), 'unapproved title sound')

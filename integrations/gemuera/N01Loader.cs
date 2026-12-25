@@ -192,8 +192,9 @@ namespace MinorShift.Emuera.GameProc
                 throw new Host.PackageException("PACK_ROUTE", "unbound title");
             // The package can request, but never define, these audited ERH layouts.
             // Use the same native factories and reset/save ownership as DeclareShared.
-            var required = package.Grants.Where(b => b.Mode == 1 && b.Permission == 1)
-                .Select(package.Name).ToHashSet(StringComparer.Ordinal);
+            var required = package.Grants.Where(b => b is { Mode: 1, Permission: 1 } or { Mode: 3, Permission: 2 })
+                .Select(package.Name).Select(name => name.StartsWith("write.", StringComparison.Ordinal) ? name[6..] : name)
+                .ToHashSet(StringComparer.Ordinal);
             void Declare(string name, int size, bool text, bool character, bool save)
             {
                 if (!required.Contains(name)) return;
@@ -219,6 +220,8 @@ namespace MinorShift.Emuera.GameProc
             Declare("Activity_Type", 300, false, false, true);
             Declare("CHILDNAME", 101, true, true, true);
             Declare("CHECK_PHOTO", 7, true, false, false);
+            foreach (var (name, layout) in Host.CompatDispatch.GameState)
+                Declare(name, layout.Size, layout.Text, layout.Character, layout.Save);
             // The engine runs SYSTEM_TITLE before the owner mailbox exists. Park it
             // until NextStartKojo binds the actual route; never expose this fence.
             labelDic = dictionary;
