@@ -5,6 +5,11 @@ using EraTW.Next.KojoCore;
 
 namespace EraTW.Next.GEmuera;
 
+internal interface IPinnedEffect : IAtomicHost
+{
+    bool Allows(DataRef source);
+}
+
 internal interface IHtmlTags
 {
     string[]? SplitTags(string source);
@@ -378,7 +383,9 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         {
             long before = nativeRequest();
             RouteCounters.RecordParameterPreparation();
-            result = service.Endpoint.Invoke(capability, args, invocationId);
+            result = service.Endpoint is IPinnedEffect pin && !pin.Allows(execution.EffectSource(capability))
+                ? new(1, default, "CAPABILITY_DENIED")
+                : service.Endpoint.Invoke(capability, args, invocationId);
             if (nativeRequest() != before || result.State > 2 || result.Code is "WAIT" or "INPUT")
                 result = new(2, default, Violation);
         }

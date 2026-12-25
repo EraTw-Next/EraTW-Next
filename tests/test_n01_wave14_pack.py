@@ -899,3 +899,145 @@ class Stage6Wave3Tests(unittest.TestCase):
         for name in ('fill.0.MASTERNAME', 'fill.0.CFLAG', 'fill.0.BATHROBE_SWITCH', 'fill.3.RESULT', 'fill.0.Invented'):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
                 native_policy([name])
+
+
+class Stage7Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage4Wave2Tests.source
+
+    def test_bit_order_and_late_fault(self):
+        program, grants, _ = self.source(b'SETBIT FLAG:TARGET, 63, LOCAL, 64')
+        node = program.node(1)
+        steps = []
+        while node.tag == 5 and node.sources[0].line == 2:
+            effect = node.value
+            steps.append(grants[effect.capability-1].name if effect.capability else effect.args[0])
+            node = program.node(effect.next.node)
+        self.assertEqual([s if isinstance(s, str) else s.tag for s in steps],
+                         [6, 'write.FLAG', 'frame.s.i.get', 5, 6, 6, 'write.FLAG', 1, 6, 6, 'write.FLAG'])
+        self.assertEqual((steps[0].value, steps[0].args[1].value), (18, -(1 << 63)))
+        self.assertEqual(steps[7].value, 64)
+        for shift in (steps[4], steps[8]):
+            check, pos = shift.args
+            self.assertEqual((shift.value, check.tag, grants[check.value-1].name, check.args[1]),
+                             (21, 7, 'GETBIT', pos))
+
+    def test_static_bits_are_effects_and_getbit_writes_result(self):
+        program, grants, effects = self.source(b'#DIM BitBank, 4\nCLEARBIT BitBank:LOCAL, 0\n'
+                                               b'INVERTBIT LOCAL, 1, 1\nGETBIT LOCAL, 1')
+        self.assertEqual(sum(b.name == 'frame.s.i.set' for b, _ in effects), 3)
+        self.assertEqual(sum(b.name == 'frame.s.i.get' and e.args[0].value == 1 for b, e in effects), 5)
+        ops = [n.value.args[0] for n in program.nodes if n.tag == 5 and not n.value.capability
+               and n.value.args[0].tag == 6]
+        self.assertEqual([v.value for v in ops], [17, 19, 19])
+        self.assertEqual(ops[0].args[1].value, 20)
+        result = next(e for b, e in effects if b.name == 'write.RESULT')
+        self.assertTrue(any(n.tag == 5 and n.value.args[-1].tag == 7 and
+                            grants[n.value.args[-1].value-1].name == 'GETBIT' for n in program.nodes))
+        self.assertEqual(result.args[0].value, 0)
+
+    def test_method_bit_write_is_not_pure(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                          methods=('markonce',), builtins=BUILTINS)
+        symbols.header('DIM.ERH', b'#DIM DOUBLE_MESSAGE_BLOCKED, 300\n')
+        unit, = lower(b'@MarkOnce\n#FUNCTION\nSETBIT DOUBLE_MESSAGE_BLOCKED:TARGET, 1\nRETURNF 1\n',
+                      author=False, aliases={}, symbols=symbols)
+        program, grants, effects = self.compile_frame(unit)
+        self.assertEqual(program.node(1).entry.flags, 1)
+        self.assertEqual([b.name for b, _ in effects], ['write.DOUBLE_MESSAGE_BLOCKED'])
+        self.assertIn('DOUBLE_MESSAGE_BLOCKED', {b.name for b in grants})
+
+    def test_weather_and_counter_are_read_only(self):
+        from tools.n01.binary_pack import native_policy
+
+        grants, _ = native_policy(['IS_RAINY_SEASON2', 'MASTER_COUNTER_RECORD'])
+        self.assertEqual([(g.parameters, g.result, g.permission) for g in grants], [((1,), 1, 1), ((1, 1), 1, 1)])
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['write.IS_RAINY_SEASON2'])
+
+    def test_tr_db_exact_source_and_all_predecessors(self):
+        from tools.n01.binary_pack import read_requirements
+        from tools.n01.compiler import TR_INIT_PATH, lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        raw = (Path('eraTW4.981-261127-SHISHASOSEI-ref') / TR_INIT_PATH).read_bytes()
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+        unit, = lower(raw, author=False, aliases={}, symbols=symbols, source_path=TR_INIT_PATH)
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.params, ())
+        self.assertEqual([o.at.line for o in unit.ops if o.kind == 'call'], list(range(50, 61)))
+        self.assertEqual([(o.at.line, o.kind, o.value) for o in unit.ops if o.kind.startswith('host.tr_')],
+                         [(61, 'host.tr_connect', None), (62, 'host.tr_csv', None), (63, 'host.tr_taste', None)])
+        grants = [g for g in read_requirements([(1, unit)]) if g.name.startswith('host.tr_')]
+        self.assertEqual([(g.mode, g.scope, g.parameters, g.result) for g in grants], [(4, 1, (), 0)] * 3)
+        for source, path in ((raw, 'ERB/TITLE.ERB'), (raw.replace(b'TR_DB', b'OTHER_DB'), TR_INIT_PATH)):
+            rejected, = lower(source, author=False, aliases={}, symbols=symbols, source_path=path)
+            self.assertTrue(rejected.issues)
+
+    def test_static_unique_counts_failed_declarations_and_propagates(self):
+        from hashlib import sha256
+        from tools.n01.batch import Source
+        from tools.n01.binary_pack import full_layout
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_candidate import FullInventory
+        from tools.n01.symbols import Symbols
+
+        symbols = Symbols(native=True, game=True, engine_ordered=True, macro_names=set())
+        units, scopes = [], {}
+        for i, raw in enumerate((b'@SYSTEM_TITLE\nCALL OuterLeaf\nRETURN\n',
+                                 b'@OuterLeaf\nCALL InnerLeaf\nRETURN\n', b'@InnerLeaf\nRETURN\n')):
+            src = Source(f'ERB/Static{i}.ERB', sha256(raw).hexdigest(), 'utf-8')
+            unit, = lower(raw, author=False, aliases={}, symbols=symbols)
+            self.assertFalse(unit.issues, unit.issues)
+            units.append((src, unit, None))
+            scopes[src.path, 1] = ('public', 0xffffffff) if not i else (i, 'owner', (str(i),))
+        inventory = FullInventory(tuple(s for s, _, _ in units), units, [], {}, {}, {}, {}, {}, True,
+                                  symbols=symbols, scopes=scopes)
+        self.assertTrue(full_layout(inventory, {'op': {}})[1]['titleBound'])
+        failed = replace(inventory, units=units[:-1] + [(src, unit, 'blocked declaration')], blocked=[])
+        metrics = full_layout(failed, {'op': {}})[1]
+        self.assertFalse(metrics['titleBound'])
+        self.assertIn('blocked dependency: innerleaf', metrics['unitFailures'])
+        other = replace(src, path='ERB/Conflict.ERB')
+        scopes[other.path, 1] = (3, 'owner', ('3',))
+        conflict = replace(inventory, manifest=inventory.manifest + (other,),
+                           units=units + [(other, unit, 'conflict')], blocked=[])
+        metrics = full_layout(conflict, {'op': {}})[1]
+        self.assertFalse(metrics['titleBound'])
+        self.assertIn('blocked dependency: outerleaf', metrics['titleFailure'])
+        self.assertIn('SPEC_CONFLICT: ambiguous or foreign static target innerleaf', metrics['unitFailures'])
+
+    def test_fairy_edges_require_direct_call_digest_and_signature(self):
+        from tools.n01 import kojo_common as common, kojo_fairies as fair
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.kojo_candidate import _explicit_shared_edges
+        from tools.n01.terms import Method, Parameter, Slot
+
+        def row(actor, name, digest, kind='auxiliary'):
+            return dict(name=name, actor=actor, path=fair.DIR[actor] + name + '.ERB', author=fair.AUTHOR,
+                        status='added', conflict=False, raw_hash=digest, kind=kind)
+
+        rows = [row(5, common._TF, common._HELPER)] + [row(i, f'm_kojo_k{i}_1', d, 'resolver')
+                                                        for i, d in common._REGISTERS.items()]
+        at = Span(1, 0, 1)
+        units = []
+        for name, (digest, params) in common._FAIRY_METHODS.items():
+            rows.append(row(5, name, digest))
+            helper = Unit(name, at, (Op('return-method', 1, at),), (), method=at, returns='int',
+                          params=tuple(Parameter(Slot(p, (0,)), 0) for p in params))
+            units.append((fair.BOOKS[5], helper))
+            for actor in (6, 7):
+                call = Method(name, (actor,) if len(params) == 1 else (actor, 51))
+                units.append((fair.BOOKS[actor], Unit('caller', at, (Op('foreground', call, at),), ())))
+        edges = _explicit_shared_edges(rows, units)
+        self.assertEqual({(book[0], name) for (book, name), owner in edges.items() if owner == fair.BOOKS[5]},
+                         {(i, n) for i in (6, 7) for n in ('tf_player_name', 'tf_text_color', 'tfdp_taste')})
+        units.pop()
+        self.assertNotIn((fair.BOOKS[7], 'tfdp_taste'), _explicit_shared_edges(rows, units))
+        units[3] = (fair.BOOKS[5], replace(helper, params=()))
+        rows[-2]['raw_hash'] = '0' * 64
+        self.assertEqual({name for _, name in _explicit_shared_edges(rows, units)}, {common._TF})

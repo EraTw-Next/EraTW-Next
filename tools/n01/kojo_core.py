@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Iterable, NamedTuple
 
-from .compiler import CaseTest, Inclusive, Op, PrivateText, Span, Unit, _returns_on_all_branches
+from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_INIT, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
@@ -151,6 +151,13 @@ _BINARY = {'+': 1, '-': 2, '*': 3, '/': 4, '%': 5, '==': 6, '!=': 7, '<': 8,
            '^': 19, '<<': 21, '>>': 22}
 _UNARY = {'!': 14, '-': 15, '~': 20}
 _FRAME = {'ARG', 'ARGS', 'LOCAL', 'LOCALS'}
+_BIT_WRITES = {'setbit': '|', 'clearbit': '&', 'invertbit': '^'}
+
+
+def checked_bit(bit):
+    return type(bit) is int and 0 <= bit <= 63
+
+
 _RETURNS = {'return', 'return-method', 'return-text-method', 'fallthrough'}
 _VOID = CoreExpr(0, None, (), VOID)
 _ZERO = CoreExpr(1, 0, (), I64)
@@ -621,6 +628,10 @@ class _Body:
             old = (self.frame_read(dest.bank, axes, kind) if dest.bank.startswith('frame.') else
                    CoreExpr(4, self.host('read', dest.bank, axes, kind), axes, kind))
             rhs = _operator(operator[:-1], (old, rhs))
+        return self.host_store(dest, axes, rhs, next_ref)
+
+    def host_store(self, dest, axes, rhs, next_ref):
+        kind = TEXT if is_text(dest) else I64
         _check(not self.pure and rhs.type == kind, 'impure or unsupported host assignment')
         args = (*axes, rhs)
         if dest.bank.startswith('frame.'):
@@ -905,6 +916,10 @@ def _compile(target, targets, grants):
                 continue
         numbers[i] = count + 1
         count += 1
+        if op.kind in _BIT_WRITES:
+            _check(isinstance(op.value, BitWrite) and op.value.bits and isinstance(op.value.dest, Slot)
+                   and not is_text(op.value.dest) and not body.pure, 'invalid bit write')
+            count += sum(2 if checked_bit(bit) else 4 for bit in op.value.bits) - 1
         if native_proc and op.kind == 'return':
             count += 1 if type(op.value) is int else 2  # write + optional evaluated temporary
         if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'form-jump', 'force-wait', 'wait-any-key', 'print-rect'):
@@ -954,7 +969,7 @@ def _compile(target, targets, grants):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k.startswith(('host.', 'fill.')) or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
+                k in _BIT_WRITES or k.startswith(('host.', 'fill.')) or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
@@ -1016,6 +1031,27 @@ def _compile(target, targets, grants):
             _check(isinstance(v, TextStore) and is_text(v.dest) and (v.dest.bank in _FRAME or
                    v.dest.bank.startswith('frame.') and all(type(i) is int for i in v.dest.indices)), 'live text append')
             emit(5, body.store(TextStore(v.dest, Expr('+', (v.dest, v.value))), ref(i+1)))
+        elif k in _BIT_WRITES:
+            for j, bit in enumerate(v.bits, 1):
+                # BIT_ARG checks the position before even evaluating the read axes.
+                # GETBIT(-1, x) supplies a checked one; v1 shifts alone mask x.
+                if checked_bit(bit):
+                    mask = body.expr(-(1 << 63) if bit == 63 else 1 << bit)
+                else:
+                    pos = capture(_integer(body.expr(bit)))
+                    args = (body.expr(-1), pos)
+                    one = CoreExpr(7, body.host('pure', 'GETBIT', args, I64), args, I64)
+                    mask = capture(_operator('<<', (one, pos)))
+                if k == 'clearbit':
+                    mask = _operator('~', (mask,))
+                # GetIntValue and SetValue resolve the destination separately.
+                # Commit each write before sampling the next position.
+                rhs = capture(_operator(_BIT_WRITES[k], (body.expr(v.dest), mask)))
+                after = ref(i+1) if j == len(v.bits) else NodeRef(block, len(nodes)+2)
+                if v.dest.bank in _FRAME:
+                    emit(5, Effect(0, (rhs,), body.local(v.dest).value, after))
+                else:
+                    emit(5, body.host_store(v.dest, body.axes(v.dest), rhs, after))
         elif k in ('store', 'string-store', 'text-store', 'character-update'):
             emit(5, body.store(v, ref(i+1), capture=capture, single_cell=k == 'character-update'))
         elif k in _RETURNS:
@@ -1261,6 +1297,10 @@ def _compile(target, targets, grants):
                 args = (*args, _integer(body.expr(v[2])))
                 _check(args[2].type == I64, 'regex flag')
             emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
+        elif k.startswith('host.tr_'):
+            _check(not unit.author and not unit.method and not unit.params and unit.source_name == 'QOL_DB_INIT'
+                   and v is None and op.at.line in TR_INIT and TR_INIT[op.at.line][2] == k, 'invalid TR_DB site')
+            emit(5, Effect(body.service(k, 4, ()), (), 0, ref(i+1)))
         elif k.startswith('host.') or k in ('foreground', 'background', 'font-style', 'redraw', 'clear-lines', 'get-time'):
             _check(k not in _VALUE_EFFECTS, 'result-bearing service requires a typed operand')
             _check(k != 'host.clear_memory' or v is None, 'unexpected clear_memory payload')

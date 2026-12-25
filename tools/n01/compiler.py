@@ -59,6 +59,13 @@ SYSTEM_BEGIN_CALLERS = frozenset({
 })
 
 
+TR_INIT_PATH = 'ERB/魔改内容/qol/qol_db.ERB'
+TR_INIT_DIGEST = '432deae7307d0f8ef1055d010cef3e6bc2cf6a72bf4453dae0d3ccbeeb073e7d'
+TR_INIT = {
+    61: ('SQL_CONNECT', '"TR_DB"', 'host.tr_connect'),
+    62: ('SQL_IMPORT_MAP_XML', '"TR_DB", "CSV_MAP", "plugins/tw_csv_chs.xml"', 'host.tr_csv'),
+    63: ('SQL_IMPORT_MAP_XML', '"TR_DB", "TASTE_MAP", "plugins/tw_taste_chs.xml"', 'host.tr_taste'),
+}
 _TR_FILES = frozenset({
     '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a',  # CSV
     'bed83f5c3ef4c4f53ea6122bfed473c8b963830bf52e0d59f285a51739fc4285',  # OBJ
@@ -484,6 +491,9 @@ def _bit_position(text: str, symbols: Symbols, *, write=False) -> Operand:
         if isinstance(value, Slot) and stable_index(value) and not is_text(value):
             return value
         live = write and symbols.engine_ordered
+        # E checks BIT_ARG positions at execution, after all preceding writes.
+        if symbols.game and symbols.engine_ordered and not is_text(value) and (write or type(value) is not int):
+            return value
         if live and type(value) is Draw and value.modulo is None and 1 <= value.bound <= 64:
             return value
         if (type(value) is Expr and value.op in BIT_OFFSET and (live or value.op == '%')
@@ -3456,7 +3466,7 @@ class SoundSymbols(Symbols):
 
 
 def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
-          symbols: Symbols | None = None) -> tuple[Unit, ...]:
+          symbols: Symbols | None = None, source_path: str = '') -> tuple[Unit, ...]:
     """Unlinked units. Spans address original bytes, not Unicode offsets."""
     offset = len(BOM_UTF8) if raw.startswith(BOM_UTF8) else 0
     try:
@@ -5432,6 +5442,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 op = Op('string-store', TextStore(dest, value), at)
             else:
                 op = Op('store', Store(dest, value), at)
+        elif (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases
+              and source_path == TR_INIT_PATH and source_name == 'QOL_DB_INIT' and not method and not params
+              and at.line in TR_INIT and (key, arg) == TR_INIT[at.line][:2]
+              and sha256(raw).hexdigest() == TR_INIT_DIGEST):
+            if _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):
+                raise Unsupported('builtin-shadow')
+            op = Op(TR_INIT[at.line][2], None, at)
         elif symbols.native and key in ('GETBIT', 'GETCOLOR'):
             # METHOD_Instruction evaluates the projected method, then writes RESULT:0.
             if (not symbols.headers_known or key not in symbols.builtins
@@ -5452,7 +5469,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op(INTEGER_ACTIONS[key][0], _output_integers(arg, symbols, False), at)
         elif key in ('SETBIT', 'CLEARBIT', 'INVERTBIT'):
             target, *fields = arguments(',' + arg)
-            dest = _write_slot(target, symbols)
+            dest = _write_slot(target, symbols, update='=' if symbols.game and symbols.engine_ordered else None)
             if not fields:
                 raise Unsupported('bit-position')
             # Read and write the destination for EACH bit, in order, even for duplicates.

@@ -230,6 +230,8 @@ internal sealed class CompatDispatch
         ["ATMOSPHERIC_INSTABILITY"] = (1, false, false, true),
         ["IS_LINER_RAINBAND"] = (2, false, false, true),
         ["IS_RAINY_SEASON1"] = (2, false, false, true),
+        ["IS_RAINY_SEASON2"] = (1, false, false, true),
+        ["MASTER_COUNTER_RECORD"] = (2, false, true, true),
         ["TIME_ENTER_TERRITORY_COLD_LOW"] = (3, false, false, true),
         ["TIME_PASSAGE_TERRITORY_COLD_LOW"] = (3, false, false, true),
         ["TIME_ENTER_TERRITORY_TYPHOON"] = (3, false, false, true),
@@ -565,7 +567,8 @@ internal sealed class CompatDispatch
         if (name.StartsWith("gfx.", StringComparison.Ordinal))
             return b is { Mode: 6, Permission: 4 } && sig.Result == 0 && GraphicsMethod(name, sig.Parameters.AsSpan()) != null;
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
-            return (b.Mode, name) is (4, "get-time" or "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
+            return (b.Mode, name) is (4, "host.tr_connect" or "host.tr_csv" or "host.tr_taste")
+                or (4, "get-time" or "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
                 or (6, "text-bgc-off" or "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus"
                     or "add-bold" or "add-italic" or "force-wait" or "wait-any-key");
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))

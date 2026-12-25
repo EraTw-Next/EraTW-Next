@@ -337,6 +337,42 @@ internal sealed partial class ErbLoader
         finally { copy?.Out(); }
     }
 
+    private sealed class BinaryTranslation(string name) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source)
+        {
+            // Check the actual effect's kind-7 record against host pins, not an IR argument.
+            if (reader.Kind(source.Block) != 7) return false;
+            using var page = reader.Acquire(source.Block);
+            var data = page.Record(source.Record);
+            (uint line, ulong start, ulong stop) = name switch
+            {
+                "host.tr_connect" => (61u, 3014ul, 3033ul),
+                "host.tr_csv" => (62u, 3035ul, 3098ul),
+                "host.tr_taste" => (63u, 3100ul, 3167ul),
+                _ => throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED")
+            };
+            static uint U(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b);
+            static ulong L(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b);
+            if (data.Length != 64 || U(data[36..]) != line || U(data[40..]) != line || U(data[44..]) != 1 ||
+                L(data[48..]) != start || L(data[56..]) != stop || Convert.ToHexString(data[4..36]) !=
+                "432DEAE7307D0F8EF1055D010CEF3E6BC2CF6A72BF4453DAE0D3CCBEEB073E7D") return false;
+            uint symbol = U(data);
+            foreach (uint id in reader.Catalog)
+            {
+                if (reader.Kind(id) != 5) continue;
+                using var symbols = reader.Acquire(id);
+                if (symbol > symbols.Count) { symbol -= (uint)symbols.Count; continue; }
+                var row = symbols.Record(symbol);
+                return U(row) == U(data) && row[4] == 7 && row[9..].SequenceEqual("ERB/魔改内容/qol/qol_db.ERB"u8);
+            }
+            return false;
+        }
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            => new BinaryEffect(name).Invoke(id, args, invocation);
+    }
+
     private sealed class BinaryEffect(string service) : EraTW.Next.KojoCore.IAtomicHost
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
@@ -405,6 +441,37 @@ internal sealed partial class ErbLoader
                 case "redraw" when args is [{ Kind: 1 }]:
                     GlobalStatic.EMediator.Console.SetRedraw(args[0].Scalar);
                     return new(0, default, "OK");
+                case "host.tr_connect" or "host.tr_csv" or "host.tr_taste" when args.IsEmpty:
+                {
+                    // Use E's own SQL_CONNECT default (:memory:, replaceExisting=false)
+                    // and XML importer. No connection, SQL, filename or table from IR.
+                    string method = "SQL_CONNECT";
+                    IOperandTerm[] operands = [new SingleTerm("TR_DB")];
+                    try
+                    {
+                        if (service != "host.tr_connect")
+                        {
+                            bool csv = service == "host.tr_csv";
+                            string file = System.IO.Path.GetFullPath(System.IO.Path.Combine(Program.WorkingDir,
+                                "plugins", csv ? "tw_csv_chs.xml" : "tw_taste_chs.xml"));
+                            string digest = csv ? "0A31D36E3D43DB83E77B3D7446E167D884A6F878D02C80391A7B6658A4AB721D"
+                                : "31D53C64B9FFB65A382383F9262ABA798BF4DAA17F382AED0A88D675992EEF54";
+                            using var stream = System.IO.File.OpenRead(file);
+                            if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)) != digest)
+                                return new(1, default, "CAPABILITY_DENIED");
+                            method = "SQL_IMPORT_MAP_XML";
+                            operands = [operands[0], new SingleTerm(csv ? "CSV_MAP" : "TASTE_MAP"), new SingleTerm(file)];
+                        }
+                        if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                                .TryGetValue(method, out var sql) || sql.ReturnType != EraType.Integer ||
+                            sql.CheckArgumentType(method, operands) != null)
+                            return new(1, default, "CAPABILITY_DENIED");
+                        vm.RESULT = sql.GetIntValue(GlobalStatic.EMediator, operands);
+                        return new(0, default, "OK");
+                    }
+                    catch (Exception e) when (e is CodeEE or System.IO.IOException or UnauthorizedAccessException or ArgumentException)
+                    { return new(2, default, "HOST_FAULT"); }
+                }
                 case "host.call_missing" when args.IsEmpty:
                     return new(2, default, "CALLFORM_TARGET_MISSING");
                 case "host.regex" when args is [{ Kind: 2 }, { Kind: 2 }, { Kind: 1 }]:

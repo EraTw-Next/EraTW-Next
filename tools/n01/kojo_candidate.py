@@ -1043,6 +1043,14 @@ class KojoSession(Session):
                 unchanged[name] = {c.name for op in unit.ops for c in calls(op.value)}
                 if color_only:
                     self.old_color_helpers.add(name)
+        if shared:
+            proofs = _explicit_shared_edges(rows, ((kc._book(index.get(key)), unit)
+                                                   for key, unit in incoming.items()))
+            for consumer, name in proofs:
+                if name in kojo_common._FAIRY_METHODS and consumer in shared and name in index:
+                    shared[consumer, name] = index[name]
+            fair_grants = fair_grants - kojo_common._FAIRY_METHODS.keys()
+
         def owns(row, deps, needs):
             visible = kc.book_dependencies(deps, unchanged, changed)
             visible = fair.local_edges(row, deps, visible, fair_grants)
@@ -1555,8 +1563,9 @@ def _candidate_name_unique(row, rows):
     return all(route is not None for route in routes) and len(set(routes)) == len(routes)
 
 
-def _explicit_shared_edges(rows):
-    """Materialize only the existing kojo_common.share proof as scope-level edges."""
+def _explicit_shared_edges(rows, scoped_units=()):
+    """Pin the three books, then require typed evidence for each extra helper."""
+    from .terms import Method, is_text
     names = Counter(row.get('name', '').casefold() for row in rows)
     helper = next((row for row in rows if row.get('name', '').casefold() == kojo_common._TF), None)
     if (not helper or names[kojo_common._TF] != 1 or helper.get('kind') != 'auxiliary'
@@ -1576,7 +1585,37 @@ def _explicit_shared_edges(rows):
         books[actor] = kc._book(matches[0])
     if books[5] != kc._book(helper):
         return {}
-    return {(books[actor], kojo_common._TF): books[5] for actor in (6, 7)}
+    edges = {(books[actor], kojo_common._TF): books[5] for actor in (6, 7)}
+    if books != fair.BOOKS:
+        return edges
+    providers, consumers = defaultdict(list), defaultdict(set)
+    for book, unit in scoped_units:
+        if unit.name in kojo_common._FAIRY_METHODS:
+            providers[unit.name].append((book, unit))
+        if book not in (books[6], books[7]) or unit.issues:
+            continue
+        for op in unit.ops:
+            for call in calls(op.value):
+                if (type(call) is Method and call.name in kojo_common._FAIRY_METHODS
+                        and len(call.args) == len(kojo_common._FAIRY_METHODS[call.name][1])
+                        and all(a is not None and not is_text(a) for a in call.args)):
+                    consumers[call.name].add(book)
+    for name, (digest_, params) in kojo_common._FAIRY_METHODS.items():
+        if names[name] != 1 or len(providers[name]) != 1:
+            continue
+        row = next(r for r in rows if r['name'].casefold() == name)
+        book, unit = providers[name][0]
+        if (row.get('kind') != 'auxiliary' or row.get('status') != 'added' or row.get('conflict')
+                or row.get('raw_hash') != digest_ or kc._book(row) != books[5] or book != books[5]
+                or unit.issues or not unit.method or unit.returns != 'int' or unit.empty_candidate
+                or tuple(p.dest.bank for p in unit.params) != params
+                or any(p.default is None or is_text(p.dest) for p in unit.params)
+                or not any(op.kind == 'return-method' and op.value is not None for op in unit.ops)
+                or any(op.kind in ('placeholder', 'fallthrough') for op in unit.ops)):
+            continue
+        for consumer in consumers[name]:
+            edges[consumer, name] = book
+    return edges
 
 
 def _build_w3_metadata(build, rows, previous, shared, provenance=None):
@@ -1623,12 +1662,13 @@ def _build_w3_metadata(build, rows, previous, shared, provenance=None):
             if scope == ('public', PUBLIC_ACTOR):
                 public_actor_nos[path, slot] = PUBLIC_ACTOR
     shared_edges = {}
-    for consumer, owner in shared.items():
+    for key, owner in shared.items():
+        consumer, name = key if len(key) == 2 else (key, kojo_common._TF)
         owner_book = logical_book(owner)
         consumer_row = next((row for row in records if kc._book(row) == consumer), None)
         consumer_book = logical_book(consumer_row) if consumer_row else consumer
-        if consumer_book and owner_book:
-            shared_edges[(consumer_book, kojo_common._TF)] = owner_book
+        if consumer_book and owner_book and owner['name'].casefold() == name:
+            shared_edges[(consumer_book, name)] = owner_book
     return scopes, public_actor_nos, shared_edges
 
 
@@ -1693,7 +1733,6 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     scopes, public_actor_nos = {}, {}
     shared_rows = [dict(f, status='added', book_type=book.category)
                    for book in books if book.active for f in book.functions]
-    shared_edges = _explicit_shared_edges(shared_rows)
     for book in books:
         for f in book.functions:
             loc = f['path'], f['line']
@@ -1756,7 +1795,8 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             if sha256(data).hexdigest() != src.digest:
                 raise ValueError('WRITE_CONFLICT: ' + src.path)
             try:
-                groups[src.path] = lower(data, author=src.kind == 'story', aliases=dict(profile.aliases), symbols=symbols)
+                groups[src.path] = lower(data, author=src.kind == 'story', aliases=dict(profile.aliases), symbols=symbols,
+                                         source_path=src.path)
             except (ValueError, RecursionError) as exc:
                 blocked.append((src.path, 1, str(exc)))
                 groups[src.path] = ()
@@ -1864,6 +1904,8 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         from .pack import _ordered_winners
         winners = {key: (path, build.files[path][slot].header.line)
                    for key, (path, slot) in _ordered_winners(build).items()}
+    shared_edges = _explicit_shared_edges(shared_rows, (
+        (scopes.get((src.path, unit.header.line)), unit) for src, unit, _ in units))
     return FullInventory(
         manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys,
         gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,

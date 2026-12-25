@@ -33,6 +33,13 @@ public sealed class Execution : IKojoExecution
             "CAPABILITY_DENIED");
         return (Current.Entry, Current.Activation);
     }
+    public DataRef EffectSource(uint capability)
+    {
+        FrameOwner(capability);
+        var sources = program.Nodes[Current.Cursor].Sources;
+        Require(!sources.IsDefault && sources.Length == 1, "CAPABILITY_DENIED");
+        return sources[0];
+    }
     public PendingWait? Waiting { get; private set; }
     // A render tick may inspect this edge but cannot consume or restart the wait.
     public NodeRef RefreshTarget => Waiting == null ? default : ((Interact)program.Nodes[Current.Cursor]).Refresh;

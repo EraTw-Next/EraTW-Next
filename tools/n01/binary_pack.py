@@ -12,8 +12,8 @@ import zlib
 
 from dataclasses import dataclass, fields, is_dataclass, replace
 
-from .compiler import Span
-from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, button_layout, button_wire, lower_units
+from .compiler import BitWrite, Span
+from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, button_layout, button_wire, checked_bit, lower_units
 from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, Draw, Expr, Format, Literal, PaddedInteger, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
@@ -240,6 +240,8 @@ _GAME_READ_ONLY = {
     'ATMOSPHERIC_INSTABILITY': ('int', 1, True, False),
     'IS_LINER_RAINBAND': ('int', 2, True, False),
     'IS_RAINY_SEASON1': ('int', 2, True, False),
+    'IS_RAINY_SEASON2': ('int', 1, True, False),
+    'MASTER_COUNTER_RECORD': ('int', 2, True, True),
     'TIME_ENTER_TERRITORY_COLD_LOW': ('int', 3, True, False),
     'TIME_PASSAGE_TERRITORY_COLD_LOW': ('int', 3, True, False),
     'TIME_ENTER_TERRITORY_TYPHOON': ('int', 3, True, False),
@@ -333,6 +335,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
             'host.gcreated': ((1,), 1, 4), 'text-bgc-on': ((1, 1), 0, 6), 'text-bgc-off': ((), 0, 6),
             'host.throw': ((2,), 0, 4),
+            **dict.fromkeys(('host.tr_connect', 'host.tr_csv', 'host.tr_taste'), ((), 0, 4)),
             'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
@@ -371,8 +374,10 @@ def read_requirements(ordered):
             buffered_buttons.update(button_wire(op) for op in buffered.values())
             adjacent_buttons.update(button_wire(op) for group in adjacent.values() for op in group)
         for op in unit.ops:
-            if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank in _WRITABLE:
+            if isinstance(op.value, (Store, TextStore, BitWrite)) and op.value.dest.bank in _WRITABLE:
                 extra.add('write.' + op.value.dest.bank)
+            if isinstance(op.value, BitWrite) and not all(map(checked_bit, op.value.bits)):
+                extra.add('GETBIT')
             if (isinstance(op.value, SplitText) and (canonical_key(op.value.dest) in private
                                                      or op.value.dest == 'LOCALS' and unit.locals_size)):
                 used.update(('SPLIT_ITEM', 'host.split_count'))
@@ -402,7 +407,7 @@ def read_requirements(ordered):
                 extra.add('write.' + op.value.counter.bank)
             if isinstance(op.value, Counted) and op.value.counter.bank + '.set' in FRAME_SERVICES:
                 extra.add(op.value.counter.bank + '.set')
-            if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank + '.set' in FRAME_SERVICES:
+            if isinstance(op.value, (Store, TextStore, BitWrite)) and op.value.dest.bank + '.set' in FRAME_SERVICES:
                 extra.add(op.value.dest.bank + '.set')
             if not unit.author and op.kind == 'print-rect':
                 extra.add('ISSKIP')
@@ -1950,10 +1955,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     from .kojo_core import _bindings, _Target, _compile, link_purity, I64, TEXT, VOID
     from .terms import Method, calls, is_text
     from .pack import _anchor_projected_spans
-    from .compiler import EVENTS
+    from .compiler import EVENTS, SYSTEM, SYSTEM_NUMBER
     # Include failed declarations. A blocked target is a dependency, not an
     # absent optional TRY, and must not be replaced by another author's body.
     names, books = Counter(), {}
+    declarations = {}
     scoped = defaultdict(list)
     winners = inventory.ordered_winners or {}
     scope_by_loc = getattr(inventory, 'scopes', None)
@@ -1976,6 +1982,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if scope == ('public', PUBLIC):
             public_blocks[u.name].append(block)
         names[u.name] += 1
+        declarations[u.name] = block  # Consult only when the pre-filter count is one.
         if (scope_by_loc is not None or u.name not in winners or winners[u.name] == loc):
             scoped[scope, u.name].append(block)
         if loc in inventory.events:
@@ -2069,6 +2076,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             provider = shared_edges.get((caller_scope, name))
                             if provider is not None:
                                 candidates = scoped.get((provider, name), ())
+                        # Never let a projected FORM arm, event route or missing
+                        # fairy proof acquire authority from a surviving body.
+                        if (not candidates and inventory.linked and names[name] == 1 and not t.unit.author
+                                and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
+                                and name not in ('tf_player_name', 'tf_text_color', 'tfdp_taste')
+                                and declarations[name] not in event_routes and op.routes is None
+                                and op.kind != 'form-jump' and not any(
+                                    raw.routes is not None and raw.at == op.at for raw in inventory.units[t.block-1][1].ops)):
+                            candidates = (declarations[name],)
                     elif not candidates and (names[name] == 1 or name in winners):
                         candidates = scoped.get((None, name), ())
                     if len(candidates) != 1 or name in EVENTS:

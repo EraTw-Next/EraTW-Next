@@ -2113,6 +2113,13 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                     targets = list(_w3_target_locations(
                         call.name, loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
                         shared_edges=shared_edges, ordered_winners=ordered_winners))
+                    # Only a static operand, never route_location or the FORM candidate set.
+                    if (not targets and scopes is not None and loc in scopes and package and not package.opaque
+                            and package.labels[call.name] == 1 and len(names.get(call.name, ())) == 1
+                            and call.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(call.name)
+                            and call.name not in ('tf_player_name', 'tf_text_color', 'tfdp_taste')
+                            and op.routes is None and not unit.author):
+                        targets = list(names[call.name])
                     folded = (equivalent_direct_targets(call.name, loc)
                               if len(targets) != 1 and op.kind == 'call' and call is op.value
                               and type(call) is Call and op.exact_target is None else None)
@@ -2860,7 +2867,7 @@ class Session:
                 units = previous[src]
                 hits += 1
             else:
-                units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols)
+                units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols, source_path=src.path)
             fresh[src] = units
         files = {s.path: units for s, units in fresh.items()}
         groups = certify_methods(grants, files, sources)
@@ -2878,7 +2885,8 @@ class Session:
                 # rejected units and declaration shadowing, not just linked IR.
                 text = raw.decode('utf-8-sig').casefold()
                 if any(name in text for name in revoked):
-                    files[src.path] = lower(raw, author=src.kind == 'story', aliases=aliases, symbols=symbols)
+                    files[src.path] = lower(raw, author=src.kind == 'story', aliases=aliases, symbols=symbols,
+                                            source_path=src.path)
             grants = {name: grants[name] for name in groups}
             groups = certify_methods(grants, files, sources)
         prepared = Build(tuple(snapshot), profile, files, hits, symbols, inert=inert, inactive=views,
