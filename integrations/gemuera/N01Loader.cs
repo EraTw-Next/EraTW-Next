@@ -220,7 +220,7 @@ namespace MinorShift.Emuera.GameProc
             Declare("Activity_Type", 300, false, false, true);
             Declare("CHILDNAME", 101, true, true, true);
             Declare("CHECK_PHOTO", 7, true, false, false);
-            foreach (var (name, layout) in Host.CompatDispatch.GameState)
+            foreach (var (name, layout) in Host.CompatDispatch.Layouts)
                 Declare(name, layout.Size, layout.Text, layout.Character, layout.Save);
             // The engine runs SYSTEM_TITLE before the owner mailbox exists. Park it
             // until NextStartKojo binds the actual route; never expose this fence.

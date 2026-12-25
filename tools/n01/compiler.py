@@ -26,7 +26,7 @@ from .store_rules import LIST_BUILTINS, LIST_OPERATORS, PRIVATE_CELL, ROW_RANKS,
 from .array_rules import (HOST_SHORT_RANGE, ORDERED_VECTOR_RANGES, FillShape, declared_kind,
                           fill_shape, ref_rank, vector_capacity)
 from .symbols import BUILTINS, DT_METHODS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD, canonical_key
-from .terms import (ARRAYS, CHAR_ARRAYS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
+from .terms import (ARRAYS, CHAR_ARRAYS, GRAPHICS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Draw, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareActuals, PostIncrementIndex, BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
@@ -5609,6 +5609,23 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif not 0 <= wait <= 2147483647:
                 raise Invalid('timed-wait')
             op = Op('timed-wait', (wait, int(fields[1])), at)
+        elif (symbols.native and symbols.engine_ordered and symbols.game and not author
+              and key.lower() in GRAPHICS and key not in ('CBGCLEAR', 'GCREATE', 'GDISPOSE')):
+            if (not symbols.headers_known or symbols.macro_names is None or token != key
+                    or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
+                    or symbols.has_shared(key) or key.casefold() in symbols.methods or key not in HOST_FUNCTIONS):
+                raise Unsupported('method-instruction-shadow')
+            fields = arguments(',' + arg) if arg.strip() else ()
+            shape = next((s for s in GRAPHICS[key.lower()] if len(s) == len(fields)), None)
+            if shape is None:
+                raise Invalid('graphics-arity')
+            values = []
+            for field, kind in zip(fields, shape):
+                value = call_value(field, symbols) if kind == 's' else expression(field, symbols)
+                if is_text(value) != (kind == 's') or kind == 'm' and type(value) is not Slot:
+                    raise Invalid('graphics-type')
+                values.append(value)
+            op = Op(key.lower(), tuple(values), at)
         elif symbols.native and key == 'CBGCLEAR':
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
@@ -5817,7 +5834,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('expected-string')
                 values = (sprite_name,)
             else:
-                allowed = (2, 6, 7) if symbols.engine_ordered else (2, 6)
+                allowed = ((2, 4, 6, 7) if symbols.game and not author else (2, 6, 7)) if symbols.engine_ordered else (2, 6)
                 if len(fields) not in allowed:
                     raise Invalid('arity')
                 gid = expression(fields[0], symbols)
@@ -5830,7 +5847,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     axes = tuple(expression(field, symbols) for field in fields[2:6])
                     if any(is_text(axis) for axis in axes):
                         raise Invalid('expected-type')
-                    if len(fields) == 6:
+                    if len(fields) in (4, 6):
                         values = (gid, sprite_name, *axes)
                     else:
                         matrix = expression(fields[6], symbols)

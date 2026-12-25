@@ -630,3 +630,97 @@ class Stage5Wave1Tests(unittest.TestCase):
         needle = program.node(bound.next.node).value
         self.assertEqual((needle.args[2].value, hits.args[-1].value), (1, needle.destination))
         self.assertEqual(program.node(needle.next.node).value, hits)
+
+
+class Stage6Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage4Wave2Tests.source
+
+    def test_shared_read_and_write_shapes(self):
+        from tools.n01.binary_pack import native_policy
+
+        grants, sites = native_policy(['MAGIC_DLC', 'CHILD_INDEPENDENT', 'MUSHI_NAME', 'DRAWLINESTR',
+                                       'write.custom_button_name', 'write.MASTERNAME', 'write.有主语',
+                                       'write.DOUBLE_MESSAGE_BLOCKED', 'write.Setting_FLAG', 'write.LAST_BGI_GID'])
+        self.assertFalse(sites)
+        self.assertTrue(all(g.owner == 0 for g in grants))
+        self.assertEqual({g.name: (g.parameters, g.result, g.mode, g.scope) for g in grants}, {
+            'MAGIC_DLC': ((1,), 1, 1, 1), 'CHILD_INDEPENDENT': ((1, 1), 1, 1, 1),
+            'MUSHI_NAME': ((1,), 2, 1, 1), 'DRAWLINESTR': ((), 2, 1, 1),
+            'write.custom_button_name': ((1, 1, 2), 0, 3, 2), 'write.MASTERNAME': ((1, 2), 0, 3, 2),
+            'write.有主语': ((1, 1), 0, 3, 4), 'write.DOUBLE_MESSAGE_BLOCKED': ((1, 1), 0, 3, 4),
+            'write.Setting_FLAG': ((1, 1), 0, 3, 4), 'write.LAST_BGI_GID': ((1, 1), 0, 3, 4)})
+
+    def test_read_does_not_authorize_write(self):
+        from tools.n01.binary_pack import native_policy
+
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['MAGIC_DLC', 'write.MAGIC_DLC'])
+
+    def test_clock_statement_and_expression_are_distinct_effects(self):
+        _, grants, effects = self.source(b'GETTIME\nLOCAL = GETTIME()')
+        self.assertNotIn('GETTIME', {g.name for g in grants})
+        self.assertEqual({(b.name, b.result, bool(e.destination)) for b, e in effects if b.mode == 4},
+                         {('get-time', 0, False), ('host.clock', 1, True)})
+
+    def test_layout_and_live_array_queries(self):
+        _, grants, effects = self.source(b'LOCAL = GETCONFIG("FONT SIZE")\nLOCAL:1 = VARSIZE("ITEM")\n'
+                                         b'LOCAL:2 = FINDELEMENT(TARGET, 0)\nREDRAW 1')
+        self.assertEqual({b.name: b.parameters for b in grants if b.access == 'pure'}, {
+            'GETCONFIG': (2,), 'query.VARSIZE.ITEM.0': (), 'query.FINDELEMENT.TARGET.0': (1, 1)})
+        redraw, = [e for b, e in effects if b.name == 'redraw' and b.mode == 6]
+        self.assertEqual(redraw.args[0].value, 1)
+
+    def test_graphics_sequence_and_matrix_in_native_package(self):
+        from hashlib import sha256
+        from tools.n01.binary_pack import encode_programs
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        raw = b'''@SYSTEM_TITLE
+#DIM DYNAMIC CN_CM,5,5
+CBGCLEAR
+GDISPOSE 42
+TEXT_BGC_OFF
+CN_CM:3:0 = 0,0,0,LIMIT(250,1,256),0
+GCREATE 42,80,60
+GDRAWSPRITE 42,"layer",0,0,80,60,CN_CM:0:0
+CBGSETG 42,0,0,1000
+TEXT_BGC_ON 16777215,100
+RETURN
+'''
+        unit, = lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS))
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        steps = []
+        node = program.node(1)
+        while node.tag == 5 and len(steps) < len(program.nodes):
+            steps.append(node.value)
+            node = program.node(node.value.next.node)
+        self.assertEqual(node.tag, 6)
+        self.assertEqual([grants[e.capability-1].name for e in steps if e.capability and grants[e.capability-1].mode == 6],
+                         ['gfx.cbgclear.0', 'gfx.gdispose.i', 'text-bgc-off', 'gfx.gcreate.iii',
+                          'gfx.gdraw-sprite.isiiiim', 'gfx.cbgsetg.iiii', 'text-bgc-on'])
+        draw, = [e for b, e in effects if b.name == 'gfx.gdraw-sprite.isiiiim']
+        reads = [e for e in steps if e.capability and grants[e.capability-1].name == 'frame.d.i.get']
+        self.assertEqual([e.args[2].value for e in reads], list(range(25)))
+        self.assertEqual([a.value for a in draw.args[6:]], [e.destination for e in reads])
+        spans = {op.at: [('test.erb', sha256(raw).hexdigest(), op.at)] for op in unit.ops}
+        verify_package(encode_programs([program], {1: spans}, grants=grants), native=True, tables=())
+
+    def test_matrix_does_not_wrap_across_rows(self):
+        with self.assertRaisesRegex(ValueError, 'frame bounds CN_CM'):
+            self.source(b'#DIM DYNAMIC CN_CM,6,5\nGDRAWSPRITE 1,"layer",0,0,1,1,CN_CM:0:1')
+
+    def test_graphics_file_method_has_no_grant(self):
+        from tools.n01.binary_pack import native_policy
+
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['gfx.gcreatefromfile.is'])
+
+    def test_lazy_coordinates_reject_clock(self):
+        with self.assertRaisesRegex(ValueError, 'graphics lazy operands'):
+            self.source(b'CBGSETG 42,GETTIME(),0,1')

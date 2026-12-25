@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, button_layout, button_wire, lower_units
-from .terms import (Builtin, Call, CsvText, Draw, Expr, Format, Literal, PaddedInteger, Slot, Store, StyleRead,
+from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, Draw, Expr, Format, Literal, PaddedInteger, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
 
@@ -187,24 +187,130 @@ _GAME_STATE = {
     'VAR_WATER': ('str', 1, True, False),
     'WITHDRAWN_LIST': ('str', 1, False, False),
     'YOGORE': ('int', 2000, True, False),
+    'ADD_SEX_MODULE_DIFFICULTY_TEMP': ('int', 1, False, False),
+    'ADD_SEX_MODULE_COM_ORDER_TEMP': ('int', 1, False, False),
+    'LAST_BGI_GID': ('int', 1, False, False),
+    '默认初期位置': ('int', 1, True, False),
+    '拠点_家主': ('int', 1, True, False),
+    '前回指令': ('str', 1, False, False),
+    'MAX_DIARY_PAGE': ('int', 1, True, True),
+    '有主语': ('int', 6, False, False),
+    'custom_button_name': ('str', 10, True, True),
+    'MUSHI_RANK': ('int', 100, False, False),
+    'Setting_FLAG': ('int', 100, True, False),
+    'DOUBLE_MESSAGE_BLOCKED': ('int', 300, False, False),
+}
+_GAME_READ_ONLY = {
+    'MAGIC_DLC': ('int', 1, True, False),
+    'DEBUG_TARGET': ('int', 1, True, False),
+    'SELF_PREGNANCY': ('int', 1, True, False),
+    'MARRIAGE_STATE': ('int', 1, True, False),
+    'MAGIC_DLC_魔法成就': ('int', 1, True, False),
+    '生活系统_钓鱼': ('int', 1, True, False),
+    'MAGIC_DLC_好感亲密重做': ('int', 1, True, False),
+    'CRAZY_THURSDAY': ('int', 1, True, False),
+    '自机立绘开关': ('int', 1, True, False),
+    '高亮背景图开关': ('int', 1, True, False),
+    '衬底透明度': ('int', 1, True, False),
+    'MAGIC_DLC_START': ('int', 1, True, False),
+    'MAGIC_DLC_空想记录': ('int', 1, True, False),
+    'MAGIC_DLC_料理相关': ('int', 1, True, False),
+    'MAGIC_DLC_时间因子': ('int', 1, True, False),
+    'MAGIC_DLC_大成功相关': ('int', 1, True, False),
+    'MAGIC_DLC_弹幕战相关': ('int', 1, True, False),
+    'MAGIC_DLC_等级重置': ('int', 1, True, False),
+    'MAGIC_DLC_宝藏袋': ('int', 1, True, False),
+    'MOREDATE': ('int', 1, True, False),
+    'GENSOKYO_MAP_FIX': ('int', 1, True, False),
+    'GMF_HOME_MAP': ('int', 1, True, False),
+    'GMF_MAP_MODE': ('int', 1, True, False),
+    'GMF_MAP_FORCE_MODE': ('int', 1, True, False),
+    'IS_COLD_LOW': ('int', 1, True, False),
+    'IS_SoJ_LOW': ('int', 1, True, False),
+    'IS_SOUTHERN_LOW': ('int', 1, True, False),
+    'TIME_ENTER_TERRITORY_CUMULUS': ('int', 1, True, False),
+    'TIME_CLOSEST_CUMULUS': ('int', 1, True, False),
+    'TIME_PASSAGE_CUMULUS': ('int', 1, True, False),
+    'WIND_VELOCITY': ('int', 1, True, False),
+    'CAN_STRATUS': ('int', 1, True, False),
+    'NOW_TERM': ('int', 1, True, False),
+    'NOW_WEATHER_CONTROL': ('int', 1, True, False),
+    'FORBIDDEN_CHANGE_WEATHER': ('int', 1, True, False),
+    'ATMOSPHERIC_INSTABILITY': ('int', 1, True, False),
+    'IS_LINER_RAINBAND': ('int', 2, True, False),
+    'IS_RAINY_SEASON1': ('int', 2, True, False),
+    'TIME_ENTER_TERRITORY_COLD_LOW': ('int', 3, True, False),
+    'TIME_PASSAGE_TERRITORY_COLD_LOW': ('int', 3, True, False),
+    'TIME_ENTER_TERRITORY_TYPHOON': ('int', 3, True, False),
+    'TIME_ENTER_WIND_ZONE_TYPHOON': ('int', 3, True, False),
+    'TIME_ENTER_STORM_AREA_TYPHOON': ('int', 3, True, False),
+    'TIME_CLOSEST_TYPHOON': ('int', 3, True, False),
+    'TIME_PASSAGE_EYE_TYPHOON': ('int', 3, True, False),
+    'TIME_PASSAGE_STORM_AREA_TYPHOON': ('int', 3, True, False),
+    'TIME_PASSAGE_WIND_ZONE_TYPHOON': ('int', 3, True, False),
+    'TIME_ENTER_TERRITORY_SoJ_LOW': ('int', 3, True, False),
+    'TIME_CLOSEST_SoJ_LOW': ('int', 3, True, False),
+    'TIME_PASSAGE_FAKE_FINE': ('int', 3, True, False),
+    'TIME_PASSAGE_SoJ_LOW': ('int', 3, True, False),
+    'TIME_ENTER_TERRITORY_SOUTHERN_LOW': ('int', 3, True, False),
+    'TIME_PASSAGE_SOUTHERN_LOW': ('int', 3, True, False),
+    'TIME_ENTER_TERRITORY_EXTRATROPICAL_LOW': ('int', 3, True, False),
+    'TIME_PASSAGE_WARM_FRONT': ('int', 3, True, False),
+    'TIME_PASSAGE_COLD_FRONT': ('int', 3, True, False),
+    'TIME_PASSAGE_EXTRATROPICAL_LOW': ('int', 3, True, False),
+    'TIME_ENTER_TERRITORY_LINER_RAINBAND': ('int', 3, True, False),
+    'TIME_PASSAGE_LINER_RAINBAND': ('int', 3, True, False),
+    'CAN_CUMULUS': ('int', 3, True, False),
+    'IS_TYPHOON': ('int', 4, True, False),
+    'Add_VICTIM': ('int', 1, False, False),
+    'Add_CULPRIT': ('int', 1, False, False),
+    '锻税_累_初始签均等': ('int', 1, False, False),
+    'GMF_DEBUG': ('int', 1, False, False),
+    'COUNTER_派生时记录': ('int', 1, True, True),
+    'CHILD_INDEPENDENT': ('int', 101, True, True),
+    'CHILD_DADDY': ('int', 101, True, True),
+    'PANTS_TEMP': ('int', 34, True, True),
+    'M_CFLAG': ('int', 100, True, True),
+    'M_FLAG': ('int', 100, True, False),
+    'M_TFLAG': ('int', 100, True, False),
+    '宴会開催回数': ('int', 100, True, False),
+    '锻税_遗物': ('int', 100, True, False),
+    '锻税_成就': ('int', 20, True, False),
+    'GMF_MAXROOM': ('int', 20, True, False),
+    'GMF_ENTRANCE': ('int', 20, True, False),
+    'GMF_避難处': ('int', 20, True, False),
+    'GMF_MAP_PAGES': ('int', 20, True, False),
+    'GMF_默认初期位置': ('int', 20, True, False),
+    'GMF_拠点_家主': ('int', 20, True, False),
+    'GMF_拠点_酒虫': ('int', 20, True, False),
+    'GMF_SUMIKOMI_ROOM': ('int', 20, True, False),
+    'GMF_MAP_SWEEP_VALUE': ('int', 20, True, False),
+    'LEARNED_MENU': ('int', 301, True, False),
+    'MUSHI_NAME': ('str', 100, False, False),
+    'MUSHI_TYPE': ('str', 100, False, False),
+    'MUSHI_TRIBE': ('str', 100, False, False),
+    'MUSHI_SKL': ('str', 100, False, False),
+    'MUSHI_REST': ('int', 10, False, False),
+    '提示内容': ('str', 1, False, False),
 }
 _GAME_FIELDS.update(_GAME_STATE)
+_GAME_FIELDS.update(_GAME_READ_ONLY)
 _TABLE_TEXT = frozenset('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME'.split())
-_NATIVE_READS = {'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
+_NATIVE_READS = {'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
                  **dict.fromkeys('NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY NEXTCOM'.split(), 1),
                  **dict.fromkeys('DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION'.split(), 2),
-                 **{n: 1 + int(v[3]) for n, v in _GAME_STATE.items()}}
+                 **{n: 1 + int(v[3]) for n, v in (_GAME_STATE | _GAME_READ_ONLY).items()}}
 _NATIVE_WRITES = frozenset(_GAME_STATE) | frozenset(
     'TIME DAY MONEY ITEM TARGET NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY '
-    'NEXTCOM DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION NOWEX EX'.split())
+    'NEXTCOM DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION NOWEX EX SELECTCOM MASTERNAME'.split())
 _READS.update(_NATIVE_READS)
 _WRITABLE |= _NATIVE_WRITES
 _DISPATCH = {'dispatch.call', 'dispatch.try'}
 _TYPED_NATIVE_PREFIXES = ('dt.', 'tr.', 'aa.')
-_PURE = {'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
+_PURE = {'debug.enabled': ((), 1), 'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
          'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'text.mult.si': ((2, 1), 2), 'text.mult.is': ((1, 2), 2)}
 _TEXT_READS = {'CHECK_PHOTO', 'CHILDNAME', _PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
-_TEXT_READS.update(_TABLE_TEXT | {n for n, v in _GAME_STATE.items() if v[0] == 'str'})
+_TEXT_READS.update(_TABLE_TEXT | {'DRAWLINESTR'} | {n for n, v in _GAME_FIELDS.items() if v[0] == 'str'})
 _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
@@ -218,9 +324,14 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'host.call_missing': ((), 0, 4), 'host.split_count': ((2, 2, 1), 1, 4),
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
             'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
+            'host.gcreated': ((1,), 1, 4), 'text-bgc-on': ((1, 1), 0, 6), 'text-bgc-off': ((), 0, 6),
+            'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
             'host.random': ((1,), 1, 7), 'host.stop_bgm': ((), 0, 4), 'host.sound_volume': ((1,), 0, 4)}
+_EFFECTS.update({'gfx.' + kind + '.' + (shape or '0'):
+                 (tuple(2 if t == 's' else 1 for t in shape.replace('m', 'i' * 25)), 0, 6)
+                 for kind, shapes in GRAPHICS.items() for shape in shapes})
 _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a bank write
 
 
@@ -277,6 +388,8 @@ def read_requirements(ordered):
                 used.add(_PHOTO)
             if op.kind in FRAME_SERVICES:
                 extra.add(op.kind)
+            if isinstance(op.value, Counted) and op.value.counter.bank in _WRITABLE:
+                extra.add('write.' + op.value.counter.bank)
             if isinstance(op.value, Counted) and op.value.counter.bank + '.set' in FRAME_SERVICES:
                 extra.add(op.value.counter.bank + '.set')
             if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank + '.set' in FRAME_SERVICES:
@@ -284,6 +397,8 @@ def read_requirements(ordered):
             if not unit.author and op.kind == 'print-rect':
                 extra.add('ISSKIP')
                 used.add('print-rect.iiii' if type(op.value) is tuple else 'print-rect.i')
+            if not unit.author and op.kind in GRAPHICS:
+                used.add(graphics_operands(op.kind, op.value)[0])
             if not unit.author and op.kind == 'sprite-create':
                 used.add('sprite-create.si' if len(op.value) == 2 else 'sprite-create.siiiii')
             if op.kind in _EFFECTS:
@@ -304,6 +419,10 @@ def read_requirements(ordered):
             if isinstance(v, Builtin):
                 if v.name in FRAME_SERVICES:
                     extra.add(v.name)
+                if v.name == 'GCREATED':
+                    used.add('host.gcreated')
+                if v.name == 'GETTIME':
+                    used.add('host.clock')
                 wire = pure_wire(v)
                 if pure_signature(wire):
                     extra.add(wire)
@@ -691,6 +810,35 @@ def _frame_unit(unit, *, defaults=None):
             if (v.name in ('SUMARRAY', 'MINARRAY', 'MAXARRAY', 'MATCH', 'FINDELEMENT', 'FINDLAST', 'FINDLASTELEMENT')
                     and isinstance(head, Slot) and canonical_key(head.bank) in bound_names):
                 return query(v)
+            if defaults is not None and not unit.author:
+                if v.name == 'VARSIZE' and type(head) is Literal and v.args[1:] in ((), (0,)):
+                    wire = 'query.VARSIZE.' + head.text + '.0'
+                    if pure_signature(wire):
+                        return Builtin(wire, ())
+                if (v.name in ('CMATCH', 'FINDCHARA', 'SUMARRAY', 'MATCH', 'FINDELEMENT')
+                        and isinstance(head, Slot) and canonical_key(head.bank) not in bound_names):
+                    bounds = v.args[1 if v.name == 'SUMARRAY' else 2:]
+                    wire = f'query.{v.name}.{head.bank}.{len(bounds)}'
+                    if pure_signature(wire) and None not in bounds:
+                        # Range validation precedes the needle. Only total reads
+                        # can be materialized early; no effect or computed index.
+                        needle = () if v.name == 'SUMARRAY' else (rewrite(v.args[1]),)
+                        if needle and not (type(needle[0]) in (int, Literal) or isinstance(needle[0], Slot)
+                                and needle[0].bank in ('ARG', 'ARGS', 'LOCAL', 'LOCALS', 'frame.s.i',
+                                                   'frame.d.i', 'frame.s.s', 'frame.d.s')
+                                and all(type(i) is int for i in needle[0].indices)):
+                            raise ValueError('SPEC_CONFLICT: lazy array needle')
+                        axes = head.indices
+                        if v.name == 'FINDCHARA':
+                            # FindcharaMethod reads the column, never the actor.
+                            axes = (0, *axes[1:])
+                        if (v.name == 'FINDCHARA' and not all(type(i) is int for i in axes)
+                                or not all(type(i) is int or i in ('TARGET', 'MASTER', 'ASSI', 'PLAYER', 'ARG', 'LOCAL')
+                                           or type(i) is Index and type(i.value) is Slot
+                                           and all(type(j) is int for j in i.value.indices) for i in axes)):
+                            raise ValueError('SPEC_CONFLICT: array query axis')
+                        values = tuple(Slot(i, (0,)) if type(i) is str else i.value if type(i) is Index else i for i in axes)
+                        return Builtin(wire, (*rewrite(bounds), *rewrite(values), *needle))
         if isinstance(v, Slot):
             key = canonical_key(v.bank)
             if key in hosted:
@@ -768,6 +916,18 @@ def _frame_unit(unit, *, defaults=None):
 
     for op in unit.ops:
         v = op.value
+        if op.kind in GRAPHICS and graphics_operands(op.kind, v)[1].endswith('m'):
+            matrix = v[-1]
+            key = canonical_key(matrix.bank) if type(matrix) is Slot else None
+            if (key not in hosted or key not in declarations or type(declarations[key][0]) is not PrivateMatrix
+                    or len(matrix.indices) != 2 or not all(type(i) is int for i in matrix.indices)):
+                raise ValueError('SPEC_CONFLICT: graphics private integer matrix')
+            row, col = matrix.indices
+            # Check both original axes before flattening. A linear end offset
+            # alone would allow a short row to wrap into the next one.
+            cells = tuple(host_cell(key, (row + x, col + y)) for x in range(5) for y in range(5))
+            ops.append(op._replace(value=(*rewrite(v[:-1]), cells)))
+            continue
         if op.kind == 'integer-list-store' and hosted and canonical_key(v[0].bank) in hosted:
             dest, values = v
             key = canonical_key(dest.bank)
@@ -1367,7 +1527,7 @@ def native_policy(names):
             # Each invocation may write just one checked scalar. Character
             # indices are live slots, not persistent NOs or foreign owners.
             args = (1,)*axes + (2 if bank in _TEXT_READS else 1,)
-            grants.append(Binding(len(grants)+1, 'write', name, args, 0, 3, 2, 2 if axes == 2 else 4))
+            grants.append(Binding(len(grants)+1, 'write', name, args, 0, 3, 2, 2 if axes == 2 or bank == 'MASTERNAME' else 4))
     for name in sorted(names & _EFFECTS.keys()):
         args, result, mode = _EFFECTS[name]
         grants.append(Binding(len(grants)+1, 'effect', name, args, result, mode, 4))

@@ -7,8 +7,8 @@ from typing import Iterable, NamedTuple
 from .compiler import CaseTest, Inclusive, Op, PrivateText, Span, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
-from .terms import (BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
-                    Index, Literal, Method, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
+from .terms import (GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
+                    Index, Literal, Method, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
                     StyleRead, TextChoice, TextStore, is_text, native_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
@@ -243,6 +243,8 @@ _VALUE_EFFECTS = {
     'host.firsttime': (4, (TEXT, I64, I64)),
     'host.once': (4, (TEXT, I64, I64)),
     'host.random': (7, (I64,)),
+    'host.clock': (4, ()),
+    'host.gcreated': (4, (I64,)),
 }
 
 
@@ -562,6 +564,10 @@ class _Body:
                        all(a.type == args[0].type for a in args), 'GROUPMATCH operands')
                 self.split = True
                 return _GroupMatch(args)
+            if value.name == 'GCREATED':
+                return self.value_effect('host.gcreated', value.args)
+            if value.name == 'GETTIME':
+                return self.value_effect('host.clock', value.args)
             if value.name in ('host.firsttime', 'host.once', 'host.random'):
                 return self.value_effect(value.name, value.args)
             if value.name.startswith('host.'):
@@ -947,7 +953,8 @@ def _compile(target, targets, grants):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k.startswith('host.') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in ('print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
+                k.startswith('host.') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
+                k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
         def emit(tag, value):
@@ -1175,6 +1182,33 @@ def _compile(target, targets, grants):
             wire = 'print-rect.' + 'i' * len(args)
             _check(len(args) in (1, 4) and all(a.type == I64 for a in args), 'rectangle signature')
             emit(5, Effect(body.service(wire, 6, args), args, 0, ref(i+1)))
+        elif k in GRAPHICS:
+            _check(not unit.author, 'native graphics only')
+            wire, shape, operands = graphics_operands(k, v)
+            if shape.endswith('m'):
+                cells = operands[-1]
+                _check(type(cells) is tuple and len(cells) == 25 and all(
+                    type(c) is Slot and c.bank in ('frame.s.i', 'frame.d.i') for c in cells), 'graphics matrix')
+                operands = (*operands[:-1], *cells)
+            # E may reject the drawing mode before even reading the ID.
+            # Only fixed frame values and cell zero of an independently
+            # authorized, non-character state bank are total reads.
+            def fixed_operand(a):
+                if not isinstance(a, Slot):
+                    return type(a) in (int, Literal)
+                if a.bank in ('LOCAL', 'LOCALS', 'ARG', 'ARGS', 'frame.s.i', 'frame.d.i', 'frame.s.s', 'frame.d.s'):
+                    return all(type(index) is int for index in a.indices)
+                state = grants.get(('read', a.bank))
+                return (a.indices == (0,) and a.bank not in NAMES and a.bank != 'NO'
+                        and state is not None and state.parameters == (I64,))
+
+            _check(all(map(fixed_operand, operands)), 'graphics lazy operands')
+            args = tuple(_integer(body.expr(a)) for a in operands)
+            emit(5, Effect(body.service(wire, 6, args), args, 0, ref(i+1)))
+        elif k in ('text-bgc-on', 'text-bgc-off'):
+            _check(not unit.author, 'native text background only')
+            args = tuple(_integer(body.expr(a)) for a in v) if v is not None else ()
+            emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k == 'sprite-create':
             # The engine may return before reading the graphics ID or crop.
             # Only literal or fixed, already range-checked local cells can move.

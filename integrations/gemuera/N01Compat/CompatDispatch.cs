@@ -174,25 +174,137 @@ internal sealed class CompatDispatch
         ["VAR_WATER"] = (1, true, false, true),
         ["WITHDRAWN_LIST"] = (1, true, false, false),
         ["YOGORE"] = (2000, false, false, true),
+        ["ADD_SEX_MODULE_DIFFICULTY_TEMP"] = (1, false, false, false),
+        ["ADD_SEX_MODULE_COM_ORDER_TEMP"] = (1, false, false, false),
+        ["LAST_BGI_GID"] = (1, false, false, false),
+        ["默认初期位置"] = (1, false, false, true),
+        ["拠点_家主"] = (1, false, false, true),
+        ["前回指令"] = (1, true, false, false),
+        ["MAX_DIARY_PAGE"] = (1, false, true, true),
+        ["有主语"] = (6, false, false, false),
+        ["custom_button_name"] = (10, true, true, true),
+        ["MUSHI_RANK"] = (100, false, false, false),
+        ["Setting_FLAG"] = (100, false, false, true),
+        ["DOUBLE_MESSAGE_BLOCKED"] = (300, false, false, false),
     };
 
+    private static readonly IReadOnlyDictionary<string, (int Size, bool Text, bool Character, bool Save)> ReadOnlyState =
+        new Dictionary<string, (int, bool, bool, bool)>(StringComparer.Ordinal)
+    {
+        ["MAGIC_DLC"] = (1, false, false, true),
+        ["DEBUG_TARGET"] = (1, false, false, true),
+        ["SELF_PREGNANCY"] = (1, false, false, true),
+        ["MARRIAGE_STATE"] = (1, false, false, true),
+        ["MAGIC_DLC_魔法成就"] = (1, false, false, true),
+        ["生活系统_钓鱼"] = (1, false, false, true),
+        ["MAGIC_DLC_好感亲密重做"] = (1, false, false, true),
+        ["CRAZY_THURSDAY"] = (1, false, false, true),
+        ["自机立绘开关"] = (1, false, false, true),
+        ["高亮背景图开关"] = (1, false, false, true),
+        ["衬底透明度"] = (1, false, false, true),
+        ["MAGIC_DLC_START"] = (1, false, false, true),
+        ["MAGIC_DLC_空想记录"] = (1, false, false, true),
+        ["MAGIC_DLC_料理相关"] = (1, false, false, true),
+        ["MAGIC_DLC_时间因子"] = (1, false, false, true),
+        ["MAGIC_DLC_大成功相关"] = (1, false, false, true),
+        ["MAGIC_DLC_弹幕战相关"] = (1, false, false, true),
+        ["MAGIC_DLC_等级重置"] = (1, false, false, true),
+        ["MAGIC_DLC_宝藏袋"] = (1, false, false, true),
+        ["MOREDATE"] = (1, false, false, true),
+        ["GENSOKYO_MAP_FIX"] = (1, false, false, true),
+        ["GMF_HOME_MAP"] = (1, false, false, true),
+        ["GMF_MAP_MODE"] = (1, false, false, true),
+        ["GMF_MAP_FORCE_MODE"] = (1, false, false, true),
+        ["IS_COLD_LOW"] = (1, false, false, true),
+        ["IS_SoJ_LOW"] = (1, false, false, true),
+        ["IS_SOUTHERN_LOW"] = (1, false, false, true),
+        ["TIME_ENTER_TERRITORY_CUMULUS"] = (1, false, false, true),
+        ["TIME_CLOSEST_CUMULUS"] = (1, false, false, true),
+        ["TIME_PASSAGE_CUMULUS"] = (1, false, false, true),
+        ["WIND_VELOCITY"] = (1, false, false, true),
+        ["CAN_STRATUS"] = (1, false, false, true),
+        ["NOW_TERM"] = (1, false, false, true),
+        ["NOW_WEATHER_CONTROL"] = (1, false, false, true),
+        ["FORBIDDEN_CHANGE_WEATHER"] = (1, false, false, true),
+        ["ATMOSPHERIC_INSTABILITY"] = (1, false, false, true),
+        ["IS_LINER_RAINBAND"] = (2, false, false, true),
+        ["IS_RAINY_SEASON1"] = (2, false, false, true),
+        ["TIME_ENTER_TERRITORY_COLD_LOW"] = (3, false, false, true),
+        ["TIME_PASSAGE_TERRITORY_COLD_LOW"] = (3, false, false, true),
+        ["TIME_ENTER_TERRITORY_TYPHOON"] = (3, false, false, true),
+        ["TIME_ENTER_WIND_ZONE_TYPHOON"] = (3, false, false, true),
+        ["TIME_ENTER_STORM_AREA_TYPHOON"] = (3, false, false, true),
+        ["TIME_CLOSEST_TYPHOON"] = (3, false, false, true),
+        ["TIME_PASSAGE_EYE_TYPHOON"] = (3, false, false, true),
+        ["TIME_PASSAGE_STORM_AREA_TYPHOON"] = (3, false, false, true),
+        ["TIME_PASSAGE_WIND_ZONE_TYPHOON"] = (3, false, false, true),
+        ["TIME_ENTER_TERRITORY_SoJ_LOW"] = (3, false, false, true),
+        ["TIME_CLOSEST_SoJ_LOW"] = (3, false, false, true),
+        ["TIME_PASSAGE_FAKE_FINE"] = (3, false, false, true),
+        ["TIME_PASSAGE_SoJ_LOW"] = (3, false, false, true),
+        ["TIME_ENTER_TERRITORY_SOUTHERN_LOW"] = (3, false, false, true),
+        ["TIME_PASSAGE_SOUTHERN_LOW"] = (3, false, false, true),
+        ["TIME_ENTER_TERRITORY_EXTRATROPICAL_LOW"] = (3, false, false, true),
+        ["TIME_PASSAGE_WARM_FRONT"] = (3, false, false, true),
+        ["TIME_PASSAGE_COLD_FRONT"] = (3, false, false, true),
+        ["TIME_PASSAGE_EXTRATROPICAL_LOW"] = (3, false, false, true),
+        ["TIME_ENTER_TERRITORY_LINER_RAINBAND"] = (3, false, false, true),
+        ["TIME_PASSAGE_LINER_RAINBAND"] = (3, false, false, true),
+        ["CAN_CUMULUS"] = (3, false, false, true),
+        ["IS_TYPHOON"] = (4, false, false, true),
+        ["Add_VICTIM"] = (1, false, false, false),
+        ["Add_CULPRIT"] = (1, false, false, false),
+        ["锻税_累_初始签均等"] = (1, false, false, false),
+        ["GMF_DEBUG"] = (1, false, false, false),
+        ["COUNTER_派生时记录"] = (1, false, true, true),
+        ["CHILD_INDEPENDENT"] = (101, false, true, true),
+        ["CHILD_DADDY"] = (101, false, true, true),
+        ["PANTS_TEMP"] = (34, false, true, true),
+        ["M_CFLAG"] = (100, false, true, true),
+        ["M_FLAG"] = (100, false, false, true),
+        ["M_TFLAG"] = (100, false, false, true),
+        ["宴会開催回数"] = (100, false, false, true),
+        ["锻税_遗物"] = (100, false, false, true),
+        ["锻税_成就"] = (20, false, false, true),
+        ["GMF_MAXROOM"] = (20, false, false, true),
+        ["GMF_ENTRANCE"] = (20, false, false, true),
+        ["GMF_避難处"] = (20, false, false, true),
+        ["GMF_MAP_PAGES"] = (20, false, false, true),
+        ["GMF_默认初期位置"] = (20, false, false, true),
+        ["GMF_拠点_家主"] = (20, false, false, true),
+        ["GMF_拠点_酒虫"] = (20, false, false, true),
+        ["GMF_SUMIKOMI_ROOM"] = (20, false, false, true),
+        ["GMF_MAP_SWEEP_VALUE"] = (20, false, false, true),
+        ["LEARNED_MENU"] = (301, false, false, true),
+        ["MUSHI_NAME"] = (100, true, false, false),
+        ["MUSHI_TYPE"] = (100, true, false, false),
+        ["MUSHI_TRIBE"] = (100, true, false, false),
+        ["MUSHI_SKL"] = (100, true, false, false),
+        ["MUSHI_REST"] = (10, false, false, false),
+        ["提示内容"] = (1, true, false, false),
+    };
+
+    internal static IEnumerable<KeyValuePair<string, (int Size, bool Text, bool Character, bool Save)>> Layouts =>
+        System.Linq.Enumerable.Concat(GameState, ReadOnlyState);
+    internal static bool Layout(string name, out (int Size, bool Text, bool Character, bool Save) field) =>
+        GameState.TryGetValue(name, out field) || ReadOnlyState.TryGetValue(name, out field);
     internal static int ReadArity(string name) => name switch
     {
-        "CHARANUM" or "LINECOUNT" => 0,
+        "CHARANUM" or "LINECOUNT" or "DRAWLINESTR" => 0,
         "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" => 2,
-        _ when GameState.TryGetValue(name, out var field) => field.Character ? 2 : 1,
+        _ when Layout(name, out var field) => field.Character ? 2 : 1,
         "CHILDNAME" or "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EX" or "EXP" or "MARK" or "MAXBASE" or "PALAM"
             or "NOWEX" or "SOURCE" or "STAIN" or "TALENT" or "TCVAR" or "TEQUIP" => 2,
         _ => 1
     };
     internal const string PhotoCapture = "add_custom_message_com101::TEMP_INFO";
-    internal static bool TextBank(string name) => GameState.TryGetValue(name, out var field) ? field.Text :
+    internal static bool TextBank(string name) => Layout(name, out var field) ? field.Text :
         name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME"
-        or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
+        or "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
     internal static bool Writable(string name) => GameState.ContainsKey(name) || name is
         "TIME" or "DAY" or "MONEY" or "ITEM" or "TARGET" or "NOITEM" or "LOSEBASE" or "ITEMSALES" or "BOUGHT" or "PBAND" or "EJAC" or "EXPLV"
-        or "COUNT" or "ASSIPLAY" or "NEXTCOM" or "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" or "NOWEX" or "EX"
+        or "MASTERNAME" or "SELECTCOM" or "COUNT" or "ASSIPLAY" or "NEXTCOM" or "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" or "NOWEX" or "EX"
         or "CFLAG" or "TCVAR" or "TFLAG" or "FLAG" or "BASE"
         or "MAXBASE" or "PALAM" or "EXP" or "ABL" or "MARK" or "TALENT" or "SOURCE" or "UP" or "DOWN"
         or "EQUIP" or "TEQUIP" or "STAIN" or "CSTR" or "TSTR" or "STR" or "RESULT" or "RESULTS" or "SAVESTR";
@@ -243,6 +355,29 @@ internal sealed class CompatDispatch
     // the suffix must agree with the independently decoded argument vector.
     internal static byte PureResult(string wire, ReadOnlySpan<byte> args)
     {
+        if (wire.StartsWith("query.", StringComparison.Ordinal))
+        {
+            string[] p = wire.Split('.');
+            if (p.Length != 4 || p[3] is not ("0" or "1" or "2")) return 0;
+            string bank = p[2];
+            bool vector = bank is "ITEM" or "TARGET" or "FLAG" or "TFLAG" or "GLOBAL" or "RESULT" or "UP" or "DOWN";
+            bool column = ReadArity(bank) == 2 && !Layout(bank, out _) && !TextBank(bank);
+            if (p[1] == "VARSIZE" && p[3] == "0" && args.IsEmpty && (vector || column || bank is
+                "STR" or "TSTR" or "SAVESTR" or "ABLNAME" or "BASENAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME"
+                or "EXPNAME" or "EXNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME")) return 1;
+            bool text = bank is "NAME" or "CALLNAME" or "NICKNAME" or "MASTERNAME" or "CSTR";
+            bool valid = p[1] switch {
+                "CMATCH" or "FINDCHARA" => column || text || bank == "NO",
+                "SUMARRAY" or "MATCH" or "FINDELEMENT" => vector || column,
+                _ => false
+            };
+            int size = p[3][0] - '0' + ReadArity(bank) + (p[1] == "SUMARRAY" ? 0 : 1);
+            if (!valid || args.Length != size) return 0;
+            for (int i = 0; i < size; i++)
+                if (args[i] != (text && i == size - 1 ? 2 : 1)) return 0;
+            return 1;
+        }
+        if (wire == "debug.enabled" && args.IsEmpty) return 1;
         if (wire == "text.mult.si" && args is [2, 1] || wire == "text.mult.is" && args is [1, 2]) return 2;
         int dot = wire.IndexOf('.');
         if (dot >= 0)
@@ -270,6 +405,8 @@ internal sealed class CompatDispatch
         }
         return wire switch
         {
+            "GETCONFIG" when args is [2] => 1,
+            "GETCONFIGS" when args is [2] => 2,
             "GETFONT" or "CURRENTALIGN" when args.IsEmpty => 2,
             "GETSTYLE" or "GETCOLOR" or "GETBGCOLOR" or "GETDEFBGCOLOR" or "GETFOCUSCOLOR" or "GETDEFCOLOR" or
                 "LINEISEMPTY" or "ISSKIP" or "MESSKIP" or "CURRENTREDRAW" or "PRINTCPERLINE" or
@@ -295,6 +432,52 @@ internal sealed class CompatDispatch
             "SPLIT_ITEM" when args is [2, 2, 1, 1] => 2,
             _ => 0
         };
+    }
+
+    // Independent, exact method and overload admission. The last matrix
+    // parameter is always a copy of 25 integers, never a VM address.
+    internal static string? GraphicsMethod(string wire, ReadOnlySpan<byte> args)
+    {
+        var parts = wire.Split('.');
+        if (parts.Length != 3 || parts[0] != "gfx") return null;
+        string shape = parts[2];
+        string? method = (parts[1], shape) switch
+        {
+            ("cbgclear", "0") => "CBGCLEAR",
+            ("cbgclearbutton", "0") => "CBGCLEARBUTTON",
+            ("cbgremovebmap", "0") => "CBGREMOVEBMAP",
+            ("cbgremoverange", "ii") => "CBGREMOVERANGE",
+            ("cbgsetbmapg", "i") => "CBGSETBMAPG",
+            ("cbgsetg", "iiii") => "CBGSETG",
+            ("cbgsetbuttonsprite", "issiii" or "issiiis") => "CBGSETBUTTONSPRITE",
+            ("cbgsetsprite" or "cbgsetcimg", "s" or "si" or "sii" or "siii" or "siiii" or "siiiii" or "siiiiii" or "siiiiiim")
+                => parts[1] == "cbgsetsprite" ? "CBGSETSPRITE" : "CBGSETCIMG",
+            ("gcreate", "iii") => "GCREATE",
+            ("gdispose", "i") => "GDISPOSE",
+            ("gclear", "ii") => "GCLEAR",
+            ("gclearlowalpha", "ii") => "GCLEARLOWALPHA",
+            ("gsetbrush", "ii") => "GSETBRUSH",
+            ("gsetpen", "iii") => "GSETPEN",
+            ("gsetcolor", "iiii") => "GSETCOLOR",
+            ("gsetfont", "isi" or "isii") => "GSETFONT",
+            ("gdashstyle", "iii") => "GDASHSTYLE",
+            ("grotate", "iiii") => "GROTATE",
+            ("gfillrectangle", "iiiii") => "GFILLRECTANGLE",
+            ("gdrawline", "iiiii") => "GDRAWLINE",
+            ("gdrawstring", "is" or "isii") => "GDRAWSTRING",
+            ("gdrawtext", "is" or "isii") => "GDRAWTEXT",
+            ("gdrawgwithmask", "iiiii") => "GDRAWGWITHMASK",
+            ("gdrawg", "iiiiiiiiii" or "iiiiiiiiiim") => "GDRAWG",
+            ("sprite-dispose", "s") => "SPRITEDISPOSE",
+            ("gdraw-sprite", "is" or "isii" or "isiiii" or "isiiiim") => "GDRAWSPRITE",
+            _ => null
+        };
+        if (method == null) return null;
+        int size = shape == "0" ? 0 : shape.Length + (shape.EndsWith('m') ? 24 : 0);
+        if (args.Length != size) return null;
+        for (int i = 0; i < size; i++)
+            if (args[i] != (i < shape.Length && shape[i] == 's' ? 2 : 1)) return null;
+        return method;
     }
 
     internal static bool Authorize(Binding b, string name, Signature sig)
@@ -331,7 +514,7 @@ internal sealed class CompatDispatch
         {
             string bank = name[6..];
             int axes = ReadArity(bank);
-            return Writable(bank) && b.Scope == (axes == 2 ? 2 : 4) && sig.Result == 0 &&
+            return Writable(bank) && b.Scope == (axes == 2 || bank == "MASTERNAME" ? 2 : 4) && sig.Result == 0 &&
                 sig.Parameters.Length == axes + 1 && sig.Parameters[0] == 1 && (axes == 1 || sig.Parameters[1] == 1) &&
                 sig.Parameters[axes] == (TextBank(bank) ? 2 : 1);
         }
@@ -342,14 +525,18 @@ internal sealed class CompatDispatch
                 : Operation(name) != 0 && sig.Parameters.IsEmpty && sig.Result == 0;
         if (b is { Mode: 3, Permission: 2 })
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
+        if (name.StartsWith("gfx.", StringComparison.Ordinal))
+            return b is { Mode: 6, Permission: 4 } && sig.Result == 0 && GraphicsMethod(name, sig.Parameters.AsSpan()) != null;
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
-            return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
-                or (6, "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus"
+            return (b.Mode, name) is (4, "get-time" or "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
+                or (6, "text-bgc-off" or "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus"
                     or "add-bold" or "add-italic" or "force-wait" or "wait-any-key");
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))
             return NativeTableSignature(name, sig.Parameters.AsSpan(), sig.Result);
         if (b is { Mode: 4, Permission: 4 })
             return name switch {
+                "host.gcreated" => sig.Parameters is [1] && sig.Result == 1,
+                "host.clock" => sig.Parameters.IsEmpty && sig.Result == 1,
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
                 "host.play_sound" => sig.Parameters is [2] && sig.Result == 0,
                 "host.sound_volume" => sig.Parameters is [1] && sig.Result == 0,
@@ -361,11 +548,12 @@ internal sealed class CompatDispatch
             return name == "host.random" && sig.Parameters is [1] && sig.Result == 1;
         if (b is { Mode: 6, Permission: 4 } && sig.Result == 0)
             return name switch {
+                "text-bgc-on" => sig.Parameters is [1, 1],
                 "print-rect.i" => sig.Parameters is [1],
                 "print-rect.iiii" => sig.Parameters is [1, 1, 1, 1],
                 "sprite-create.si" => sig.Parameters is [2, 1],
                 "sprite-create.siiiii" => sig.Parameters is [2, 1, 1, 1, 1, 1],
-                "clear-lines" or "font-style" or "foreground" or "host.wait_display" => sig.Parameters is [1],
+                "redraw" or "clear-lines" or "font-style" or "foreground" or "host.wait_display" => sig.Parameters is [1],
                 "host.wait_options" => sig.Parameters is [1, 2],
                 "button.i" or "button-c.i" or "button-lc.i" => sig.Parameters is [2, 1],
                 "button.s" or "button-c.s" or "button-lc.s" => sig.Parameters is [2, 2],
@@ -375,7 +563,7 @@ internal sealed class CompatDispatch
         if (b is { Mode: 1, Permission: 4 })
             return sig.Result != 0 && sig.Result == PureResult(name, sig.Parameters.AsSpan());
         if (b is not { Mode: 1, Permission: 1 }) return false;
-        if (!Writable(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
+        if (!Writable(name) && !ReadOnlyState.ContainsKey(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
             or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"
             or "PREVCOM" or "TARGET" or "NOWEX" or "LINECOUNT" or "ITEMPRICE")) return false;
         return sig.Result == (TextBank(name) ? 2 : 1) && (ReadArity(name) switch

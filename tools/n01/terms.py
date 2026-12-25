@@ -357,6 +357,31 @@ _SIGNATURES = {
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
 }
 
+# Closed in-memory METHOD statements. 'm' is a checked private 5x5 window,
+# expanded to by-value integers before encoding, never a package reference.
+GRAPHICS = {
+    **dict.fromkeys(('cbgclear', 'cbgclearbutton', 'cbgremovebmap'), ('',)),
+    **dict.fromkeys(('gdispose', 'cbgsetbmapg'), ('i',)),
+    **dict.fromkeys(('cbgremoverange', 'gclear', 'gclearlowalpha', 'gsetbrush'), ('ii',)),
+    **dict.fromkeys(('gcreate', 'gsetpen', 'gdashstyle'), ('iii',)),
+    **dict.fromkeys(('cbgsetg', 'gsetcolor', 'grotate'), ('iiii',)),
+    **dict.fromkeys(('gfillrectangle', 'gdrawline', 'gdrawgwithmask'), ('iiiii',)),
+    **dict.fromkeys(('gdrawstring', 'gdrawtext'), ('is', 'isii')),
+    **dict.fromkeys(('cbgsetsprite', 'cbgsetcimg'), tuple('s' + 'i' * n for n in range(7)) + ('siiiiiim',)),
+    'gsetfont': ('isi', 'isii'), 'cbgsetbuttonsprite': ('issiii', 'issiiis'),
+    'gdrawg': ('i' * 10, 'i' * 10 + 'm'), 'sprite-dispose': ('s',),
+    'gdraw-sprite': ('is', 'isii', 'isiiii', 'isiiiim'),
+}
+
+
+def graphics_operands(kind, value):
+    args = () if value is None else value if type(value) is tuple else (value,)
+    shape = next((s for s in GRAPHICS[kind] if len(s) == len(args)), None)
+    if shape is None:
+        raise ValueError('SPEC_CONFLICT: graphics arity ' + kind)
+    return 'gfx.' + kind + '.' + (shape or '0'), shape, args
+
+
 # Only by-value, non-writing native handlers. Being parseable (e.g. GETTIME,
 # CHKDATA or a reference query) is not itself permission to run as Expr 7.
 _PURE_SHAPES = {
@@ -372,6 +397,7 @@ _PURE_SHAPES = {
         'HTML_STRINGLEN HTML_GETPRINTEDSTR COLOR_FROMNAME HTML_ESCAPE HTML_TOPLAINTEXT CONVERT '
         'COLOR_FROMRGB PRINTCPERLINE CLIENTWIDTH LOG10 GETCHARA').split()},
     'ENCODETOUNI': ('s', 'si'), 'CSVTALENT': ('ii', 'iii'), 'CSVCSTR': ('ii', 'iii'),
+    'GETCONFIG': ('s',), 'GETCONFIGS': ('s',),
     'CLIENTHEIGHT': ('',), 'GETPLATFORM': ('',), 'MIN': ('ii',), 'MAX': ('ii',),
 }
 _VARIADIC = {'MIN', 'MAX', 'GROUPMATCH', 'NOSAMES', 'ALLSAMES'}
@@ -387,7 +413,33 @@ def pure_wire(value):
     return name if shapes and kinds == shapes[0] else name + '.' + kinds
 
 
+# Query grants bind the method AND the audited system bank. A caller
+# supplies only values, never a variable name or a writable reference.
+_QUERY_ARRAYS = frozenset('ITEM TARGET FLAG TFLAG GLOBAL RESULT UP DOWN'.split())
+_QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | frozenset(
+    'STR TSTR SAVESTR ABLNAME BASENAME TALENTNAME TRAINNAME ITEMNAME EXPNAME EXNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME'.split())
+
+
+def query_signature(wire):
+    parts = wire.split('.')
+    if len(parts) != 4 or parts[0] != 'query' or parts[3] not in ('0', '1', '2'):
+        return None
+    _, op, bank, count = parts
+    bounds = (1,) * int(count)
+    if op == 'VARSIZE' and bank in _QUERY_SIZES and not bounds:
+        return (), 1
+    if op in ('CMATCH', 'FINDCHARA') and bank in CHAR_ARRAYS | NAMES | {'NO', 'CSTR'}:
+        axes = (1,) if bank in NAMES or bank == 'NO' else (1, 1)
+        return (*bounds, *axes, 2 if bank in NAMES or bank == 'CSTR' else 1), 1
+    if op in ('SUMARRAY', 'FINDELEMENT', 'MATCH') and bank in _QUERY_ARRAYS | CHAR_ARRAYS:
+        axes = (1, 1) if bank in CHAR_ARRAYS else (1,)
+        return (*bounds, *axes, *((1,) if op != 'SUMARRAY' else ())), 1
+    return None
+
+
 def pure_signature(wire):
+    if wire.startswith('query.'):
+        return query_signature(wire)
     name, dot, kinds = wire.partition('.')
     shapes = _PURE_SHAPES.get(name, ())
     if not dot:
