@@ -51,6 +51,75 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 throw new CoreException("CAPABILITY_DENIED");
         }
         execution = new(program, this, this, epoch);
+        if (routes.Package is { } mounted)
+            foreach (var grant in mounted.Grants)
+            {
+                string name = mounted.Name(grant);
+                if (name.StartsWith("frame.", StringComparison.Ordinal) &&
+                    !services.TryAdd(grant.Id, (new FrameEndpoint(this, grant, name), false)))
+                    throw new CoreException("CAPABILITY_DENIED");
+            }
+    }
+
+    // A physical entry includes the record number (several functions may share a page).
+    // Neither a page eviction nor a recursive call resets static storage. A dynamic
+    // bank is reachable only through the opaque activation of its executing frame.
+    private readonly Dictionary<NodeRef, Dictionary<long, Value[]>> statics = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Dictionary<long, Value[]>> dynamics = new();
+
+    private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IAtomicHost
+    {
+        private readonly string action = name.Split('.')[3];
+        private readonly byte kind = name.Split('.')[2] == "s" ? (byte)2 : (byte)1;
+
+        public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
+        {
+            ServiceResult denied = new(1, default, "CAPABILITY_DENIED");
+            if (grant.Id != capability || session.Depth == 0 || args.Length < 3 ||
+                args[0] is not { Kind: 1, Scalar: >= 1 and <= 512 } || args[1] is not { Kind: 1, Scalar: >= 1 and <= 512 })
+                return denied;
+            long id = args[0].Scalar;
+            int size = (int)args[1].Scalar;
+            if (id <= 2 && (grant.Mode != 3 || id != kind)) return denied;
+            long index = args[2].Scalar;
+            if (action == "split")
+            {
+                if (args is not [_, _, { Kind: 2, Text: not null }, { Kind: 2, Text: { Length: > 0 } }]) return denied;
+            }
+            else if (args[2].Kind != 1 || index < 0 || index >= size ||
+                     action != "get" && args[^1].Kind != kind ||
+                     action == "fill" && (args[3].Scalar <= 0 || args[3].Scalar > size - index)) return denied;
+
+            var (entry, activation) = session.execution.FrameOwner(capability);
+            Dictionary<long, Value[]> banks;
+            if (grant.Mode == 2) banks = session.dynamics.GetOrCreateValue(activation);
+            else
+            {
+                if (!session.statics.TryGetValue(entry, out var owned)) session.statics.Add(entry, owned = new());
+                banks = owned;
+            }
+            if (!banks.TryGetValue(id, out var cells)) banks.Add(id, cells = new Value[size]);
+            if (cells.Length != size) return denied;
+            switch (action)
+            {
+                case "get":
+                    var cell = cells[index];
+                    return new(0, cell.Kind != 0 ? cell : kind == 2 ? Value.String("") : Value.I64(0), "OK");
+                case "seed":
+                    if (cells[index].Kind == 0) cells[index] = args[3];
+                    break;
+                case "set": cells[index] = args[3]; break;
+                case "fill": Array.Fill(cells, args[4], (int)index, (int)args[3].Scalar); break;
+                case "split":
+                    // The preceding split_count stored the full count. Only the
+                    // clipped prefix is replaced; unused tail cells survive.
+                    var fields = args[2].Text!.Split(args[3].Text!, size + 1, StringSplitOptions.None);
+                    for (int i = 0; i < Math.Min(fields.Length, size); i++) cells[i] = Value.String(fields[i]);
+                    break;
+                default: return denied;
+            }
+            return new(0, default, "OK");
+        }
     }
 
     private bool IsOwner => Environment.CurrentManagedThreadId == ownerThread;
@@ -260,7 +329,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     {
         lock (gate)
             return new(Depth, nativeDepth + parents, bridgeDepth + parents, parents != 0 || execution.HasDispatch,
-                dynamicOrRef, pending, stable && !running && (Depth == 0 || Waiting != null));
+                dynamicOrRef || !running && execution.HasDynamicFrame, pending, stable && !running && (Depth == 0 || Waiting != null));
     }
 
     internal bool CommitIfCurrent(ulong expected, Action install)

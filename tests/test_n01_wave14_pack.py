@@ -283,6 +283,146 @@ RETURN
                 native_policy([wire])
 
 
+class Stage4Wave1Tests(unittest.TestCase):
+    defaults = {'LOCAL': 200, 'LOCALS': 100}
+
+    def compile_frame(self, unit):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.kojo_core import lower_unit
+
+        framed = _frame_unit(unit, defaults=self.defaults)
+        grants = read_requirements([(1, framed)])
+        program = lower_unit(framed, bindings=grants)
+        effects = [(grants[n.value.capability-1], n.value) for n in program.nodes
+                   if n.tag == 5 and n.value.capability]
+        return program, grants, effects
+
+    def test_default_fill_and_explicit_locals_index(self):
+        from hashlib import sha256
+        from tools.n01.binary_pack import encode_programs
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        raw = b'''@SYSTEM_TITLE
+#LOCALSSIZE 3
+VARSET LOCAL
+LOCALS '= "a","b","c"
+LOCAL += 1
+PRINTS LOCALS:(LOCAL-1)
+RETURN
+'''
+        unit, = lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS))
+        self.assertFalse(unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        fill, = [e for b, e in effects if b.name == 'frame.s.i.fill']
+        self.assertEqual(tuple(a.value for a in fill.args), (1, 200, 0, 200, 0))
+        read, = [e for b, e in effects if b.name == 'frame.s.s.get']
+        self.assertEqual((read.args[0].value, read.args[1].value, read.args[2].tag), (2, 3, 6))
+        spans = {op.at: [('test.erb', sha256(raw).hexdigest(), op.at)] for op in unit.ops}
+        verify_package(encode_programs([program], {1: spans}, grants=grants), native=True, tables=())
+
+    def test_private_parameter_and_mutable_static_are_not_pure(self):
+        from tools.n01.compiler import Op, Private, PrivateText, Span, Unit
+        from tools.n01.terms import Literal, Parameter, SharedTextSlot, Slot, Store
+
+        at = Span(1, 0, 8)
+        name, counter = SharedTextSlot('V_NAME', (0,)), Slot('CHARA', (0,))
+        unit = Unit('pick', at, (Op('store', Store(counter, 1, '+='), at),
+                    Op('return-text-method', name, at)), (), (Parameter(name, Literal('')),),
+                    (PrivateText('V_NAME', 1, False, at, (), False), Private('CHARA', 1, False, at, (7,))),
+                    method=at, returns='str')
+        program, _, effects = self.compile_frame(unit)
+        self.assertEqual((program.parameters, program.nodes[0].entry.flags), ((2,), 1))
+        self.assertTrue(all(b.mode == 3 and b.scope == 1 and not b.owner for b, _ in effects))
+        self.assertEqual({(b.name, e.args[0].value) for b, e in effects}, {
+            ('frame.s.s.set', 3), ('frame.s.s.get', 3), ('frame.s.i.seed', 4),
+            ('frame.s.i.get', 4), ('frame.s.i.set', 4)})
+
+    def test_textr_split_and_lazy_draw_once(self):
+        from tools.n01.compiler import Op, Private, PrivateText, Span, Unit
+        from tools.n01.terms import Index, Literal, RandomIndex, SharedTextSlot, Slot, SplitText, TextChoice
+
+        at = Span(1, 0, 8)
+        count = Slot('L_RESULT', (0,))
+        item = SharedTextSlot('STR_ARRAY', (Index(RandomIndex(count)),))
+        unit = Unit('pick', at, (
+            Op('split-text', SplitText(Slot('ARGS', (0,)), Literal('/'), 'STR_ARRAY', count), at),
+            Op('return-text-method', TextChoice(Slot('ARG', (0,)), item, Literal('skip')), at)), (),
+            private=(Private('L_RESULT', 1, False, at), PrivateText('STR_ARRAY', 300, True, at, (), False)),
+            method=at, returns='str')
+        program, _, effects = self.compile_frame(unit)
+        split, = [e for b, e in effects if b.name == 'frame.d.s.split' and b.mode == 2]
+        self.assertEqual(split.args[1].value, 300)
+        guard = program.node(split.next.node).value
+        read_count = program.node(guard.arms[0][1].node).value
+        draw, = [e for b, e in effects if b.name == 'host.random' and b.mode == 7]
+        get, = [e for b, e in effects if b.name == 'frame.d.s.get']
+        self.assertEqual(program.node(read_count.next.node).value, draw)
+        self.assertEqual(program.node(draw.next.node).value, get)
+        self.assertEqual((draw.args[0].value, get.args[2].value), (read_count.destination, draw.destination))
+        self.assertEqual(program.node(guard.otherwise.node).value.args[0].value, 'skip')
+
+    def test_indexed_set_evaluates_rhs_before_target(self):
+        from tools.n01.compiler import Op, Private, Span, Unit
+        from tools.n01.terms import Index, RandomIndex, Slot, Store
+
+        at = Span(1, 0, 8)
+        dest = Slot('V', (Index(RandomIndex(300)),))
+        unit = Unit('paint', at, (Op('store', Store(dest, RandomIndex(9)), at), Op('return', 0, at)), (),
+                    private=(Private('V', 300, True, at),))
+        program, grants, _ = self.compile_frame(unit)
+        rhs = program.nodes[0].value
+        index = program.node(rhs.next.node).value
+        put = program.node(index.next.node).value
+        self.assertEqual((rhs.args[0].value, index.args[0].value), (9, 300))
+        self.assertEqual(grants[put.capability-1].name, 'frame.d.i.set')
+        self.assertEqual(tuple(a.value for a in put.args), (3, 300, index.destination, rhs.destination))
+
+    def test_fixed_index_cannot_reach_adjacent_private(self):
+        from tools.n01.compiler import Op, Private, Span, Unit
+        from tools.n01.terms import Slot
+
+        at = Span(1, 0, 8)
+        unit = Unit('read', at, (Op('return', Slot('LOCAL', (200,)), at),), (),
+                    private=(Private('Next', 1, False, at),))
+        with self.assertRaisesRegex(ValueError, 'frame bounds LOCAL'):
+            self.compile_frame(unit)
+
+    def test_foreign_owner_grant_denied(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.terms import Slot
+
+        at = Span(1, 0, 8)
+        unit = _frame_unit(Unit('read', at, (Op('return', Slot('LOCAL', (0,)), at),), ()), defaults=self.defaults)
+        grants = read_requirements([(1, unit)])
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+            lower_unit(unit, bindings=[b._replace(owner=17) for b in grants])
+
+    def test_joined_row_add_is_typed_and_writes_result(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, DT_METHODS, Symbols
+
+        raw = b'''@Record
+{
+DT_ROW_ADD "table",
+    "col", 1,
+    "note", "x",
+}
+RETURN
+'''
+        unit, = lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS | DT_METHODS))
+        self.assertFalse(unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        row, = [e for b, e in effects if b.name == 'dt.DT_ROW_ADD.ssiss' and b.mode == 4]
+        write = program.node(row.next.node).value
+        self.assertEqual((grants[write.capability-1].name, write.args[-1].value), ('write.RESULT', row.destination))
+
+
 class W3NativeEndTests(unittest.TestCase):
     def lower(self, raw):
         from tools.n01.binary_pack import read_requirements

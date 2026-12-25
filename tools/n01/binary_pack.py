@@ -13,7 +13,7 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import Span
-from .kojo_core import Binding, NodeRef, button_layout, button_wire, lower_units
+from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, button_layout, button_wire, lower_units
 from .terms import (Builtin, Call, CsvText, Draw, Expr, Format, Literal, PaddedInteger, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
@@ -71,7 +71,7 @@ def dispatch_signature(name):
 
 def read_requirements(ordered):
     from .symbols import canonical_key
-    from .terms import SplitText
+    from .terms import Counted, SplitText
     used, extra, typed = set(), set(), set()
     buffered_buttons, adjacent_buttons = set(), set()
     for _, unit in ordered:
@@ -108,6 +108,12 @@ def read_requirements(ordered):
                 used.add('host.debug_line')
             if op.kind == 'host.regex_photo':
                 used.add(_PHOTO)
+            if op.kind in FRAME_SERVICES:
+                extra.add(op.kind)
+            if isinstance(op.value, Counted) and op.value.counter.bank + '.set' in FRAME_SERVICES:
+                extra.add(op.value.counter.bank + '.set')
+            if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank + '.set' in FRAME_SERVICES:
+                extra.add(op.value.dest.bank + '.set')
             if op.kind in _EFFECTS:
                 used.add(op.kind)
             if op.kind.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(op.kind) is not None:
@@ -145,6 +151,8 @@ def read_requirements(ordered):
             if isinstance(v, Slot):
                 if private and canonical_key(v.bank) in private and any(type(i) is not int for i in v.indices):
                     used.add('SPLIT_ITEM')
+                if v.bank + '.get' in FRAME_SERVICES:
+                    extra.add(v.bank + '.get')
                 used.add(v.bank)
                 used.update(x for x in v.indices if isinstance(x, str))
                 todo.extend(v.indices)
@@ -238,9 +246,12 @@ def _private_selector(axis, size):
     return Builtin('SPLIT_ITEM', (Literal('/'.join(map(str, range(size)))), Literal('/'), axis, size))
 
 
-def _private_read(axis, cells):
+def _private_read(axis, cells, temp=None):
     from .terms import Choice, Expr, TextChoice, is_text
     choose = TextChoice if is_text(cells[0]) else Choice
+    source = axis
+    if temp is not None:
+        axis = temp
 
     def branch(lo, hi):
         if hi - lo == 1:
@@ -251,18 +262,20 @@ def _private_read(axis, cells):
     # Only frame arithmetic may be repeated. The checked root stays inside
     # the original expression (including lazy arms); there is no default cell.
     check = Expr('==', (_private_selector(axis, len(cells)), Literal('0')))
+    if temp is not None:
+        check = _AxisTest(source, temp, check)
     return choose(check, cells[0], branch(1, len(cells)) if len(cells) > 1 else cells[0])
 
 
-def _frame_unit(unit):
-    """Lower only proved by-value cells. W2 assigns dense IDs on first use."""
-    if not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
+def _frame_unit(unit, *, defaults=None):
+    """Bind native host banks or relocate proved by-value cells for the W2 path."""
+    if defaults is None and not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
                                                 'split-text', 'remove-array', 'array-shift', 'array-sort') for op in unit.ops):
         return unit
     from .compiler import Op, Private, PrivateMatrix, PrivateText, RowFill
     from .symbols import canonical_key
     from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
-                        Expr, Fill, Index, RemoveArray, SplitText, TextChoice, is_text)
+                        Expr, Fill, Index, RandomIndex, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text)
     declarations, persistent, seen = {}, [], set()
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
     for d in unit.private:
@@ -288,12 +301,44 @@ def _frame_unit(unit):
     # Reserve the whole original LOCAL/LOCALS range used anywhere, including
     # parameters and later reads. The synthetic indices never appear on wire.
     extent = {'LOCAL': unit.local_size, 'LOCALS': unit.locals_size}
+    # Only linked game ERB has a host frame registry. IDs 1 and 2 are
+    # function LOCAL banks, independent of all private declarations.
+    hosted = {}
+    if defaults is not None:
+        for number, key in enumerate(extent, 1):
+            extent[key] = extent[key] or defaults.get(key)
+            hosted[key] = ('frame.s.' + ('s' if key == 'LOCALS' else 'i'), number, (extent[key],))
+        for number, (key, (d, shape, text)) in enumerate(declarations.items(), 3):
+            if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,)):
+                hosted[key] = ('frame.' + ('d.' if d.dynamic else 's.') + ('s' if text else 'i'), number, shape)
+    bound_names = declarations.keys() | hosted.keys()
+
+    def host_cell(key, indices):
+        bank, number, shape = hosted[key]
+        size = shape[0] if len(shape) == 1 else shape[0] * shape[1]
+        if type(size) is not int or not 1 <= size <= 512 or number > 512 or len(indices) != len(shape):
+            raise ValueError(f'SPEC_CONFLICT: frame extent or rank {key}')
+        offset = 0
+        for axis, length in zip(indices, shape):
+            if type(axis) is int:
+                if not 0 <= axis < length:
+                    raise ValueError(f'SPEC_CONFLICT: frame bounds {key}')
+                offset = offset * length + axis
+            else:
+                if len(shape) != 1 or not isinstance(axis, (str, Index)):
+                    raise ValueError(f'SPEC_CONFLICT: unproved frame axis {key}')
+                value = rewrite(Slot(axis, (0,)) if isinstance(axis, str) else axis.value)
+                if is_text(value):
+                    raise ValueError(f'SPEC_CONFLICT: frame axis type {key}')
+                offset = Index(value)
+        return (SharedTextSlot if bank.endswith('.s') else Slot)(bank, (number, size, offset))
+
     high = {bank: size or 1 for bank, size in extent.items()}
     frame_names = seen | extent.keys()
     for v in _private_terms((unit.params, *(op.value for op in unit.ops))):
         if isinstance(v, (BareSlot, BorrowedIntVector, BorrowedTextVector)) and canonical_key(v.bank) in frame_names:
             raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
-        if isinstance(v, Slot) and v.bank in high:
+        if isinstance(v, Slot) and v.bank in high and v.bank not in hosted:
             if len(v.indices) != 1 or type(v.indices[0]) is not int or v.indices[0] < 0:
                 raise ValueError('SPEC_CONFLICT: dynamic local aliases private frame')
             high[v.bank] = max(high[v.bank], v.indices[0]+1)
@@ -301,6 +346,8 @@ def _frame_unit(unit):
     offsets, static, initial = {}, {}, {}
     for key, (d, shape, text) in declarations.items():
         bank = 'LOCALS' if text else 'LOCAL'
+        if key in hosted:
+            continue
         offsets[key] = bank, high[bank]
         high[bank] += shape[0] * (shape[1] if len(shape) == 2 else 1)
 
@@ -308,6 +355,9 @@ def _frame_unit(unit):
     # name, base address or capacity supplied by the package reaches a writer.
     def vector(name):
         key = canonical_key(name)
+        if key in hosted:
+            first = host_cell(key, (0,))
+            return tuple(first._replace(indices=(*first.indices[:2], i)) for i in range(first.indices[1]))
         if key in declarations:
             d, shape, text = declarations[key]
             if not d.dynamic or len(shape) != 1 or getattr(d, 'const', False):
@@ -329,10 +379,17 @@ def _frame_unit(unit):
             initial.update((cell, val) for cell, val in zip(cells, d.initial) if val)
         return cells
 
+    def hosted_axis(value):
+        if (not isinstance(value, Slot) or value.bank not in ('frame.s.i', 'frame.d.i') or is_text(value)
+                or len(value.indices) != 3 or not all(type(i) is int for i in value.indices)):
+            return False
+        number, size, index = value.indices
+        return 0 <= index < size <= 512 and (value.bank, number, (size,)) in hosted.values()
+
     def frame_axis(value):
         return (type(value) is int or isinstance(value, Slot) and value.bank in ('LOCAL', 'ARG')
                 and len(value.indices) == 1 and type(value.indices[0]) is int and not is_text(value)
-                or isinstance(value, Expr) and all(map(frame_axis, value.args)))
+                or hosted_axis(value) or isinstance(value, Expr) and all(map(frame_axis, value.args)))
 
     def address(v):
         key = canonical_key(v.bank)
@@ -420,19 +477,35 @@ def _frame_unit(unit):
         return values[0]
 
     def rewrite(v):
+        if defaults is not None and isinstance(v, RandomIndex):
+            return Builtin('host.random', (rewrite(v.bound),))
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
-            if (v.name == 'VARSIZE' and type(head) is Literal and canonical_key(head.text) in declarations
+            if (v.name == 'VARSIZE' and type(head) is Literal and canonical_key(head.text) in bound_names
                     and v.args[1:] in ((), (0,))):
                 return len(vector(head.text))
             if (v.name in ('SUMARRAY', 'MINARRAY', 'MAXARRAY', 'MATCH', 'FINDELEMENT', 'FINDLAST', 'FINDLASTELEMENT')
-                    and isinstance(head, Slot) and canonical_key(head.bank) in declarations):
+                    and isinstance(head, Slot) and canonical_key(head.bank) in bound_names):
                 return query(v)
         if isinstance(v, Slot):
-            if canonical_key(v.bank) in declarations:
+            key = canonical_key(v.bank)
+            if key in hosted:
+                cell = host_cell(key, v.indices)
+                if is_text(v) != is_text(cell):
+                    raise ValueError(f'SPEC_CONFLICT: frame element type {key}')
+                return cell
+            if key in declarations:
                 axis, cells = address(v)
-                return cells[0] if axis is None else _private_read(axis, cells)
-            axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and canonical_key(i) in declarations
+                if axis is None:
+                    return cells[0]
+                temp = None
+                if hosted and any(map(hosted_axis, _private_terms(axis))):
+                    # Bind inside the selected expression arm, never before a
+                    # short-circuit branch or an earlier operand that can fail.
+                    temp = Slot('LOCAL', (high['LOCAL'],))
+                    high['LOCAL'] += 1
+                return _private_read(axis, cells, temp)
+            axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and canonical_key(i) in bound_names
                          else rewrite(i) for i in v.indices)
             return v._replace(indices=axes)
         if is_dataclass(v):
@@ -447,7 +520,8 @@ def _frame_unit(unit):
         return v
 
     params = rewrite(unit.params)
-    if any(not isinstance(p.dest, Slot) or p.default is None for p in params):
+    if (any(not isinstance(p.dest, Slot) or p.default is None for p in params)
+            or len({p.dest for p in params}) != len(params)):
         raise ValueError('SPEC_CONFLICT: non-value private parameter')
     ops = []
 
@@ -463,6 +537,30 @@ def _frame_unit(unit):
         high[bank] += 1
         put(temp, rhs)
         return temp
+
+    if hosted and unit.ops:
+        # Keep the signature by value. Install seeds before copying the actuals
+        # once, outside all source labels and loop back edges.
+        op = unit.ops[0]
+        for key, (d, _, text) in declarations.items():
+            if key in hosted:
+                for j, x in enumerate(d.initial):
+                    if x:
+                        cell = host_cell(key, (j,))
+                        ops.append(Op(cell.bank + '.seed', (*cell.indices, Literal(x) if text else x), op.at))
+        bound = []
+        for param in params:
+            cell = param.dest
+            if cell.bank.startswith('frame.'):
+                if any(type(i) is not int for i in cell.indices):
+                    raise ValueError('SPEC_CONFLICT: indexed frame parameter')
+                bank = 'LOCALS' if is_text(cell) else 'LOCAL'
+                actual = Slot(bank, (high[bank],))
+                high[bank] += 1
+                put(cell, actual)
+                param = param._replace(dest=actual)
+            bound.append(param)
+        params = tuple(bound)
 
     for op in unit.ops:
         v = op.value
@@ -480,6 +578,12 @@ def _frame_unit(unit):
                         raise ValueError('SPEC_CONFLICT: frame fill bounds')
                     cells = cells[v.start:v.end]
                 rhs = rewrite(v.value) if isinstance(v, (Fill, RowFill)) else Literal('') if is_text(cells[0]) else 0
+                if canonical_key(name) in hosted:
+                    first = cells[0]
+                    if is_text(first) != is_text(rhs):
+                        raise ValueError('SPEC_CONFLICT: frame fill type')
+                    ops.append(Op(first.bank + '.fill', (*first.indices, len(cells), rhs), op.at))
+                    continue
                 if type(rhs) not in (int, Literal):
                     rhs = save(rhs)
                 for cell in cells:
@@ -506,6 +610,10 @@ def _frame_unit(unit):
             high['LOCAL'] += 1
             ops.append(Op('host.split_count', (text, v.delimiter, len(cells), total), op.at))
             put(count, total)
+            if canonical_key(v.dest) in hosted:
+                first = cells[0]
+                ops.append(Op(first.bank + '.split', (*first.indices[:2], text, v.delimiter), op.at))
+                continue
             for j, cell in enumerate(cells):
                 item = Builtin('SPLIT_ITEM', (text, v.delimiter, j, len(cells)))
                 put(cell, TextChoice(Expr('>', (total, j)), item, cell))
@@ -556,6 +664,7 @@ def _frame_unit(unit):
                 put(cells[j], cells[j-shift] if j-shift in order else fill)
             continue
         if (isinstance(v, (Store, TextStore)) and canonical_key(v.dest.bank) in declarations
+                and canonical_key(v.dest.bank) not in hosted
                 and any(type(i) is not int for i in v.dest.indices)):
             axis, cells = address(v.dest)
             if len(cells) > 64:
@@ -581,7 +690,8 @@ def _frame_unit(unit):
             ops.append(Op('end-select', None, op.at))
             continue
         value = rewrite(v)
-        if isinstance(value, Counted) and not isinstance(value.counter, Slot):
+        if isinstance(value, Counted) and (not isinstance(value.counter, Slot) or
+                value.counter.bank.startswith('frame.') and any(type(i) is not int for i in value.counter.indices)):
             raise ValueError('SPEC_CONFLICT: dynamic private counter')
         ops.append(op._replace(value=value))
     _prove_static_cells(params, ops, static)
@@ -1011,6 +1121,8 @@ def native_policy(names):
         if access is None:
             raise ValueError('PACK_CAPABILITY: unavailable native mode: ' + name)
         grants.append(Binding(len(grants)+1, access, name, args, result, mode, 4))
+    for name in sorted(names & FRAME_SERVICES.keys()):
+        grants.append(Binding(len(grants)+1, 'effect', name, *FRAME_SERVICES[name], limit=512))
     if len(names) != len(grants):
         raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
     return tuple(grants), tuple(sites)
@@ -1420,6 +1532,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     targets, signatures, failed, reverse = {}, {}, {}, defaultdict(set)
     denied = Counter()
     writes = set()
+    host_bound = set()
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         book = books[block]
         if not cause and u.adapted_return:
@@ -1436,7 +1549,13 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             cause = 'incomplete or ambiguous declaration'
         if not cause:
             try:
-                u = _frame_unit(_closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked))
+                symbols = getattr(inventory, 'symbols', None)
+                defaults = (symbols.sum_sizes if inventory.linked and not u.author and getattr(src, 'kind', None) == 'erb'
+                            and getattr(symbols, 'game', False) and symbols.native else None)
+                u = _frame_unit(_closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked),
+                                defaults=defaults)
+                if defaults is not None and not u.private:
+                    host_bound.add(block)
             except (ValueError, RecursionError) as exc:
                 cause = str(exc)
         if cause:
@@ -1520,7 +1639,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 if d1['op'].get(op.kind, (0, False))[1]:
                     denied[op.kind] += 1
     for block in _suspending(compiled.values()):
-        if any(not d.dynamic for d in inventory.units[block-1][1].private):
+        # Hosted banks survive suspension; capture/restore must still reject
+        # unsupported state. Keep the legacy guard for non-hosted declarations.
+        if block not in host_bound and any(not d.dynamic for d in inventory.units[block-1][1].private):
             failed[block] = 'SPEC_CONFLICT: private frame across wait'
     queue = deque(failed)
     while queue:

@@ -137,7 +137,25 @@ internal sealed class CompatDispatch
 
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
-        if (b.Owner != 0 || b.Limit != 0 || sig.Id != b.SignatureId || sig.Role != 8) return false;
+        if (b.Owner != 0 || sig.Id != b.SignatureId || sig.Role != 8) return false;
+        if (name.StartsWith("frame.", StringComparison.Ordinal))
+        {
+            // The endpoint never accepts a function name, address or owner.
+            var parts = name.Split('.');
+            if (parts.Length != 4 || parts[1] is not ("s" or "d") || parts[2] is not ("s" or "i") ||
+                b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 || b.Limit != 512) return false;
+            int kind = parts[2] == "s" ? 2 : 1;
+            if (parts[3] == "get") return b.Permission == 1 && sig.Result == kind && sig.Parameters is [1, 1, 1];
+            if (b.Permission != 2 || sig.Result != 0) return false;
+            return parts[3] switch
+            {
+                "set" or "seed" => sig.Parameters is [1, 1, 1, var element] && element == kind,
+                "fill" => sig.Parameters is [1, 1, 1, 1, var fill] && fill == kind,
+                "split" => kind == 2 && sig.Parameters is [1, 1, 2, 2],
+                _ => false
+            };
+        }
+        if (b.Limit != 0) return false;
         if (name == "host.split_count")
             return b is { Mode: 4, Scope: 1, Permission: 4 } && sig.Parameters is [2, 2, 1] && sig.Result == 1;
         if (b is { Mode: 3, Permission: 2 } && name.StartsWith("write.", StringComparison.Ordinal))
@@ -248,14 +266,17 @@ internal sealed class CompatDispatch
             string name = session.Name(b);
             // The writer orders compatibility pins by D1 ordinal, then
             // reads, the fixed write, and effects by ordinal ASCII name.
-            int rank = b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210, 5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
+            bool frame = name.StartsWith("frame.", StringComparison.Ordinal);
+            int rank = frame ? 216 : name.StartsWith("dt.", StringComparison.Ordinal) ||
+                name.StartsWith("tr.", StringComparison.Ordinal) || name.StartsWith("aa.", StringComparison.Ordinal) ? 215 :
+                b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210, 5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
             if (b.Id != next++ || rank == 0 || rank < previous ||
                 (rank == previous && string.CompareOrdinal(lastName, name) >= 0))
                 throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
             previous = rank;
             lastName = name;
             Part(name);
-            Part(b.Mode switch { 5 => "compat", 3 => "write", 1 => b.Permission == 1 ? "read" : "pure", _ => "effect" });
+            Part(frame ? "effect" : b.Mode switch { 5 => "compat", 3 => "write", 1 => b.Permission == 1 ? "read" : "pure", _ => "effect" });
             // Signature was matched against the independent host allow-list above.
             Part(session.VerifiedSignature(b));
             writer.Write(b.Id); writer.Write(b.Mode); writer.Write(b.Scope); writer.Write(b.Permission);

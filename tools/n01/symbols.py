@@ -1419,11 +1419,14 @@ class Symbols:
             lines = _dependency_lines(path, raw, strict)
             self.sum_sizes = {} if bank in self.seen_tables else _sum_sizes(lines)
             if self.game and lines and bank not in self.seen_tables:
-                # Only a single explicit, enabled bound can certify a LOCALS projection.
-                bounds = [line.split(',', 2)[1].strip() for line in lines
-                          if ',' in line and line.partition(',')[0].strip().upper() == 'LOCALS']
-                if (self.sum_sizes and len(bounds) == 1 and re.fullmatch('[1-9][0-9]{0,5}', bounds[0])):
-                    self.sum_sizes['LOCALS'] = int(bounds[0])
+                # VariableLocal takes the CSV default only without a positive override.
+                for local in ('LOCAL', 'LOCALS'):
+                    bounds = [line.split(',', 2)[1].strip() for line in lines
+                              if ',' in line and line.partition(',')[0].strip().upper() == local]
+                    if self.sum_sizes and len(bounds) == 1 and re.fullmatch('[1-9][0-9]{0,5}', bounds[0]):
+                        self.sum_sizes[local] = int(bounds[0])
+                    elif bounds:
+                        self.sum_sizes.pop(local, None)
                 # A synchronized PALAM/JUEL pair supplies a known length only
                 # when all three explicit declarations agree.
                 pair = {'PALAMNAME', 'PALAM', 'JUEL'}

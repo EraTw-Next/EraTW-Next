@@ -5279,6 +5279,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
               and (key in DT_METHODS or key in ('GETMETH', 'GETMETHS'))):
             if key not in symbols.builtins or _index_shadowed(key, symbols):
                 raise Unsupported('builtin-shadow')
+            if key in DT_METHODS:
+                arg = arg.rstrip(' \t').removesuffix(',')  # ReduceArguments drops one final delimiter.
             actuals = tuple(call_value(field, symbols) for field in arguments(',' + arg))
             value = _builtin(key, actuals, symbols)
             bank = 'RESULTS' if is_text(value) else 'RESULT'
@@ -6631,7 +6633,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                     and ';' not in line and ASSIGN.fullmatch(line))
                     expression_join = ordered_join and (JOIN_TEXT.match(line) or JOIN_EXPRESSION.match(line)
                                                         or symbols.game and re.match(r'(?ai:PRINTFORMDL)[ \t]', line))
-                    if (not vector and not joined_store and not expression_join
+                    # METHOD uses the same typed arguments and RESULT write as a physical line.
+                    joined_dt = (ordered_join and symbols.game and not author and ';' not in line
+                                 and line.split(None, 1) and line.split(None, 1)[0].upper() in DT_METHODS)
+                    if (not vector and not joined_store and not expression_join and not joined_dt
                             and not re.match(r'(?:SIF|PRINTFORML|CALLF?)[ \t]', line, re.ASCII | re.I)
                             and not (symbols.native and re.match(r'(?ai:PRINTFORMW?|CASE)[ \t]', line))
                             and not re.fullmatch(r'(?ai:(?:IF|ELSEIF))[ \t]+[^;{}\[\]$]+', line)

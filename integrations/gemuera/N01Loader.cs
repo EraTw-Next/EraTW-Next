@@ -149,6 +149,7 @@ namespace MinorShift.Emuera.GameProc
                 {
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
+                    if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
                     else if (grant.Mode == 4 && name.StartsWith("dt.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryNativeTable(name)));

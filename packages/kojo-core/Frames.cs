@@ -16,6 +16,9 @@ internal sealed class Frame(CoreProgram program, NodeRef entry, NodeRef cursor, 
     internal readonly CoreProgram Program = program;
     internal bool Dispatched;
     internal readonly NodeRef Entry = entry;
+    // Identity only; no host access to locals, continuations or other frames.
+    private object? activation;
+    internal object Activation => activation ??= new object();
     internal NodeRef Cursor = cursor;
     internal readonly NodeRef Continuation = continuation;
     internal readonly uint Destination = destination;

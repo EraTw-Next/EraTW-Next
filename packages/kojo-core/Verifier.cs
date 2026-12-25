@@ -12,6 +12,9 @@ public sealed class CoreProgram
     private readonly Dictionary<uint, Signature> signatures = [];
     private readonly Dictionary<uint, Binding> bindings = [];
     private readonly HashSet<NodeRef> roots = [];
+    private readonly Dictionary<uint, string> frameServices = [];
+    internal readonly HashSet<NodeRef> HostFrames = [];
+    internal readonly HashSet<NodeRef> DynamicFrames = [];
     private readonly HashSet<(NodeRef Entry, NodeRef Cursor)> reachable = [];
     private readonly HashSet<uint> formats;
     private readonly HashSet<NodeRef> methods = [];
@@ -85,6 +88,12 @@ public sealed class CoreProgram
             var sig = this.signatures[b.SignatureId];
             if (authorize?.Invoke(b, sig) != true) throw new CoreException("CAPABILITY_DENIED");
             var name = bindingName?.Invoke(b);
+            if (name != null && name.StartsWith("frame.", StringComparison.Ordinal))
+            {
+                Check(b is { Scope: 1, Owner: 0, Limit: 512, Mode: 2 or 3 } &&
+                      b.Permission == (name.EndsWith(".get", StringComparison.Ordinal) ? 1 : 2));
+                frameServices.Add(b.Id, name);
+            }
             var op = name switch
             {
                 "dispatch.try" => SchedulerOp.Try,
@@ -251,6 +260,7 @@ public sealed class CoreProgram
         bool pure = entry?.Flags == 3;
         byte? result = entry == null ? null : signatures[entry.SignatureId].Result;
         bool? methodReturn = null;
+        Dictionary<long, (byte Mode, byte Kind, long Size)>? banks = null;
         var work = new Stack<NodeRef>();
         void Edge(NodeRef key, bool marked = false)
         {
@@ -328,8 +338,28 @@ public sealed class CoreProgram
                     if (!bindings.TryGetValue(a.Capability, out var binding) || binding.Mode == 1 ||
                         binding.Mode == 5 && Operation(a.Capability) is not (SchedulerOp.Try or SchedulerOp.Call))
                         throw new CoreException("CAPABILITY_DENIED");
-                    Require(a.Capability, binding.Mode is 2 or 3 ? 2 : 4);
                     Invoke(Service(a.Capability), a.Args, a.Destination);
+                    if (frameServices.TryGetValue(a.Capability, out var service))
+                    {
+                        if (entry == null || a.Args.Length < 3 || a.Args[0] is not Literal id || a.Args[1] is not Literal length)
+                            throw new CoreException("CAPABILITY_DENIED");
+                        long number = id.Value.Scalar, size = length.Value.Scalar;
+                        var sig = Service(a.Capability);
+                        byte kind = sig.Result == 0 ? sig.Parameters[^1] : sig.Result;
+                        Check(number is >= 1 and <= 512 && size is >= 1 and <= 512 &&
+                              (number > 2 || binding.Mode == 3 && number == kind));
+                        banks ??= [];
+                        var shape = (binding.Mode, kind, size);
+                        Check(banks.TryAdd(number, shape) || banks[number] == shape);
+                        if (a.Args[2] is Literal { Value.Kind: 1 } index)
+                            Check(index.Value.Scalar >= 0 && index.Value.Scalar < size);
+                        if (service.EndsWith(".fill", StringComparison.Ordinal))
+                            Check(a.Args is [_, _, Literal start, Literal count, _] && count.Value.Scalar > 0 &&
+                                  count.Value.Scalar <= size - start.Value.Scalar);
+                        HostFrames.Add(root);
+                        if (binding.Mode == 2) DynamicFrames.Add(root);
+                    }
+                    else Require(a.Capability, binding.Mode is 2 or 3 ? 2 : 4);
                     var operation = Operation(a.Capability);
                     if (operation == SchedulerOp.WaitSettings &&
                         (!Nodes.TryGetValue(a.Next, out var marker) || marker is not Effect nf ||

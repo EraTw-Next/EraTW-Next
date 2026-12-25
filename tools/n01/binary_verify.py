@@ -391,8 +391,27 @@ class _Graph:
                 _need(not self.pure)
                 b = self.bindings.get(cap)
                 _need(b and (b.mode != 5 or dispatch_signature(b.name)), 'PACK_CAPABILITY', 'scheduler binding')
-                params, result = self.binding(cap, (2, 3, 4, 5, 6, 7),
-                                              2 if getattr(self.bindings.get(cap), 'mode', 0) in (2, 3) else 4)
+                if b.name.startswith('frame.'):
+                    from .kojo_core import FRAME_SERVICES
+                    _need((b.parameters, b.result, b.mode, b.permission) == FRAME_SERVICES.get(b.name)
+                          and (b.scope, b.owner, b.limit) == (1, 0, 512), 'PACK_CAPABILITY', 'frame grant')
+                    params, result = b.parameters, b.result
+                    raw = r.data[r.pos:]
+                    _need(len(raw) >= 23 and raw[4] == raw[13] == 1, 'PACK_CAPABILITY', 'frame literals')
+                    number, size = unpack_from('<q', raw, 5)[0], unpack_from('<q', raw, 14)[0]
+                    shape = b.mode, result or params[-1], size
+                    _need(1 <= number <= 512 and 1 <= size <= 512 and
+                          (number > 2 or b.mode == 3 and number == shape[1]) and
+                          self.banks.setdefault(number, shape) == shape, 'PACK_CAPABILITY', 'frame layout')
+                    if raw[22] == 1:
+                        _need(len(raw) >= 31 and 0 <= unpack_from('<q', raw, 23)[0] < size,
+                              'PACK_BOUNDS', 'frame index')
+                    if b.name.endswith('.fill'):
+                        _need(len(raw) >= 40 and raw[22] == raw[31] == 1 and
+                              0 < unpack_from('<q', raw, 32)[0] <= size - unpack_from('<q', raw, 23)[0],
+                              'PACK_BOUNDS', 'frame fill')
+                else:
+                    params, result = self.binding(cap, (2, 3, 4, 5, 6, 7), 2 if b.mode in (2, 3) else 4)
             args = tuple(self.expr(r) for _ in range(r.u()))
             dest = r.u()
             if cap == 0:
@@ -541,6 +560,7 @@ class _Graph:
         _need(title in view.boot, 'PACK_ROUTE', 'SYSTEM_TITLE not in BOOT')
         covered = {}
         for start, (flags, _, self.result, self.slots) in self.entries.items():
+            self.banks = {}
             self.pure = flags == 3
             self.method = None
             todo = [start]

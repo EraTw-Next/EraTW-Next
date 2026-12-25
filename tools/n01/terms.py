@@ -2311,6 +2311,8 @@ def calls(value):
         yield from calls(value.dest)
     elif isinstance(value, (Fill, TextStore)):
         yield from calls(value.value)
+        if isinstance(value, TextStore):
+            yield from calls(value.dest)
     elif isinstance(value, Format):
         for part in value.fragments:
             yield from calls(part)

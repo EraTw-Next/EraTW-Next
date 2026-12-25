@@ -26,6 +26,13 @@ public sealed class Execution : IKojoExecution
     private volatile bool violation;
     private Frame Current => frames[^1];
     public uint Depth => (uint)frames.Count;
+    public bool HasDynamicFrame => frames.Any(f => f.Program.DynamicFrames.Contains(f.Entry));
+    public (NodeRef Entry, object Activation) FrameOwner(uint capability)
+    {
+        Require(Depth != 0 && program.Nodes[Current.Cursor] is Effect e && e.Capability == capability,
+            "CAPABILITY_DENIED");
+        return (Current.Entry, Current.Activation);
+    }
     public PendingWait? Waiting { get; private set; }
     // A render tick may inspect this edge but cannot consume or restart the wait.
     public NodeRef RefreshTarget => Waiting == null ? default : ((Interact)program.Nodes[Current.Cursor]).Refresh;
@@ -43,7 +50,7 @@ public sealed class Execution : IKojoExecution
     public CoreSnapshot Capture(in StackState stack, ImmutableArray<long> randomState)
     {
         Require(!HasDispatch, "CHECKPOINT_MIXED_STACK");
-        var decision = new WaitCaptureGuard().CanCapture(stack);
+        var decision = new WaitCaptureGuard().CanCapture(stack with { DynamicOrRef = stack.DynamicOrRef || HasDynamicFrame });
         Require(decision.Allowed, decision.Code);
         Require(stack.CoreDepth == Depth && Depth != 0, "CHECKPOINT_UNKNOWN_FRAME");
         Require(!randomState.IsDefault, "CHECKPOINT_UNSUPPORTED");
@@ -51,6 +58,7 @@ public sealed class Execution : IKojoExecution
         try
         {
             Require(Waiting != null && stack.CoreDepth == Depth, "CHECKPOINT_NOT_STABLE");
+            Require(!frames.Any(f => f.Program.HostFrames.Contains(f.Entry)), "CHECKPOINT_UNSUPPORTED");
             return new(program.Identity, [.. frames.Select(f => f.Capture())], Waiting!, randomState);
         }
         finally { Volatile.Write(ref busy, 0); }
@@ -65,6 +73,8 @@ public sealed class Execution : IKojoExecution
         {
             if (Depth != 0) return Fault("CHECKPOINT_NOT_STABLE");
             var staged = Frame.Prepare(program, snapshot);
+            Require(!staged.Any(f => program.DynamicFrames.Contains(f.Entry)), "CHECKPOINT_DYNAMIC_REF");
+            Require(!staged.Any(f => program.HostFrames.Contains(f.Entry)), "CHECKPOINT_UNSUPPORTED");
             var previous = snapshot.Wait.Key;
             Require(session != previous.Session || epoch > previous.Epoch, "INPUT_STALE");
             var key = new WaitKey(session, epoch, checked(Math.Max(request, previous.Request) + 1),

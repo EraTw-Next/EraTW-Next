@@ -218,6 +218,19 @@ class _Target:
 
 _METHOD_OPS = {'store', 'text-store', 'string-store', 'append-text', 'call-method', 'dispatch-method', 'select', 'case',
                'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break', 'for', 'next'}
+# Static/dynamic storage is never a pure expression. The host supplies the
+# entry or activation; the two leading literals are varId and extent only.
+FRAME_SERVICES = {}
+for _life, _mode in (('s', 3), ('d', 2)):
+    for _suffix, _kind in (('i', I64), ('s', TEXT)):
+        _bank = f'frame.{_life}.{_suffix}.'
+        FRAME_SERVICES[_bank + 'get'] = ((I64, I64, I64), _kind, _mode, 1)
+        for _action in ('set', 'seed'):
+            FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), VOID, _mode, 2)
+        FRAME_SERVICES[_bank + 'fill'] = ((I64, I64, I64, I64, _kind), VOID, _mode, 2)
+        if _kind == TEXT:
+            FRAME_SERVICES[_bank + 'split'] = ((I64, I64, TEXT, TEXT), VOID, _mode, 2)
+
 _RANDOM = {'RAND', 'RANDDATA', 'RANDRANGE'}
 _VALUE_EFFECTS = {
     'host.firsttime': (4, (TEXT, I64, I64)),
@@ -266,7 +279,7 @@ def link_purity(targets, resolved, grants):
                     if (value.name.startswith(('host.', 'dt.', 'dispatch.')) or value.name.upper() in _RANDOM or
                             not grant or grant.mode != 1 or not grant.permission & 4):
                         break
-                elif isinstance(value, Slot) and value.bank.upper() in _RANDOM:
+                elif isinstance(value, Slot) and (value.bank.upper() in _RANDOM or value.bank.startswith('frame.')):
                     break
                 if isinstance(value, tuple):
                     todo.extend(value)
@@ -282,6 +295,20 @@ def link_purity(targets, resolved, grants):
                 rejected.append(parent)
 
 
+class _AxisTest(NamedTuple):
+    # Compiler-only checked selector; the rest of the choice reads temp.
+    source: object
+    temp: Slot
+    test: Expr
+
+
+class _PendingAxis(NamedTuple):
+    destination: int
+    args: tuple
+    type = BOOL
+    tag = None
+
+
 class _GroupMatch(NamedTuple):
     # Compiler-only, expanded in the selected control-flow arm.
     args: tuple
@@ -295,6 +322,17 @@ class _PendingCall(NamedTuple):
     args: tuple
     type: int
     tag = None
+
+
+class _FrameRead(_PendingCall):
+    # Still an Effect, never a pure call. Only constructed after frame_service.
+    __slots__ = ()
+
+
+def _read_only_rhs(expr):
+    if isinstance(expr, (_PendingCall, _GroupMatch)) and not isinstance(expr, _FrameRead):
+        return False
+    return all(map(_read_only_rhs, expr.args))
 
 
 def _integer(expr):
@@ -348,6 +386,18 @@ class _Body:
                 (b.scope, b.owner, b.limit) != (1, 0, 0)):
             raise CoreLoweringError(f'{access} {name}', 'CAPABILITY_DENIED')
         return b.id
+
+    def frame_service(self, name, args, result=VOID):
+        b = self.grants.get(('effect', name))
+        if (self.pure or b is None or (b.parameters, b.result, b.mode, b.permission) != FRAME_SERVICES.get(name)
+                or (b.scope, b.owner, b.limit) != (1, 0, 512) or b.result != result
+                or tuple(a.type for a in args) != b.parameters):
+            raise CoreLoweringError(name, 'CAPABILITY_DENIED')
+        return b.id
+
+    def frame_read(self, bank, args, kind):
+        self.split = True
+        return _FrameRead(self.frame_service(bank + '.get', args, kind), args, kind)
 
     def value_effect(self, name, actuals):
         mode, signature = _VALUE_EFFECTS[name]
@@ -416,6 +466,8 @@ class _Body:
             _check(value.bank.upper() not in _RANDOM, 'random read')
             args = self.axes(value)
             result = TEXT if is_text(value) else I64
+            if value.bank.startswith('frame.'):
+                return self.frame_read(value.bank, args, result)
             return CoreExpr(4, self.host('read', value.bank, args, result), args, result)
         if isinstance(value, Expr):
             args = tuple(map(self.expr, value.args))
@@ -424,6 +476,13 @@ class _Body:
                 name = 'text.mult.si' if args[0].type == TEXT else 'text.mult.is'
                 return CoreExpr(7, self.host('pure', name, args, TEXT), args, TEXT)
             return _operator(value.op, args)
+        if isinstance(value, _AxisTest):
+            axis = self.expr(value.source)
+            temp = self.local(value.temp)
+            test = self.expr(value.test)
+            _check(axis.type == temp.type == I64 and test.type == BOOL, 'private axis binding')
+            self.split = True
+            return _PendingAxis(temp.value, (axis, test))
         if isinstance(value, (Choice, TextChoice, ConditionalText)):
             return _operator('?:', tuple(map(self.expr, (value.test, value.yes, value.no))))
         if isinstance(value, (PaddedLiteral, PaddedInteger, PaddedText)):
@@ -536,13 +595,17 @@ class _Body:
                 # PlusValue and character-update bind once. For a binary update
                 # only coalesce stable axes across a side-effect-free RHS.
                 once = single_cell or (operator in ('+=', '-=') and type(store.value) is int and store.value >= 0)
-                _check(capture and (once or stable_index(dest) and not _pending(rhs)),
+                _check(capture and (once or stable_index(dest) and _read_only_rhs(rhs)),
                        'unproven compound write axes')
                 axes = tuple(a if type(i) is int else capture(a) for i, a in zip(dest.indices, axes))
-            old = CoreExpr(4, self.host('read', dest.bank, axes, kind), axes, kind)
+            old = (self.frame_read(dest.bank, axes, kind) if dest.bank.startswith('frame.') else
+                   CoreExpr(4, self.host('read', dest.bank, axes, kind), axes, kind))
             rhs = _operator(operator[:-1], (old, rhs))
         _check(not self.pure and rhs.type == kind, 'impure or unsupported host assignment')
         args = (*axes, rhs)
+        if dest.bank.startswith('frame.'):
+            self.split |= axes[-1].tag != 1
+            return Effect(self.frame_service(dest.bank + '.set', args), args, 0, next_ref)
         return Effect(self.host('write', dest.bank, args, VOID), args, 0, next_ref)
 
 
@@ -650,7 +713,7 @@ def _flow(ops):
 
 
 def _pending(expr):
-    return isinstance(expr, (_PendingCall, _GroupMatch)) or any(map(_pending, expr.args))
+    return isinstance(expr, (_PendingCall, _PendingAxis, _GroupMatch)) or any(map(_pending, expr.args))
 
 
 def _split_calls(nodes, block, types, grants):
@@ -692,6 +755,12 @@ def _split_calls(nodes, block, types, grants):
 
     def split(expr):
         nonlocal here
+        if isinstance(expr, _PendingAxis):
+            axis = split(expr.args[0])
+            after = reserve()
+            put(5, Effect(0, (axis,), expr.destination, after))
+            here = after
+            return split(expr.args[1])
         if isinstance(expr, _GroupMatch):
             # One base read. Evaluate all candidates, including duplicates, in
             # order. A balanced sum keeps 256 operands within the v1 depth bound.
@@ -736,7 +805,8 @@ def _split_calls(nodes, block, types, grants):
         return tuple(p if p.tag != 2 else p._replace(value=capture(next(terms)) if save else next(terms))
                      for p in parts)
 
-    writes = {b.id for b in grants.values() if b.access == 'write'}
+    frame_writes = {b.id for b in grants.values() if b.name in FRAME_SERVICES and b.name.endswith('.set')}
+    writes = frame_writes | {b.id for b in grants.values() if b.access == 'write'}
     for index in range(len(nodes)):
         node = nodes[index]
         here, source, value = NodeRef(block, index + 1), node.sources, node.value
@@ -753,7 +823,8 @@ def _split_calls(nodes, block, types, grants):
             value = value._replace(value=split(value.value))
         elif isinstance(value, (CoreCall, Effect)):
             args = value.args
-            if isinstance(value, Effect) and value.capability in writes and any(map(pending, args)):
+            if isinstance(value, Effect) and value.capability in writes and (
+                    any(map(pending, args)) or value.capability in frame_writes and args[2].tag != 1):
                 # SET evaluates its RHS before resolving the destination axes.
                 rhs = capture(split(args[-1]))
                 args = (*ordered(args[:-1]), rhs)
@@ -863,7 +934,7 @@ def _compile(target, targets, grants):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k.startswith('host.') or k in _OUTPUT - _PAUSE or k in ('plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
+                k.startswith('host.') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in ('plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
         def emit(tag, value):
@@ -921,7 +992,8 @@ def _compile(target, targets, grants):
             yes, no = (ref(i+1), ref(alternate[i])) if k == 'while' else (ref(alternate[i]), ref(i+1))
             emit(2, Branch(((_condition(body.expr(v)), yes),), no))
         elif k == 'append-text':
-            _check(isinstance(v, TextStore) and v.dest.bank in _FRAME and is_text(v.dest), 'live text append')
+            _check(isinstance(v, TextStore) and is_text(v.dest) and (v.dest.bank in _FRAME or
+                   v.dest.bank.startswith('frame.') and all(type(i) is int for i in v.dest.indices)), 'live text append')
             emit(5, body.store(TextStore(v.dest, Expr('+', (v.dest, v.value))), ref(i+1)))
         elif k in ('store', 'string-store', 'text-store', 'character-update'):
             emit(5, body.store(v, ref(i+1), capture=capture, single_cell=k == 'character-update'))
@@ -1056,6 +1128,10 @@ def _compile(target, targets, grants):
                     k == 'aa.show' and type(v) is Literal or k == 'aa.close' and op.at.line in (4982, 5872))),
                 'unapproved aa source')
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
+        elif k in FRAME_SERVICES:
+            _check(k.endswith(('.seed', '.fill', '.split')), 'invalid frame operation')
+            args = tuple(_integer(body.expr(arg)) for arg in v)
+            emit(5, Effect(body.frame_service(k, args), args, 0, ref(i+1)))
         elif k == 'host.split_count':
             _check(len(v) == 4 and type(v[2]) is int and 1 <= v[2] <= 512 and isinstance(v[3], Slot)
                    and v[3].bank == 'LOCAL', 'split preflight')
