@@ -4450,9 +4450,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('method-header')
                 method = at
                 returns = 'str' if key == '#FUNCTIONS' else 'int'
+                # In ordered game ERB the scanned integer method and an ERH scalar
+                # occupy separate dictionaries. Only (...) selects the method.
+                key_name = canonical_key(source_name)
+                shared_method = (name.upper() in symbols.reserved and not author and symbols.native
+                                 and symbols.engine_ordered and symbols.game and returns == 'int'
+                                 and symbols.macro_names is not None and key_name not in symbols.macro_names
+                                 and key_name not in symbols.constant_keys and key_name not in HOST_FUNCTIONS
+                                 and key_name not in PRIVATE_RESERVED and key_name not in SYSTEM_VARIABLES
+                                 and key_name not in BUILTINS
+                                 and (decl := symbols.shared_decl(source_name)) is not None
+                                 and decl.kind == 'int' and not decl.chara and decl.size == 1
+                                 and decl.second is None and decl.third is None and decl.const_values is None)
                 if ((returns == 'str') != (name in symbols.text_methods)
-                        or name not in symbols.methods or name.upper() in symbols.reserved or not symbols.headers_known
-                        or (symbols.native and not NAME.fullmatch(source_name))):
+                        or name not in symbols.methods or name.upper() in symbols.reserved and not shared_method
+                        or not symbols.headers_known or (symbols.native and not NAME.fullmatch(source_name))):
                     reject('method-policy', at)
                 return
             text_decl = key == '#DIMS'

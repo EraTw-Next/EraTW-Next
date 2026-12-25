@@ -1523,3 +1523,110 @@ class Stage9Wave2Tests(unittest.TestCase):
         self.assertEqual([(grants[x.value.value-1].name, x.value.args[0].type,
                            x.value.args[1].value, x.value.args[2].value) for x in say.template],
                          [('format.text', 2, 20, 1), ('format.integer', 1, 5, 0)])
+
+
+class Stage9Wave3Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def test_same_spelling_resolves_scalar_and_parenthesized_method(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Shared, Symbols
+        from tools.n01.terms import Method, Slot
+
+        fields = {name: Shared(name, 'int', size, True, 0, line) for line, (name, size) in
+                  enumerate((('MAXROOM', 1), ('MAIN_MAP', 1), ('GMF_MAXROOM', 20)), 1)}
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), shared=fields,
+                          reserved=set(fields), methods=frozenset({'maxroom'}))
+        method, caller = lower(b'@MAXROOM(MAP_ID = -1)\n#FUNCTION\n#DIM MAP_ID\n'
+                               b'SIF MAP_ID == -1\nMAP_ID = MAIN_MAP\nIF FLAG:0\nRETURNF GMF_MAXROOM:MAP_ID\n'
+                               b'ELSE\nRETURNF MAXROOM\nENDIF\n@ReadRoom\nRETURN MAXROOM()\n',
+                               author=False, aliases={}, symbols=symbols)
+        self.assertFalse(method.issues or caller.issues, (method.issues, caller.issues))
+        self.assertEqual(method.params[0].default, -1)
+        self.assertIn(Slot('MAXROOM', (0,)), [o.value for o in method.ops if o.kind == 'return-method'])
+        self.assertEqual(caller.ops[0].value, Method('maxroom', ()))
+        _, grants, _ = self.compile_frame(method)
+        reads = [(g.name.removeprefix('erh.'), g.parameters, g.result, g.mode, g.permission)
+                 for g in grants if g.access == 'read' and g.name.removeprefix('erh.') in fields]
+        self.assertCountEqual(reads, [(name, (1,), 1, 1, 1) for name in fields])
+
+    def test_unproved_reserved_name_still_denied(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Symbols
+
+        unit, = lower(b'@ReservedRow()\n#FUNCTION\nRETURNF 0\n', author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), reserved={'RESERVEDROW'},
+            methods=frozenset({'reservedrow'})))
+        self.assertIn('method-policy', {issue.code for issue in unit.issues})
+
+    def linked_borrow(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import PackageNames, Symbols
+
+        methods = {'fillrow', 'checkrow', 'usebank'}
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), methods=frozenset(methods))
+        units = lower(b'@FillRow(OutRow)\n#FUNCTION\n#LOCALSIZE 1\n#DIM REF OutRow\n'
+                      b'FOR LOCAL, 0, 3\nOutRow:LOCAL = FLAG:LOCAL\nNEXT\nRETURNF 3\n'
+                      b'@CheckRow(InRow, RowCount)\n#FUNCTION\n#LOCALSIZE 1\n#DIM REF InRow\n'
+                      b'#DIM DYNAMIC RowCount\nFOR LOCAL, 0, RowCount\nIF InRow:LOCAL\nRETURNF 1\nENDIF\nNEXT\nRETURNF 0\n'
+                      b'@UseBank()\n#FUNCTION\n#DIM DYNAMIC OwnRow, 300\n#DIM DYNAMIC RowCount\n'
+                      b'RowCount = FillRow(OwnRow)\nRETURNF CheckRow(OwnRow, RowCount)\n',
+                      author=False, aliases={}, symbols=symbols)
+        package = PackageNames(labels=Counter(u.name for u in units), integer=methods)
+        linked = bind({'rows': units}, package=package, writer_symbols=symbols, engine_order=('rows',))['rows']
+        self.assertFalse([u.issues for u in linked if u.issues])
+        return linked[-1], {u.name: u for u in linked[:-1]}
+
+    def test_borrow_writer_and_reader_use_same_activation_bank(self):
+        from tools.n01.binary_pack import _inline_frame_borrows
+
+        owner, leaves = self.linked_borrow()
+        p, _, effects = self.compile_frame(_inline_frame_borrows(owner, leaves.get))
+        banks = [(b.name, b.mode, tuple(a.value for a in e.args[:2])) for b, e in effects
+                 if b.name.startswith('frame.d.i.')]
+        self.assertCountEqual(banks, [('frame.d.i.set', 2, (3, 300)), ('frame.d.i.get', 2, (3, 300))])
+        self.assertFalse(any(n.tag in (4, 7) for n in p.nodes))
+        self.assertEqual({n.value.value.value for n in p.nodes if n.tag == 6}, {0, 1})
+
+    def test_borrow_requires_unique_resolved_leaf(self):
+        from tools.n01.binary_pack import _inline_frame_borrows
+
+        owner, leaves = self.linked_borrow()
+        with self.assertRaisesRegex(ValueError, 'unproved frame borrow'):
+            _inline_frame_borrows(owner, {'fillrow': leaves['fillrow']}.get)
+
+    def split_method(self, body):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        unit, = lower(b'@ReadPart(ARGS, ARGS:1 = ":")\n#FUNCTIONS\n#LOCALSIZE 2\n#LOCALSSIZE 1\n'
+                      b'#DIMS DYNAMIC Parts, 1000\nSPLIT ARGS, ARGS:1, Parts, LOCAL:1\n' + body,
+                      author=False, aliases={}, symbols=Symbols(native=True, engine_ordered=True, game=True,
+                      macro_names=set(), compati_rand=False, methods={'readpart'}, text_methods={'readpart'},
+                      builtins=BUILTINS))
+        self.assertFalse(unit.issues, unit.issues)
+        return self.compile_frame(unit)
+
+    def test_split_view_counts_all_fields_and_draws_once_before_bound_check(self):
+        p, grants, effects = self.split_method(b'RETURNF Parts:(RAND:(LOCAL:1))\n')
+        count, = [e for b, e in effects if b.name == 'host.split_count']
+        draw, = [e for b, e in effects if b.name == 'host.random']
+        self.assertFalse(any(b.name.startswith('frame.d.s.') for b in grants))
+        item, = [n.value.value for n in p.nodes if n.tag == 6]
+        self.assertEqual((grants[item.value-1].name, item.args[:2]), ('SPLIT_ITEM', count.args[:2]))
+        self.assertEqual((item.args[2].value, item.args[3].value), (draw.destination, 1000))
+        self.assertEqual(p.node(count.next.node).value.args[-1].value, count.destination)
+
+    def test_split_loop_keeps_search_and_empty_falloff(self):
+        p, grants, effects = self.split_method(b'FOR LOCAL, 0, LOCAL:1\nSIF STRCOUNT(Parts:(LOCAL), ARGS)\n'
+                                                b'RETURNF Parts:(LOCAL)\nNEXT\n')
+        self.assertTrue({'STRCOUNT', 'SPLIT_ITEM'} <= {b.name for b in grants})
+        self.assertFalse(any(b.name == 'host.random' for b, _ in effects))
+        self.assertTrue(any(n.tag == 6 and n.value.value.value == '' for n in p.nodes))
+
+    def test_oversize_mutable_split_not_virtualized(self):
+        with self.assertRaisesRegex(ValueError, 'frame extent'):
+            self.split_method(b'Parts:0 \'= "changed"\nRETURNF Parts:0\n')

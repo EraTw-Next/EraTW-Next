@@ -699,6 +699,121 @@ def _private_read(axis, cells, temp=None):
     return choose(check, cells[0], branch(1, len(cells)) if len(cells) > 1 else cells[0])
 
 
+def _inline_frame_borrows(unit, resolve):
+    """Eliminate linked leaf borrows before assigning the caller's private bank IDs."""
+    from .compiler import Op, Private, PrivateRef
+    from .symbols import canonical_key
+    from .terms import BorrowedIntVector, Counted, Expr, Index, Method
+
+    owned = {canonical_key(d.name): d for d in unit.private}
+    if (unit.author or not unit.method or unit.returns != 'int' or unit.issues or unit.adapted_return
+            or not all(type(d) is Private and d.dynamic and not d.const for d in unit.private)):
+        return unit
+    out, private = [], list(unit.private)
+    expanded = False
+    for site, op in enumerate(unit.ops):
+        store = op.kind == 'store' and type(op.value) is Store and op.value.operator == '='
+        call = op.value.value if store else op.value
+        if not (type(call) is Method and call.args and type(call.args[0]) is BorrowedIntVector
+                and (store or op.kind == 'return-method')):
+            out.append(op)
+            continue
+        expanded = True
+
+        def require(ok):
+            if not ok:
+                raise ValueError('SPEC_CONFLICT: unproved frame borrow ' + call.name)
+
+        # A single direct, non-suspending expression. No callback, dynamic
+        # resolution, forwarded reference, implicit cell zero or escaping alias.
+        require(all(row.kind in ('if', 'elseif', 'else', 'end', 'store', 'return-method')
+                    and row.routes is None and row.exact_target is None for row in unit.ops))
+        vector = owned.get(canonical_key(call.args[0].bank))
+        require(vector and 1 < vector.size <= 512 and not vector.initial)
+        if store:
+            dest = op.value.dest
+            require(type(dest) is Slot and dest.indices == (0,) and canonical_key(dest.bank) in owned
+                    and owned[canonical_key(dest.bank)].size == 1)
+        leaf = resolve(call.name)
+        require(leaf and leaf.method and leaf.returns == 'int' and not leaf.author and not leaf.issues
+                and leaf.name == call.name == leaf.source_name.casefold() and not leaf.adapted_return
+                and leaf.ops and leaf.ops[-1].kind == 'return-method' and leaf.local_size == 1
+                and len(leaf.params) == len(leaf.private) == len(call.args))
+        declared = {canonical_key(d.name): d for d in leaf.private}
+        ref = canonical_key(leaf.params[0].dest.bank)
+        require(type(declared.get(ref)) is PrivateRef and not declared[ref].text and declared[ref].rank == 1
+                and leaf.params[0].default is None and leaf.params[0].dest.indices == (0,))
+        # ':' cannot occur in a source identifier. Every site owns fresh scalar
+        # temporaries, while the REF itself names the original DYNAMIC bank.
+        prefix = f':BORROW:{site}:'
+        rename = {ref: vector.name}
+        for i, (param, actual) in enumerate(zip(leaf.params[1:], call.args[1:]), 1):
+            key = canonical_key(param.dest.bank)
+            d = declared.get(key)
+            require(type(d) is Private and d.dynamic and d.size == 1 and not d.const and not d.initial
+                    and key not in rename and param.dest.indices == (0,) and type(param.default) is int
+                    and (type(actual) is int or type(actual) is Slot and actual.indices == (0,)
+                         and canonical_key(actual.bank) in owned and owned[canonical_key(actual.bank)].size == 1))
+            rename[key] = prefix + str(i)
+            private.append(d._replace(name=rename[key]))
+            out.append(Op('store', Store(Slot(rename[key], (0,)), actual), op.at))
+        require(len(rename) == len(declared))
+        # LOCAL:0 is eligible only as a FOR induction variable: the header
+        # overwrites it before every use, and no call can observe or reenter it.
+        loop = False
+        def bind(v):
+            if type(v) is int or v is None:
+                return v
+            if type(v) is Slot:
+                key = canonical_key(v.bank)
+                if key == 'LOCAL':
+                    require(loop and v.indices == (0,))
+                else:
+                    require(key not in ('LOCALS', 'ARG', 'ARGS') and (key in rename or key not in owned))
+                axes = tuple(Index(bind(Slot(x, (0,)))) if type(x) is str else bind(x) for x in v.indices)
+                return Slot(rename.get(key, v.bank), axes)
+            if type(v) is Index:
+                return Index(bind(v.value))
+            require(type(v) is Expr and v.op not in ('++', '--'))
+            return Expr(v.op, tuple(map(bind, v.args)))
+
+        for row in leaf.ops:
+            k, v = row.kind, row.value
+            require(row.routes is None and row.exact_target is None)
+            if k == 'for':
+                require(not loop and type(v) is Counted and v.counter == Slot('LOCAL', (0,))
+                        and type(v.step) is int and v.step != 0)
+                start = bind(v.start)
+                if 'LOCAL' not in rename:
+                    rename['LOCAL'] = prefix + 'COUNTER'
+                    private.append(Private(rename['LOCAL'], 1, True, row.at))
+                loop = True
+                v = Counted(bind(v.counter), start, bind(v.limit), v.step)
+            elif k == 'next':
+                require(loop)
+                loop = False
+            elif k == 'store':
+                require(type(v) is Store and v.operator == '=' and canonical_key(v.dest.bank) == ref)
+                v = Store(bind(v.dest), bind(v.value))
+            elif k == 'return-method' and store:
+                out.append(Op('store', Store(dest, bind(v)), row.at))
+                out.append(Op('local-edge', prefix + 'END', row.at))
+                continue
+            else:
+                require(k in ('if', 'elseif', 'else', 'end', 'return-method'))
+                v = bind(v)
+            out.append(row._replace(value=v))
+        require(not loop)
+        if store:
+            out.append(Op('local-point', prefix + 'END', op.at))
+    if not expanded:
+        return unit
+    if any(isinstance(x, (Method, Call, BorrowedIntVector, Builtin))
+           for row in out for x in _private_terms(row.value)):
+        raise ValueError('SPEC_CONFLICT: callback or residual frame borrow')
+    return replace(unit, private=tuple(private), ops=tuple(out))
+
+
 def _frame_unit(unit, *, defaults=None, symbols=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
     if defaults is None and not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
@@ -980,6 +1095,27 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
         high['LOCAL'] += 1
         return _private_read(rewrite(axis), cells, temp)
 
+    # One dominating SPLIT into a fresh, nonescaping DYNAMIC vector. A read-only
+    # view needs two snapshots, not a host frame of the declared logical length.
+    split_view = None
+    if (defaults is not None and not unit.author and unit.method and unit.ops
+            and unit.ops[0].kind == 'split-text' and isinstance(split := unit.ops[0].value, SplitText)
+            and len(declarations) == 1 and (decl := declarations.get(canonical_key(split.dest)))
+            and type(decl[0]) is PrivateText and decl[0].dynamic and not decl[0].initial
+            and (decl[0].size > 512 or type(split.delimiter) is not Literal)
+            and type(split.count) is Slot and split.count.bank == 'LOCAL'
+            and all(type(a) is int for a in split.count.indices)
+            and all(p.dest.bank == 'ARGS' for p in unit.params)
+            and all(type(x) is Literal or type(x) is Slot and x.bank == 'ARGS'
+                    and any(x == p.dest for p in unit.params) for x in (split.text, split.delimiter))
+            and all(o.kind in ('for', 'next', 'if', 'elseif', 'else', 'end', 'return-text-method', 'return-method')
+                    and (o.kind != 'for' or o.value.counter.bank == 'LOCAL') for o in unit.ops[1:])
+            and not any(isinstance(x, (Method, Call, BareSlot, BorrowedIntVector, BorrowedTextVector))
+                        or isinstance(x, Builtin) and x.name != 'STRCOUNT'
+                        or isinstance(x, Expr) and x.op in ('++', '--')
+                        for o in unit.ops[1:] for x in _private_terms(o.value))):
+        split_view = canonical_key(split.dest)
+
     def rewrite(v):
         if isinstance(v, Expr) and v.op in ('++', '--'):
             cell, = v.args
@@ -1103,6 +1239,16 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
                 temp = Slot('LOCAL', (high['LOCAL'],))
                 high['LOCAL'] += 1
                 return _private_read(source, cells, temp)
+            if key == split_view:
+                if type(v) is not SharedTextSlot or len(v.indices) != 1:
+                    raise ValueError('SPEC_CONFLICT: split view identity')
+                axis, = v.indices
+                if type(axis) is not int and not isinstance(axis, Index):
+                    raise ValueError('SPEC_CONFLICT: split view axis')
+                index = rewrite(axis.value) if isinstance(axis, Index) else axis
+                # SPLIT_ITEM checks this original logical bound before lookup, even
+                # when RAND sampled a valid field beyond the clipped destination.
+                return Builtin('SPLIT_ITEM', (view_text, view_separator, index, declarations[key][0].size))
             if key in hosted:
                 cell = host_cell(key, v.indices)
                 if is_text(v) != is_text(cell):
@@ -1352,6 +1498,23 @@ def _frame_unit(unit, *, defaults=None, symbols=None):
             total = Slot('LOCAL', (high['LOCAL'],))
             high['LOCAL'] += 1
             ops.append(Op(first.bank + '.html', (*first.indices[:2], rewrite(source), total), op.at))
+            put(count, total)
+            continue
+        if isinstance(v, SplitText) and canonical_key(v.dest) == split_view:
+            count = rewrite(v.count) if v.count is not None else Slot('RESULT', (0,))
+            if not isinstance(count, Slot) or is_text(count) or any(type(a) is not int for a in count.indices):
+                raise ValueError('SPEC_CONFLICT: split view count')
+            view_text = save(rewrite(v.text))
+            separator = save(rewrite(v.delimiter))
+            # String.Split(string[], None) ignores an empty separator. A string
+            # longer than the snapshot cannot occur in it. Keep even RAND:1 live.
+            view_separator = save(TextChoice(Expr('==', (separator, Literal(''))),
+                                             Expr('+', (view_text, Literal(':'))), separator))
+            total = Slot('LOCAL', (high['LOCAL'],))
+            high['LOCAL'] += 1
+            # Count-only service: one scalar output. E returns the full field
+            # count independently of storage capacity. No frame.split or fill.
+            ops.append(Op('host.split_count', (view_text, view_separator, 1, total), op.at))
             put(count, total)
             continue
         if isinstance(v, SplitText) and canonical_key(v.dest) in frame_names:
@@ -2375,8 +2538,21 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 symbols = getattr(inventory, 'symbols', None)
                 defaults = (symbols.sum_sizes if inventory.linked and not u.author and getattr(src, 'kind', None) == 'erb'
                             and getattr(symbols, 'game', False) and symbols.native else None)
-                u = _frame_unit(_closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked),
-                                defaults=defaults, symbols=symbols)
+                u = _closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked)
+                if defaults is not None and u.method and u.private and any(
+                        getattr(d, 'dynamic', False) and d.size > 1 for d in u.private):
+                    def resolve_leaf(name):
+                        if names[name] != 1 or name in EVENTS or name in SYSTEM or SYSTEM_NUMBER.fullmatch(name):
+                            return None
+                        child = declarations[name]
+                        origin, leaf, rejected = inventory.units[child-1]
+                        if (rejected or child == block or child in event_routes or origin != src
+                                or scope_by_block[child] != scope_by_block[block] or books[child] != book
+                                or not _scope_declaration_ok(scope_by_block[child], name, child, names, scoped, EVENTS)):
+                            return None
+                        return leaf
+                    u = _inline_frame_borrows(u, resolve_leaf)
+                u = _frame_unit(u, defaults=defaults, symbols=symbols)
                 if defaults is not None and not u.private:
                     host_bound.add(block)
             except (ValueError, RecursionError) as exc:
