@@ -908,6 +908,23 @@ def _compile(target, targets, grants, *, title_load=False):
             and _returns_on_all_branches(list(ops[:-1]))):
         ops = ops[:-1]
     labels, jumps, alternate, selectors = _flow(ops)
+    if unit.adapted_return and not labels:
+        # The entire native body has already passed linking, frame binding and
+        # structural checks. A straight-line prefix ending in RETURNF has no
+        # successor. Never cut across a guard, handler, resume or named edge.
+        for end, op in enumerate(ops, 1):
+            if op.kind in ('return-method', 'return-text-method'):
+                tail = ops[end:]
+                if tail and all(o.routes is None and (
+                        o.kind in _IF or o.kind in FRAME_SERVICES or o.kind in (
+                            'store', 'text-store', 'string-store', 'append-text', 'else', 'end',
+                            'select', 'case', 'default', 'end-select', 'while', 'wend', 'for', 'next',
+                            'break', 'continue', 'return-method', 'return-text-method')) for o in tail):
+                    ops = ops[:end]
+                break
+            if op.kind not in ('store', 'text-store', 'string-store', 'append-text') and not (
+                    op.kind in FRAME_SERVICES and op.kind.endswith('.seed')):
+                break
     waits = {w.operation_index: w for w in identify_waits(ops)}
     buttons, standalone = button_layout(ops)
     _check(not unit.author or not standalone, 'unbound buttons')

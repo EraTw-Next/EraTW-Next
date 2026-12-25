@@ -1130,3 +1130,75 @@ class Stage8Wave1Tests(unittest.TestCase):
         self.assertFalse(dispatch_name('Real_Time_Save'))
         with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
             native_policy(['load-live'])
+
+
+class Stage8Wave2Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    units = Stage6Wave2Tests.units
+
+    def test_returnf_keeps_text_call_and_discards_unentered_if(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.kojo_core import lower_units
+
+        units = self.units(b'@ReadWord(ARGS)\n#FUNCTIONS\nRETURNF PassWord(ARGS)\n'
+                           b'IF ARG\nRETURNF "dead"\nENDIF\n@PassWord(ARGS)\n#FUNCTIONS\nRETURNF ARGS\n',
+                           ('readword', 'password'))
+        framed = [_frame_unit(u, defaults=self.defaults) for u in units]
+        parent, child = lower_units(framed, bindings=read_requirements(enumerate(framed, 1)))
+        terminal, = parent.nodes
+        call = terminal.value.value
+        self.assertEqual((terminal.tag, terminal.sources[0].line, call.tag, call.value.block), (6, 3, 8, child.block))
+        self.assertEqual((call.args[0].tag, call.args[0].value), (5, 1))
+
+    def test_returnf_keeps_frame_seed_but_not_following_fill(self):
+        unit, = self.units(b'@PickNumber\n#FUNCTION\n#DIM DYNAMIC SeedValue, 2 = 9, 0\nRETURNF SeedValue:0\n'
+                           b'VARSET LOCAL\nFOR LOCAL, 1, 4\nRETURNF LOCAL\nNEXT\n', int_methods=('picknumber',))
+        program, _, effects = self.compile_frame(unit)
+        self.assertEqual([b.name for b, _ in effects], ['frame.d.i.seed', 'frame.d.i.get'])
+        read = effects[-1][1]
+        result = program.node(read.next.node)
+        self.assertEqual((result.tag, result.sources[0].line, result.value.value.value), (6, 4, read.destination))
+
+    def test_conditional_return_does_not_hide_fallthrough(self):
+        nodes, _ = W3NativeEndTests.lower(self, b'@SearchRow\n#FUNCTION\nIF ARG\nRETURNF 7\nENDIF\nLOCAL = 8\n')
+        self.assertEqual(nodes[0].value.otherwise.node, 3)
+        self.assertEqual((nodes[2].value.args[0].value, nodes[3].value.value.value), (8, 0))
+
+    def test_unmatched_handler_after_return_still_rejected(self):
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.kojo_core import lower_unit
+
+        head, ret, end = Span(1, 0, 4), Span(3, 16, 25), Span(4, 26, 31)
+        unit = Unit('bad', head, (Op('return-method', 2, ret), Op('catch', None, end),
+            Op('return-method', 0, end)), (), source_name='Bad', method=head, returns='int',
+            adapted_return=True, native_end=end)
+        with self.assertRaisesRegex(ValueError, 'unmatched catch'):
+            lower_unit(unit)
+
+    def test_range_draw_only_on_selected_arm(self):
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.terms import Choice, RandomRange, Slot
+
+        at = Span(3, 15, 42)
+        choice = Choice(Slot('ARG', (0,)), RandomRange(5, 20), 99)
+        unit = Unit('pick', at, (Op('return-method', choice, at),), (), method=at, returns='int')
+        program, _, effects = self.compile_frame(unit)
+        (grant, draw), = effects
+        self.assertEqual((grant.name, grant.mode, draw.args[0].value), ('host.random', 7, 15))
+        guard = program.node(1)
+        self.assertEqual((guard.entry.flags, guard.tag), (1, 2))
+        self.assertEqual(program.node(guard.value.arms[0][1].node).value, draw)
+        self.assertEqual(program.node(guard.value.otherwise.node).value.args[0].value, 99)
+        add, = program.node(draw.next.node).value.args
+        self.assertEqual((add.value, add.args[0].value, add.args[1].value), (1, draw.destination, 5))
+
+    def test_range_never_wraps_or_duplicates_live_bounds(self):
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.terms import RandomRange, Slot
+
+        at = Span(3, 15, 42)
+        for low, high in ((5, 5), (0, 1 << 63), (Slot('ARG', (0,)), 20)):
+            with self.subTest(low=low, high=high), self.assertRaisesRegex(ValueError, 'RandomRange'):
+                self.compile_frame(Unit('pick', at, (Op('return-method', RandomRange(low, high), at),), (),
+                                        method=at, returns='int'))

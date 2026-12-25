@@ -638,7 +638,7 @@ def _frame_unit(unit, *, defaults=None):
     from .compiler import Op, Private, PrivateMatrix, PrivateText, RowFill
     from .symbols import canonical_key
     from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
-                        Expr, Fill, Index, RandomIndex, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text)
+                        Expr, Fill, Index, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text)
     declarations, persistent, seen = {}, [], set()
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
     for d in unit.private:
@@ -872,6 +872,13 @@ def _frame_unit(unit, *, defaults=None):
             return Builtin(dest.bank + ('.postinc' if v.op == '++' else '.postdec'), dest.indices)
         if defaults is not None and isinstance(v, RandomIndex):
             return Builtin('host.random', (rewrite(v.bound),))
+        if defaults is not None and not unit.author and isinstance(v, RandomRange):
+            # RandMethod.GetIntValue: GetNextRand(high - low) + low. Only
+            # literal intervals prove ordering and width without a second read
+            # or a new runtime guard. Draw stays inside the original lazy arm.
+            if type(v.low) is int and type(v.high) is int and 0 <= v.low < v.high < 1 << 63:
+                draw = Draw(v.high - v.low)
+                return Expr('+', (draw, v.low)) if v.low else draw
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
             if (v.name == 'VARSIZE' and type(head) is Literal and canonical_key(head.text) in bound_names
