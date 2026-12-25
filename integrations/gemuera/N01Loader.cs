@@ -287,6 +287,8 @@ namespace MinorShift.Emuera.GameProc
             foreach (var binding in package.Grants)
             {
                 string endpoint = package.Name(binding);
+                if (binding.Mode == 5 && endpoint is Host.TitleLoadSite.Manage or Host.TitleLoadSite.Name)
+                    required.Add("erh.NEW_SAVE_MARK");
                 if (!endpoint.StartsWith("bulk.", StringComparison.Ordinal)) continue;
                 foreach (string bank in endpoint.Split('.').Skip(2))
                     required.Add(Host.CompatDispatch.Writable(bank) ? bank : "erh." + bank);

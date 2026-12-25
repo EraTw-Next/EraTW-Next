@@ -14,7 +14,7 @@ internal sealed class CompatDispatch
     internal static ushort Operation(string name) => name switch
     {
         PhaseSite.First or PhaseSite.Shop or PhaseSite.Train => 11,
-        TitleLoadSite.Name => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
+        TitleLoadSite.Name or TitleLoadSite.Manage => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
         TimedSites.Integer => 192, TimedSites.Text => 194, _ => 0
     };
 
@@ -1248,6 +1248,21 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
     }
     internal static readonly IReadOnlyDictionary<string, QolSite> Qol = new Dictionary<string, QolSite>(StringComparer.Ordinal)
     {
+        ["qol.pharma.385"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 385, 18819, 18976, "data", "ii", "", "SELECT ingredients FROM QOL_CRAFT_RECIPE WHERE product_id = @0 AND recipe_num = @1", "text"),
+        ["qol.pharma.462"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 462, 21637, 21744, "data", "i", "", "SELECT rank FROM QOL_ITEM_META WHERE item_id = @0", "long"),
+        ["qol.pharma.492"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 492, 22855, 22968, "data", "i", "", "SELECT cond_type FROM QOL_ITEM_META WHERE item_id = @0", "text"),
+        ["qol.pharma.495"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 495, 23006, 23133, "data", "i", "", "SELECT cond_chara_id FROM QOL_ITEM_META WHERE item_id = @0", "text"),
+        ["qol.pharma.497"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 497, 23169, 23293, "data", "i", "", "SELECT cond_req_val FROM QOL_ITEM_META WHERE item_id = @0", "text"),
+        ["qol.pharma.433"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 433, 20425, 20583, "data", "ii", "", "SELECT ingredients FROM QOL_CRAFT_RECIPE WHERE product_id = @0 AND recipe_num = @1", "text"),
+        ["qol.pharma.443"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 443, 20784, 20935, "data", "ii", "", "SELECT amount FROM QOL_CRAFT_RECIPE WHERE product_id = @0 AND recipe_num = @1", "long"),
+        ["qol.pharma.445"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 445, 20945, 21095, "data", "ii", "", "SELECT water FROM QOL_CRAFT_RECIPE WHERE product_id = @0 AND recipe_num = @1", "long"),
+        ["qol.pharma.447"] = new("ERB/魔改内容/qol/qol_PHARMACY.ERB", "BFDB0A05F66EDE5D2D10B75A5E0667BEB194CD63AC6A3FB4DA24AE2A9382DDEE", 447, 21105, 21253, "data", "ii", "", "SELECT lot FROM QOL_CRAFT_RECIPE WHERE product_id = @0 AND recipe_num = @1", "long"),
+        ["qol.graphquery.42"] = new("ERB/魔改内容/qol/qol_graph_query.ERB", "FEE3A3E34B3494C4F51BAC47568EB86935C4EF319AD9E79425807E721DEA2D1A", 42, 1791, 2001, "data", "sss", "", "SELECT distance FROM GRAPH_DISTANCE WHERE map_id = @0 AND source = @1 AND target = @2", "long"),
+        ["qol.graphquery.336"] = new("ERB/魔改内容/qol/qol_graph_query.ERB", "FEE3A3E34B3494C4F51BAC47568EB86935C4EF319AD9E79425807E721DEA2D1A", 336, 11089, 11273, "data", "ss", "", "SELECT COUNT(*) FROM GRAPH_EDGE WHERE map_id = @0 AND from_node = @1 AND can_move = 1", "long"),
+        ["qol.graphquery.351"] = new("ERB/魔改内容/qol/qol_graph_query.ERB", "FEE3A3E34B3494C4F51BAC47568EB86935C4EF319AD9E79425807E721DEA2D1A", 351, 11623, 11708, "data", "", "", "SELECT COUNT(*) FROM GRAPH_EDGE", "long"),
+        ["qol.graphquery.354"] = new("ERB/魔改内容/qol/qol_graph_query.ERB", "FEE3A3E34B3494C4F51BAC47568EB86935C4EF319AD9E79425807E721DEA2D1A", 354, 11751, 11887, "data", "s", "", "SELECT COUNT(*) FROM GRAPH_DISTANCE WHERE distance != @0", "long"),
+        ["qol.graphquery.357"] = new("ERB/魔改内容/qol/qol_graph_query.ERB", "FEE3A3E34B3494C4F51BAC47568EB86935C4EF319AD9E79425807E721DEA2D1A", 357, 11946, 12041, "data", "", "", "SELECT COUNT(*) FROM GRAPH_CROSS_MAP_EDGE", "long"),
+        ["qol.graphquery.360"] = new("ERB/魔改内容/qol/qol_graph_query.ERB", "FEE3A3E34B3494C4F51BAC47568EB86935C4EF319AD9E79425807E721DEA2D1A", 360, 12094, 12184, "data", "", "", "SELECT COUNT(*) FROM GRAPH_NODE_ATTR", "long"),
         ["qol.item.64"] = new("ERB/魔改内容/qol/qol_item.ERB", "168F72077251531F332B3A46A6157092BC8AD260F4579A0D0B2CB5595835F6B8", 64, 3875, 3935, "data", "", "", ""),
         ["qol.item.65"] = new("ERB/魔改内容/qol/qol_item.ERB", "168F72077251531F332B3A46A6157092BC8AD260F4579A0D0B2CB5595835F6B8", 65, 3937, 4179, "data", "", "", "CREATE TABLE IF NOT EXISTS QOL_ITEM_DB (item_id INTEGER PRIMARY KEY, types TEXT, shops TEXT, sales_mode TEXT, sales_cond TEXT, buy_func TEXT, is_custom INTEGER DEFAULT 0, shop_cond TEXT, types_cond TEXT)"),
         ["qol.item.66"] = new("ERB/魔改内容/qol/qol_item.ERB", "168F72077251531F332B3A46A6157092BC8AD260F4579A0D0B2CB5595835F6B8", 66, 4181, 4287, "data", "", "", "CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value TEXT)"),
@@ -1643,7 +1658,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         return method;
     }
 
-    internal static bool BulkBank(string bank, out bool row, out bool text)
+    internal static bool BulkBank(string bank, out bool row, out bool text, string action = "")
     {
         if (Writable(bank))
         {
@@ -1652,7 +1667,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return bank != "MASTERNAME";
         }
         row = text = false;
-        if (ReadOnlyState.ContainsKey(bank) || !Erh.TryGetValue(bank, out var field) || field.Lengths.Length != 1) return false;
+        if (bank == "NEW_SAVE_MARK" || ReadOnlyState.ContainsKey(bank) && !(bank == "M_CFLAG" && action == "column0") ||
+            !Erh.TryGetValue(bank, out var field) || field.Lengths.Length != 1) return false;
         row = field.Character;
         text = field.Text;
         return true;
@@ -1663,7 +1679,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         result = 0;
         scope = 4;
         if (parts.Length is not (3 or 4) || parts[0] != "bulk" ||
-            !BulkBank(parts[2], out bool row, out bool text)) return false;
+            !BulkBank(parts[2], out bool row, out bool text, parts[1])) return false;
         string action = parts[1];
         if (parts.Length == 4)
             return !row && args.IsEmpty && BulkBank(parts[3], out bool otherRow, out bool otherText) && !otherRow &&
@@ -1732,6 +1748,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             };
         }
         if (b.Limit != 0) return false;
+        if (name == "write.erh.NEW_SAVE_MARK") return false;
         bool erhWrite = name.StartsWith("write.erh.", StringComparison.Ordinal);
         if (erhWrite || name.StartsWith("erh.", StringComparison.Ordinal))
         {
@@ -1799,7 +1816,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return name switch {
                 "skip-display" => sig.Parameters is [1] && sig.Result == 0,
                 "host.pattern" => sig.Parameters is [2] && sig.Result == 0,
-                "host.gcreated" => sig.Parameters is [1] && sig.Result == 1,
+                "host.gcreated" or "host.bitmap_cache" => sig.Parameters is [1] && sig.Result == 1,
                 "host.bgi" => sig.Parameters is [1, 2] && sig.Result == 1,
                 "host.xml.9" or "host.xml.10" or "host.xml.15" or "host.xml.16" => sig.Parameters is [2] && sig.Result == 2,
                 "host.clock.text" or "host.menu.pop" => sig.Parameters.IsEmpty && sig.Result == 2,
@@ -1831,7 +1848,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "host.wait_options" => sig.Parameters is [1, 2],
                 "button.i" or "button-c.i" or "button-lc.i" => sig.Parameters is [2, 1],
                 "button.s" or "button-c.s" or "button-lc.s" => sig.Parameters is [2, 2],
-                "host.debug_line" or "plain-text" or "plain-format" or "html-buffer" or "html-print" => sig.Parameters is [2],
+                "host.debug_line" or "plain-text" or "plain-format" or "html-buffer" or "html-print" or "html-printc" or "html-printlc" => sig.Parameters is [2],
                 _ => false
             };
         if (b is { Mode: 1, Permission: 4 })
@@ -1857,6 +1874,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             new(new(new("system", uint.MaxValue, "", "compat", name, variant),
                     id, 0, 1, path, digest, line, start, stop), Operation(name));
         yield return new(TitleLoadSite.Pin, 16);
+        for (uint id = 1; id <= 8; ++id) yield return new(TitleLoadSite.Shop(id), 16);
         for (uint id = 1; id <= 7; ++id)
         {
             if (id <= 5) yield return new(PhaseSite.Pin(PhaseSite.First, id), 11);
@@ -1984,8 +2002,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         }
         if (item.Operation == 16)
         {
-            if (caller != TitleLoadSite.Pin || item.Site != caller || item.Payload.Tag != 0 ||
-                beginTitleLoad == null || !owner.AtTitleCall) throw new CoreException("CAPABILITY_DENIED");
+            if (item.Site != caller || item.Payload.Tag != 0 || beginTitleLoad == null ||
+                !(item.Site == TitleLoadSite.Pin ? owner.AtTitleCall : owner.AtManagement(item.Site, false)))
+                throw new CoreException("CAPABILITY_DENIED");
             owner.BeginNativeWait(target.Permit, item.Payload, beginTitleLoad);
             return true;
         }

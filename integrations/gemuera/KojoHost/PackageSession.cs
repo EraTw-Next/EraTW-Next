@@ -26,7 +26,10 @@ public sealed record LegacyEntry(Binding Binding, ImmutableArray<LegacyItem> Ite
 // D1 CALL 16: the native target and both scalar arguments are host-owned.
 internal static class TitleLoadSite
 {
-    internal const string Name = "title.real_time_save";
+    internal const string Name = "title.real_time_save", Manage = "shop.real_time_save";
+    internal const uint ManageWait = uint.MaxValue - 2;
+    internal static LegacySite Shop(uint id) => new(new("system", uint.MaxValue, "", "compat", Manage, "USERSHOP:415"),
+        id, 0, 1, "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 415, 12793, 12812);
     internal const uint Wait = uint.MaxValue;
     internal static readonly LegacySite Pin = new(new("system", uint.MaxValue, "", "compat", Name, "SYSTEM_TITLE:120"),
         1, 0, 1, "ERB/TITLE.ERB", "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 120, 3728, 3757);
@@ -35,7 +38,10 @@ internal static class TitleLoadSite
 // D1 11. Never infer a destination from package arguments or a label suffix.
 internal static class PhaseSite
 {
-    internal const uint Wait = uint.MaxValue - 1;
+    internal const uint Wait = uint.MaxValue - 1, SnapshotWait = uint.MaxValue - 3;
+    internal static readonly LegacySite Snapshot = new(new("system", uint.MaxValue, "", "scene", "COM444", "COM444:94"),
+        0, 0, 1, "ERB/コマンド関連/COMF/日常系/COMF444 女の子を物色.ERB",
+        "bca8869a19eba5bf48e33b3b2ff1118f32b5169790cdad3efaa981a33365531a", 94, 2513, 2578);
     internal const string First = "begin.first", Shop = "begin.shop", Train = "begin.train";
     internal static LegacySite Pin(string name, uint id)
     {
@@ -64,10 +70,10 @@ internal static class TimedSites
                 id, 0, 1, path, hash, line, start, end);
         const string map = "ERB/魔改内容/qol/qol_MAP.ERB";
         const string digest = "5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777";
-        for (uint id = 1; id <= 8; ++id)
+        for (uint id = 1; id <= 9; ++id)
             yield return (Pin(id, Integer, "SYSTEM_TITLE:88", "ERB/TITLE.ERB",
                 "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 88, 3114, 3151), 192);
-        for (uint id = 1; id <= 9; ++id)
+        for (uint id = 1; id <= 10; ++id)
         {
             yield return (Pin(id, Text, "QOL_COM400:54", map, digest, 54, 1614, 1645), 194);
             yield return (Pin(id, Text, "QOL_COM604:417", map, digest, 417, 11795, 11826), 194);
@@ -296,10 +302,12 @@ public sealed class PackageSession : IDisposable
             r.U();
             r.Take(r.Count());
         }
-        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train => 1UL, _ => 0UL };
+        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train or TitleLoadSite.Manage or "COM444" => 1UL, _ => 0UL };
+        uint wait = pin == PhaseSite.Snapshot ? PhaseSite.SnapshotWait :
+            pin.Route.EventKey == TitleLoadSite.Manage ? TitleLoadSite.ManageWait : PhaseSite.Wait;
         return source.Path == pin.Path && source.Digest == pin.Digest && source.First == pin.Line &&
             source.Last == pin.Line && source.Occurrence == 1 && source.Start + indent == pin.Start &&
-            source.Stop == pin.Stop && r.U() == PhaseSite.Wait;
+            source.Stop == pin.Stop && r.U() == wait;
     }
 
     internal static bool ValidDispatchName(string name)
@@ -690,8 +698,8 @@ public sealed class PackageSession : IDisposable
                 if (op == 11 || name is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train)
                     Check(op == 11 && item.Site == PhaseSite.Pin(name, id) && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
-                if (name == TitleLoadSite.Name)
-                    Check(op == 16 && item.Site == TitleLoadSite.Pin && item.Payload.Tag == 0 &&
+                if (name is TitleLoadSite.Name or TitleLoadSite.Manage)
+                    Check(op == 16 && item.Site == (name == TitleLoadSite.Name ? TitleLoadSite.Pin : TitleLoadSite.Shop(id)) && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                 if (op is 192 or 194 || name is TimedSites.Integer or TimedSites.Text)
                     Check(TimedSites.Matches(name, owner.signatures[binding.SignatureId]) &&

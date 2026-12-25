@@ -580,6 +580,7 @@ def map_writes(wire: str):
 
 # Closed SQL sites. No database path or SQL text is a service argument.
 QOL_SITES = {
+    'graphquery': ('qol_graph_query', '', 'fee3a3e34b3494c4f51bac47568eb86935c4ef319ad9e79425807e721dea2d1a', (), {}),
     'csv': ('CSV', 'MOB_TR', '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a', (), {}),
     'item': ('qol_item', 'QOL_ITEM_INIT', '168f72077251531f332b3a46a6157092bc8ad260f4579a0d0b2cb5595835f6b8', (64, 65, 66), {67: 'LOCALS'}),
     'pharma': ('qol_PHARMACY', 'QOL_PHARMACY_INIT', 'bfdb0a05f66ede5d2d10b75a5e0667beb194cd63ac6a3fb4da24ae2a9382ddee', (89, 90, 91, 92), {93: 'LOCALS'}),
@@ -608,6 +609,15 @@ QOL_TABLES['qol.card.159'] = QOL_TABLES['qol.card.49']
 
 # Original owner, parameter types, result, bound operands (None: explicit @N tail).
 QOL_COMMANDS = {
+    'qol.pharma.385': ('QOL_INGREDIENTS_FOR_RECIPE', 'ii', 2, ('PRODUCT_ID', 'RECIPE_NUM')),
+    'qol.pharma.462': ('QOL_PHARMACY_RANK', 'i', 1, ('ARG:0',)),
+    **{f'qol.pharma.{row}': ('QOL_CraftingDeny', 'i', 2, ('R_ID',)) for row in (492, 495, 497)},
+    **{f'qol.pharma.{row}': ('QOL_RECIPE_DATA', 'ii', 2 if row == 433 else 1, ('PRODUCT_ID', 'RECIPE_NUM'))
+       for row in (433, 443, 445, 447)},
+    'qol.graphquery.42': ('MOVEMENT_DISTANCE', 'sss', 1, ('TOSTR(L_MAPID)', 'TOSTR(START_POSITION % 100)', 'TOSTR(END_POSITION % 100)')),
+    'qol.graphquery.336': ('GRAPH_NODE_EXISTS', 'ss', 1, ('TOSTR(GET_MAPID(PLACE))', 'TOSTR(PLACE % 100)')),
+    **{f'qol.graphquery.{row}': ('GRAPH_DB_DEBUG_DUMP', '', 1, ()) for row in (351, 357, 360)},
+    'qol.graphquery.354': ('GRAPH_DB_DEBUG_DUMP', 's', 1, ('TOSTR(GRAPH_UNREACHABLE)',)),
     'qol.card.159': ('QOL_CARD_LOAD_DEFS', '', 1, ()),
     'qol.card.163': ('QOL_CARD_LOAD_DEFS', '', 1, ()),
     'qol.card.164': ('QOL_CARD_LOAD_DEFS', '', 2, ()),
@@ -1084,9 +1094,10 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
         # that self-reservation. Other owners still block the form.
         shared_fixed = (
             known and symbols.native and shared_decl is not None
-            and shared_decl.name == bank and (shared_decl.kind == 'str' or kinds == 'si')
-            and (key not in symbols.reserved or bank in symbols.shared_text_headers)
-            and not shared_decl.chara and shared_decl.second is None
+            and shared_decl.name == bank and shared_decl.second is None and shared_decl.third is None
+            and (ordered and symbols.game and shared_decl.chara and shared_decl.kind == 'int'
+                 or not shared_decl.chara and (shared_decl.kind == 'str' or kinds == 'si')
+                 and (key not in symbols.reserved or bank in symbols.shared_text_headers))
             and shared_decl.const_values is None and shared_decl.size >= 1
             and key not in symbols.private
             and bank not in symbols.macros and key not in symbols.macro_names
@@ -3619,14 +3630,16 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
                       and symbols.private.get(canonical_key(parameter)) == 1):
                     body = parameter
             if char == '%' and (match := _UNICODE.fullmatch(body)):
-                if symbols and symbols.engine_ordered and int(match[1], 16) == 0x3000 and not match[2]:
-                    # A full-width space is an interpolated value, not arm padding.
-                    if 'UNICODE' not in symbols.builtins:
+                if (symbols and symbols.engine_ordered and int(match[1], 16) == 0x3000
+                        and (not match[2] or symbols.game)):
+                    # Full-width spaces are interpolated values, not arm padding.
+                    count = int(match[2] or '1')
+                    if 'UNICODE' not in symbols.builtins or count > 256 or match[2] and _index_shadowed('UNICODE', symbols):
                         raise Unsupported('format-mode')
                     if literal:
                         parts.append(''.join(literal))
                         literal.clear()
-                    parts.append(Literal(chr(0x3000)))
+                    parts.append(Literal(chr(0x3000) * count))
                     protected = 0
                     pos = end + 1
                     continue

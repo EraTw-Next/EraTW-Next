@@ -51,6 +51,38 @@ internal sealed partial class ErbLoader
         }
     }
 
+    internal static int NextMobIdentity()
+    {
+        const string bank = "RANDOM_CHARANUM";
+        if (!BinaryGlobals.TryGetValue(bank, out var token) || !BinaryCell(token, bank, false, 1) ||
+            token != GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        var vm = GlobalStatic.VEvaluator;
+        long actor = token.GetIntValue(GlobalStatic.EMediator, [0]);
+        var talent = GlobalStatic.VariableData.GetSystemVariableToken("TALENT");
+        if (actor < 0 || actor >= vm.CHARANUM || actor == vm.MASTER || !BinaryCell(talent, "TALENT", false, 2))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        var key = new VariableStrArgTerm(talent.Code, new SingleTerm("路人"), 1, "TALENT");
+        long column = key.GetIntValue(GlobalStatic.EMediator);
+        if (column < 0 || column >= talent.GetLength(0) || talent.GetIntValue(GlobalStatic.EMediator, [actor, column]) == 0)
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        return checked((int)actor);
+    }
+
+    // Only the native shop owner consumes this token; no package write binding.
+    internal static VariableToken NextSaveMark(int slot)
+    {
+        const string bank = "NEW_SAVE_MARK";
+        if (slot is < 0 or > 1000 || !BinaryGlobals.TryGetValue(bank, out var token) ||
+            token != GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false) ||
+            token.IsPrivate || token.IsLocal || token.IsConst || token.IsReference || token.IsCalc || token.IsForbid ||
+            !token.IsInteger || !token.IsGlobal || !token.IsSavedata || token.IsCharacterData ||
+            !token.IsArray1D || token.Dimension != 1 || token.GetLength(0) != 1002)
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        token.CheckElement([slot]);
+        return token;
+    }
+
     private static bool BinaryCell(VariableToken token, string bank, bool text, int axes)
     {
         if (token == null || token.IsPrivate || token.IsReference || token.IsLocal || token.IsForbid ||
@@ -424,9 +456,9 @@ internal sealed partial class ErbLoader
 
     private sealed class BinaryBulk(string[] parts) : EraTW.Next.KojoCore.IAtomicHost
     {
-        private static VariableToken Resolve(string bank)
+        private static VariableToken Resolve(string bank, string action = "")
         {
-            if (!EraTW.Next.GEmuera.CompatDispatch.BulkBank(bank, out bool row, out bool text)) return null;
+            if (!EraTW.Next.GEmuera.CompatDispatch.BulkBank(bank, out bool row, out bool text, action)) return null;
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
             if (token == null || !token.IsArray1D || token.Dimension != 1 || token.IsCharacterData != row ||
                 token.IsLocal || token.IsPrivate || token.IsReference || token.IsCalc || token.IsConst || token.IsForbid ||
@@ -452,7 +484,9 @@ internal sealed partial class ErbLoader
                 args.Length != 0 && args[^1].Kind == 2 && args[^1].Text == null)
                 return new(1, default, "CAPABILITY_DENIED");
             string action = parts[1];
-            var token = Resolve(parts[2]);
+            if (parts[2] == "M_CFLAG" && (action != "column0" || args is not [_, { Kind: 1, Scalar: 0 }]))
+                return new(1, default, "CAPABILITY_DENIED");
+            var token = Resolve(parts[2], action);
             if (token == null) return new(1, default, "CAPABILITY_DENIED");
             var vm = GlobalStatic.VEvaluator;
             bool column = action.StartsWith("column", StringComparison.Ordinal);
@@ -965,14 +999,16 @@ internal sealed partial class ErbLoader
                         (int)(percent * 255 / 100), (int)(color >> 16) & 255, (int)(color >> 8) & 255, (int)color & 255);
                     return new(0, default, "OK");
                 }
+                case "host.bitmap_cache" when args is [{ Kind: 1, Scalar: 0 or 1 }]:
                 case "host.gcreated" when args is [{ Kind: 1 }]:
                 {
+                    string method = service == "host.bitmap_cache" ? "BITMAP_CACHE_ENABLE" : "GCREATED";
                     // GetGraphics can populate the graphics cache, so this is
                     // an ordered expression service, not a pure read.
                     IOperandTerm[] terms = [new SingleTerm(args[0].Scalar)];
                     if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
-                            .TryGetValue("GCREATED", out var query) || query.ReturnType != EraType.Integer ||
-                        query.CheckArgumentType("GCREATED", terms) != null)
+                            .TryGetValue(method, out var query) || query.ReturnType != EraType.Integer ||
+                        query.CheckArgumentType(method, terms) != null)
                         return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.I64(query.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
                 }
@@ -1192,6 +1228,9 @@ internal sealed partial class ErbLoader
                     vm.RESULT = create.GetIntValue(GlobalStatic.EMediator, operands);
                     return new(0, default, "OK");
                 }
+                case "html-printc" or "html-printlc" when args is [{ Kind: 2, Text: not null }]:
+                    if (!GlobalStatic.Process.SkipPrint) GlobalStatic.Console.PrintHtmlC(args[0].Text, service == "html-printc", 0);
+                    return new(0, default, "OK");
                 case "html-buffer" or "html-print" when args is [{ Kind: 2 }]:
                     if (!GlobalStatic.Process.SkipPrint) GlobalStatic.Console.PrintHtml(args[0].Text, service == "html-buffer");
                     return new(0, default, "OK");

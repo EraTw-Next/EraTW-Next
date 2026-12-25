@@ -344,7 +344,7 @@ _SAFE_TRY_CALLS = frozenset({'trycall', 'try-form', 'try-form-args', 'try-origin
 _DEBUG_SIF_BODY = frozenset({'store', 'string-store', 'text-store', 'append-text', 'call', 'call-method',
                              'text', 'format', 'sif-line', 'print-string', 'print-string-line'})
 CATCH_OPS = CATCH_STARTS
-CATCH_FLOW = {'TRYCCALLSTR', 'TRYCCALLFORM', 'TRYCJUMPFORM', 'CATCH', 'ENDCATCH'}
+CATCH_FLOW = {'TRYCCALL', 'TRYCCALLSTR', 'TRYCCALLFORM', 'TRYCJUMPFORM', 'CATCH', 'ENDCATCH'}
 FLOW = CATCH_FLOW | {'FOR', 'REPEAT', 'WHILE', 'DO', *LOOP_END, 'IF', 'ELSE', 'ELSEIF', 'ENDIF', 'SIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT'}
 # Bound nesting for lvalues. Each alternative consumes either a parenthesized
 # atom or a single non-parenthesis, so malformed input cannot split runs many ways.
@@ -874,6 +874,8 @@ def _bare_ordered_actual(item: str, symbols: Symbols, private, parse) -> tuple[O
     key = canonical_key(text)
     if key not in symbols.private:
         value = parse(item, symbols)
+        if symbols.game and text == 'CARD_TRIGGER_DUMMY' and symbols.shared_decl(text) is not None:
+            return value, type(value) is Slot and value == Slot(text, (0,))
         return value, (key in LOCAL_BORROWS and not symbols.has_shared(key) and isinstance(value, Slot)
                        and value.bank == key and value.indices == (0,))
     canonical = symbols.private_text[key] if key in symbols.private_text else bank_name(text, symbols.private_parameters, ordered=True)
@@ -2583,6 +2585,13 @@ def _fill_range(head: str, items: list[str], symbols: Symbols) -> RowFill:
 
 def _item_slot(name: str, symbols: Symbols) -> Slot:
     name = name.strip(' \t')
+    if (symbols.game and symbols.engine_ordered and name.startswith('(') and name.endswith(')')
+            and not _index_shadowed('ITEM', symbols)):
+        dest = _write_slot('ITEM:' + name, symbols, update='-=')
+        if (dest.bank == 'ITEM' and len(dest.indices) == 1 and type(dest.indices[0]) is Index
+                and type(dest.indices[0].value) is Slot and stable_index(dest)):
+            return dest
+        raise Unsupported('item-target')
     if (symbols.engine_ordered and NAME.fullmatch(name) and type(symbols.private.get(canonical_key(name))) is int
             and canonical_key(name) not in symbols.private_text):
         dest = _write_slot('ITEM:' + name, symbols, update='-=')
@@ -4376,7 +4385,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if ((method and (not command or 'EXECUTE_SCALAR_' not in original)) or source_name != owner
                 or line.strip() != strip_comment(original).strip()):
             raise Unsupported('qol-site')
-        if module == 'graph':
+        if module in ('graph', 'graphquery'):
             db = symbols.shared_decl('GRAPH_DB_NAME')
             if not db or db.const_strings != ('QOL_DISH_DB',) or db.size != 1 or 'GRAPH_DB_NAME' in symbols.private:
                 raise Unsupported('qol-source')
@@ -5197,6 +5206,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op('catch' if key == 'CATCH' else 'end-catch', None, at))
             return
+        if symbols.native and symbols.game and symbols.engine_ordered and not author and key == 'TRYCCALL':
+            # A procedure name is not a FORM. Only the literal, empty-argument
+            # variant has the same dispatch and CATCH edges as TRYCCALLFORM.
+            if not NAME.fullmatch(arg) or _index_shadowed(key, symbols) or canonical_key(arg) in symbols.macro_names:
+                raise Unsupported('dynamic')
+            blocks.append(Block('try-catch', at))
+            if not errors:
+                ops.append(Op('try-catch-form', Format((arg,)), at))
+            return
         if symbols.native and symbols.engine_ordered and not author and key == 'TRYCCALLSTR':
             # Only pass the text key. The closed router rejects argument syntax,
             # unauthorized targets and malformed keys; none is a CATCH miss.
@@ -5801,7 +5819,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 elif symbols.engine_ordered and len(fields) <= 3 and not lookup:
                     if not all(type(v) is int and 0 <= v <= 2147483647 or type(v) is Slot and not is_text(v)
                                and len(v.indices) == 1 and type(v.indices[0]) is int
-                               and type(symbols.private.get(canonical_key(v.bank))) is int for v in (column, value)):
+                               and (type(symbols.private.get(canonical_key(v.bank))) is int
+                                    or symbols.game and not author and shared and v is column
+                                    and v.bank == 'LOCAL' and not _index_shadowed('LOCAL', symbols))
+                               for v in (column, value)):
                         raise Unsupported('character-column')
                 elif shared or not lookup or type(value) is not int or not 0 <= value <= 255 or (
                         len(fields) >= 3 and not NUMBER.fullmatch(fields[2])):
@@ -6066,6 +6087,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or key.casefold() in symbols.methods):
                 raise Unsupported('method-instruction-shadow')
             op = Op(FORM_COMMANDS[key][0], formatted(arg, symbols, dialogue=not author), at)
+        elif symbols.native and symbols.game and symbols.engine_ordered and not author and key == 'BITMAP_CACHE_ENABLE':
+            if arg not in ('0', '1') or _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):
+                raise Unsupported('bitmap-cache')
+            op = Op('store', Store(Slot('RESULT', (0,)), Builtin('host.bitmap_cache', (int(arg),))), at)
         elif symbols.native and key == 'STRLENFORM':
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
@@ -6090,6 +6115,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                            for k in (key, 'RESULT'))):
                 raise Unsupported('builtin-shadow')
             op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, (), symbols)), at)
+        elif (symbols.native and symbols.game and symbols.engine_ordered and not author
+              and key in ('HTML_PRINTC', 'HTML_PRINTLC')):
+            html = call_value(arg, symbols)
+            # E checks SkipPrint before evaluating the text. Only a direct
+            # scalar or a literal may cross this eager effect boundary.
+            if (_index_shadowed(key, symbols) or not is_text(html) or not (type(html) is Literal
+                    or isinstance(html, Slot) and html.indices == (0,))):
+                raise Unsupported('html-column')
+            op = Op('html-printc' if key == 'HTML_PRINTC' else 'html-printlc', html, at)
         elif symbols.native and key == 'HTML_PRINT':
             fields = arguments(',' + arg)
             buffered = len(fields) == 2 and symbols.engine_ordered and fields[1].strip() == '1'

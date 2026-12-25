@@ -275,7 +275,7 @@ _VALUE_EFFECTS = {
     'host.bgi': (4, (I64, TEXT)),
     'host.clock.text': (4, ()),
     **{f'host.xml.{row}': (4, (TEXT,)) for row in (9, 10, 15, 16)},
-    'host.gcreated': (4, (I64,)),
+    'host.gcreated': (4, (I64,)), 'host.bitmap_cache': (4, (I64,)),
 }
 
 
@@ -642,7 +642,7 @@ class _Body:
                 return _GroupMatch(args)
             if value.name == 'GCREATED':
                 return self.value_effect('host.gcreated', value.args)
-            if value.name == 'host.bgi' or value.name.startswith(('host.xml.', 'host.menu.')) and value.name in _VALUE_EFFECTS:
+            if value.name in ('host.bgi', 'host.bitmap_cache') or value.name.startswith(('host.xml.', 'host.menu.')) and value.name in _VALUE_EFFECTS:
                 return self.value_effect(value.name, value.args)
             if value.name == 'GETTIMES':
                 return self.value_effect('host.clock.text', value.args)
@@ -1147,7 +1147,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
                 k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result') or
                 k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
-                k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
+                k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
         def emit(tag, value):
@@ -1253,6 +1253,8 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
                     emit(5, Effect(0, (rhs,), body.local(v.dest).value, after))
                 else:
                     emit(5, body.host_store(v.dest, body.axes(v.dest), rhs, after))
+        elif k == 'strlen-form' and not unit.author and isinstance(v, Format):
+            emit(5, body.store(Store(Slot('RESULT', (0,)), Builtin('STRLENS', (v,))), ref(i+1)))
         elif k in ('store', 'string-store', 'text-store', 'character-update'):
             emit(5, body.store(v, ref(i+1), capture=capture, single_cell=k == 'character-update'))
         elif k == 'return-values' and not unit.author:
@@ -1296,6 +1298,12 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             # A plain TRY has no handler; dispatch.call must fault on a miss.
             miss = false_edge(i) if k == 'try-catch-form' else ref(i+1)
             emit(2, Branch(((hit, ref(i+1)),), miss))
+        elif k == 'save-character':
+            _check(not unit.author and not unit.method and not params and unit.source_name == 'COM444'
+                   and phase_sites and phase_sites.get(op.at) == 'TEMP_MOB'
+                   and v == (Literal('TEMP_MOB'), Literal('刚刚遇到的女孩子'), Slot('RANDOM_CHARANUM', (0,))),
+                   'unbound character snapshot')
+            emit(4, Interact(0xfffffffc, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
         elif k == 'begin':
             # Only the native full linker can prove a scheduler site. The v1
             # wait has a structural successor but is never answered by a user.
@@ -1320,7 +1328,12 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             emit(6, Return(result, value))
         elif k in ('call', 'call-method', 'trycall', 'jump', 'tryjump'):
             dest, args, child_result = body.call(v, exact=op.exact_target)
-            if title_load and v.name.casefold() == 'real_time_save':
+            if title_load and v.name.casefold() == 'real_time_save' and unit.source_name == 'USERSHOP':
+                _check(k == 'call' and op.at.line == 415 and not unit.author and not unit.method and not params
+                       and not v.args and len(args) == 2 and all(a.type == I64 for a in args)
+                       and tuple(p.default for p in targets['real_time_save'].unit.params) == (0, 0), 'shop manage contract')
+                emit(4, Interact(0xfffffffd, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
+            elif title_load and v.name.casefold() == 'real_time_save':
                 # The D1 call, not a script effect, owns the two literals. An
                 # owner-only rendezvous retains the ordinary return successor.
                 _check(k == 'call' and unit.source_name == 'SYSTEM_TITLE' and op.at.line == 120
@@ -1339,7 +1352,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             args = (body.expr(v.text), _integer(body.expr(v.value)))
             _check(args[0].type == TEXT and args[1].type in (I64, TEXT), 'button operands')
             emit(5, Effect(body.service(button_wire(op), 6, args), args, 0, ref(i+1)))
-        elif k in ('html-buffer', 'html-print', 'plain-text', 'plain-format', 'add-bold', 'add-italic'):
+        elif k in ('html-buffer', 'html-print', 'html-printc', 'html-printlc', 'plain-text', 'plain-format', 'add-bold', 'add-italic'):
             args = () if v is None else (body.expr(v),)
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k in _OUTPUT:

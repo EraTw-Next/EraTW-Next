@@ -85,6 +85,11 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     private readonly Dictionary<NodeRef, Dictionary<long, Value[]>> statics = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Dictionary<long, Value[]>> dynamics = new();
 
+    // A card REF carries no copied value. Only the two audited ERH endpoints
+    // can dereference it, and the activation owns the lifetime of the binding.
+    private sealed record CardLoan(long Number, bool Formal, uint Read, uint Write);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, CardLoan> cardLoans = new();
+
     private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IAtomicHost
     {
         private readonly string action = name.Split('.')[3];
@@ -164,11 +169,47 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 if (!session.statics.TryGetValue(entry, out var owned)) session.statics.Add(entry, owned = new());
                 banks = owned;
             }
+            if (action == "lend" && id == 512 && grant.Mode == 2 && kind == 1 && size == 1 &&
+                session.routes.Package is { } package && package.ExecutedSource(session.execution.EffectSource(capability)) is
+                { Path: "ERB/コマンド関連/COMF/日常系/DANMAKU.ERB", First: 89 } site)
+            {
+                if (site.Digest != "79c7dee36e4b399323a3d63451c0fec4e915d6d8f86fc2a8b1d2e82f79372c65" ||
+                    site.Last != 89 || site.Start != 2690 || site.Stop != 2727) return denied;
+                uint read = 0, write = 0;
+                foreach (var b in package.Grants)
+                {
+                    if (b.Mode == 1 && b.Permission == 1 && package.Name(b) == "erh.CARD_TRIGGER_DUMMY") read = b.Id;
+                    if (b.Mode == 3 && b.Permission == 2 && package.Name(b) == "write.erh.CARD_TRIGGER_DUMMY") write = b.Id;
+                }
+                if (index != 0 || args[3].Scalar != 0 || !session.services.ContainsKey(read) || !session.services.ContainsKey(write)
+                    || banks.ContainsKey(id) || !session.cardLoans.TryAdd(activation, new(id, false, read, write))) return denied;
+                return new(0, default, "OK");
+            }
+            if (session.cardLoans.TryGetValue(activation, out var loan) && loan.Number == id)
+            {
+                if (!loan.Formal || grant.Mode != 2 || kind != 1 || size != 1 || index != 0 || action is not ("get" or "set"))
+                    return denied;
+                uint service = action == "get" ? loan.Read : loan.Write;
+                return session.services[service].Endpoint.Invoke(service, args[2..], invocationId);
+            }
             if (action == "bind")
             {
                 // A weak activation key owns the alias, never a static table or a
                 // return value. Forwarding reuses exactly the original array.
                 var parent = session.execution.BorrowOwner(capability, id);
+                if (session.cardLoans.TryGetValue(parent.Activation, out var actual) && actual.Number == parent.Number)
+                {
+                    if (actual.Formal || parent.Mode != 2 || parent.Number != 512 || grant.Mode != 2 || kind != 1 ||
+                        size != 1 || index != 0 || args[3].Scalar != 2 || banks.ContainsKey(id) ||
+                        session.routes.Package?.ExecutedSource(session.execution.EffectSource(capability)) is not
+                        ("ERB/魔改内容/qol/qol_card_effect.ERB", "03c4c7dc3d4df7ddd0bb641bb095812b047f578dfddbb409a845add6340064fa", 38, 38, _, 2043, 2061) ||
+                        !session.cardLoans.TryAdd(activation, actual with { Number = id, Formal = true })) return denied;
+                    return new(0, default, "OK");
+                }
+                // A missing lender at the shared card site must never fall back
+                // to an ordinary dynamic array with the same number.
+                if (parent.Number == 512 && session.routes.Package?.ExecutedSource(session.execution.EffectSource(capability)) is
+                    { Path: "ERB/魔改内容/qol/qol_card_effect.ERB", First: 38 }) return denied;
                 var owner = parent.Mode == 2 ? session.dynamics.GetOrCreateValue(parent.Activation)
                                              : session.statics[parent.Entry];
                 if (grant.Mode != 2 || !owner.TryGetValue(parent.Number, out var source) || source.Length != size ||
@@ -345,9 +386,22 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     {
         long next = nativeRequest();
         if (!IsOwner || nativeParent == null || NativeWaitRequestId != previous || next < 0 || next == previous ||
-            Waiting?.WaitId != TitleLoadSite.Wait) throw new CoreException(Violation);
+            Waiting?.WaitId is not (TitleLoadSite.Wait or TitleLoadSite.ManageWait)) throw new CoreException(Violation);
         NativeWaitRequestId = next;
     }
+
+    internal bool AtSnapshot => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
+        Depth == 1 && !execution.HasDispatch && activeRoute is { } root &&
+        Waiting is { WaitId: PhaseSite.SnapshotWait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+            Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package?.PhaseWaitAt(waitingCursor, root, PhaseSite.Snapshot) == true;
+
+    internal bool AtManagement(LegacySite pin, bool leased) => IsOwner && !running && atomicDepth == 0 &&
+        parents == (leased ? 1 : 0) && (nativeParent != null) == leased && Depth == 1 && !execution.HasDispatch &&
+        activeRoute is { } root && pin == TitleLoadSite.Shop(pin.Binding) &&
+        Waiting is { WaitId: TitleLoadSite.ManageWait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+            Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package?.PhaseWaitAt(waitingCursor, root, pin) == true;
 
     internal bool AtPhase(LegacySite pin) => IsOwner && !running && atomicDepth == 0 && parents == 0 &&
         nativeParent == null && Depth == 1 && !execution.HasDispatch && activeRoute is { } root &&
@@ -361,6 +415,12 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             foreach (var binding in package.Grants)
                 if (binding.Mode == 5 && package.Name(binding) == wire)
                 {
+                    if (wire == TitleLoadSite.Manage)
+                    {
+                        var manage = TitleLoadSite.Shop(binding.Id);
+                        if (AtManagement(manage, false)) return manage;
+                        break;
+                    }
                     var pin = PhaseSite.Pin(wire, binding.Id);
                     if (AtPhase(pin)) return pin;
                 }
@@ -380,12 +440,29 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         routes.Package!.ReleaseGraph();
     }
 
-    internal void RetireTitle(long request)
+    internal void RetireTitle(long request, LegacySite site)
     {
-        if (Waiting?.WaitId != TitleLoadSite.Wait || !FinishNativeWait(request)) throw new CoreException(Violation);
+        if ((site == TitleLoadSite.Pin ? !InTitleService : !AtManagement(site, true)) || !FinishNativeWait(request))
+            throw new CoreException(Violation);
         art?.Clear();
         retired = true;
         routes.Package!.ReleaseGraph();
+    }
+
+    // Only after E successfully replaced the world. Never resume the wait or
+    // retain the previous graph, frame banks, or dispatch stack across a load.
+    internal void StartLoadedWorld()
+    {
+        if (!retired || Environment.CurrentManagedThreadId != ownerThread || running || parents != 0 || nativeParent != null)
+            throw new CoreException(Violation);
+        statics.Clear();
+        dynamics.Clear();
+        cardLoans.Clear();
+        execution = new(program, this, this, ++epoch);
+        activeRoute = null;
+        waitingCursor = default;
+        graphReady = false;
+        retired = false;
     }
 
     // Called after native completion, timeout, cancellation or unwind, on the VM owner.
@@ -588,7 +665,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         var staged = new Execution(restoredProgram, this, this, next);
         Step step = staged.Restore(saved.Core, session, next);
         if (step.State != 1) throw new CoreException(step.Code);
-        if (stagedPackage != null && (staged.Waiting?.WaitId == PhaseSite.Wait ||
+        if (stagedPackage != null && (staged.Waiting?.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.ManageWait ||
             staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage.TitleWaitAt(step.Cursor, true)))
             throw new CoreException("CHECKPOINT_MIXED_STACK");
         return () =>

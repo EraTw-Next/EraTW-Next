@@ -1811,10 +1811,10 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for d in diagnostics:
         problems[d['path']].setdefault(d['line'], d['code'])
     del diagnostics
-    from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL, _PHASE_SITES
+    from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL, _PHASE_SITES, _SHOP_MANAGE
     pins = defaultdict(list)
     for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
-        token = (_TITLE_CALL if name == _TITLE_LOAD else name.replace('.', ' ').upper()
+        token = (_TITLE_CALL if name == _TITLE_LOAD else 'CALL Real_Time_Save' if name == _SHOP_MANAGE else name.replace('.', ' ').upper()
                  if name in _PHASE_SITES else name.replace('-', '').upper())
         pins[path].append((name, digest, ((owner, span),), token.encode('ascii')))
     for name, (_, path, digest, sites, text, _) in _NF_SITES.items():

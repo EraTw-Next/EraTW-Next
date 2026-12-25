@@ -357,7 +357,7 @@ _NATIVE_WRITES = frozenset(_GAME_STATE) | frozenset(
     'NEXTCOM DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION NOWEX EX SELECTCOM MASTERNAME'.split())
 _NATIVE_READS.update({wire: 1 + int(d.chara) + int(d.second is not None) + int(d.third is not None)
                       for wire, d in _ERH.items()})
-_NATIVE_WRITES |= frozenset(_ERH)
+_NATIVE_WRITES |= frozenset(_ERH) - {'erh.NEW_SAVE_MARK'}
 _READS.update(_NATIVE_READS)
 _WRITABLE |= _NATIVE_WRITES
 _DISPATCH = {'dispatch.call', 'dispatch.try'}
@@ -375,7 +375,7 @@ _FILLS.update({f'fill.0.{wire}': (2 if field.kind == 'str' else 1,)
                for wire, field in _ERH.items() if field.second is not None and not field.chara})
 _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
-            **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
+            **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc'), ((2,), 0, 6)),
             **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
             **dict.fromkeys(_PRINT_EFFECTS, ((2,), 0, 6)),
             'skip-display': ((1,), 0, 4), 'host.pattern': ((2,), 0, 4),
@@ -390,6 +390,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'host.call_missing': ((), 0, 4), 'host.split_count': ((2, 2, 1), 1, 4),
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
             'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
+            'host.bitmap_cache': ((1,), 1, 4),
             'host.gcreated': ((1,), 1, 4), 'text-bgc-on': ((1, 1), 0, 6), 'text-bgc-off': ((), 0, 6),
             **dict.fromkeys(('tooltip-delay', 'tooltip-setduration', 'tooltip-setfontsize', 'tooltip-custom',
                              'tooltip-format', 'tooltip-img'), ((1,), 0, 6)),
@@ -410,7 +411,11 @@ _EFFECTS.update({'gfx.' + kind + '.' + (shape or '0'):
 _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a bank write
 
 
-def _bulk_bank(name):
+def _bulk_bank(name, action=None):
+    # Legacy M_CFLAG is read-only. Only its audited ERH column reset
+    # may use the bulk service, never a row edit, fill or sort.
+    if name == 'M_CFLAG' and action == 'column0':
+        return 'erh.' + name
     # Only fixed, audited vector owners. A second axis on a character bank
     # selects a column, not an independently addressable matrix.
     if name in _READS and name not in _WRITABLE:
@@ -427,7 +432,7 @@ def _bulk_signature(name):
     parts = name.split('.')
     if len(parts) not in (3, 4) or parts[0] != 'bulk':
         return None
-    action, bank = parts[1], _bulk_bank(parts[2])
+    action, bank = parts[1], _bulk_bank(parts[2], parts[1])
     if not bank:
         return None
     row = _READS[bank] == 2
@@ -490,6 +495,11 @@ def read_requirements(ordered):
                 extra.add('write.' + op.value.dest.bank)
             if isinstance(op.value, (Store, TextStore, BitWrite)) and op.value.dest.bank in _WRITABLE:
                 extra.add('write.' + op.value.dest.bank)
+            if (unit.name == 'danmaku_battle' and op.kind == 'frame.d.i.lend'
+                    and op.value == (512, 1, 0, 0) and op.at == unit.header and not unit.author):
+                extra.update(('erh.CARD_TRIGGER_DUMMY', 'write.erh.CARD_TRIGGER_DUMMY'))
+            if not unit.author and op.kind == 'strlen-form':
+                extra.update(('write.RESULT', 'STRLENS', 'TOSTR'))
             if isinstance(op.value, BitWrite) and not all(map(checked_bit, op.value.bits)):
                 extra.add('GETBIT')
             if (isinstance(op.value, SplitText) and (canonical_key(op.value.dest) in private
@@ -594,9 +604,15 @@ def read_requirements(ordered):
             if isinstance(v, Builtin):
                 if v.name in FRAME_SERVICES or not unit.author and v.name.startswith('bulk.'):
                     extra.add(v.name)
+                if not unit.author and v.name == 'VARSIZE' and v.args and type(v.args[0]) is Literal:
+                    # Even a size-only reference needs the audited host declaration.
+                    field = _ERH.get('erh.' + v.args[0].text)
+                    bank = _bulk_bank(v.args[0].text, 'column0')
+                    if bank and field and field.chara and _READS[bank] == 2:
+                        used.add(bank)
                 if v.name == 'GCREATED':
                     used.add('host.gcreated')
-                if not unit.author and (v.name.startswith(('host.xml.', 'host.menu.')) or v.name == 'host.bgi'):
+                if not unit.author and (v.name.startswith(('host.xml.', 'host.menu.')) or v.name in ('host.bgi', 'host.bitmap_cache')):
                     used.add(v.name)
                 if v.name == 'GETTIMES' and not unit.author:
                     used.add('host.clock.text')
@@ -904,7 +920,10 @@ def _ref_layouts(units, defaults, names, scopes, books, events):
                         if (source.text, source.rank) == (ref.text, ref.rank):
                             forward[block, bank].add((child, key))
                         continue
-                    if bank in ('LOCAL', 'LOCALS') and ref.rank == 1 and ref.text == (bank == 'LOCALS'):
+                    if (bank == 'CARD_TRIGGER_DUMMY' and source is None and u.name == 'danmaku_battle'
+                            and call.name == 'card_trigger' and key == 'MOD_VALUE' and not ref.text and ref.rank == 1):
+                        shape = (1,)
+                    elif bank in ('LOCAL', 'LOCALS') and ref.rank == 1 and ref.text == (bank == 'LOCALS'):
                         shape = ((u.locals_size if ref.text else u.local_size) or defaults.get(bank),)
                     elif type(source) is (PrivateMatrix if ref.rank == 2 else PrivateText if ref.text else Private) and not getattr(source, 'const', False):
                         shape = (source.size, source.second) if ref.rank == 2 else (source.size,)
@@ -995,6 +1014,15 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
         for number, (key, (d, shape, text)) in enumerate(declarations.items(), 3):
             if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,) or key in needs_bank or key in loans):
                 hosted[key] = ('frame.' + ('d.' if d.dynamic else 's.') + ('s' if text else 'i'), number, shape)
+    dummy = 'CARD_TRIGGER_DUMMY'
+    card_loan = dummy in loans and dummy not in declarations
+    if card_loan:
+        field = symbols.shared_decl(dummy) if symbols and symbols.game else None
+        if (not field or field != replace(_ERH['erh.' + dummy], source=field.source)
+                or unit.source_name != 'DANMAKU_BATTLE' or unit.header != Span(89, 2690, 2727)
+                or len(declarations) >= 510):
+            raise ValueError('SPEC_CONFLICT: card loan owner')
+        hosted[dummy] = ('frame.d.i', 512, (1,))
     bound_names = declarations.keys() | hosted.keys()
 
     def host_cell(key, indices):
@@ -1650,6 +1678,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
             if op.kind == 'character-column':
                 head, column, rhs, *tail = v
                 bounds = tuple(x for x in tail if x is not None)
+                if head.bank == 'M_CFLAG' and (bounds or type(rhs) is not int or rhs != 0):
+                    raise ValueError('CAPABILITY_DENIED: nonzero or ranged column reset')
                 bulk('column' + str(len(bounds)), head.bank, (column, *bounds, rhs))
                 continue
             if isinstance(v, RemoveArray) and canonical_key(v.bank) not in frame_names:
@@ -1841,8 +1871,13 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
             bank, number, shape = hosted[key]
             size = host_cell(key, (0,) * len(shape)).indices[1]
             position = ref_positions.get(key, 0)
+            at = ops[0].at
+            if card_loan and key == dummy:
+                at = unit.header
+            elif unit.name == 'card_trigger' and key == 'MOD_VALUE' and position == 2:
+                at = declarations[key][0].at
             declarations_ops.append(Op(bank + ('.bind' if position else '.lend'),
-                                       (number, size, shape[1] if len(shape) == 2 else 0, position), ops[0].at))
+                                       (number, size, shape[1] if len(shape) == 2 else 0, position), at))
         ops[:0] = declarations_ops
     return replace(unit, params=params, ops=tuple(ops), private=tuple(persistent))
 
@@ -2209,6 +2244,7 @@ class LegacyService:
 # their enclosing procedures. IDs compact in D1 order, followed by sorted reads.
 # Mirrors CompatDispatch.NativeSites. Neither the game nor the package supplies it.
 _TITLE_LOAD = 'title.real_time_save'
+_SHOP_MANAGE = 'shop.real_time_save'
 _TITLE_CALL = 'CALL Real_Time_Save(1002, -1)'
 _NATIVE_SITES = {
     _TITLE_LOAD: (16, 'SYSTEM_TITLE', 'ERB/TITLE.ERB',
@@ -2247,6 +2283,9 @@ _PHASE_SITES = {
 _NATIVE_SITES.update({wire: (11, *pin[:4]) for wire, pin in _PHASE_SITES.items()})
 
 
+_NATIVE_SITES[_SHOP_MANAGE] = (16, *_PHASE_SITES['begin.train'][:3], Span(415, 12793, 12812))
+
+
 def _legacy_op(name, d1=None):
     if name in _PHASE_SITES:
         if d1 is not None and d1['op'].get('begin') != (11, True):
@@ -2254,7 +2293,7 @@ def _legacy_op(name, d1=None):
         return 11
     nf = name in _NF_SITES
     op = (_NF_SITES if nf else _NATIVE_SITES)[name][0]
-    operation = 'call' if name == _TITLE_LOAD else name.removesuffix('-nofocus')
+    operation = 'call' if name in (_TITLE_LOAD, _SHOP_MANAGE) else name.removesuffix('-nofocus')
     if d1 is not None and d1['op'].get(operation) != (op, not nf):
         raise ValueError('PACK_CAPABILITY: D1 drift: ' + name)
     return op
@@ -2917,7 +2956,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
 
     for grant in reads:
         if grant.name.startswith('bulk.'):
-            banks = [_bulk_bank(n) for n in grant.name.split('.')[2:]]
+            _, action, *fields_used = grant.name.split('.')
+            banks = [_bulk_bank(n, action) for n in fields_used]
         else:
             banks = [grant.name.split('.', 2)[2] if grant.name in _FILLS else grant.name.removeprefix('write.')]
         if all(map(approved_bank, banks)):
@@ -2932,6 +2972,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         try:
             resolved = {}
             for op in t.unit.ops:
+                if op.kind == 'save-character':
+                    src, caller, _ = inventory.units[t.block-1]
+                    if (not inventory.linked or t.block not in host_bound or books[t.block] is not None
+                            or caller.source_name != 'COM444' or names['com444'] != 1 or caller.header.line != 6
+                            or caller.author or caller.method or caller.params or op.routes is not None
+                            or src.path != 'ERB/コマンド関連/COMF/日常系/COMF444 女の子を物色.ERB'
+                            or src.digest != 'bca8869a19eba5bf48e33b3b2ff1118f32b5169790cdad3efaa981a33365531a'
+                            or op.at != Span(94, 2512, 2578) or not any(s.route[4] == 'begin.train' for s in compat)):
+                        raise ValueError('CAPABILITY_DENIED: character snapshot owner')
+                    phase_sites[t.block][op.at] = 'TEMP_MOB'
+                    continue
                 if op.kind == 'begin':
                     from .control_rules import ORDERED_SCENES
                     wire = 'begin.' + op.value.lower()
@@ -2983,13 +3034,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         # resolution and reverse-edge failure propagation below.
                         from .compiler import SAVE_SOURCE, SAVE_DIGEST
                         source, caller, _ = inventory.units[t.block-1]
-                        _, owner, path, digest, pin = _NATIVE_SITES[_TITLE_LOAD]
-                        if (not inventory.linked or not any(s.route[4] == _TITLE_LOAD for s in compat)
-                                or names[name] != 1 or names['system_title'] != 1 or books[t.block] is not None
-                                or caller.source_name != owner or caller.author or caller.method
-                                or (source.path, source.digest) != (path, digest) or caller.header.line != 3
+                        shop = caller.name == 'usershop'
+                        wire = _SHOP_MANAGE if shop else _TITLE_LOAD
+                        _, owner, path, digest, pin = _NATIVE_SITES[wire]
+                        if (not inventory.linked or not any(s.route[4] == wire for s in compat)
+                                or names[name] != 1 or names[owner.casefold()] != 1 or books[t.block] is not None
+                                or caller.source_name != owner or caller.author or caller.method or caller.params
+                                or (source.path, source.digest) != (path, digest) or caller.header.line != (322 if shop else 3)
                                 or op.kind != 'call' or op.routes is not None or call is not op.value
-                                or op.at != Span(pin.line, 3725, pin.stop)):
+                                or op.at != Span(pin.line, 12792 if shop else 3725, pin.stop)):
                             raise ValueError('CAPABILITY_DENIED: system-only Real_Time_Save')
                         child = declarations[name]
                         source, loader, cause = inventory.units[child-1]
@@ -3059,7 +3112,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     for block in _suspending(compiled.values()):
         # Hosted banks survive suspension; capture/restore must still reject
         # unsupported state. Keep the legacy guard for non-hosted declarations.
-        if targets[block].unit.name == 'card_trigger' and block in ref_layouts:
+        if targets[block].unit.name in ('card_trigger', 'card_trigger_one', 'card_effect_blank',
+                                         'card_effect_trade_winds', 'card_effect_centipede'):
             failed[block] = 'SPEC_CONFLICT: suspended card writeback'
         elif block not in host_bound and any(not d.dynamic for d in inventory.units[block-1][1].private):
             failed[block] = 'SPEC_CONFLICT: private frame across wait'

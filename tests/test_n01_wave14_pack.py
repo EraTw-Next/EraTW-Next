@@ -2369,3 +2369,251 @@ class Stage12Wave1Tests(unittest.TestCase):
     def test_copied_reader_is_not_a_grant(self):
         unit, _ = self.source(b'LOCAL = SQL_P_EXECUTE_READER("QOL_DISH_DB", "SELECT name FROM QOL_WOOD_DB", "1")')
         self.assertTrue(unit.issues)
+
+
+class Stage12Wave2Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+    units = Stage6Wave2Tests.units
+
+    def test_static_try_preserves_miss_edge(self):
+        unit, _ = self.source(b'TRYCCALL CA_RECONCILE\nCATCH\nPRINTFORML missing\nENDCATCH')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value.fragments, ('CA_RECONCILE',))
+        program, _, effects = self.compile_frame(unit)
+        self.assertEqual([b.mode for b, _ in effects if b.name == 'dispatch.try'], [5])
+        branch = next(n.value for n in program.nodes if n.tag == 2)
+        self.assertNotEqual(branch.arms[0][1], branch.otherwise)
+        self.assertEqual(program.node(branch.otherwise.node).sources[0].line, 4)
+
+    def test_static_try_does_not_erase_actual(self):
+        unit, _ = self.source(b'TRYCCALL CA_RECONCILE(LOCAL)\nCATCH\nENDCATCH')
+        self.assertTrue(unit.issues)
+
+    def test_dq_length_is_live_result(self):
+        unit, = self.units(b'@DQPRINT(ARGS)\nSTRLENFORM %ARGS%\nRETURN RESULT\n')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        write = next(e for b, e in effects if b.name == 'write.RESULT')
+        self.assertEqual(grants[write.args[-1].value - 1].name, 'STRLENS')
+
+    def test_cache_is_ordered_not_pure(self):
+        unit, _ = self.source(b'BITMAP_CACHE_ENABLE 1')
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        self.assertEqual([(b.name, b.mode) for b, _ in effects[:2]], [('host.bitmap_cache', 4), ('write.RESULT', 3)])
+
+    def test_selection_full_width_padding(self):
+        unit, _ = self.source('PRINTBUTTON @"%UNICODE(0x3000) * 2%［全部初期］%UNICODE(0x3000) * 2%", 1008'.encode())
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value.render().count('\u3000'), 4)
+
+    def qol(self, stem, name):
+        from pathlib import Path
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
+        from tools.n01.terms import _GAME_SCALARS
+
+        root = Path('eraTW4.981-261127-SHISHASOSEI-ref')
+        path = 'ERB/魔改内容/qol/' + stem + '.ERB'
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                          methods=(name, 'get_mapid'), builtins=BUILTINS | GAME_QUERIES | _GAME_SCALARS.keys())
+        header = 'ERB/魔改内容/qol/' + stem.removesuffix('_query') + '.ERH'
+        symbols.header(header, (root / header).read_bytes())
+        units = lower((root / path).read_bytes(), source_path=path, author=False, aliases={}, symbols=symbols)
+        unit = next(u for u in units if u.name == name)
+        self.assertFalse(unit.issues, unit.issues)
+        return unit
+
+    def test_recipe_bound_integers(self):
+        unit = self.qol('qol_PHARMACY', 'qol_recipe_data')
+        _, _, effects = self.compile_frame(unit)
+        self.assertEqual([(b.name, b.parameters, b.result, b.mode) for b, _ in effects if b.name.startswith('qol.')],
+                         [(f'qol.pharma.{row}', (1, 1), 2 if row == 433 else 1, 4) for row in (433, 443, 445, 447)])
+
+    def test_graph_keeps_real_map_method(self):
+        from tools.n01.terms import calls
+
+        unit = self.qol('qol_graph_query', 'graph_node_exists')
+        query = next(op.value.value for op in unit.ops if op.at.line == 336)
+        self.assertEqual((query.name, tuple(a.name for a in query.args)), ('qol.graphquery.336', ('TOSTR', 'TOSTR')))
+        self.assertEqual([c.name for c in calls(query)], ['get_mapid'])
+
+    def test_copied_scalar_has_no_site(self):
+        unit, _ = self.source(b'LOCAL = SQL_P_EXECUTE_SCALAR_LONG("QOL_DISH_DB", "SELECT COUNT(*) FROM GRAPH_EDGE")')
+        self.assertTrue(unit.issues)
+
+    def test_save_mark_has_no_ordinary_writer(self):
+        from tools.n01.binary_pack import _WRITABLE, _bulk_bank
+        self.assertNotIn('erh.NEW_SAVE_MARK', _WRITABLE)
+        self.assertIsNone(_bulk_bank('NEW_SAVE_MARK'))
+
+    def test_shop_call_needs_exact_default_contract(self):
+        from tools.n01.compiler import Span
+        from tools.n01.kojo_core import CoreLoweringError, _Target, _compile
+        from tools.n01.terms import Parameter, Slot
+
+        owner, = self.units(b'@USERSHOP\nCALL Real_Time_Save\nRETURN 1\n')
+        self.assertFalse(owner.issues, owner.issues)
+        op = owner.ops[0]._replace(at=Span(415, 12792, 12812))
+        owner = replace(owner, ops=(op, *owner.ops[1:]))
+        target = replace(owner, params=tuple(Parameter(Slot('ARG', (i,)), 0) for i in range(2)))
+        lookup = {'real_time_save': _Target(target, 2, 2, (1, 1), 1)}
+        program = _compile(_Target(owner, 1, 1, (), 1), lookup, {}, title_load=True)
+        self.assertEqual(program.nodes[0].value.wait_id, 0xfffffffd)
+        changed = replace(owner, ops=(op._replace(value=op.value._replace(args=(1001,))), *owner.ops[1:]))
+        with self.assertRaisesRegex(CoreLoweringError, 'shop manage contract'):
+            _compile(_Target(changed, 1, 1, (), 1), lookup, {}, title_load=True)
+
+    def test_snapshot_has_no_package_supplied_operands(self):
+        from tools.n01.compiler import Op, Span
+        from tools.n01.kojo_core import CoreLoweringError, _Target, _compile
+        from tools.n01.terms import Literal, Slot
+
+        unit, = self.units(b'@COM444\nRETURN 1\n')
+        at = Span(94, 2512, 2578)
+        op = Op('save-character', (Literal('TEMP_MOB'), Literal('刚刚遇到的女孩子'), Slot('RANDOM_CHARANUM', (0,))), at)
+        target = _Target(replace(unit, ops=(op, *unit.ops)), 1, 1, (), 1)
+        with self.assertRaisesRegex(CoreLoweringError, 'unbound character snapshot'):
+            _compile(target, {}, {})
+        program = _compile(target, {}, {}, phase_sites={at: 'TEMP_MOB'})
+        self.assertEqual((program.nodes[0].tag, program.nodes[0].value.wait_id), (4, 0xfffffffc))
+        self.assertFalse(any(n.tag == 5 for n in program.nodes))
+        other = op._replace(value=(Literal('OTHER'), *op.value[1:]))
+        with self.assertRaisesRegex(CoreLoweringError, 'unbound character snapshot'):
+            _compile(replace(target, unit=replace(unit, ops=(other, *unit.ops))), {}, {}, phase_sites={at: 'TEMP_MOB'})
+
+    def test_card_handler_name_alone_is_not_authority(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.symbols import PackageNames, Symbols
+
+        units = self.units(b'@CALLER\n#DIM DYNAMIC L_OUT\nCALL CARD_EFFECT_BLANK(1,L_OUT,2)\nRETURN 1\n'
+                           b'@CARD_EFFECT_BLANK(TRIGGER,MOD_VALUE,EVENT_ARG)\n#DIM DYNAMIC TRIGGER\n'
+                           b'#DIM REF MOD_VALUE\n#DIM DYNAMIC EVENT_ARG\nMOD_VALUE = 1\nRETURN 1\n')
+        self.assertFalse([u.issues for u in units if u.issues])
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set())
+        package = PackageNames(labels=Counter(u.name for u in units))
+        linked = bind({'copy': units}, package=package, writer_symbols=symbols, engine_order=('copy',))['copy']
+        self.assertEqual(linked[0].issues[0].code, 'ref-argument')
+
+
+class Stage12Wave3Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+    qol = Stage12Wave2Tests.qol
+
+    def test_version_character_columns(self):
+        from tools.n01.binary_pack import _ERH
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
+
+        names = ('M_CFLAG', 'Setting_CFLAG')
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), system_no_target=False,
+                          shared={k: _ERH['erh.' + k] for k in names}, builtins=BUILTINS | GAME_QUERIES)
+        body = ''.join(f'FOR LOCAL, 0, VARSIZE("{k}")\nCVARSET {k}, LOCAL, 0\nNEXT\n' for k in names)
+        unit, = lower(('@VERSION_UP\n' + body + 'RETURN 0\n').encode(), author=False, aliases={}, symbols=symbols)
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        self.assertTrue(any(b.name.startswith('VARSIZE') for b in grants))
+        # A frame get is an ordered effect, so its result slot (not the grant ID)
+        # is passed to CVARSET. Check the producer and the consumed column.
+        reads = {e.destination for b, e in effects if b.name == 'frame.s.i.get'
+                 and e.args[0].value == 1 and e.args[2].value == 0}
+        columns = [(b.name, e.args[0].tag, e.args[0].value in reads, e.args[1].value)
+                   for b, e in effects if b.name.startswith('bulk.')]
+        self.assertEqual(columns, [('bulk.column0.' + k, 5, True, 0) for k in names])
+
+    def test_column_unknown_target_policy_denied(self):
+        from tools.n01.binary_pack import _ERH
+        unit, _ = self.source(b'CVARSET M_CFLAG, LOCAL, 0', _ERH['erh.M_CFLAG'])
+        self.assertTrue(unit.issues)
+
+    def test_html_columns_preserve_alignment(self):
+        unit, _ = self.source(b'#DIMS DYNAMIC HTML_STR\nHTML_PRINTLC HTML_STR\nHTML_PRINTC HTML_STR')
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        self.assertEqual([(b.name, b.mode) for b, _ in effects if b.name.startswith('html-')],
+                         [('html-printlc', 6), ('html-printc', 6)])
+
+    def test_item_decrement_captures_axis(self):
+        unit, _ = self.source(b'ITEM:(TFLAG:194) --')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        self.assertEqual([b.name for b, _ in effects if b.name == 'write.ITEM'], ['write.ITEM'])
+        self.assertIn('TFLAG', [b.name for b in grants])
+        self.assertEqual(next(e for b, e in effects if b.name == 'write.ITEM').args[0].tag, 5)
+
+    def test_item_effectful_index_denied(self):
+        unit, _ = self.source(b'ITEM:(++LOCAL:1) --')
+        self.assertTrue(unit.issues)
+
+    def test_rank_bound_query(self):
+        unit = self.qol('qol_PHARMACY', 'qol_pharmacy_rank')
+        _, _, effects = self.compile_frame(unit)
+        self.assertEqual([(b.name, b.parameters, b.result, b.mode) for b, _ in effects if b.name.startswith('qol.')],
+                         [('qol.pharma.462', (1,), 1, 4)])
+
+    def test_save_checks_not_general_pure_services(self):
+        from tools.n01.kojo_core import CoreLoweringError
+        from tools.n01.terms import pure_signature
+        self.assertFalse(pure_signature('CHKDATA'))
+        unit, _ = self.source(b'LOCAL = CHKDATA(0)')
+        self.assertFalse(unit.issues, unit.issues)
+        with self.assertRaisesRegex(CoreLoweringError, 'pure CHKDATA'):
+            self.compile_frame(unit)
+
+    def test_management_cannot_become_load_by_argument(self):
+        from tools.n01.compiler import Span
+        from tools.n01.kojo_core import CoreLoweringError, _Target, _compile
+        from tools.n01.terms import Parameter, Slot
+        owner, = Stage6Wave2Tests.units(self, b'@USERSHOP\nCALL Real_Time_Save(1002)\nRETURN 1\n')
+        op = owner.ops[0]._replace(at=Span(415, 12792, 12812))
+        owner = replace(owner, ops=(op, *owner.ops[1:]))
+        target = replace(owner, params=tuple(Parameter(Slot('ARG', (i,)), 0) for i in range(2)))
+        with self.assertRaisesRegex(CoreLoweringError, 'shop manage contract'):
+            _compile(_Target(owner, 1, 1, (), 1), {'real_time_save': _Target(target, 2, 2, (1, 1), 1)},
+                     {}, title_load=True)
+
+    def card(self):
+        from tools.n01.binary_pack import _ERH
+        from tools.n01.compiler import lower, PrivateRef
+        from tools.n01.symbols import BUILTINS, Symbols
+        field = _ERH['erh.CARD_TRIGGER_DUMMY']
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                          shared={field.name: field}, builtins=BUILTINS)
+        owner, target = lower(b'@DANMAKU_BATTLE(OPPONENT, ENEMY = -1)\n#DIM OPPONENT\n#DIM ENEMY\n'
+                              b'CALL CARD_TRIGGER(1, CARD_TRIGGER_DUMMY, OPPONENT)\nRETURN 1\n'
+                              b'@CARD_TRIGGER(TRIGGER, MOD_VALUE, EVENT_ARG)\n#DIM DYNAMIC TRIGGER\n'
+                              b'#DIM REF MOD_VALUE\n#DIM DYNAMIC EVENT_ARG\nMOD_VALUE = 2\nRETURN 1\n',
+                              author=False, aliases={}, symbols=symbols)
+        self.assertFalse(owner.issues or target.issues, (owner.issues, target.issues))
+        return owner, target, {d.name: d for d in target.private if type(d) is PrivateRef}, symbols
+
+    def test_card_real_single_cell_anchor(self):
+        from tools.n01.batch import _procedure_borrows
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.compiler import Span
+        from tools.n01.kojo_core import _FrameBorrow
+        owner, target, refs, symbols = self.card()
+        op = owner.ops[0]
+        fixed = _procedure_borrows(owner, target, op.value, refs, symbols)
+        args = tuple(fixed.get(i, x) for i, x in enumerate(op.value.args))
+        call = op._replace(value=op.value._replace(args=args))
+        owner = replace(owner, header=Span(89, 2690, 2727), ops=(call, *owner.ops[1:]))
+        framed = _frame_unit(owner, defaults=self.defaults, symbols=symbols)
+        self.assertEqual(framed.ops[0].kind, 'frame.d.i.lend')
+        self.assertEqual(next(op.value for op in framed.ops if op.kind == 'call').args[1], _FrameBorrow(512, 1, 0, False))
+        self.assertTrue({'erh.CARD_TRIGGER_DUMMY', 'write.erh.CARD_TRIGGER_DUMMY'} <=
+                        {b.name for b in read_requirements([(1, framed)])})
+
+    def test_card_copy_not_authorized(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.symbols import PackageNames
+        owner, target, _, symbols = self.card()
+        package = PackageNames(labels=Counter((owner.name, target.name)))
+        linked = bind({'copy': (owner, target)}, package=package, writer_symbols=symbols, engine_order=('copy',))
+        self.assertEqual(linked['copy'][0].issues[0].code, 'ref-argument')

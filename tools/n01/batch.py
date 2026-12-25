@@ -1240,6 +1240,17 @@ def _procedure_borrows(owner, target, call, refs, symbols=None, *, static_try=Fa
         if (shape not in BORROW_SHAPES or not indexed and
                 (i not in bare or actual.indices != (0,) * ref.rank)):
             raise Invalid('ref-argument')
+        if (decl is None and symbols and symbols.game and i == 1 and shape == (1, False)
+                and owner.name == 'danmaku_battle' and call.name == 'card_trigger'
+                and actual.bank == 'CARD_TRIGGER_DUMMY' and param.dest.bank == 'MOD_VALUE'):
+            # Source and exact caller/callee are rechecked at the binding site.
+            field = symbols.shared_decl(actual.bank)
+            if (not field or field.name != actual.bank or field.kind != 'int' or field.size != 1
+                    or field.second is not None or field.third is not None or field.chara or field.save
+                    or field.global_save or field.const_values is not None or field.initial is not None):
+                raise Invalid('ref-argument')
+            fixed[i] = BorrowedIntVector(actual.bank)
+            continue
         if (decl is None and LOCAL_BORROWS.get(actual.bank) == shape
                 and (not isinstance(call, Method) or actual.bank == 'LOCAL')):
             fixed[i] = (BorrowedTextVector if ref.text else BorrowedIntVector)(actual.bank)
@@ -2325,6 +2336,27 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                     raise Invalid('ref-argument')
                                 refs = ordered_refs[dest, index]
                                 fixed = _procedure_borrows(unit, target, call, refs, writer_symbols, static_try=try_writer)
+                                if writer_symbols and writer_symbols.game and call.name in (
+                                        'card_trigger', 'card_effect_blank', 'card_effect_trade_winds', 'card_effect_centipede'):
+                                    # No whole-vector loan, forwarding or untrusted direct entry to a handler.
+                                    outer = call.name == 'card_trigger'
+                                    shared = outer and op.at.line in (218, 485, 544, 658, 726)
+                                    bank = 'CARD_TRIGGER_DUMMY' if shared else 'プレイヤー修正値' if outer else 'L_OUT'
+                                    origin = 'ERB/魔改内容/qol/qol_card_effect.ERB'
+                                    if (not sources or dest != origin or len(names[call.name]) != 1
+                                            or package.labels.get(call.name) != 1 or unit.author or unit.method
+                                            or shared and any(d.name.upper() == bank for d in unit.private)
+                                            or not shared and not any(type(d) is Private and d.name == bank
+                                                and d.size == 1 and not d.const for d in unit.private)
+                                            or fixed != {1: BorrowedIntVector(bank)} or len(call.args) != 3
+                                            or (loc[0], loc[1]) not in records and not outer
+                                            or not outer and (unit.name != 'card_trigger' or op.at.line != 77 or not try_writer)
+                                            or outer and (unit.name != 'danmaku_battle' or not shared and op.at.line != 324 or try_writer
+                                                or loc[0] != 'ERB/コマンド関連/COMF/日常系/DANMAKU.ERB'
+                                                or sha256(sources.get(loc[0]) or b'').hexdigest() !=
+                                                '79c7dee36e4b399323a3d63451c0fec4e915d6d8f86fc2a8b1d2e82f79372c65'
+                                                or (dest, index) not in records)):
+                                        raise Invalid('ref-argument')
                                 defaults = tuple(Expr('-', (-v,)) if type(v) is int and v < 0 else v
                                                  for p in target.params[len(call.args):] for v in (p.default,)) if target.method else ()
                                 tails[id(call)] = set(), defaults, fixed

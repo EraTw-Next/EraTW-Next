@@ -108,6 +108,18 @@ internal sealed partial class Process
         if (step.State == 3) throw new Core.CoreException(step.Code);
         long before = console.NextIdentity().RequestId;
         nextCoreRequest = -1;
+        if (step.State == 1 && owner.Waiting is { WaitId: PhaseSite.SnapshotWait } snapshot)
+        {
+            if (!ErbLoader.BinarySelected || !NextBridge.IsOwnerThread || !owner.AtSnapshot || nextTitleLoad != null ||
+                !ReferenceEquals(this, GlobalStatic.Process) || !ReferenceEquals(state, originalState) || HasSequenceInput ||
+                state.isBegun || state.SystemState != SystemStateCode.Train_CallComXX || vEvaluator.SELECTCOM != 444 ||
+                nextSceneLine is not { ParentLabelLine.LabelName: "COM444" } line || !state.NextSceneRoot(line) ||
+                vEvaluator.RESULT != 1) throw new Core.CoreException("CAPABILITY_DENIED");
+            // No prompt, filename, index or continuation is supplied by the package.
+            int actor = ErbLoader.NextMobIdentity();
+            vEvaluator.SaveChara("TEMP_MOB", "刚刚遇到的女孩子", [actor]);
+            return NextDispatchKojo(owner.Resume(new(snapshot.Key, 0, default, 1)));
+        }
         if (step.State == 1 && owner.Waiting?.WaitId == PhaseSite.Wait)
         {
             if (!ErbLoader.BinarySelected || !ReferenceEquals(state, originalState) || nextTitleLoad != null ||
@@ -145,6 +157,15 @@ internal sealed partial class Process
             if (step.Result.Kind == 1) vEvaluator.RESULT = step.Result.Scalar;
             NextReturnScene(step.Result.Scalar);
             return step;
+        }
+        if (step.State == 1 && owner.Waiting?.WaitId == TitleLoadSite.ManageWait)
+        {
+            if (!NextShopRoot() || vEvaluator.RESULT != 300 || nextTitleLoad != null)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            var service = owner.RunNativeSite(owner.PhaseCall(TitleLoadSite.Manage));
+            if (service.State != 1 || owner.NativeWaitRequestId is not long id || !console.NextAccepts(id))
+                throw new Core.CoreException("CHECKPOINT_NOT_STABLE");
+            return service;
         }
         if (step.State == 1 && owner.AtTitleCall)
         {
@@ -192,9 +213,21 @@ internal sealed partial class Process
     // dispatch service, timeout or direct route entry cannot impersonate input.
     private bool nextTitleSelected;
     private TitleLoad? nextTitleLoad;
-    private sealed class TitleLoad(long baseline, long redraw)
+    private bool NextShopRoot() => ErbLoader.BinarySelected && NextBridge.IsOwnerThread &&
+        ReferenceEquals(this, GlobalStatic.Process) && ReferenceEquals(state, originalState) && !HasSequenceInput &&
+        !state.isBegun && state.SystemState == SystemStateCode.Shop_CallEventBuy &&
+        nextSceneLine is { ParentLabelLine.LabelName: "USERSHOP" } line && state.NextSceneRoot(line);
+
+    private sealed class TitleLoad(long baseline, long redraw, LegacySite site)
     {
         internal readonly long Baseline = baseline, Redraw = redraw;
+        internal readonly LegacySite Site = site;
+        internal bool Management => Site.Route.EventKey == TitleLoadSite.Manage;
+        // Zero is the neutral management page, not implicit consent to load.
+        internal int Mode = site.Route.EventKey == TitleLoadSite.Manage ? 0 : 1002;
+        internal bool DeleteMode => Management && Mode == 1003;
+        internal bool OnPage(int slot) => slot == 1000 || slot >= (Page - 1) * 40 && slot < Page * 40;
+        internal int? FirstYes;
         internal int Page = 1;
         internal int? Confirm;
         internal bool Notice;
@@ -202,13 +235,15 @@ internal sealed partial class Process
 
     internal void NextBeginTitleLoad(CompatDispatch.Permit permit, LegacyValue payload)
     {
-        if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || !nextTitleSelected ||
-            NextKojo is not { InTitleService: true } || nextTitleLoad != null || permit.Operation != 16 ||
-            permit.Site != TitleLoadSite.Pin || payload.Tag != 0 ||
-            !state.NextBinaryRoot() || !ReferenceEquals(state, originalState) || HasSequenceInput)
+        bool shop = permit.Site.Route.EventKey == TitleLoadSite.Manage;
+        if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || nextTitleLoad != null ||
+            permit.Operation != 16 || payload.Tag != 0 || !ReferenceEquals(state, originalState) || HasSequenceInput ||
+            (shop ? !NextShopRoot() || vEvaluator.RESULT != 300 || NextKojo?.AtManagement(permit.Site, true) != true
+                  : !nextTitleSelected || NextKojo is not { InTitleService: true } ||
+                    permit.Site != TitleLoadSite.Pin || !state.NextBinaryRoot()))
             throw new Core.CoreException("CAPABILITY_DENIED");
         nextTitleSelected = false;
-        var menu = new TitleLoad(console.LineCount, console.Redraw == GameView.ConsoleRedraw.None ? 0 : 1);
+        var menu = new TitleLoad(console.LineCount, console.Redraw == GameView.ConsoleRedraw.None ? 0 : 1, permit.Site);
         nextTitleLoad = menu;
         try
         {
@@ -223,13 +258,17 @@ internal sealed partial class Process
         }
     }
 
+    private bool NextSaveOwner(TitleLoad menu) => ReferenceEquals(menu, nextTitleLoad) &&
+        ReferenceEquals(this, GlobalStatic.Process) && ReferenceEquals(state, originalState) && !HasSequenceInput &&
+        (menu.Management ? NextShopRoot() && NextKojo?.AtManagement(menu.Site, true) == true
+                         : state.NextBinaryRoot() && NextKojo is { InTitleService: true });
+
     // CHKDATA as expression updates RESULTS only; the instruction form
     // additionally assigns the returned state to RESULT (Creator.Method.cs).
     private Sub.EraDataState NextTitleCheck(int slot, bool instruction)
     {
-        if (!NextBridge.IsOwnerThread || nextTitleLoad == null || NextKojo is not { InTitleService: true } ||
-            HasSequenceInput || slot is < 0 or > 1000 ||
-            !ReferenceEquals(this, GlobalStatic.Process) || !state.NextBinaryRoot() || !ReferenceEquals(state, originalState) ||
+        if (!NextBridge.IsOwnerThread || nextTitleLoad is not { } menu || !NextSaveOwner(menu) || !menu.OnPage(slot) ||
+            slot is < 0 or > 1000 || instruction && menu.Mode is not (1002 or 1003) ||
             !FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("CHKDATA", out var check))
             throw new Core.CoreException("CAPABILITY_DENIED");
         // Both original callers clear RESULT and RESULTS before invoking E. CHKDATA
@@ -261,13 +300,22 @@ internal sealed partial class Process
         NextTitleClear(menu);
         menu.Confirm = null;
         menu.Notice = false;
-        console.PrintSingleLine($"请选择要※读取※的存档位置 - 第{menu.Page}/25页");
+        menu.FirstYes = null;
+        if (menu.Management)
+        {
+            console.PrintSingleLine($"存档管理 - 第{menu.Page}/25页");
+            console.PrintButton(menu.Mode == 1002 ? "[读取模式] " : "[切换到读取模式] ", 1002L);
+            console.PrintButton(menu.DeleteMode ? "[删除模式]" : "[切换到删除模式]", 1003L);
+            console.NewLine();
+        }
+        else console.PrintSingleLine($"请选择要※读取※的存档位置 - 第{menu.Page}/25页");
         void Row(int slot)
         {
             var status = NextTitleCheck(slot, false);
             string flag = status switch { Sub.EraDataState.OK => "", Sub.EraDataState.FILENOTFOUND => "空位 ", _ => "不可读取 " };
             // Save descriptions are display text, never HTML or button values.
-            console.PrintButton($"[{slot,4}] - {flag}{vEvaluator.RESULTS}", (long)slot);
+            string mark = ErbLoader.NextSaveMark(slot).GetIntValue(GlobalStatic.EMediator, [slot]) == 1 ? "[NEW!] " : "";
+            console.PrintButton($"{mark}[{slot,4}] - {flag}{vEvaluator.RESULTS}", (long)slot);
             console.NewLine();
         }
         for (int slot = (menu.Page - 1) * 40; slot < menu.Page * 40; ++slot) Row(slot);
@@ -286,10 +334,10 @@ internal sealed partial class Process
     private void NextTitleInput(TitleLoad menu, long request, string text, int mouseButton)
     {
         var owner = NextKojo!;
-        if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || !owner.InTitleService ||
-            owner.NativeWaitRequestId != request || !console.NextAccepts(request) ||
-            owner.Waiting is not { WaitId: TitleLoadSite.Wait } parent || !state.NextBinaryRoot() ||
-            !ReferenceEquals(state, originalState) || HasSequenceInput) throw new Core.CoreException("INPUT_STALE");
+        if (!NextBridge.IsOwnerThread || !NextSaveOwner(menu) || owner.NativeWaitRequestId != request ||
+            !console.NextAccepts(request) || owner.Waiting is not { } parent ||
+            parent.WaitId != (menu.Management ? TitleLoadSite.ManageWait : TitleLoadSite.Wait))
+            throw new Core.CoreException("INPUT_STALE");
         bool cancel = mouseButton == 2;
         long choice = 999999;
         if (!cancel && !menu.Notice && text.Length != 0 && !long.TryParse(text, NumberStyles.Integer,
@@ -303,25 +351,68 @@ internal sealed partial class Process
         else if (menu.Confirm is int slot)
         {
             if (!cancel && choice is not (0 or 1)) return;
+            if (!menu.OnPage(slot) || slot is < 0 or > 1000 || menu.Mode != 1002 && !menu.DeleteMode)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            if (menu.DeleteMode)
+            {
+                if (!cancel && choice == 0 && menu.FirstYes == null)
+                {
+                    console.PrintSingleLine($"注意：删除不可逆。确定要删除存档{slot}吗？");
+                    console.PrintButton("[0] 是  ", 0L);
+                    console.PrintButton("[1] 否", 1L);
+                    console.NewLine();
+                    NextTitleRequest(InputType.IntValue);
+                    owner.RenewTitleWait(request);
+                    menu.FirstYes = slot;
+                    return;
+                }
+                else
+                {
+                    bool confirmed = !cancel && choice == 0 && menu.FirstYes == slot;
+                    // Consume both answers before entering E, even if deletion or persistence fails.
+                    menu.FirstYes = menu.Confirm = null;
+                    menu.Notice = true;
+                    if (confirmed)
+                    {
+                        var mark = ErbLoader.NextSaveMark(slot);
+                        if (vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal).State != Sub.EraDataState.OK)
+                            throw new Core.CoreException("HOST_FAULT");
+                        vEvaluator.DelData(slot);
+                        if (vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal).State != Sub.EraDataState.FILENOTFOUND)
+                            throw new Core.CoreException("HOST_FAULT");
+                        mark.SetValue(0L, [slot]);
+                        if (!vEvaluator.SaveGlobal()) throw new Core.CoreException("HOST_FAULT");
+                    }
+                    console.PrintSingleLine(confirmed ? $"存档{slot}删除完成" : "未删除存档");
+                    NextTitleRequest(InputType.EnterKey);
+                }
+                owner.RenewTitleWait(request);
+                return;
+            }
+            if (menu.FirstYes != null) throw new Core.CoreException("CAPABILITY_DENIED");
+            menu.Confirm = null;
+            menu.Notice = true;
             if (!cancel && choice == 0 && vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal).State == Sub.EraDataState.OK)
             {
                 // E LOADDATA: failure may have changed the world. Never resume
                 // or retry the old core after attempting the destructive load.
-                owner.RetireTitle(request);
+                owner.RetireTitle(request, menu.Site);
+                nextSceneLine = null;
+                nextCoreRequest = -1;
                 nextTitleLoad = null;
                 NextKojo = null;
-                nextMount = null;
                 loadDataStartTick = Environment.TickCount;
                 if (!vEvaluator.LoadFrom(slot)) throw new Core.CoreException("HOST_FAULT");
                 state.ClearFunctionList();
                 state.SystemState = SystemStateCode.LoadData_DataLoaded;
+                owner.StartLoadedWorld();
+                NextKojo = owner;
                 // Resume E without interpreting the confirmation as a second
                 // integer submission into the newly loaded RESULT array.
                 console.NextInstallCheckpointWait(new InputRequest { InputType = InputType.EnterKey });
                 console.PressEnterKey(false, "", false);
                 return;
             }
-            menu.Notice = true;
             console.PrintSingleLine("未读取存档");
             NextTitleRequest(InputType.EnterKey);
         }
@@ -335,7 +426,13 @@ internal sealed partial class Process
             NextDispatchKojo(owner.Resume(new(parent.Key, 0, default, 1)));
             return;
         }
-        else if (choice is >= 0 and <= 1000)
+        else if (menu.Management && choice is >= 1001 and <= 1004)
+        {
+            if (choice is not (1002 or 1003)) throw new Core.CoreException("CAPABILITY_DENIED");
+            menu.Mode = (int)choice;
+            NextTitlePage(menu);
+        }
+        else if (choice is >= 0 and <= 1000 && menu.OnPage((int)choice) && (menu.Mode == 1002 || menu.DeleteMode))
         {
             if (NextTitleCheck((int)choice, true) == Sub.EraDataState.FILENOTFOUND)
             {
@@ -347,7 +444,7 @@ internal sealed partial class Process
             {
                 menu.Confirm = (int)choice;
                 console.PrintSingleLine($"已存在存档{choice}，备注信息：{vEvaluator.RESULTS}");
-                console.PrintSingleLine("是否要读取该存档？");
+                console.PrintSingleLine(menu.DeleteMode ? $"是否要删除存档{choice}？" : "是否要读取该存档？");
                 console.PrintButton("[0] 是  ", 0L);
                 console.PrintButton("[1] 否", 1L);
                 console.NewLine();
