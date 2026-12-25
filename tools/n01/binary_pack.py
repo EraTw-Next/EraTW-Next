@@ -381,6 +381,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'sprite-create.si': ((2, 1), 0, 6), 'sprite-create.siiiii': ((2, 1, 1, 1, 1, 1), 0, 6),
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
+            'animation-await': ((), 0, 6), 'animation-await.i': ((1,), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
             'host.call_missing': ((), 0, 4), 'host.split_count': ((2, 2, 1), 1, 4),
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
@@ -391,7 +392,9 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'tooltip-setcolor': ((1, 1), 0, 6), 'tooltip-setfont': ((2,), 0, 6), 'set-font': ((2,), 0, 6),
             'host.times': ((1, 2), 1, 4), 'host.throw': ((2,), 0, 4),
             **dict.fromkeys(('host.tr_connect', 'host.tr_csv', 'host.tr_taste'), ((), 0, 4)),
-            'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
+            **{f'host.xml.{row}': ((2,), 2, 4) for row in (9, 10, 15, 16)},
+            'host.bgi': ((1, 2), 1, 4),
+            'host.clock.text': ((), 2, 4), 'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
             'host.random': ((1,), 1, 7), 'host.stop_bgm': ((), 0, 4), 'host.sound_volume': ((1,), 0, 4)}
@@ -550,7 +553,9 @@ def read_requirements(ordered):
                 used.add(graphics_operands(op.kind, op.value)[0])
             if not unit.author and op.kind == 'sprite-create':
                 used.add('sprite-create.si' if len(op.value) == 2 else 'sprite-create.siiiii')
-            if op.kind in _EFFECTS:
+            if op.kind == 'animation-await' and op.value is not None:
+                used.add('animation-await.i')
+            elif op.kind in _EFFECTS:
                 used.add(op.kind)
             if op.kind.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(op.kind) is not None:
                 typed.add(op.kind)
@@ -574,6 +579,10 @@ def read_requirements(ordered):
                     extra.add(v.name)
                 if v.name == 'GCREATED':
                     used.add('host.gcreated')
+                if not unit.author and (v.name.startswith('host.xml.') or v.name == 'host.bgi'):
+                    used.add(v.name)
+                if v.name == 'GETTIMES' and not unit.author:
+                    used.add('host.clock.text')
                 if v.name == 'GETTIME':
                     used.add('host.clock')
                 wire = pure_wire(v)
@@ -2455,13 +2464,20 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
             for span in node.sources:
                 origins = provenance[p.block][span]
                 if (node.tag == 5 and node.value.capability and len(origins) > 1
-                        and grants[node.value.capability-1].name.startswith('qol.')):
-                    # The split store still carries all entry declarations. The
-                    # SQL effect itself must have exactly its own physical site.
-                    sibling = p.nodes[node.value.next.node-1]
-                    if (span not in sibling.sources or sibling.tag != 5 or origins[0][2] != span
+                        and grants[node.value.capability-1].name.startswith(('qol.', 'host.xml.', 'host.bgi'))):
+                    # A split RETURNF or WHILE keeps the private declarations on
+                    # its consumer, just as a split store does. Never discard a
+                    # projected origin or lend an unrelated statement its site.
+                    sibling = p.node(node.value.next.node)
+                    if (node.value.next.block != p.block or span not in sibling.sources or origins[0][2] != span
                             or any(at.line >= span.line for _, _, at in origins[1:])):
                         raise ValueError('PACK_CAPABILITY: ambiguous qol source')
+                    if sibling.tag != 5:
+                        if inventory is None or sibling.tag not in (2, 6) or not node.value.destination:
+                            raise ValueError('PACK_CAPABILITY: ambiguous qol source')
+                        src, unit, _ = inventory.units[p.block-1]
+                        if origins != [(src.path, src.digest, span), *((src.path, src.digest, d.at) for d in unit.private)]:
+                            raise ValueError('PACK_CAPABILITY: ambiguous qol source')
                     origins = origins[:1]
                 for path, digest, at in origins:
                     key = (ids[7, path], bytes.fromhex(digest), at.line, at.line, 1, at.start, at.stop)
@@ -2715,6 +2731,36 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 symbols = getattr(inventory, 'symbols', None)
                 defaults = (symbols.sum_sizes if inventory.linked and not u.author and getattr(src, 'kind', None) == 'erb'
                             and getattr(symbols, 'game', False) and symbols.native else None)
+                if u.name in ('qol_card_init', 'qol_card_load_defs', 'portrait_map_init', 'img_sql_init'):
+                    from .terms import QOL_TABLES, QOL_SITES
+                    bound = []
+                    for op in u.ops:
+                        if (op.kind == 'store' and isinstance(op.value.value, Builtin)
+                                and op.value.value.name in QOL_TABLES):
+                            wire = op.value.value.name
+                            _, module, row = wire.split('.')
+                            stem, _, digest, _, _ = QOL_SITES[module]
+                            page = getattr(inventory, 'table_pages', {}).get(module)
+                            if (defaults is None or op.value.value.args or op.at.line != int(row)
+                                    or src.path != f'ERB/魔改内容/qol/{stem}.ERB' or src.digest != digest
+                                    or not page or sha256(page.encode()).hexdigest() != QOL_TABLES[wire]):
+                                raise ValueError('PACK_CAPABILITY: missing registered business table')
+                            op = op._replace(value=op.value._replace(value=Builtin(wire, (Literal(page),))))
+                        bound.append(op)
+                    u = replace(u, ops=tuple(bound))
+                if u.name == 'create_bbas_database' and src.path == 'ERB/BODY_INFO/BBAS_DATASET.ERB':
+                    pages = getattr(inventory, 'xml_pages', {})
+                    bound_ops = []
+                    for op in u.ops:
+                        if op.kind == 'string-store' and isinstance(op.value.value, Builtin) and op.value.value.name.startswith('host.xml.'):
+                            row = op.at.line
+                            if (defaults is None or row not in pages or op.value.value != Builtin(f'host.xml.{row}', ())
+                                    or src.digest != '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01'):
+                                raise ValueError('PACK_CAPABILITY: unregistered XML resource')
+                            lookup = Builtin(op.value.value.name, (Literal(pages[row]),))
+                            op = op._replace(value=TextStore(op.value.dest, lookup))
+                        bound_ops.append(op)
+                    u = replace(u, ops=tuple(bound_ops))
                 u = _closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked)
                 u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=ref_layouts.get(block))
                 if defaults is not None and not u.private:

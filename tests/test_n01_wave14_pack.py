@@ -1785,3 +1785,90 @@ class Stage10Wave1Tests(unittest.TestCase):
         self.assertEqual([n.tag for n in p.nodes], [5, 6])
         self.assertFalse(effects)
         self.assertEqual(linked.ops[0].routes, (('missing', None),))
+
+
+class Stage10Wave2Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+    layout = Stage10Wave1Tests.layout
+
+    def test_await_is_unskippable_and_input_keeps_successor(self):
+        unit, _ = self.source(b'SKIPDISP 1\nAWAIT\nINPUT\nAWAIT 0')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        self.assertFalse(any(n.tag == 2 for n in program.nodes))
+        first, second = [(g, e) for g, e in effects if g.name.startswith('animation-await')]
+        self.assertEqual((first[0].mode, first[1].args), (6, ()))
+        self.assertEqual(program.node(first[1].next.node).tag, 4)
+        self.assertEqual((second[0].mode, second[1].args[0].value), (6, 0))
+        self.assertEqual(program.node(second[1].next.node).tag, 6)
+
+    def test_invalid_delay_cannot_become_default(self):
+        bad, _ = self.source(b'AWAIT 10001')
+        self.assertTrue(bad.issues)
+        good, _ = self.source(b'AWAIT 10000')
+        self.assertFalse(good.issues, good.issues)
+        _, _, effects = self.compile_frame(good)
+        self.assertEqual(effects[0][1].args[0].value, 10000)
+
+    def test_await_keeps_board_identity_for_static_ref(self):
+        body = ('#DIM DYNAMIC BOARD, 225\nAWAIT\nCALL MoveStone(BOARD)\nRETURN BOARD:224\n'
+                '@MoveStone(Cells)\n#DIM REF Cells, 0\nCells:224 = 2\nRETURN\n')
+        units = ProcedureBorrowTests.build(self, body).files['test.erb']
+        self.assertFalse([u.issues for u in units if u.issues])
+        programs, grants = self.layout(units)
+        owner, child = programs
+        pause, = [n.value for n in owner.nodes if n.tag == 5 and n.value.capability
+                  and grants[n.value.capability-1].name == 'animation-await']
+        call = owner.node(pause.next.node)
+        self.assertEqual((call.tag, call.value.args[0].value), (7, 3))
+        loan = child.nodes[0].value
+        self.assertEqual((grants[loan.capability-1].name, tuple(v.value for v in loan.args)),
+                         ('frame.d.i.bind', (3, 225, 0, 1)))
+
+    def test_timestamp_is_ordered_and_writes_text(self):
+        unit, _ = self.source(b"LOCALS '= GETTIMES()")
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        grant, clock = next((g, e) for g, e in effects if g.name == 'host.clock.text')
+        self.assertEqual((grant.parameters, grant.result, grant.mode), ((), 2, 4))
+        write = program.node(clock.next.node).value
+        self.assertEqual(grants[write.capability-1].name, 'frame.s.s.set')
+        self.assertEqual(write.args[-1].value, clock.destination)
+
+    def test_registration_operands_exclude_sql_and_paths(self):
+        from tools.n01.binary_pack import native_policy
+
+        expected = {'qol.fish.105': ((), 1), 'qol.fish.107': ((2,), 1),
+                    'qol.graph.181': ((2,), 1), 'qol.pharma.169': ((1, 2, 1, 1), 1),
+                    'qol.pharma.196': ((1, 1, 2, 1, 1, 1, 1), 1), 'qol.csv.247': ((2,), 2)}
+        grants, sites = native_policy(expected)
+        self.assertFalse(sites)
+        self.assertEqual({g.name: (g.parameters, g.result) for g in grants if g.mode == 4}, expected)
+
+    def test_fixed_drop_is_not_script_authority(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        raw = b'@QOL_FISH_INIT\nSQL_EXECUTE_NONQUERY "QOL_DISH_DB", "DROP TABLE IF EXISTS QOL_FISH_DB"\n'
+        unit, = lower(raw, source_path='ERB/魔改内容/qol/qol_fish.ERB', author=False, aliases={},
+                      symbols=Symbols(native=True, game=True, engine_ordered=True, macro_names=set(), builtins=BUILTINS))
+        self.assertTrue(unit.issues)
+
+    def test_image_instruction_cannot_borrow_the_misc_owner_name(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        raw = ('@生成图片(ARGS,ARGS:1)\n#FUNCTION\n' + '\n' * 147 +
+               'GCREATEFROMFILE NEXT_GID, ARGS\nRETURNF 1\n').encode()
+        unit, = lower(raw, source_path='ERB/魔改内容/Misc.ERB', author=False, aliases={},
+                      symbols=Symbols(native=True, game=True, engine_ordered=True, macro_names=set(), builtins=BUILTINS))
+        self.assertTrue(any(issue.at.line == 150 for issue in unit.issues), unit.issues)
+
+    def test_script_cannot_claim_system_or_resource_capabilities(self):
+        from tools.n01.binary_pack import native_policy
+
+        for wire in ('host.chkdata', 'host.deldata', 'host.savechara', 'host.xml.11', 'qol.graph.execute'):
+            with self.subTest(wire=wire), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+                native_policy([wire])

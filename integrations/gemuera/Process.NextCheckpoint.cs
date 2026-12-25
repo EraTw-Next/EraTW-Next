@@ -139,7 +139,8 @@ internal sealed partial class Process
     internal void NextBeginTitleLoad(CompatDispatch.Permit permit, LegacyValue payload)
     {
         if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || !nextTitleSelected ||
-            nextTitleLoad != null || permit.Operation != 16 || permit.Site != TitleLoadSite.Pin || payload.Tag != 0 ||
+            NextKojo is not { InTitleService: true } || nextTitleLoad != null || permit.Operation != 16 ||
+            permit.Site != TitleLoadSite.Pin || payload.Tag != 0 ||
             !state.NextBinaryRoot() || !ReferenceEquals(state, originalState) || HasSequenceInput)
             throw new Core.CoreException("CAPABILITY_DENIED");
         nextTitleSelected = false;
@@ -162,7 +163,8 @@ internal sealed partial class Process
     // additionally assigns the returned state to RESULT (Creator.Method.cs).
     private Sub.EraDataState NextTitleCheck(int slot, bool instruction)
     {
-        if (!NextBridge.IsOwnerThread || nextTitleLoad == null || slot is < 0 or > 1000 ||
+        if (!NextBridge.IsOwnerThread || nextTitleLoad == null || NextKojo is not { InTitleService: true } ||
+            HasSequenceInput || slot is < 0 or > 1000 ||
             !ReferenceEquals(this, GlobalStatic.Process) || !state.NextBinaryRoot() || !ReferenceEquals(state, originalState) ||
             !FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("CHKDATA", out var check))
             throw new Core.CoreException("CAPABILITY_DENIED");
@@ -220,7 +222,8 @@ internal sealed partial class Process
     private void NextTitleInput(TitleLoad menu, long request, string text, int mouseButton)
     {
         var owner = NextKojo!;
-        if (!NextBridge.IsOwnerThread || owner.NativeWaitRequestId != request || !console.NextAccepts(request) ||
+        if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || !owner.InTitleService ||
+            owner.NativeWaitRequestId != request || !console.NextAccepts(request) ||
             owner.Waiting is not { WaitId: TitleLoadSite.Wait } parent || !state.NextBinaryRoot() ||
             !ReferenceEquals(state, originalState) || HasSequenceInput) throw new Core.CoreException("INPUT_STALE");
         bool cancel = mouseButton == 2;

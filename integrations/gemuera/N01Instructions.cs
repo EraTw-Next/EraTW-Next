@@ -10,6 +10,7 @@ using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.GameProc.Function;
 using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
+using QolSql = MinorShift.Emuera.GameData.Function.SnakeSqlManager;
 
 namespace MinorShift.Emuera.GameProc;
 
@@ -115,6 +116,97 @@ internal sealed partial class ErbLoader
         return false;
     }
 
+    // Only the host's pinned BGI index supplies archive entry names.
+    // A script can select a registered sprite ID, never a file name.
+    private sealed class BinaryBackground(EraTW.Next.GEmuera.PackageIdentity identity, string archive)
+        : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) => BinaryIdentity == identity &&
+            BinarySource(source, 150, 4557, 4587, "61E7D37DE13E7CFB3C5E65813CA1B5DC1EED79285B7B8BD07983E3D9DE51EE7E",
+                "ERB/魔改内容/Misc.ERB"u8);
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            static EraTW.Next.KojoCore.ServiceResult Result(bool ok) => new(0, EraTW.Next.KojoCore.Value.I64(ok ? 1 : 0), "OK");
+            if (BinaryIdentity != identity || Config.TextDrawingMode == TextDrawingMode.WINAPI ||
+                args is not [{ Kind: 1, Scalar: >= 0 and <= int.MaxValue }, { Kind: 2, Text: not null }])
+                return new(1, default, "CAPABILITY_DENIED");
+            string key = args[1].Text;
+            const string prefix = "resources/背景图/";
+            try
+            {
+                using var zip = System.IO.Compression.ZipFile.OpenRead(archive);
+                var index = zip.GetEntry(prefix + "BGI.csv");
+                if (index is not { Length: 37674 }) return new(1, default, "CAPABILITY_DENIED");
+                var table = new byte[37674];
+                using (var stream = index.Open()) stream.ReadExactly(table);
+                if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(table)) !=
+                    "F769A3B0F2BB06B4E8B4193FAEDC03ECDF35898DED0280D14980007767FC7936")
+                    return new(1, default, "CAPABILITY_DENIED");
+                string selected = null;
+                foreach (string row in System.Text.Encoding.UTF8.GetString(table).TrimStart('\uFEFF').Split('\n'))
+                {
+                    var fields = row.TrimEnd('\r').Split(',');
+                    if (fields.Length != 2 || fields[0].Length == 0 || fields[0][0] == ';' ||
+                        !fields[1].EndsWith(".webp", StringComparison.Ordinal)) continue;
+                    if (key != fields[0]) continue;
+                    string entry = prefix + fields[1];
+                    if (selected != null && selected != entry) return new(1, default, "CAPABILITY_DENIED");
+                    selected = entry;
+                }
+                if (selected == null) return new(1, default, "CAPABILITY_DENIED");
+                var g = MinorShift.Emuera.Content.AppContents.GetGraphics((int)args[0].Scalar);
+                if (g.IsCreated || zip.GetEntry(selected) is not { Length: > 0 and <= 16777216 } asset) return Result(false);
+                var bytes = new byte[(int)asset.Length];
+                using (var stream = asset.Open()) stream.ReadExactly(bytes);
+                using var image = new Godot.Image();
+                if (image.LoadWebpFromBuffer(bytes) != Godot.Error.Ok) return Result(false);
+                const int max = MinorShift.Emuera.Content.AbstractImage.MAX_IMAGESIZE;
+                int width = image.GetWidth(), height = image.GetHeight();
+                if (width is <= 0 or > max || height is <= 0 or > max) return Result(false);
+                using var bitmap = new uEmuera.Drawing.BitmapRenderTexture(width, height) { image = image };
+                return Result(g.GCreateFromF(bitmap, false) && g.IsCreated);
+            }
+            catch (System.IO.IOException) { return Result(false); }
+            catch (System.IO.InvalidDataException) { return Result(false); }
+        }
+    }
+
+    // The value is a package text record, not a path. Validate its decoded
+    // identity independently of the source stamp before passing it to E.
+    private sealed class BinaryXml(string wire) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        private const string Digest = "39B398C8B653A8739B7AE655A5FC1A9DC40E93C03206B505AB8FF0ACDEC9EF01";
+        private static readonly byte[] Origin = System.Text.Encoding.UTF8.GetBytes("ERB/BODY_INFO/BBAS_DATASET.ERB");
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) => wire switch
+        {
+            "host.xml.9" => BinarySource(source, 9, 145, 185, Digest, Origin),
+            "host.xml.10" => BinarySource(source, 10, 187, 235, Digest, Origin),
+            "host.xml.15" => BinarySource(source, 15, 318, 367, Digest, Origin),
+            "host.xml.16" => BinarySource(source, 16, 369, 413, Digest, Origin),
+            _ => false
+        };
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (BinaryIdentity == null || args is not [{ Kind: 2, Text: not null }])
+                return new(1, default, "CAPABILITY_DENIED");
+            string xml = args[0].Text;
+            string expected = wire switch
+            {
+                "host.xml.9" => "2CD87976183DC4F7CF16954765528C855C74B271D7580DBC140E0A0B7CA2D770",
+                "host.xml.10" => "3D6995752041183648FF7758E5E419665CBA0F0AE60CCC903DBCC048375E2CC8",
+                "host.xml.15" or "host.xml.16" => "",
+                _ => null
+            };
+            if (expected == null || xml.Length > 65536 || (expected.Length == 0) != (xml.Length == 0) ||
+                expected.Length != 0 && Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(xml))) != expected)
+                return new(1, default, "CAPABILITY_DENIED");
+            return new(0, EraTW.Next.KojoCore.Value.String(xml), "OK");
+        }
+    }
+
     private sealed class BinaryQol(string wire) : EraTW.Next.GEmuera.IPinnedEffect
     {
         public bool Allows(EraTW.Next.KojoCore.DataRef source) =>
@@ -122,11 +214,54 @@ internal sealed partial class ErbLoader
             BinarySource(source, site.Line, site.Start, site.Stop, site.Digest, System.Text.Encoding.UTF8.GetBytes(site.Path));
 
         // Engine connection names are mount-owned and never exposed to the program.
+        private static readonly Dictionary<string, long> Readers = new(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Connections = new(StringComparer.Ordinal);
         internal static void Close()
         {
             foreach (string name in Connections.Values) MinorShift.Emuera.GameData.Function.SnakeSqlManager.Disconnect(name);
+            Readers.Clear();
             Connections.Clear();
+        }
+
+        // The page contains rows only. Neither DDL nor the database name is
+        // taken from the package. Publish the connection only after COMMIT.
+        private static void Seed(string name, string database, string page)
+        {
+            using var data = JsonDocument.Parse(page);
+            int table = 0;
+            void Import(string ddl, string insert)
+            {
+                QolSql.ExecuteNonQuery(name, ddl);
+                foreach (var row in data.RootElement[table++].EnumerateArray())
+                {
+                    object[] values = new object[row.GetArrayLength()];
+                    for (int i = 0; i < values.Length; ++i)
+                        values[i] = row[i].ValueKind == JsonValueKind.Number ? row[i].GetInt64() : row[i].GetString();
+                    QolSql.ExecuteNonQuery(name, insert, values);
+                }
+            }
+            QolSql.ExecuteNonQuery(name, "BEGIN");
+            if (database != "portrait")
+                Import("CREATE TABLE _meta(key TEXT PRIMARY KEY,value TEXT)", "INSERT INTO _meta VALUES(@0,@1)");
+            switch (database)
+            {
+                case "card":
+                    Import("CREATE TABLE QOL_CARD_DB(card_no INTEGER PRIMARY KEY,card_key TEXT UNIQUE,name_jp TEXT,name TEXT,detail_jp TEXT,detail TEXT,rarity TEXT,type_bits INTEGER DEFAULT 0,stat_bonus TEXT DEFAULT '',battle_bonus TEXT DEFAULT '',skill_bonus TEXT DEFAULT '',uufuu_bonus TEXT DEFAULT '',special_effect INTEGER DEFAULT -1,price_yen INTEGER DEFAULT 0,price_char INTEGER DEFAULT 0,implemented INTEGER DEFAULT 1,origin TEXT DEFAULT 'upstream',source_ref TEXT)",
+                        "INSERT INTO QOL_CARD_DB VALUES(@0,@1,@2,@3,@4,@5,@6,@7,@8,@9,@10,@11,@12,@13,@14,@15,@16,@17)");
+                    Import("CREATE TABLE QOL_CARD_EFFECT_DB(effect_id INTEGER PRIMARY KEY,func_name TEXT NOT NULL,trigger_mask INTEGER DEFAULT 0,priority INTEGER DEFAULT 0,note TEXT DEFAULT '')",
+                        "INSERT INTO QOL_CARD_EFFECT_DB VALUES(@0,@1,@2,@3,@4)");
+                    break;
+                case "portrait":
+                    Import(EraTW.Next.GEmuera.CompatDispatch.Qol["qol.portrait.42"].Sql,
+                        "INSERT INTO PORTRAIT_MAP VALUES(@0,@1,@2,@3,@4,@5)");
+                    break;
+                case "img":
+                    Import("CREATE TABLE chara_img_priority(char_index INTEGER NOT NULL,pos INTEGER NOT NULL,pack_name TEXT DEFAULT '',PRIMARY KEY(char_index,pos))",
+                        "INSERT INTO chara_img_priority VALUES(@0,@1,@2)");
+                    break;
+                default: throw new InvalidOperationException("Unregistered table");
+            }
+            QolSql.ExecuteNonQuery(name, "COMMIT");
         }
 
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
@@ -138,12 +273,47 @@ internal sealed partial class ErbLoader
             if (!site.Accepts(kinds)) return new(1, default, "CAPABILITY_DENIED");
             for (int i = 0; i < args.Length; ++i)
                 if (kinds[i] == 2 && args[i].Text == null) return new(1, default, "CAPABILITY_DENIED");
-            bool opened = Connections.TryGetValue(site.Database, out string name);
-            if (site.Sql.Length == 0)
+            if (wire == "qol.csv.247")
             {
+                // MOB_TR splits the already escaped SAFE_NAME. Undo exactly one
+                // SQLite quoting pass for the key; leave the fallback unchanged.
+                string escaped = args[0].Text;
+                string segment = escaped.Replace("''", "'");
+                if (segment.Contains((char)0) || segment.Replace("'", "''") != escaped)
+                    return new(2, default, "HOST_FAULT");
+                const string op = "SQL_P_EXECUTE_SCALAR_STRING";
+                IOperandTerm[] operands = [new SingleTerm(site.Database), new SingleTerm(site.Sql), new SingleTerm(segment)];
+                if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue(op, out var lookup) || lookup.ReturnType != EraType.String || lookup.CheckArgumentType(op, operands) != null)
+                    return new(1, default, "CAPABILITY_DENIED");
+                return new(0, EraTW.Next.KojoCore.Value.String(lookup.GetStrValue(GlobalStatic.EMediator, operands) ?? ""), "OK");
+            }
+            bool opened = Connections.TryGetValue(site.Database, out string name);
+            if (site.Sql.Length == 0 && site.Cursor.Length == 0)
+            {
+                string digest = site.Database switch
+                {
+                    "card" => "198D34202B89C957D2CF42507EF1746EA00DA580B4218902048E21FEC9BF8F76",
+                    "portrait" => "29C4C3591F01421EC4FC6D554A1EE8194982C29B33F64DDFAE871020526A3414",
+                    "img" => "D88D33A65A2B1349860BC83649B09D0862AC60DA2658746EF6BA82B29C475BCA",
+                    "data" => "",
+                    _ => null
+                };
+                if (digest == null || (digest.Length == 0 ? !args.IsEmpty : args.Length != 1 ||
+                    args[0].Text.Length > 131072 || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(args[0].Text))) != digest))
+                    return new(1, default, "CAPABILITY_DENIED");
                 name ??= "N01." + Guid.NewGuid().ToString("N");
-                long status = MinorShift.Emuera.GameData.Function.SnakeSqlManager.Connect(name, "Data Source=:memory:;Pooling=False", false);
-                if (!opened && status == 1) Connections.Add(site.Database, name);
+                long status = QolSql.Connect(name, "Data Source=:memory:;Pooling=False", false);
+                if (!opened && status == 1)
+                {
+                    try
+                    {
+                        if (digest.Length != 0) Seed(name, site.Database, args[0].Text);
+                        Connections.Add(site.Database, name);
+                    }
+                    catch { QolSql.Disconnect(name); throw; }
+                }
                 return new(0, EraTW.Next.KojoCore.Value.I64(status), "OK");
             }
             if (!opened) return new(1, default, "CAPABILITY_DENIED");
@@ -154,7 +324,47 @@ internal sealed partial class ErbLoader
             }
             object[] values = new object[args.Length];
             for (int i = 0; i < values.Length; ++i) values[i] = kinds[i] == 1 ? args[i].Scalar : args[i].Text;
-            long changed = MinorShift.Emuera.GameData.Function.SnakeSqlManager.ExecuteNonQuery(name, site.Sql, values);
+            // Raw quoted interpolation is not E's explicit SQL_ESCAPE. Never
+            // reinterpret an apostrophe as data or silently double it here.
+            if (wire is "qol.pharma.169" or "qol.pharma.196" or "qol.item.99")
+                foreach (object value in values)
+                    if (value is string text && (text.Contains((char)39) || text.Contains((char)0)))
+                        return new(2, default, "HOST_FAULT");
+            if (site.Cursor.Length != 0)
+            {
+                bool live = Readers.TryGetValue(site.Cursor, out long reader);
+                if (site.Operation == "open")
+                {
+                    if (live) return new(1, default, "CAPABILITY_DENIED");
+                    reader = QolSql.ExecuteReader(name, site.Sql, values);
+                    Readers.Add(site.Cursor, reader);
+                    return new(0, EraTW.Next.KojoCore.Value.I64(reader), "OK");
+                }
+                if (!live || args.Length != 1 || args[0].Scalar != reader)
+                    return new(1, default, "CAPABILITY_DENIED");
+                switch (site.Operation)
+                {
+                    case "next": return new(0, EraTW.Next.KojoCore.Value.I64(QolSql.ReaderRead(reader)), "OK");
+                    case "columnLong": return new(0, EraTW.Next.KojoCore.Value.I64(QolSql.ReaderGetLong(reader, site.Column)), "OK");
+                    case "columnText":
+                        string handler = QolSql.ReaderGetString(reader, site.Column) ?? "";
+                        if (wire == "qol.card.84" && handler is not ("" or "CARD_EFFECT_BLANK" or
+                                "CARD_EFFECT_TRADE_WINDS" or "CARD_EFFECT_CENTIPEDE"))
+                            return new(1, default, "CAPABILITY_DENIED");
+                        return new(0, EraTW.Next.KojoCore.Value.String(handler), "OK");
+                    case "close":
+                        long closed = QolSql.ReaderClose(reader);
+                        Readers.Remove(site.Cursor);
+                        return new(0, EraTW.Next.KojoCore.Value.I64(closed), "OK");
+                    default: return new(1, default, "CAPABILITY_DENIED");
+                }
+            }
+            if (site.Operation == "text")
+                return new(0, EraTW.Next.KojoCore.Value.String(QolSql.ExecuteScalarString(name, site.Sql, values) ?? ""), "OK");
+            if (site.Operation == "long")
+                return new(0, EraTW.Next.KojoCore.Value.I64(QolSql.ExecuteScalarLong(name, site.Sql, values)), "OK");
+            if (site.Operation != "write") return new(1, default, "CAPABILITY_DENIED");
+            long changed = QolSql.ExecuteNonQuery(name, site.Sql, values);
             return new(0, EraTW.Next.KojoCore.Value.I64(changed), "OK");
         }
     }
@@ -729,6 +939,12 @@ internal sealed partial class ErbLoader
                     GlobalStatic.Process.DoDebugNormalFunction(instruction, false);
                     return new(0, default, "OK");
                 }
+                case "host.clock.text" when args.IsEmpty:
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue("GETTIMES", out var clockText) || clockText.ReturnType != EraType.String ||
+                        clockText.CheckArgumentType("GETTIMES", []) != null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.String(clockText.GetStrValue(GlobalStatic.EMediator, [])), "OK");
                 case "host.clock" when args.IsEmpty:
                     if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
                             .TryGetValue("GETTIME", out var clock) || clock.ReturnType != EraType.Integer ||
@@ -746,6 +962,13 @@ internal sealed partial class ErbLoader
                     vm.RESULTS = formatted;
                     return new(0, default, "OK");
                 }
+                case "animation-await" when args.IsEmpty:
+                    GlobalStatic.Console.Await(-1);
+                    return new(0, default, "OK");
+                case "animation-await.i" when args is [{ Kind: 1 }]:
+                    if (args[0].Scalar is < 0 or > 10000) return new(2, default, "HOST_FAULT");
+                    GlobalStatic.Console.Await((int)args[0].Scalar);
+                    return new(0, default, "OK");
                 case "redraw" when args is [{ Kind: 1 }]:
                     GlobalStatic.EMediator.Console.SetRedraw(args[0].Scalar);
                     return new(0, default, "OK");

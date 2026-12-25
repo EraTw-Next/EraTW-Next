@@ -167,6 +167,10 @@ namespace MinorShift.Emuera.GameProc
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
+                    else if (grant.Mode == 4 && name == "host.bgi")
+                        reads.Add(new(grant, new BinaryBackground(identity, Path.Combine(game, "resources.pak"))));
+                    else if (grant.Mode == 4 && name.StartsWith("host.xml.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryXml(name)));
                     else if (grant.Mode == 4 && Host.CompatDispatch.Qol.ContainsKey(name))
                         reads.Add(new(grant, new BinaryQol(name)));
                     else if (grant.Mode == 4 && name.StartsWith("map.", StringComparison.Ordinal))

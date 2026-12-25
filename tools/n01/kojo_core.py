@@ -267,6 +267,9 @@ _VALUE_EFFECTS = {
     'host.once': (4, (TEXT, I64, I64)),
     'host.random': (7, (I64,)),
     'host.clock': (4, ()),
+    'host.bgi': (4, (I64, TEXT)),
+    'host.clock.text': (4, ()),
+    **{f'host.xml.{row}': (4, (TEXT,)) for row in (9, 10, 15, 16)},
     'host.gcreated': (4, (I64,)),
 }
 
@@ -433,16 +436,17 @@ class _Body:
 
     def value_effect(self, name, actuals):
         mode, signature = _VALUE_EFFECTS[name]
+        result = TEXT if name == 'host.clock.text' or name.startswith('host.xml.') else I64
         b = self.grants.get(('effect', name))
         if (self.pure or b is None or b.mode != mode or b.permission != 4 or
-                b.parameters != signature or b.result != I64):
+                b.parameters != signature or b.result != result):
             raise CoreLoweringError(f'effect {name}', 'CAPABILITY_DENIED')
         _check(len(actuals) == len(signature), f'host arity {name}')
         args = tuple(_integer(self.expr(v)) if kind == I64 else self.expr(v)
                      for v, kind in zip(actuals, signature))
         _check(tuple(a.type for a in args) == signature, f'host signature {name}')
         self.split = True
-        return _PendingCall(b.id, args, I64)
+        return _PendingCall(b.id, args, result)
 
     def axes(self, cell):
         # A bare axis such as MARK:ARG:column means a live ARG:0 read, not text.
@@ -616,6 +620,10 @@ class _Body:
                 return _GroupMatch(args)
             if value.name == 'GCREATED':
                 return self.value_effect('host.gcreated', value.args)
+            if value.name == 'host.bgi' or value.name.startswith('host.xml.') and value.name in _VALUE_EFFECTS:
+                return self.value_effect(value.name, value.args)
+            if value.name == 'GETTIMES':
+                return self.value_effect('host.clock.text', value.args)
             if value.name == 'GETTIME':
                 return self.value_effect('host.clock', value.args)
             if value.name in ('host.firsttime', 'host.once', 'host.random'):
@@ -1434,6 +1442,11 @@ def _compile(target, targets, grants, *, title_load=False):
             args = tuple(map(body.expr, v[:3]))
             _check(tuple(a.type for a in args) == (TEXT, TEXT, I64), 'split operands')
             emit(5, Effect(body.service(k, 4, args, I64), args, body.local(v[3]).value, ref(i+1)))
+        elif k == 'animation-await' and not unit.author:
+            _check(not unit.method and (v is None or isinstance(v, Slot) or type(v) is int and 0 <= v <= 10000),
+                   'animation await context')
+            args = () if v is None else (body.expr(v),)
+            emit(5, Effect(body.service(k + ('.i' if args else ''), 6, args), args, 0, ref(i+1)))
         elif k == 'skip-display' and not unit.author:
             args = (_integer(body.expr(v)),)
             emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
@@ -1482,7 +1495,8 @@ def _compile(target, targets, grants, *, title_load=False):
             # The engine may return before reading the graphics ID or crop.
             # Only literal or fixed, already range-checked local cells can move.
             _check(not unit.author and len(v) in (2, 6) and all(type(a) is int or (
-                type(a) is Slot and a.bank in ('LOCAL', 'ARG', 'frame.s.i', 'frame.d.i')
+                type(a) is Slot and (a.bank in ('LOCAL', 'ARG', 'frame.s.i', 'frame.d.i') or
+                    unit.source_name == '生成图片' and op.at.line == 151 and a == Slot('erh.NEXT_GID', (0,)))
                 and all(type(index) is int for index in a.indices)) for a in v[1:]), 'sprite lazy operands')
             args = tuple(map(body.expr, v))
             _check(tuple(a.type for a in args) == (TEXT,) + (I64,) * (len(args)-1), 'sprite signature')

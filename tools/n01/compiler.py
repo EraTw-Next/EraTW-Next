@@ -4339,7 +4339,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     # The digest fixes SQL, literals and the argument order at each physical
     # site. A copied statement (even in another function of this file) is not
     # an authority. No SQL source or connection string is serialized.
-    from .terms import QOL_SITES, QOL_INSERTS
+    from .terms import QOL_SITES, QOL_INSERTS, QOL_COMMANDS
     qol = next(((key, owner, fixed, queries) for key, (stem, owner, digest, fixed, queries) in QOL_SITES.items()
                 if source_path == f'ERB/魔改内容/qol/{stem}.ERB' and sha256(raw).hexdigest() == digest), None
                ) if symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases else None
@@ -4348,17 +4348,64 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         module, owner, fixed, queries = qol
         insert = QOL_INSERTS.get(module)
         row = at.line
-        if insert and row == insert[0]:
+        wire = f'qol.{module}.{row}'
+        command = QOL_COMMANDS.get(wire)
+        if command:
+            owner, types, result, fields = command
+        elif insert and row == insert[0]:
             owner = f'QOL_{module.upper()}_DATA_SET'
         elif row not in fixed and row not in queries:
             return None
-        if (method or source_name != owner or line.strip() != raw.splitlines()[row-1].decode('utf-8').strip()):
+        original = raw.splitlines()[row-1].decode('utf-8').strip()
+        if '[[' in original:
+            original = resolve_conditional_renames(original, symbols)
+        if ((method and (not command or 'EXECUTE_SCALAR_' not in original)) or source_name != owner
+                or line.strip() != strip_comment(original).strip()):
             raise Unsupported('qol-site')
         if module == 'graph':
             db = symbols.shared_decl('GRAPH_DB_NAME')
             if not db or db.const_strings != ('QOL_DISH_DB',) or db.size != 1 or 'GRAPH_DB_NAME' in symbols.private:
                 raise Unsupported('qol-source')
-        wire = f'qol.{module}.{row}'
+        if command:
+            match = re.search(r'\bSQL_\w+', line)
+            if match is None:
+                raise Unsupported('qol-site')
+            key = match[0]
+            if _index_shadowed(key, symbols):
+                raise Unsupported('qol-shadow')
+            if fields is None:
+                fields = arguments(',' + line.split(None, 1)[1])[2:]
+            values = tuple(call_value(resolve_conditional_renames(x, symbols) if '[[' in x else x, symbols)
+                           for x in fields)
+            if ''.join('s' if is_text(x) else 'i' for x in values) != types:
+                raise Unsupported('qol-parameters')
+            value = Builtin(wire, values)
+            head = line.split()[0]
+            if module == 'card' and head == 'CALL':
+                # SELECT columns 8..11 are arguments to the original static
+                # parser, not assignments to a synthetic destination.
+                items = arguments(line[line.index('('):])
+                if len(items) != 3 or not line.startswith('CALL CARD_PARSE_VALS('):
+                    raise Unsupported('qol-column')
+                return Op('call', Call('card_parse_vals', (value, *(call_value(x, symbols) for x in items[1:]))), at)
+            if head == 'WHILE':
+                blocks.append(Block('while', at))
+                return Op('while', value, at)
+            if head == 'RETURNF':
+                if not method or result != 1 or returns == 'str':
+                    raise Unsupported('qol-return')
+                if line.endswith(' > 0'):
+                    value = Expr('>', (value, 0))
+                elif line.endswith(' == 1'):
+                    value = Expr('==', (value, 1))
+                return Op('return-method', value, at)
+            if head == key:
+                if _index_shadowed('RESULT', symbols):
+                    raise Unsupported('qol-shadow')
+                return Op('store', Store(Slot('RESULT', (0,)), value), at)
+            dest = _write_slot(head, symbols, string=result == 2)
+            return (Op('string-store', TextStore(dest, value), at) if result == 2
+                    else Op('store', Store(dest, value), at))
         if row in queries:
             if _index_shadowed('SQL_P_EXECUTE_SCALAR_STRING', symbols):
                 raise Unsupported('qol-shadow')
@@ -4848,6 +4895,44 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('save-header-owner')
             line = 'IF Real_Time_Save == 1'
             arg = 'Real_Time_Save == 1'
+        if (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases
+                and source_path == 'ERB/BODY_INFO/BBAS_DATASET.ERB' and source_name == 'CREATE_BBAS_DATABASE'
+                and not method and at.line in (9, 10, 15, 16)
+                and sha256(raw).hexdigest() == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01'):
+            if _index_shadowed('LOADTEXT', symbols) or line.strip() != raw.splitlines()[at.line-1].decode().strip():
+                raise Unsupported('xml-site')
+            dest = _write_slot(line.split()[0], symbols, string=True)
+            # Only the linked inventory can bind the corresponding text page.
+            if not errors:
+                ops.append(Op('string-store', TextStore(dest, Builtin(f'host.xml.{at.line}', ())), at))
+            return
+        # Single dynamic local postfix index: use the existing saturating
+        # frame operation, not a second read of the counter.
+        if (symbols.game and symbols.native and symbols.engine_ordered and not author and not single
+                and not aliases and symbols.macro_names is not None and (post := re.fullmatch(r'(\w+):\((\w+)\+\+\)\s*=\s*(\w+)', line))
+                and len({canonical_key(x) for x in post.groups()}) == 3):
+            bank, index, source = post.groups()
+            locals_ = {d.name: d for d in private if type(d) is Private and d.dynamic and not d.const}
+            if (all(x in locals_ for x in post.groups()) and locals_[index].size == locals_[source].size == 1
+                    and locals_[bank].size > 1 and not any(x in symbols.macro_names for x in post.groups())):
+                counter = _write_slot(index, symbols)
+                dest = _write_slot(bank, symbols)._replace(indices=(Index(Expr('++', (counter,))),))
+                rhs = expression(source, symbols)
+                if not errors:
+                    ops.append(Op('store', Store(dest, rhs), at))
+                return
+        if (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases
+                and method and returns == 'str' and source_name == 'MOB_TR' and at.line == 247
+                and source_path == 'ERB/魔改内容/TRANSLATION/CSV.ERB'
+                and sha256(raw).hexdigest() == '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a'):
+            if (_index_shadowed('SQL_EXECUTE_SCALAR_STRING', symbols)
+                    or line.strip() != raw.splitlines()[246].decode().strip()):
+                raise Unsupported('tr-template')
+            dest = _write_slot('TR_RESULT', symbols, string=True)
+            key_slot = call_value('MOB_SEGS:MOB_I', symbols)
+            if not errors:
+                ops.append(Op('string-store', TextStore(dest, Builtin('qol.csv.247', (key_slot,))), at))
+            return
         if qol and (operation := qol_operation(line, at)) is not None:
             if not errors:
                 ops.append(operation)
@@ -5695,8 +5780,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if (method or not symbols.headers_known or symbols.macro_names is None
                     or _index_shadowed(key, symbols) or not author and token != key):
                 raise Unsupported('animation-await-context')
-            duration = expression(arg, symbols)
-            if not (type(duration) is int and 0 <= duration <= 10000 or
+            duration = expression(arg, symbols) if arg.strip() or author else None
+            if not (duration is None or type(duration) is int and 0 <= duration <= 10000 or
                     type(duration) is Slot and not is_text(duration) and stable_index(duration)
                     and len(duration.indices) == 1 and type(duration.indices[0]) is int
                     and symbols.private.get(duration.bank.upper(), 0) is not None):
@@ -5942,6 +6027,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not is_text(html):
                 raise Invalid('expected-string')
             op = Op('html-buffer' if buffered else 'html-print', html, at)
+        elif (symbols.native and symbols.game and symbols.engine_ordered and not author and not aliases
+              and key == 'GCREATEFROMFILE' and method and source_name == '生成图片' and at.line == 150
+              and source_path == 'ERB/魔改内容/Misc.ERB' and line == 'GCREATEFROMFILE NEXT_GID, ARGS'
+              and sha256(raw).hexdigest() == '61e7d37de13e7cfb3c5e65813ca1b5dc1eed79285b7b8bd07983e3d9de51ee7e'):
+            if (_index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols)
+                    or 'NEXT_GID' in symbols.private or not symbols.has_shared('NEXT_GID')):
+                raise Unsupported('image-site')
+            image = Builtin('host.bgi', (expression('NEXT_GID', symbols), call_value('ARGS', symbols)))
+            op = Op('store', Store(Slot('RESULT', (0,)), image), at)
         elif symbols.native and key in ('SPRITECREATE', 'SPRITEDISPOSE', 'GDRAWSPRITE'):
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
@@ -6867,7 +6961,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     joined_call = line[:4].upper() == 'CALL'
                     if ((line[:3].upper() == 'SIF' or joined_call) and ';' in line
                             or joined_call and not (ordered_join and JOIN_FORM_CALL.match(line))
-                            and ('\\' in line or not re.fullmatch(
+                            and ('\\' in line and not (ordered_join and symbols.game and not author
+                                 and '\\' not in re.sub(r'"(?:[^"\\]|\\n)*"', '', line)) or not re.fullmatch(
                                 r'(?ai:CALLF?)[ \t]+[^\W\d]\w*[ \t]*\(.*\)[ \t]*', line))):
                         reject('join-boundary', at)
                         continue

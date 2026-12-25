@@ -162,7 +162,7 @@ def _native_instruction_draft(op: Op) -> str | None:
     if op.kind == 'cbgclear':
         return 'CBGCLEAR'
     if op.kind == 'animation-await':
-        return '刷新等候 ' + render(value)
+        return '刷新等候' if value is None else '刷新等候 ' + render(value)
     if op.kind == 'html-buffer':
         return '输出网页 ' + render(value) + ', 1'
     if op.kind == 'set-anime-timer':
@@ -1373,6 +1373,89 @@ def _w3_target_locations(name, caller, names, *, scopes=None, public_actor_nos=N
     return shared if len(shared) == 1 else ()
 
 
+def _card_effect_sites(files, sources, names, package, symbols):
+    # These are the three entries registered by card_effect_defs. Never treat a
+    # string read from a table as authority to bind a fourth package function.
+    path = 'ERB/魔改内容/qol/qol_card_effect.ERB'
+    if (not symbols or not symbols.game or not sources or not package or package.opaque
+            or sha256(sources.get(path) or b'').hexdigest() != '03c4c7dc3d4df7ddd0bb641bb095812b047f578dfddbb409a845add6340064fa'):
+        return {}
+    keys = ('CARD_EFFECT_BLANK', 'CARD_EFFECT_TRADE_WINDS', 'CARD_EFFECT_CENTIPEDE')
+    handlers = []
+    for spelling in keys:
+        key = spelling.casefold()
+        if package.labels.get(key) != 1 or len(names.get(key, ())) != 1 or names[key][0][0] != path:
+            return {}
+        target = files[path][names[key][0][1]]
+        if (target.author or target.method or target.issues or target.source_name != spelling
+                or tuple(p.dest.bank for p in target.params) != ('TRIGGER', 'MOD_VALUE', 'EVENT_ARG')
+                or tuple(type(d) for d in target.private) != (Private, PrivateRef, Private)
+                or target.private[1].text or target.private[1].rank != 1 or target.params[1].default is not None
+                or not target.ops or target.ops[-1][:2] != ('return', 1)
+                or any(o.kind.startswith(('return', 'input', 'wait', 'jump')) for o in target.ops[:-1])):
+            return {}
+        handlers.append(target)
+
+    # Specialize the shared dummy directly to its real ERH cell. No copy-in or
+    # copy-out, no new label, and no shared reference travelling across a call.
+    dummy = Slot('CARD_TRIGGER_DUMMY', (0,))
+    def bind_dummy(term):
+        if isinstance(term, Slot):
+            return dummy if term == Slot('MOD_VALUE', (0,)) else term
+        if isinstance(term, tuple):
+            items = tuple(map(bind_dummy, term))
+            return type(term)(*items) if hasattr(term, '_fields') else items
+        if is_dataclass(term):
+            return replace(term, **{f.name: bind_dummy(getattr(term, f.name)) for f in fields(term) if f.init})
+        return term
+
+    result = {}
+    for index, owner in enumerate(files[path]):
+        if owner.author or owner.issues or owner.method or owner.name not in ('card_trigger', 'card_trigger_one'):
+            continue
+        one = owner.name == 'card_trigger_one'
+        expected = ('EFFECT_ID', 'TRIGGER') if one else ('TRIGGER', 'MOD_VALUE', 'EVENT_ARG')
+        if (package.labels.get(owner.name) != 1 or names.get(owner.name) != [(path, index)]
+                or tuple(p.dest.bank for p in owner.params) != expected
+                or any(p.dest.indices != (0,) or is_text(p.dest) for p in owner.params)
+                or tuple((d.name, d.rank, d.text) for d in owner.private if type(d) is PrivateRef)
+                   != (() if one else (('MOD_VALUE', 1, False),))):
+            continue
+        row = 108 if one else 77
+        matches = [(i, o) for i, o in enumerate(owner.ops) if o.at.line == row and o.kind == 'try-form-args']
+        if len(matches) != 1:
+            continue
+        i, site = matches[0]
+        call = site.value
+        actuals = (Slot('TRIGGER', (0,)), dummy if one else Slot('L_OUT', (0,)),
+                   0 if one else Slot('EVENT_ARG', (0,)))
+        if (not isinstance(call, FormCall) or call.args != actuals
+                or call.form.fragments != (SharedTextSlot('L_FUNC', (0,)),)):
+            continue
+        if one:
+            decl = symbols.shared_decl(dummy.bank)
+            if (not decl or decl.kind != 'int' or decl.size != 1 or decl.second or decl.chara or decl.const_values
+                    or i == 0 or owner.ops[i-1][:2] != ('store', Store(dummy, 0))):
+                continue
+        elif not any(type(d) is Private and d.name == 'L_OUT' and d.dynamic and not d.const and d.size == 1
+                     for d in owner.private):
+            continue
+        rows = [Op('select', call.form.fragments[0], site.at)]
+        for handler in handlers:
+            rows.append(Op('case', (Literal(handler.source_name),), site.at))
+            if one:
+                # The pinned bodies only inspect TRIGGER (same value in this
+                # activation); EVENT_ARG is unused. The sole RETURN writes RESULT.
+                rows.extend(o._replace(value=bind_dummy(o.value), at=site.at) for o in handler.ops[:-1])
+                rows.append(Op('store', Store(Slot('RESULT', (0,)), handler.ops[-1].value), site.at))
+            else:
+                rows.append(Op('trycall', Call(handler.name, BareActuals(actuals, (0, 1, 2))), site.at))
+        # No default: a failed TRY must neither evaluate actuals nor set RESULT.
+        rows.append(Op('end-select', None, site.at))
+        result[path, index] = replace(owner, ops=(*owner.ops[:i], *rows, *owner.ops[i+1:]))
+    return result
+
+
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None,
          writer_symbols: Symbols | None = None,
          sources: dict[str, bytes | None] | None = None,
@@ -1410,6 +1493,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 pending.append((path, slot))
     # Specialize before adding dependency edges, never in the lower() cache.
     records = _record_methods(files, sources, names, package, writer_symbols) if engine_order else {}
+    if engine_order:
+        records.update(_card_effect_sites(files, sources, names, package, writer_symbols))
     obj = 'ERB/魔改内容/qol/qol_OBJ.ERB'
     if (engine_order and writer_symbols and writer_symbols.game and sources and package and not package.opaque
             and sha256(sources.get(obj) or b'').hexdigest() == '188c7e1b6c737a41e08ab23cf87668c7b311e7069d10993cb5b7e7685a75a677'):

@@ -257,17 +257,34 @@ class _Graph:
         if tag == 5:
             cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
             grant = self.bindings.get(cap)
+            if grant and grant.name == 'host.bgi':
+                block, row = first_source
+                path, sha, first, last, occurrence, start, stop = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+                _need(count == 1 and (first, last, occurrence, start, stop) == (150, 150, 1, 4557, 4587)
+                      and self.symbol(path, 7) == 'ERB/魔改内容/Misc.ERB'
+                      and sha.hex() == '61e7d37de13e7cfb3c5e65813ca1b5dc1eed79285b7b8bd07983e3d9de51ee7e',
+                      'PACK_CAPABILITY', 'image source')
+            if grant and grant.name.startswith('host.xml.'):
+                offsets = {9: (145, 185), 10: (187, 235), 15: (318, 367), 16: (369, 413)}
+                block, row = first_source
+                origin = tuple(records(self.view.block(block)))[row-1]
+                path, sha, first, last, occurrence, start, stop = SOURCE.unpack(origin)
+                _need(count == 1 and first == last and occurrence == 1 and grant.name == f'host.xml.{first}'
+                      and offsets.get(first) == (start, stop) and self.symbol(path, 7) == 'ERB/BODY_INFO/BBAS_DATASET.ERB'
+                      and sha.hex() == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01',
+                      'PACK_CAPABILITY', 'XML source')
             if grant and grant.name.startswith('qol.'):
                 from .terms import QOL_SITES, native_signature
                 _need(count == 1 and native_signature(grant.name) == (grant.parameters, grant.result, grant.mode),
                       'PACK_CAPABILITY', 'qol effect')
                 _, module, line = grant.name.split('.')
                 stem, _, digest, _, _ = QOL_SITES[module]
+                folder = 'TRANSLATION' if module == 'csv' else 'qol'
                 block, row = first_source
                 origin = tuple(records(self.view.block(block)))[row-1]
                 path, sha, first, last, occurrence, _, _ = SOURCE.unpack(origin)
                 _need((self.symbol(path, 7), sha.hex(), first, last, occurrence) ==
-                      (f'ERB/魔改内容/qol/{stem}.ERB', digest, int(line), int(line), 1), 'PACK_CAPABILITY', 'qol site')
+                      (f'ERB/魔改内容/{folder}/{stem}.ERB', digest, int(line), int(line), 1), 'PACK_CAPABILITY', 'qol site')
         self.nodes[key] = tag, data[r.pos:]
 
     def binding(self, n, modes, permission):
@@ -408,6 +425,18 @@ class _Graph:
                 _need(not self.pure)
                 b = self.bindings.get(cap)
                 _need(b and (b.mode != 5 or dispatch_signature(b.name)), 'PACK_CAPABILITY', 'scheduler binding')
+                from .terms import QOL_TABLES
+                if b.name.startswith('host.xml.') or b.name in QOL_TABLES:
+                    # Only a literal package text page can stand for an asset.
+                    xml = _Cursor(r.data[r.pos:])
+                    _need(xml.u() == 1 and xml.u(1) == 2, 'PACK_CAPABILITY', 'resource operand')
+                    ref = xml.ref()
+                    self.data_ref(ref, 3)
+                    digest = {'host.xml.9': '2cd87976183dc4f7cf16954765528c855c74b271d7580dbc140e0a0b7ca2d770',
+                              'host.xml.10': '3d6995752041183648ff7758e5e419665cba0f0ae60ccc903dbcc048375e2cc8'}.get(b.name, QOL_TABLES.get(b.name))
+                    _need((ref == (0, 0) if not digest else ref != (0, 0) and
+                           sha256(tuple(records(self.view.block(ref[0])))[ref[1]-1]).hexdigest() == digest),
+                          'PACK_CAPABILITY', 'resource content')
                 if b.name.startswith('frame.'):
                     from .kojo_core import FRAME_SERVICES
                     _need((b.parameters, b.result, b.mode, b.permission) == FRAME_SERVICES.get(b.name)

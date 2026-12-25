@@ -264,6 +264,12 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     internal bool AtTitleCall => AtTitleRoot && Waiting is { WaitId: TitleLoadSite.Wait, Kind: 1, Timing: 0,
         NoFocus: false, Options.IsEmpty: true, Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
         routes.Package!.TitleWaitAt(waitingCursor, true);
+    // A suspended system call retains its own lease. A restored core wait,
+    // an ordinary compat caller or another active route cannot inherit it.
+    internal bool InTitleService => IsOwner && !running && atomicDepth == 0 && parents == 1 &&
+        nativeParent != null && Depth == 1 && !execution.HasDispatch && routes.Package is { } package &&
+        activeRoute == package.Title && Waiting is { WaitId: TitleLoadSite.Wait, Kind: 1, Timing: 0 } &&
+        package.TitleWaitAt(waitingCursor, true);
     internal uint Depth => execution.Depth;
     internal PendingWait? Waiting => execution.Waiting;
     internal PendingWait? OwnedWait { get { lock (gate) return parents > executionParents ? null : Waiting; } }
