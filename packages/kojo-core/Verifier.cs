@@ -91,7 +91,7 @@ public sealed class CoreProgram
             if (name != null && name.StartsWith("frame.", StringComparison.Ordinal))
             {
                 Check(b is { Scope: 1, Owner: 0, Limit: 512, Mode: 2 or 3 } &&
-                      b.Permission == (name.EndsWith(".get", StringComparison.Ordinal) ? 1 : 2));
+                      b.Permission == (name.Split('.')[^1] is "get" or "range" or "match" or "find" or "last" ? 1 : 2));
                 frameServices.Add(b.Id, name);
             }
             var op = name switch
@@ -344,15 +344,26 @@ public sealed class CoreProgram
                         if (entry == null || a.Args.Length < 3 || a.Args[0] is not Literal id || a.Args[1] is not Literal length)
                             throw new CoreException("CAPABILITY_DENIED");
                         long number = id.Value.Scalar, size = length.Value.Scalar;
-                        var sig = Service(a.Capability);
-                        byte kind = sig.Result == 0 || service.EndsWith(".html", StringComparison.Ordinal)
-                            ? sig.Parameters[^1] : sig.Result;
+                        var parts = service.Split('.');
+                        Check(parts.Length == 4 && parts[2] is "s" or "i");
+                        byte kind = parts[2] == "s" ? (byte)2 : (byte)1;
                         Check(number is >= 1 and <= 512 && size is >= 1 and <= 512 &&
                               (number > 2 || binding.Mode == 3 && number == kind));
                         banks ??= [];
                         var shape = (binding.Mode, kind, size);
                         Check(banks.TryAdd(number, shape) || banks[number] == shape);
-                        if (a.Args[2] is Literal { Value.Kind: 1 } index)
+                        if (parts[3] == "range")
+                        {
+                            Check(a.Args.Length == 6);
+                            for (int j = 2; j <= 3; ++j)
+                                if (a.Args[j] is Literal bound) Check(bound.Value.Scalar >= 0 && bound.Value.Scalar <= size);
+                            if (a.Args[5] is Literal head) Check(head.Value.Scalar >= 0 && head.Value.Scalar < size);
+                        }
+                        else if (parts[3] is "match" or "find" or "last")
+                            Check(a.Args.Length == 4 && a.Args[2] is not Literal);
+                        else if (parts[3] is "postinc" or "postdec")
+                            Check(number > 2 && size == 1 && kind == 1 && a.Args[2] is Literal { Value.Scalar: 0 });
+                        else if (a.Args[2] is Literal { Value.Kind: 1 } index)
                             Check(index.Value.Scalar >= 0 && index.Value.Scalar < size);
                         if (service.EndsWith(".fill", StringComparison.Ordinal))
                             Check(a.Args is [_, _, Literal start, Literal count, _] && count.Value.Scalar > 0 &&

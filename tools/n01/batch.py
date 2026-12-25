@@ -1359,15 +1359,15 @@ def _w3_target_locations(name, caller, names, *, scopes=None, public_actor_nos=N
         if ordered_winners and name in ordered_winners:
             return (ordered_winners[name],)
         return locations if len(locations) == 1 else ()
-    if caller is not None:
+    if caller is not None and scopes.get(caller) is not None:
         caller_scope = scopes.get(caller)
         local = tuple(loc for loc in locations if scopes.get(loc) == caller_scope)
         if local:
             return local
     public = tuple(loc for loc in locations if public_actor_nos and
                    public_actor_nos.get(loc) == W3_PUBLIC_ACTOR)
-    if len(public) == 1:
-        return public
+    if public:
+        return public if len(public) == 1 else ()
     shared = _w3_shared_targets(shared_edges, caller, name, locations, scopes)
     return shared if len(shared) == 1 else ()
 
@@ -1594,7 +1594,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
 
     callback_sites = {}
 
-    def callback_domain(owner, cell, prefix=''):
+    def callback_domain(owner, cell, prefix='', ending=''):
         # Authorised names must have a real literal call site. Unknown argument
         # flows, external entries and reassignments cannot supply that evidence.
         if (owner.name in SYSTEM or owner.name in EVENTS or SYSTEM_NUMBER.fullmatch(owner.name)
@@ -1638,7 +1638,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         if (item.kind != 'call' or index >= len(call.args) or type(call.args[index]) is not Literal
                                 or not NAME.fullmatch(call.args[index].text)):
                             return ()
-                        result.add((prefix + call.args[index].text).casefold())
+                        result.add((prefix + call.args[index].text + ending).casefold())
         return tuple(sorted(result))
 
     def live_required(owner, op, parts, args):
@@ -1706,14 +1706,22 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         live = engine_order and required and live_required(files[loc[0]][loc[1]], op, form.fragments, actuals)
         suffix = (engine_order and op.kind == 'call-form-args' and len(form.fragments) == 2
                   and form.fragments[1] == Slot('ARGS', (0,)))
-        callback = suffix or engine_order and op.kind == 'call-form-args' and len(form.fragments) == 1
+        # A literal-fed parameter may be used by both PREFIX_%ARGS%_MENU
+        # and PREFIX_%ARGS%. Prove the same incoming domain for both, but
+        # check each target's own signature. No speculative overload choice.
+        game = bool(engine_order and writer_symbols and writer_symbols.game)
+        infix = (game and op.kind == 'call-form-args' and len(form.fragments) == 3
+                 and form.fragments[1] == Slot('ARGS', (0,))
+                 and all(isinstance(v, str) for v in form.fragments[::2]))
+        callback = infix or suffix or engine_order and op.kind == 'call-form-args' and len(form.fragments) == 1
         if callback:
-            if (op.value.args != tuple(Slot(bank, (0,)) for bank in SUFFIX_ACTUALS) if suffix else
+            if (not game and op.value.args != tuple(Slot(bank, (0,)) for bank in SUFFIX_ACTUALS) if suffix or infix else
                     len(op.value.args) not in CALLBACK_ARITIES or not all(map(is_text, op.value.args))):
                 fail(loc, Issue('argument-type', op.at))
                 return
-            candidates = callback_domain(files[loc[0]][loc[1]], form.fragments[-1],
-                                         form.fragments[0] if suffix else '')
+            candidates = callback_domain(files[loc[0]][loc[1]], form.fragments[1] if infix else form.fragments[-1],
+                                         form.fragments[0] if suffix or infix else '',
+                                         form.fragments[2] if infix else '')
             if live and (not candidates or any(not package.labels.get(k) for k in candidates)):
                 # No complete literal domain: resolve the parameter in the sorted
                 # package dictionary. Distinguish this from an unlinked site (None).
@@ -1830,7 +1838,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         pair = engine_order and op.kind == 'call-compound-args' and len(actuals) == 2
         single_writer = live and not callback and bool(actuals) and any(
             route_location(k, loc, form, routed) in ordered_refs for k in candidates)
-        variable_rows = routed and _variable_rows(op.kind, form, actuals)
+        jump_rows = game and op.kind in ('try-catch-jump-form', 'try-catch-jump-form-args')
+        variable_rows = routed and (jump_rows or _variable_rows(op.kind, form, actuals))
         # A closed TRY envelope can mix writers with by-value, drop and miss rows.
         borrow = pair or single_writer or (routed and op.kind in ('try-form-args', 'try-catch-form-args')
                           and any(route_location(key, loc, form, routed) in ordered_refs for key in candidates))
@@ -1898,10 +1907,12 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 params = target.params
                 steps = _try_steps(actuals, params)
                 if steps is None:
+                    if jump_rows:
+                        resolved.append(location)  # conversion failure is not a licence to hide a blocked label
                     routes.append((name, None))
                     continue
                 if ((not variable_rows and width is not None and width != len(params))
-                        or (compound and len(params) > 1)
+                        or (compound and not jump_rows and len(params) > 1)
                         or any(type(p.default) not in (int, Literal) for p in params[len(actuals):])):
                     fail(loc, Issue('arity', op.at, via=location))
                     return

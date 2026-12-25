@@ -87,7 +87,24 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             int size = (int)args[1].Scalar;
             if (id <= 2 && (grant.Mode != 3 || id != kind)) return denied;
             long index = args[2].Scalar;
-            if (action == "html")
+            // Endpoints include size; the head itself must denote a real cell.
+            // Carry the two 10-bit endpoints and exact flag in a value, never
+            // in mutable session scratch: evaluating the needle can re-enter.
+            if (action == "range")
+            {
+                if (args is not [_, _, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }] ||
+                    index < 0 || index > size || args[3].Scalar < 0 || args[3].Scalar > size ||
+                    args[5].Scalar < 0 || args[5].Scalar >= size) return denied;
+                return new(0, Value.I64(index | (args[3].Scalar << 10) | (args[4].Scalar == 0 ? 0L : 1L << 20)), "OK");
+            }
+            bool search = action is "match" or "find" or "last";
+            if (search)
+            {
+                if (args.Length != 4 || args[2].Kind != 1 || args[3].Kind != kind ||
+                    index < 0 || index >= (1L << 21) || (index & 1023) > size || ((index >> 10) & 1023) > size)
+                    return denied;
+            }
+            else if (action == "html")
             {
                 if (kind != 2 || session.ports is not IHtmlTags || args is not [_, _, { Kind: 2, Text: not null }])
                     return denied;
@@ -110,11 +127,22 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             }
             if (!banks.TryGetValue(id, out var cells)) banks.Add(id, cells = new Value[size]);
             if (cells.Length != size) return denied;
+            if (search) return Search(cells, index, args[3]);
             switch (action)
             {
                 case "get":
                     var cell = cells[index];
                     return new(0, cell.Kind != 0 ? cell : kind == 2 ? Value.String("") : Value.I64(0), "OK");
+                case "postinc":
+                case "postdec":
+                    if (id <= 2 || kind != 1 || size != 1 || index != 0 || args.Length != 3) return denied;
+                    // PlusValue saturates first. OperatorMethod then undoes one step
+                    // on the returned value, including at the two integer extrema.
+                    long old = cells[0].Scalar;
+                    long delta = action == "postinc" ? 1L : -1L;
+                    long updated = old == (delta > 0 ? long.MaxValue : long.MinValue) ? old : old + delta;
+                    cells[0] = Value.I64(updated);
+                    return new(0, Value.I64(updated - delta), "OK");
                 case "seed":
                     if (cells[index].Kind == 0) cells[index] = args[3];
                     break;
@@ -134,6 +162,44 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 default: return denied;
             }
             return new(0, default, "OK");
+        }
+
+        private ServiceResult Search(Value[] cells, long range, Value needle)
+        {
+            int start = (int)(range & 1023), end = (int)((range >> 10) & 1023);
+            bool count = action == "match", reverse = action == "last", exact = (range >> 20) != 0;
+            int hits = 0;
+            try
+            {
+                var regex = kind == 2 && !count ? RegexRuntime.Cache.Get(needle.Text!, false) : null;
+                for (int offset = 0; offset < end - start; offset++)
+                {
+                    int i = reverse ? end - 1 - offset : start + offset;
+                    if (kind == 1)
+                    {
+                        if (cells[i].Scalar != needle.Scalar) continue;
+                    }
+                    else
+                    {
+                        string text = cells[i].Text ?? "";
+                        if (regex is null)
+                        {
+                            if (text != needle.Text) continue;
+                        }
+                        else if (exact)
+                        {
+                            var first = regex.Match(text);
+                            if (!first.Success || first.Length != text.Length) continue;
+                        }
+                        else if (!regex.IsMatch(text)) continue;
+                    }
+                    if (!count) return new(0, Value.I64(i), "OK");
+                    hits++;
+                }
+                return new(0, Value.I64(count ? hits : -1), "OK");
+            }
+            catch (Exception e) when (e is ArgumentException or System.Text.RegularExpressions.RegexMatchTimeoutException)
+            { return new(2, default, "HOST_FAULT"); }
         }
     }
 

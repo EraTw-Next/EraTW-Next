@@ -549,7 +549,11 @@ def _match_cflag(args: tuple[Operand | None, ...], symbols: Symbols) -> bool:
 def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Builtin:
     # FindElementMethod resolves an omitted end to the array length, not zero.
     kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
-    if '-' in kinds and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
+    ordered_search = (symbols.native and symbols.engine_ordered and symbols.game and symbols.headers_known
+                      and name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT') and args
+                      and isinstance(args[0], Slot) and (args[0].bank in ('LOCAL', 'LOCALS')
+                      or type(symbols.private.get(canonical_key(args[0].bank))) is int))
+    if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
     if name in ORDERED_BUILTINS and not ordered:
@@ -588,6 +592,17 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         return Builtin(name, (0,))
     elif name in SCALARS:
         valid = kinds in SCALARS[name][0]
+    elif ordered_search:
+        head = args[0]
+        key = canonical_key(head.bank)
+        size = symbols.private.get(key)
+        text = key == 'LOCALS' or key in symbols.private_text
+        valid = (2 <= len(args) <= (4 if name == 'MATCH' else 5) and len(head.indices) == 1
+                 and is_text(head) == text and kinds[0] == kinds[1] and 's' not in kinds[2:]
+                 and (key in ('LOCAL', 'LOCALS') or size > 0 and (not text or symbols.private_text[key] == head.bank)))
+        if valid and size is not None:
+            for bound in args[2:4]:
+                _check_builtin_bound(bound, size)
     elif name in ARRAY_QUERIES:
         family, lo, hi = ARRAY_QUERIES[name]
         if not (lo <= len(args) - 1 <= hi and type(args[0]) is Slot and 's' not in kinds):
@@ -971,7 +986,7 @@ def render(value: Operand | BorrowedIntVector | BorrowedTextVector | Format) -> 
         return value.name + '()'
     if isinstance(value, (Choice, TextChoice)):
         return f'({render(value.test)} ? {render(value.yes)} # {render(value.no)})'
-    if isinstance(value, Builtin) and value.name == 'FINDELEMENT':
+    if isinstance(value, Builtin) and value.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'):
         return value.name + '(' + ', '.join('' if a is None else render(a) for a in value.args) + ')'
     if isinstance(value, (Method, Builtin)):
         name = value.name.upper() if value.name.upper() in INSTRUCTION_METHODS else value.name
@@ -979,6 +994,8 @@ def render(value: Operand | BorrowedIntVector | BorrowedTextVector | Format) -> 
     if isinstance(value, Slot):
         return value.render()
     if len(value.args) == 1:
+        if value.op in ('++', '--'):
+            return render(value.args[0]) + value.op
         return f'({value.op}{render(value.args[0])})'
     left, right = value.args
     return f'({render(left)} {value.op} {render(right)})'
@@ -1085,6 +1102,8 @@ def stable_index(value) -> bool:
     if isinstance(value, Slot):
         return all(not isinstance(i, (Index, KeywordIndex)) or stable_index(i.value) for i in value.indices)
     if isinstance(value, (Expr, Builtin)):
+        if isinstance(value, Expr) and value.op in ('++', '--'):
+            return False
         if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'dispatch.')) or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
         return all(map(stable_index, value.args))
@@ -1809,6 +1828,12 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             if tokens[pos + 1] in (',', ')'):
                                 raise Invalid('builtin-arguments')
                             actual.append(0)
+                        elif (tokens[pos] == ',' and ordered and symbols.game and pure
+                              and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+                              and 2 <= len(actual) < (4 if builtin == 'MATCH' else 5)
+                              and isinstance(actual[0], Slot) and (actual[0].bank in ('LOCAL', 'LOCALS')
+                              or type(symbols.private.get(canonical_key(actual[0].bank))) is int)):
+                            actual.append(None)
                         elif tokens[pos] == ',' and pure and builtin == 'FINDELEMENT':
                             # ff3ce7e FindElementMethod: missing start is exactly zero;
                             # missing end reads the live length. Only accept the pair
@@ -1835,6 +1860,14 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         else:
                             start = pos
                             arg = parse(1)
+                            if (ordered and symbols.game and pure and builtin in ('CHARATU', 'INRANGE')
+                                    and tokens[pos] in ('++', '--') and tokens[pos+1] in (',', ')')):
+                                if (type(arg) is not Slot or is_text(arg) or arg.indices != (0,)
+                                        or symbols.private.get(canonical_key(arg.bank)) != 1
+                                        or canonical_key(arg.bank) in symbols.const_int):
+                                    raise Invalid('postfix-destination')
+                                arg = Expr(tokens[pos], (arg,))
+                                pos += 1
                             if ordered and builtin == 'FINDELEMENT' and not actual and type(arg) is BareTextSlot:
                                 arg = SharedTextSlot(*arg)
                             if (ordered and not pure and token.casefold() not in symbols.text_methods
@@ -1867,10 +1900,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         # A single trailing separator is not another omitted value.
                         # A final omitted slot also terminates the outer CALLF list;
                         # keep its None for the linker's arity and default checks.
+                        if (ordered and symbols.game and pure and tokens[pos] == ')'
+                                and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')):
+                            break
                         if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH' or ordered and builtin in _PURE_SHAPES)
                                 and (actual[-1] is not None or (callf and not pure and pos == len(tokens) - 2))):
                             break
                 if tokens[pos] != ')':
+                    if ordered and symbols.game and tokens[pos] == '.' and tokens[pos+1].isdigit():
+                        raise Invalid('float-expression')
                     raise Invalid('method-arguments')
                 pos += 1
                 method = TextMethod if token.casefold() in symbols.text_methods else Method

@@ -543,3 +543,90 @@ NEXT
     def test_empty_method_is_not_a_default(self):
         with self.assertRaisesRegex(ValueError, 'incomplete/duplicate'):
             self.lower(b'@NoBody\n#FUNCTION\n')
+
+
+class Stage5Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage4Wave2Tests.source
+
+    def test_infix_callback_is_limited_by_actual_literal_calls(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.binary_pack import _closed_unit
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, PackageNames, Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+        units = lower(b'@StartMenu\nCALL PickMenu("RED", 3)\nRETURN\n'
+                      b'@PickMenu(ARGS, ARG)\nCALLFORM PICK_%ARGS%_MENU(ARG, 7)\nRETURN\n'
+                      b'@PICK_RED_MENU(ARG, ARG:1)\nRETURN\n@PICK_BLUE_MENU(ARG)\nRETURN\n',
+                      author=False, aliases={}, symbols=symbols)
+        package = PackageNames(labels=Counter(u.name for u in units))
+        linked = bind({'menu': units}, package=package, writer_symbols=symbols, engine_order=('menu',))['menu']
+        self.assertFalse(linked[1].issues, linked[1].issues)
+        closed = _closed_unit(linked[1], package.labels, True)
+        self.assertEqual([o.value.name for o in closed.ops if o.kind == 'call'], ['pick_red_menu'])
+        self.assertIn('host.call_missing', [o.kind for o in closed.ops])
+
+    def test_jump_uses_full_key_and_per_target_defaults(self):
+        from tools.n01.binary_pack import _closed_unit, read_requirements
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.kojo_core import lower_units
+        from tools.n01.terms import Format, Parameter, Slot
+
+        at = Span(1, 0, 8)
+        form = Format(('K', Slot('ARGS', (0,)), '_COM_', Slot('ARG', (0,))))
+        rows = (('k_a_com_1', ()), ('k_a_can_com_1', ('default',)))
+        owner = Unit('router', at, (Op('try-catch-jump-form', form, at, routes=rows),
+                     Op('catch', None, at), Op('return', -1, at), Op('end-catch', None, at)), ())
+        first = Unit(rows[0][0], at, (Op('return', 1, at),), ())
+        second = Unit(rows[1][0], at, (Op('return', 2, at),), (), (Parameter(Slot('ARG', (0,)), 8),))
+        units = (_closed_unit(owner, dict(rows), True), first, second)
+        program, *_ = lower_units(units, bindings=read_requirements(enumerate(units, 1)))
+        self.assertEqual([(n.value.target.block, tuple(a.value for a in n.value.args))
+                          for n in program.nodes if n.tag == 7], [(2, ()), (3, (8,))])
+        self.assertEqual(program.nodes[-1].value.value.value, -1)
+
+    def test_foreign_name_is_not_a_public_or_shared_target(self):
+        from tools.n01.batch import _w3_target_locations
+        caller, target = ('a', 0), ('b', 0)
+        self.assertEqual(_w3_target_locations('pick', caller, {'pick': [target]},
+                         scopes={caller: (5, 'A'), target: (5, 'B')}), ())
+
+    def test_postfix_is_inside_the_short_circuit_arm(self):
+        program, _, effects = self.source(b'#DIM DYNAMIC IDX\nLOCAL = ARG && INRANGE(IDX++, 0, 6)')
+        post, = [e for b, e in effects if b.name == 'frame.d.i.postinc' and b.permission == 2]
+        branch, = [n.value for n in program.nodes if n.tag == 2]
+        self.assertEqual(program.node(branch.arms[0][1].node).value, post)
+        self.assertNotEqual(branch.arms[0][1], branch.otherwise)
+
+    def test_charatu_postdecrement_after_source(self):
+        program, _, effects = self.source(b"#DIM IDX\nLOCALS '= CHARATU(LOCALS:1, IDX--)")
+        read, = [e for b, e in effects if b.name == 'frame.s.s.get']
+        post, = [e for b, e in effects if b.name == 'frame.s.i.postdec']
+        self.assertEqual(program.node(read.next.node).value, post)
+
+    def test_numeric_toint_is_not_a_coercion(self):
+        from tools.n01.symbols import BUILTINS, Symbols
+        from tools.n01.terms import Invalid, expression
+        with self.assertRaisesRegex(Invalid, 'builtin-arguments'):
+            expression('TOINT(3)', Symbols(native=True, engine_ordered=True, game=True, builtins=BUILTINS))
+
+    def test_text_search_holes_and_exact_flag(self):
+        program, _, effects = self.source(b'LOCAL = FINDELEMENT(LOCALS, ESCAPE(ARGS:0), , , 1)')
+        bounds, = [e for b, e in effects if b.name == 'frame.s.s.range']
+        find, = [e for b, e in effects if b.name == 'frame.s.s.find' and b.permission == 1]
+        self.assertEqual(tuple(a.value for a in bounds.args), (2, 100, 0, 100, 1, 0))
+        self.assertEqual((find.args[2].tag, find.args[2].value, find.args[3].type), (5, bounds.destination, 2))
+        self.assertEqual(program.node(bounds.next.node).value, find)
+
+    def test_frame_match_checks_range_before_single_needle_read(self):
+        program, _, effects = self.source(b'LOCAL = MATCH(LOCAL, LOCAL:1, 0, LOCAL:2)')
+        bound, = [e for b, e in effects if b.name == 'frame.s.i.range']
+        hits, = [e for b, e in effects if b.name == 'frame.s.i.match']
+        reads = [e for b, e in effects if b.name == 'frame.s.i.get']
+        self.assertEqual(len(reads), 2)
+        needle = program.node(bound.next.node).value
+        self.assertEqual((needle.args[2].value, hits.args[-1].value), (1, needle.destination))
+        self.assertEqual(program.node(needle.next.node).value, hits)

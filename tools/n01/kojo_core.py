@@ -225,6 +225,12 @@ for _life, _mode in (('s', 3), ('d', 2)):
     for _suffix, _kind in (('i', I64), ('s', TEXT)):
         _bank = f'frame.{_life}.{_suffix}.'
         FRAME_SERVICES[_bank + 'get'] = ((I64, I64, I64), _kind, _mode, 1)
+        FRAME_SERVICES[_bank + 'range'] = ((I64,) * 6, I64, _mode, 1)
+        for _action in ('match', 'find', 'last'):
+            FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), I64, _mode, 1)
+        if _kind == I64:
+            for _action in ('postinc', 'postdec'):
+                FRAME_SERVICES[_bank + _action] = ((I64, I64, I64), I64, _mode, 2)
         for _action in ('set', 'seed'):
             FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), VOID, _mode, 2)
         FRAME_SERVICES[_bank + 'fill'] = ((I64, I64, I64, I64, _kind), VOID, _mode, 2)
@@ -534,6 +540,12 @@ class _Body:
         if isinstance(value, StyleRead) and value.name in ('GETCOLOR', 'GETSTYLE'):
             return CoreExpr(7, self.host('pure', value.name, (), I64), (), I64)
         if isinstance(value, Builtin):
+            if value.name in FRAME_SERVICES and value.name.endswith((
+                    '.postinc', '.postdec', '.range', '.match', '.find', '.last')):
+                args = tuple(_integer(self.expr(a)) for a in value.args)
+                self.split = True
+                pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall
+                return pending(self.frame_service(value.name, args, I64), args, I64)
             if value.name.startswith(('dt.', 'dispatch.')):
                 signature = native_signature(value.name)
                 _check(signature and len(value.args) == len(signature[0]), 'invalid typed service')
@@ -888,7 +900,7 @@ def _compile(target, targets, grants):
         count += 1
         if native_proc and op.kind == 'return':
             count += 1 if type(op.value) is int else 2  # write + optional evaluated temporary
-        if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'force-wait', 'wait-any-key', 'print-rect'):
+        if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'form-jump', 'force-wait', 'wait-any-key', 'print-rect'):
             count += 1
         if (isinstance(op.value, Store) and op.value.operator != '=' and
                 op.kind in ('store', 'character-update') and op.value.dest.bank not in _FRAME):
@@ -1029,6 +1041,16 @@ def _compile(target, targets, grants):
             pending = body.expr(v)
             body.types.append(pending.type)
             emit(5, Effect(pending.value, pending.args, len(body.types), ref(i+1)))
+        elif k == 'form-jump':
+            dest, args, child_result = body.call(v)
+            _check(not targets[v.name].unit.method and result in (VOID, child_result), 'form jump signature')
+            # The child owns RESULT. Forward its value without a second write.
+            value = _VOID
+            if result == I64:
+                body.types.append(I64)
+                value = CoreExpr(5, len(body.types), (), I64)
+            emit(7, CoreCall(dest, args, value.value if result == I64 else 0, NodeRef(block, number+1)))
+            emit(6, Return(result, value))
         elif k in ('call', 'call-method', 'trycall', 'jump', 'tryjump'):
             dest, args, child_result = body.call(v, exact=op.exact_target)
             if k in ('jump', 'tryjump'):

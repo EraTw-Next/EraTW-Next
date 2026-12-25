@@ -200,6 +200,8 @@ internal sealed partial class ErbLoader
             var vm = GlobalStatic.VEvaluator;
             switch (service)
             {
+                case "host.call_missing" when args.IsEmpty:
+                    return new(2, default, "CALLFORM_TARGET_MISSING");
                 case "host.regex" when args is [{ Kind: 2 }, { Kind: 2 }, { Kind: 1 }]:
                     return MatchRegisters(args[0].Text, args[1].Text, args[2].Scalar != 0, false);
                 case "host.regex_results" when args is [{ Kind: 2 }, { Kind: 2 }]:

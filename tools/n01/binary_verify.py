@@ -399,11 +399,17 @@ class _Graph:
                     raw = r.data[r.pos:]
                     _need(len(raw) >= 23 and raw[4] == raw[13] == 1, 'PACK_CAPABILITY', 'frame literals')
                     number, size = unpack_from('<q', raw, 5)[0], unpack_from('<q', raw, 14)[0]
-                    shape = b.mode, (params[-1] if b.name.endswith('.html') else result or params[-1]), size
+                    _, _, element, action = b.name.split('.')
+                    shape = b.mode, 2 if element == 's' else 1, size
                     _need(1 <= number <= 512 and 1 <= size <= 512 and
                           (number > 2 or b.mode == 3 and number == shape[1]) and
                           self.banks.setdefault(number, shape) == shape, 'PACK_CAPABILITY', 'frame layout')
-                    if raw[22] == 1:
+                    if action in ('match', 'find', 'last'):
+                        _need(raw[22] != 1, 'PACK_CAPABILITY', 'unchecked search range')
+                    elif action in ('postinc', 'postdec'):
+                        _need(number > 2 and size == 1 and len(raw) >= 31 and raw[22] == 1
+                              and unpack_from('<q', raw, 23)[0] == 0, 'PACK_BOUNDS', 'postfix cell')
+                    elif action != 'range' and raw[22] == 1:
                         _need(len(raw) >= 31 and 0 <= unpack_from('<q', raw, 23)[0] < size,
                               'PACK_BOUNDS', 'frame index')
                     if b.name.endswith('.fill'):
@@ -412,7 +418,18 @@ class _Graph:
                               'PACK_BOUNDS', 'frame fill')
                 else:
                     params, result = self.binding(cap, (2, 3, 4, 5, 6, 7), 2 if b.mode in (2, 3) else 4)
-            args = tuple(self.expr(r) for _ in range(r.u()))
+            if cap and b.name.endswith('.range') and b.name.startswith('frame.'):
+                _need(r.u() == 6, 'PACK_CAPABILITY', 'frame range arity')
+                kinds = []
+                for i in range(6):
+                    pos = r.pos
+                    kinds.append(self.expr(r))
+                    if i in (2, 3, 5) and r.data[pos] == 1:
+                        _need(0 <= unpack_from('<q', r.data, pos+1)[0] <= size - (i == 5),
+                              'PACK_BOUNDS', 'frame search range')
+                args = tuple(kinds)
+            else:
+                args = tuple(self.expr(r) for _ in range(r.u()))
             dest = r.u()
             if cap == 0:
                 _need(args == (self.slot(dest),), detail='local assignment')

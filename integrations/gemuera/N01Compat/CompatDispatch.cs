@@ -308,6 +308,12 @@ internal sealed class CompatDispatch
                 b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 || b.Limit != 512) return false;
             int kind = parts[2] == "s" ? 2 : 1;
             if (parts[3] == "get") return b.Permission == 1 && sig.Result == kind && sig.Parameters is [1, 1, 1];
+            if (parts[3] == "range")
+                return b.Permission == 1 && sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1, 1];
+            if (parts[3] is "match" or "find" or "last")
+                return b.Permission == 1 && sig.Result == 1 && sig.Parameters is [1, 1, 1, var needle] && needle == kind;
+            if (parts[3] is "postinc" or "postdec")
+                return kind == 1 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 1];
             if (parts[3] == "html") return kind == 2 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 2];
             if (b.Permission != 2 || sig.Result != 0) return false;
             return parts[3] switch
@@ -337,7 +343,7 @@ internal sealed class CompatDispatch
         if (b is { Mode: 3, Permission: 2 })
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
-            return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm" or "host.stop_sound")
+            return (b.Mode, name) is (4, "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
                 or (6, "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus"
                     or "add-bold" or "add-italic" or "force-wait" or "wait-any-key");
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))

@@ -215,7 +215,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
-            'host.split_count': ((2, 2, 1), 1, 4),
+            'host.call_missing': ((), 0, 4), 'host.split_count': ((2, 2, 1), 1, 4),
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
             'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
@@ -302,6 +302,8 @@ def read_requirements(ordered):
             if isinstance(v, CsvText):
                 extra.add('CSVCSTR')
             if isinstance(v, Builtin):
+                if v.name in FRAME_SERVICES:
+                    extra.add(v.name)
                 wire = pure_wire(v)
                 if pure_signature(wire):
                     extra.add(wire)
@@ -480,8 +482,12 @@ def _frame_unit(unit, *, defaults=None):
         for number, key in enumerate(extent, 1):
             extent[key] = extent[key] or defaults.get(key)
             hosted[key] = ('frame.s.' + ('s' if key == 'LOCALS' else 'i'), number, (extent[key],))
+        needs_bank = {canonical_key(v.args[0].bank) for op in unit.ops for v in _private_terms(op.value)
+                      if (isinstance(v, Expr) and v.op in ('++', '--') or isinstance(v, Builtin)
+                          and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))
+                      and v.args and isinstance(v.args[0], Slot)} if declarations else set()
         for number, (key, (d, shape, text)) in enumerate(declarations.items(), 3):
-            if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,)):
+            if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,) or key in needs_bank):
                 hosted[key] = ('frame.' + ('d.' if d.dynamic else 's.') + ('s' if text else 'i'), number, shape)
     bound_names = declarations.keys() | hosted.keys()
 
@@ -602,6 +608,24 @@ def _frame_unit(unit, *, defaults=None):
 
     def query(v):
         head, *args = v.args
+        key = canonical_key(head.bank)
+        if key in hosted and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'):
+            cell = host_cell(key, head.indices)
+            number, size, axis = cell.indices
+            if (not 1 <= len(args) <= (3 if v.name == 'MATCH' else 4) or args[0] is None
+                    or is_text(head) != is_text(cell) or is_text(args[0]) != is_text(cell)
+                    or any(map(is_text, args[1:]))):
+                raise ValueError('SPEC_CONFLICT: frame search signature')
+            start, end, exact = (rewrite(args[i]) if i < len(args) and args[i] is not None else default
+                                 for i, default in enumerate((0, size, 0), 1))
+            if any(type(x) is int and not 0 <= x <= size for x in (start, end)):
+                raise ValueError('SPEC_CONFLICT: frame search bounds')
+            # E evaluates range, flag and head indices, then checks the range
+            # BEFORE evaluating the needle. Neither phase may be hoisted.
+            axis = axis.value if isinstance(axis, Index) else axis
+            checked = Builtin(cell.bank + '.range', (number, size, start, end, exact, axis))
+            action = {'MATCH': '.match', 'FINDELEMENT': '.find', 'FINDLASTELEMENT': '.last'}[v.name]
+            return Builtin(cell.bank + action, (number, size, checked, rewrite(args[0])))
         cells = vector(head.bank)
         if head.indices != (0,) or is_text(head) != is_text(cells[0]):
             raise ValueError('SPEC_CONFLICT: frame query head')
@@ -649,6 +673,14 @@ def _frame_unit(unit, *, defaults=None):
         return values[0]
 
     def rewrite(v):
+        if isinstance(v, Expr) and v.op in ('++', '--'):
+            cell, = v.args
+            key = canonical_key(cell.bank)
+            if (key not in hosted or key not in declarations or hosted[key][2] != (1,)
+                    or is_text(cell) or cell.indices != (0,) or not hosted[key][0].endswith('.i')):
+                raise ValueError('SPEC_CONFLICT: unbound postfix destination')
+            dest = host_cell(key, cell.indices)
+            return Builtin(dest.bank + ('.postinc' if v.op == '++' else '.postdec'), dest.indices)
         if defaults is not None and isinstance(v, RandomIndex):
             return Builtin('host.random', (rewrite(v.bound),))
         if isinstance(v, Builtin) and v.args:
@@ -928,9 +960,36 @@ def _suspending(programs):
 def _closed_unit(unit, targets, ordered):
     # A bound, absent, literal TRY with no argument evaluation falls through.
     # Keep a real control edge and its source even if this is the only statement.
-    ops = []
+    from .compiler import Op
+    from .terms import FormCall
+    ops, catches = [], []
     for op in unit.ops:
-        if op.kind in ('local-retry-point', 'local-retry-edge'):
+        jump = op.kind in ('try-catch-jump-form', 'try-catch-jump-form-args')
+        if jump or op.kind in ('try-catch-form', 'try-catch-form-args'):
+            catches.append(jump)
+        if ordered and (jump or op.kind == 'call-form-args' and op.routes):
+            if op.routes is None or unit.author:
+                raise ValueError('SPEC_CONFLICT: unlinked procedure form')
+            form, args = op.value if isinstance(op.value, FormCall) else (op.value, ())
+            # SELECT samples the full key before evaluating any actual. Only
+            # the selected arm calls a statically re-resolved, typed target.
+            ops.append(Op('select', Builtin('TOUPPER', (form,)), op.at, routes=op.routes))
+            for name, steps in op.routes:
+                if steps is None and jump:
+                    continue  # ConvertArg failed: same edge as a lookup miss
+                if steps is None or any(step not in ('default', 'drop', 'pass') for step in steps):
+                    raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
+                values = tuple(a for a, step in zip(args, steps) if step == 'pass') if jump else args
+                ops.append(Op('case', (Builtin('TOUPPER', (Literal(name),)),), op.at))
+                ops.append(Op('form-jump' if jump else 'call', Call(name, values), op.at))
+            if not jump:
+                ops.extend((Op('default', None, op.at), Op('host.call_missing', None, op.at),
+                            Op('end-select', None, op.at)))
+        elif ordered and op.kind == 'catch' and catches and catches[-1]:
+            ops.append(Op('default', None, op.at))
+        elif ordered and op.kind == 'end-catch' and catches and catches.pop():
+            ops.append(Op('end-select', None, op.at))
+        elif op.kind in ('local-retry-point', 'local-retry-edge'):
             ops.append(op._replace(kind=op.kind.replace('retry-', '')))
         elif (ordered and op.kind in ('trycall', 'tryjump') and type(op.value) is Call and not op.value.args
                 and op.value.name not in targets):
@@ -1799,20 +1858,22 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         try:
             resolved = {}
             for op in t.unit.ops:
-                for call in calls(op.value):
+                edges = calls(op.value)
+                if op.kind == 'select' and op.routes:
+                    # Even a failed conversion needs a unique, executable declaration.
+                    edges = (*edges, *(Call(n, ()) for n, steps in op.routes if steps is None))
+                for call in edges:
                     name = call.name.casefold()
                     if name not in names:
                         raise ValueError(f'SPEC_CONFLICT: missing static target {name}')
                     caller_scope = scope_by_block[t.block]
                     candidates = scoped.get((caller_scope, name), ())
                     if not candidates and scope_by_loc is not None:
-                        provider = shared_edges.get((caller_scope, name)) if isinstance(shared_edges, dict) else None
-                        if provider is not None:
-                            candidates = scoped.get((provider, name), ())
-                        if not candidates:
-                            public = scoped.get((('public', PUBLIC), name), ())
-                            if len(public) == 1:
-                                candidates = public
+                        candidates = scoped.get((('public', PUBLIC), name), ())
+                        if not candidates and isinstance(shared_edges, dict):
+                            provider = shared_edges.get((caller_scope, name))
+                            if provider is not None:
+                                candidates = scoped.get((provider, name), ())
                     elif not candidates and (names[name] == 1 or name in winners):
                         candidates = scoped.get((None, name), ())
                     if len(candidates) != 1 or name in EVENTS:
