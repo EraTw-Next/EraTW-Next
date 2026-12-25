@@ -251,6 +251,9 @@ for _life, _mode in (('s', 3), ('d', 2)):
         for _action in ('match', 'find', 'last'):
             FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), I64, _mode, 1)
         if _kind == I64:
+            if _life == 's':
+                for _action in ('preinc', 'predec'):
+                    FRAME_SERVICES[_bank + _action] = ((I64, I64, I64), I64, _mode, 2)
             for _action in ('postinc', 'postdec'):
                 FRAME_SERVICES[_bank + _action] = ((I64, I64, I64), I64, _mode, 2)
         for _action in ('set', 'seed'):
@@ -604,7 +607,7 @@ class _Body:
             return CoreExpr(7, self.host('pure', value.name, (), I64), (), I64)
         if isinstance(value, Builtin):
             if value.name in FRAME_SERVICES and value.name.endswith((
-                    '.postinc', '.postdec', '.range', '.match', '.find', '.last', '.offset')):
+                    '.postinc', '.postdec', '.preinc', '.predec', '.range', '.match', '.find', '.last', '.offset')):
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall

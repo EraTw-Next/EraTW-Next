@@ -471,6 +471,9 @@ class _Graph:
                               'PACK_CAPABILITY', 'matrix shape')
                     elif action in ('match', 'find', 'last'):
                         _need(raw[22] != 1, 'PACK_CAPABILITY', 'unchecked search range')
+                    elif action in ('preinc', 'predec'):
+                        _need(number == 1 and len(raw) >= 31 and raw[22] == 1
+                              and 0 <= unpack_from('<q', raw, 23)[0] < size, 'PACK_BOUNDS', 'prefix cell')
                     elif action in ('postinc', 'postdec'):
                         _need(number > 2 and size == 1 and len(raw) >= 31 and raw[22] == 1
                               and unpack_from('<q', raw, 23)[0] == 0, 'PACK_BOUNDS', 'postfix cell')

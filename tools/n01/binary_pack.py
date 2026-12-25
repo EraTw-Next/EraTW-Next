@@ -1268,6 +1268,13 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
             bank, number, shape = hosted[key]
             size = host_cell(key, (0,) * len(shape)).indices[1]
             return _FrameBorrow(number, size, shape[1] if len(shape) == 2 else 0, bank.endswith('.s'))
+        if isinstance(v, Expr) and v.op in ('preinc', 'predec') and v.args[0].bank == 'LOCAL':
+            cell, = v.args
+            if (unit.author or 'LOCAL' not in hosted or type(cell) is not Slot
+                    or len(cell.indices) != 1 or type(cell.indices[0]) is not int):
+                raise ValueError('SPEC_CONFLICT: unbound prefix destination')
+            dest = host_cell('LOCAL', cell.indices)
+            return Builtin(dest.bank + '.' + v.op, dest.indices)
         if isinstance(v, Expr) and v.op in ('++', '--'):
             cell, = v.args
             key = canonical_key(cell.bank)

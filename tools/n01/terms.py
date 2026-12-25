@@ -444,13 +444,29 @@ _FP_OPS = {'+': 'a', '-': 's', '*': 'm', '/': 'q', 'POWER': 'p',
            'ROUND': 'r', 'CEIL': 'c', 'FLOOR': 'f'}
 
 
-def _float_set(tree):
+def _float_set(tree, *, decimals=0):
     leaves = []
 
     def shape(term):
         if type(term) is Builtin and term.name == 'fp.d':
             leaves.append(term.args[0])
             return 'd'
+        if decimals:
+            # Only the decimal-connected arithmetic belongs to the double helper.
+            # Keep each integer subtree intact (division, lazy arms, calls and reads).
+            name = term.op if isinstance(term, Expr) else term.name if isinstance(term, Builtin) else None
+            if name in _FP_OPS:
+                start = len(leaves)
+                children = ''.join(map(shape, term.args))
+                if 'd' in children:
+                    if name in ('+', '-') and len(term.args) == 1:
+                        return children + ('n' if name == '-' else '')
+                    return children + _FP_OPS[name]
+                del leaves[start:]
+            if term is None or is_text(term):
+                raise Unsupported('float-operand')
+            leaves.append(term)
+            return 'i'
         if isinstance(term, (Expr, Builtin)):
             if isinstance(term, Expr) and term.op in ('+', '-') and len(term.args) == 1:
                 return shape(term.args[0]) + ('n' if term.op == '-' else '')
@@ -467,8 +483,8 @@ def _float_set(tree):
         leaves.append(term)
         return 'i'
 
-    wire = 'fp.' + shape(tree)
-    if not pure_signature(wire):
+    wire = ('ft.' if decimals else 'fp.') + shape(tree)
+    if (decimals and wire.count('d') != decimals) or not pure_signature(wire):
         raise Unsupported('float-expression')
     return Builtin(wire, tuple(leaves))
 
@@ -481,7 +497,7 @@ def pure_signature(wire):
     if (wire.startswith('getnum.') and wire[7:] in _GETNUM_BANKS or
             wire.startswith('keyword.') and wire[8:] in _KEYWORD_AXIS.keys() | LIVE_COLUMNS.keys()):
         return (2,), 1
-    if wire.startswith('fp.'):
+    if wire.startswith(('fp.', 'ft.')):
         if len(wire) > 67 or 'd' not in wire[3:]:
             return None
         params = []
@@ -656,6 +672,9 @@ QOL_COMMANDS = {
     'qol.wood.218': ('QOL_WOOD_GET_INTRO1', 's', 2, ('TOSTR(W_ID)',)),
     'qol.wood.231': ('QOL_WOOD_GET_INTRO2', 's', 2, ('TOSTR(W_ID)',)),
     'qol.wood.244': ('QOL_WOOD_GET_TRIBE', 's', 2, ('TOSTR(W_ID)',)),
+    'qol.wood.264': ('QOL_WOOD_LOAD', 's', 1, ('TOSTR(W_ID)',)),
+    **{f'qol.wood.{line}': ('QOL_WOOD_LOAD', 'i', 2 if line in (266, 271, 272, 273) else 1, ('reader',))
+       for line in (*range(265, 274), 275)},
     'qol.mushi.134': ('QOL_MUSHI_DATA_REGISTER', '', 1, ()),
     'qol.mushi.146': ('QOL_MUSHI_DATA_REGISTER', '', 1, ()),
     'qol.mushi.147': ('QOL_MUSHI_DATA_REGISTER', 's', 1, ('@"{NOW_VERSION}"',)),
@@ -875,7 +894,7 @@ def _match_cflag(args: tuple[Operand | None, ...], symbols: Symbols) -> bool:
             and 0 <= start < end <= 2147483647)
 
 
-def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Builtin:
+def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Operand:
     # FindElementMethod resolves an omitted end to the array length, not zero.
     kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
     ordered_search = (symbols.native and symbols.engine_ordered and symbols.game and symbols.headers_known
@@ -886,7 +905,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
     if ordered and symbols.game and name == 'TOINT' and kinds == 'i':
-        raise Invalid('builtin-arguments: TOINT requires string')
+        return args[0]
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
     if (ordered and symbols.game and name in ('MINARRAY', 'MAXARRAY', 'SUMARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
@@ -1007,9 +1026,9 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     elif name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
     elif name in ('GETCONFIG', 'GETCONFIGS'):
-        # Only the public layout metrics of the running host, never a computed key.
-        valid = (symbols.headers_known and kinds == 's' and type(args[0]) is Literal
-                 and args[0].text in _LAYOUT_KEYS[name])
+        # Ordered game calls use E's public ERB lookup, including its key/type errors.
+        valid = (symbols.headers_known and kinds == 's' and (ordered and symbols.game
+                 or type(args[0]) is Literal and args[0].text in _LAYOUT_KEYS[name]))
     elif name == 'CSVTALENT':
         # Old template-number form, plus the native direct ARG slot with a
         # fixed non-negative integer column. No unknown head or shadow.
@@ -1381,8 +1400,8 @@ def render(value: Operand | BorrowedIntVector | BorrowedTextVector | Format) -> 
     if len(value.args) == 1:
         if value.op in ('++', '--'):
             return render(value.args[0]) + value.op
-        if value.op == 'predec':
-            return '(--' + render(value.args[0]) + ')'
+        if value.op in ('preinc', 'predec'):
+            return ('(++' if value.op == 'preinc' else '(--') + render(value.args[0]) + ')'
         return f'({value.op}{render(value.args[0])})'
     left, right = value.args
     return f'({render(left)} {value.op} {render(right)})'
@@ -1489,7 +1508,7 @@ def stable_index(value) -> bool:
     if isinstance(value, Slot):
         return all(not isinstance(i, (Index, KeywordIndex)) or stable_index(i.value) for i in value.indices)
     if isinstance(value, (Expr, Builtin)):
-        if isinstance(value, Expr) and value.op in ('++', '--', 'predec'):
+        if isinstance(value, Expr) and value.op in ('++', '--', 'predec', 'preinc'):
             return False
         if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
@@ -1912,10 +1931,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             left = Expr('+', (left, part)) if i else part
         return left
 
-    has_decimal = False
+    decimals = 0
 
     def parse(minimum: int, *, choice: bool = True, radix: bool = False) -> Operand:
-        nonlocal pos, hex_point, has_decimal
+        nonlocal pos, hex_point, decimals
         token = tokens[pos]
         if not token or token == ')':
             raise Invalid('operand')
@@ -1926,6 +1945,14 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if tokens[pos] != ')':
                 raise Invalid('parentheses')
             pos += 1
+        elif token in ('++', '--') and ordered and symbols.game and canonical_key(tokens[pos]) == 'LOCAL':
+            if _index_shadowed('LOCAL', symbols):
+                raise Unsupported('prefix-destination')
+            child = parse(8)
+            if (type(child) is not Slot or child.bank != 'LOCAL' or len(child.indices) != 1
+                    or type(child.indices[0]) is not int):
+                raise Unsupported('prefix-destination')
+            left = Expr('preinc' if token == '++' else 'predec', (child,))
         elif token == '--' and ordered and symbols.game and append_args:
             # Only a fixed, actually bound by-value ARG may be mutated here.
             if canonical_key(tokens[pos]) != 'ARG' or _index_shadowed('ARG', symbols):
@@ -1973,7 +2000,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             literal = token + '.' + tokens[pos+1]
             if len(literal) > 64 or literal not in text or re.search(r'\d[ \t]+\.|\.[ \t]+\d', text):
                 raise Invalid('float-expression')
-            has_decimal = True
+            decimals += 1
             left = Builtin('fp.d', (Literal(literal),))
             pos += 2
         elif token.isascii() and token.isdigit():
@@ -2217,6 +2244,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if not pure and token.casefold() not in symbols.methods:
                     raise Unsupported('function')
                 pos += 1
+                decimal_start = decimals
                 actual = []
                 bare_first = False
                 bare_positions = set()
@@ -2329,6 +2357,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 args = (BareFirst(actual) if bare_first else BareActuals(actual, bare_positions)
                         if bare_positions else tuple(actual))
                 left = _builtin(builtin, args, symbols) if pure else method(token.casefold(), args)
+                if pure and builtin == 'TOINT' and decimals != decimal_start:
+                    left = _float_set(left, decimals=decimals - decimal_start)
+                    decimals = decimal_start
                 if pure and builtin == 'VARSIZE':
                     if args[1:] in ((), (0,)):
                         left = _varsize_const_length(args, symbols) or left
@@ -2434,7 +2465,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 or not _format_repeat_count(tree.args[1], repeat_parens)):
             raise Unsupported('format-mode')
         _check_unicode_char(chr(hex_point))
-    if has_decimal:
+    if decimals:
         if not float_set:
             raise Unsupported('float-expression')
         tree = _float_set(tree)

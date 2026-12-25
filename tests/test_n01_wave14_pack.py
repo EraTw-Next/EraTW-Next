@@ -2243,3 +2243,129 @@ class Stage11Wave3Tests(unittest.TestCase):
     def test_predecrement_does_not_invent_an_argument(self):
         unit, _ = self.source(b'LOCALS += (--ARG:1 > 0 ? "x" # "")')
         self.assertTrue(unit.issues)
+
+
+class Stage12Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+
+    def test_toint_keeps_text_method_and_integer_identity(self):
+        from tools.n01.terms import Builtin, Literal
+
+        unit, _ = self.source(b'LOCAL = TOINT("19")\nLOCAL:1 = TOINT(9007199254740993)')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value.value, Builtin('TOINT', (Literal('19'),)))
+        self.assertEqual(unit.ops[1].value.value, 9007199254740993)
+        _, grants, _ = self.compile_frame(unit)
+        self.assertEqual([(g.name, g.parameters) for g in grants if g.access == 'pure'], [('TOINT', (2,))])
+
+    def test_to_int_decimal_negative_product_has_one_truncation_boundary(self):
+        from tools.n01.terms import Builtin, Expr, Literal
+
+        unit, _ = self.source(b'LOCAL = TOINT(-19 * 1.1)')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value.value, Builtin('ft.idm', (Expr('-', (19,)), Literal('1.1'))))
+        _, grants, effects = self.compile_frame(unit)
+        helper, = [g for g in grants if g.access == 'pure']
+        self.assertEqual((helper.mode, helper.permission, helper.parameters, helper.result), (1, 4, (1, 2), 1))
+        tree, = [e.args[-1] for g, e in effects if g.name == 'frame.s.i.set']
+        self.assertEqual((tree.tag, tree.value, tree.args[1].value), (7, helper.id, '1.1'))
+
+    def test_decimal_reads_private_and_character_banks_in_guards_and_stores(self):
+        unit, _ = self.source('#DIM 変動値\n変動値 = TOINT(変動値 * 0.7)\n'
+                              'SIF BASE:0:0 < TOINT(MAXBASE:0:0 * 0.4)\n'
+                              '    DOWNBASE:0:0 = TOINT(POWER(0.95, ITEM:1) * DOWNBASE:0:0)'.encode())
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, _ = self.compile_frame(unit)
+        self.assertTrue({'ft.idm', 'ft.dipim', 'BASE', 'MAXBASE', 'DOWNBASE', 'write.DOWNBASE'} <= {g.name for g in grants})
+
+    def test_integer_division_is_captured_before_later_prefix(self):
+        unit, _ = self.source(b'RESULT = TOINT((LOCAL / 2) * 0.75 + (++LOCAL))')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        read, = [e for g, e in effects if g.name == 'frame.s.i.get']
+        inc, = [e for g, e in effects if g.name == 'frame.s.i.preinc']
+        div = program.node(read.next.node).value
+        self.assertEqual((div.args[0].tag, div.args[0].value, program.node(div.next.node).value), (6, 4, inc))
+        call = program.node(inc.next.node).value.args[0]
+        self.assertEqual((grants[call.value-1].name, tuple(a.value for a in call.args)),
+                         ('ft.idmia', (div.destination, '0.75', inc.destination)))
+
+    def test_decimal_cannot_cross_an_unrelated_integer_call(self):
+        unit, _ = self.source(b'LOCAL = TOINT(MAX(1.5, LOCAL) * 0.7)')
+        self.assertTrue(unit.issues)
+
+    def test_config_keeps_engine_key_and_return_types(self):
+        unit, _ = self.source(b'PRINTFORML {GETCONFIG("FPS")}\nLOCALS \'= GETCONFIGS(LOCALS:1)\n'
+                              b'LOCAL = GETCONFIG("unknown")')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, _ = self.compile_frame(unit)
+        self.assertEqual({g.name: (g.mode, g.parameters, g.result) for g in grants if g.name.startswith('GETCONFIG')},
+                         {'GETCONFIG': (1, (2,), 1), 'GETCONFIGS': (1, (2,), 2)})
+        self.assertEqual(unit.ops[-2].value.value.args[0].text, 'unknown')
+
+    def test_config_requires_text(self):
+        unit, _ = self.source(b'LOCAL = GETCONFIG(1)')
+        self.assertTrue(unit.issues)
+
+    def test_prefix_is_a_single_write_in_the_selected_arm(self):
+        unit, _ = self.source(b'SIF LOCAL && (++LOCAL:1) % 4 == 0\n    RESULT = --LOCAL:2')
+        self.assertFalse(unit.issues, unit.issues)
+        program, _, effects = self.compile_frame(unit)
+        read, = [e for g, e in effects if g.name == 'frame.s.i.get']
+        inc, = [e for g, e in effects if g.name == 'frame.s.i.preinc' and g.permission == 2]
+        dec, = [e for g, e in effects if g.name == 'frame.s.i.predec' and g.permission == 2]
+        branch = program.node(read.next.node).value
+        self.assertEqual(program.node(branch.arms[0][1].node).value, inc)
+        self.assertNotEqual(program.node(branch.otherwise.node).value, inc)
+        self.assertEqual((tuple(a.value for a in inc.args), dec.args[2].value), ((1, 200, 1), 2))
+
+    def test_prefix_cannot_mutate_global(self):
+        unit, _ = self.source(b'LOCAL = ++FLAG:1')
+        self.assertTrue(unit.issues)
+
+    def test_joined_text_vector_uses_resolved_header_constants(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set())
+        symbols.header('ERB/Headers/EQUIPNAME_TAGS.ERH', '#DIMS CONST EQUIPNAME_帽子 = "帽子"\n'.encode())
+        raw = '@SHOW_CLOTHES\n{\n#DIMS CONST 表示部位, 3 = "",\n EQUIPNAME_帽子, "靴"\n}\nRETURN\n'.encode()
+        unit, = lower(raw, author=False, aliases={}, symbols=symbols)
+        self.assertFalse(unit.issues, unit.issues)
+        vector, = unit.private
+        self.assertEqual((vector.at.line, vector.initial, vector.const), (2, ('', '帽子', '靴'), True))
+
+    def test_joined_text_vector_rejects_live_name(self):
+        unit, _ = self.source(b'{\n#DIMS CONST LABELS, 2 = "",\n LOCALS\n}')
+        self.assertTrue(unit.issues)
+
+    def test_pinned_wood_reader_uses_only_a_bound_key_and_cursor(self):
+        from pathlib import Path
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        root = Path('eraTW4.981-261127-SHISHASOSEI-ref')
+        path = 'ERB/魔改内容/qol/qol_wood.ERB'
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+        for header in ('ERB/魔改内容/qol/qol_db.ERH', 'ERB/コマンド関連/COMF/外出系/FISH.ERH'):
+            symbols.header(header, (root / header).read_bytes())
+        units = lower((root / path).read_bytes(), source_path=path, author=False, aliases={}, symbols=symbols)
+        unit, = [u for u in units if u.name == 'qol_wood_load']
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        calls = {int(g.name.rsplit('.', 1)[1]): (g, e) for g, e in effects if g.name.startswith('qol.wood.')}
+        self.assertEqual(set(calls), {*range(264, 274), 275})
+        self.assertEqual(grants[calls[264][1].args[0].value-1].name, 'TOSTR')
+        for row, (grant, _) in calls.items():
+            self.assertEqual((grant.mode, grant.parameters, grant.result),
+                             (4, (2,) if row == 264 else (1,), 2 if row in (266, 271, 272, 273) else 1))
+        self.assertEqual([op.kind for op in unit.ops if op.at.line in (265, 274, 275)], ['if', 'end', 'store'])
+        branch = program.node(calls[265][1].next.node).value
+        self.assertEqual(program.node(branch.arms[0][1].node).value, calls[266][1])
+        self.assertEqual(program.node(branch.otherwise.node).value, calls[275][1])
+
+    def test_copied_reader_is_not_a_grant(self):
+        unit, _ = self.source(b'LOCAL = SQL_P_EXECUTE_READER("QOL_DISH_DB", "SELECT name FROM QOL_WOOD_DB", "1")')
+        self.assertTrue(unit.issues)

@@ -1332,6 +1332,17 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         ["qol.wood.218"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 218, 10438, 10556, "data", "s", "", "SELECT intro1 FROM QOL_WOOD_DB WHERE wood_id = @0", "text"),
         ["qol.wood.231"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 231, 10919, 11037, "data", "s", "", "SELECT intro2 FROM QOL_WOOD_DB WHERE wood_id = @0", "text"),
         ["qol.wood.244"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 244, 11395, 11512, "data", "s", "", "SELECT tribe FROM QOL_WOOD_DB WHERE wood_id = @0", "text"),
+        ["qol.wood.264"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 264, 12303, 12475, "data", "s", "", "SELECT name, value_log, value_plank, effort, item_id, intro1, intro2, tribe FROM QOL_WOOD_DB WHERE wood_id = @0", "open", "wood264", -1),
+        ["qol.wood.265"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 265, 12477, 12503, "data", "i", "", "", "next", "wood264", -1),
+        ["qol.wood.266"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 266, 12505, 12562, "data", "i", "", "", "columnText", "wood264", 1),
+        ["qol.wood.267"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 267, 12564, 12628, "data", "i", "", "", "columnLong", "wood264", 2),
+        ["qol.wood.268"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 268, 12630, 12698, "data", "i", "", "", "columnLong", "wood264", 3),
+        ["qol.wood.269"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 269, 12700, 12758, "data", "i", "", "", "columnLong", "wood264", 4),
+        ["qol.wood.270"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 270, 12760, 12817, "data", "i", "", "", "columnLong", "wood264", 5),
+        ["qol.wood.271"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 271, 12819, 12880, "data", "i", "", "", "columnText", "wood264", 6),
+        ["qol.wood.272"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 272, 12882, 12943, "data", "i", "", "", "columnText", "wood264", 7),
+        ["qol.wood.273"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 273, 12945, 13004, "data", "i", "", "", "columnText", "wood264", 8),
+        ["qol.wood.275"] = new("ERB/魔改内容/qol/qol_wood.ERB", "0F5F267C10C48648CD3F44C9A1D7A9F5B4F7B18DA598E6324B89689C7D80282C", 275, 13013, 13036, "data", "i", "", "", "close", "wood264", -1),
         ["qol.mushi.134"] = new("ERB/魔改内容/qol/qol_mushi.ERB", "4943DF21C2EFB36C8C54F6B962C04EAA67AE113E59F3ED5984475DE323FECAF2", 134, 8071, 8126, "data", "", "", "BEGIN TRANSACTION"),
         ["qol.mushi.146"] = new("ERB/魔改内容/qol/qol_mushi.ERB", "4943DF21C2EFB36C8C54F6B962C04EAA67AE113E59F3ED5984475DE323FECAF2", 146, 8586, 8690, "data", "", "", "UPDATE QOL_MUSHI_DB SET has_dynamic = 1 WHERE mushi_id IN (3, 71)"),
         ["qol.mushi.147"] = new("ERB/魔改内容/qol/qol_mushi.ERB", "4943DF21C2EFB36C8C54F6B962C04EAA67AE113E59F3ED5984475DE323FECAF2", 147, 8692, 8823, "data", "s", "", "INSERT OR REPLACE INTO _meta (key, value) VALUES ('mushi_schema_version', @0)"),
@@ -1484,7 +1495,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         if (args is [2] && wire.StartsWith("getnum.", StringComparison.Ordinal))
             return wire[7..] is "TALENT" or "ABL" or "EXP" or "PALAM" or "MARK" or "BASE" or "EQUIP" or "TEQUIP"
                 or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or "ITEM" ? (byte)1 : (byte)0;
-        if (wire.StartsWith("fp.", StringComparison.Ordinal))
+        if (wire.StartsWith("fp.", StringComparison.Ordinal) || wire.StartsWith("ft.", StringComparison.Ordinal))
         {
             if (wire.Length > 67 || !wire.AsSpan(3).Contains('d')) return 0;
             int depth = 0, leaf = 0;
@@ -1703,6 +1714,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 return b.Permission == 1 && sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1, 1];
             if (parts[3] is "match" or "find" or "last")
                 return b.Permission == 1 && sig.Result == 1 && sig.Parameters is [1, 1, 1, var needle] && needle == kind;
+            if (parts[3] is "preinc" or "predec")
+                return b.Mode == 3 && kind == 1 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 1];
             if (parts[3] is "postinc" or "postdec")
                 return kind == 1 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 1];
             if (parts[3] == "html") return kind == 2 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 2];

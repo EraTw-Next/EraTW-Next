@@ -184,16 +184,19 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 case "get":
                     var cell = cells[index];
                     return new(0, cell.Kind != 0 ? cell : kind == 2 ? Value.String("") : Value.I64(0), "OK");
+                case "preinc":
+                case "predec":
                 case "postinc":
                 case "postdec":
-                    if (id <= 2 || kind != 1 || size != 1 || index != 0 || args.Length != 3) return denied;
-                    // PlusValue saturates first. OperatorMethod then undoes one step
-                    // on the returned value, including at the two integer extrema.
-                    long old = cells[0].Scalar;
-                    long delta = action == "postinc" ? 1L : -1L;
+                    bool prefix = action is "preinc" or "predec";
+                    if (kind != 1 || args.Length != 3 || grant.Permission != 2 ||
+                        (prefix ? id != 1 || grant.Mode != 3 : id <= 2 || size != 1 || index != 0)) return denied;
+                    // PlusValue saturates first. Only postfix undoes one step on the result.
+                    long old = cells[index].Scalar;
+                    long delta = action is "postinc" or "preinc" ? 1L : -1L;
                     long updated = old == (delta > 0 ? long.MaxValue : long.MinValue) ? old : old + delta;
-                    cells[0] = Value.I64(updated);
-                    return new(0, Value.I64(updated - delta), "OK");
+                    cells[index] = Value.I64(updated);
+                    return new(0, Value.I64(prefix ? updated : updated - delta), "OK");
                 case "seed":
                     if (cells[index].Kind == 0) cells[index] = args[3];
                     break;

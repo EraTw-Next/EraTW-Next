@@ -669,15 +669,45 @@ internal sealed partial class ErbLoader
             }
             if (wire == "debug.enabled")
                 return new(0, EraTW.Next.KojoCore.Value.I64(Program.DebugMode ? 1 : 0), "OK");
-            if (name == "GETCONFIG" && args[0].Text is not ("ウィンドウ幅" or "フォントサイズ" or "一行の高さ" or
-                    "PRINTCを並べる数" or "PRINTCの文字数" or "WINDOW WIDTH" or "FONT SIZE" or "LINE HEIGHT" or
-                    "ITEMS PER LINE FOR PRINTC" or "NUMBER OF ITEM CHARACTERS FOR PRINTC") ||
-                name == "GETCONFIGS" && args[0].Text is not ("フォント名" or "描画インターフェース" or "FONT NAME" or "DRAWING INTERFACE"))
-                return new(1, default, "CAPABILITY_DENIED");
+            // GETCONFIG(S) goes through the active dialect below. E checks ERB visibility and type.
             // UNICODE prints a diagnostic for control characters; never let an
             // expression write to the console, even for a computed code point.
             if (name == "UNICODE" && args[0].Scalar is (< 31 and not (10 or 13)) or (>= 127 and <= 159))
                 return new(2, default, "HOST_FAULT");
+            static bool DecimalLeaf(string raw, out double value)
+            {
+                value = 0;
+                return raw is { Length: >= 3 and <= 64 } && raw.IndexOf('.') > 0 && raw[^1] != '.' &&
+                    !raw.Any(c => c != '.' && !char.IsAsciiDigit(c)) &&
+                    double.TryParse(raw, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+            }
+            if (name == "ft")
+            {
+                // PureResult has proved the stack and leaf kinds. Only TOINT truncates;
+                // intermediate values never become v1 values or re-evaluate a source operand.
+                Span<double> stack = stackalloc double[args.Length];
+                int depth = 0, leaf = 0;
+                foreach (char op in wire.AsSpan(3))
+                {
+                    if (op == 'i') { stack[depth++] = args[leaf++].Scalar; continue; }
+                    if (op == 'd')
+                    {
+                        if (!DecimalLeaf(args[leaf++].Text, out stack[depth++])) return new(1, default, "CAPABILITY_DENIED");
+                        continue;
+                    }
+                    double right = stack[--depth];
+                    if (op is 'n' or 'c' or 'f' or 'r')
+                    {
+                        stack[depth++] = op switch { 'n' => -right, 'c' => Math.Ceiling(right),
+                            'f' => Math.Floor(right), _ => Math.Round(right, MidpointRounding.AwayFromZero) };
+                        continue;
+                    }
+                    double left = stack[depth - 1];
+                    stack[depth - 1] = op switch { 'a' => left + right, 's' => left - right,
+                        'm' => left * right, 'q' => left / right, _ => Math.Pow(left, right) };
+                }
+                return new(0, EraTW.Next.KojoCore.Value.I64(unchecked((long)stack[0])), "OK");
+            }
             var terms = new IOperandTerm[args.Length];
             for (int i = 0; i < args.Length; i++)
                 terms[i] = args[i].Kind == 2 ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
@@ -694,10 +724,7 @@ internal sealed partial class ErbLoader
                         if (op == 'i') { stack.Push(terms[leaf++]); continue; }
                         if (op == 'd')
                         {
-                            string raw = args[leaf++].Text;
-                            if (raw is not { Length: >= 3 and <= 64 } || raw.IndexOf('.') <= 0 || raw[^1] == '.' ||
-                                raw.Any(c => c != '.' && !char.IsAsciiDigit(c)) ||
-                                !double.TryParse(raw, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double d))
+                            if (!DecimalLeaf(args[leaf++].Text, out double d))
                                 return new(1, default, "CAPABILITY_DENIED");
                             stack.Push(new SingleTerm(d));
                             continue;

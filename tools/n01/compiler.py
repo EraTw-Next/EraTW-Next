@@ -4387,6 +4387,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             key = match[0]
             if _index_shadowed(key, symbols):
                 raise Unsupported('qol-shadow')
+            if owner == 'QOL_WOOD_LOAD' and key in ('SQL_READER_GET_STRING', 'SQL_READER_GET_LONG'):
+                # The source uses the table ordinals (1..8), not a renumbered
+                # projection. Keep E's conversion and out-of-range behavior.
+                column = arguments(line[line.index('('):])[1]
+                if (symbols.constant(column) != row - 265 or canonical_key(column) in symbols.macro_names):
+                    raise Unsupported('qol-column')
             if fields is None:
                 fields = arguments(',' + line.split(None, 1)[1])[2:]
             values = tuple(call_value(resolve_conditional_renames(x, symbols) if '[[' in x else x, symbols)
@@ -4402,9 +4408,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if len(items) != 3 or not line.startswith('CALL CARD_PARSE_VALS('):
                     raise Unsupported('qol-column')
                 return Op('call', Call('card_parse_vals', (value, *(call_value(x, symbols) for x in items[1:]))), at)
-            if head == 'WHILE':
-                blocks.append(Block('while', at))
-                return Op('while', value, at)
+            if head in ('WHILE', 'IF'):
+                blocks.append(Block(head.lower(), at))
+                return Op(head.lower(), value, at)
             if head == 'RETURNF':
                 if not method or result != 1 or returns == 'str':
                     raise Unsupported('qol-return')
@@ -4600,8 +4606,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     # Only one trailing separator; arguments() still rejects any hole.
                     initial = initial.rstrip(' \t').removesuffix(',')
                 values = arguments(',' + initial) if sep else ()
-                if not all(QUOTED.fullmatch(item) for item in values):
-                    raise Unsupported('private-text-initial')
+                strings = []
+                for item in values:
+                    if QUOTED.fullmatch(item):
+                        strings.append(item[1:-1])
+                    elif (const and symbols.game and not author and NAME.fullmatch(item)
+                          and symbols.macro_names is not None and canonical_key(item) not in symbols.macro_names
+                          and (literal := symbols.text_constant(item)) is not None):
+                        strings.append(literal)
+                    else:
+                        raise Unsupported('private-text-initial')
                 size = int(dim[3]) if dim[3] else max(1, len(values))
                 if not len(values) <= size <= 65536 or (const and (dynamic or len(values) != size)):
                     raise Invalid('private-text-size')
@@ -4609,7 +4623,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     symbols.const_text.add(dim[2])
                 symbols.private_text[bank] = dim[2]
                 symbols.private[bank] = size
-                private.append(PrivateText(dim[2], size, dynamic, at, tuple(v[1:-1] for v in values), const))
+                private.append(PrivateText(dim[2], size, dynamic, at, tuple(strings), const))
                 return
             spelling = bank_name(dim[2], pending, ordered=symbols.engine_ordered)
             if (symbols.native and second is None and not const
@@ -6996,6 +7010,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         rhs = '\n'.join((joined[0].lstrip(' \t')[decl.end():], *joined[1:])).strip(' \t\n')
                         text_vector = decl[0].upper().startswith('#DIMS')
                         atom = QUOTED.pattern if text_vector else r'(?:0[xX][0-9a-fA-F]{1,16}|-?\w+)'
+                        if (symbols.game and not author and re.match(r'(?ai:#DIMS[ \t]+CONST[ \t])', decl[0])):
+                            # statement() must still prove every name is a scalar text CONST.
+                            atom = f'(?:{atom}|{NAME.pattern})'
                         vector = bool(re.fullmatch(atom + r'(?:[ \t\n]*,[ \t\n]*' + atom + r')*[ \t\n]*,?', rhs))
                         if vector and not text_vector:
                             vector = all(_static_integer(v.strip(), symbols) is not None
