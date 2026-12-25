@@ -700,7 +700,22 @@ class _Body:
                 # changed by a nested by-value call. Never assume that for host reads.
                 local_axes = (dest.bank in ('CUP', 'CDOWN', 'A', 'I')
                               and all(axis.tag in (1, 5) for axis in axes))
-                _check(capture and (once or local_axes or stable_index(dest) and _read_only_rhs(rhs)),
+                # E may resolve an ordinary binary update twice. A linked
+                # integer projection of a fixed frame cell is repeatable across
+                # a read-only RHS; purity alone does not exclude live queries.
+                projection = False
+                if (dest.bank.startswith('erh.') and len(axes) == 1 and axes[0].tag == 8
+                        and isinstance(dest.indices[0], Index) and type(dest.indices[0].value) is Method
+                        and len(axes[0].args) == 1 and isinstance(axes[0].args[0], _FrameRead)
+                        and all(a.tag == 1 for a in axes[0].args[0].args)):
+                    target = self.targets[dest.indices[0].value.name.casefold()]
+                    ops = target.unit.ops
+                    if target.parameters == (I64,) and len(ops) == 1 and ops[0].kind == 'return-method':
+                        expr = ops[0].value
+                        projection = (isinstance(expr, Expr) and expr.op == '/' and len(expr.args) == 2
+                                      and expr.args[0] == target.unit.params[0].dest
+                                      and type(expr.args[1]) is int and expr.args[1] > 0)
+                _check(capture and (once or local_axes or (stable_index(dest) or projection) and _read_only_rhs(rhs)),
                        'unproven compound write axes')
                 axes = tuple(a if type(i) is int else capture(a) for i, a in zip(dest.indices, axes))
             old = (self.frame_read(dest.bank, axes, kind) if dest.bank.startswith('frame.') else

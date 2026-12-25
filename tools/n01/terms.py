@@ -854,6 +854,14 @@ _LAYOUT_KEYS = {
 }
 
 
+def _map_number(value: Operand) -> bool:
+    # Ordered MAP_GET is not a stable index. Keep the native call in the
+    # operand tree, with a literal table and an effect-free key only.
+    return (isinstance(value, Builtin) and value.name == 'TOINT' and len(value.args) == 1
+            and isinstance(read := value.args[0], Builtin) and read.name == 'map.MAP_GET.ss'
+            and type(read.args[0]) is Literal and stable_index(read.args[1]))
+
+
 def _talent_lookup(value: Operand, symbols: Symbols) -> bool:
     if not isinstance(value, GetNum) or value.bank != 'TALENT' or not symbols.headers_known:
         return False
@@ -1117,7 +1125,8 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
         # In a linked game CsvDataMethod takes the live template number
         # (e.g. NO:ARG), not a character reference or a preloaded CSV value.
         by_value = (ordered and symbols.game and kinds == 'ii' and not _index_shadowed(name, symbols)
-                    and all(map(stable_index, args)))
+                    and stable_index(args[0]) and (stable_index(args[1]) or not symbols.author_source
+                    and (_talent_lookup(args[1], symbols) or _map_number(args[1]))))
         valid = legacy or direct_arg or live_column or private_template or by_value
     elif name == 'VARSIZE':
         if ordered and symbols.game and kinds in ('s', 'si') and (type(args[0]) is not Literal or
@@ -2410,8 +2419,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         # A single trailing separator is not another omitted value.
                         # A final omitted slot also terminates the outer CALLF list;
                         # keep its None for the linker's arity and default checks.
-                        if (ordered and symbols.game and pure and tokens[pos] == ')'
-                                and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')):
+                        if (ordered and symbols.game and tokens[pos] == ')' and
+                                (user_method and not symbols.author_source or
+                                 pure and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))):
                             break
                         if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH' or ordered and builtin in _PURE_SHAPES)
                                 and (actual[-1] is not None or (callf and not pure and pos == len(tokens) - 2))):

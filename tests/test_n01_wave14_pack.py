@@ -2827,3 +2827,97 @@ class Stage13Wave2Tests(unittest.TestCase):
     def test_can_skip_is_not_silently_dropped(self):
         unit, _ = self.source(b'TINPUTSNF 2000, "UPDATE", 0, "", 1, 1')
         self.assertTrue(unit.issues)
+
+
+class Stage13Wave3Tests(unittest.TestCase):
+    units = Stage13Wave2Tests.units
+
+    def test_format_hole_uses_both_declared_defaults(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.symbols import PackageNames, Symbols
+        from tools.n01.terms import Expr, Literal, TextMethod, calls
+
+        names = frozenset({'randlips_cn'})
+        units = self.units('@SayLine\nPRINTFORML 「%RANDLIPS_CN(,)%…!」\nRETURN 0\n'
+                           '@RANDLIPS_CN(ARG = -1, ARGS)\n#FUNCTIONS\nRETURNF ARGS\n',
+                           methods=names, text_methods=names)
+        self.assertFalse([u.issues for u in units if u.issues])
+        method, = calls(units[0].ops[0].value)
+        self.assertEqual(method, TextMethod('randlips_cn', (None,)))
+        package = PackageNames(labels=Counter(u.name for u in units), strings=set(names))
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                          methods=names, text_methods=names)
+        linked = bind({'game': units}, package=package, writer_symbols=symbols, engine_order=('game',))['game']
+        self.assertFalse(linked[0].issues, linked[0].issues)
+        self.assertEqual(list(calls(linked[0].ops[0].value)),
+                         [TextMethod('randlips_cn', (Expr('-', (1,)), Literal('')))])
+
+    def test_nested_trailing_hole_keeps_earlier_argument(self):
+        from tools.n01.terms import Method, Slot
+        unit, = self.units('@QueryRow\nRETURN 2 + RowNo(ARG,,)\n', methods=frozenset({'rowno'}))
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value.args[1], Method('rowno', (Slot('ARG', (0,)), None)))
+
+    def test_debug_clear_keeps_runtime_guard(self):
+        from tools.n01.terms import Builtin
+        unit, = self.units('@DisplayLine\n;#;CLEARLINE 1 ;注释行\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual([(op.kind, op.value) for op in unit.ops[:3]],
+                         [('if', Builtin('debug.enabled', ())), ('clear-lines', 1), ('end', None)])
+
+    def test_projection_is_still_a_method_in_compound_axis(self):
+        from tools.n01.symbols import Shared
+        from tools.n01.terms import Index, Method, Slot, Store
+        bank = Shared('GMF_MAP_SWEEP_VALUE', 'int', 20, True, 0, 1)
+        unit, = self.units('@SweepRoom\n#DIM SWEEPID\n#DIM SWEEP_YOGORE\n'
+                           'GMF_MAP_SWEEP_VALUE:(GET_MAPID(SWEEPID)) += SWEEP_YOGORE\nRETURN 0\n',
+                           shared={bank.name: bank}, reserved={bank.name}, methods=frozenset({'get_mapid'}))
+        self.assertFalse(unit.issues, unit.issues)
+        axis = Index(Method('get_mapid', (Slot('SWEEPID', (0,)),)))
+        self.assertEqual(unit.ops[0].value, Store(Slot(bank.name, (axis,)), Slot('SWEEP_YOGORE', (0,)), '+='))
+
+    def test_live_csv_column_and_distinct_map_operands(self):
+        from tools.n01.terms import Builtin, GetNum, Index, Literal, Slot, stable_index
+        column = 'TOINT(MAP_GET("TALENT_RACE_MAP", TOSTR(LOCAL:1)))'
+        unit, = self.units('@RefreshRow\n#DIM C_ID\nLOCAL = CSVTALENT(NO:C_ID, GETNUM(TALENT, "性別"))\n'
+                           f'TALENT:C_ID:({column}) = CSVTALENT(NO:C_ID, {column})\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        actor = Index(Slot('C_ID', (0,)))
+        self.assertEqual(unit.ops[0].value.value, Builtin('CSVTALENT', (Slot('NO', (actor,)),
+                                                                    GetNum('TALENT', Literal('性別')))))
+        write = unit.ops[1].value
+        lookup = write.dest.indices[1].value
+        self.assertEqual(lookup.args[0].name, 'map.MAP_GET.ss')
+        self.assertFalse(stable_index(lookup))
+        self.assertEqual(write.value.args[1], lookup)
+        self.assertIsNot(write.value.args[1], lookup)
+
+    def test_map_lookup_not_a_repeatable_update(self):
+        unit, = self.units('@ChangeRow\nTALENT:ARG:(TOINT(MAP_GET("K", "V"))) += 1\nRETURN 0\n')
+        self.assertIn('unstable-index', {i.code for i in unit.issues})
+
+    def test_character_column_uses_header_constant(self):
+        from tools.n01.symbols import Definition
+        from tools.n01.terms import GetNum, Literal, Slot
+        unit, = self.units('@ResetRows\nCVARSET TALENT, GETNUM(TALENT, "TYPE"), MODE_VALUE\nRETURN 0\n',
+                           constants={'MODE_VALUE': Definition('rules.ERH', 1, 3)})
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0][:2], ('character-column', (Slot('TALENT', ('TARGET', 0)),
+                                                              GetNum('TALENT', Literal('TYPE')), 3)))
+
+    def test_variable_not_a_character_column_constant(self):
+        unit, = self.units('@ResetRows\n#DIM MODE_VALUE\nCVARSET TALENT, GETNUM(TALENT, "TYPE"), MODE_VALUE\nRETURN 0\n')
+        self.assertIn('character-column', {i.code for i in unit.issues})
+
+    def test_dynamic_fill_head_and_implicit_character_text_row(self):
+        from tools.n01.compiler import RowFill
+        from tools.n01.symbols import Shared
+        from tools.n01.terms import Index, Literal, SharedTextSlot, Slot
+        bank = Shared('CUSTOM_JOB_DESC', 'str', 5, False, 0, 1, chara=True)
+        unit, = self.units('@ResetFields\n#DIM DYNAMIC SEMEN_POISON_PLUS, 20\nVARSET SEMEN_POISON_PLUS:LOCAL\n'
+                           'VARSET CUSTOM_JOB_DESC\nRETURN 0\n', shared={bank.name: bank}, reserved={bank.name})
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual([o.value for o in unit.ops if o.kind == 'fill-row'], [
+            RowFill(Slot('SEMEN_POISON_PLUS', (Index(Slot('LOCAL', (0,))),)), 0, None, None),
+            RowFill(SharedTextSlot(bank.name, (Index(Slot('TARGET', (0,))), 0)), Literal(''), None, None)])

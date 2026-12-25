@@ -1636,8 +1636,18 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
             if isinstance(name, str) and canonical_key(name) in frame_names:
                 bounded = isinstance(v, RowFill) and (v.start is not None or v.end is not None)
                 cells = vector(name)
-                if isinstance(v, RowFill) and (v.dest.indices != (0,) or is_text(v.dest) != is_text(cells[0])):
-                    raise ValueError('SPEC_CONFLICT: frame fill head')
+                if isinstance(v, RowFill):
+                    if is_text(v.dest) != is_text(cells[0]):
+                        raise ValueError('SPEC_CONFLICT: frame fill head')
+                    if v.dest.indices != (0,):
+                        key = canonical_key(name)
+                        if (unit.author or bounded or key not in declarations or key not in hosted
+                                or hosted[key][0] != 'frame.d.i' or key in ref_positions
+                                or v.dest.indices != (Index(Slot('LOCAL', (0,))),)):
+                            raise ValueError('SPEC_CONFLICT: frame fill head')
+                        # E binds the live head first. An unbounded non-character
+                        # VARSET still fills [0, length), not [head, length).
+                        save(rewrite(v.dest.indices[0].value))
                 if bounded:
                     if type(v.start) is not int or type(v.end) is not int or not 0 <= v.start < v.end <= len(cells):
                         raise ValueError('SPEC_CONFLICT: frame fill bounds')

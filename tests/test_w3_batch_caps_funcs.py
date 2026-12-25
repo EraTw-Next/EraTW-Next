@@ -186,3 +186,51 @@ def test_Stage13Wave2_readonly_abi_and_no_world_grants():
     for name in ('CHKDATA', 'ADDVOIDCHARA', 'COPYCHARA'):
         with pytest.raises(ValueError, match='PACK_CAPABILITY'):
             native_policy([name])
+
+
+def test_Stage13Wave3_compound_address_uses_one_linked_projection():
+    from dataclasses import replace
+    from tools.n01.binary_pack import _frame_unit, read_requirements
+    from tools.n01.compiler import Private
+    from tools.n01.kojo_core import lower_units
+
+    at = Span(88, 0, 8)
+    arg = t.Slot('ARG', (0,))
+    method = Unit('get_mapid', at, (Op('return-method', t.Expr('/', (arg, 100)), at),), (),
+                  params=(t.Parameter(arg, 0),), method=at, returns='int')
+    axis = t.Index(t.Method(method.name, (t.Slot('SWEEPID', (0,)),)))
+    update = t.Store(t.Slot('GMF_MAP_SWEEP_VALUE', (axis,)), t.Slot('SWEEP_YOGORE', (0,)), '+=')
+    caller = Unit('com410', at, (Op('store', update, at), Op('return', 0, at)), (),
+                  private=tuple(Private(n, 1, False, at) for n in ('SWEEPID', 'SWEEP_YOGORE')))
+    caller = _frame_unit(caller, defaults={'LOCAL': 1, 'LOCALS': 1})
+    grants = read_requirements([(1, caller), (2, method)])
+    program, _ = lower_units((caller, method), bindings=grants)
+    effects = [n.value for n in program.nodes if n.tag == 5]
+    projection, = [e for e in effects if not e.capability and e.args[0].tag == 8]
+    old, = [e.args[0] for e in effects if not e.capability and e.args[0].tag == 4]
+    write, = [e for e in effects if e.capability and grants[e.capability-1].name == 'write.erh.GMF_MAP_SWEEP_VALUE']
+    assert grants[old.value-1].name == 'erh.GMF_MAP_SWEEP_VALUE'
+    assert old.args == write.args[:1] and (old.args[0].tag, old.args[0].value) == (5, projection.destination)
+    live = replace(method, ops=(Op('return-method', t.Slot('FLAG', (0,)), at),))
+    with pytest.raises(CoreLoweringError, match='unproven compound write axes'):
+        lower_units((caller, live), bindings=read_requirements([(1, caller), (2, live)]))
+
+
+def test_Stage13Wave3_varset_reads_live_head_before_whole_dynamic_fill():
+    from tools.n01.binary_pack import _frame_unit, read_requirements
+    from tools.n01.compiler import Private, RowFill
+
+    at = Span(112, 0, 8)
+    dest = t.Slot('SEMEN_POISON_PLUS', (t.Index(t.Slot('LOCAL', (0,))),))
+    unit = Unit('eventend', at, (Op('fill-row', RowFill(dest, 0, None, None), at), Op('return', 0, at)), (),
+                private=(Private(dest.bank, 12, True, at),))
+    unit = _frame_unit(unit, defaults={'LOCAL': 3, 'LOCALS': 1})
+    grants = read_requirements([(1, unit)])
+    nodes = lower_unit(unit, bindings=grants).nodes
+    read = nodes[0].value
+    assert grants[read.capability-1].name == 'frame.s.i.get' and tuple(a.value for a in read.args) == (1, 3, 0)
+    saved = nodes[read.next.node-1].value
+    assert not saved.capability and saved.args[0].value == read.destination
+    fill = nodes[saved.next.node-1].value
+    assert grants[fill.capability-1].name == 'frame.d.i.fill'
+    assert tuple(a.value for a in fill.args) == (3, 12, 0, 12, 0)

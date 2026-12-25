@@ -2337,6 +2337,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif (op.kind == 'character-update' and op.value.operator == '|='
                               and op.value.dest.bank != 'STAIN' and (dest, index) in ref_targets):
                             fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
+                        elif (engine_order and writer_symbols and writer_symbols.game and not unit.author
+                              and (dest, index) in ref_targets and isinstance(call, Method)
+                              and op.kind == 'store' and op.value.operator in ('+=', '-=')
+                              and len(op.value.dest.indices) == 1 and isinstance(op.value.dest.indices[0], Index)
+                              and op.value.dest.indices[0].value is call and len(call.args) == 1
+                              and type(call.args[0]) is Slot and any(type(d) is Private and d.size == 1
+                                  and d.name.upper() == call.args[0].bank.upper() for d in unit.private)):
+                            # The scalar projection in a compound axis must never acquire a loan.
+                            fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                         elif (dest, index) in ordered_refs:
                             try:
                                 try_writer = static_try and op.kind != 'tryjump' and not target.method

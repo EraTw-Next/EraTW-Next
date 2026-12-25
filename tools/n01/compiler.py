@@ -29,7 +29,7 @@ from .symbols import BUILTINS, DT_METHODS, MAP_METHODS, FALLEN_DEFAULTS, HOST_FU
 from .terms import (AUDIO_EFFECTS, audio_operand, ARRAYS, CHAR_ARRAYS, GRAPHICS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Draw, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareActuals, PostIncrementIndex, BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
-                    TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
+                    TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _map_number, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
                     TEXT_BANKS, TOKEN, TextStore, Unsupported, stable_index, tcvar_text_destination,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal, ordered_bound,
                     has_unresolved_rename, interpolation_end, is_text, method_dispatch, parameters, render, resolve_conditional_renames, slot, strip_comment)
@@ -2206,6 +2206,24 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
             raise Invalid('ref-write')
     for position, index in enumerate(target.indices):
         if isinstance(index, (Index, KeywordIndex)) and not stable_index(index.value):
+            if (symbols.native and symbols.game and symbols.engine_ordered and not symbols.author_source
+                    and not string and type(index) is Index and symbols.headers_known):
+                # SET evaluates the RHS first. Preserve a separate native MAP
+                # lookup for the column, never merge it with the CSV argument.
+                if (update == '=' and target.bank == 'TALENT' and position == 1
+                        and not _index_shadowed('TALENT', symbols) and _map_number(index.value)
+                        and stable_index(Slot(target.bank, target.indices[:1]))):
+                    continue
+                # A declared private scalar is passed by value, not a borrowed
+                # vector. Keep the method in Store for ordered linking/lowering.
+                axis = index.value
+                decl = symbols.shared_decl(target.bank)
+                if (update in ('+=', '-=') and decl and decl.kind == 'int' and not decl.chara
+                        and decl.second is None and decl.third is None and len(target.indices) == 1
+                        and decl.const_values is None and type(axis) is Method and axis.name in symbols.methods
+                        and len(axis.args) == 1 and type(arg := axis.args[0]) is Slot and not is_text(arg)
+                        and arg.indices == (0,) and symbols.private.get(canonical_key(arg.bank)) == 1):
+                    continue
             # Keep the established EXP update separate from single-evaluation SET.
             if not (symbols.native and (
                     update in ('+=', '-=') and target.bank == 'EXP'
@@ -3518,7 +3536,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
     # Scope is file-local during compilation, and cleared at every header.
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
-                      private_parameters=(), local_sizes={}) if symbols is not None else Symbols()
+                      private_parameters=(), local_sizes={}, author_source=author) if symbols is not None else Symbols()
     title_source = (symbols.game and symbols.game_title and not author and not aliases
                     and symbols.native and symbols.engine_ordered and sha256(raw).hexdigest() == TITLE_DIGEST)
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
@@ -5867,7 +5885,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                for v in (column, value)):
                         raise Unsupported('character-column')
                 elif shared or not lookup or type(value) is not int or not 0 <= value <= 255 or (
-                        len(fields) >= 3 and not NUMBER.fullmatch(fields[2])):
+                        len(fields) >= 3 and not NUMBER.fullmatch(fields[2]) and not (
+                            symbols.game and symbols.engine_ordered and not author and bank == 'TALENT'
+                            and len(fields) == 3 and symbols.constant(fields[2]) == value
+                            and not symbols.has_shared(fields[2]) and canonical_key(fields[2]) not in symbols.macro_names
+                            and fields[2].casefold() not in symbols.methods)):
                     raise Unsupported('character-column')
                 bounds = tuple(_static_integer(part, symbols) for part in fields[3:])
                 if any(value is None or not 0 <= value <= 2147483647 for value in bounds):
@@ -6495,6 +6517,28 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if is_text(value) != (matrix_decl.kind == 'str'):
                 raise Invalid('fill-type')
             op = Op('fill', Fill(matrix_decl.name, value), at)
+        elif (symbols.native and not author and key == 'VARSET' and symbols.game and symbols.engine_ordered
+              and (vector := re.fullmatch(r'(\w+):(?ai:LOCAL)', arg))
+              and any(type(d) is Private and d.dynamic and not d.const and d.size > 0
+                      and canonical_key(d.name) == canonical_key(vector[1]) for d in private)):
+            # GetFixedVariableTerm reads LOCAL before a whole-vector fill.
+            # It is neither the start nor a single-cell destination.
+            head = _write_slot(arg, symbols)
+            if (_index_shadowed('LOCAL', symbols) or _index_shadowed(key, symbols)
+                    or symbols.has_shared(head.bank) or head.indices != (Index(Slot('LOCAL', (0,))),)):
+                raise Unsupported('fill-target')
+            op = Op('fill-row', RowFill(head, 0, None, None), at)
+        elif (symbols.native and not author and key == 'VARSET' and symbols.game and symbols.engine_ordered
+              and (text_row := symbols.shared_decl(arg)) and text_row.chara and text_row.kind == 'str'):
+            # VariableParser:104-119 supplies TARGET,0 for a bare 1D character
+            # array. Keep TARGET live and clear that character alone.
+            if (text_row.second is not None or text_row.third is not None or text_row.size <= 0
+                    or text_row.const_strings is not None or symbols.system_no_target is not False
+                    or _index_shadowed('TARGET', symbols) or _index_shadowed(key, symbols)
+                    or canonical_key(arg) in symbols.private or canonical_key(arg) in symbols.macro_names
+                    or arg.casefold() in symbols.methods):
+                raise Unsupported('array-row')
+            op = Op('fill-row', RowFill(_row_head(arg + ':0', symbols), Literal(''), None, None), at)
         elif (symbols.native and not author and key == 'VARSET' and symbols.game and symbols.engine_ordered
               and (row := _row_head(arg.partition(',')[0].strip(), symbols)) is not None):
             items = arguments(',' + arg)
@@ -7231,15 +7275,24 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 body = line[3:].lstrip(' \t')
                 word = re.split(r'[ \t]', body, maxsplit=1)[0]
                 head = word.upper() if word.isascii() else ''
+                # E enables ;#; in debug only. CLEARLINE takes an expression,
+                # so an ordinary trailing comment ends it (unlike raw PRINT).
+                debug_clear = (symbols.game and symbols.engine_ordered and not author and not method
+                               and line.startswith(';#;') and marked_debug is None and head == 'CLEARLINE'
+                               and ';#;' not in body and ';!;' not in body and not _index_shadowed(head, symbols))
+                if debug_clear:
+                    body = strip_comment(body).rstrip(' \t')
                 printing = head in TEXT or head in FORM_OUTPUT or head in RAW_OUTPUT or head in COLUMN_OUTPUT or head in VALUE_OUTPUT
                 branch = head in ('IF', 'SIF', 'ELSEIF', 'ELSE', 'ENDIF', 'SELECTCASE', 'CASE', 'CASEELSE', 'ENDSELECT')
                 action = (printing or branch or head in ('CALL', 'CALLF', 'RETURN', 'RETURNF')
                           or ASSIGN.fullmatch(body) or STEP.fullmatch(body))
-                if (symbols.game and not aliases and method and returns == 'str' and not single
-                        and line.startswith(';#;') and head == 'PRINTFORML' and marked_debug is None
-                        and sha256(raw).hexdigest() in _TR_FILES):
-                    # ;#; is a conditional normal PRINT, not DEBUGPRINT. Keep
-                    # its argument lazy and preserve the normal output stream.
+                if (not single and line.startswith(';#;') and marked_debug is None and (
+                        symbols.game and not aliases and method and returns == 'str' and head == 'PRINTFORML'
+                        and sha256(raw).hexdigest() in _TR_FILES or
+                        symbols.game and symbols.engine_ordered and not author and not method
+                        and not blocks and '[[' not in body and (debug_clear or head == 'PRINTFORMDL'))):
+                    # ;#; is a conditional normal instruction, not DEBUGPRINT.
+                    # Keep its argument lazy and preserve the normal output stream.
                     try:
                         ops.append(Op('if', Builtin('debug.enabled', ()), at))
                         statement(body, at)
