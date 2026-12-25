@@ -346,7 +346,9 @@ def _erh_layout():
 
 _ERH, _ERH_HEADERS = _erh_layout()
 _TABLE_TEXT = frozenset('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME'.split())
-_NATIVE_READS = {'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
+# Only single numeric cells of these engine-owned vectors. Not fills or bulk wires.
+_CELL_LETTERS = frozenset(('A', 'I'))
+_NATIVE_READS = {'A': 1, 'I': 1, 'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
                  **dict.fromkeys('NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY NEXTCOM'.split(), 1),
                  **dict.fromkeys('DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION'.split(), 2),
                  **{n: 1 + int(v[3]) for n, v in (_GAME_STATE | _GAME_READ_ONLY).items()}}
@@ -397,6 +399,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             **{f'host.xml.{row}': ((2,), 2, 4) for row in (9, 10, 15, 16)},
             'host.bgi': ((1, 2), 1, 4),
             'host.clock.ms': ((), 1, 4),
+            'host.menu.pop': ((), 2, 4), 'host.menu.sequence': ((2,), 1, 4),
             'host.clock.text': ((), 2, 4), 'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
@@ -482,6 +485,9 @@ def read_requirements(ordered):
             buffered_buttons.update(button_wire(op) for op in buffered.values())
             adjacent_buttons.update(button_wire(op) for group in adjacent.values() for op in group)
         for op in unit.ops:
+            if (not unit.author and type(op.value) is Store and op.value.dest.bank in _CELL_LETTERS
+                    and op.value.dest.bank not in private):
+                extra.add('write.' + op.value.dest.bank)
             if isinstance(op.value, (Store, TextStore, BitWrite)) and op.value.dest.bank in _WRITABLE:
                 extra.add('write.' + op.value.dest.bank)
             if isinstance(op.value, BitWrite) and not all(map(checked_bit, op.value.bits)):
@@ -566,7 +572,15 @@ def read_requirements(ordered):
                 used.add('style.default')
         if any(op.kind == 'if-flag' for op in unit.ops):
             used.add('FLAG')
-        todo = [op.value for op in unit.ops]
+        # A simple store needs the address operands, not read access to the cell.
+        todo = []
+        for op in unit.ops:
+            v = op.value
+            if type(v) is Store and v.dest.bank in _CELL_LETTERS and v.operator == '=':
+                todo.extend(Slot(i, (0,)) if type(i) is str else i for i in v.dest.indices)
+                todo.append(v.value)
+            else:
+                todo.append(v)
         while todo:
             v = todo.pop()
             if isinstance(v, Expr) and v.op == '*' and is_text(v):
@@ -582,7 +596,7 @@ def read_requirements(ordered):
                     extra.add(v.name)
                 if v.name == 'GCREATED':
                     used.add('host.gcreated')
-                if not unit.author and (v.name.startswith('host.xml.') or v.name == 'host.bgi'):
+                if not unit.author and (v.name.startswith(('host.xml.', 'host.menu.')) or v.name == 'host.bgi'):
                     used.add(v.name)
                 if v.name == 'GETTIMES' and not unit.author:
                     used.add('host.clock.text')
@@ -616,8 +630,10 @@ def read_requirements(ordered):
                     used.add('SPLIT_ITEM')
                 if v.bank + '.get' in FRAME_SERVICES:
                     extra.add(v.bank + '.get')
-                used.add(v.bank)
-                used.update(x for x in v.indices if isinstance(x, str))
+                if v.bank not in _CELL_LETTERS or not unit.author and v.bank not in private:
+                    used.add(v.bank)
+                used.update(x for x in v.indices if isinstance(x, str) and
+                            (x not in _CELL_LETTERS or not unit.author and x not in private))
                 todo.extend(v.indices)
             elif is_dataclass(v):
                 todo.extend(getattr(v, field.name) for field in fields(v))
@@ -1413,6 +1429,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
                     return Builtin('SPLIT_ITEM', (Literal('/'.join(table.const_strings)), Literal('/'),
                                                   axes[0].value, table.size))
                 raise ValueError('SPEC_CONFLICT: unsupported text CONST selector')
+            if v.bank in _CELL_LETTERS and defaults is not None:
+                if type(v) is not Slot or len(axes) != 1 or defaults.get(v.bank) != 200:
+                    raise ValueError('SPEC_CONFLICT: invalid letter cell')
+                axis = axes[0].value if isinstance(axes[0], Index) else axes[0]
+                if type(axis) is int and not 0 <= axis < 200:
+                    raise ValueError('SPEC_CONFLICT: invalid letter cell')
             # Private ownership has already won above. A source cannot supply a wire name.
             if defaults is not None and not unit.author and v.bank not in _WRITABLE and 'erh.' + v.bank in _ERH:
                 return v._replace(bank='erh.' + v.bank, indices=axes)
@@ -2291,7 +2313,7 @@ def native_policy(names):
         grants.append(Binding(len(grants)+1, 'pure', name, args, result, 1, 4))
     if _COM_RESULT in names:
         grants.append(Binding(len(grants)+1, 'write', _COM_RESULT, (1,), 0, 3, 2))
-    for bank in sorted(_WRITABLE):
+    for bank in sorted(_WRITABLE | _CELL_LETTERS):
         name = 'write.' + bank
         if name in names:
             axes = _READS[bank]
@@ -2505,7 +2527,7 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
             for span in node.sources:
                 origins = provenance[p.block][span]
                 if (node.tag == 5 and node.value.capability and len(origins) > 1
-                        and grants[node.value.capability-1].name.startswith(('qol.', 'host.xml.', 'host.bgi'))):
+                        and grants[node.value.capability-1].name.startswith(('qol.', 'host.xml.', 'host.bgi', 'host.menu.'))):
                     # A split RETURNF or WHILE keeps the private declarations on
                     # its consumer, just as a split store does. Never discard a
                     # projected origin or lend an unrelated statement its site.
@@ -2775,7 +2797,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         book = books[block]
-        if block in ordered_events and u.ops and u.ops[0].kind == 'event-priority' and u.name != 'eventfirst':
+        if block in ordered_events and u.ops and u.ops[0].kind in ('event-priority', 'event-later') and u.name != 'eventfirst':
             u = replace(u, ops=u.ops[1:])
         if not cause and u.adapted_return:
             native = (not u.author and getattr(src, 'kind', None) == 'erb' and inventory.linked
@@ -2857,6 +2879,13 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     reads = read_requirements((t.block, t.unit) for t in targets.values())
     approved = []
     def approved_bank(bank):
+        table = getattr(inventory, 'symbols', None)
+        if bank in _CELL_LETTERS:
+            return (inventory.linked and getattr(table, 'game', False) and table.native
+                    and table.sum_sizes.get(bank) == 200 and not table.has_shared(bank)
+                    and any(src.path == 'CSV/VariableSize.csv' and src.digest ==
+                            'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787'
+                            for src in inventory.manifest))
         # Old writable wires keep their spelling. In a real linked game they
         # must pass the same independent owner and declaration proof as erh.*.
         wire = 'erh.' + bank if bank in _GAME_FIELDS and inventory.linked and getattr(inventory.symbols, 'game', False) else bank
@@ -2929,8 +2958,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                     or entry in required and unit.ops[0].kind == 'fallthrough'):
                                 raise ValueError('blocked dependency: scene ' + entry)
                             reverse[child].add(t.block)
-                            priority = unit.ops[0].kind == 'event-priority'
-                            variant = ('P' if priority else '') + str(index+1) if entry in groups else ''
+                            prefix = {'event-priority': 'P', 'event-later': 'L'}.get(unit.ops[0].kind, '')
+                            variant = prefix + str(index+1) if entry in groups else ''
                             scene_roots[t.block].append((('system', PUBLIC, '', 'scene', entry, variant), child))
                     phase_sites[t.block][op.at] = op.value
                     continue
@@ -3002,14 +3031,18 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
                      if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.')) or key[1] in _FILLS
-                             or key[1] == 'host.clock.ms'
-                             or key[0] == 'write' and key[1] in _NATIVE_WRITES
+                             or key[1] == 'host.clock.ms' or key[1].startswith('host.menu.')
+                             or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS)
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
+    scoped_grants = {key: b for key, b in trusted.items() if key[1] not in _CELL_LETTERS}
     link_purity(targets, graph, trusted)
     for block, resolved in graph.items():
         t = targets[block]
         try:
-            compiled[block] = _compile(t, resolved, author_grants if t.unit.author else trusted,
+            public_native = (block in host_bound and books[block] is None
+                             and scope_by_block[block] in (None, ('public', PUBLIC)))
+            allowed = author_grants if t.unit.author else trusted if public_native else scoped_grants
+            compiled[block] = _compile(t, resolved, allowed,
                                        title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block))
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)

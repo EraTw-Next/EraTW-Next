@@ -268,6 +268,7 @@ _VALUE_EFFECTS = {
     'host.random': (7, (I64,)),
     'host.clock': (4, ()),
     'host.clock.ms': (4, ()),
+    'host.menu.pop': (4, ()), 'host.menu.sequence': (4, (TEXT,)),
     'host.bgi': (4, (I64, TEXT)),
     'host.clock.text': (4, ()),
     **{f'host.xml.{row}': (4, (TEXT,)) for row in (9, 10, 15, 16)},
@@ -438,7 +439,7 @@ class _Body:
 
     def value_effect(self, name, actuals):
         mode, signature = _VALUE_EFFECTS[name]
-        result = TEXT if name == 'host.clock.text' or name.startswith('host.xml.') else I64
+        result = TEXT if name in ('host.clock.text', 'host.menu.pop') or name.startswith('host.xml.') else I64
         b = self.grants.get(('effect', name))
         if (self.pure or b is None or b.mode != mode or b.permission != 4 or
                 b.parameters != signature or b.result != result):
@@ -622,7 +623,7 @@ class _Body:
                 return _GroupMatch(args)
             if value.name == 'GCREATED':
                 return self.value_effect('host.gcreated', value.args)
-            if value.name == 'host.bgi' or value.name.startswith('host.xml.') and value.name in _VALUE_EFFECTS:
+            if value.name == 'host.bgi' or value.name.startswith(('host.xml.', 'host.menu.')) and value.name in _VALUE_EFFECTS:
                 return self.value_effect(value.name, value.args)
             if value.name == 'GETTIMES':
                 return self.value_effect('host.clock.text', value.args)
@@ -676,7 +677,11 @@ class _Body:
                 # PlusValue and character-update bind once. For a binary update
                 # only coalesce stable axes across a side-effect-free RHS.
                 once = single_cell or (operator in ('+=', '-=') and type(store.value) is int and store.value >= 0)
-                _check(capture and (once or stable_index(dest) and _read_only_rhs(rhs)),
+                # Immediate indices and caller-owned scalar slots cannot be
+                # changed by a nested by-value call. Never assume that for host reads.
+                local_axes = (dest.bank in ('CUP', 'CDOWN', 'A', 'I')
+                              and all(axis.tag in (1, 5) for axis in axes))
+                _check(capture and (once or local_axes or stable_index(dest) and _read_only_rhs(rhs)),
                        'unproven compound write axes')
                 axes = tuple(a if type(i) is int else capture(a) for i, a in zip(dest.indices, axes))
             old = (self.frame_read(dest.bank, axes, kind) if dest.bank.startswith('frame.') else

@@ -240,9 +240,9 @@ public sealed class PackageSession : IDisposable
             : (origin.First, origin.Start, origin.Stop) is (88, 3112, 3151) or (90, 3160, 3167);
     }
 
-    internal IEnumerable<(string Name, int Order, bool Priority, PackageKey Key)> SceneEntries()
+    internal IEnumerable<(string Name, int Order, bool Priority, bool Later, PackageKey Key)> SceneEntries()
     {
-        var entries = new List<(string Name, int Order, bool Priority, PackageKey Key)>();
+        var entries = new List<(string Name, int Order, bool Priority, bool Later, PackageKey Key)>();
         if (!bindings.Any(b => b.Mode == 5 && Name(b) is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train))
             return entries;
         var seen = new HashSet<NodeRef>();
@@ -257,15 +257,17 @@ public sealed class PackageSession : IDisposable
             int order = 0;
             bool grouped = name is "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND";
             Check(grouped == (key.Variant != 0), "PACK_ROUTE");
-            bool priority = false;
+            bool priority = false, later = false;
             if (grouped)
             {
                 string variant = Symbol(key.Variant, 5);
                 priority = variant.StartsWith("P", StringComparison.Ordinal);
-                Check(int.TryParse(priority ? variant[1..] : variant, System.Globalization.NumberStyles.None,
+                later = variant.StartsWith("L", StringComparison.Ordinal);
+                Check(!later || name is "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND", "PACK_ROUTE");
+                Check(int.TryParse(priority || later ? variant[1..] : variant, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out order) && order > 0, "PACK_ROUTE");
             }
-            entries.Add((name, order, priority, key));
+            entries.Add((name, order, priority, later, key));
         });
         return entries.OrderBy(e => e.Order);
     }

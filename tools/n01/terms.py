@@ -325,7 +325,7 @@ class ConditionalText:
 
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
-_TEXT_RESULTS = frozenset({'host.xml.9', 'host.xml.10', 'host.xml.15', 'host.xml.16', 'GETTIMES', 'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
+_TEXT_RESULTS = frozenset({'host.menu.pop', 'host.xml.9', 'host.xml.10', 'host.xml.15', 'host.xml.16', 'GETTIMES', 'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
                            'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'format.integer', 'format.text', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
                            'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
@@ -732,6 +732,8 @@ QOL_COMMANDS = {
     'qol.graph.276': ('GRAPH_DB_BUILD_CROSS_MAP', 'ssssss', 1, None),
     'qol.graph.320': ('GRAPH_DB_BUILD_ATTR', 'sssssssssssss', 1, None),
     'qol.graph.417': ('GRAPH_DB_SELF_CHECK', 's', 1, ('TOSTR(L_MAPID)',)),
+    'qol.graph.421': ('GRAPH_DB_SELF_CHECK', 's', 1, ('TOSTR(L_MAPID)',)),
+    'qol.graph.430': ('GRAPH_DB_SELF_CHECK', 'ss', 1, ('TOSTR(L_MAPID)', 'TOSTR(L_MAPID2)')),
     'qol.card.80': ('QOL_CARD_LOAD_EFFECTS', '', 1, ()),
     'qol.card.81': ('QOL_CARD_LOAD_EFFECTS', 'i', 1, ('L_READER',)),
     'qol.card.82': ('QOL_CARD_LOAD_EFFECTS', 'i', 1, ('L_READER',)),
@@ -1659,6 +1661,11 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
         if shared_decl is not None and shared_decl.second is None:
             table = canonical_key(shared_decl.name)
             column_axis = int(shared_decl.chara)
+        elif (shared_decl is not None and shared_decl.chara and shared_decl.kind == 'int'
+              and shared_decl.second is not None and shared_decl.third is None
+              and canonical_key(bank) not in symbols.private):
+            table = canonical_key(shared_decl.name) + '@2'
+            column_axis = 2
         elif canonical_key(bank) in symbols.private:
             # A same-named local does not inherit the ERH variable's CSV.
             column_axis = -1

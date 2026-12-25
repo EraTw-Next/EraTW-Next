@@ -57,6 +57,8 @@ internal sealed partial class ErbLoader
             token.IsCalc || token.IsConst || token.Dimension != (bank == "MASTERNAME" ? 0 : 1) ||
             token.IsCharacterData != (axes == 2 || bank == "MASTERNAME") ||
             (text ? !token.IsString : !token.IsInteger)) return false;
+        if (bank is "A" or "I")
+            return !text && axes == 1 && token.Code.ToString() == bank && token.GetLength(0) == 200;
         if (!EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out var field))
             return token.Code.ToString() == bank;
         return token.Name == (Config.ICVariable ? bank.ToUpper() : bank) && !token.IsGlobal && token.GetLength(0) == field.Size &&
@@ -80,10 +82,11 @@ internal sealed partial class ErbLoader
             if (args[0].Scalar is < 0 or > int.MaxValue || args.Length == 2 &&
                 (args[0].Scalar >= GlobalStatic.VEvaluator.CHARANUM || args[1].Scalar is < 0 or > int.MaxValue))
                 return new(1, default, "CAPABILITY_DENIED");
-            if ((EraTW.Next.GEmuera.CompatDispatch.Writable(bank) || EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out _)) &&
+            if ((EraTW.Next.GEmuera.CompatDispatch.CellWritable(bank) || EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out _)) &&
                 !BinaryCell(GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false), bank,
                     EraTW.Next.GEmuera.CompatDispatch.TextBank(bank), args.Length))
                 return new(1, default, "CAPABILITY_DENIED");
+            if ((bank is "A" or "I") && args[0].Scalar >= 200) return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
@@ -575,7 +578,7 @@ internal sealed partial class ErbLoader
         {
             int axes = EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);
             bool text = EraTW.Next.GEmuera.CompatDispatch.TextBank(bank);
-            if (!EraTW.Next.GEmuera.CompatDispatch.Writable(bank) || scope != (axes == 2 || bank == "MASTERNAME" ? 2 : 4) ||
+            if (!EraTW.Next.GEmuera.CompatDispatch.CellWritable(bank) || scope != (axes == 2 || bank == "MASTERNAME" ? 2 : 4) ||
                 args.Length != axes + 1 || args[^1].Kind != (text ? 2 : 1) || text && args[^1].Text == null)
                 return new(1, default, "CAPABILITY_DENIED");
             long[] indices = new long[axes];
@@ -849,6 +852,34 @@ internal sealed partial class ErbLoader
             return new(0, default, "OK");
         }
         finally { copy?.Out(); }
+    }
+
+    private sealed class BinaryMenu(string wire) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) => wire switch
+        {
+            "host.menu.pop" => BinarySource(source, 113, 2925, 2944,
+                "9883894FB1165D702AC696FF0303FAB2E0F57AFF0387BCFB30895ADBFCEC77C6",
+                "ERB/コマンド関連/USERCOM_コマンド表示処理.ERB"u8),
+            "host.menu.sequence" => BinarySource(source, 177, 4504, 4552,
+                "9C64AF812E28C89CD65622D80C6BB776F63A02D19D1791D1A455E7A65E033E83",
+                "ERB/コマンド関連/USERCOM.ERB"u8),
+            _ => false
+        };
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            bool pop = wire == "host.menu.pop";
+            string name = pop ? "HTML_POPPRINTINGSTR" : "SEQUENCEINPUT";
+            if ((pop ? !args.IsEmpty : args is not [{ Kind: 2, Text: not null }]) ||
+                !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                    .TryGetValue(name, out var method) || method.ReturnType != (pop ? EraType.String : EraType.Integer))
+                return new(1, default, "CAPABILITY_DENIED");
+            IOperandTerm[] terms = pop ? [] : [new SingleTerm(args[0].Text)];
+            if (method.CheckArgumentType(name, terms) != null) return new(1, default, "CAPABILITY_DENIED");
+            return new(0, pop ? EraTW.Next.KojoCore.Value.String(method.GetStrValue(GlobalStatic.EMediator, terms))
+                : EraTW.Next.KojoCore.Value.I64(method.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
+        }
     }
 
     private sealed class BinaryTranslation(string name) : EraTW.Next.GEmuera.IPinnedEffect

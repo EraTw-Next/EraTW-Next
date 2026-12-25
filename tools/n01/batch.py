@@ -620,7 +620,8 @@ def enumerate_inputs(root: Path, drafts: bool, *, game_tables: bool = False) -> 
             raise ValueError('linked input')
         if stat.S_ISDIR(info.st_mode):
             todo.extend(path.iterdir())
-        elif (path.suffix.lower() in allowed or game_tables and path.parent == root
+        elif (path.suffix.lower() in allowed or game_tables and path.name.lower().endswith('@2.erd')
+              or game_tables and path.parent == root
               and path.suffix.lower() == '.als' and path.stem.upper() in TABLES):
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError('not a regular file')
@@ -631,11 +632,11 @@ def enumerate_inputs(root: Path, drafts: bool, *, game_tables: bool = False) -> 
 def game_inputs(root: Path) -> list[Path]:
     """Only the two roots loaded by Emuera; never the bundled documentation."""
     paths = []
-    for folder, kinds in (('ERB', {'.erb', '.erh'}), ('CSV', {'.csv', '.als'})):
+    for folder, kinds in (('ERB', {'.erb', '.erh', '.erd'}), ('CSV', {'.csv', '.als'})):
         directory = root / folder
         if not directory.is_dir():
             raise ValueError(f'missing game root: {folder}')
-        paths.extend(p for p in enumerate_inputs(directory, False, game_tables=folder == 'CSV')
+        paths.extend(p for p in enumerate_inputs(directory, False, game_tables=True)
                      if p.suffix.lower() in kinds)
     return sorted(paths, key=lambda p: p.relative_to(root).as_posix())
 
@@ -1069,6 +1070,11 @@ def _closed_method_graph(root: Unit, files, names, package: PackageNames, *, pad
                         else op.value.counter.bank)
                 if bank not in local:
                     return False
+            elif (extended and not unit.author and unit.returns == 'int'
+                  and op.kind in ('format', 'newline') and any(o.kind == 'throw' for o in unit.ops)):
+                # A nested error reporter still executes its real output/THROW.
+                # It is not pure; inspect the format's edges below as usual.
+                pass
             elif extended and op.kind in ('next', 'while', 'wend', 'break', 'debug-if', 'debug-end'):
                 pass
             elif op.kind not in ('if', 'if-flag', 'elseif', 'else', 'end', 'select', 'case', 'default',
@@ -2701,6 +2707,8 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
                 symbols.game_cstr = (sha256(raw).hexdigest() == 'a7f1339abb78f80c098ef94d36629ec3be3b5af262bbbb56d007b74adff836ac'
                                      and all((entry := symbols.names.get(('CSTR', label))) is not None and entry.number == n
                                              for n, label in enumerate(('FIRSTTIME', 'ONCE'))))
+        elif src.kind == 'erd':
+            user_tables.append((src.path, Path(src.path).stem, raw))
         elif src.kind == 'als':
             aliases.append((src.path, raw))
         elif src.kind == 'erh':
@@ -2719,6 +2727,13 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
     package.declarations.update(symbols.reserved)
     _game_headers(symbols, rows)
     for path, stem, raw in user_tables:
+        if stem.endswith('@2'):
+            # HeaderFileLoader numbers declared dimensions from one; the
+            # character owner is separate and never consumes an ERD axis.
+            decl = symbols.shared_decl(stem[:-2])
+            if decl and decl.kind == 'int' and decl.chara and decl.second and decl.third is None:
+                symbols.game_columns(path, raw, replace(decl, name=decl.name + '@2', size=decl.second, second=None))
+            continue
         decl = symbols.shared_decl(stem)
         if decl is not None and decl.second is None and decl.kind == 'int':
             symbols.game_columns(path, raw, decl)
@@ -2856,8 +2871,8 @@ class Session:
             symbols.kojo_base = self._known_train(tuple(snapshot), profile)
         # Keep the effective script/header view (including rejected units) only
         # until this bind. Header bytes are otherwise released after parsing.
-        sources = {s.path: raw for s, raw in snapshot.items() if s.kind not in ('csv', 'als')} if package else None
-        dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv', 'als'))
+        sources = {s.path: raw for s, raw in snapshot.items() if s.kind not in ('csv', 'als', 'erd')} if package else None
+        dependencies = tuple(s for s in snapshot if s.kind in ('erh', 'csv', 'als', 'erd'))
         if full_game:
             symbols, package = scan_game_symbols(snapshot, snapshot.__getitem__, profile, inert=inert)
             for src in dependencies:

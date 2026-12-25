@@ -4178,7 +4178,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if transfer:
             structured = None
             has_ref = any(isinstance(d, PrivateRef) for d in private)
-            if native_local_ops or dollar and (static_aa or restart or method or has_ref or any(
+            if native_local_ops or dollar and (menu and source_name == menu or static_aa or restart or method or has_ref or any(
                     o.kind in CATCH_OPS or o.kind == 'begin' and o.value in ORDERED_SCENES
                     or o.kind == 'case' and any(type(v) is Expr and v.op in LOGICAL for v in o.value)
                     or o.kind in LOCAL_KINDS and ('「' in o.value
@@ -4344,6 +4344,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if source_path == f'ERB/魔改内容/qol/{stem}.ERB' and sha256(raw).hexdigest() == digest), None
                ) if symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases else None
 
+    menu = None
+    if symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases:
+        if (source_path == 'ERB/コマンド関連/USERCOM.ERB' and sha256(raw).hexdigest() ==
+                '9c64af812e28c89cd65622d80c6bb776f63a02d19d1791d1a455e7a65e033e83'):
+            menu = 'USERCOM'
+        elif (source_path == 'ERB/コマンド関連/USERCOM_コマンド表示処理.ERB' and sha256(raw).hexdigest() ==
+              '9883894fb1165d702ac696ff0303fab2e0f57aff0387bcfb30895adbfcec77c6'):
+            menu = 'SHOW_USERCOM'
+
     def qol_operation(line, at):
         module, owner, fixed, queries = qol
         insert = QOL_INSERTS.get(module)
@@ -4479,7 +4488,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
         if symbols.native and key in EVENT_PREFIX:
             priority = key == '#PRI'
-            event = (symbols.engine_ordered and name in EVENTS) if priority else source_name == 'EVENTEND'
+            event = ((symbols.engine_ordered and name in EVENTS) if priority else
+                     source_name == 'EVENTEND' or symbols.engine_ordered and symbols.game and not author
+                     and source_name in ORDERED_SCENES['TRAIN'][2])
             if (arg or method or params or private or lengths or ops or single or blocks or transfer
                     or not event):
                 raise Invalid('priority' if priority else 'later')
@@ -4656,6 +4667,36 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
+        if menu and source_name == menu and not method and not params:
+            # These guards surround complete sibling arms, not part of the
+            # preceding arm. Keep the comparison lazy and preserve the CALLs.
+            if menu == 'USERCOM' and top and top.kind == 'if' and not top.fallback:
+                if (key, at.line) in (('[IF_DEBUG]', 448), ('[ENDIF]', 451)):
+                    return
+            if menu == 'SHOW_USERCOM' and key in ('[IF_DEBUG]', '[ENDIF]') and at.line in (251, 254):
+                if key == '[IF_DEBUG]':
+                    blocks.append(Block('debug', at))
+                    ops.append(Op('if', Builtin('debug.enabled', ()), at))
+                else:
+                    if not top or top.kind != 'debug':
+                        raise Invalid('debug-boundary')
+                    blocks.pop()
+                    ops.append(Op('end', None, at))
+                return
+            if (key, at.line) in (('HTML_POPPRINTINGSTR', 113), ('SEQUENCEINPUT', 177)):
+                text = key == 'HTML_POPPRINTINGSTR'
+                register = 'RESULTS' if text else 'RESULT'
+                if _index_shadowed(key, symbols) or _index_shadowed(register, symbols):
+                    raise Unsupported('menu-shadow')
+                dest = Slot(register, (0,))
+                if text:
+                    ops.append(Op('string-store', TextStore(dest, Builtin('host.menu.pop', ())), at))
+                else:
+                    value = call_value(arg.strip(), symbols)
+                    if not is_text(value):
+                        raise Invalid('menu-argument')
+                    ops.append(Op('store', Store(dest, Builtin('host.menu.sequence', (value,))), at))
+                return
         if (symbols.native and symbols.engine_ordered and not author and not method and top
                 and top.kind == 'select' and top.text_selector is False and not top.fallback
                 and not single and not debug_statement and not arg.strip()):
@@ -5347,6 +5388,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     state = State.LEGACY if key == 'IF' and not author else State.BLOCKED
                     reject('expression-' + str(exc), at, state)
                     return
+            if menu == source_name == 'USERCOM' and key == 'ELSEIF' and at.line == 449:
+                cond = Expr('&&', (Builtin('debug.enabled', ()), cond))
             if key != 'ELSEIF' and isinstance(cond, Slot) and cond.bank == 'FLAG' and isinstance(cond.indices[0], int):
                 op = Op('if-flag', cond.indices[0], at)
             else:
@@ -6737,6 +6780,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         or symbols.readonly_integer(rhs.bank) or _index_shadowed('ITEM', symbols)):
                     raise Unsupported('unstable-index')
                 kind = 'character-update'
+            elif (symbols.native and symbols.engine_ordered and symbols.game and not author
+                    and dest.bank in ('CUP', 'CDOWN') and operator in ('*=', '/=')
+                    and all(type(i) is int or i == 'ARG' for i in dest.indices)):
+                # The callee has its own ARG frame. E reads the cell before the
+                # factor, then writes the same caller-owned argument address.
+                dest = _character_cell(dest)
             elif (symbols.native and symbols.engine_ordered and operator in UPDATE_OPERATORS
                     and dest.bank not in ('STAIN', 'EXP') and not any(isinstance(i, KeywordIndex) for i in dest.indices)):
                 # Keep one VariableTerm for native PlusValue or read -> RHS -> SetValue.

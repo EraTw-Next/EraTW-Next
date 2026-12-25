@@ -527,6 +527,11 @@ def _without_disabled(lines: list[str], numeric_renames: dict[str, str] | None =
                 return lines
             # A continuation stays inside its current join, even for a bare key.
             raw = line
+        # In a disabled block this debug print cannot expose a declaration,
+        # directive or brace-only line. Keep unknown prefixed lines conservative.
+        if (skip and isinstance(numeric_renames, _GameRenames)
+                and re.match(r';#;[ \t]+PRINTFORM[LW]?[ \t]', line)):
+            continue
         if line.startswith((';!;', ';#;')) or (line != line.lstrip() and line.lstrip().startswith(('[', '{', '}'))):
             return lines
         if line.startswith('['):

@@ -189,6 +189,8 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryNativeTable(name)));
                     else if (grant.Mode == 4 && name is ("host.tr_connect" or "host.tr_csv" or "host.tr_taste"))
                         reads.Add(new(grant, new BinaryTranslation(name)));
+                    else if (grant.Mode == 4 && name is ("host.menu.pop" or "host.menu.sequence"))
+                        reads.Add(new(grant, new BinaryMenu(name)));
                     else if (grant.Mode == 4 && name == "host.clear_memory") reads.Add(new(grant, new BinaryClearMemory()));
                     else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
                         reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));
@@ -315,7 +317,7 @@ namespace MinorShift.Emuera.GameProc
             var scenes = new List<(FunctionLabelLine Label, InstructionLine Line)>();
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             var phases = package.Grants.Where(b => b.Mode == 5).Select(package.Name).ToHashSet(StringComparer.Ordinal);
-            foreach (var (name, order, priority, key) in package.SceneEntries())
+            foreach (var (name, order, priority, later, key) in package.SceneEntries())
             {
                 string phase = name switch
                 {
@@ -334,7 +336,7 @@ namespace MinorShift.Emuera.GameProc
                 counts[name] = ordinal;
                 int position = 3 + 2 * scenes.Count;
                 var root = new FunctionLabelLine(new ScriptPosition(source, position), name, null)
-                    { Depth = 0, IsSystem = true, IsEvent = isEvent, IsPri = priority, Arg = [], Def = [] };
+                    { Depth = 0, IsSystem = true, IsEvent = isEvent, IsPri = priority, IsLater = later, Arg = [], Def = [] };
                 root.ParentLabelLine = root;
                 dictionary.AddLabel(root);
                 var entry = new InstructionLine(new ScriptPosition(source, position + 1),

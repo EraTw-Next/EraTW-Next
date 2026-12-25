@@ -2006,3 +2006,112 @@ class Stage11Wave1Tests(unittest.TestCase):
         for wire in ('DELDATA', 'SAVEDATA', 'SAVEGLOBAL', 'SAVECHARA', 'host.begin'):
             with self.subTest(wire=wire), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
                 native_policy([wire])
+
+
+class Stage11Wave2Tests(unittest.TestCase):
+    defaults = dict(Stage4Wave1Tests.defaults, A=200, I=200)
+    source = Stage9Wave1Tests.source
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def test_disabled_debug_print_does_not_publish_train_events(self):
+        from tools.n01.symbols import _GameRenames, _without_disabled
+
+        lines = ['@EVENTTRAIN', '[SKIPSTART]', '@EVENTTRAIN', ';#; PRINTFORMW %CALLNAME:LOCAL%',
+                 '@EVENTCOMEND', '[SKIPEND]', '@EVENTCOM']
+        self.assertEqual(_without_disabled(lines, _GameRenames()), ['@EVENTTRAIN', '@EVENTCOM'])
+        lines[3] = ';#; @EVENTTRAIN'
+        self.assertEqual(_without_disabled(lines, _GameRenames()), lines)
+
+    def test_train_later_keeps_event_metadata(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Symbols
+
+        events = lower(b'@EVENTTRAIN\n#LATER\nRETURN 0\n@USERCOM\n#LATER\nRETURN 0\n',
+                       author=False, aliases={}, symbols=Symbols(native=True, game=True, engine_ordered=True,
+                                                                macro_names=set()))
+        self.assertFalse(events[0].issues, events[0].issues)
+        self.assertEqual(events[0].ops[0].kind, 'event-later')
+        self.assertTrue(events[1].issues)
+
+    def test_chara_second_dimension_dictionary_is_not_an_actor_or_row(self):
+        from hashlib import sha256
+        from tools.n01.batch import Source, scan_game_symbols
+        from tools.n01.terms import Index, Slot, expression
+
+        data = {'ERB/魔改内容/SEMEN_MATRIX.ERH': b'#DIM CHARADATA SAVEDATA SEMEN_MATRIX, 300, 4\n',
+                'ERB/魔改内容/SEMEN_MATRIX@2.ERD': '1,膣内射精量\n'.encode()}
+        manifest = [Source(path, sha256(raw).hexdigest(), 'utf-8') for path, raw in data.items()]
+        profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
+        symbols, _ = scan_game_symbols(manifest, lambda src: data[src.path], profile)
+        self.assertEqual(expression('SEMEN_MATRIX:TARGET:LOCAL:膣内射精量', symbols),
+                         Slot('SEMEN_MATRIX', (Index(Slot('TARGET', (0,))), Index(Slot('LOCAL', (0,))), 1)))
+        self.assertNotIn(('SEMEN_MATRIX', '膣内射精量'), symbols.names)
+
+    def test_charm_factor_keeps_live_argument_and_real_method(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Definition, Symbols
+        from tools.n01.terms import Method, Slot, Store
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                          methods=frozenset({'magic_charmfactor'}))
+        symbols.names['PALAM', '恭順'] = Definition('CSV/Palam.als', 1, 10)
+        raw = '@SOURCE_EXTRA(ARG)\nCUP:ARG:恭順 *= MAGIC_CharmFactor(3)\nRETURN 0\n'.encode()
+        unit, = lower(raw, author=False, aliases={}, symbols=symbols)
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value, Store(Slot('CUP', ('ARG', 10)), Method('magic_charmfactor', (3,)), '*='))
+
+    def test_graph_counts_are_fixed_integer_effects(self):
+        from tools.n01.terms import native_signature
+
+        self.assertEqual(native_signature('qol.graph.421'), ((2,), 1, 4))
+        self.assertEqual(native_signature('qol.graph.430'), ((2, 2), 1, 4))
+        self.assertIsNone(native_signature('qol.graph.429'))
+
+    def test_menu_functions_are_not_generic_command_grants(self):
+        from tools.n01.binary_pack import native_policy
+
+        grants, _ = native_policy(['host.menu.pop', 'host.menu.sequence'])
+        self.assertEqual([(g.name, g.mode, g.parameters, g.result) for g in grants],
+                         [('host.menu.pop', 4, (), 2), ('host.menu.sequence', 4, (2,), 1)])
+        unit, _ = self.source(b'HTML_POPPRINTINGSTR')
+        self.assertTrue(unit.issues)
+
+    def test_write_only_cell_still_requires_live_axis_read(self):
+        unit, _ = self.source(b'A:I = 9')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        self.assertEqual({g.name for g in grants} & {'A', 'I', 'write.A', 'write.I'}, {'write.A', 'I'})
+        grant, effect = next((g, e) for g, e in effects if g.name == 'write.A')
+        self.assertEqual((grant.scope, grant.permission, grant.parameters), (4, 2, (1, 1)))
+        self.assertEqual((effect.args[0].tag, effect.args[1].value), (4, 9))
+
+    def test_compound_letter_write_requires_both_permissions(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.kojo_core import CoreLoweringError, lower_unit
+
+        unit, _ = self.source(b'I:199 += 1')
+        self.assertFalse(unit.issues, unit.issues)
+        framed = _frame_unit(unit, defaults=self.defaults)
+        grants = read_requirements([(1, framed)])
+        lower_unit(framed, bindings=grants)
+        for missing in ('I', 'write.I'):
+            with self.subTest(missing=missing), self.assertRaises(CoreLoweringError):
+                lower_unit(framed, bindings=[g for g in grants if g.name != missing])
+
+    def test_letter_extent_and_bulk_are_not_inferred(self):
+        from tools.n01.binary_pack import _frame_unit, native_policy
+
+        unit, _ = self.source(b'A:200 = 1')
+        self.assertFalse(unit.issues, unit.issues)
+        with self.assertRaisesRegex(ValueError, 'invalid letter cell'):
+            _frame_unit(unit, defaults=self.defaults)
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['bulk.set0.I'])
+
+    def test_author_cannot_request_letter_cells(self):
+        from tools.n01.binary_pack import read_requirements
+
+        unit, _ = self.source(b'I:0 = A:0')
+        self.assertFalse(unit.issues, unit.issues)
+        grants = read_requirements([(1, replace(unit, author=True))])
+        self.assertFalse({'A', 'I', 'write.A', 'write.I'} & {g.name for g in grants})

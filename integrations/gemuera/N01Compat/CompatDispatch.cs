@@ -1194,6 +1194,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME"
         or "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
+    internal static bool CellWritable(string name) => name is "A" or "I" || Writable(name);
     internal static bool Writable(string name) => GameState.ContainsKey(name) || name is
         "TIME" or "DAY" or "MONEY" or "ITEM" or "TARGET" or "NOITEM" or "LOSEBASE" or "ITEMSALES" or "BOUGHT" or "PBAND" or "EJAC" or "EXPLV"
         or "MASTERNAME" or "SELECTCOM" or "COUNT" or "ASSIPLAY" or "NEXTCOM" or "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" or "NOWEX" or "EX"
@@ -1407,6 +1408,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         ["qol.graph.276"] = new("ERB/魔改内容/qol/qol_graph_init.ERB", "D4596A29A017F9B68AB4CEFA6EE6A4E53782683CADEAE351070C52F239130426", 276, 11275, 11609, "data", "ssssss", "", "INSERT OR REPLACE INTO GRAPH_CROSS_MAP_EDGE (from_map, from_entrance, to_map, to_entrance, safe_time, danger_time) VALUES (@0, @1, @2, @3, @4, @5)"),
         ["qol.graph.320"] = new("ERB/魔改内容/qol/qol_graph_init.ERB", "D4596A29A017F9B68AB4CEFA6EE6A4E53782683CADEAE351070C52F239130426", 320, 13096, 13915, "data", "sssssssssssss", "", "INSERT OR REPLACE INTO GRAPH_NODE_ATTR (place_id, map_id, node_id, name, coord_x, coord_y, is_indoor, has_bath, has_kitchen, can_rest, can_train, can_study, is_entrance) VALUES (@0, @1, @2, @3, @4, @5, @6, @7, @8, @9, @10, @11, @12)"),
         ["qol.graph.417"] = new("ERB/魔改内容/qol/qol_graph_init.ERB", "D4596A29A017F9B68AB4CEFA6EE6A4E53782683CADEAE351070C52F239130426", 417, 17459, 17584, "data", "s", "", "SELECT COUNT(*) FROM GRAPH_EDGE WHERE map_id = @0", "long"),
+        ["qol.graph.421"] = new("ERB/魔改内容/qol/qol_graph_init.ERB", "D4596A29A017F9B68AB4CEFA6EE6A4E53782683CADEAE351070C52F239130426", 421, 17631, 17761, "data", "s", "", "SELECT COUNT(*) FROM GRAPH_NODE_ATTR WHERE map_id = @0", "long"),
+        ["qol.graph.430"] = new("ERB/魔改内容/qol/qol_graph_init.ERB", "D4596A29A017F9B68AB4CEFA6EE6A4E53782683CADEAE351070C52F239130426", 430, 17927, 18099, "data", "ss", "", "SELECT COUNT(*) FROM GRAPH_CROSS_MAP_EDGE WHERE from_map = @0 AND to_map = @1", "long"),
         ["qol.card.80"] = new("ERB/魔改内容/qol/qol_card.ERB", "7376060DB4F4306EEDCB4D83B2E3EA8EC0A4BB26650C17DD09D99A09C03917A8", 80, 4054, 4193, "card", "", "", "SELECT effect_id, func_name, trigger_mask, priority FROM QOL_CARD_EFFECT_DB ORDER BY effect_id", "open", "card80", -1),
         ["qol.card.81"] = new("ERB/魔改内容/qol/qol_card.ERB", "7376060DB4F4306EEDCB4D83B2E3EA8EC0A4BB26650C17DD09D99A09C03917A8", 81, 4195, 4226, "card", "i", "", "", "next", "card80", -1),
         ["qol.card.82"] = new("ERB/魔改内容/qol/qol_card.ERB", "7376060DB4F4306EEDCB4D83B2E3EA8EC0A4BB26650C17DD09D99A09C03917A8", 82, 4228, 4268, "card", "i", "", "", "columnLong", "card80", 0),
@@ -1748,7 +1751,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         {
             string bank = name[6..];
             int axes = ReadArity(bank);
-            return Writable(bank) && b.Scope == (axes == 2 || bank == "MASTERNAME" ? 2 : 4) && sig.Result == 0 &&
+            return CellWritable(bank) && b.Scope == (axes == 2 || bank == "MASTERNAME" ? 2 : 4) && sig.Result == 0 &&
                 sig.Parameters.Length == axes + 1 && sig.Parameters[0] == 1 && (axes == 1 || sig.Parameters[1] == 1) &&
                 sig.Parameters[axes] == (TextBank(bank) ? 2 : 1);
         }
@@ -1786,7 +1789,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "host.gcreated" => sig.Parameters is [1] && sig.Result == 1,
                 "host.bgi" => sig.Parameters is [1, 2] && sig.Result == 1,
                 "host.xml.9" or "host.xml.10" or "host.xml.15" or "host.xml.16" => sig.Parameters is [2] && sig.Result == 2,
-                "host.clock.text" => sig.Parameters.IsEmpty && sig.Result == 2,
+                "host.clock.text" or "host.menu.pop" => sig.Parameters.IsEmpty && sig.Result == 2,
+                "host.menu.sequence" => sig.Parameters is [2] && sig.Result == 1,
                 "host.clock" or "host.clock.ms" => sig.Parameters.IsEmpty && sig.Result == 1,
                 "host.times" => sig.Parameters is [1, 2] && sig.Result == 1,
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
@@ -1820,7 +1824,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         if (b is { Mode: 1, Permission: 4 })
             return sig.Result != 0 && sig.Result == PureResult(name, sig.Parameters.AsSpan());
         if (b is not { Mode: 1, Permission: 1 }) return false;
-        if (!Writable(name) && !ReadOnlyState.ContainsKey(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
+        if (!CellWritable(name) && !ReadOnlyState.ContainsKey(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
             or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"
             or "PREVCOM" or "TARGET" or "NOWEX" or "LINECOUNT" or "ITEMPRICE")) return false;
         return sig.Result == (TextBank(name) ? 2 : 1) && (ReadArity(name) switch
