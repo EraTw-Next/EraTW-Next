@@ -42,6 +42,12 @@ _GAP_ORDER = (
 _INPUT_MANIFEST_NAMES = (
     "w4-input.json", "w4_inputs.json", "author_slots.json", "slots.json", "inputs.json",
 )
+# Wave 41: these W1 bodies compiled, but their nonempty argument lists
+# prevent publication as zero-argument roots. Track routes, not body success.
+_W3_PARAMETER_ROOT_IDS = {
+    *(f"F007.{n:03}" for n in (*range(12, 15), *range(18, 22), *range(24, 30), *range(31, 44))),
+    *(f"F094.{n:03}" for n in range(12, 19)), "F024.018", "F040.012",
+}
 _DEFAULT_SOURCE_DIR = "eraTW4.981-261127-SHISHASOSEI-ref"
 
 
@@ -531,7 +537,7 @@ def _manifest_rows(document: Any) -> tuple[list[dict[str, Any]], list[dict[str, 
     return declarations, menu_rows, sorted(set(errors))
 
 
-def _normalise_side(row: dict[str, Any], side: str) -> tuple[dict[str, Any] | None, list[str]]:
+def _normalise_side(row: dict[str, Any], side: str, source_derived: bool) -> tuple[dict[str, Any] | None, list[str]]:
     errors: list[str] = []
     key = _six_key(row.get("route", row))
     route_keys: list[tuple[str, int, str, str, str, str]] = []
@@ -557,7 +563,7 @@ def _normalise_side(row: dict[str, Any], side: str) -> tuple[dict[str, Any] | No
     slot = _slot_scalar(row.get("slot", row.get("slot_id", row.get("runtime_slot"))))
     if actor is None or not 0 < actor < 0xFFFFFFFF:
         errors.append(f"{side}-actor-invalid")
-    if not isinstance(author, str) or not author:
+    if not isinstance(author, str) or not (author or (source_derived and row.get("unsigned_default"))):
         errors.append(f"{side}-author-invalid")
     if slot is None:
         errors.append(f"{side}-slot-invalid")
@@ -834,7 +840,7 @@ def _validate_ledger_root(root: Path, rows: list[dict[str, Any]]) -> tuple[dict[
     return cache, sorted(set(errors))
 
 
-def _derive_root_inputs(source_root: Path) -> tuple[dict[str, Any], list[str]]:
+def _derive_root_inputs(source_root: Path, parameter_roots: dict) -> tuple[dict[str, Any], list[str]]:
     """Use the read-only selector index from PA_SOURCE when INPUT_ROOT has no manifest."""
     for item in source_root.rglob("*"):
         try:
@@ -844,7 +850,7 @@ def _derive_root_inputs(source_root: Path) -> tuple[dict[str, Any], list[str]]:
         if stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT):
             return {}, ["source-tree-symlink"]
     try:
-        from .kojo_delta import read_tree
+        from .kojo_delta import digest, logic, read_tree
 
         books, _ = read_tree(source_root)
     except Exception as exc:
@@ -880,12 +886,25 @@ def _derive_root_inputs(source_root: Path) -> tuple[dict[str, Any], list[str]]:
             "source_lines": [resolver.get("line"), resolver.get("end", resolver.get("line"))],
             "routes": routes,
         }
+        # The verified slot-0 presence probe returns 1 without writing RESULTS.
+        # The menu label is presentation only: never manufacture an author.
+        if ((book.actor, book.author, selector) == (159, "", "M_KOJO_K159")
+                and not resolver["conflict"] and resolver["logic_hash"] == digest(
+                    [logic(s) for s in ("(ARG)", "#LOCALSIZE 1", "#LOCALSSIZE 1", "RETURN 1")])):
+            row["unsigned_default"] = True
+        if parameter_roots:
+            for f in book.functions:
+                if f["kind"] != "event" or f["key"] not in book.events:
+                    continue
+                origin = (book.actor, book.author, f["path"], f["line"], f["name"].upper())
+                if origin in parameter_roots:
+                    parameter_roots[origin]["route"] = ("kojo", book.actor, book.author, "event", f["key"], "")
         menus.append(dict(row))
         declarations.append(dict(row))
     return {"menu": menus, "declarations": declarations, "derived_from_selector": True}, errors
 
 
-def _load_inputs(path: Path, source_root: Path | None = None) -> tuple[dict[str, Any], Path | None, list[str]]:
+def _load_inputs(path: Path, source_root: Path | None, parameter_roots: dict) -> tuple[dict[str, Any], Path | None, list[str]]:
     errors: list[str] = []
     if path.is_file():
         manifest_path, path_error = _safe_file(path, "inputs")
@@ -911,7 +930,7 @@ def _load_inputs(path: Path, source_root: Path | None = None) -> tuple[dict[str,
         if manifest_path is None:
             if source_root is None:
                 return {}, base, ["source-root-missing-for-selector"]
-            document, derive_errors = _derive_root_inputs(source_root)
+            document, derive_errors = _derive_root_inputs(source_root, parameter_roots)
             return document, base, derive_errors
         try:
             document = _decode_json(manifest_path)
@@ -921,6 +940,8 @@ def _load_inputs(path: Path, source_root: Path | None = None) -> tuple[dict[str,
         document = {"slots": document}
     if not isinstance(document, dict):
         return {}, base, ["inputs-document-not-object"]
+    # Only read_tree can attest an unsigned selector; a JSON manifest cannot.
+    document.pop("derived_from_selector", None)
     selected = document.get("selected_root", document.get("root"))
     if selected is not None:
         if not isinstance(selected, str) or not selected:
@@ -1137,7 +1158,23 @@ def scan_author_slots(
     sources_path, sources_error = _safe_file(sources, "sources")
     source_root, source_error = _root_path(source_path)
     errors = [error for error in (package_error, sources_error) if error]
-    document, root, input_errors = _load_inputs(Path(inputs), source_root)
+    ledger: list[dict[str, Any]] = []
+    missing_ids: set[str] = set()
+    if sources_path is not None:
+        missing_path = Path(missing) if missing is not None else sources_path.with_name("missing.csv")
+        safe_missing, missing_error = _safe_file(missing_path, "missing")
+        if missing_error:
+            errors.append(missing_error)
+        else:
+            ledger, missing_ids, ledger_errors = _load_ledger(sources_path, safe_missing)
+            errors.extend(ledger_errors)
+    parameter_roots = {
+        (r["actor"], r["author"], r["source_path"], r["source_lines"][0], r["entry"].upper()):
+        {"function_id": r["function_id"], "source_path": r["source_path"], "line": r["source_lines"][0], "route": None}
+        for r in ledger if r["function_id"] in _W3_PARAMETER_ROOT_IDS and r["coverage_kind"] == "ORIGINAL_AUTHOR"
+    }
+    document, root, input_errors = _load_inputs(Path(inputs), source_root, parameter_roots)
+    source_derived = document.get("derived_from_selector") is True
     # Standalone manifests resolve their own relative source paths unless overridden.
     if source is None and root is not None and not input_errors and not document.get("derived_from_selector"):
         source_root, source_error = root, None
@@ -1163,30 +1200,30 @@ def scan_author_slots(
             errors.extend(package_errors)
         except _InputError as exc:
             errors.append(str(exc))
-    ledger: list[dict[str, Any]] = []
-    missing_ids: set[str] = set()
-    if sources_path is not None:
-        missing_path = Path(missing) if missing is not None else sources_path.with_name("missing.csv")
-        safe_missing, missing_error = _safe_file(missing_path, "missing")
-        if missing_error:
-            errors.append(missing_error)
-        else:
-            ledger, missing_ids, ledger_errors = _load_ledger(sources_path, safe_missing)
-            errors.extend(ledger_errors)
     source_bytes, source_errors = _validate_ledger_root(source_root, ledger)
     errors.extend(source_errors)
+    # EDGE_VERIFY: a registered six-key target in W4/native.etw is not evidence of argument delivery.
+    report["w3_parameter_roots"] = []
+    for item in sorted(parameter_roots.values(), key=lambda item: item["function_id"]):
+        key = item["route"]
+        known = key is not None and package_identity and not package_errors and not source_errors
+        target = package_routes.get(key, {}).get("target") if known else None
+        report["w3_parameter_roots"].append({
+            **item, "route": _route_dict(key), "package_target": target,
+            "registration": ("REGISTERED" if target is not None else "EVENT_ROUTE_MISSING") if known else "UNVERIFIED",
+        })
 
     declarations, menus, manifest_errors = _manifest_rows(document)
     errors.extend(manifest_errors)
     normal_declarations: list[dict[str, Any]] = []
     normal_menus: list[dict[str, Any]] = []
     for row in declarations:
-        normalized, row_errors = _normalise_side(row, "declaration")
+        normalized, row_errors = _normalise_side(row, "declaration", source_derived)
         errors.extend(row_errors)
         if normalized is not None:
             normal_declarations.append(normalized)
     for row in menus:
-        normalized, row_errors = _normalise_side(row, "menu")
+        normalized, row_errors = _normalise_side(row, "menu", source_derived)
         errors.extend(row_errors)
         if normalized is not None:
             normal_menus.append(normalized)
@@ -1300,6 +1337,8 @@ def scan_author_slots(
                 for item in declaration_rows
             ],
         }
+        if source_derived and selected["raw"].get("unsigned_default"):
+            slot.update(display_label="初始剧本", author_kind="BUILTIN_UNSIGNED")
         reasons: list[str] = []
         if not menu_rows or not declaration_rows:
             reasons.append("SLOT_DECLARATION_MISSING")
