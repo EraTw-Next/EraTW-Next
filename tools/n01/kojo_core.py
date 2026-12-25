@@ -954,7 +954,7 @@ def _compile(target, targets, grants):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k.startswith('host.') or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
+                k.startswith(('host.', 'fill.')) or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
@@ -1159,6 +1159,15 @@ def _compile(target, targets, grants):
                     k == 'aa.show' and type(v) is Literal or k == 'aa.close' and op.at.line in (4982, 5872))),
                 'unapproved aa source')
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
+        elif k.startswith('fill.'):
+            # Unlike a scalar SET the value must remain LAST through _split_calls.
+            args = tuple(_integer(body.expr(a)) for a in v)
+            grant = grants.get(('effect', k))
+            if (unit.author or body.pure or not grant or (grant.mode, grant.permission, grant.scope,
+                    grant.owner, grant.limit, grant.result) != (3, 2, 4, 0, 0, VOID)
+                    or grant.parameters != tuple(a.type for a in args)):
+                raise CoreLoweringError(k, 'CAPABILITY_DENIED')
+            emit(5, Effect(grant.id, args, 0, ref(i+1)))
         elif k in FRAME_SERVICES and k.endswith('.html'):
             _check(not unit.author and len(v) == 4 and type(v[3]) is Slot and v[3].bank == 'LOCAL',
                    'html split count slot')

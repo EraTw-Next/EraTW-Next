@@ -191,6 +191,7 @@ internal sealed class CompatDispatch
     private static readonly IReadOnlyDictionary<string, (int Size, bool Text, bool Character, bool Save)> ReadOnlyState =
         new Dictionary<string, (int, bool, bool, bool)>(StringComparer.Ordinal)
     {
+        ["BATHROBE_SWITCH"] = (1, false, false, true),
         ["MAGIC_DLC"] = (1, false, false, true),
         ["DEBUG_TARGET"] = (1, false, false, true),
         ["SELF_PREGNANCY"] = (1, false, false, true),
@@ -536,6 +537,16 @@ internal sealed class CompatDispatch
         if (b.Limit != 0) return false;
         if (name == "host.split_count")
             return b is { Mode: 4, Scope: 1, Permission: 4 } && sig.Parameters is [2, 2, 1] && sig.Result == 1;
+        if (name.StartsWith("fill.", StringComparison.Ordinal))
+        {
+            if (b is not { Mode: 3, Permission: 2, Scope: 4 } || sig.Result != 0 || name.Length < 8 ||
+                name[5] is < '0' or > '2' || name[6] != '.') return false;
+            string bank = name[7..];
+            int bounds = name[5] - '0';
+            return Writable(bank) && ReadArity(bank) == 1 && bank != "MASTERNAME" &&
+                sig.Parameters.Length == bounds + 1 && sig.Parameters[^1] == (TextBank(bank) ? 2 : 1) &&
+                (bounds == 0 || sig.Parameters[0] == 1) && (bounds < 2 || sig.Parameters[1] == 1);
+        }
         if (b is { Mode: 3, Permission: 2 } && name.StartsWith("write.", StringComparison.Ordinal))
         {
             string bank = name[6..];

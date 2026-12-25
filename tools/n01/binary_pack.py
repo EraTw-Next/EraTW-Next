@@ -201,6 +201,7 @@ _GAME_STATE = {
     'DOUBLE_MESSAGE_BLOCKED': ('int', 300, False, False),
 }
 _GAME_READ_ONLY = {
+    'BATHROBE_SWITCH': ('int', 1, True, False),
     'MAGIC_DLC': ('int', 1, True, False),
     'DEBUG_TARGET': ('int', 1, True, False),
     'SELF_PREGNANCY': ('int', 1, True, False),
@@ -313,6 +314,10 @@ _PURE = {'debug.enabled': ((), 1), 'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((),
          'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'text.mult.si': ((2, 1), 2), 'text.mult.is': ((1, 2), 2)}
 _TEXT_READS = {'CHECK_PHOTO', 'CHILDNAME', _PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
 _TEXT_READS.update(_TABLE_TEXT | {'DRAWLINESTR'} | {n for n, v in _GAME_FIELDS.items() if v[0] == 'str'})
+# A distinct write grant per fixed vector and bound count. Neither the
+# destination nor the vector length is a caller-supplied argument.
+_FILLS = {f'fill.{n}.{bank}': (1,) * n + (2 if bank in _TEXT_READS else 1,)
+          for bank in _WRITABLE if _READS[bank] == 1 and bank != 'MASTERNAME' for n in range(3)}
 _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
@@ -391,7 +396,7 @@ def read_requirements(ordered):
                 used.add('host.throw')
             if op.kind == 'host.regex_photo':
                 used.add(_PHOTO)
-            if op.kind in FRAME_SERVICES:
+            if op.kind in FRAME_SERVICES or not unit.author and op.kind in _FILLS:
                 extra.add(op.kind)
             if isinstance(op.value, Counted) and op.value.counter.bank in _WRITABLE:
                 extra.add('write.' + op.value.counter.bank)
@@ -971,6 +976,20 @@ def _frame_unit(unit, *, defaults=None):
                     rhs = save(rhs)
                 for cell in cells:
                     put(cell, rhs)
+                continue
+            if defaults is not None and not unit.author and isinstance(name, str) and f'fill.0.{name}' in _FILLS:
+                text = name in _TEXT_READS
+                rhs = v.value if isinstance(v, (Fill, RowFill)) else Literal('') if text else 0
+                bounds = ()
+                if isinstance(v, RowFill):
+                    if v.dest.indices != (0,) or is_text(v.dest) != text or v.start is None and v.end is not None:
+                        raise ValueError('SPEC_CONFLICT: host fill head')
+                    bounds = tuple(x for x in (v.end, v.start) if x is not None)
+                if is_text(rhs) != text or any(map(is_text, bounds)):
+                    raise ValueError('SPEC_CONFLICT: host fill type')
+                # E binds the head, evaluates end, start, value, then validates
+                # the range. No scalar SET expansion or synthetic RESULT write.
+                ops.append(Op(f'fill.{len(bounds)}.{name}', rewrite((*bounds, rhs)), op.at))
                 continue
         if isinstance(v, CopyArray) and any(canonical_key(name) in frame_names for name in v):
             source, dest = vector(v.source), vector(v.dest)
@@ -1554,6 +1573,8 @@ def native_policy(names):
         if access is None:
             raise ValueError('PACK_CAPABILITY: unavailable native mode: ' + name)
         grants.append(Binding(len(grants)+1, access, name, args, result, mode, 4))
+    for name in sorted(names & _FILLS.keys()):
+        grants.append(Binding(len(grants)+1, 'effect', name, _FILLS[name], 0, 3, 2, 4))
     for name in sorted(names & FRAME_SERVICES.keys()):
         grants.append(Binding(len(grants)+1, 'effect', name, *FRAME_SERVICES[name], limit=512))
     if len(names) != len(grants):
@@ -2014,7 +2035,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     reads = read_requirements((t.block, t.unit) for t in targets.values())
     approved = []
     for grant in reads:
-        bank = grant.name.removeprefix('write.')
+        bank = grant.name.split('.', 2)[2] if grant.name in _FILLS else grant.name.removeprefix('write.')
         if bank in _GAME_FIELDS:
             table = getattr(inventory, 'symbols', None)
             decl = table.shared_decl(bank) if table is not None else None
@@ -2066,7 +2087,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             failed[t.block] = str(exc)
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
-                     if not (key[0] == 'write' and key[1] in _NATIVE_WRITES
+                     if not (key[1] in _FILLS or key[0] == 'write' and key[1] in _NATIVE_WRITES
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
     link_purity(targets, graph, trusted)
     for block, resolved in graph.items():

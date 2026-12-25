@@ -842,3 +842,60 @@ ENDSELECT
         throw, = [b for b in grants if b.name == 'host.throw']
         self.assertEqual((throw.mode, throw.parameters, throw.result), (4, (2,), 0))
         self.assertEqual(sum(n.tag == 5 and n.value.capability == throw.id for n in keep.nodes), 2)
+
+
+class Stage6Wave3Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage4Wave2Tests.source
+
+    def test_whole_register_defaults_and_following_write(self):
+        from hashlib import sha256
+        from tools.n01.binary_pack import encode_programs
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        raw = b'@SYSTEM_TITLE\nVARSET RESULTS\nVARSET RESULT:0\nRESULTS = label\nRETURN 0\n'
+        unit, = lower(raw, author=False, aliases={}, symbols=Symbols(
+            native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS))
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        self.assertEqual([(b.name, b.mode, b.permission, b.scope, e.args[0].value) for b, e in effects[:2]],
+                         [('fill.0.RESULTS', 3, 2, 4, ''), ('fill.0.RESULT', 3, 2, 4, 0)])
+        self.assertEqual(effects[2][0].name, 'write.RESULTS')
+        spans = {op.at: [('test.erb', sha256(raw).hexdigest(), op.at)] for op in unit.ops}
+        verify_package(encode_programs([program], {1: spans}, grants=grants), native=True, tables=())
+
+    def test_text_source_is_sampled_once(self):
+        _, _, effects = self.source(b'#DIMS BadgeText\nVARSET RESULTS, BadgeText')
+        read, = [e for b, e in effects if b.name == 'frame.s.s.get']
+        fill, = [e for b, e in effects if b.name == 'fill.0.RESULTS']
+        self.assertEqual([(a.tag, a.value) for a in fill.args], [(5, read.destination)])
+
+    def test_end_then_start_then_source_are_not_scalar_set_order(self):
+        program, grants, _ = self.source(b'VARSET RESULT, GETTIME(), LOCAL:1, LOCAL:2')
+        node = program.node(1)
+        steps = []
+        while node.tag == 5 and len(steps) < len(program.nodes):
+            if node.value.capability:
+                steps.append((grants[node.value.capability - 1].name, node.value))
+            node = program.node(node.value.next.node)
+        self.assertEqual([name for name, _ in steps[:4]], ['frame.s.i.get', 'frame.s.i.get', 'host.clock', 'fill.2.RESULT'])
+        self.assertEqual([e.args[2].value for _, e in steps[:2]], [2, 1])
+        self.assertEqual([a.value for a in steps[3][1].args], [e.destination for _, e in steps[:3]])
+
+    def test_range_shapes_preserve_empty_reversed_and_omitted_end(self):
+        _, _, effects = self.source(b'VARSET RESULTS, "x", 5, 2\nVARSET RESULT, 8, 3, 3\nVARSET RESULT, 7, 1')
+        self.assertEqual([(b.name, tuple(a.value for a in e.args)) for b, e in effects if b.name.startswith('fill.')],
+                         [('fill.2.RESULTS', (2, 5, 'x')), ('fill.2.RESULT', (3, 3, 8)), ('fill.1.RESULT', (1, 7))])
+
+    def test_fill_grants_exclude_character_readonly_and_forged_names(self):
+        from tools.n01.binary_pack import native_policy
+
+        grants, _ = native_policy(['fill.0.DISH_ING', 'BATHROBE_SWITCH'])
+        self.assertEqual({b.name: (b.parameters, b.permission) for b in grants},
+                         {'fill.0.DISH_ING': ((1,), 2), 'BATHROBE_SWITCH': ((1,), 1)})
+        for name in ('fill.0.MASTERNAME', 'fill.0.CFLAG', 'fill.0.BATHROBE_SWITCH', 'fill.3.RESULT', 'fill.0.Invented'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+                native_policy([name])

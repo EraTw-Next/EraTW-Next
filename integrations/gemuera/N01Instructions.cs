@@ -63,6 +63,35 @@ internal sealed partial class ErbLoader
             => ErbLoader.InvokeNativeTable(wire, args);
     }
 
+    private sealed class BinaryFill(string bank, int bounds) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            bool text = EraTW.Next.GEmuera.CompatDispatch.TextBank(bank);
+            if (!EraTW.Next.GEmuera.CompatDispatch.Writable(bank) || bank == "MASTERNAME" ||
+                EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) != 1 || bounds is < 0 or > 2 ||
+                args.Length != bounds + 1 || args[^1].Kind != (text ? 2 : 1) || text && args[^1].Text == null ||
+                bounds > 0 && args[0].Kind != 1 || bounds == 2 && args[1].Kind != 1)
+                return new(1, default, "CAPABILITY_DENIED");
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (!BinaryCell(token, bank, text, 1) || !token.IsArray1D || BinaryFence == null)
+                return new(1, default, "CAPABILITY_DENIED");
+            // Already evaluated in E order. The instruction owns the live length,
+            // Int32 casts, reversed endpoints, range checks and actual bulk write.
+            var line = new InstructionLine(BinaryFence.Position,
+                GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("VARSET"), null)
+            {
+                ParentLabelLine = BinaryFence.ParentLabelLine,
+                Argument = new SpVarSetArgument(new FixedVariableTerm(token),
+                    text ? new SingleTerm(args[^1].Text) : new SingleTerm(args[^1].Scalar),
+                    bounds > 0 ? new SingleTerm(args[^2].Scalar) : null,
+                    bounds == 2 ? new SingleTerm(args[0].Scalar) : null)
+            };
+            GlobalStatic.Process.DoDebugNormalFunction(line, false);
+            return new(0, default, "OK");
+        }
+    }
+
     private sealed class BinaryWrite(string bank, byte scope) : EraTW.Next.KojoCore.IAtomicHost
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)

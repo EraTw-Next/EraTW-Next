@@ -161,6 +161,8 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryPorts.KeyMode(ports, name)));
                     else if (name is "host.wait_options" or "host.wait_display")
                         reads.Add(new(grant, new BinaryPorts.WaitOptions(ports, name == "host.wait_options")));
+                    else if (grant.Mode == 3 && name.StartsWith("fill.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryFill(name[7..], name[5] - '0')));
                     else if (grant.Mode == 3 && name.StartsWith("write.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryWrite(name[6..], grant.Scope)));
                     else if (grant.Permission == 4 && grant.Mode == 1 && name != "SPLIT_ITEM")
@@ -193,7 +195,8 @@ namespace MinorShift.Emuera.GameProc
             // The package can request, but never define, these audited ERH layouts.
             // Use the same native factories and reset/save ownership as DeclareShared.
             var required = package.Grants.Where(b => b is { Mode: 1, Permission: 1 } or { Mode: 3, Permission: 2 })
-                .Select(package.Name).Select(name => name.StartsWith("write.", StringComparison.Ordinal) ? name[6..] : name)
+                .Select(package.Name).Select(name => name.StartsWith("write.", StringComparison.Ordinal) ? name[6..]
+                    : name.StartsWith("fill.", StringComparison.Ordinal) ? name[7..] : name)
                 .ToHashSet(StringComparer.Ordinal);
             void Declare(string name, int size, bool text, bool character, bool save)
             {

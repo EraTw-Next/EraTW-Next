@@ -6099,7 +6099,25 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                   else Op('clear-array', matrix, at))
         elif symbols.native and key == 'VARSET' and ',' in arg:
             items = arguments(',' + arg)
-            if len(items) == 4:
+            bank = canonical_key(items[0].partition(':')[0])
+            if (not author and symbols.engine_ordered and symbols.game and len(items) in (3, 4)
+                    and bank not in symbols.private and bank not in ('ARG', 'ARGS', 'LOCAL', 'LOCALS')
+                    and bank not in CHAR_ARRAYS and not getattr(symbols.shared_decl(items[0].partition(':')[0]), 'chara', False)):
+                # Linked game vectors use one typed native operation, even for
+                # reversed/empty ranges. E supplies the omitted end at runtime.
+                dest, shape, kind = _fill_dest(items[0], symbols)
+                if (shape.family not in ('host-text', 'host-vector', 'int-vector', 'text-vector')
+                        or dest.indices != (0,) or symbols.macro_names is None
+                        or any(k in symbols.macro_names or k in symbols.macros or k.casefold() in symbols.methods
+                               for k in (key, bank))):
+                    raise Unsupported('fill-range')
+                value = call_value(items[1], symbols)
+                if is_text(value) != (kind == 'str'):
+                    raise Invalid('fill-type')
+                start = expression(items[2], symbols)
+                end = expression(items[3], symbols) if len(items) == 4 else None
+                op = Op('fill-row', RowFill(dest, value, start, end), at)
+            elif len(items) == 4:
                 head = items[0].strip(' \t')
                 if author and head.endswith(':0') and head.count(':') == 1:
                     head = head[:-2]
