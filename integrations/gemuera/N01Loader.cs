@@ -124,6 +124,20 @@ namespace MinorShift.Emuera.GameProc
                 approveItem: approve);
             if (reader.Identity != identity) throw new Host.PackageException("PACK_DIGEST", "import identity");
             package = reader.OpenSession();
+            // E also writes RESULT:0 and may fall back to RESULTS when a
+            // supplied vector cannot accept the write. No implicit write grant.
+            var writable = package.Grants.Where(b => b is { Mode: 3, Scope: 4, Permission: 2, Owner: 0, Limit: 0 })
+                .Select(package.Name).ToHashSet(StringComparer.Ordinal);
+            foreach (var binding in package.Grants)
+            {
+                string endpoint = package.Name(binding);
+                if (!endpoint.StartsWith("map.", StringComparison.Ordinal)) continue;
+                string[] parts = endpoint.Split('.');
+                bool vector = parts[1] is ("MAP_GETKEYS" or "MAP_VALUES") && parts[2] == "si";
+                if ((vector || parts[1] == "MAP_FINDKEY") && !writable.Contains("write.RESULT") ||
+                    vector && (!writable.Contains("write.RESULTS") || parts.Length == 4 && !writable.Contains("write." + parts[3])))
+                    throw new Host.PackageException("PACK_CAPABILITY", "map destination");
+            }
             BinaryGrantDigest = Host.CompatDispatch.GrantDigest(package);
             if (Host.NativeN01CheckpointIdentity.HostHash(game) != host)
                 throw new Host.PackageException("PACK_CAPABILITY", "host grants or CSV");
@@ -151,6 +165,10 @@ namespace MinorShift.Emuera.GameProc
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
                     if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
+                    else if (grant.Mode == 4 && Host.CompatDispatch.Qol.ContainsKey(name))
+                        reads.Add(new(grant, new BinaryQol(name)));
+                    else if (grant.Mode == 4 && name.StartsWith("map.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryMap(name)));
                     else if (grant.Mode == 4 && name.StartsWith("dt.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryNativeTable(name)));
                     else if (grant.Mode == 4 && name is ("host.tr_connect" or "host.tr_csv" or "host.tr_taste"))
@@ -163,6 +181,10 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryPorts.KeyMode(ports, name)));
                     else if (name is "host.wait_options" or "host.wait_display")
                         reads.Add(new(grant, new BinaryPorts.WaitOptions(ports, name == "host.wait_options")));
+                    else if (grant.Mode == 1 && name.StartsWith("erh.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryGlobal(name[4..], false)));
+                    else if (grant.Mode == 3 && name.StartsWith("write.erh.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryGlobal(name[10..], true)));
                     else if (grant.Mode == 3 && name.StartsWith("fill.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryFill(name[7..], name[5] - '0')));
                     else if (grant.Mode == 3 && name.StartsWith("write.", StringComparison.Ordinal))
@@ -182,6 +204,8 @@ namespace MinorShift.Emuera.GameProc
 
         internal static void CloseBinary()
         {
+            BinaryQol.Close();
+            BinaryGlobals.Clear();
             binaryServices = null;
             BinaryGrantDigest = null;
             BinaryFence = null;
@@ -227,6 +251,32 @@ namespace MinorShift.Emuera.GameProc
             Declare("CHECK_PHOTO", 7, true, false, false);
             foreach (var (name, layout) in Host.CompatDispatch.Layouts)
                 Declare(name, layout.Size, layout.Text, layout.Character, layout.Save);
+            foreach (var (name, field) in Host.CompatDispatch.Erh.OrderBy(x => x.Value.Source, StringComparer.Ordinal).ThenBy(x => x.Value.Line))
+            {
+                if (!required.Contains("erh." + name)) continue;
+                var ids = GlobalStatic.IdentifierDictionary;
+                string error = "";
+                int severity = 0;
+                ids.CheckUserVarName(ref error, ref severity, name.ToUpperInvariant());
+                Require(severity == 0 && !Banks.Contains(name.ToUpperInvariant()) && !required.Contains(name) &&
+                    (!field.Save || Config.SystemSaveInBinary), "ERH owner or save conflict");
+                var decl = new UserDefinedVariableData {
+                    Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = field.Text, Global = field.Global,
+                    Dimension = field.Lengths.Length, Lengths = field.Lengths.ToArray(), Save = field.Save,
+                    CharaData = field.Character, DefaultInt = field.Numbers?.ToArray(), DefaultStr = field.Strings?.ToArray()
+                };
+                var data = parentProcess.VEvaluator.VariableData;
+                VariableToken token = field.Character ? data.CreateUserDefCharaVariable(decl) : data.CreateUserDefVariable(decl);
+                Require((field.Character || token is UserDefinedVariableToken { IsStatic: true }) &&
+                    !token.IsPrivate && !token.IsReference && !token.IsConst && !token.IsLocal && !token.IsCalc && !token.IsForbid &&
+                    token.Name == decl.Name && token.IsGlobal == field.Global && token.IsSavedata == field.Save &&
+                    token.IsCharacterData == field.Character && token.Dimension == field.Lengths.Length &&
+                    field.Lengths.Select((size, axis) => token.GetLength(axis) == size).All(ok => ok) &&
+                    (field.Text ? token.IsString : token.IsInteger), "ERH storage");
+                ids.AddUseDefinedVariable(token);
+                Require(ids.GetVariableToken(name, null, false) == token, "ERH registration");
+                BinaryGlobals.Add(name, token);
+            }
             // The engine runs SYSTEM_TITLE before the owner mailbox exists. Park it
             // until NextStartKojo binds the actual route; never expose this fence.
             labelDic = dictionary;
@@ -244,7 +294,8 @@ namespace MinorShift.Emuera.GameProc
             dictionary.Initialized = true;
             setJumpTo(label);
             if (fence.IsError || !noError || ParserMediator.HasWarning) throw new Host.PackageException("PACK_DECODE", source);
-            binaryServices = Host.CompatDispatch.BindNative(package, BinaryOperation);
+            binaryServices = Host.CompatDispatch.BindNative(package, BinaryOperation,
+                beginTitleLoad: parentProcess.NextBeginTitleLoad);
             BinaryFence = fence;
             installed = true;
             return true;

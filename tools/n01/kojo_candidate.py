@@ -1808,10 +1808,11 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for d in diagnostics:
         problems[d['path']].setdefault(d['line'], d['code'])
     del diagnostics
-    from .binary_pack import _NATIVE_SITES, _NF_SITES
+    from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL
     pins = defaultdict(list)
     for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
-        pins[path].append((name, digest, ((owner, span),), name.replace('-', '').upper().encode('ascii')))
+        token = _TITLE_CALL if name == _TITLE_LOAD else name.replace('-', '').upper()
+        pins[path].append((name, digest, ((owner, span),), token.encode('ascii')))
     for name, (_, path, digest, sites, text, _) in _NF_SITES.items():
         pins[path].append((name, digest, sites, text.encode('utf-8')))
     verified_sites = set()

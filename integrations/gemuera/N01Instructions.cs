@@ -15,6 +15,41 @@ namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
+    // Keep the exact token installed by this loader. A same-named private,
+    // system, replaced or differently shaped variable is not a substitute.
+    private static readonly Dictionary<string, VariableToken> BinaryGlobals = new(StringComparer.Ordinal);
+
+    private sealed class BinaryGlobal(string bank, bool write) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (!EraTW.Next.GEmuera.CompatDispatch.Erh.TryGetValue(bank, out var field) ||
+                !BinaryGlobals.TryGetValue(bank, out var token) || !field.Matches(args.Length, write) ||
+                GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false) != token ||
+                token.IsPrivate || token.IsLocal || token.IsConst || token.IsReference || token.IsCalc || token.IsForbid ||
+                token.IsSavedata != field.Save || token.IsGlobal != field.Global || token.IsCharacterData != field.Character ||
+                token.Dimension != field.Lengths.Length || (field.Text ? !token.IsString : !token.IsInteger) ||
+                write && (args[^1].Kind != (field.Text ? 2 : 1) || field.Text && args[^1].Text == null))
+                return new(1, default, "CAPABILITY_DENIED");
+            long[] indices = new long[field.Axes];
+            for (int i = 0; i < indices.Length; ++i)
+            {
+                int axis = i - (field.Character ? 1 : 0);
+                if (args[i].Kind != 1 || args[i].Scalar < 0 || (axis < 0
+                    ? args[i].Scalar >= GlobalStatic.VEvaluator.CHARANUM
+                    : token.GetLength(axis) != field.Lengths[axis] || args[i].Scalar >= field.Lengths[axis]))
+                    return new(1, default, "CAPABILITY_DENIED");
+                indices[i] = args[i].Scalar;
+            }
+            token.CheckElement(indices);
+            if (!write) return new(0, field.Text
+                ? EraTW.Next.KojoCore.Value.String(token.GetStrValue(GlobalStatic.EMediator, indices) ?? "")
+                : EraTW.Next.KojoCore.Value.I64(token.GetIntValue(GlobalStatic.EMediator, indices)), "OK");
+            if (field.Text) token.SetValue(args[^1].Text, indices); else token.SetValue(args[^1].Scalar, indices);
+            return new(0, default, "OK");
+        }
+    }
+
     private static bool BinaryCell(VariableToken token, string bank, bool text, int axes)
     {
         if (token == null || token.IsPrivate || token.IsReference || token.IsLocal || token.IsForbid ||
@@ -54,6 +89,107 @@ internal sealed partial class ErbLoader
             if (EraTW.Next.GEmuera.CompatDispatch.TextBank(bank))
                 return value is string text ? new(0, EraTW.Next.KojoCore.Value.String(text), "OK") : new(1, default, "CAPABILITY_DENIED");
             return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
+    private static bool BinarySource(EraTW.Next.KojoCore.DataRef source, uint line, ulong start, ulong stop,
+    string digest, ReadOnlySpan<byte> path)
+    {
+        // Check the actual effect's kind-7 record against host pins, not an IR argument.
+        if (reader.Kind(source.Block) != 7) return false;
+        using var page = reader.Acquire(source.Block);
+        var data = page.Record(source.Record);
+        static uint U(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b);
+        static ulong L(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b);
+        if (data.Length != 64 || U(data[36..]) != line || U(data[40..]) != line || U(data[44..]) != 1 ||
+            L(data[48..]) != start || L(data[56..]) != stop || Convert.ToHexString(data[4..36]) != digest) return false;
+        uint symbol = U(data);
+        foreach (uint id in reader.Catalog)
+        {
+            if (reader.Kind(id) != 5) continue;
+            using var symbols = reader.Acquire(id);
+            if (symbol > symbols.Count) { symbol -= (uint)symbols.Count; continue; }
+            var row = symbols.Record(symbol);
+            return U(row) == U(data) && row[4] == 7 && row[9..].SequenceEqual(path);
+        }
+        return false;
+    }
+
+    private sealed class BinaryQol(string wire) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) =>
+            EraTW.Next.GEmuera.CompatDispatch.Qol.TryGetValue(wire, out var site) &&
+            BinarySource(source, site.Line, site.Start, site.Stop, site.Digest, System.Text.Encoding.UTF8.GetBytes(site.Path));
+
+        // Engine connection names are mount-owned and never exposed to the program.
+        private static readonly Dictionary<string, string> Connections = new(StringComparer.Ordinal);
+        internal static void Close()
+        {
+            foreach (string name in Connections.Values) MinorShift.Emuera.GameData.Function.SnakeSqlManager.Disconnect(name);
+            Connections.Clear();
+        }
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (!EraTW.Next.GEmuera.CompatDispatch.Qol.TryGetValue(wire, out var site) || args.Length > 20)
+                return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; ++i) kinds[i] = args[i].Kind;
+            if (!site.Accepts(kinds)) return new(1, default, "CAPABILITY_DENIED");
+            for (int i = 0; i < args.Length; ++i)
+                if (kinds[i] == 2 && args[i].Text == null) return new(1, default, "CAPABILITY_DENIED");
+            bool opened = Connections.TryGetValue(site.Database, out string name);
+            if (site.Sql.Length == 0)
+            {
+                name ??= "N01." + Guid.NewGuid().ToString("N");
+                long status = MinorShift.Emuera.GameData.Function.SnakeSqlManager.Connect(name, "Data Source=:memory:;Pooling=False", false);
+                if (!opened && status == 1) Connections.Add(site.Database, name);
+                return new(0, EraTW.Next.KojoCore.Value.I64(status), "OK");
+            }
+            if (!opened) return new(1, default, "CAPABILITY_DENIED");
+            if (site.Key.Length != 0)
+            {
+                string result = MinorShift.Emuera.GameData.Function.SnakeSqlManager.ExecuteScalarString(name, site.Sql, [site.Key]);
+                return new(0, EraTW.Next.KojoCore.Value.String(result ?? ""), "OK");
+            }
+            object[] values = new object[args.Length];
+            for (int i = 0; i < values.Length; ++i) values[i] = kinds[i] == 1 ? args[i].Scalar : args[i].Text;
+            long changed = MinorShift.Emuera.GameData.Function.SnakeSqlManager.ExecuteNonQuery(name, site.Sql, values);
+            return new(0, EraTW.Next.KojoCore.Value.I64(changed), "OK");
+        }
+    }
+
+    private sealed class BinaryMap(string wire) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (args.Length is < 1 or > 4) return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
+            byte result = EraTW.Next.GEmuera.CompatDispatch.MapResult(wire, kinds);
+            if (result == 0) return new(1, default, "CAPABILITY_DENIED");
+            string[] parts = wire.Split('.');
+            string op = parts[1];
+            if (op == "MAP_FROMXML" && args[1].Text.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase))
+                return new(1, default, "CAPABILITY_DENIED");
+            var terms = new IOperandTerm[args.Length];
+            for (int i = 0; i < terms.Length; i++)
+                terms[i] = kinds[i] == 2 ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
+            if (parts.Length == 4)
+            {
+                var token = GlobalStatic.IdentifierDictionary.GetVariableToken(parts[3], null, false);
+                if (!EraTW.Next.GEmuera.CompatDispatch.Writable(parts[3]) || !BinaryCell(token, parts[3], true, 1) ||
+                    !token.IsArray1D || token.GetLength() <= 0)
+                    return new(1, default, "CAPABILITY_DENIED");
+                terms = [terms[0], new VariableTerm(token, [new SingleTerm(0)]), terms[1]];
+            }
+            // Invoke the engine method itself: RuntimeDataStore.Maps, RESULT count and
+            // array clipping are shared with native callers. No package-owned map mirror.
+            if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                    .TryGetValue(op, out var handler) || handler.ReturnType != (result == 2 ? EraType.String : EraType.Integer) ||
+                handler.CheckArgumentType(op, terms) != null) return new(1, default, "CAPABILITY_DENIED");
+            return new(0, result == 2 ? EraTW.Next.KojoCore.Value.String(handler.GetStrValue(GlobalStatic.EMediator, terms) ?? "")
+                : EraTW.Next.KojoCore.Value.I64(handler.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
         }
     }
 
@@ -235,6 +371,23 @@ internal sealed partial class ErbLoader
                     if (root.GetEraType() != EraType.Float) return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.I64(root.GetIntValue(GlobalStatic.EMediator)), "OK");
                 }
+                if (name is "keyword" or "getnum")
+                {
+                    string bank = wire[(name.Length + 1)..];
+                    var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                    if (token is not { IsArray1D: true, IsPrivate: false, IsReference: false, IsLocal: false, IsForbid: false }
+                        || token.Code.ToString() != bank) return new(1, default, "CAPABILITY_DENIED");
+                    if (name == "keyword")
+                    {
+                        var index = new VariableStrArgTerm(token.Code, terms[0], token.IsCharacterData ? 1 : 0, bank);
+                        return new(0, EraTW.Next.KojoCore.Value.I64(index.GetIntValue(GlobalStatic.EMediator)), "OK");
+                    }
+                    IOperandTerm[] lookup = [new VariableTerm(token, Array.Empty<IOperandTerm>()), terms[0]];
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue("GETNUM", out var get) || get.ReturnType != EraType.Integer ||
+                        get.CheckArgumentType("GETNUM", lookup) != null) return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(get.GetIntValue(GlobalStatic.EMediator, lookup)), "OK");
+                }
                 if (name == "query")
                 {
                     // PureResult already checked the closed (operation, bank, bounds) tuple.
@@ -341,10 +494,6 @@ internal sealed partial class ErbLoader
     {
         public bool Allows(EraTW.Next.KojoCore.DataRef source)
         {
-            // Check the actual effect's kind-7 record against host pins, not an IR argument.
-            if (reader.Kind(source.Block) != 7) return false;
-            using var page = reader.Acquire(source.Block);
-            var data = page.Record(source.Record);
             (uint line, ulong start, ulong stop) = name switch
             {
                 "host.tr_connect" => (61u, 3014ul, 3033ul),
@@ -352,21 +501,8 @@ internal sealed partial class ErbLoader
                 "host.tr_taste" => (63u, 3100ul, 3167ul),
                 _ => throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED")
             };
-            static uint U(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b);
-            static ulong L(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b);
-            if (data.Length != 64 || U(data[36..]) != line || U(data[40..]) != line || U(data[44..]) != 1 ||
-                L(data[48..]) != start || L(data[56..]) != stop || Convert.ToHexString(data[4..36]) !=
-                "432DEAE7307D0F8EF1055D010CEF3E6BC2CF6A72BF4453DAE0D3CCBEEB073E7D") return false;
-            uint symbol = U(data);
-            foreach (uint id in reader.Catalog)
-            {
-                if (reader.Kind(id) != 5) continue;
-                using var symbols = reader.Acquire(id);
-                if (symbol > symbols.Count) { symbol -= (uint)symbols.Count; continue; }
-                var row = symbols.Record(symbol);
-                return U(row) == U(data) && row[4] == 7 && row[9..].SequenceEqual("ERB/魔改内容/qol/qol_db.ERB"u8);
-            }
-            return false;
+            return BinarySource(source, line, start, stop,
+                "432DEAE7307D0F8EF1055D010CEF3E6BC2CF6A72BF4453DAE0D3CCBEEB073E7D", "ERB/魔改内容/qol/qol_db.ERB"u8);
         }
 
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
@@ -560,6 +696,13 @@ internal sealed partial class ErbLoader
                 case "add-bold" or "add-italic" when args.IsEmpty:
                     GlobalStatic.Console.SetStringStyle(GlobalStatic.Console.StringStyle.FontStyle |
                         (service == "add-bold" ? uEmuera.Drawing.FontStyle.Bold : uEmuera.Drawing.FontStyle.Italic));
+                    return new(0, default, "OK");
+                case "literal-bar" when args is [{ Kind: 2, Text: { Length: > 0 } seed }] && seed[0] != ';':
+                    if (!GlobalStatic.Process.SkipPrint)
+                    {
+                        GlobalStatic.Console.printCustomBar(GlobalStatic.Console.getStBar(seed), true);
+                        GlobalStatic.Console.NewLine();
+                    }
                     return new(0, default, "OK");
                 case "separator-line" when args.IsEmpty:
                     GlobalStatic.Console.PrintBar();
@@ -832,6 +975,11 @@ internal sealed partial class ErbLoader
                 } };
                 settings = null;
                 keyMode = null;
+                if (wait.Kind == 3 && wait.Timing == 0 && wait.DefaultValue.Kind == 1)
+                {
+                    input.HasDefValue = true;
+                    input.DefIntValue = wait.DefaultValue.Scalar;
+                }
                 output.NextInstallCheckpointWait(input);
                 if (!output.NextAccepts(input.ID)) throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
             }

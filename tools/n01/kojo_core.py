@@ -8,7 +8,7 @@ from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_I
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
-                    Index, Literal, Method, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
+                    GetNum, Index, KeywordIndex, Literal, Method, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
                     StyleRead, TextChoice, TextStore, is_text, native_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
@@ -293,7 +293,7 @@ def link_purity(targets, resolved, grants):
                     break
                 elif isinstance(value, Builtin) and value.name != 'GROUPMATCH':
                     grant = grants.get(('pure', pure_wire(value)))
-                    if (value.name.startswith(('host.', 'dt.', 'dispatch.')) or value.name.upper() in _RANDOM or
+                    if (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name.upper() in _RANDOM or
                             not grant or grant.mode != 1 or not grant.permission & 4):
                         break
                 elif isinstance(value, Slot) and (value.bank.upper() in _RANDOM or value.bank.startswith('frame.')):
@@ -431,8 +431,13 @@ class _Body:
 
     def axes(self, cell):
         # A bare axis such as MARK:ARG:column means a live ARG:0 read, not text.
-        axes = tuple(_integer(self.expr(Slot(v, (0,)) if isinstance(v, str) else
-                                        v.value if isinstance(v, Index) else v)) for v in cell.indices)
+        def axis(i, v):
+            if isinstance(v, KeywordIndex):
+                from .terms import _KEYWORD_AXIS, LIVE_COLUMNS
+                _check((_KEYWORD_AXIS | LIVE_COLUMNS).get(cell.bank) == i, 'keyword dimension')
+                return Builtin('keyword.' + cell.bank, (v.value,))
+            return Slot(v, (0,)) if isinstance(v, str) else v.value if isinstance(v, Index) else v
+        axes = tuple(_integer(self.expr(axis(i, v))) for i, v in enumerate(cell.indices))
         _check(all(v.type == I64 for v in axes), 'index type')
         return axes
 
@@ -545,6 +550,8 @@ class _Body:
             _check(value.bound == 32768 and type(value.modulo) is int and
                    0 < value.modulo < 1 << 63, 'random modulo')
             return _operator('%', (draw, self.expr(value.modulo)))
+        if isinstance(value, GetNum):
+            value = Builtin('getnum.' + value.bank, (value.key,))
         if isinstance(value, CsvText):
             value = Builtin('CSVCSTR', (value.number, value.index))
         if isinstance(value, StyleRead) and value.name in ('GETCOLOR', 'GETSTYLE'):
@@ -556,10 +563,16 @@ class _Body:
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall
                 return pending(self.frame_service(value.name, args, I64), args, I64)
-            if value.name.startswith(('dt.', 'dispatch.')):
+            if value.name.startswith(('dt.', 'map.', 'qol.', 'dispatch.')):
                 signature = native_signature(value.name)
                 _check(signature and len(value.args) == len(signature[0]), 'invalid typed service')
                 params, result, mode = signature
+                if value.name.startswith('map.'):
+                    from .terms import map_writes
+                    for write in map_writes(value.name):
+                        grant = self.grants.get(('write', write[6:]))
+                        if not grant or (grant.mode, grant.permission, grant.scope, grant.owner, grant.limit) != (3, 2, 4, 0, 0):
+                            raise CoreLoweringError('map destination', 'CAPABILITY_DENIED')
                 args = tuple(_integer(self.expr(a)) if t == I64 else self.expr(a)
                              for a, t in zip(value.args, params))
                 _check(tuple(a.type for a in args) == params, 'service operand type')
@@ -875,7 +888,7 @@ def _split_calls(nodes, block, types, grants):
         put(node.tag, value)
 
 
-def _compile(target, targets, grants):
+def _compile(target, targets, grants, *, title_load=False):
     from .wait_intent import identify_waits
 
     unit, block = target.unit, target.block
@@ -1097,7 +1110,14 @@ def _compile(target, targets, grants):
             emit(6, Return(result, value))
         elif k in ('call', 'call-method', 'trycall', 'jump', 'tryjump'):
             dest, args, child_result = body.call(v, exact=op.exact_target)
-            if k in ('jump', 'tryjump'):
+            if title_load and v.name.casefold() == 'real_time_save':
+                # The D1 call, not a script effect, owns the two literals. An
+                # owner-only rendezvous retains the ordinary return successor.
+                _check(k == 'call' and unit.source_name == 'SYSTEM_TITLE' and op.at.line == 120
+                       and len(args) == 2 and all(a.type == I64 for a in args)
+                       and v.args in ((1002, -1), (1002, Expr('-', (1,)))), 'title load contract')
+                emit(4, Interact(0xffffffff, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
+            elif k in ('jump', 'tryjump'):
                 # v1 has no tail opcode. A void procedure can return directly
                 # after its resolved child; never synthesize a RESULT value.
                 _check(result == child_result == VOID and not targets[v.name.casefold()].unit.method, 'jump signature')
@@ -1156,7 +1176,12 @@ def _compile(target, targets, grants):
                        ref(intent.expired)) if intent.timing & 1 else None
             refresh = ref(intent.refresh) if intent.timing & 2 else None
             deadline = body.expr(intent.refresh_delay if intent.timing == 2 else intent.deadline)
-            fallback = body.expr(intent.default_value)
+            if k == 'input-int' and v is not None:
+                _check(not unit.author and unit.source_name == 'Real_Time_Save' and op.at.line == 31
+                       and v == (999999, 1) and not intent.timing, 'unsupported INPUT options')
+                fallback = body.expr(v[0])
+            else:
+                fallback = body.expr(intent.default_value)
             _check((deadline.type == I64 if intent.timing & 1 else deadline.type == VOID or
                     intent.timing == 2 and deadline.type == I64) and not (deadline.tag == 1 and deadline.value < 0),
                    'deadline type')
@@ -1274,6 +1299,10 @@ def _compile(target, targets, grants):
                    v == Literal('bad-apple-audio.MP3'), 'unapproved title sound')
             args = (body.expr(v),)
             emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
+        elif k == 'literal-bar':
+            _check(not unit.author and type(v) is str and v and not v.startswith(';'), 'literal bar')
+            args = (body.expr(v),)
+            emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k in ('stop-sound', 'reset-foreground', 'separator-line'):
             _check(v is None, 'unexpected service payload')
             name, mode = ('host.stop_sound', 4) if k == 'stop-sound' else (k, 6)

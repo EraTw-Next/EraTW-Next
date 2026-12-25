@@ -1041,3 +1041,92 @@ class Stage7Wave1Tests(unittest.TestCase):
         units[3] = (fair.BOOKS[5], replace(helper, params=()))
         rows[-2]['raw_hash'] = '0' * 64
         self.assertEqual({name for _, name in _explicit_shared_edges(rows, units)}, {common._TF})
+
+
+class Stage8Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def test_active_name_write_and_read_share_the_same_bank(self):
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.terms import Literal, SharedTextSlot, Slot, TextStore
+
+        at = Span(1, 0, 8)
+        cell = SharedTextSlot('KOJO_ACTIVE_NAME', (299,))
+        unit = Unit('active', at, (Op('string-store', TextStore(cell, Literal('A')), at),
+            Op('string-store', TextStore(Slot('RESULTS', (0,)), cell), at), Op('return', 0, at)), ())
+        _, grants, effects = self.compile_frame(unit)
+        store, = [e for b, e in effects if b.name == 'write.erh.KOJO_ACTIVE_NAME' and b.mode == 3]
+        self.assertEqual([arg.value for arg in store.args], [299, 'A'])
+        read, = [e.args[-1] for b, e in effects if b.name == 'write.RESULTS']
+        self.assertEqual((grants[read.value-1].name, grants[read.value-1].mode, read.args[0].value),
+                         ('erh.KOJO_ACTIVE_NAME', 1, 299))
+
+    def test_erh_does_not_admit_system_or_forged_names(self):
+        from tools.n01.binary_pack import native_policy
+
+        for wire in ('write.erh.RESULT', 'write.erh.LOCAL', 'write.erh.KOJO_ACTIVE_NAME.other'):
+            with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+                native_policy([wire])
+
+    def test_keyword_index_and_getnum_have_distinct_endpoints(self):
+        from tools.n01.binary_pack import native_policy
+
+        grants, _ = native_policy(['keyword.EQUIP', 'getnum.TALENT'])
+        self.assertEqual({b.name: (b.parameters, b.result) for b in grants},
+                         {'keyword.EQUIP': ((2,), 1), 'getnum.TALENT': ((2,), 1)})
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['keyword.LOCAL'])
+
+    def test_map_statement_orders_effect_before_result_write(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, MAP_METHODS, Symbols
+
+        unit, = lower(b'@MapRoundTrip\nMAP_SET "m", "k", "v"\nMAP_GET "m", "k"\nRETURN\n',
+                      author=False, aliases={}, symbols=Symbols(native=True, engine_ordered=True,
+                      game=True, macro_names=set(), builtins=BUILTINS | MAP_METHODS))
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        operations = [(b.name, e) for b, e in effects if b.mode == 4 and b.name.startswith('map.')]
+        self.assertEqual([n for n, _ in operations], ['map.MAP_SET.sss', 'map.MAP_GET.ss'])
+        for (_, op), bank in zip(operations, ('write.RESULT', 'write.RESULTS')):
+            write = program.node(op.next.node).value
+            self.assertEqual((grants[write.capability-1].name, write.args[-1].value), (bank, op.destination))
+
+    def test_map_destination_is_a_closed_writable_vector(self):
+        from tools.n01.binary_pack import native_policy
+
+        (grant,), _ = native_policy(['map.MAP_GETKEYS.si.TSTR'])
+        self.assertEqual((grant.mode, grant.parameters, grant.result), (4, (2, 1), 2))
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['map.MAP_GETKEYS.si.ARG'])
+
+    def test_qol_schema_lookup_and_registration_do_not_take_sql(self):
+        from tools.n01.binary_pack import native_policy
+
+        grants, _ = native_policy(['qol.item.64', 'qol.item.67', 'qol.item.99'])
+        self.assertEqual({b.name: (b.mode, b.parameters, b.result) for b in grants}, {
+            'qol.item.64': (4, (), 1), 'qol.item.67': (4, (), 2),
+            'qol.item.99': (4, (1, 2, 2, 2, 2, 2, 1, 2, 2), 1)})
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['qol.item.execute'])
+
+    def test_unpinned_qol_source_is_not_authority(self):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import Symbols
+
+        unit, = lower(b'@QOL_ITEM_INIT\nSQL_CONNECT "QOL_DISH_DB", "Data Source=other.db"\nRETURN\n',
+                      source_path='ERB/魔改内容/qol/qol_item.ERB', author=False, aliases={},
+                      symbols=Symbols(native=True, engine_ordered=True, game=True, macro_names=set()))
+        self.assertTrue(unit.issues)
+
+    def test_title_call_is_system_only_and_has_no_package_arguments(self):
+        from tools.n01.binary_pack import dispatch_name, native_policy
+
+        (grant,), (site,) = native_policy(['title.real_time_save'])
+        self.assertEqual((grant.mode, grant.parameters, site.route[0], site.route[-1]),
+                         (5, (), 'system', 'SYSTEM_TITLE:120'))
+        self.assertEqual((site.path, site.items[0][0].line, site.items[0][2]), ('ERB/TITLE.ERB', 120, (0, None)))
+        self.assertFalse(dispatch_name('Real_Time_Save'))
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['load-live'])

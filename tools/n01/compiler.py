@@ -25,7 +25,7 @@ from .output_rules import COLOR_QUERIES, DISPLAY_OWNERS, OUTPUT, SECOND_FORMAT, 
 from .store_rules import LIST_BUILTINS, LIST_OPERATORS, PRIVATE_CELL, ROW_RANKS, UPDATE_OPERATORS, ordered_assignment
 from .array_rules import (HOST_SHORT_RANGE, ORDERED_VECTOR_RANGES, FillShape, declared_kind,
                           fill_shape, ref_rank, vector_capacity)
-from .symbols import BUILTINS, DT_METHODS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD, canonical_key
+from .symbols import BUILTINS, DT_METHODS, MAP_METHODS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD, canonical_key
 from .terms import (ARRAYS, CHAR_ARRAYS, GRAPHICS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Draw, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareActuals, PostIncrementIndex, BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
@@ -59,6 +59,8 @@ SYSTEM_BEGIN_CALLERS = frozenset({
 })
 
 
+SAVE_SOURCE = 'ERB/魔改内容/qol/隨時操作存檔.ERB'
+SAVE_DIGEST = '8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92'
 TR_INIT_PATH = 'ERB/魔改内容/qol/qol_db.ERB'
 TR_INIT_DIGEST = '432deae7307d0f8ef1055d010cef3e6bc2cf6a72bf4453dae0d3ccbeeb073e7d'
 TR_INIT = {
@@ -4320,6 +4322,47 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         and len(v.indices) == 1 and type(v.indices[0]) is int
                         and symbols.private.get(v.bank.upper(), 0) is not None for v in cond.args))
 
+    # The digest fixes SQL, literals and the argument order at each physical
+    # site. A copied statement (even in another function of this file) is not
+    # an authority. No SQL source or connection string is serialized.
+    from .terms import QOL_SITES, QOL_INSERTS
+    qol = next(((key, owner, fixed, queries) for key, (stem, owner, digest, fixed, queries) in QOL_SITES.items()
+                if source_path == f'ERB/魔改内容/qol/{stem}.ERB' and sha256(raw).hexdigest() == digest), None
+               ) if symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases else None
+
+    def qol_operation(line, at):
+        module, owner, fixed, queries = qol
+        insert = QOL_INSERTS.get(module)
+        row = at.line
+        if insert and row == insert[0]:
+            owner = f'QOL_{module.upper()}_DATA_SET'
+        elif row not in fixed and row not in queries:
+            return None
+        if (method or source_name != owner or line.strip() != raw.splitlines()[row-1].decode('utf-8').strip()):
+            raise Unsupported('qol-site')
+        if module == 'graph':
+            db = symbols.shared_decl('GRAPH_DB_NAME')
+            if not db or db.const_strings != ('QOL_DISH_DB',) or db.size != 1 or 'GRAPH_DB_NAME' in symbols.private:
+                raise Unsupported('qol-source')
+        wire = f'qol.{module}.{row}'
+        if row in queries:
+            if _index_shadowed('SQL_P_EXECUTE_SCALAR_STRING', symbols):
+                raise Unsupported('qol-shadow')
+            dest = _write_slot(queries[row], symbols, string=True)
+            return Op('string-store', TextStore(dest, Builtin(wire, ())), at)
+        if _index_shadowed(line.split()[0], symbols) or _index_shadowed('RESULT', symbols):
+            raise Unsupported('qol-shadow')
+        values = ()
+        if insert and row == insert[0]:
+            # Item's original interpolation is lifted to typed parameters, not
+            # evaluated as a SQL string. Other registrations already use @N.
+            fields = ('ITEM_ID TYPES SHOPS SALES_MODE SALES_COND BUY_FUNC IS_CUSTOM SHOP_COND TYPES_COND'.split()
+                      if module == 'item' else arguments(',' + line.split(None, 1)[1])[2:])
+            values = tuple(call_value(x, symbols) for x in fields)
+            if ''.join('s' if is_text(x) else 'i' for x in values) != insert[1]:
+                raise Unsupported('qol-parameters')
+        return Op('store', Store(Slot('RESULT', (0,)), Builtin(wire, values)), at)
+
     def statement(line: str, at: Span, *, debug_statement: bool = False, paired: bool = False) -> None:
         nonlocal single, method, transfer, returns, data_block
         parts = re.split(r'[ \t]', line, maxsplit=1)
@@ -4752,6 +4795,22 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     ops.append(Op('wait', None, at))
             return
 
+        if (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases
+                and source_path == SAVE_SOURCE and source_name == 'DRAW_SAVE_HEADER' and at.line == 119
+                and line == 'IF GETVAR("Real_Time_Save") == 1' and sha256(raw).hexdigest() == SAVE_DIGEST):
+            # No runtime string lookup. This exact name denotes the global ERH
+            # variable, not the homonymous procedure or a local of the caller.
+            decl = symbols.shared_decl('Real_Time_Save')
+            if (not decl or decl.name != 'Real_Time_Save' or decl.kind != 'int' or decl.size != 1 or not decl.save
+                    or decl.chara or decl.second or decl.const_values or 'REAL_TIME_SAVE' in symbols.private
+                    or _index_shadowed('GETVAR', symbols)):
+                raise Unsupported('save-header-owner')
+            line = 'IF Real_Time_Save == 1'
+            arg = 'Real_Time_Save == 1'
+        if qol and (operation := qol_operation(line, at)) is not None:
+            if not errors:
+                ops.append(operation)
+            return
         if symbols.native and (not author or key == 'SET'):
             text_set = _text_assignment(arg if author else line, symbols)
             if text_set:
@@ -5300,10 +5359,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('bar-pattern')
             op = Op('custom-bar', formatted(arg, symbols), at)
         elif (symbols.game and symbols.native and symbols.engine_ordered and not author
-              and (key in DT_METHODS or key in ('GETMETH', 'GETMETHS'))):
+              and (key in DT_METHODS or key in MAP_METHODS or key in ('GETMETH', 'GETMETHS'))):
             if key not in symbols.builtins or _index_shadowed(key, symbols):
                 raise Unsupported('builtin-shadow')
-            if key in DT_METHODS:
+            if key in DT_METHODS or key in MAP_METHODS:
                 arg = arg.rstrip(' \t').removesuffix(',')  # ReduceArguments drops one final delimiter.
             actuals = tuple(call_value(field, symbols) for field in arguments(',' + arg))
             value = _builtin(key, actuals, symbols)
@@ -5392,6 +5451,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not re.fullmatch('[0-9]', arg):
                 raise Invalid('load-slot')
             op = Op('load', int(arg), at)
+        elif (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases and not method
+              and source_path == SAVE_SOURCE and source_name == 'Real_Time_Save' and at.line == 31
+              and key == 'INPUT' and arg == '999999,1' and sha256(raw).hexdigest() == SAVE_DIGEST):
+            # E SP_INPUT checks both integer terms but installs only the first
+            # as the default. Retain the original pair until the wait boundary.
+            op = Op('input-int', (999999, 1), at)
         elif key in ('INPUT', 'INPUTS') and not arg:
             # WaitInput without a default, not ReadAnyKey or an eager RESULT store.
             op = Op('input-int' if key == 'INPUT' else 'input-text', None, at)
@@ -6717,7 +6782,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                                         or symbols.game and re.match(r'(?ai:PRINTFORMDL)[ \t]', line))
                     # METHOD uses the same typed arguments and RESULT write as a physical line.
                     joined_dt = (ordered_join and symbols.game and not author and ';' not in line
-                                 and line.split(None, 1) and line.split(None, 1)[0].upper() in DT_METHODS)
+                                 and line.split(None, 1) and line.split(None, 1)[0].upper() in DT_METHODS | MAP_METHODS)
                     if (not vector and not joined_store and not expression_join and not joined_dt
                             and not re.match(r'(?:SIF|PRINTFORML|CALLF?)[ \t]', line, re.ASCII | re.I)
                             and not (symbols.native and re.match(r'(?ai:PRINTFORMW?|CASE)[ \t]', line))

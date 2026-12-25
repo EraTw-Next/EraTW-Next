@@ -31,7 +31,7 @@ public partial class EmueraThread
 
     private static bool NextConsumeKojo(PendingInput input) =>
         input.NextFrame is { } frame && MinorShift.Emuera.GlobalStatic.Process is { NextKojo: not null } process &&
-        process.NextKojoInput(frame.RequestId, input.Value);
+        process.NextKojoInput(frame.RequestId, input.Value, input.MouseButton);
 
     private WaitCheckpointStore? nextCheckpointStore;
     internal bool NextHasCheckpointProfile => nextCheckpointStore is not null;

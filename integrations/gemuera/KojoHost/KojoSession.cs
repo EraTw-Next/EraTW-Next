@@ -230,7 +230,15 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         }
     }
 
-    private bool IsOwner => Environment.CurrentManagedThreadId == ownerThread;
+    private bool retired;
+    private NodeRef waitingCursor;
+    private bool IsOwner => !retired && Environment.CurrentManagedThreadId == ownerThread;
+    private bool AtTitleRoot => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
+        Depth == 1 && !execution.HasDispatch && routes.Package is { } package && activeRoute == package.Title;
+    internal bool AtTitleInput => AtTitleRoot && Waiting is { Kind: 3 } && routes.Package!.TitleWaitAt(waitingCursor, false);
+    internal bool AtTitleCall => AtTitleRoot && Waiting is { WaitId: TitleLoadSite.Wait, Kind: 1, Timing: 0,
+        NoFocus: false, Options.IsEmpty: true, Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package!.TitleWaitAt(waitingCursor, true);
     internal uint Depth => execution.Depth;
     internal PendingWait? Waiting => execution.Waiting;
     internal PendingWait? OwnedWait { get { lock (gate) return parents > executionParents ? null : Waiting; } }
@@ -291,6 +299,21 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         }
     }
 
+    internal void RenewTitleWait(long previous)
+    {
+        long next = nativeRequest();
+        if (!IsOwner || nativeParent == null || NativeWaitRequestId != previous || next < 0 || next == previous ||
+            Waiting?.WaitId != TitleLoadSite.Wait) throw new CoreException(Violation);
+        NativeWaitRequestId = next;
+    }
+
+    internal void RetireTitle(long request)
+    {
+        if (Waiting?.WaitId != TitleLoadSite.Wait || !FinishNativeWait(request)) throw new CoreException(Violation);
+        retired = true;
+        routes.Package!.ReleaseGraph();
+    }
+
     // Called after native completion, timeout, cancellation or unwind, on the VM owner.
     internal bool FinishNativeWait(long request)
     {
@@ -335,6 +358,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 graphReady = true;
             }
             var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
+            if (step.State == 1) waitingCursor = step.Cursor;
             if ((step.State == 2 || step.State == 3 && Depth == 0) && routes.Package is { } finished)
             {
                 finished.ReleaseGraph();
@@ -487,6 +511,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         var staged = new Execution(restoredProgram, this, this, next);
         Step step = staged.Restore(saved.Core, session, next);
         if (step.State != 1) throw new CoreException(step.Code);
+        if (staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage != null && stagedPackage.TitleWaitAt(step.Cursor, true))
+            throw new CoreException("CHECKPOINT_MIXED_STACK");
         return () =>
         {
             if (!CommitIfCurrent(expected, () =>
@@ -497,6 +523,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 graphReady = true;
                 executionParents = 0;
                 execution = staged;
+                waitingCursor = step.Cursor;
                 epoch = next;
                 lastInvocation = completed = Math.Max(lastInvocation, saved.LastInvocation);
                 lastCapability = 0;

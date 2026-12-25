@@ -23,6 +23,15 @@ public readonly record struct LegacySite(LegacyRoute Route, uint Binding, int In
 public sealed record LegacyItem(ushort Operation, DataRef Source, LegacyValue Payload, LegacySite Site);
 public sealed record LegacyEntry(Binding Binding, ImmutableArray<LegacyItem> Items);
 
+// D1 CALL 16: the native target and both scalar arguments are host-owned.
+internal static class TitleLoadSite
+{
+    internal const string Name = "title.real_time_save";
+    internal const uint Wait = uint.MaxValue;
+    internal static readonly LegacySite Pin = new(new("system", uint.MaxValue, "", "compat", Name, "SYSTEM_TITLE:120"),
+        1, 0, 1, "ERB/TITLE.ERB", "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 120, 3728, 3757);
+}
+
 // Kept with the decoder so even a permissive host callback cannot widen the
 // two D1 exceptions. Binding numbers are dense among selected legacy grants.
 internal static class TimedSites
@@ -35,10 +44,10 @@ internal static class TimedSites
                 id, 0, 1, path, hash, line, start, end);
         const string map = "ERB/魔改内容/qol/qol_MAP.ERB";
         const string digest = "5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777";
-        for (uint id = 1; id <= 4; ++id)
+        for (uint id = 1; id <= 5; ++id)
             yield return (Pin(id, Integer, "SYSTEM_TITLE:88", "ERB/TITLE.ERB",
                 "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 88, 3114, 3151), 192);
-        for (uint id = 1; id <= 5; ++id)
+        for (uint id = 1; id <= 6; ++id)
         {
             yield return (Pin(id, Text, "QOL_COM400:54", map, digest, 54, 1614, 1645), 194);
             yield return (Pin(id, Text, "QOL_COM604:417", map, digest, 417, 11795, 11826), 194);
@@ -195,13 +204,29 @@ public sealed class PackageSession : IDisposable
             first != 0 && first <= last && occurrence != 0 && start < end);
         return (path, hex, first, last, occurrence, start, end);
     }
+    // Resolve only a cursor already returned by the live verified title graph.
+    // The CALL pin excludes indentation; core spans include the physical tabs.
+    internal bool TitleWaitAt(NodeRef cursor, bool call)
+    {
+        if (bindings.Count == 0 || bindings[0].Mode != 5 || Name(bindings[0]) != TitleLoadSite.Name ||
+            !held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1) return false;
+        var r = new Cursor(page.Record(cursor.Node), this);
+        if (r.B() != 4 || r.B() != 0 || r.H() != 1) return false;
+        var origin = Source(Data(new DataRef(r.U(), r.U()), 7));
+        var pin = TitleLoadSite.Pin;
+        if (origin.Path != pin.Path || origin.Digest != pin.Digest || origin.First != origin.Last || origin.Occurrence != 1)
+            return false;
+        return call ? (origin.First, origin.Start, origin.Stop) == (pin.Line, pin.Start - 3, pin.Stop) && r.U() == TitleLoadSite.Wait
+            : (origin.First, origin.Start, origin.Stop) is (88, 3112, 3151) or (90, 3160, 3167);
+    }
+
     internal static bool ValidDispatchName(string name)
     {
         if (string.IsNullOrEmpty(name) || name.Length > 512) return false;
         foreach (char c in name) if (c != '_' && !char.IsLetterOrDigit(c)) return false;
         string key = name.ToUpperInvariant();
         return !key.StartsWith("SYSTEM_", StringComparison.Ordinal) && !key.StartsWith("EVENT", StringComparison.Ordinal)
-            && key is not ("DELETE_SAVE" or "DELETESAVE" or "DO_TRAIN" or "DOTRAIN" or "GCREATE" or "SAVE" or "LOAD"
+            && key is not ("REAL_TIME_SAVE" or "DELETE_SAVE" or "DELETESAVE" or "DO_TRAIN" or "DOTRAIN" or "GCREATE" or "SAVE" or "LOAD"
                 or "INIT_RAND" or "INITRAND" or "RANDOMIZE" or "SAVEGLOBAL" or "LOADGLOBAL" or "SWAPCHARA"
                 or "SORTCHARA" or "DELCHARA" or "ADDCHARA" or "RESETDATA" or "SAVEDATA" or "LOADDATA");
     }
@@ -346,7 +371,7 @@ public sealed class PackageSession : IDisposable
         signatures = source.signatures; formats = source.formats;
     }
 
-    private CoreProgram Graph(IEnumerable<NodeRef> roots, HashSet<NodeRef>? dynamicRoots = null)
+    private CoreProgram Graph(IEnumerable<NodeRef> roots, HashSet<NodeRef>? dynamicRoots = null, bool title = false)
     {
         var nodes = new Dictionary<NodeRef, Node>();
         while (pending.TryDequeue(out var key))
@@ -364,6 +389,13 @@ public sealed class PackageSession : IDisposable
             {
                 throw new PackageException(e.Code, $"block={key.Block} offset={reader.Offset(key.Block)} record={key.Node} {location}", e);
             }
+        }
+        if (title && bindings.Any(b => Name(b) == TitleLoadSite.Name))
+        {
+            var calls = nodes.Where(pair => pair.Value is Interact { WaitId: TitleLoadSite.Wait }).ToArray();
+            Check(calls.Length == 1 && calls[0].Value is Interact { Kind: 1, Timing: 0, Options.IsEmpty: true } &&
+                TitleWaitAt(calls[0].Key, true) && nodes.Any(pair => pair.Value is Interact { Kind: 3 } &&
+                TitleWaitAt(pair.Key, false)), "PACK_CAPABILITY");
         }
         foreach (var root in roots)
         {
@@ -416,7 +448,7 @@ public sealed class PackageSession : IDisposable
                 foreach (uint id in reader.Boot) Hold(id);
             }
             pending.Enqueue(entry);
-            var program = Graph([entry]);
+            var program = Graph([entry], title: route == Title);
             if (FirstEntryTicks == 0) FirstEntryTicks = Stopwatch.GetTimestamp() - start;
             return program;
         }
@@ -575,6 +607,9 @@ public sealed class PackageSession : IDisposable
                 var item = new LegacyItem(op, source, Payload(), new(route, id, items.Count, count,
                     site.Path, site.Digest, site.First, site.Start, site.Stop));
                 string name = owner.Name(binding);
+                if (name == TitleLoadSite.Name)
+                    Check(op == 16 && item.Site == TitleLoadSite.Pin && item.Payload.Tag == 0 &&
+                        owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                 if (op is 192 or 194 || name is TimedSites.Integer or TimedSites.Text)
                     Check(TimedSites.Matches(name, owner.signatures[binding.SignatureId]) &&
                         TimedSites.Valid(name, item), "PACK_CAPABILITY");

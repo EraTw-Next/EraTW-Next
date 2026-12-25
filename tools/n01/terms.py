@@ -11,7 +11,7 @@ from .expression_rules import BOUND_ARITY, FOLD_MIN, GUARD_MAX
 from .format_rules import (ALIGNMENTS, FIELD_TYPES, INTEGER_CELL, MAX_WIDTH, MISPLACED_PREFIX,
                            OPEN_TEXT_CALL, TEXT_PARAMETER, WRAPPED_CELL)
 from .index_rules import COLUMN_ALIASES, INTEGER_PRIMARIES, LIVE_COLUMNS
-from .symbols import (BUILTINS, DT_METHODS, EXPRESSION_BUILTINS, GAME_QUERIES, INSTRUCTION_METHODS, LETTER_BANKS,
+from .symbols import (BUILTINS, DT_METHODS, MAP_METHODS, EXPRESSION_BUILTINS, GAME_QUERIES, INSTRUCTION_METHODS, LETTER_BANKS,
                       NON_RESTRUCTURABLE_BUILTINS, PURE_BUILTINS, Shared, Symbols, _IDENTIFIER,
                       canonical_key, ordered_renames, rename_arg_defaults)
 
@@ -473,6 +473,9 @@ def _float_set(tree):
 
 
 def pure_signature(wire):
+    if (wire.startswith('getnum.') and wire[7:] in _GETNUM_BANKS or
+            wire.startswith('keyword.') and wire[8:] in _KEYWORD_AXIS.keys() | LIVE_COLUMNS.keys()):
+        return (2,), 1
     if wire.startswith('fp.'):
         if len(wire) > 67 or 'd' not in wire[3:]:
             return None
@@ -534,8 +537,51 @@ _DT_SHAPES = {
 }
 
 
+_MAP_SHAPES = {
+    **dict.fromkeys(('MAP_CREATE', 'MAP_EXIST', 'MAP_RELEASE', 'MAP_CLEAR', 'MAP_SIZE', 'MAP_TOXML'), 's'),
+    **dict.fromkeys(('MAP_GET', 'MAP_HAS', 'MAP_REMOVE', 'MAP_MERGE', 'MAP_FROMXML'), 'ss'),
+    **dict.fromkeys(('MAP_SET', 'MAP_REMOVEIF', 'MAP_FINDKEY'), 'sss'),
+    'MAP_TOSTRING': 's{1,3}', 'MAP_FROMSTRING': 's{2,4}', 'MAP_GETKEYS': 'si?', 'MAP_VALUES': 'si?',
+}
+_MAP_TEXT = {'MAP_GET', 'MAP_GETKEYS', 'MAP_VALUES', 'MAP_TOSTRING', 'MAP_TOXML', 'MAP_FINDKEY'}
+
+
+def map_writes(wire: str):
+    # E's WriteStringResults falls back to RESULTS on a failed destination
+    # write; enumerate both targets before opening the host capability.
+    if wire == 'map.MAP_FINDKEY.sss':
+        return {'write.RESULT'}
+    if wire.startswith(('map.MAP_GETKEYS.si', 'map.MAP_VALUES.si')):
+        parts = wire.split('.')
+        return {'write.RESULT', 'write.RESULTS'} | ({'write.' + parts[3]} if len(parts) == 4 else set())
+    return set()
+
+
+# Closed SQL sites. No database path or SQL text is a service argument.
+QOL_SITES = {
+    'item': ('qol_item', 'QOL_ITEM_INIT', '168f72077251531f332b3a46a6157092bc8ad260f4579a0d0b2cb5595835f6b8', (64, 65, 66), {67: 'LOCALS'}),
+    'pharma': ('qol_PHARMACY', 'QOL_PHARMACY_INIT', 'bfdb0a05f66ede5d2d10b75a5e0667beb194cd63ac6a3fb4da24ae2a9382ddee', (89, 90, 91, 92), {93: 'LOCALS'}),
+    'dish': ('qol_dish', 'QOL_DISH_INIT', 'e02ac34241c629fea0ee6fb788cab900e68346d1602b5baeeda667317de0f00d', (112, 113, 114), {116: 'LOCALS'}),
+    'mushi': ('qol_mushi', 'QOL_MUSHI_INIT', '4943df21c2efb36c8c54f6b962c04eaa67ae113e59f3ed5984475de323fecaf2', (76, 77, 78), {79: 'LOCALS'}),
+    'wood': ('qol_wood', 'QOL_WOOD_INIT', '0f5f267c10c48648cd3f44c9a1d7a9f5b4f7b18da598e6324b89689c7d80282c', (72, 73, 74), {75: 'LOCALS'}),
+    'fish': ('qol_fish', 'QOL_FISH_INIT', '5d383c341fe96f5447d750b3cb213b681d513c1f4964011462f66c7cf3704634', (96, 97, 106), {98: 'L_SCHEMA', 111: 'L_DATA'}),
+    'graph': ('qol_graph_init', 'GRAPH_DB_INIT', 'd4596a29a017f9b68ab4cefa6ee6a4e53782683cadeae351070c52f239130426', (37, 39, 41, 43, 45, 47), {49: 'LOCALS'}),
+    # IMG_INDEX_DB is a prebuilt asset, not an empty database we may create.
+    'portrait': ('qol_portrait_map', 'PORTRAIT_MAP_INIT', '22cfa27ccca2cfce51be3786833a930d41b5de1a3bf74a6fe6966d86dd7ec4e1', (41, 42), {}),
+    'card': ('qol_card', 'QOL_CARD_INIT', '7376060db4f4306eedcb4d83b2e3ea8ec0a4bb26650c17dd09d99a09c03917a8', (49, 53), {54: 'L_VER'}),
+}
+QOL_INSERTS = {'item': (99, 'isssssiss'), 'mushi': (114, 's'*20), 'wood': (106, 's'*9),
+               'fish': (140, 's'*14), 'dish': (147, 's'*13)}
+_QOL_SIGNATURES = {f'qol.{key}.{line}': ((), 2 if line in queries else 1, 4)
+                   for key, (_, _, _, fixed, queries) in QOL_SITES.items() for line in (*fixed, *queries)}
+_QOL_SIGNATURES.update({f'qol.{key}.{line}': (tuple(2 if c == 's' else 1 for c in types), 1, 4)
+                        for key, (line, types) in QOL_INSERTS.items()})
+
+
 def native_signature(name: str) -> tuple[tuple[int, ...], int, int] | None:
     """Describe one canonical wire name (parameters, result, mode), not a grant."""
+    if name.startswith('qol.'):
+        return _QOL_SIGNATURES.get(name)
     if name in ('tr.csv', 'tr.taste'):
         return (2,), 2, 1
     if name == 'debug.enabled':
@@ -544,6 +590,11 @@ def native_signature(name: str) -> tuple[tuple[int, ...], int, int] | None:
         return ((2,) if name in ('aa.play', 'aa.show') else ()), 0, 6
     prefix, _, tail = name.partition('.')
     method, _, types = tail.partition('.')
+    if prefix == 'map' and method in _MAP_SHAPES:
+        if method in ('MAP_GETKEYS', 'MAP_VALUES') and types in ('si.RESULTS', 'si.TSTR', 'si.STR', 'si.SAVESTR'):
+            return (2, 1), 2, 4
+        if re.fullmatch(_MAP_SHAPES[method], types):
+            return tuple(1 if c == 'i' else 2 for c in types), 2 if method in _MAP_TEXT else 1, 4
     if prefix == 'dt' and method in _DT_SHAPES and len(types) <= 256 and re.fullmatch(_DT_SHAPES[method], types):
         result = 2 if method in ('DT_CELL_GETS', 'DT_TOXML') else 1
         return tuple(1 if c == 'i' else 2 for c in types), result, 4
@@ -571,7 +622,7 @@ def is_text(value: Operand | Format) -> bool:
         return value.op == '+' and all(map(is_text, value.args))
     return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText, Format))
             or isinstance(value, Builtin) and (value.name in _TEXT_RESULTS or
-                value.name.startswith(('tr.', 'dt.', 'dispatch.')) and
+                value.name.startswith(('tr.', 'dt.', 'map.', 'qol.', 'dispatch.')) and
                 (signature := native_signature(value.name)) is not None and signature[1] == 2)
             or isinstance(value, Slot) and value.bank in STRINGS | _NAME_READS | NAMES | {'CSTR'})
 
@@ -662,8 +713,15 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
     if ordered and symbols.game and name in GAME_QUERIES:
-        if name in DT_METHODS:
-            wire = f'dt.{name}.{kinds}'
+        if name in DT_METHODS or name in MAP_METHODS:
+            wire = ('map.' if name in MAP_METHODS else 'dt.') + name + '.' + kinds
+            if name in ('MAP_GETKEYS', 'MAP_VALUES') and len(args) == 3:
+                dest = args[1]
+                if (kinds != 'ssi' or not isinstance(dest, Slot) or dest.indices != (0,)
+                        or dest.bank not in ('RESULTS', 'STR', 'TSTR', 'SAVESTR') or _index_shadowed(dest.bank, symbols)):
+                    raise Unsupported('map-destination')
+                wire = f'map.{name}.si.{dest.bank}'
+                args = (args[0], args[2])
             if name in ('DT_CELL_GETF', 'DT_CELL_SETF'):
                 raise Unsupported('dt-float')
             if native_signature(wire) is None:
@@ -673,6 +731,11 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
             def passive(v):
                 if isinstance(v, Format):
                     return all(type(f) is str or passive(f) for f in v.fragments)
+                if name in MAP_METHODS:
+                    if isinstance(v, GetNum):
+                        return stable_index(v.key)
+                    if isinstance(v, Builtin) and v.name == 'TOSTR' and len(v.args) == 1 and isinstance(v.args[0], GetNum):
+                        return stable_index(v.args[0].key)
                 return stable_index(v)
             if not all(passive(v) for v in args[1:]):
                 raise Unsupported('dt-lazy-argument')
@@ -1207,7 +1270,7 @@ def stable_index(value) -> bool:
     if isinstance(value, (Expr, Builtin)):
         if isinstance(value, Expr) and value.op in ('++', '--'):
             return False
-        if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'dispatch.')) or value.name in NON_RESTRUCTURABLE_BUILTINS):
+        if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
         return all(map(stable_index, value.args))
     if isinstance(value, Choice):

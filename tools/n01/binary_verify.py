@@ -242,7 +242,9 @@ class _Graph:
         r = _Cursor(data)
         tag, flags, count = r.u(1), r.u(1), r.u(2)
         _need(1 <= tag <= 7 and flags in (0, 1, 3) and count, detail=f'node={key} tag={tag} flags={flags}')
-        for _ in range(count):
+        first_source = r.ref()
+        self.data_ref(first_source, 7)
+        for _ in range(count-1):
             self.data_ref(r.ref(), 7)
         if flags:
             sig = r.u()
@@ -252,6 +254,20 @@ class _Graph:
             _need(slots.startswith(bytes(args)) and all(t in (1, 2, 3) for t in slots)
                   and (flags != 3 or result != 0), detail='entry layout')
             self.entries[key] = (flags, args, result, slots)
+        if tag == 5:
+            cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
+            grant = self.bindings.get(cap)
+            if grant and grant.name.startswith('qol.'):
+                from .terms import QOL_SITES, native_signature
+                _need(count == 1 and native_signature(grant.name) == (grant.parameters, grant.result, grant.mode),
+                      'PACK_CAPABILITY', 'qol effect')
+                _, module, line = grant.name.split('.')
+                stem, _, digest, _, _ = QOL_SITES[module]
+                block, row = first_source
+                origin = tuple(records(self.view.block(block)))[row-1]
+                path, sha, first, last, occurrence, _, _ = SOURCE.unpack(origin)
+                _need((self.symbol(path, 7), sha.hex(), first, last, occurrence) ==
+                      (f'ERB/魔改内容/qol/{stem}.ERB', digest, int(line), int(line), 1), 'PACK_CAPABILITY', 'qol site')
         self.nodes[key] = tag, data[r.pos:]
 
     def binding(self, n, modes, permission):
@@ -545,6 +561,11 @@ class _Graph:
                     self.catalog_record(kind, data)
             self.counts[n] = i
         _need(len(self.bindings) == len(self.grants), 'PACK_CAPABILITY', 'binding count')
+        from .terms import map_writes
+        writes = {b.name for b in self.grants if (b.mode, b.permission, b.scope, b.owner, b.limit) == (3, 2, 4, 0, 0)}
+        for grant in self.grants:
+            if grant.name.startswith('map.'):
+                _need(map_writes(grant.name) <= writes, 'PACK_CAPABILITY', 'map destination')
         for key, data in core:
             self.prefix(key, data)
         title = None

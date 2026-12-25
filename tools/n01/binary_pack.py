@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .compiler import BitWrite, Span
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _AxisTest, button_layout, button_wire, checked_bit, lower_units
-from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, Draw, Expr, Format, Literal, PaddedInteger, Slot, Store, StyleRead,
+from .terms import (GRAPHICS, graphics_operands, Builtin, Call, CsvText, Draw, Expr, Format, GetNum, KeywordIndex, Literal, PaddedInteger, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
 
@@ -300,6 +300,50 @@ _GAME_READ_ONLY = {
 }
 _GAME_FIELDS.update(_GAME_STATE)
 _GAME_FIELDS.update(_GAME_READ_ONLY)
+
+
+def _erh_layout():
+    # Single, checked-in host authority, independent of the package. The
+    # manifest ordinal is local to a build: resolve it only at full_layout.
+    import base64
+    import json
+    from .symbols import Shared, canonical_key
+    from .compiler import SYSTEM_VARIABLES, PRIVATE_RESERVED
+    registry = Path(__file__).resolve().parents[2] / 'integrations/gemuera/N01Compat/CompatDispatch.cs'
+    _, marker, body = registry.read_text(encoding='utf-8-sig').partition('private const string ErhRows = """\n')
+    rows, end, _ = body.partition('\n""";')
+    if not marker or not end:
+        raise ValueError('PACK_CAPABILITY: missing trusted ERH layout')
+    fields, headers = {}, {}
+    for row in rows.splitlines():
+        if row.startswith('@'):
+            digest, path = row[1:].split(' ', 1)
+            continue
+        flags, shape, seed, *locations = row.split()
+        lengths = tuple(map(int, shape.split(','))) + (None, None)
+        text = flags[0] == 's'
+        initial = strings = None
+        if seed != '-':
+            values = tuple(json.loads(base64.b64decode(seed, validate=True)))
+            if text:
+                strings = values
+            else:
+                initial = values if len(values) > 1 else values[0]
+        for location in locations:
+            line, name = location.split(':', 1)
+            if canonical_key(name) in SYSTEM_VARIABLES or canonical_key(name) in PRIVATE_RESERVED:
+                continue
+            wire = 'erh.' + name
+            if wire in fields:
+                raise ValueError('PACK_CAPABILITY: ambiguous ERH layout')
+            headers[wire] = path, digest
+            fields[wire] = Shared(name, 'str' if text else 'int', lengths[0], flags[1] == '1',
+                -1, int(line), lengths[1], flags[2] == '1', flags[3] == '1', initial=initial,
+                initial_strings=strings, third=lengths[2])
+    return fields, headers
+
+
+_ERH, _ERH_HEADERS = _erh_layout()
 _TABLE_TEXT = frozenset('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME'.split())
 _NATIVE_READS = {'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
                  **dict.fromkeys('NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY NEXTCOM'.split(), 1),
@@ -308,23 +352,27 @@ _NATIVE_READS = {'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromke
 _NATIVE_WRITES = frozenset(_GAME_STATE) | frozenset(
     'TIME DAY MONEY ITEM TARGET NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY '
     'NEXTCOM DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION NOWEX EX SELECTCOM MASTERNAME'.split())
+_NATIVE_READS.update({wire: 1 + int(d.chara) + int(d.second is not None) + int(d.third is not None)
+                      for wire, d in _ERH.items()})
+_NATIVE_WRITES |= frozenset(_ERH)
 _READS.update(_NATIVE_READS)
 _WRITABLE |= _NATIVE_WRITES
 _DISPATCH = {'dispatch.call', 'dispatch.try'}
-_TYPED_NATIVE_PREFIXES = ('dt.', 'tr.', 'aa.')
+_TYPED_NATIVE_PREFIXES = ('dt.', 'tr.', 'aa.', 'map.', 'qol.')
 _PURE = {'debug.enabled': ((), 1), 'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
          'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'text.mult.si': ((2, 1), 2), 'text.mult.is': ((1, 2), 2)}
 _TEXT_READS = {'CHECK_PHOTO', 'CHILDNAME', _PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
 _TEXT_READS.update(_TABLE_TEXT | {'DRAWLINESTR'} | {n for n, v in _GAME_FIELDS.items() if v[0] == 'str'})
+_TEXT_READS.update(wire for wire, d in _ERH.items() if d.kind == 'str')
 # A distinct write grant per fixed vector and bound count. Neither the
 # destination nor the vector length is a caller-supplied argument.
 _FILLS = {f'fill.{n}.{bank}': (1,) * n + (2 if bank in _TEXT_READS else 1,)
-          for bank in _WRITABLE if _READS[bank] == 1 and bank != 'MASTERNAME' for n in range(3)}
+          for bank in _WRITABLE if _READS[bank] == 1 and bank != 'MASTERNAME' and bank not in _ERH for n in range(3)}
 _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
             **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
-            'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6),
+            'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6), 'literal-bar': ((2,), 0, 6),
             'print-rect.i': ((1,), 0, 6), 'print-rect.iiii': ((1, 1, 1, 1), 0, 6),
             'sprite-create.si': ((2, 1), 0, 6), 'sprite-create.siiiii': ((2, 1, 1, 1, 1, 1), 0, 6),
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
@@ -429,6 +477,10 @@ def read_requirements(ordered):
             v = todo.pop()
             if isinstance(v, Expr) and v.op == '*' and is_text(v):
                 used.add('text.mult.si' if is_text(v.args[0]) else 'text.mult.is')
+            if isinstance(v, GetNum):
+                extra.add('getnum.' + v.bank)
+            if isinstance(v, Slot) and any(isinstance(i, KeywordIndex) for i in v.indices):
+                extra.add('keyword.' + v.bank)
             if isinstance(v, CsvText):
                 extra.add('CSVCSTR')
             if isinstance(v, Builtin):
@@ -448,6 +500,9 @@ def read_requirements(ordered):
                         extra.add('MAX')
                 if v.name.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(v.name) is not None:
                     typed.add(v.name)
+                    if v.name.startswith('map.'):
+                        from .terms import map_writes
+                        extra.update(map_writes(v.name))
                 if v.name.startswith('dispatch.'):
                     extra.add(v.name)
             elif isinstance(v, Draw):
@@ -872,8 +927,12 @@ def _frame_unit(unit, *, defaults=None):
                     temp = Slot('LOCAL', (high['LOCAL'],))
                     high['LOCAL'] += 1
                 return _private_read(axis, cells, temp)
-            axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and canonical_key(i) in bound_names
+            axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and (canonical_key(i) in bound_names
+                         or defaults is not None and not unit.author and 'erh.' + i in _ERH)
                          else rewrite(i) for i in v.indices)
+            # Private ownership has already won above. A source cannot supply a wire name.
+            if defaults is not None and not unit.author and v.bank not in _WRITABLE and 'erh.' + v.bank in _ERH:
+                return v._replace(bank='erh.' + v.bank, indices=axes)
             return v._replace(indices=axes)
         if is_dataclass(v):
             return replace(v, **{f.name: rewrite(getattr(v, f.name)) for f in fields(v) if f.init})
@@ -1470,7 +1529,11 @@ class LegacyService:
 # The mount ships only these pinned, zero-argument instruction sites, not
 # their enclosing procedures. IDs compact in D1 order, followed by sorted reads.
 # Mirrors CompatDispatch.NativeSites. Neither the game nor the package supplies it.
+_TITLE_LOAD = 'title.real_time_save'
+_TITLE_CALL = 'CALL Real_Time_Save(1002, -1)'
 _NATIVE_SITES = {
+    _TITLE_LOAD: (16, 'SYSTEM_TITLE', 'ERB/TITLE.ERB',
+                  '02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5', Span(120, 3728, 3757)),
     'current-redraw': (36, 'QOL_KOJO_SELECTION', 'ERB/魔改内容/qol/qol_update.ERB',
                        '1f42e2289abc9258ed11aba9babe016a5bffe0be9b8ebebbec60f2e6a225bacd', Span(20, 784, 797)),
     'get-millisecond': (89, 'BATTLE_ATK', 'ERB/BATTLE.ERB',
@@ -1497,7 +1560,8 @@ _NF_SITES = {
 def _legacy_op(name, d1=None):
     nf = name in _NF_SITES
     op = (_NF_SITES if nf else _NATIVE_SITES)[name][0]
-    if d1 is not None and d1['op'].get(name.removesuffix('-nofocus')) != (op, not nf):
+    operation = 'call' if name == _TITLE_LOAD else name.removesuffix('-nofocus')
+    if d1 is not None and d1['op'].get(operation) != (op, not nf):
         raise ValueError('PACK_CAPABILITY: D1 drift: ' + name)
     return op
 
@@ -1506,7 +1570,7 @@ def dispatch_name(name):
     # The wire stores the original spelling. Never normalize a lookup key.
     return (0 < len(name) <= 512 and all(c == '_' or c.isalpha() or c.isdecimal() for c in name)
             and not name.upper().startswith(('SYSTEM_', 'EVENT')) and name.upper() not in {
-                'DELETE_SAVE', 'DELETESAVE', 'DO_TRAIN', 'DOTRAIN', 'GCREATE', 'SAVE', 'LOAD',
+                'REAL_TIME_SAVE', 'DELETE_SAVE', 'DELETESAVE', 'DO_TRAIN', 'DOTRAIN', 'GCREATE', 'SAVE', 'LOAD',
                 'INIT_RAND', 'INITRAND', 'RANDOMIZE', 'SAVEGLOBAL', 'LOADGLOBAL', 'SWAPCHARA',
                 'SORTCHARA', 'DELCHARA', 'ADDCHARA', 'RESETDATA', 'SAVEDATA', 'LOADDATA'})
 
@@ -1548,6 +1612,10 @@ def native_policy(names):
     for name in sorted(n for n in names if n.startswith('dispatch.')):
         params, result = dispatch_signature(name)
         grants.append(Binding(len(grants)+1, 'compat', name, params, result, 5, 4))
+    for name in names:
+        bank = name.removeprefix('write.')
+        if bank in _ERH and (bank[4:] in names or 'write.' + bank[4:] in names):
+            raise ValueError('PACK_CAPABILITY: mixed ERH aliases')
     for name in sorted(names & _READS.keys()):
         grants.append(Binding(len(grants)+1, 'read', name, (1,)*_READS[name], 2 if name in _TEXT_READS else 1, 1, 1))
     for name in sorted(names):
@@ -1565,7 +1633,8 @@ def native_policy(names):
             # Each invocation may write just one checked scalar. Character
             # indices are live slots, not persistent NOs or foreign owners.
             args = (1,)*axes + (2 if bank in _TEXT_READS else 1,)
-            grants.append(Binding(len(grants)+1, 'write', name, args, 0, 3, 2, 2 if axes == 2 or bank == 'MASTERNAME' else 4))
+            actor = _ERH[bank].chara if bank in _ERH else axes == 2 or bank == 'MASTERNAME'
+            grants.append(Binding(len(grants)+1, 'write', name, args, 0, 3, 2, 2 if actor else 4))
     for name in sorted(names & _EFFECTS.keys()):
         args, result, mode = _EFFECTS[name]
         grants.append(Binding(len(grants)+1, 'effect', name, args, result, mode, 4))
@@ -1764,7 +1833,17 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
         for index, node in enumerate(p.nodes, 1):
             refs = []
             for span in node.sources:
-                for path, digest, at in provenance[p.block][span]:
+                origins = provenance[p.block][span]
+                if (node.tag == 5 and node.value.capability and len(origins) > 1
+                        and grants[node.value.capability-1].name.startswith('qol.')):
+                    # The split store still carries all entry declarations. The
+                    # SQL effect itself must have exactly its own physical site.
+                    sibling = p.nodes[node.value.next.node-1]
+                    if (span not in sibling.sources or sibling.tag != 5 or origins[0][2] != span
+                            or any(at.line >= span.line for _, _, at in origins[1:])):
+                        raise ValueError('PACK_CAPABILITY: ambiguous qol source')
+                    origins = origins[:1]
+                for path, digest, at in origins:
                     key = (ids[7, path], bytes.fromhex(digest), at.line, at.line, 1, at.start, at.stop)
                     refs.append(sources.setdefault(key, len(sources)))
                     if inventory is not None:
@@ -2043,6 +2122,19 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     approved = []
     for grant in reads:
         bank = grant.name.split('.', 2)[2] if grant.name in _FILLS else grant.name.removeprefix('write.')
+        # Old writable wires keep their spelling. In a real linked game they
+        # must pass the same independent owner and declaration proof as erh.*.
+        wire = 'erh.' + bank if bank in _GAME_FIELDS and inventory.linked and getattr(inventory.symbols, 'game', False) else bank
+        if wire in _ERH:
+            field = _ERH[wire]
+            table = inventory.symbols
+            decl = table.shared_decl(field.name) if inventory.linked and getattr(table, 'game', False) else None
+            if (not decl or not 0 <= decl.source < len(inventory.manifest)
+                    or decl != replace(field, source=decl.source)):
+                continue
+            header = inventory.manifest[decl.source]
+            if header.kind != 'erh' or (header.path, header.digest) != _ERH_HEADERS[wire]:
+                continue
         if bank in _GAME_FIELDS:
             table = getattr(inventory, 'symbols', None)
             decl = table.shared_decl(bank) if table is not None else None
@@ -2068,6 +2160,25 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     name = call.name.casefold()
                     if name not in names:
                         raise ValueError(f'SPEC_CONFLICT: missing static target {name}')
+                    if name == 'real_time_save':
+                        # The site alone is not an implementation. Keep normal
+                        # resolution and reverse-edge failure propagation below.
+                        from .compiler import SAVE_SOURCE, SAVE_DIGEST
+                        source, caller, _ = inventory.units[t.block-1]
+                        _, owner, path, digest, pin = _NATIVE_SITES[_TITLE_LOAD]
+                        if (not inventory.linked or not any(s.route[4] == _TITLE_LOAD for s in compat)
+                                or names[name] != 1 or names['system_title'] != 1 or books[t.block] is not None
+                                or caller.source_name != owner or caller.author or caller.method
+                                or (source.path, source.digest) != (path, digest) or caller.header.line != 3
+                                or op.kind != 'call' or op.routes is not None or call is not op.value
+                                or op.at != Span(pin.line, 3725, pin.stop)):
+                            raise ValueError('CAPABILITY_DENIED: system-only Real_Time_Save')
+                        child = declarations[name]
+                        source, loader, cause = inventory.units[child-1]
+                        if (cause or loader.issues or loader.author or loader.method or books[child] is not None
+                                or loader.source_name != 'Real_Time_Save' or loader.header.line != 6
+                                or (source.path, source.digest) != (SAVE_SOURCE, SAVE_DIGEST)):
+                            raise ValueError('blocked dependency: real_time_save')
                     caller_scope = scope_by_block[t.block]
                     candidates = scoped.get((caller_scope, name), ())
                     if not candidates and scope_by_loc is not None:
@@ -2103,13 +2214,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             failed[t.block] = str(exc)
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
-                     if not (key[1] in _FILLS or key[0] == 'write' and key[1] in _NATIVE_WRITES
+                     if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.')) or key[1] in _FILLS
+                             or key[0] == 'write' and key[1] in _NATIVE_WRITES
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
     link_purity(targets, graph, trusted)
     for block, resolved in graph.items():
         t = targets[block]
         try:
-            compiled[block] = _compile(t, resolved, author_grants if t.unit.author else trusted)
+            compiled[block] = _compile(t, resolved, author_grants if t.unit.author else trusted,
+                                       title_load='real_time_save' in resolved)
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             for op in t.unit.ops:

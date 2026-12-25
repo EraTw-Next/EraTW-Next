@@ -82,6 +82,16 @@ internal sealed partial class Process
         if (step.State == 3) throw new Core.CoreException(step.Code);
         long before = console.NextIdentity().RequestId;
         nextCoreRequest = -1;
+        if (step.State == 1 && owner.AtTitleCall)
+        {
+            if (!nextTitleSelected || !state.NextBinaryRoot() || !ReferenceEquals(state, originalState))
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            // Never publish the rendezvous as a player-answerable core wait.
+            var service = owner.RunNativeSite(TitleLoadSite.Pin);
+            if (service.State != 1 || owner.NativeWaitRequestId is not long request || !console.NextAccepts(request))
+                throw new Core.CoreException("CHECKPOINT_NOT_STABLE");
+            return service;
+        }
         nextMount!.Publish(step, owner.Waiting);
         if (step.State == 1)
         {
@@ -106,6 +116,7 @@ internal sealed partial class Process
             return new(3, default, default, default, "INPUT_STALE");
         if (answer.Cause != 2 && NextBridge.Expired(answer.Key))
         {
+            nextTitleSelected = false;
             NextDispatchKojo(NextKojo!.Resume(new(answer.Key, 0, default, 2)));
             return new(3, default, default, default, "INPUT_STALE");
         }
@@ -113,8 +124,182 @@ internal sealed partial class Process
         return step.Code == "INPUT_STALE" ? step : NextDispatchKojo(step);
     }
 
-    internal bool NextKojoInput(long request, string text)
+    // Only the VM mailbox can arm this transition. A core RESULT assignment,
+    // dispatch service, timeout or direct route entry cannot impersonate input.
+    private bool nextTitleSelected;
+    private TitleLoad? nextTitleLoad;
+    private sealed class TitleLoad(long baseline, long redraw)
     {
+        internal readonly long Baseline = baseline, Redraw = redraw;
+        internal int Page = 1;
+        internal int? Confirm;
+        internal bool Notice;
+    }
+
+    internal void NextBeginTitleLoad(CompatDispatch.Permit permit, LegacyValue payload)
+    {
+        if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || !nextTitleSelected ||
+            nextTitleLoad != null || permit.Operation != 16 || permit.Site != TitleLoadSite.Pin || payload.Tag != 0 ||
+            !state.NextBinaryRoot() || !ReferenceEquals(state, originalState) || HasSequenceInput)
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        nextTitleSelected = false;
+        var menu = new TitleLoad(console.LineCount, console.Redraw == GameView.ConsoleRedraw.None ? 0 : 1);
+        nextTitleLoad = menu;
+        try
+        {
+            console.SetRedraw(0);
+            NextTitlePage(menu);
+        }
+        catch
+        {
+            nextTitleLoad = null;
+            console.SetRedraw(menu.Redraw);
+            throw;
+        }
+    }
+
+    // CHKDATA as expression updates RESULTS only; the instruction form
+    // additionally assigns the returned state to RESULT (Creator.Method.cs).
+    private Sub.EraDataState NextTitleCheck(int slot, bool instruction)
+    {
+        vEvaluator.RESULT_ARRAY.Clear();
+        vEvaluator.RESULTS = "";
+        var data = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+        vEvaluator.RESULTS = data.DataMes;
+        if (instruction) vEvaluator.RESULT = (long)data.State;
+        return data.State;
+    }
+
+    private void NextTitleRequest(InputType type, bool withDefault = false)
+    {
+        console.PrintFlush(false);
+        var input = new InputRequest { InputType = type, HasDefValue = withDefault,
+            EnablePointerInputMetadata = withDefault, DefIntValue = withDefault ? 999999 : 0 };
+        console.NextInstallCheckpointWait(input);
+        if (!console.NextAccepts(input.ID)) throw new Core.CoreException("CHECKPOINT_NOT_STABLE");
+    }
+
+    private void NextTitleClear(TitleLoad menu)
+    {
+        long lines = console.LineCount - menu.Baseline;
+        if (lines > 0) console.deleteLine(checked((int)lines));
+    }
+
+    private void NextTitlePage(TitleLoad menu)
+    {
+        NextTitleClear(menu);
+        menu.Confirm = null;
+        menu.Notice = false;
+        console.PrintSingleLine($"请选择要※读取※的存档位置 - 第{menu.Page}/25页");
+        void Row(int slot)
+        {
+            var status = NextTitleCheck(slot, false);
+            string flag = status switch { Sub.EraDataState.OK => "", Sub.EraDataState.FILENOTFOUND => "空位 ", _ => "不可读取 " };
+            // Save descriptions are display text, never HTML or button values.
+            console.PrintButton($"[{slot,4}] - {flag}{vEvaluator.RESULTS}", (long)slot);
+            console.NewLine();
+        }
+        for (int slot = (menu.Page - 1) * 40; slot < menu.Page * 40; ++slot) Row(slot);
+        Row(1000);
+        if (menu.Page > 1) console.PrintButton("[首页] ", 9994L);
+        if (menu.Page > 10) console.PrintButton("[上十页] ", 9995L);
+        if (menu.Page > 1) console.PrintButton("[上一页] ", 9996L);
+        if (menu.Page < 25) console.PrintButton("[下一页] ", 9997L);
+        if (menu.Page <= 15) console.PrintButton("[下十页] ", 9998L);
+        if (menu.Page < 25) console.PrintButton("[末页] ", 9999L);
+        console.PrintButton("[退出]", 10000L);
+        console.NewLine();
+        NextTitleRequest(InputType.IntValue, true);
+    }
+
+    private void NextTitleInput(TitleLoad menu, long request, string text, int mouseButton)
+    {
+        var owner = NextKojo!;
+        if (!NextBridge.IsOwnerThread || owner.NativeWaitRequestId != request || !console.NextAccepts(request) ||
+            owner.Waiting is not { WaitId: TitleLoadSite.Wait } parent || !state.NextBinaryRoot() ||
+            !ReferenceEquals(state, originalState) || HasSequenceInput) throw new Core.CoreException("INPUT_STALE");
+        bool cancel = mouseButton == 2;
+        long choice = 999999;
+        if (!cancel && !menu.Notice && text.Length != 0 && !long.TryParse(text, NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out choice)) return;
+        if (!menu.Notice)
+        {
+            vEvaluator.RESULT = choice;
+            vEvaluator.RESULT_ARRAY[1] = mouseButton;
+        }
+        if (menu.Notice) NextTitlePage(menu);
+        else if (menu.Confirm is int slot)
+        {
+            if (!cancel && choice is not (0 or 1)) return;
+            if (!cancel && choice == 0 && vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal).State == Sub.EraDataState.OK)
+            {
+                // E LOADDATA: failure may have changed the world. Never resume
+                // or retry the old core after attempting the destructive load.
+                owner.RetireTitle(request);
+                nextTitleLoad = null;
+                NextKojo = null;
+                nextMount = null;
+                loadDataStartTick = Environment.TickCount;
+                if (!vEvaluator.LoadFrom(slot)) throw new Core.CoreException("HOST_FAULT");
+                state.ClearFunctionList();
+                state.SystemState = SystemStateCode.LoadData_DataLoaded;
+                // Resume E without interpreting the confirmation as a second
+                // integer submission into the newly loaded RESULT array.
+                console.NextInstallCheckpointWait(new InputRequest { InputType = InputType.EnterKey });
+                console.PressEnterKey(false, "", false);
+                return;
+            }
+            menu.Notice = true;
+            console.PrintSingleLine("未读取存档");
+            NextTitleRequest(InputType.EnterKey);
+        }
+        else if (cancel || choice == 10000)
+        {
+            NextTitleClear(menu);
+            console.SetRedraw(menu.Redraw);
+            if (!owner.FinishNativeWait(request)) throw new Core.CoreException("INPUT_STALE");
+            nextTitleLoad = null;
+            vEvaluator.RESULT = 1;
+            NextDispatchKojo(owner.Resume(new(parent.Key, 0, default, 1)));
+            return;
+        }
+        else if (choice is >= 0 and <= 1000)
+        {
+            if (NextTitleCheck((int)choice, true) == Sub.EraDataState.FILENOTFOUND)
+            {
+                menu.Notice = true;
+                console.PrintSingleLine("此处没有存档文件");
+                NextTitleRequest(InputType.EnterKey);
+            }
+            else
+            {
+                menu.Confirm = (int)choice;
+                console.PrintSingleLine($"已存在存档{choice}，备注信息：{vEvaluator.RESULTS}");
+                console.PrintSingleLine("是否要读取该存档？");
+                console.PrintButton("[0] 是  ", 0L);
+                console.PrintButton("[1] 否", 1L);
+                console.NewLine();
+                NextTitleRequest(InputType.IntValue);
+            }
+        }
+        else
+        {
+            // Real_Time_Save(1002, -1): 1001..1004 never switch modes.
+            menu.Page = choice switch { 9994 => 1, 9995 => Math.Max(1, menu.Page - 10),
+                9996 => Math.Max(1, menu.Page - 1), 9997 => Math.Min(25, menu.Page + 1),
+                9998 => Math.Min(25, menu.Page + 10), 9999 => 25, _ => menu.Page };
+            NextTitlePage(menu);
+        }
+        owner.RenewTitleWait(request);
+    }
+
+    internal bool NextKojoInput(long request, string text, int mouseButton = 0)
+    {
+        if (nextTitleLoad is { } menu)
+        {
+            NextTitleInput(menu, request, text, mouseButton);
+            return true;
+        }
         if (NextOwnedWait(request) is not { } wait) return ErbLoader.BinarySelected && state.NextBinaryRoot();
         uint option = 0;
         Core.Value value = default;
@@ -134,7 +319,9 @@ internal sealed partial class Process
                 break;
             case 4: value = Core.Value.String(text); break;
         }
-        NextResumeKojo(request, new(wait.Key, option, value, 1));
+        nextTitleSelected = mouseButton != 2 && value is { Kind: 1, Scalar: 1 } && NextKojo!.AtTitleInput;
+        try { NextResumeKojo(request, new(wait.Key, option, value, 1)); }
+        finally { nextTitleSelected = false; }
         return true;
     }
 
