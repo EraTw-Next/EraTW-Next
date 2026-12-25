@@ -76,12 +76,76 @@ internal sealed partial class Process
         return service ? step : NextDispatchKojo(step);
     }
 
+    private InstructionLine? nextSceneLine;
+
+    internal void NextEnterScene(ProcessState caller, InstructionLine line, KojoRoute route)
+    {
+        if (!NextBridge.IsOwnerThread || !ReferenceEquals(caller, originalState) || !ReferenceEquals(state, caller) ||
+            nextSceneLine != null || NextKojo is not { Depth: 0 } || !caller.NextSceneRoot(line))
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        nextSceneLine = line;
+        NextRunKojo(route);
+    }
+
+    private void NextReturnScene(long result)
+    {
+        nextSceneLine = null;
+        bool begin = state.isBegun;
+        state.Return(result);
+        if (begin) console.ResetStyle();
+        if (!console.IsRunning)
+        {
+            // Resumed from the mailbox, not from inside E's runScriptProc.
+            // Resume E without submitting the last answer a second time.
+            console.NextInstallCheckpointWait(new InputRequest { InputType = InputType.EnterKey });
+            console.PressEnterKey(false, "", false);
+        }
+    }
+
     private Core.Step NextDispatchKojo(Core.Step step)
     {
         var owner = NextKojo!;
         if (step.State == 3) throw new Core.CoreException(step.Code);
         long before = console.NextIdentity().RequestId;
         nextCoreRequest = -1;
+        if (step.State == 1 && owner.Waiting?.WaitId == PhaseSite.Wait)
+        {
+            if (!ErbLoader.BinarySelected || !ReferenceEquals(state, originalState) || nextTitleLoad != null ||
+                state.isBegun || !NextBridge.IsOwnerThread)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            // Select by the current E frame, not by the requested phase or by RESULT.
+            var (wire, phase) = nextSceneLine switch
+            {
+                null when state.NextBinaryRoot() => (PhaseSite.First, "FIRST"),
+                { ParentLabelLine.LabelName: "EVENTFIRST" } first when state.NextSceneRoot(first) &&
+                    state.SystemState == SystemStateCode.Normal => (PhaseSite.Shop, "SHOP"),
+                { ParentLabelLine.LabelName: "USERSHOP" } shop when state.NextSceneRoot(shop) &&
+                    state.SystemState == SystemStateCode.Shop_CallEventBuy => (PhaseSite.Train, "TRAIN"),
+                _ => throw new Core.CoreException("CAPABILITY_DENIED")
+            };
+            bool callable = phase switch
+            {
+                "FIRST" => labelDic.GetEventLabels("EVENTFIRST")?.Any(group => group.Count != 0) == true,
+                "SHOP" => labelDic.GetNonEventLabel("SHOW_SHOP") != null && labelDic.GetNonEventLabel("USERSHOP") != null,
+                "TRAIN" => labelDic.GetNonEventLabel("SHOW_STATUS") != null && labelDic.GetNonEventLabel("SHOW_USERCOM") != null &&
+                    labelDic.GetNonEventLabel("USERCOM") != null && labelDic.GetNonEventLabel("SOURCE_CHECK") != null,
+                _ => false
+            };
+            if (!callable) throw new Core.CoreException("PACK_ROUTE");
+            var transfer = owner.RunNativeSite(owner.PhaseCall(wire));
+            if (transfer.State != 2 || owner.Depth != 0 || owner.Waiting != null)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            state.SetBegin(phase, true);
+            NextReturnScene(0);
+            return transfer;
+        }
+        if (step.State == 2 && nextSceneLine is { } scene)
+        {
+            if (!state.NextSceneRoot(scene) || step.Result.Kind > 1) throw new Core.CoreException("CAPABILITY_DENIED");
+            if (step.Result.Kind == 1) vEvaluator.RESULT = step.Result.Scalar;
+            NextReturnScene(step.Result.Scalar);
+            return step;
+        }
         if (step.State == 1 && owner.AtTitleCall)
         {
             if (!nextTitleSelected || !state.NextBinaryRoot() || !ReferenceEquals(state, originalState))
@@ -308,7 +372,8 @@ internal sealed partial class Process
             NextTitleInput(menu, request, text, mouseButton);
             return true;
         }
-        if (NextOwnedWait(request) is not { } wait) return ErbLoader.BinarySelected && state.NextBinaryRoot();
+        if (NextOwnedWait(request) is not { } wait)
+            return ErbLoader.BinarySelected && (state.NextBinaryRoot() || nextSceneLine != null);
         uint option = 0;
         Core.Value value = default;
         switch (wait.Kind)

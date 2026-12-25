@@ -1693,6 +1693,7 @@ class FullInventory:
     shared_edges: dict = field(default_factory=dict)
     xml_pages: dict = field(default_factory=dict)
     table_pages: dict = field(default_factory=dict)
+    scene_order: tuple = ()
 
     def get_owner(self, block):
         src, unit, _ = self.units[block-1]
@@ -1810,10 +1811,11 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     for d in diagnostics:
         problems[d['path']].setdefault(d['line'], d['code'])
     del diagnostics
-    from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL
+    from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL, _PHASE_SITES
     pins = defaultdict(list)
     for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
-        token = _TITLE_CALL if name == _TITLE_LOAD else name.replace('-', '').upper()
+        token = (_TITLE_CALL if name == _TITLE_LOAD else name.replace('.', ' ').upper()
+                 if name in _PHASE_SITES else name.replace('-', '').upper())
         pins[path].append((name, digest, ((owner, span),), token.encode('ascii')))
     for name, (_, path, digest, sites, text, _) in _NF_SITES.items():
         pins[path].append((name, digest, sites, text.encode('utf-8')))
@@ -1956,6 +1958,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys,
         gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
         ordered_winners=winners, verified_sites=frozenset(verified_sites),
+        scene_order=tuple(build.engine_order or ()) if build is not None else (),
         original_intervals=tuple(r for group in original.values() for r in group),
         symbols=build.symbols if build else None, scopes=scopes,
         public_actor_nos=public_actor_nos, shared_edges=shared_edges, xml_pages=xml_pages, table_pages=table_pages)

@@ -1872,3 +1872,137 @@ class Stage10Wave2Tests(unittest.TestCase):
         for wire in ('host.chkdata', 'host.deldata', 'host.savechara', 'host.xml.11', 'qol.graph.execute'):
             with self.subTest(wire=wire), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
                 native_policy([wire])
+
+
+class Stage11Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    source = Stage9Wave1Tests.source
+
+    def test_matrix_fill_is_one_distinct_write(self):
+        from tools.n01.binary_pack import _ERH, _frame_unit, native_policy
+        from tools.n01.kojo_core import lower_unit
+
+        bank = 'erh.CARD_EQUIP_CACHE'
+        unit, _ = self.source(b'VARSET CARD_EQUIP_CACHE, -1', _ERH[bank])
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        grant, effect = next((b, e) for b, e in effects if b.name == 'fill.0.' + bank)
+        self.assertEqual((grant.mode, grant.permission, grant.scope, grant.parameters), (3, 2, 4, (1,)))
+        self.assertEqual(len(effect.args), 1)
+        self.assertEqual(sum(b.name.endswith(bank) for b, _ in effects), 1)
+        cells, _ = native_policy(['write.' + bank])
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+            lower_unit(_frame_unit(unit, defaults=self.defaults), bindings=cells)
+
+    def test_matrix_read_and_write_keep_both_axes(self):
+        from tools.n01.binary_pack import _ERH, _frame_unit
+        from tools.n01.terms import Slot
+
+        bank = 'erh.CARD_EQUIP_CACHE'
+        unit, _ = self.source(b'CARD_EQUIP_CACHE:299:19 = CARD_EQUIP_CACHE:0:1', _ERH[bank])
+        self.assertFalse(unit.issues, unit.issues)
+        ops = _frame_unit(unit, defaults=self.defaults).ops
+        store, = [op.value for op in ops if op.kind == 'store' and op.value.dest.bank == bank]
+        self.assertEqual((store.dest, store.value), (Slot(bank, (299, 19)), Slot(bank, (0, 1))))
+
+    def test_matrix_wrong_axis_rank_type_and_range(self):
+        from tools.n01.binary_pack import _ERH
+
+        for body in (b'LOCAL = CARD_EQUIP_CACHE', b'CARD_EQUIP_CACHE:1 = 0',
+                     b'LOCAL = CARD_EQUIP_CACHE:300:0', b'CARD_EQUIP_CACHE:0:20 = 1',
+                     b'VARSET CARD_EQUIP_CACHE, "text"', b'VARSET CARD_EQUIP_CACHE, 1, 0, 1'):
+            with self.subTest(body=body):
+                unit, _ = self.source(body, _ERH['erh.CARD_EQUIP_CACHE'])
+                self.assertTrue(unit.issues)
+
+    def test_train_counts_declarations_before_choosing_the_winner(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_core import CoreLoweringError, lower_unit
+        from tools.n01.symbols import BUILTINS, PackageNames, Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+        raw = (b'@USERSHOP\nBEGIN TRAIN\n@SHOW_STATUS\nPRINTL status\n@SHOW_USERCOM\nPRINTL menu\n'
+               b'@USERCOM\nRETURN 1\n@SOURCE_CHECK\nRETURN 0\n@COM_ABLE318\nRETURN 1\n')
+        files = {p: lower(data, author=False, aliases={}, symbols=symbols)
+                 for p, data in [('main', raw), ('other', b'@COM_ABLE318\nRETURN 0\n')]}
+        package = PackageNames(labels=Counter(u.name for group in files.values() for u in group))
+        root = bind(files, package=package, writer_symbols=symbols, engine_order=tuple(files))['main'][0]
+        self.assertFalse(root.issues, root.issues)
+        self.assertEqual(root.ops[0][:2], ('begin', 'TRAIN'))
+        with self.assertRaises(CoreLoweringError):
+            lower_unit(root)
+
+    def test_train_requires_source_check(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, PackageNames, Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+        units = lower(b'@USERSHOP\nBEGIN TRAIN\n@SHOW_STATUS\nPRINTL status\n@SHOW_USERCOM\nPRINTL menu\n'
+                      b'@USERCOM\nRETURN 1\n', author=False, aliases={}, symbols=symbols)
+        package = PackageNames(labels=Counter(u.name for u in units))
+        root = bind({'game': units}, package=package, writer_symbols=symbols, engine_order=('game',))['game'][0]
+        self.assertIn('begin-entry', [i.code for i in root.issues])
+
+    def test_millisecond_reads_cannot_be_folded(self):
+        from tools.n01.terms import Builtin, stable_index
+
+        unit, _ = self.source(b'LOCAL = GETMILLISECOND()\nLOCAL:1 = GETMILLISECOND()')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        self.assertFalse(stable_index(Builtin('GETMILLISECOND', ())))
+        self.assertNotIn('GETMILLISECOND', [b.name for b in grants if b.mode == 1])
+        self.assertEqual([b.mode for b, _ in effects if b.name == 'host.clock.ms'], [4, 4])
+
+    def test_swap_checks_both_vector_reads_before_writes(self):
+        unit, _ = self.source(b'#DIM DYNAMIC MOVES, 225\nSWAP MOVES:LOCAL, MOVES:(LOCAL+1)')
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        actions = [b.name for b, _ in effects if b.name in ('frame.d.i.get', 'frame.d.i.set')]
+        self.assertEqual(actions, ['frame.d.i.get', 'frame.d.i.get', 'frame.d.i.set', 'frame.d.i.set'])
+
+    def test_phase_permits_keep_title_binding_and_exact_origins(self):
+        from tools.n01.binary_pack import _legacy_op, native_policy
+
+        grants, sites = native_policy(('begin.train', 'begin.shop', 'begin.first', 'title.real_time_save'))
+        self.assertEqual(grants[0].name, 'title.real_time_save')
+        self.assertEqual([(s.route[4], s.route[5], s.items[0][0].start, s.items[0][0].stop) for s in sites[1:]], [
+            ('begin.first', 'SYSTEM_TITLE:115', 3663, 3674),
+            ('begin.shop', 'EVENTFIRST:30', 599, 609),
+            ('begin.train', 'USERSHOP:325', 10130, 10141)])
+        for grant, site in zip(grants[1:], sites[1:]):
+            self.assertEqual((grant.mode, grant.permission, grant.parameters, grant.result), (5, 4, (), 0))
+            self.assertEqual((site.binding, site.items[0][1:]), (grant.id, (grant.name, (0, None))))
+            self.assertEqual(_legacy_op(grant.name, {'op': {'begin': (11, True)}}), 11)
+        with self.assertRaisesRegex(ValueError, 'D1 drift'):
+            _legacy_op('begin.train', {'op': {'begin': (11, False)}})
+
+    def test_phase_rendezvous_requires_linker_witness(self):
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_core import CoreLoweringError, _Target, _compile
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+        # USERSHOP:325-326 has a physical RETURN after BEGIN. This edge
+        # must remain structural only; a phase transition is not that RETURN.
+        unit, = lower(b'@USERSHOP\nBEGIN TRAIN\nRETURN 1\n', author=False, aliases={}, symbols=symbols)
+        self.assertFalse(unit.issues, unit.issues)
+        site = unit.ops[0].at
+        target = _Target(unit, 1, 1, (), 1)
+        with self.assertRaisesRegex(CoreLoweringError, 'unbound system phase'):
+            _compile(target, {}, {}, phase_sites={site: 'SHOP'})
+        program = _compile(target, {}, {}, phase_sites={site: 'TRAIN'})
+        wait = program.nodes[0]
+        self.assertEqual((wait.tag, wait.sources, wait.value.wait_id, wait.value.kind), (4, (site,), 0xfffffffe, 1))
+        self.assertFalse(any(node.tag in (5, 7) for node in program.nodes))
+
+    def test_no_direct_storage_or_phase_capability(self):
+        from tools.n01.binary_pack import native_policy
+
+        for wire in ('DELDATA', 'SAVEDATA', 'SAVEGLOBAL', 'SAVECHARA', 'host.begin'):
+            with self.subTest(wire=wire), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+                native_policy([wire])

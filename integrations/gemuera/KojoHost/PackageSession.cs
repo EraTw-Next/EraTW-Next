@@ -32,6 +32,26 @@ internal static class TitleLoadSite
         1, 0, 1, "ERB/TITLE.ERB", "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 120, 3728, 3757);
 }
 
+// D1 11. Never infer a destination from package arguments or a label suffix.
+internal static class PhaseSite
+{
+    internal const uint Wait = uint.MaxValue - 1;
+    internal const string First = "begin.first", Shop = "begin.shop", Train = "begin.train";
+    internal static LegacySite Pin(string name, uint id)
+    {
+        LegacySite Site(string owner, string path, string hash, uint line, ulong start, ulong end) =>
+            new(new("system", uint.MaxValue, "", "compat", name, owner + ":" + line.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                id, 0, 1, path, hash, line, start, end);
+        return name switch
+        {
+            First => Site("SYSTEM_TITLE", TitleLoadSite.Pin.Path, TitleLoadSite.Pin.Digest, 115, 3663, 3674),
+            Shop => Site("EVENTFIRST", "ERB/SYSTEM.ERB", "406566e961eabf2ec4cb566457b97cf44e52068ee43b59029756a35871183825", 30, 599, 609),
+            Train => Site("USERSHOP", "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 325, 10130, 10141),
+            _ => throw new PackageException("PACK_CAPABILITY")
+        };
+    }
+}
+
 // Kept with the decoder so even a permissive host callback cannot widen the
 // two D1 exceptions. Binding numbers are dense among selected legacy grants.
 internal static class TimedSites
@@ -44,10 +64,10 @@ internal static class TimedSites
                 id, 0, 1, path, hash, line, start, end);
         const string map = "ERB/魔改内容/qol/qol_MAP.ERB";
         const string digest = "5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777";
-        for (uint id = 1; id <= 5; ++id)
+        for (uint id = 1; id <= 8; ++id)
             yield return (Pin(id, Integer, "SYSTEM_TITLE:88", "ERB/TITLE.ERB",
                 "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 88, 3114, 3151), 192);
-        for (uint id = 1; id <= 6; ++id)
+        for (uint id = 1; id <= 9; ++id)
         {
             yield return (Pin(id, Text, "QOL_COM400:54", map, digest, 54, 1614, 1645), 194);
             yield return (Pin(id, Text, "QOL_COM604:417", map, digest, 417, 11795, 11826), 194);
@@ -218,6 +238,59 @@ public sealed class PackageSession : IDisposable
             return false;
         return call ? (origin.First, origin.Start, origin.Stop) == (pin.Line, pin.Start - 3, pin.Stop) && r.U() == TitleLoadSite.Wait
             : (origin.First, origin.Start, origin.Stop) is (88, 3112, 3151) or (90, 3160, 3167);
+    }
+
+    internal IEnumerable<(string Name, int Order, bool Priority, PackageKey Key)> SceneEntries()
+    {
+        var entries = new List<(string Name, int Order, bool Priority, PackageKey Key)>();
+        if (!bindings.Any(b => b.Mode == 5 && Name(b) is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train))
+            return entries;
+        var seen = new HashSet<NodeRef>();
+        Check(reader.Index.Resolve(Title, out var title), "PACK_ROUTE");
+        reader.Index.Walk((key, target) =>
+        {
+            if (key.EventClass != Title.EventClass || key.Domain != Title.Domain || key == Title ||
+                key.ActorNo != uint.MaxValue || key.Author != 0) return;
+            string name = Symbol(key.EventKey, 4);
+            if (name == "SYSTEM_LOADEND") return;
+            Check(reader.Kind(target.Block) == 1 && seen.Add(target) && title != target, "PACK_ROUTE");
+            int order = 0;
+            bool grouped = name is "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND";
+            Check(grouped == (key.Variant != 0), "PACK_ROUTE");
+            bool priority = false;
+            if (grouped)
+            {
+                string variant = Symbol(key.Variant, 5);
+                priority = variant.StartsWith("P", StringComparison.Ordinal);
+                Check(int.TryParse(priority ? variant[1..] : variant, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out order) && order > 0, "PACK_ROUTE");
+            }
+            entries.Add((name, order, priority, key));
+        });
+        return entries.OrderBy(e => e.Order);
+    }
+
+    internal bool PhaseWaitAt(NodeRef cursor, PackageKey root, LegacySite pin)
+    {
+        if (!held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1 ||
+            root.Domain != Title.Domain || root.ActorNo != uint.MaxValue || root.Author != 0 ||
+            root.EventClass != Title.EventClass || root.Variant != 0 ||
+            Symbol(root.EventKey, 4) != pin.Route.Variant.Split(':')[0]) return false;
+        var r = new Cursor(page.Record(cursor.Node), this);
+        if (r.B() != 4) return false;
+        byte flags = r.B();
+        if (flags > 1 || r.H() != 1) return false;
+        var source = Source(Data(new DataRef(r.U(), r.U()), 7));
+        if (flags == 1)
+        {
+            if (!reader.Index.Resolve(root, out var entry) || entry != cursor) return false;
+            r.U();
+            r.Take(r.Count());
+        }
+        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train => 1UL, _ => 0UL };
+        return source.Path == pin.Path && source.Digest == pin.Digest && source.First == pin.Line &&
+            source.Last == pin.Line && source.Occurrence == 1 && source.Start + indent == pin.Start &&
+            source.Stop == pin.Stop && r.U() == PhaseSite.Wait;
     }
 
     internal static bool ValidDispatchName(string name)
@@ -607,6 +680,9 @@ public sealed class PackageSession : IDisposable
                 var item = new LegacyItem(op, source, Payload(), new(route, id, items.Count, count,
                     site.Path, site.Digest, site.First, site.Start, site.Stop));
                 string name = owner.Name(binding);
+                if (op == 11 || name is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train)
+                    Check(op == 11 && item.Site == PhaseSite.Pin(name, id) && item.Payload.Tag == 0 &&
+                        owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                 if (name == TitleLoadSite.Name)
                     Check(op == 16 && item.Site == TitleLoadSite.Pin && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");

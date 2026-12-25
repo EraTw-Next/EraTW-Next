@@ -338,6 +338,37 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         NativeWaitRequestId = next;
     }
 
+    internal bool AtPhase(LegacySite pin) => IsOwner && !running && atomicDepth == 0 && parents == 0 &&
+        nativeParent == null && Depth == 1 && !execution.HasDispatch && activeRoute is { } root &&
+        Waiting is { WaitId: PhaseSite.Wait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+            Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package?.PhaseWaitAt(waitingCursor, root, pin) == true;
+
+    internal LegacySite PhaseCall(string wire)
+    {
+        if (routes.Package is { } package)
+            foreach (var binding in package.Grants)
+                if (binding.Mode == 5 && package.Name(binding) == wire)
+                {
+                    var pin = PhaseSite.Pin(wire, binding.Id);
+                    if (AtPhase(pin)) return pin;
+                }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
+
+    internal void RetirePhase(LegacySite site)
+    {
+        if (!AtPhase(site)) throw new CoreException("CAPABILITY_DENIED");
+        using var parent = EnterCompat();
+        // The old core wait is terminal: no answer and no execution of its
+        // structural successor. Keep invocation high-water marks on this owner.
+        execution = new(program, this, this, epoch);
+        waitingCursor = default;
+        activeRoute = null;
+        graphReady = false;
+        routes.Package!.ReleaseGraph();
+    }
+
     internal void RetireTitle(long request)
     {
         if (Waiting?.WaitId != TitleLoadSite.Wait || !FinishNativeWait(request)) throw new CoreException(Violation);
@@ -542,7 +573,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         var staged = new Execution(restoredProgram, this, this, next);
         Step step = staged.Restore(saved.Core, session, next);
         if (step.State != 1) throw new CoreException(step.Code);
-        if (staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage != null && stagedPackage.TitleWaitAt(step.Cursor, true))
+        if (stagedPackage != null && (staged.Waiting?.WaitId == PhaseSite.Wait ||
+            staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage.TitleWaitAt(step.Cursor, true)))
             throw new CoreException("CHECKPOINT_MIXED_STACK");
         return () =>
         {

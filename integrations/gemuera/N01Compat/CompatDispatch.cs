@@ -13,6 +13,7 @@ internal sealed class CompatDispatch
     // Fixed D1 operation ordinals (6f8104ec…); no package-defined endpoints.
     internal static ushort Operation(string name) => name switch
     {
+        PhaseSite.First or PhaseSite.Shop or PhaseSite.Train => 11,
         TitleLoadSite.Name => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
         TimedSites.Integer => 192, TimedSites.Text => 194, _ => 0
     };
@@ -1735,6 +1736,10 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 name[5] is < '0' or > '2' || name[6] != '.') return false;
             string bank = name[7..];
             int bounds = name[5] - '0';
+            if (bank.StartsWith("erh.", StringComparison.Ordinal))
+                return bounds == 0 && Erh.TryGetValue(bank[4..], out var matrix) && !matrix.Character &&
+                    matrix.Lengths.Length is 2 or 3 && sig.Parameters.Length == 1 &&
+                    sig.Parameters[0] == (matrix.Text ? 2 : 1);
             return Writable(bank) && ReadArity(bank) == 1 && bank != "MASTERNAME" &&
                 sig.Parameters.Length == bounds + 1 && sig.Parameters[^1] == (TextBank(bank) ? 2 : 1) &&
                 (bounds == 0 || sig.Parameters[0] == 1) && (bounds < 2 || sig.Parameters[1] == 1);
@@ -1782,7 +1787,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "host.bgi" => sig.Parameters is [1, 2] && sig.Result == 1,
                 "host.xml.9" or "host.xml.10" or "host.xml.15" or "host.xml.16" => sig.Parameters is [2] && sig.Result == 2,
                 "host.clock.text" => sig.Parameters.IsEmpty && sig.Result == 2,
-                "host.clock" => sig.Parameters.IsEmpty && sig.Result == 1,
+                "host.clock" or "host.clock.ms" => sig.Parameters.IsEmpty && sig.Result == 1,
                 "host.times" => sig.Parameters is [1, 2] && sig.Result == 1,
                 "host.firsttime" or "host.once" => sig.Parameters is [2, 1, 1] && sig.Result == 1,
                 "host.throw" or "host.play_sound" => sig.Parameters is [2] && sig.Result == 0,
@@ -1835,6 +1840,12 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             new(new(new("system", uint.MaxValue, "", "compat", name, variant),
                     id, 0, 1, path, digest, line, start, stop), Operation(name));
         yield return new(TitleLoadSite.Pin, 16);
+        for (uint id = 1; id <= 7; ++id)
+        {
+            if (id <= 5) yield return new(PhaseSite.Pin(PhaseSite.First, id), 11);
+            if (id <= 6) yield return new(PhaseSite.Pin(PhaseSite.Shop, id), 11);
+            yield return new(PhaseSite.Pin(PhaseSite.Train, id), 11);
+        }
         for (uint id = 1; id <= 2; ++id)
             yield return Pin(id, "current-redraw", "QOL_KOJO_SELECTION:20", "ERB/魔改内容/qol/qol_update.ERB",
             "1f42e2289abc9258ed11aba9babe016a5bffe0be9b8ebebbec60f2e6a225bacd", 20, 784, 797);
@@ -1887,7 +1898,10 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             int rank = frame ? 218 : bulk ? 217 : fill ? 216 : name.StartsWith("map.", StringComparison.Ordinal) ||
                 name.StartsWith("qol.", StringComparison.Ordinal) || name.StartsWith("dt.", StringComparison.Ordinal) ||
                 name.StartsWith("tr.", StringComparison.Ordinal) || name.StartsWith("aa.", StringComparison.Ordinal) ? 215 :
-                b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210, 5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
+                b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210,
+                    // BEGIN was appended after the four original sites. Keep title binding 1.
+                    5 when Operation(name) == 11 => 180,
+                    5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
             if (b.Id != next++ || rank == 0 || rank < previous ||
                 (rank == previous && string.CompareOrdinal(lastName, name) >= 0))
                 throw new PackageException("PACK_CAPABILITY", $"noncanonical grant={name}");
@@ -1918,9 +1932,10 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             if (timed && beginTimed == null || operation == 16 && beginTitleLoad == null) throw new CoreException("CAPABILITY_DENIED");
             foreach (var permit in timed ? TimedPermits() : NativeSites())
             {
-                if (permit.Site.Binding != grant.Id || permit.Operation != operation) continue;
+                if (permit.Site.Binding != grant.Id || permit.Operation != operation ||
+                    permit.Site.Route.EventKey != package.Name(grant)) continue;
                 var key = package.BindSite(permit.Site.Route);
-                Action? execute = timed || operation == 16 ? null : bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
+                Action? execute = timed || operation is 11 or 16 ? null : bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
                 dispatch.native.Add(permit.Site, (key, grant, permit, execute));
                 found = true;
             }
@@ -1943,6 +1958,13 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         if (item.Site.Binding != body.Binding.Id || !native.TryGetValue(item.Site, out var target) ||
             target.Key != route || target.Grant != body.Binding || target.Permit.Operation != item.Operation)
             throw new CoreException("CAPABILITY_DENIED");
+        if (item.Operation == 11)
+        {
+            if (caller != item.Site || item.Payload.Tag != 0 || !owner.AtPhase(item.Site))
+                throw new CoreException("CAPABILITY_DENIED");
+            owner.RetirePhase(item.Site);
+            return false;
+        }
         if (item.Operation == 16)
         {
             if (caller != TitleLoadSite.Pin || item.Site != caller || item.Payload.Tag != 0 ||

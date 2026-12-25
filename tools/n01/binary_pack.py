@@ -369,6 +369,8 @@ _TEXT_READS.update(wire for wire, d in _ERH.items() if d.kind == 'str')
 # destination nor the vector length is a caller-supplied argument.
 _FILLS = {f'fill.{n}.{bank}': (1,) * n + (2 if bank in _TEXT_READS else 1,)
           for bank in _WRITABLE if _READS[bank] == 1 and bank != 'MASTERNAME' and bank not in _ERH for n in range(3)}
+_FILLS.update({f'fill.0.{wire}': (2 if field.kind == 'str' else 1,)
+               for wire, field in _ERH.items() if field.second is not None and not field.chara})
 _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print'), ((2,), 0, 6)),
@@ -394,6 +396,7 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             **dict.fromkeys(('host.tr_connect', 'host.tr_csv', 'host.tr_taste'), ((), 0, 4)),
             **{f'host.xml.{row}': ((2,), 2, 4) for row in (9, 10, 15, 16)},
             'host.bgi': ((1, 2), 1, 4),
+            'host.clock.ms': ((), 1, 4),
             'host.clock.text': ((), 2, 4), 'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
@@ -585,6 +588,8 @@ def read_requirements(ordered):
                     used.add('host.clock.text')
                 if v.name == 'GETTIME':
                     used.add('host.clock')
+                if v.name == 'GETMILLISECOND' and not unit.author:
+                    used.add('host.clock.ms')
                 wire = pure_wire(v)
                 if pure_signature(wire):
                     extra.add(wire)
@@ -1532,6 +1537,24 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
             cells = tuple(host_cell(key, (row + x, col + y)) for x in range(5) for y in range(5))
             ops.append(op._replace(value=(*rewrite(v[:-1]), cells)))
             continue
+        if (op.kind == 'swap-int' and defaults is not None and not unit.author
+                and len(v) == 2 and all(type(cell) is Slot and len(cell.indices) == 1
+                    and canonical_key(cell.bank) in hosted and hosted[canonical_key(cell.bank)][0].endswith('.i')
+                    and stable_index(cell) for cell in v)):
+            # Pin both lvalues before the first store, including when an axis
+            # reads the cell being exchanged. Both reads check bounds first.
+            pair = []
+            for cell in v:
+                bound = host_cell(canonical_key(cell.bank), cell.indices)
+                number, size, axis = bound.indices
+                if isinstance(axis, Index):
+                    bound = bound._replace(indices=(number, size, Index(save(axis.value))))
+                pair.append(bound)
+            left, right = pair
+            old_left, old_right = save(left), save(right)
+            put(left, old_right)
+            put(right, old_left)
+            continue
         if op.kind == 'integer-list-store' and hosted and canonical_key(v[0].bank) in hosted:
             dest, values = v
             key = canonical_key(dest.bank)
@@ -1571,6 +1594,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
                 for cell in cells:
                     put(cell, rhs)
                 continue
+            if (defaults is not None and not unit.author and isinstance(v, Fill)
+                    and f'fill.0.erh.{name}' in _FILLS):
+                name = 'erh.' + name
             if defaults is not None and not unit.author and isinstance(name, str) and f'fill.0.{name}' in _FILLS:
                 text = name in _TEXT_READS
                 rhs = v.value if isinstance(v, (Fill, RowFill)) else Literal('') if text else 0
@@ -2181,7 +2207,22 @@ _NF_SITES = {
 }
 
 
+# D1 BEGIN is a scheduler rendezvous. The phase and destination are host
+# constants, never payload supplied by a core expression or a package.
+_PHASE_SITES = {
+    'begin.first': ('SYSTEM_TITLE', 'ERB/TITLE.ERB', _NATIVE_SITES[_TITLE_LOAD][3], Span(115, 3663, 3674), 3659),
+    'begin.shop': ('EVENTFIRST', 'ERB/SYSTEM.ERB', _NATIVE_SITES['stop-sound'][3], Span(30, 599, 609), 599),
+    'begin.train': ('USERSHOP', 'ERB/SHOP関連/SHOP.ERB',
+                    '971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235', Span(325, 10130, 10141), 10129),
+}
+_NATIVE_SITES.update({wire: (11, *pin[:4]) for wire, pin in _PHASE_SITES.items()})
+
+
 def _legacy_op(name, d1=None):
+    if name in _PHASE_SITES:
+        if d1 is not None and d1['op'].get('begin') != (11, True):
+            raise ValueError('PACK_CAPABILITY: D1 drift: begin')
+        return 11
     nf = name in _NF_SITES
     op = (_NF_SITES if nf else _NATIVE_SITES)[name][0]
     operation = 'call' if name == _TITLE_LOAD else name.removesuffix('-nofocus')
@@ -2683,7 +2724,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     scope_by_block = {}
     event_routes = {}
     public_blocks = defaultdict(list)
+    scene_members = defaultdict(list)
     for block, (src, u, _) in enumerate(inventory.units, 1):
+        if u.name in SYSTEM or SYSTEM_NUMBER.fullmatch(u.name):
+            scene_members[u.name].append(block)
         loc = src.path, u.header.line
         book = inventory.owners.get(loc)
         books[block] = book
@@ -2702,6 +2746,22 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             scoped[scope, u.name].append(block)
         if loc in inventory.events:
             event_routes[block] = inventory.events[loc]
+    scene_rank = {path: i for i, path in enumerate(getattr(inventory, 'scene_order', ()))}
+    # Only host-scheduled public groups use engine ordering instead of book routes.
+    # No ordinary CALL is resolved by this index.
+    ordered_events = set()
+    for key in ('eventfirst', 'eventshop', 'eventbuy', 'eventtrain', 'eventcom', 'eventcomend'):
+        members = scene_members.get(key, ())
+        if not members or not inventory.linked or not any(s.route[4] in _PHASE_SITES for s in compat):
+            continue
+        if any(books[b] is not None or b in event_routes or inventory.units[b-1][1].author
+               or scope_by_block[b] not in (None, ('public', PUBLIC)) for b in members):
+            continue
+        if len(members) > 1:
+            if any(inventory.units[b-1][0].path not in scene_rank for b in members):
+                continue
+            members.sort(key=lambda b: (scene_rank[inventory.units[b-1][0].path], inventory.units[b-1][1].header.line))
+        ordered_events.update(members)
     keys = Counter(inventory.events.values())
     if compat and (tuple(compat) != native_sites(inventory, d1) or any(s.route in keys for s in compat)):
         raise ValueError('PACK_CAPABILITY: unresolved or conflicting legacy site')
@@ -2713,7 +2773,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     ref_layouts = (_ref_layouts(inventory.units, table.sum_sizes, names, scope_by_block, books, event_routes)
                    if inventory.linked and getattr(table, 'game', False) and table.native else {})
     for block, (src, u, cause) in enumerate(inventory.units, 1):
+        loc = src.path, u.header.line
         book = books[block]
+        if block in ordered_events and u.ops and u.ops[0].kind == 'event-priority' and u.name != 'eventfirst':
+            u = replace(u, ops=u.ops[1:])
         if not cause and u.adapted_return:
             native = (not u.author and getattr(src, 'kind', None) == 'erb' and inventory.linked
                       and getattr(inventory.symbols, 'native', False))
@@ -2722,8 +2785,12 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             elif not native or not u.native_method_tail():
                 cause = 'incomplete or ambiguous declaration'
         if not cause and (not u.ops or u.name != u.source_name.casefold() or
-                          not _scope_declaration_ok(scope_by_block[block], u.name, block, names, scoped, EVENTS,
-                                                     event_routes) or
+                          (block not in ordered_events and not (
+                              u.name.startswith('com') and SYSTEM_NUMBER.fullmatch(u.name) and winners.get(u.name) == loc
+                              and inventory.linked and book is None and not u.author and not u.params and not u.method
+                              and scope_by_block[block] in (None, ('public', PUBLIC)))
+                           and not _scope_declaration_ok(scope_by_block[block], u.name, block, names, scoped, EVENTS,
+                                                         event_routes)) or
                           (book is not None and u.name in ('system_title', 'system_loadend'))):
             cause = 'incomplete or ambiguous declaration'
         if not cause:
@@ -2824,10 +2891,49 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
     trusted = _bindings(b for b in bindings if b.mode != 5 or dispatch_signature(b.name))
     compiled, graph = {}, {}
+    phase_sites, scene_roots = defaultdict(dict), defaultdict(list)
     for t in targets.values():
         try:
             resolved = {}
             for op in t.unit.ops:
+                if op.kind == 'begin':
+                    from .control_rules import ORDERED_SCENES
+                    wire = 'begin.' + op.value.lower()
+                    if wire not in _PHASE_SITES or not inventory.linked or not any(s.route[4] == wire for s in compat):
+                        raise ValueError('CAPABILITY_DENIED: unbound BEGIN')
+                    owner, path, digest, pin, start = _PHASE_SITES[wire]
+                    src, caller, _ = inventory.units[t.block-1]
+                    if (caller.source_name != owner or caller.author or caller.method or caller.params
+                            or books[t.block] is not None or names[caller.name] != 1 or op.routes is not None
+                            or (src.path, src.digest) != (path, digest) or op.at != Span(pin.line, start, pin.stop)):
+                        raise ValueError('CAPABILITY_DENIED: BEGIN origin')
+                    required, optional, groups = ((('EVENTFIRST',), (), ()) if op.value == 'FIRST'
+                                                  else ORDERED_SCENES[op.value])
+                    numbered = tuple(n.upper() for n in names if n.startswith('com') and SYSTEM_NUMBER.fullmatch(n)) if op.value == 'TRAIN' else ()
+                    for entry in required + optional + groups + numbered:
+                        key = entry.casefold()
+                        if not names[key] and entry not in required:
+                            continue
+                        choices = scene_members.get(key, ())
+                        if entry not in groups and key in winners:
+                            choices = [b for b in choices if (inventory.units[b-1][0].path,
+                                       inventory.units[b-1][1].header.line) == winners[key]]
+                        if not choices or entry not in groups and len(choices) != 1:
+                            raise ValueError('blocked dependency: scene ' + entry)
+                        for index, child in enumerate(choices):
+                            _, unit, cause = inventory.units[child-1]
+                            if (cause or unit.issues or unit.method or unit.params or unit.author or books[child] is not None
+                                    or scope_by_block[child] not in (None, ('public', PUBLIC))
+                                    or key in EVENTS and child not in ordered_events
+                                    or unit.source_name.upper() != entry or not unit.ops or child not in targets
+                                    or entry in required and unit.ops[0].kind == 'fallthrough'):
+                                raise ValueError('blocked dependency: scene ' + entry)
+                            reverse[child].add(t.block)
+                            priority = unit.ops[0].kind == 'event-priority'
+                            variant = ('P' if priority else '') + str(index+1) if entry in groups else ''
+                            scene_roots[t.block].append((('system', PUBLIC, '', 'scene', entry, variant), child))
+                    phase_sites[t.block][op.at] = op.value
+                    continue
                 edges = calls(op.value)
                 if op.kind == 'select' and op.routes:
                     # Even a failed conversion needs a unique, executable declaration.
@@ -2896,6 +3002,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
                      if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.')) or key[1] in _FILLS
+                             or key[1] == 'host.clock.ms'
                              or key[0] == 'write' and key[1] in _NATIVE_WRITES
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
     link_purity(targets, graph, trusted)
@@ -2903,7 +3010,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         t = targets[block]
         try:
             compiled[block] = _compile(t, resolved, author_grants if t.unit.author else trusted,
-                                       title_load='real_time_save' in resolved)
+                                       title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block))
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             for op in t.unit.ops:
@@ -2912,7 +3019,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     for block in _suspending(compiled.values()):
         # Hosted banks survive suspension; capture/restore must still reject
         # unsupported state. Keep the legacy guard for non-hosted declarations.
-        if block not in host_bound and any(not d.dynamic for d in inventory.units[block-1][1].private):
+        if targets[block].unit.name == 'card_trigger' and block in ref_layouts:
+            failed[block] = 'SPEC_CONFLICT: suspended card writeback'
+        elif block not in host_bound and any(not d.dynamic for d in inventory.units[block-1][1].private):
             failed[block] = 'SPEC_CONFLICT: private frame across wait'
     queue = deque(failed)
     while queue:
@@ -2940,6 +3049,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if len(u.ops) >= 2 and u.ops[-2].kind == 'local-retry-edge' and u.ops[-1].at not in spans:
             spans[u.ops[-2].at].append((src.path, src.digest, u.ops[-1].at))
         provenance[block] = spans
+        routes.extend(scene_roots.get(block, ()))
         key = inventory.events.get(loc)
         if key:
             if keys[key] == 1 and not program.parameters and key[2] and books[block] == key[1:3]:
@@ -2949,6 +3059,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # Public by-value methods use the same exact lookup key as procedures.
     # Never register a private book, shadowed name, REF, event or system hook.
     dispatch = []
+    scheduled = {block for key, block in routes if key[0] == 'system' and key[3] == 'scene'}
     procedures = any(b.name in _DISPATCH for b in bindings)
     methods = {(b.parameters[2:], b.result) for b in bindings if b.mode == 5 and b.result in (1, 2)}
     if inventory.linked and (procedures or methods):
@@ -2958,7 +3069,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             loc = inventory.units[p.block-1][0].path, u.header.line
             if (eligible and all(p.default is not None for p in u.params) and len(public_blocks[u.name]) == 1 and books[p.block] is None
                     and public_actor_nos.get(loc) == PUBLIC
-                    and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend')
+                    and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend') and p.block not in scheduled
                     and dispatch_name(u.source_name)):
                 dispatch.append((('system', PUBLIC, '', 'dispatch', u.source_name, ''), p.block))
     title = next((p for p in programs if p.source_name.casefold() == 'system_title'), None)

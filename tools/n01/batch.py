@@ -1581,7 +1581,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         # Resolve every exact declaration already certified as that event group;
         # ordinary calls continue through the W3 scope/public/shared resolver.
         if name in event_groups:
-            return tuple(names.get(name, ()))
+            return tuple(names[name])
+        if name in ordered_winners:
+            # Count declarations before selecting E's first non-event winner.
+            # A scoped duplicate must still be visible in its entirety.
+            locations = tuple(names.get(name, ()))
+            if scopes is not None and (scopes.get(caller) is None or any(
+                    scopes.get(p) != scopes[caller] for p in locations)):
+                return ()
+            return locations
         return _w3_target_locations(
             name, caller, names, scopes=scopes, public_actor_nos=public_actor_nos,
             shared_edges=shared_edges, ordered_winners=ordered_winners)
@@ -2035,6 +2043,20 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         for target_loc in resolved:
             callers[target_loc].append((loc, op.at))
 
+    def format_actual(value):
+        if value is None or stable_index(value):
+            return True
+        # An ordered game interpolation may consume a single by-value integer
+        # method. Keep it nested: never hoist it across GETTIMES or padding.
+        if not (writer_symbols and writer_symbols.game and engine_order and type(value) is Method
+                and not value.args and package and not package.opaque and package.labels[value.name] == 1
+                and len(names.get(value.name, ())) == 1):
+            return False
+        path, slot = names[value.name][0]
+        child = files[path][slot]
+        return (not child.author and child.returns == 'int' and not child.params
+                and _closed_method_graph(child, files, names, package, padded=True))
+
     def equivalent_direct_targets(name: str, caller=None):
         # Only ordinary direct CALL may fold duplicate roots; every candidate
         # must be one by-value procedure with the same spelling, signature and body.
@@ -2136,14 +2158,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                     or not matches and entry in required_entries):
                                 fail(loc, Issue('begin-entry', op.at))
                                 continue
-                            if scopes is None and key in ordered_winners:
+                            if key in ordered_winners and ordered_winners[key] in matches:
                                 matches = (ordered_winners[key],)
                             if len(matches) > 1 and key not in event_groups:
                                 fail(loc, Issue('begin-entry', op.at))
                                 continue
                             for dest, index in matches:
                                 target = files[dest][index]
-                                if (target.method or target.params or target.source_name.upper() != entry
+                                if (target.author or target.method or target.params or target.source_name.upper() != entry
+                                        or entry in required_entries and target.ops and target.ops[0].kind == 'fallthrough'
                                         or (dest, index) in placeholders or (dest, index) in ref_targets):
                                     fail(loc, Issue('begin-entry', op.at, via=(dest, index)))
                                 else:
@@ -2178,8 +2201,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         continue
                     entry = BEGIN_ENTRIES[op.value]
                     matches = begin_targets(entry.casefold(), loc)
-                    if scopes is None and entry.casefold() in ordered_winners:
-                        matches = [ordered_winners[entry.casefold()]]
+                    winner = ordered_winners.get(entry.casefold())
+                    if winner is not None and winner in matches:
+                        matches = [winner]
                     if not matches or len(matches) != 1 and entry.casefold() not in event_groups:
                         fail(loc, Issue('begin-entry', op.at))
                     for dest, index in matches:
@@ -2262,7 +2286,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                    and all(not is_text(p.dest) for p in target.params))
                               and (not package or package.opaque or package.labels[call.name] != 1
                                    or not engine_order and len(call.args) != len(target.params)
-                                   or engine_order and not all(a is None or stable_index(a) for a in call.args)
+                                   or engine_order and not all(map(format_actual, call.args))
                                    or not _format_method(target, files, names, package, ordered=bool(engine_order)))):
                             fail(loc, Issue('format-method', op.at, via=(dest, index)))
                         elif (op.kind == 'character-update' and op.value.dest.bank == 'ITEM'

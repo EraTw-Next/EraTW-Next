@@ -38,6 +38,16 @@ namespace MinorShift.Emuera.GameProc.Function
         internal static FunctionIdentifier N01FixedUpdate(OperatorCode op) =>
             new("SET", FunctionCode.SET, new FixedUpdateInstruction(op), METHOD_SAFE);
 
+        // Installed on host system labels only. Never registered as a script command.
+        internal static FunctionIdentifier N01Scene(Host.KojoRoute route) =>
+            new("CALL", FunctionCode.CALL, new SceneInstruction(route), FLOW_CONTROL);
+
+        private sealed class SceneInstruction(Host.KojoRoute route) : AbstractInstruction
+        {
+            public override void DoInstruction(ExpressionMediator exm, InstructionLine func, ProcessState state) =>
+                GlobalStatic.Process.NextEnterScene(state, func, route);
+        }
+
         private sealed class FixedUpdateInstruction(OperatorCode op) : AbstractInstruction
         {
             public override void DoInstruction(ExpressionMediator exm, InstructionLine func, ProcessState state)
@@ -301,7 +311,46 @@ namespace MinorShift.Emuera.GameProc
             var label = new FunctionLabelLine(pos, "SYSTEM_TITLE", null)
                 { Depth = 0, IsSystem = true, Arg = [], Def = [] };
             label.ParentLabelLine = label;
-            dictionary.AddFilename(source); dictionary.AddLabel(label); dictionary.SortLabels();
+            dictionary.AddFilename(source); dictionary.AddLabel(label);
+            var scenes = new List<(FunctionLabelLine Label, InstructionLine Line)>();
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var phases = package.Grants.Where(b => b.Mode == 5).Select(package.Name).ToHashSet(StringComparer.Ordinal);
+            foreach (var (name, order, priority, key) in package.SceneEntries())
+            {
+                string phase = name switch
+                {
+                    "EVENTFIRST" => Host.PhaseSite.First,
+                    "SHOW_SHOP" or "USERSHOP" or "SYSTEM_AUTOSAVE" or "SAVEINFO" or "EVENTSHOP" or "EVENTBUY" => Host.PhaseSite.Shop,
+                    "SHOW_STATUS" or "SHOW_USERCOM" or "USERCOM" or "SOURCE_CHECK" or "CALLTRAINEND" or
+                        "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" => Host.PhaseSite.Train,
+                    _ when NumericComProcedure(name) => Host.PhaseSite.Train,
+                    _ => throw new Host.PackageException("PACK_ROUTE", name)
+                };
+                bool isEvent = IdentifierDictionary.IsEventLabelName(name);
+                int ordinal = counts.GetValueOrDefault(name) + 1;
+                if (!phases.Contains(phase) || !isEvent && !IdentifierDictionary.IsSystemLabelName(name) ||
+                    (order == 0 ? ordinal != 1 : !isEvent || ordinal != order))
+                    throw new Host.PackageException("PACK_ROUTE", name);
+                counts[name] = ordinal;
+                int position = 3 + 2 * scenes.Count;
+                var root = new FunctionLabelLine(new ScriptPosition(source, position), name, null)
+                    { Depth = 0, IsSystem = true, IsEvent = isEvent, IsPri = priority, Arg = [], Def = [] };
+                root.ParentLabelLine = root;
+                dictionary.AddLabel(root);
+                var entry = new InstructionLine(new ScriptPosition(source, position + 1),
+                    FunctionIdentifier.N01Scene(new(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant)), null)
+                    { ParentLabelLine = root, Argument = new VoidArgument() };
+                addLine(new NullLine(), addLine(entry, root));
+                scenes.Add((root, entry));
+            }
+            dictionary.SortLabels();
+            foreach (var (root, line) in scenes)
+            {
+                if (root.IsError || line.IsError || (root.IsEvent
+                        ? dictionary.GetEventLabels(root.LabelName)?.Any(g => g.Contains(root)) != true
+                        : dictionary.GetNonEventLabel(root.LabelName) != root))
+                    throw new Host.PackageException("PACK_ROUTE", root.LabelName);
+            }
             if (dictionary.GetNonEventLabel("SYSTEM_TITLE") != label) throw new Host.PackageException("PACK_ROUTE");
             var fence = new InstructionLine(new ScriptPosition(source, 2), GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("WAIT"), null)
                 { ParentLabelLine = label, Argument = new VoidArgument() };

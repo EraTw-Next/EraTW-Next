@@ -267,6 +267,7 @@ _VALUE_EFFECTS = {
     'host.once': (4, (TEXT, I64, I64)),
     'host.random': (7, (I64,)),
     'host.clock': (4, ()),
+    'host.clock.ms': (4, ()),
     'host.bgi': (4, (I64, TEXT)),
     'host.clock.text': (4, ()),
     **{f'host.xml.{row}': (4, (TEXT,)) for row in (9, 10, 15, 16)},
@@ -311,7 +312,8 @@ def link_purity(targets, resolved, grants):
                     break
                 elif isinstance(value, Builtin) and value.name != 'GROUPMATCH':
                     grant = grants.get(('pure', pure_wire(value)))
-                    if (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name.upper() in _RANDOM or
+                    if (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name.upper() in _RANDOM
+                            or value.name == 'GETMILLISECOND' or
                             not grant or grant.mode != 1 or not grant.permission & 4):
                         break
                 elif isinstance(value, Slot) and (value.bank.upper() in _RANDOM or value.bank.startswith('frame.')):
@@ -626,6 +628,8 @@ class _Body:
                 return self.value_effect('host.clock.text', value.args)
             if value.name == 'GETTIME':
                 return self.value_effect('host.clock', value.args)
+            if value.name == 'GETMILLISECOND':
+                return self.value_effect('host.clock.ms', value.args)
             if value.name in ('host.firsttime', 'host.once', 'host.random'):
                 return self.value_effect(value.name, value.args)
             if value.name.startswith('host.'):
@@ -987,7 +991,7 @@ def _native_reachable(nodes, block, ops, labels, ref):
     return kept
 
 
-def _compile(target, targets, grants, *, title_load=False):
+def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
     from .wait_intent import identify_waits
 
     unit, block = target.unit, target.block
@@ -1256,6 +1260,12 @@ def _compile(target, targets, grants, *, title_load=False):
             # A plain TRY has no handler; dispatch.call must fault on a miss.
             miss = false_edge(i) if k == 'try-catch-form' else ref(i+1)
             emit(2, Branch(((hit, ref(i+1)),), miss))
+        elif k == 'begin':
+            # Only the native full linker can prove a scheduler site. The v1
+            # wait has a structural successor but is never answered by a user.
+            _check(not unit.author and not unit.method and not params and phase_sites
+                   and phase_sites.get(op.at) == v, 'unbound system phase')
+            emit(4, Interact(0xfffffffe, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
         elif k == 'dispatch-method':
             _check(isinstance(v, Builtin) and v.name.startswith('dispatch.'), 'dynamic method')
             # CALLFORMF consumes the return value without touching RESULT(S).

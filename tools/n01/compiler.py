@@ -5677,7 +5677,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or not author and not re.fullmatch(
                     r'BEGIN[ \t]+' + arg, original)):
                 raise Unsupported('begin-scene')
-            if symbols.engine_ordered and name not in SYSTEM_BEGIN_CALLERS:
+            if symbols.engine_ordered and (author or name not in SYSTEM_BEGIN_CALLERS):
                 raise Unsupported('begin-owner')
             op = Op('begin', arg, at)
         elif symbols.native and key == 'QUIT' and not arg:
@@ -6311,6 +6311,23 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if arg in symbols.reserved or not symbols.headers_known:
                 raise Unsupported('fill-target')
             op = Op('clear-text', arg, at)
+        elif (symbols.native and not author and key == 'VARSET' and symbols.game and symbols.engine_ordered
+              and (matrix_head := arg.partition(',')[0].strip())
+              and (matrix_decl := symbols.shared_decl(matrix_head)) is not None
+              and matrix_decl.second is not None and not matrix_decl.chara):
+            # Bare matrix syntax belongs to VARSET only. Never synthesize a
+            # zero-index scalar or silently drop an indexed/ranged operand.
+            matrix_key = canonical_key(matrix_head)
+            items = arguments(',' + arg)
+            if (len(items) not in (1, 2) or not symbols.headers_known or _index_shadowed(key, symbols)
+                    or matrix_key in symbols.private or matrix_key in symbols.macros or symbols.macro_names is None
+                    or matrix_key in symbols.macro_names or matrix_key.casefold() in symbols.methods
+                    or matrix_decl.const_values is not None or matrix_decl.const_strings is not None):
+                raise Unsupported('fill-target')
+            value = call_value(items[1], symbols) if len(items) == 2 else _fill_default(matrix_decl.kind)
+            if is_text(value) != (matrix_decl.kind == 'str'):
+                raise Invalid('fill-type')
+            op = Op('fill', Fill(matrix_decl.name, value), at)
         elif (symbols.native and not author and key == 'VARSET' and symbols.game and symbols.engine_ordered
               and (row := _row_head(arg.partition(',')[0].strip(), symbols)) is not None):
             items = arguments(',' + arg)

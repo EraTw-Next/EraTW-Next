@@ -45,6 +45,12 @@ internal sealed partial class ProcessState
             call.CaptureNextCall() is { Return: null, IsEvent: false, IsJump: false, VariadicCount: 0 };
     }
 
+    internal bool NextSceneRoot(InstructionLine line) => ReferenceEquals(currentLine, line) &&
+        !isClone && currentMin == 0 && functionList.Count == 1 && contextStack.Count == 1 &&
+        line.ParentLabelLine is { IsError: false, IsSystem: true, IsMethod: false, Arg.Length: 0 } label &&
+        ReferenceEquals(contextStack.Peek().Function, label) && ReferenceEquals(functionList[0].CurrentLabel, label) &&
+        functionList[0].CaptureNextCall() is { Return: null, IsJump: false, VariadicCount: 0 };
+
     internal NextStack? CaptureNextStack()
     {
         // These transient states or reference-backed variables need a separate binding.

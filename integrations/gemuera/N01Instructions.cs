@@ -522,6 +522,28 @@ internal sealed partial class ErbLoader
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
+            if (bank.StartsWith("erh.", StringComparison.Ordinal))
+            {
+                string name = bank[4..];
+                if (BinaryFence == null || bounds != 0 || args.Length != 1 ||
+                    !EraTW.Next.GEmuera.CompatDispatch.Erh.TryGetValue(name, out var field) ||
+                    field.Character || field.Lengths.Length is not (2 or 3) ||
+                    !BinaryGlobals.TryGetValue(name, out var matrix) ||
+                    GlobalStatic.IdentifierDictionary.GetVariableToken(name, null, false) != matrix ||
+                    matrix is not UserDefinedVariableToken { IsStatic: true } || matrix.IsPrivate || matrix.IsLocal ||
+                    matrix.IsConst || matrix.IsReference || matrix.IsForbid || matrix.IsCalc || matrix.IsCharacterData ||
+                    matrix.IsGlobal != field.Global || matrix.IsSavedata != field.Save || matrix.Dimension != field.Axes ||
+                    (field.Text ? !matrix.IsString || args[0].Kind != 2 || args[0].Text == null
+                                : !matrix.IsInteger || args[0].Kind != 1))
+                    return new(1, default, "CAPABILITY_DENIED");
+                for (int axis = 0; axis < field.Axes; ++axis)
+                    if (matrix.GetLength(axis) != field.Lengths[axis]) return new(1, default, "CAPABILITY_DENIED");
+                var head = new FixedVariableTerm(matrix);
+                // E leaves both bounds at zero for a multidimensional VARSET.
+                if (field.Text) GlobalStatic.VEvaluator.SetValueAll(head, args[0].Text, 0, 0);
+                else GlobalStatic.VEvaluator.SetValueAll(head, args[0].Scalar, 0, 0);
+                return new(0, default, "OK");
+            }
             bool text = EraTW.Next.GEmuera.CompatDispatch.TextBank(bank);
             if (!EraTW.Next.GEmuera.CompatDispatch.Writable(bank) || bank == "MASTERNAME" ||
                 EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) != 1 || bounds is < 0 or > 2 ||
@@ -945,10 +967,12 @@ internal sealed partial class ErbLoader
                         clockText.CheckArgumentType("GETTIMES", []) != null)
                         return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.String(clockText.GetStrValue(GlobalStatic.EMediator, [])), "OK");
+                case "host.clock.ms" when args.IsEmpty:
                 case "host.clock" when args.IsEmpty:
+                    string clockName = service == "host.clock.ms" ? "GETMILLISECOND" : "GETTIME";
                     if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
-                            .TryGetValue("GETTIME", out var clock) || clock.ReturnType != EraType.Integer ||
-                        clock.CheckArgumentType("GETTIME", []) != null)
+                            .TryGetValue(clockName, out var clock) || clock.ReturnType != EraType.Integer ||
+                        clock.CheckArgumentType(clockName, []) != null)
                         return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.I64(clock.GetIntValue(GlobalStatic.EMediator, [])), "OK");
                 case "get-time" when args.IsEmpty:
@@ -3925,7 +3949,13 @@ internal sealed partial class ErbLoader
                         "TRAIN" when engineOrder => "SHOW_STATUS",
                         _ => throw Reject("begin scene")
                     };
-                    Require(!label.IsMethod, "begin method");
+                    Require(!label.IsMethod && (!engineOrder ||
+                        label is { IsSystem: true, IsError: false, Arg.Length: 0, VariadicArgIndex: < 0 } &&
+                        (label.IsEvent
+                            ? (label.LabelName is "EVENTFIRST" or "EVENTCOM" or "EVENTCOMEND" or "EVENTTURNEND" or "EVENTTRAIN" or "EVENTEND") &&
+                              labelDic.GetEventLabels(label.LabelName)?.Any(group => group.Contains(label)) == true
+                            : (label.LabelName is "SYSTEM_TITLE" or "SHOW_SHOP" or "USERSHOP" or "SHOP" or "BEFORETRAIN" or "AFTERTRA") &&
+                              labelDic.GetNonEventLabel(label.LabelName) == label)), "begin owner");
                     if (beginScene is "SHOP" or "TRAIN")
                     {
                         bool shop = beginScene == "SHOP";
@@ -5177,7 +5207,9 @@ internal sealed partial class ErbLoader
                     Typed(v, "Fill", "bank", "value");
                     var bank = ArrayHead(Id(v.GetProperty("bank")), true);
                     var fill = Operand(v.GetProperty("value"));
-                    Require(bank.Identifier.IsArray1D && bank.GetEraType() == fill.GetEraType(), "fill target");
+                    Require((bank.Identifier.IsArray1D || engineOrder && bank.Identifier.IsArray2D &&
+                            !bank.Identifier.IsReference && !bank.Identifier.IsPrivate &&
+                            sharedNames.Contains(Id(v.GetProperty("bank")))) && bank.GetEraType() == fill.GetEraType(), "fill target");
                     Emit("VARSET", new SpVarSetArgument(bank, fill, null, null)); break;
                 case "setbit": case "clearbit": case "invertbit":
                     Typed(v, "BitWrite", "dest", "bits");
