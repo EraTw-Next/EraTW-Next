@@ -1267,3 +1267,165 @@ class Stage8Wave3Tests(unittest.TestCase):
         for name in ('fill.0.erh.ADD_TOUCH_MARK_REMOVE', 'fill.2.TEQUIP'):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
                 native_policy([name])
+
+
+class Stage9Wave1Tests(unittest.TestCase):
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def source(self, body, *fields):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                          shared={d.name: d for d in fields}, builtins=BUILTINS | GAME_QUERIES)
+        unit, = lower(b'@SYSTEM_TITLE\n' + body + b'\nRETURN 0\n', author=False, aliases={}, symbols=symbols)
+        return unit, symbols
+
+    def test_touch_reset_and_chara_row_have_independent_scopes(self):
+        from tools.n01.binary_pack import _ERH
+
+        unit, _ = self.source(b'VARSET ADD_TOUCH_MARK_REMOVE\nVARSET TEQUIP:0:0, 0, 101, 111',
+                              _ERH['erh.ADD_TOUCH_MARK_REMOVE'])
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        self.assertEqual([(b.name, b.mode, b.permission, b.scope, tuple(a.value for a in e.args))
+                          for b, e in effects if b.name.startswith('bulk.')], [
+            ('bulk.set0.ADD_TOUCH_MARK_REMOVE', 3, 2, 4, (0,)),
+            ('bulk.set2.TEQUIP', 3, 2, 2, (0, 0, 111, 101, 0))])
+
+    def test_single_cell_write_cannot_clear_row(self):
+        from tools.n01.binary_pack import _frame_unit, native_policy
+        from tools.n01.kojo_core import lower_unit
+
+        unit, _ = self.source(b'VARSET TEQUIP:0:0, 0')
+        self.assertFalse(unit.issues, unit.issues)
+        grants, _ = native_policy(['write.TEQUIP'])
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+            lower_unit(_frame_unit(unit, defaults=self.defaults), bindings=grants)
+
+    def test_shared_search_is_ordered_and_returns_index(self):
+        from tools.n01.binary_pack import _ERH
+
+        unit, _ = self.source(b'LOCAL = FINDELEMENT(ADD_TOUCH_MARK_REMOVE, 7, 1, 50)',
+                              _ERH['erh.ADD_TOUCH_MARK_REMOVE'])
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        (grant, read), = [(b, e) for b, e in effects if b.name == 'bulk.FINDELEMENT2.ADD_TOUCH_MARK_REMOVE']
+        self.assertEqual((grant.mode, grant.permission, grant.result), (4, 4, 1))
+        self.assertEqual(tuple(a.value for a in read.args), (1, 50, 7))
+        self.assertTrue(read.destination)
+
+    def test_search_past_declared_extent_is_rejected(self):
+        from tools.n01.binary_pack import _ERH
+
+        unit, _ = self.source(b'LOCAL = FINDELEMENT(ADD_TOUCH_MARK_REMOVE, 7, 1, 51)',
+                              _ERH['erh.ADD_TOUCH_MARK_REMOVE'])
+        self.assertTrue(unit.issues)
+
+    def test_readonly_system_bank_is_not_a_bulk_owner(self):
+        from tools.n01.binary_pack import native_policy
+
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['bulk.set0.ITEMPRICE'])
+
+    def test_parallel_sort_needs_its_result_write(self):
+        from tools.n01.binary_pack import native_policy
+
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['bulk.msort.FLAG.TFLAG'])
+
+    def test_gomoku_tooltip_preserves_wait_and_reset(self):
+        unit, _ = self.source(b'TOOLTIP_SETDELAY 400\nTOOLTIP_SETDURATION 99999\nTOOLTIP_SETCOLOR 1, 2\n'
+                              b'TOOLTIP_SETFONT "Arial"\nTOOLTIP_SETFONTSIZE 12\nTOOLTIP_CUSTOM 1\n'
+                              b'TOOLTIP_FORMAT 1\nTOOLTIP_IMG 0\nWAIT\nTOOLTIP_SETDELAY 0')
+        self.assertFalse(unit.issues, unit.issues)
+        program, _, effects = self.compile_frame(unit)
+        self.assertEqual(sum(n.tag == 4 for n in program.nodes), 1)
+        self.assertEqual([(b.name, tuple(a.value for a in e.args)) for b, e in effects if b.mode == 6], [
+            ('tooltip-delay', (400,)), ('tooltip-setduration', (99999,)), ('tooltip-setcolor', (1, 2)),
+            ('tooltip-setfont', ('Arial',)), ('tooltip-setfontsize', (12,)), ('tooltip-custom', (1,)),
+            ('tooltip-format', (1,)), ('tooltip-img', (0,)), ('tooltip-delay', (0,))])
+
+    def test_font_restore_uses_sampled_string(self):
+        unit, _ = self.source(b'LOCALS \'= GETFONT()\nSETFONT "Arial"\nPRINTL text\nSETFONT LOCALS')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        self.assertTrue(any(b.name == 'GETFONT' and b.result == 2 for b in grants))
+        self.assertTrue(any(n.tag == 1 for n in program.nodes))
+        change, restore = [e for b, e in effects if b.name == 'set-font' and b.mode == 6]
+        self.assertEqual(change.args[0].value, 'Arial')
+        read, = [e for b, e in effects if b.name == 'frame.s.s.get']
+        self.assertEqual((restore.args[0].tag, restore.args[0].value), (5, read.destination))
+
+    def test_live_name_and_dimension_are_only_metadata(self):
+        unit, _ = self.source(b'LOCAL = VARSIZE(LOCALS)\nLOCAL:1 = VARSIZE(LOCALS, LOCAL:2)')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, _ = self.compile_frame(unit)
+        self.assertEqual({b.name: (b.mode, b.parameters, b.result) for b in grants if b.access == 'pure'},
+                         {'VARSIZE': (1, (2,), 1), 'VARSIZE.si': (1, (2, 1), 1)})
+
+    def test_closed_getvars_uses_only_declared_text_banks(self):
+        from tools.n01.binary_pack import _ERH, _frame_unit, read_requirements
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.symbols import Shared
+
+        table = Shared('TALENT_CATEGORY_LIST', 'str', 3, False, 0, 11, const_strings=('', 'RACE', 'SEXUAL'))
+        unit, symbols = self.source(b'#DIM DYNAMIC INDEX_CATEGORY\n#DIM DYNAMIC INDEX\n'
+                                    b'RESULTS \'= GETVARS(@"TALENT_%TALENT_CATEGORY_LIST:INDEX_CATEGORY%:INDEX")',
+                                    table, _ERH['erh.TALENT_RACE'], _ERH['erh.TALENT_SEXUAL'])
+        self.assertFalse(unit.issues, unit.issues)
+        framed = _frame_unit(unit, defaults=self.defaults, symbols=symbols)
+        grants = read_requirements([(1, framed)])
+        self.assertEqual({b.name for b in grants if b.access == 'read' and b.name.startswith('erh.')},
+                         {'erh.TALENT_RACE', 'erh.TALENT_SEXUAL'})
+        self.assertNotIn('GETVARS', {b.name for b in grants})
+        lower_unit(framed, bindings=grants)
+
+    def test_arbitrary_text_cannot_be_a_variable_reference(self):
+        unit, _ = self.source(b"RESULTS '= GETVARS(LOCALS)")
+        self.assertTrue(unit.issues)
+
+    def test_package_cannot_probe_save_slots(self):
+        from tools.n01.binary_pack import native_policy
+
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(['CHKDATA'])
+
+    def test_native_call_then_return_removes_only_disconnected_tail(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.kojo_core import lower_units
+
+        units = Stage6Wave2Tests.units(self, b'@Relay\nCALL ApplyTouch\nRETURN 7\nVARSET LOCAL\n'
+                                      b'FOR LOCAL, 0, 3\nFLAG:1 = LOCAL\nNEXT\n@ApplyTouch\nRETURN 1\n')
+        framed = [_frame_unit(u, defaults=self.defaults) for u in units]
+        grants = read_requirements(enumerate(framed, 1))
+        relay, child = lower_units(framed, bindings=grants)
+        call, write, done = relay.nodes
+        self.assertEqual((call.tag, call.value.target, call.value.next), (7, (child.block, 1), (relay.block, 2)))
+        self.assertEqual((grants[write.value.capability-1].name, write.value.args[-1].value), ('write.RESULT', 7))
+        self.assertEqual((write.value.next.node, done.tag, done.value.value.value), (3, 6, 7))
+
+    def test_method_dead_next_keeps_continue_break_and_falloff(self):
+        nodes, _ = W3NativeEndTests.lower(self, b'@SearchRow\n#FUNCTION\nFOR LOCAL, 0, 3\n'
+                                          b'IF LOCAL == 0\nCONTINUE\nENDIF\nIF LOCAL == 1\nBREAK\nENDIF\n'
+                                          b'RETURNF 9\nNEXT\n')
+        guard = nodes[2].value
+        advance, leave = [n.value for n in nodes if n.tag == 5 and n.sources[0].line in (5, 8)]
+        self.assertEqual(advance.next.node, 3)
+        self.assertEqual(leave.next, guard.otherwise)
+        self.assertEqual(guard.otherwise.node, len(nodes))
+        self.assertEqual([(n.tag, n.value.value.value) for n in nodes if n.tag == 6], [(6, 9), (6, 0)])
+        self.assertFalse(any(n.tag == 5 and n.sources[0].line == 11 for n in nodes))
+
+    def test_procedure_dead_next_preserves_wait_and_resume_write(self):
+        nodes, grants = W3NativeEndTests.lower(self, b'@CheckRow\nFOR LOCAL, 0, 3\nRETURN 7\nNEXT\n'
+                                                b'WAIT\nFLAG:2 = 8\n')
+        guard = nodes[2].value
+        wait = nodes[guard.otherwise.node-1]
+        self.assertEqual((wait.tag, wait.sources[0].line), (4, 5))
+        write = nodes[wait.value.accepted.node-1].value
+        self.assertEqual((grants[write.capability], write.args[-1].value), ('write.FLAG', 8))
+        clear = nodes[write.next.node-1].value
+        self.assertEqual((grants[clear.capability], clear.args[-1].value), ('write.RESULT', 0))
+        self.assertEqual(nodes[clear.next.node-1].tag, 6)

@@ -326,7 +326,7 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
+                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'format.integer', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
                            'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
@@ -386,6 +386,7 @@ def graphics_operands(kind, value):
 # CHKDATA or a reference query) is not itself permission to run as Expr 7.
 _PURE_SHAPES = {
     **_GAME_SCALARS,
+    'VARSIZE': ('s', 'si'),
     **{name: _SIGNATURES[name] for name in (
         'STRFINDU UNICODE SPRITEHEIGHT SPRITEWIDTH EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL '
         'SQRT SIGN POWER CSVABL CSVBASE CSVCFLAG CSVCALLNAME CHKFONT GETPALAMLV CSVEXP LINEISEMPTY '
@@ -473,6 +474,8 @@ def _float_set(tree):
 
 
 def pure_signature(wire):
+    if wire == 'format.integer':
+        return (1, 1, 1), 2
     if (wire.startswith('getnum.') and wire[7:] in _GETNUM_BANKS or
             wire.startswith('keyword.') and wire[8:] in _KEYWORD_AXIS.keys() | LIVE_COLUMNS.keys()):
         return (2,), 1
@@ -667,6 +670,10 @@ def _varsize_const_length(args, symbols: Symbols) -> int | None:
             or bank in symbols.constants or bank.casefold() in symbols.methods):
         return None
     shared = symbols.shared_decl(bank) if symbols.engine_ordered else symbols.shared.get(bank)
+    if (symbols.game and symbols.engine_ordered and shared and shared.kind == 'str' and not shared.chara
+            and shared.second is None and shared.third is None and shared.const_strings is not None
+            and len(shared.const_strings) == shared.size and key not in symbols.private and args[1:] in ((), (0,))):
+        return shared.size
     if (shared is not None and shared.kind == 'int' and not shared.chara and shared.second is None
             and shared.third is None and shared.const_values is not None and len(shared.const_values) == shared.size
             and key not in symbols.private):
@@ -711,6 +718,40 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     if ordered and symbols.game and name == 'TOINT' and kinds == 'i':
         raise Invalid('builtin-arguments: TOINT requires string')
     if name in ORDERED_BUILTINS and not ordered:
+        raise Unsupported('function')
+    if (ordered and symbols.game and name in ('MINARRAY', 'MAXARRAY', 'SUMARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+            and args and isinstance(args[0], Slot) and canonical_key(args[0].bank) not in symbols.private):
+        head = args[0]
+        decl = symbols.shared_decl(head.bank)
+        if ((decl and decl.second is None and decl.const_strings is None and decl.const_values is None)
+                or not decl and head.bank in (ARRAYS | CHAR_ARRAYS | TEXT_BANKS) - {'LOCAL', 'LOCALS', 'ARG', 'ARGS'}
+                and not _index_shadowed(head.bank, symbols)):
+            search = name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+            start = 2 if search else 1
+            if (start <= len(args) <= start + 2 and (not search and not is_text(head) or search and kinds[0] == kinds[1])
+                    and set(kinds[start:]) <= {'i'} and stable_index(head)):
+                for bound in args[start:]:
+                    _check_builtin_bound(bound, decl.size if decl else symbols.sum_sizes.get(head.bank, 2147483647))
+                return Builtin(name, args)
+    if ordered and symbols.game and name == 'GETVARS':
+        # Resolve prefix + CONST category + :localIndex without ever passing an
+        # expression or variable name to E's dynamic parser.
+        if kinds == 's' and type(args[0]) is Expr and args[0].op == '+':
+            stem, suffix = args[0].args
+            if (type(stem) is Expr and stem.op == '+' and type(stem.args[0]) is Literal
+                    and type(stem.args[1]) is SharedTextSlot and type(suffix) is Literal
+                    and re.fullmatch(r':[^\W\d]\w*', suffix.text)):
+                category = stem.args[1]
+                table = symbols.shared_decl(category.bank)
+                key = canonical_key(suffix.text[1:])
+                if (table and table.const_strings and not table.chara and table.second is None
+                        and canonical_key(category.bank) not in symbols.private and table.size == len(table.const_strings)
+                        and len(category.indices) == 1 and isinstance(category.indices[0], Index)
+                        and type(category.indices[0].value) is Slot and category.indices[0].value.indices == (0,)
+                        and symbols.private.get(key) == 1 and key not in symbols.private_text
+                        and key not in symbols.const_int and symbols.macro_names is not None and key not in symbols.macro_names):
+                    return Builtin('closed.getvars', (stem.args[0], category, Slot(suffix.text[1:], (0,))))
+        # The pinned SET_UPDATECHECK binding relies on the original 'function' diagnostic.
         raise Unsupported('function')
     if ordered and symbols.game and name in GAME_QUERIES:
         if name in DT_METHODS or name in MAP_METHODS:
@@ -827,6 +868,12 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                             and 0 <= args[1] <= 2147483647 and not _index_shadowed(name, symbols))
         valid = legacy or direct_arg or live_column or private_template
     elif name == 'VARSIZE':
+        if ordered and symbols.game and kinds in ('s', 'si') and (type(args[0]) is not Literal or
+                len(args) == 2 and args[1] != 0 and canonical_key(args[0].text) not in symbols.private):
+            # Name and dimension are by-value metadata, never an array reference.
+            if _index_shadowed(name, symbols) or len(args) == 2 and not stable_index(args[1]):
+                raise Unsupported('varsize-arguments')
+            return Builtin(name, args)
         # Only exact, permanent 1D tokens and read-only CONST vectors.
         if kinds not in ('s', 'si') or type(args[0]) is not Literal:
             raise Invalid('builtin-arguments')
@@ -2095,7 +2142,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         if bare_positions else tuple(actual))
                 left = _builtin(builtin, args, symbols) if pure else method(token.casefold(), args)
                 if pure and builtin == 'VARSIZE':
-                    left = _varsize_const_length(args, symbols) or left
+                    if args[1:] in ((), (0,)):
+                        left = _varsize_const_length(args, symbols) or left
             elif ordered and key in SYSTEM_SCALARS['int'] | SYSTEM_SCALARS['str']:
                 left = _resolve_slot(token, [], symbols, key in SYSTEM_SCALARS['str'])
             elif key in READONLY:

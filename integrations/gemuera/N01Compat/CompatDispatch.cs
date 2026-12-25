@@ -1371,6 +1371,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 if (args[i] != (text && i == size - 1 ? 2 : 1)) return 0;
             return 1;
         }
+        if (wire == "format.integer" && args is [1, 1, 1]) return 2;
+        if (wire == "VARSIZE" && args is [2] || wire == "VARSIZE.si" && args is [2, 1]) return 1;
         if (wire == "debug.enabled" && args.IsEmpty) return 1;
         if (wire == "text.mult.si" && args is [2, 1] || wire == "text.mult.is" && args is [1, 2]) return 2;
         int dot = wire.IndexOf('.');
@@ -1474,9 +1476,63 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         return method;
     }
 
+    internal static bool BulkBank(string bank, out bool row, out bool text)
+    {
+        if (Writable(bank))
+        {
+            row = ReadArity(bank) == 2;
+            text = TextBank(bank);
+            return bank != "MASTERNAME";
+        }
+        row = text = false;
+        if (ReadOnlyState.ContainsKey(bank) || !Erh.TryGetValue(bank, out var field) || field.Lengths.Length != 1) return false;
+        row = field.Character;
+        text = field.Text;
+        return true;
+    }
+
+    internal static bool BulkShape(string[] parts, ReadOnlySpan<byte> args, out int result, out int scope)
+    {
+        result = 0;
+        scope = 4;
+        if (parts.Length is not (3 or 4) || parts[0] != "bulk" ||
+            !BulkBank(parts[2], out bool row, out bool text)) return false;
+        string action = parts[1];
+        if (parts.Length == 4)
+            return !row && args.IsEmpty && BulkBank(parts[3], out bool otherRow, out bool otherText) && !otherRow &&
+                (action == "copy" && text == otherText || action == "msort" && !text);
+        if (row) scope = 2;
+        int count = row ? 2 : 0;
+        bool value = false;
+        switch (action)
+        {
+            case "remove": count += 2; break;
+            case "column0" or "column1" or "column2" when row:
+                count = 1 + action[^1] - '0'; value = true; break;
+            case "set0" or "set1" or "set2" or "shift0" or "shift1" or "shift2":
+                count += action[^1] - '0' + (action.StartsWith("shift", StringComparison.Ordinal) ? 1 : 0);
+                value = true; break;
+            case "asc1" or "asc2" or "desc1" or "desc2": count += action[^1] - '0'; break;
+            default:
+                if (action.Length < 2 || action[^1] is < '0' or > '2') return false;
+                value = action[..^1] is "MATCH" or "FINDELEMENT" or "FINDLASTELEMENT";
+                if (!value && (text || action[..^1] is not ("SUMARRAY" or "MINARRAY" or "MAXARRAY"))) return false;
+                count += action[^1] - '0';
+                result = scope = 1;
+                break;
+        }
+        if (args.Length != count + (value ? 1 : 0)) return false;
+        for (int i = 0; i < count; ++i) if (args[i] != 1) return false;
+        return !value || args[^1] == (text ? 2 : 1);
+    }
+
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
         if (b.Owner != 0 || sig.Id != b.SignatureId || sig.Role != 8) return false;
+        if (name.StartsWith("bulk.", StringComparison.Ordinal))
+            return b.Limit == 0 && BulkShape(name.Split('.'), sig.Parameters.AsSpan(), out int result, out int scope)
+                && b.Scope == scope && sig.Result == result && (result == 0
+                    ? b is { Mode: 3, Permission: 2 } : b is { Mode: 4, Permission: 4 });
         if (name.StartsWith("frame.", StringComparison.Ordinal))
         {
             // The endpoint never accepts a function name, address or owner.
@@ -1571,7 +1627,10 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return name == "host.random" && sig.Parameters is [1] && sig.Result == 1;
         if (b is { Mode: 6, Permission: 4 } && sig.Result == 0)
             return name switch {
-                "text-bgc-on" => sig.Parameters is [1, 1],
+                "text-bgc-on" or "tooltip-setcolor" => sig.Parameters is [1, 1],
+                "set-font" or "tooltip-setfont" => sig.Parameters is [2],
+                "tooltip-delay" or "tooltip-setduration" or "tooltip-setfontsize" or "tooltip-custom"
+                    or "tooltip-format" or "tooltip-img" => sig.Parameters is [1],
                 "print-rect.i" => sig.Parameters is [1],
                 "print-rect.iiii" => sig.Parameters is [1, 1, 1, 1],
                 "sprite-create.si" => sig.Parameters is [2, 1],
@@ -1653,7 +1712,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             // The writer orders compatibility pins by D1 ordinal, then
             // reads, the fixed write, and effects by ordinal ASCII name.
             bool frame = name.StartsWith("frame.", StringComparison.Ordinal);
-            int rank = frame ? 216 : name.StartsWith("map.", StringComparison.Ordinal) ||
+            bool bulk = name.StartsWith("bulk.", StringComparison.Ordinal);
+            bool fill = name.StartsWith("fill.", StringComparison.Ordinal);
+            int rank = frame ? 218 : bulk ? 217 : fill ? 216 : name.StartsWith("map.", StringComparison.Ordinal) ||
                 name.StartsWith("qol.", StringComparison.Ordinal) || name.StartsWith("dt.", StringComparison.Ordinal) ||
                 name.StartsWith("tr.", StringComparison.Ordinal) || name.StartsWith("aa.", StringComparison.Ordinal) ? 215 :
                 b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210, 5 => Operation(name), 1 => b.Permission == 1 ? 211 : 212, 3 => 213, _ => 214 };
@@ -1663,7 +1724,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             previous = rank;
             lastName = name;
             Part(name);
-            Part(frame ? "effect" : b.Mode switch { 5 => "compat", 3 => "write", 1 => b.Permission == 1 ? "read" : "pure", _ => "effect" });
+            Part(frame || bulk || fill ? "effect" : b.Mode switch { 5 => "compat", 3 => "write", 1 => b.Permission == 1 ? "read" : "pure", _ => "effect" });
             // Signature was matched against the independent host allow-list above.
             Part(session.VerifiedSignature(b));
             writer.Write(b.Id); writer.Write(b.Mode); writer.Write(b.Scope); writer.Write(b.Permission);

@@ -162,12 +162,17 @@ internal sealed partial class Process
     // additionally assigns the returned state to RESULT (Creator.Method.cs).
     private Sub.EraDataState NextTitleCheck(int slot, bool instruction)
     {
+        if (!NextBridge.IsOwnerThread || nextTitleLoad == null || slot is < 0 or > 1000 ||
+            !ReferenceEquals(this, GlobalStatic.Process) || !state.NextBinaryRoot() || !ReferenceEquals(state, originalState) ||
+            !FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("CHKDATA", out var check))
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        // Both original callers clear RESULT and RESULTS before invoking E. CHKDATA
+        // itself sets RESULTS, and only the statement stores its return in RESULT.
         vEvaluator.RESULT_ARRAY.Clear();
         vEvaluator.RESULTS = "";
-        var data = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
-        vEvaluator.RESULTS = data.DataMes;
-        if (instruction) vEvaluator.RESULT = (long)data.State;
-        return data.State;
+        long status = check.GetIntValue(GlobalStatic.EMediator, [new GameData.Expression.SingleTerm(slot)]);
+        if (instruction) vEvaluator.RESULT = status;
+        return (Sub.EraDataState)status;
     }
 
     private void NextTitleRequest(InputType type, bool withDefault = false)

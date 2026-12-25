@@ -131,6 +131,8 @@ namespace MinorShift.Emuera.GameProc
             foreach (var binding in package.Grants)
             {
                 string endpoint = package.Name(binding);
+                if (endpoint.StartsWith("bulk.msort.", StringComparison.Ordinal) && !writable.Contains("write.RESULT"))
+                    throw new Host.PackageException("PACK_CAPABILITY", "ARRAYMSORT result");
                 if (!endpoint.StartsWith("map.", StringComparison.Ordinal)) continue;
                 string[] parts = endpoint.Split('.');
                 bool vector = parts[1] is ("MAP_GETKEYS" or "MAP_VALUES") && parts[2] == "si";
@@ -185,6 +187,8 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryGlobal(name[4..], false)));
                     else if (grant.Mode == 3 && name.StartsWith("write.erh.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryGlobal(name[10..], true)));
+                    else if (grant.Mode is 3 or 4 && name.StartsWith("bulk.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryBulk(name.Split('.'))));
                     else if (grant.Mode == 3 && name.StartsWith("fill.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryFill(name[7..], name[5] - '0')));
                     else if (grant.Mode == 3 && name.StartsWith("write.", StringComparison.Ordinal))
@@ -224,6 +228,13 @@ namespace MinorShift.Emuera.GameProc
                 .Select(package.Name).Select(name => name.StartsWith("write.", StringComparison.Ordinal) ? name[6..]
                     : name.StartsWith("fill.", StringComparison.Ordinal) ? name[7..] : name)
                 .ToHashSet(StringComparer.Ordinal);
+            foreach (var binding in package.Grants)
+            {
+                string endpoint = package.Name(binding);
+                if (!endpoint.StartsWith("bulk.", StringComparison.Ordinal)) continue;
+                foreach (string bank in endpoint.Split('.').Skip(2))
+                    required.Add(Host.CompatDispatch.Writable(bank) ? bank : "erh." + bank);
+            }
             void Declare(string name, int size, bool text, bool character, bool save)
             {
                 if (!required.Contains(name)) return;
@@ -243,6 +254,7 @@ namespace MinorShift.Emuera.GameProc
                     token.GetLength(0) == size && (text ? token.IsString : token.IsInteger), "binary shared storage");
                 ids.AddUseDefinedVariable(token);
                 Require(ids.GetVariableToken(name, null, false) == token, "binary shared registration");
+                BinaryGlobals.Add(name, token);
             }
             Declare("MAIN_MAP", 1, false, false, true);
             Declare("Activity_Duration", 300, false, false, true);

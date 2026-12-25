@@ -199,6 +199,115 @@ internal sealed partial class ErbLoader
             => ErbLoader.InvokeNativeTable(wire, args);
     }
 
+    private static void BinaryInstruction(string name, Argument argument)
+    {
+        var line = new InstructionLine(BinaryFence.Position,
+            GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(name), null)
+        {
+            ParentLabelLine = BinaryFence.ParentLabelLine, Argument = argument
+        };
+        GlobalStatic.Process.DoDebugNormalFunction(line, false);
+    }
+
+    private sealed class BinaryBulk(string[] parts) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        private static VariableToken Resolve(string bank)
+        {
+            if (!EraTW.Next.GEmuera.CompatDispatch.BulkBank(bank, out bool row, out bool text)) return null;
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (token == null || !token.IsArray1D || token.Dimension != 1 || token.IsCharacterData != row ||
+                token.IsLocal || token.IsPrivate || token.IsReference || token.IsCalc || token.IsConst || token.IsForbid ||
+                (text ? !token.IsString : !token.IsInteger) || token.GetLength(0) <= 0) return null;
+            if (EraTW.Next.GEmuera.CompatDispatch.Writable(bank))
+            {
+                if (EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out _) &&
+                    (!BinaryGlobals.TryGetValue(bank, out var declared) || declared != token)) return null;
+                return BinaryCell(token, bank, text, row ? 2 : 1) ? token : null;
+            }
+            var field = EraTW.Next.GEmuera.CompatDispatch.Erh[bank];
+            return BinaryGlobals.TryGetValue(bank, out var original) && original == token &&
+                token.GetLength(0) == field.Lengths[0] && token.IsSavedata == field.Save && token.IsGlobal == field.Global
+                ? token : null;
+        }
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (BinaryFence == null || args.Length > 6) return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; ++i) kinds[i] = args[i].Kind;
+            if (!EraTW.Next.GEmuera.CompatDispatch.BulkShape(parts, kinds, out int result, out _) ||
+                args.Length != 0 && args[^1].Kind == 2 && args[^1].Text == null)
+                return new(1, default, "CAPABILITY_DENIED");
+            string action = parts[1];
+            var token = Resolve(parts[2]);
+            if (token == null) return new(1, default, "CAPABILITY_DENIED");
+            var vm = GlobalStatic.VEvaluator;
+            bool column = action.StartsWith("column", StringComparison.Ordinal);
+            int axes = token.IsCharacterData && !column ? 2 : 0;
+            if (axes != 0 && (args[0].Scalar < 0 || args[0].Scalar >= vm.CHARANUM ||
+                    args[1].Scalar < 0 || args[1].Scalar >= token.GetLength(0)) ||
+                column && (args[0].Scalar < 0 || args[0].Scalar >= token.GetLength(0)))
+                return new(1, default, "CAPABILITY_DENIED");
+            IOperandTerm[] indices = token.IsCharacterData
+                ? [new SingleTerm(column ? 0 : args[0].Scalar), new SingleTerm(column ? 0 : args[1].Scalar)]
+                : [new SingleTerm(0)];
+            var head = new VariableTerm(token, indices);
+            var a = new IOperandTerm[args.Length - axes];
+            for (int i = 0; i < a.Length; ++i)
+            {
+                var value = args[i + axes];
+                a[i] = value.Kind == 2 ? new SingleTerm(value.Text) : new SingleTerm(value.Scalar);
+            }
+            if (parts.Length == 4 || result != 0)
+            {
+                IOperandTerm[] terms;
+                string op;
+                if (parts.Length == 4)
+                {
+                    var other = Resolve(parts[3]);
+                    if (other == null) return new(1, default, "CAPABILITY_DENIED");
+                    if (action == "copy")
+                    {
+                        vm.CopyArray(other, token);
+                        return new(0, default, "OK");
+                    }
+                    op = "ARRAYMSORT";
+                    terms = [head, new VariableTerm(other, [new SingleTerm(0)])];
+                }
+                else
+                {
+                    op = action[..^1];
+                    int bounds = action[^1] - '0';
+                    terms = new IOperandTerm[1 + a.Length];
+                    terms[0] = head;
+                    if (a.Length > bounds) terms[1] = a[^1];
+                    Array.Copy(a, 0, terms, terms.Length - bounds, bounds);
+                }
+                if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue(op, out var method) || method.ReturnType != EraType.Integer ||
+                    method.CheckArgumentType(op, terms) != null) return new(1, default, "CAPABILITY_DENIED");
+                long n = method.GetIntValue(GlobalStatic.EMediator, terms);
+                if (result != 0) return new(0, EraTW.Next.KojoCore.Value.I64(n), "OK");
+                vm.RESULT = n;
+            }
+            else if (column)
+                BinaryInstruction("CVARSET", new SpCVarSetArgument(head, a[0], a[^1],
+                    a.Length > 2 ? a[1] : null, a.Length > 3 ? a[2] : null));
+            else if (action.StartsWith("set", StringComparison.Ordinal))
+                BinaryInstruction("VARSET", new SpVarSetArgument(head, a[^1],
+                    a.Length > 1 ? a[^2] : null, a.Length > 2 ? a[0] : null));
+            else if (action == "remove")
+                BinaryInstruction("ARRAYREMOVE", new SpArrayControlArgument(head, a[0], a[1]));
+            else if (action.StartsWith("shift", StringComparison.Ordinal))
+                BinaryInstruction("ARRAYSHIFT", new SpArrayShiftArgument(head, a[0], a[^1],
+                    a.Length > 2 ? a[1] : new SingleTerm(0), a.Length > 3 ? a[2] : null));
+            else
+                BinaryInstruction("ARRAYSORT", new SpArraySortArgument(head,
+                    action[0] == 'd' ? SortOrder.DESENDING : SortOrder.ASCENDING, a[0], a.Length > 1 ? a[1] : null));
+            return new(0, default, "OK");
+        }
+    }
+
     private sealed class BinaryFill(string bank, int bounds) : EraTW.Next.KojoCore.IAtomicHost
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
@@ -312,6 +421,15 @@ internal sealed partial class ErbLoader
             for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
             byte result = EraTW.Next.GEmuera.CompatDispatch.PureResult(wire, kinds);
             if (result == 0) return new(1, default, "CAPABILITY_DENIED");
+            if (wire == "format.integer")
+            {
+                if (args[1].Scalar is < 0 or > 4096 || args[2].Scalar is not (0 or 1))
+                    return new(1, default, "CAPABILITY_DENIED");
+                string number = args[0].Scalar.ToString();
+                int width = (int)args[1].Scalar;
+                return new(0, EraTW.Next.KojoCore.Value.String(args[2].Scalar == 1
+                    ? number.PadRight(width, ' ') : number.PadLeft(width, ' ')), "OK");
+            }
             if (wire == "debug.enabled")
                 return new(0, EraTW.Next.KojoCore.Value.I64(Program.DebugMode ? 1 : 0), "OK");
             if (name == "GETCONFIG" && args[0].Text is not ("ウィンドウ幅" or "フォントサイズ" or "一行の高さ" or
@@ -387,6 +505,15 @@ internal sealed partial class ErbLoader
                             .TryGetValue("GETNUM", out var get) || get.ReturnType != EraType.Integer ||
                         get.CheckArgumentType("GETNUM", lookup) != null) return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.I64(get.GetIntValue(GlobalStatic.EMediator, lookup)), "OK");
+                }
+                if (name == "VARSIZE")
+                {
+                    // The checked service signature already fixes the types. Calling CheckArgumentType
+                    // on a synthetic SingleTerm would misclassify an unknown live name as a parse error.
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(name, out var size) || size.ReturnType != EraType.Integer)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(size.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
                 }
                 if (name == "query")
                 {
@@ -516,6 +643,20 @@ internal sealed partial class ErbLoader
             var vm = GlobalStatic.VEvaluator;
             switch (service)
             {
+                case "set-font" or "tooltip-setfont" when args is [{ Kind: 2, Text: not null }] && BinaryFence != null:
+                    BinaryInstruction(service == "set-font" ? "SETFONT" : "TOOLTIP_SETFONT",
+                        new ExpressionArgument(new SingleTerm(args[0].Text)));
+                    return new(0, default, "OK");
+                case "tooltip-setcolor" when args is [{ Kind: 1 }, { Kind: 1 }] && BinaryFence != null:
+                    BinaryInstruction("TOOLTIP_SETCOLOR", new SpSwapCharaArgument(
+                        new SingleTerm(args[0].Scalar), new SingleTerm(args[1].Scalar)));
+                    return new(0, default, "OK");
+                case "tooltip-delay" or "tooltip-setduration" or "tooltip-setfontsize" or "tooltip-custom"
+                    or "tooltip-format" or "tooltip-img" when args is [{ Kind: 1 }] && BinaryFence != null:
+                    // E owns the range checks, Int16 duration clamp and console-only changes.
+                    BinaryInstruction(service == "tooltip-delay" ? "TOOLTIP_SETDELAY" : "TOOLTIP_" + service[8..].ToUpperInvariant(),
+                        new ExpressionArgument(new SingleTerm(args[0].Scalar)));
+                    return new(0, default, "OK");
                 case string gfx when gfx.StartsWith("gfx.", StringComparison.Ordinal):
                     return DrawGraphics(gfx, args);
                 case "text-bgc-off" when args.IsEmpty:

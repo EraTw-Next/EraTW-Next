@@ -382,6 +382,9 @@ _EFFECTS = {**{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 
             'host.regex': ((2, 2, 1), 0, 4), 'host.regex_results': ((2, 2), 0, 4), 'host.regex_photo': ((2, 2), 0, 4),
             'foreground': ((1,), 0, 6), 'clear-lines': ((1,), 0, 6), 'font-style': ((1,), 0, 6),
             'host.gcreated': ((1,), 1, 4), 'text-bgc-on': ((1, 1), 0, 6), 'text-bgc-off': ((), 0, 6),
+            **dict.fromkeys(('tooltip-delay', 'tooltip-setduration', 'tooltip-setfontsize', 'tooltip-custom',
+                             'tooltip-format', 'tooltip-img'), ((1,), 0, 6)),
+            'tooltip-setcolor': ((1, 1), 0, 6), 'tooltip-setfont': ((2,), 0, 6), 'set-font': ((2,), 0, 6),
             'host.throw': ((2,), 0, 4),
             **dict.fromkeys(('host.tr_connect', 'host.tr_csv', 'host.tr_taste'), ((), 0, 4)),
             'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
@@ -392,6 +395,53 @@ _EFFECTS.update({'gfx.' + kind + '.' + (shape or '0'):
                  (tuple(2 if t == 's' else 1 for t in shape.replace('m', 'i' * 25)), 0, 6)
                  for kind, shapes in GRAPHICS.items() for shape in shapes})
 _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a bank write
+
+
+def _bulk_bank(name):
+    # Only fixed, audited vector owners. A second axis on a character bank
+    # selects a column, not an independently addressable matrix.
+    if name in _READS and name not in _WRITABLE:
+        return None
+    bank = name if name in _WRITABLE else 'erh.' + name
+    if bank not in _WRITABLE or bank == 'MASTERNAME' or '.' in name:
+        return None
+    if bank in _ERH and (_ERH[bank].second is not None or _ERH[bank].third is not None):
+        return None
+    return bank
+
+
+def _bulk_signature(name):
+    parts = name.split('.')
+    if len(parts) not in (3, 4) or parts[0] != 'bulk':
+        return None
+    action, bank = parts[1], _bulk_bank(parts[2])
+    if not bank:
+        return None
+    row = _READS[bank] == 2
+    element = 2 if bank in _TEXT_READS else 1
+    if len(parts) == 4:
+        other = _bulk_bank(parts[3])
+        if (not other or row or _READS[other] != 1 or action not in ('copy', 'msort')
+                or (element != (2 if other in _TEXT_READS else 1) if action == 'copy' else element != 1)):
+            return None
+        return (), 0, 3, 2, 4
+    axes = (1, 1) if row else ()
+    if action == 'remove':
+        params = (*axes, 1, 1)
+    elif action in ('set0', 'set1', 'set2', 'shift0', 'shift1', 'shift2'):
+        params = (*axes, *((1,) * (int(action[-1]) + int(action.startswith('shift')))), element)
+    elif action in ('column0', 'column1', 'column2') and row:
+        params = (1,) * (1 + int(action[-1])) + (element,)
+    elif action in ('asc1', 'asc2', 'desc1', 'desc2'):
+        params = axes + (1,) * int(action[-1])
+    elif action[:-1] in ('SUMARRAY', 'MAXARRAY', 'MINARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT') and action[-1] in '012':
+        search = action[:-1] in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+        if not search and element != 1:
+            return None
+        return axes + (1,) * int(action[-1]) + ((element,) if search else ()), 1, 4, 4, 1
+    else:
+        return None
+    return params, 0, 3, 2, 2 if row else 4
 
 
 def dispatch_signature(name):
@@ -449,6 +499,10 @@ def read_requirements(ordered):
                 used.add('host.throw')
             if op.kind == 'host.regex_photo':
                 used.add(_PHOTO)
+            if not unit.author and op.kind.startswith('bulk.'):
+                extra.add(op.kind)
+                if op.kind.startswith('bulk.msort.'):
+                    extra.add('write.RESULT')
             if op.kind in FRAME_SERVICES or not unit.author and op.kind in _FILLS:
                 extra.add(op.kind)
             if isinstance(op.value, Counted) and op.value.counter.bank in _WRITABLE:
@@ -484,7 +538,7 @@ def read_requirements(ordered):
             if isinstance(v, CsvText):
                 extra.add('CSVCSTR')
             if isinstance(v, Builtin):
-                if v.name in FRAME_SERVICES:
+                if v.name in FRAME_SERVICES or not unit.author and v.name.startswith('bulk.'):
                     extra.add(v.name)
                 if v.name == 'GCREATED':
                     used.add('host.gcreated')
@@ -630,7 +684,7 @@ def _private_read(axis, cells, temp=None):
     return choose(check, cells[0], branch(1, len(cells)) if len(cells) > 1 else cells[0])
 
 
-def _frame_unit(unit, *, defaults=None):
+def _frame_unit(unit, *, defaults=None, symbols=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
     if defaults is None and not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
                                                 'split-text', 'remove-array', 'array-shift', 'array-sort') for op in unit.ops):
@@ -897,6 +951,20 @@ def _frame_unit(unit, *, defaults=None):
 
     window = None
 
+    def bulk_axes(head):
+        if canonical_key(head.bank) in frame_names or not (bank := _bulk_bank(head.bank)):
+            raise ValueError('SPEC_CONFLICT: unavailable whole-bank owner ' + head.bank)
+        if len(head.indices) != _READS[bank] or _READS[bank] == 1 and head.indices != (0,):
+            raise ValueError('SPEC_CONFLICT: whole-bank axes')
+        return tuple(Slot(i, (0,)) if type(i) is str else i.value if type(i) is Index else i
+                     for i in head.indices) if _READS[bank] == 2 else ()
+
+    def select_text(axis, cells):
+        # An out-of-domain selector must fail, never fall back to the first/last bank.
+        temp = Slot('LOCAL', (high['LOCAL'],))
+        high['LOCAL'] += 1
+        return _private_read(rewrite(axis), cells, temp)
+
     def rewrite(v):
         if isinstance(v, Expr) and v.op in ('++', '--'):
             cell, = v.args
@@ -915,8 +983,36 @@ def _frame_unit(unit, *, defaults=None):
             if type(v.low) is int and type(v.high) is int and 0 <= v.low < v.high < 1 << 63:
                 draw = Draw(v.high - v.low)
                 return Expr('+', (draw, v.low)) if v.low else draw
+        if (defaults is not None and not unit.author and isinstance(v, PaddedInteger)
+                and type(v.width) is int and 1 < v.width <= 4096 and v.align in (None, 'LEFT', 'RIGHT')
+                and isinstance(v.value, Builtin) and v.value.name.startswith('map.')):
+            # FormatCurlyBrace samples the live method exactly once before padding.
+            return Builtin('format.integer', (rewrite(v.value), v.width, int(v.align == 'LEFT')))
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
+            if v.name == 'closed.getvars':
+                prefix, selector, index = v.args
+                table = symbols.shared_decl(selector.bank) if symbols and defaults is not None and not unit.author else None
+                if (not table or not table.const_strings or table.size != len(table.const_strings) or table.size > 256
+                        or canonical_key(index.bank) not in declarations or canonical_key(selector.bank) in frame_names):
+                    raise ValueError('SPEC_CONFLICT: GETVARS selector owner')
+                cells = []
+                first = None
+                for j, suffix in enumerate(table.const_strings):
+                    name = prefix.text + suffix
+                    field = symbols.shared_decl(name)
+                    if not field:
+                        continue
+                    if (canonical_key(name) in frame_names or not name.isidentifier() or field.name != name or field.kind != 'str'
+                            or field.chara or field.second is not None or 'erh.' + name not in _ERH
+                            or name in _WRITABLE or first is not None and j != first + len(cells)):
+                        raise ValueError('SPEC_CONFLICT: GETVARS array owner')
+                    if first is None:
+                        first = j
+                    cells.append(rewrite(SharedTextSlot(name, (Index(index),))))
+                if first is None:
+                    raise ValueError('SPEC_CONFLICT: GETVARS no authorized arrays')
+                return select_text(Expr('-', (selector.indices[0].value, first)), cells)
             if (v.name == 'VARSIZE' and type(head) is Literal and canonical_key(head.text) in bound_names
                     and v.args[1:] in ((), (0,))):
                 return len(vector(head.text))
@@ -952,6 +1048,17 @@ def _frame_unit(unit, *, defaults=None):
                             raise ValueError('SPEC_CONFLICT: array query axis')
                         values = tuple(Slot(i, (0,)) if type(i) is str else i.value if type(i) is Index else i for i in axes)
                         return Builtin(wire, (*rewrite(bounds), *rewrite(values), *needle))
+                if (v.name in ('SUMARRAY', 'MAXARRAY', 'MINARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+                        and isinstance(head, Slot) and _bulk_bank(head.bank)):
+                    search = v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+                    needle = v.args[1:2] if search else ()
+                    bounds = v.args[1 + int(search):]
+                    wire = f'bulk.{v.name}{len(bounds)}.{head.bank}'
+                    shape = _bulk_signature(wire)
+                    if (not shape or None in bounds or needle and not (type(needle[0]) in (int, Literal)
+                            or isinstance(needle[0], Slot) and all(type(i) is int for i in needle[0].indices))):
+                        raise ValueError('SPEC_CONFLICT: unsupported array search shape')
+                    return Builtin(wire, rewrite((*bulk_axes(head), *bounds, *needle)))
         if isinstance(v, Slot):
             key = canonical_key(v.bank)
             if (window and type(v) is Slot and v.bank in ('ARG', 'ARGS') and len(v.indices) == 1
@@ -990,6 +1097,16 @@ def _frame_unit(unit, *, defaults=None):
             axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and (canonical_key(i) in bound_names
                          or defaults is not None and not unit.author and 'erh.' + i in _ERH)
                          else rewrite(i) for i in v.indices)
+            if (symbols and defaults is not None and not unit.author and isinstance(v, SharedTextSlot)
+                    and (table := symbols.shared_decl(v.bank)) and table.const_strings and not table.chara
+                    and table.second is None and len(v.indices) == 1 and table.size == len(table.const_strings)):
+                axis = v.indices[0]
+                if type(axis) is int and 0 <= axis < table.size:
+                    return Literal(table.const_strings[axis])
+                if isinstance(axis, Index) and table.size <= 256 and all('/' not in item for item in table.const_strings):
+                    return Builtin('SPLIT_ITEM', (Literal('/'.join(table.const_strings)), Literal('/'),
+                                                  axes[0].value, table.size))
+                raise ValueError('SPEC_CONFLICT: unsupported text CONST selector')
             # Private ownership has already won above. A source cannot supply a wire name.
             if defaults is not None and not unit.author and v.bank not in _WRITABLE and 'erh.' + v.bank in _ERH:
                 return v._replace(bank='erh.' + v.bank, indices=axes)
@@ -1074,6 +1191,14 @@ def _frame_unit(unit, *, defaults=None):
                                   or isinstance(x, Builtin) and x.name.startswith('dispatch.')
                                   for x in _private_terms(v))):
                 loop = None
+    def bulk(action, name, args, *others):
+        wire = '.'.join(('bulk', action, name, *others))
+        shape = _bulk_signature(wire)
+        if (not shape or any(canonical_key(n) in frame_names for n in (name, *others))
+                or shape[0] != tuple(2 if is_text(a) else 1 for a in args)):
+            raise ValueError('SPEC_CONFLICT: whole-bank shape ' + wire)
+        ops.append(Op(wire, rewrite(args), op.at))
+
     for i, op in enumerate(unit.ops):
         v = op.value
         if indexed_args:
@@ -1144,6 +1269,40 @@ def _frame_unit(unit, *, defaults=None):
                 # E binds the head, evaluates end, start, value, then validates
                 # the range. No scalar SET expansion or synthetic RESULT write.
                 ops.append(Op(f'fill.{len(bounds)}.{name}', rewrite((*bounds, rhs)), op.at))
+                continue
+            if defaults is not None and not unit.author and isinstance(name, str) and (bank := _bulk_bank(name)):
+                axes = bulk_axes(v.dest if isinstance(v, RowFill) else Slot(name, (0,)))
+                bounds = tuple(x for x in (v.end, v.start) if x is not None) if isinstance(v, RowFill) else ()
+                rhs = v.value if isinstance(v, (Fill, RowFill)) else Literal('') if bank in _TEXT_READS else 0
+                bulk('set' + str(len(bounds)), name, (*axes, *bounds, rhs))
+                continue
+        if defaults is not None and not unit.author:
+            if op.kind == 'character-column':
+                head, column, rhs, *tail = v
+                bounds = tuple(x for x in tail if x is not None)
+                bulk('column' + str(len(bounds)), head.bank, (column, *bounds, rhs))
+                continue
+            if isinstance(v, RemoveArray) and canonical_key(v.bank) not in frame_names:
+                bulk('remove', v.bank, (v.start, v.count))
+                continue
+            if op.kind in ('array-shift', 'array-sort', 'row-remove') and canonical_key(v[0].bank) not in frame_names:
+                head, a, b, *tail = v
+                axes = bulk_axes(head)
+                if op.kind == 'array-shift':
+                    if not a or len(tail) == 2 and (type(tail[1]) is not int or tail[1] <= 0):
+                        raise ValueError('SPEC_CONFLICT: lazy shift fill')
+                    bulk('shift' + str(len(tail)), head.bank, (*axes, a, *tail, b))
+                elif op.kind == 'row-remove':
+                    bulk('remove', head.bank, (*axes, a, b))
+                else:
+                    bounds = (b,) if tail[0] is None else (b, tail[0])
+                    bulk(('desc' if a == 'BACK' else 'asc') + str(len(bounds)), head.bank, (*axes, *bounds))
+                continue
+            if op.kind in ('copy-array', 'sort-vectors') and all(canonical_key(n) not in frame_names for n in v):
+                if isinstance(v, CopyArray):
+                    bulk('copy', v.dest, (), v.source)
+                else:
+                    bulk('msort', v[0], (), v[1])
                 continue
         if isinstance(v, CopyArray) and any(canonical_key(name) in frame_names for name in v):
             source, dest = vector(v.source), vector(v.dest)
@@ -1739,6 +1898,11 @@ def native_policy(names):
         grants.append(Binding(len(grants)+1, access, name, args, result, mode, 4))
     for name in sorted(names & _FILLS.keys()):
         grants.append(Binding(len(grants)+1, 'effect', name, _FILLS[name], 0, 3, 2, 4))
+    for name in sorted(n for n in names if n.startswith('bulk.')):
+        shape = _bulk_signature(name)
+        if not shape or name.startswith('bulk.msort.') and 'write.RESULT' not in names:
+            raise ValueError('PACK_CAPABILITY: invalid whole-bank grant ' + name)
+        grants.append(Binding(len(grants)+1, 'effect', name, *shape))
     for name in sorted(names & FRAME_SERVICES.keys()):
         grants.append(Binding(len(grants)+1, 'effect', name, *FRAME_SERVICES[name], limit=512))
     if len(names) != len(grants):
@@ -2183,7 +2347,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 defaults = (symbols.sum_sizes if inventory.linked and not u.author and getattr(src, 'kind', None) == 'erb'
                             and getattr(symbols, 'game', False) and symbols.native else None)
                 u = _frame_unit(_closed_unit(_anchor_projected_spans(u, src.path), names, inventory.linked),
-                                defaults=defaults)
+                                defaults=defaults, symbols=symbols)
                 if defaults is not None and not u.private:
                     host_bound.add(block)
             except (ValueError, RecursionError) as exc:
@@ -2210,8 +2374,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         targets[block] = _Target(u, block, signature, params, result)
     reads = read_requirements((t.block, t.unit) for t in targets.values())
     approved = []
-    for grant in reads:
-        bank = grant.name.split('.', 2)[2] if grant.name in _FILLS else grant.name.removeprefix('write.')
+    def approved_bank(bank):
         # Old writable wires keep their spelling. In a real linked game they
         # must pass the same independent owner and declaration proof as erh.*.
         wire = 'erh.' + bank if bank in _GAME_FIELDS and inventory.linked and getattr(inventory.symbols, 'game', False) else bank
@@ -2221,18 +2384,26 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             decl = table.shared_decl(field.name) if inventory.linked and getattr(table, 'game', False) else None
             if (not decl or not 0 <= decl.source < len(inventory.manifest)
                     or decl != replace(field, source=decl.source)):
-                continue
+                return False
             header = inventory.manifest[decl.source]
             if header.kind != 'erh' or (header.path, header.digest) != _ERH_HEADERS[wire]:
-                continue
+                return False
         if bank in _GAME_FIELDS:
             table = getattr(inventory, 'symbols', None)
             decl = table.shared_decl(bank) if table is not None else None
             if not decl or decl.name != bank or (decl.kind, decl.size, decl.save, decl.chara) != _GAME_FIELDS[bank] or (
                     decl.global_save or any(v is not None for v in (decl.second, decl.third, decl.initial,
                                                                    decl.initial_strings, decl.const_values, decl.const_strings))):
-                continue  # No binding: callers get a normal CAPABILITY_DENIED.
-        approved.append(grant.name)
+                return False  # No binding: callers get a normal CAPABILITY_DENIED.
+        return True
+
+    for grant in reads:
+        if grant.name.startswith('bulk.'):
+            banks = [_bulk_bank(n) for n in grant.name.split('.')[2:]]
+        else:
+            banks = [grant.name.split('.', 2)[2] if grant.name in _FILLS else grant.name.removeprefix('write.')]
+        if all(map(approved_bank, banks)):
+            approved.append(grant.name)
     bindings, permits = native_policy(approved + [s.items[0][1] for s in compat] + sorted(writes))
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
@@ -2304,7 +2475,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             failed[t.block] = str(exc)
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
-                     if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.')) or key[1] in _FILLS
+                     if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.')) or key[1] in _FILLS
                              or key[0] == 'write' and key[1] in _NATIVE_WRITES
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
     link_purity(targets, graph, trusted)

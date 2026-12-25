@@ -563,6 +563,12 @@ class _Body:
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall
                 return pending(self.frame_service(value.name, args, I64), args, I64)
+            if value.name.startswith('bulk.'):
+                from .binary_pack import _bulk_signature
+                args = tuple(_integer(self.expr(a)) for a in value.args)
+                _check(_bulk_signature(value.name) == (tuple(a.type for a in args), I64, 4, 4, 1), 'array query')
+                self.split = True
+                return _PendingCall(self.service(value.name, 4, args, I64), args, I64)
             if value.name.startswith(('dt.', 'map.', 'qol.', 'dispatch.')):
                 signature = native_signature(value.name)
                 _check(signature and len(value.args) == len(signature[0]), 'invalid typed service')
@@ -888,6 +894,65 @@ def _split_calls(nodes, block, types, grants):
         put(node.tag, value)
 
 
+def _native_reachable(nodes, block, ops, labels, ref):
+    # Validate even disconnected components before discarding anything. Calls
+    # enter an already linked block at 1; only their continuation is local.
+    edges = []
+    for node in nodes:
+        step = node.value
+        if isinstance(step, Branch):
+            dests = (*(dest for _, dest in step.arms), step.otherwise)
+        elif isinstance(step, Pool):
+            dests = tuple(dest for _, dest in step.groups)
+        elif isinstance(step, Interact):
+            dests = (*(o.target for o in step.options), step.accepted,
+                     *(e for e in (step.retry, step.expired, step.refresh) if e is not None))
+        elif isinstance(step, (Say, Effect, CoreCall)):
+            dests = (step.next,)
+        else:
+            _check(isinstance(step, Return), 'unknown core successor')
+            dests = ()
+        for edge in dests:
+            _check(isinstance(edge, NodeRef) and edge.block == block and 1 <= edge.node <= len(nodes),
+                   'invalid local successor')
+        edges.append(dests)
+
+    pending, seen = [NodeRef(block, 1)], set()
+    while pending:
+        edge = pending.pop()
+        if edge not in seen:
+            seen.add(edge)
+            pending.extend(edges[edge.node - 1])
+    if len(seen) == len(nodes):
+        return nodes
+
+    # A named entry, handler or parked interaction must not disappear just
+    # because its external/resume semantics are not ordinary fallthrough.
+    _check(all(ref(i) in seen for i in labels.values()) and
+           not any(o.kind.startswith('try') or o.kind in ('catch', 'end-catch') or o.routes is not None
+                   for o in ops), 'unreachable core records')
+    order = sorted(seen)
+    moved = {old: NodeRef(block, i) for i, old in enumerate(order, 1)}
+    _check(all(NodeRef(block, i) in seen for i, n in enumerate(nodes, 1) if isinstance(n.value, Interact)),
+           'unreachable core records')
+    kept = []
+    for old in order:
+        node = nodes[old.node - 1]
+        step = node.value
+        if isinstance(step, Branch):
+            step = Branch(tuple((test, moved[dest]) for test, dest in step.arms), moved[step.otherwise])
+        elif isinstance(step, Pool):
+            step = step._replace(groups=tuple((n, moved[dest]) for n, dest in step.groups))
+        elif isinstance(step, Interact):
+            options = tuple(o._replace(target=moved[o.target]) for o in step.options)
+            step = step._replace(options=options, accepted=moved[step.accepted], retry=moved.get(step.retry),
+                                 expired=moved.get(step.expired), refresh=moved.get(step.refresh))
+        elif isinstance(step, (Say, Effect, CoreCall)):
+            step = step._replace(next=moved[step.next])
+        kept.append(CoreNode(node.tag, node.sources, node.entry, step))
+    return kept
+
+
 def _compile(target, targets, grants, *, title_load=False):
     from .wait_intent import identify_waits
 
@@ -908,23 +973,6 @@ def _compile(target, targets, grants, *, title_load=False):
             and _returns_on_all_branches(list(ops[:-1]))):
         ops = ops[:-1]
     labels, jumps, alternate, selectors = _flow(ops)
-    if unit.adapted_return and not labels:
-        # The entire native body has already passed linking, frame binding and
-        # structural checks. A straight-line prefix ending in RETURNF has no
-        # successor. Never cut across a guard, handler, resume or named edge.
-        for end, op in enumerate(ops, 1):
-            if op.kind in ('return-method', 'return-text-method'):
-                tail = ops[end:]
-                if tail and all(o.routes is None and (
-                        o.kind in _IF or o.kind in FRAME_SERVICES or o.kind in (
-                            'store', 'text-store', 'string-store', 'append-text', 'else', 'end',
-                            'select', 'case', 'default', 'end-select', 'while', 'wend', 'for', 'next',
-                            'break', 'continue', 'return-method', 'return-text-method')) for o in tail):
-                    ops = ops[:end]
-                break
-            if op.kind not in ('store', 'text-store', 'string-store', 'append-text') and not (
-                    op.kind in FRAME_SERVICES and op.kind.endswith('.seed')):
-                break
     waits = {w.operation_index: w for w in identify_waits(ops)}
     buttons, standalone = button_layout(ops)
     _check(not unit.author or not standalone, 'unbound buttons')
@@ -999,7 +1047,7 @@ def _compile(target, targets, grants, *, title_load=False):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k in _BIT_WRITES or k.startswith(('host.', 'fill.')) or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
+                k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k == 'set-font' or k == 'throw' or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
 
@@ -1237,6 +1285,16 @@ def _compile(target, targets, grants, *, title_load=False):
                     k == 'aa.show' and type(v) is Literal or k == 'aa.close' and op.at.line in (4982, 5872))),
                 'unapproved aa source')
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
+        elif k.startswith('bulk.'):
+            from .binary_pack import _bulk_signature
+            grant = grants.get(('effect', k))
+            args = tuple(_integer(body.expr(a)) for a in v)
+            if (unit.author or body.pure or not grant or grant.owner or grant.limit or
+                    (grant.parameters, grant.result, grant.mode, grant.permission, grant.scope) != _bulk_signature(k)
+                    or grant.result != VOID or grant.parameters != tuple(a.type for a in args)
+                    or k.startswith('bulk.msort.') and ('write', 'RESULT') not in grants):
+                raise CoreLoweringError(k, 'CAPABILITY_DENIED')
+            emit(5, Effect(grant.id, args, 0, ref(i+1)))
         elif k.startswith('fill.'):
             # Unlike a scalar SET the value must remain LAST through _split_calls.
             args = tuple(_integer(body.expr(a)) for a in v)
@@ -1347,6 +1405,10 @@ def _compile(target, targets, grants, *, title_load=False):
             _check(not unit.author and not unit.method and not unit.params and unit.source_name == 'QOL_DB_INIT'
                    and v is None and op.at.line in TR_INIT and TR_INIT[op.at.line][2] == k, 'invalid TR_DB site')
             emit(5, Effect(body.service(k, 4, ()), (), 0, ref(i+1)))
+        elif k.startswith('tooltip-') or k == 'set-font':
+            _check(not unit.author, 'native presentation only')
+            args = tuple(_integer(body.expr(x)) for x in (v if type(v) is tuple else (v,)))
+            emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k.startswith('host.') or k in ('foreground', 'background', 'font-style', 'redraw', 'clear-lines', 'get-time'):
             _check(k not in _VALUE_EFFECTS, 'result-bearing service requires a typed operand')
             _check(k != 'host.clear_memory' or v is None, 'unexpected clear_memory payload')
@@ -1377,27 +1439,9 @@ def _compile(target, targets, grants, *, title_load=False):
     if body.split:
         _split_calls(nodes, block, body.types, grants)
     if unit.adapted_return or native_proc and result == I64:
-        # A dead statement can also ask ref() for EOF. Do not publish that
-        # graph (or discard its source) and poison the package-wide verifier.
-        pending, seen = [NodeRef(block, 1)], set()
-        while pending:
-            edge = pending.pop()
-            if edge in seen:
-                continue
-            _check(edge.block == block and 1 <= edge.node <= len(nodes), 'invalid local successor')
-            seen.add(edge)
-            step = nodes[edge.node - 1].value
-            if isinstance(step, Branch):
-                pending.extend(dest for _, dest in step.arms)
-                pending.append(step.otherwise)
-            elif isinstance(step, Pool):
-                pending.extend(dest for _, dest in step.groups)
-            elif isinstance(step, Interact):
-                pending.extend(o.target for o in step.options)
-                pending.extend(e for e in (step.accepted, step.retry, step.expired, step.refresh) if e is not None)
-            elif not isinstance(step, Return):
-                pending.append(step.next)
-        _check(len(seen) == len(nodes), 'unreachable core records')
+        # Only the native loader witnesses the original falloff. Keep every
+        # source operation through dependency binding, lowering and call splits.
+        nodes = _native_reachable(nodes, block, ops, labels, ref)
     entry = Entry(3 if body.pure else 1, signature, tuple(body.types))
     first = nodes[0]
     nodes[0] = CoreNode(first.tag, first.sources, entry, first.value)

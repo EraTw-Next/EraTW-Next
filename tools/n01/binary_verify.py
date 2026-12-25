@@ -564,6 +564,12 @@ class _Graph:
         from .terms import map_writes
         writes = {b.name for b in self.grants if (b.mode, b.permission, b.scope, b.owner, b.limit) == (3, 2, 4, 0, 0)}
         for grant in self.grants:
+            if grant.name.startswith('bulk.'):
+                from .binary_pack import _bulk_signature
+                _need(grant.owner == grant.limit == 0 and grant.access == 'effect' and
+                      _bulk_signature(grant.name) == (grant.parameters, grant.result, grant.mode, grant.permission, grant.scope)
+                      and (not grant.name.startswith('bulk.msort.') or 'write.RESULT' in writes),
+                      'PACK_CAPABILITY', 'whole-bank grant')
             if grant.name.startswith('map.'):
                 _need(map_writes(grant.name) <= writes, 'PACK_CAPABILITY', 'map destination')
         for key, data in core:

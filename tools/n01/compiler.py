@@ -2650,6 +2650,19 @@ def _array(name: str, symbols: Symbols, *, write: bool = False) -> tuple[str, st
     raise Unsupported('array-name')
 
 
+def _row_head(token: str, symbols: Symbols) -> Slot | None:
+    if not symbols.game or not symbols.engine_ordered:
+        return None
+    bank = token.partition(':')[0]
+    decl = symbols.shared_decl(bank)
+    if not (decl.chara if decl else canonical_key(bank) in CHAR_ARRAYS | {'CSTR'}):
+        return None
+    head = _write_slot(token, symbols, string=declared_kind(bank, symbols) == 'str')
+    if len(head.indices) != 2 or not stable_index(head) or decl and decl.second is not None:
+        raise Unsupported('array-row')
+    return head
+
+
 def _writable_vector(token: str, symbols: Symbols) -> tuple[str, str]:
     name, kind = _array(token, symbols, write=True)
     if name in symbols.shared and symbols.shared[name].second is not None:
@@ -4714,6 +4727,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op(kind, value if isinstance(value, Format) else Format((value,)), at))
             return
+        if (symbols.native and symbols.engine_ordered and symbols.game and not author and key in (
+                'TOOLTIP_SETDELAY', 'TOOLTIP_SETDURATION', 'TOOLTIP_SETCOLOR', 'TOOLTIP_SETFONT',
+                'TOOLTIP_SETFONTSIZE', 'TOOLTIP_CUSTOM', 'TOOLTIP_FORMAT', 'TOOLTIP_IMG')):
+            if _index_shadowed(key, symbols):
+                raise Unsupported('builtin-shadow')
+            values = tuple(call_value(field, symbols) for field in arguments(',' + arg))
+            if (len(values) != (2 if key == 'TOOLTIP_SETCOLOR' else 1)
+                    or any(is_text(v) != (key == 'TOOLTIP_SETFONT') for v in values)):
+                raise Invalid('tooltip-arguments')
+            kind = 'tooltip-delay' if key == 'TOOLTIP_SETDELAY' else 'tooltip-' + key[8:].lower()
+            if not errors:
+                ops.append(Op(kind, values[0] if len(values) == 1 else values, at))
+            return
         if symbols.native and symbols.engine_ordered and (key in OUTPUT or key in SECOND_FORMAT):
             if not errors:
                 ops.append(_ordered_output(key, arg, symbols, author, at))
@@ -5768,7 +5794,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or not author and token != key):
                 raise Unsupported('array-shift')
             fields = arguments(',' + arg)
-            if len(fields) not in ((3, 4) if symbols.engine_ordered else (3,)):
+            if len(fields) not in ((3, 4, 5) if symbols.game and not author else (3, 4) if symbols.engine_ordered else (3,)):
                 raise Invalid('array-shift')
             dest_head = fields[0].strip(' \t')
             dest = _write_slot(dest_head, symbols,
@@ -5776,15 +5802,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             shape = fill_shape(dest, symbols)
             # System vectors (including TARGET) have a runtime extent. Unlike
             # a bounded fill this operation needs only a proven vector head.
-            if (shape is None or dest.indices != (0,)
-                    or shape.family != 'host-vector' and not vector_capacity(dest, symbols, shape)
+            row = not author and _row_head(dest_head, symbols) is not None
+            if not row and (shape is None or dest.indices != (0,)
+                    or shape.family not in ('host-vector', 'host-text') and not vector_capacity(dest, symbols, shape)
                     or shape.text and not symbols.engine_ordered or is_text(dest) != shape.text):
                 raise Invalid('array-shift')
             shift = _static_integer(fields[1], symbols)
             if shift is None or not -2147483648 <= shift <= 2147483647:
                 raise Invalid('array-shift')
             fill = call_value(fields[2], symbols)
-            if is_text(fill) != shape.text:
+            if is_text(fill) != is_text(dest):
                 raise Invalid('array-shift')
             if not (stable_index(fill) if is_text(fill) else _stable_integer_shape(fill)):
                 raise Invalid('array-shift')
@@ -5796,7 +5823,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 start = expression(fields[3], symbols)
                 if is_text(start) or not _stable_integer_shape(start):
                     raise Invalid('array-shift')
-                op = Op('array-shift', (dest, shift, fill, start), at)
+                count = ()
+                if len(fields) == 5:
+                    n = _static_integer(fields[4], symbols)
+                    if (n is None or not 0 < n <= 2147483647 or canonical_key(dest.bank) in symbols.private
+                            or dest.bank in ('ARG', 'ARGS', 'LOCAL', 'LOCALS')):
+                        raise Unsupported('array-shift-count')
+                    count = (n,)
+                op = Op('array-shift', (dest, shift, fill, start, *count), at)
         elif symbols.native and key == 'ADDCHARA':
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
@@ -6112,7 +6146,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Invalid('sort-type')
             # Carry the two array identities, never their first elements or a copied list.
             for bank, _ in vectors:
-                if not symbols.has_shared(bank) and type(symbols.private.get(canonical_key(bank))) is not int:
+                if (not symbols.has_shared(bank) and type(symbols.private.get(canonical_key(bank))) is not int
+                        and not (symbols.game and not author and bank in ARRAYS | TEXT_BANKS)):
                     raise Unsupported('array-name')
             op = Op('sort-vectors', tuple(bank for bank, _ in vectors), at)
         elif symbols.native and key == 'ARRAYSORT':
@@ -6123,22 +6158,29 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             direction = fields[1].strip(' \t').upper()
             if direction not in ('FORWARD', 'BACK'):
                 raise Invalid('sort-order')
-            bank, _ = _writable_vector(sort_name, symbols)
+            head = None if author else _row_head(sort_name, symbols)
+            if head is None:
+                bank, _ = _writable_vector(sort_name, symbols)
+                head = Slot(bank, (0,))
             start = expression(fields[2].strip(' \t'), symbols) if len(fields) >= 3 else 0
             count = expression(fields[3].strip(' \t'), symbols) if len(fields) == 4 else None
             if is_text(start) or count is not None and is_text(count):
                 raise Invalid('sort-type')
-            op = Op('array-sort', (Slot(bank, (0,)), direction, start, count), at)
+            op = Op('array-sort', (head, direction, start, count), at)
         elif symbols.native and key == 'ARRAYREMOVE':
             items = arguments(',' + arg)
             if len(items) != 3:
                 raise Invalid('remove-arity')
-            if ref_helper() and items[0] == params[0].dest.bank:
-                bank = items[0]
-            else:
-                bank, _ = _writable_vector(items[0], symbols)
+            row = None if author else _row_head(items[0], symbols)
             start, count = (expression(v, symbols) for v in items[1:])
-            op = Op('remove-array', RemoveArray(bank, start, count), at)
+            if row is not None:
+                op = Op('row-remove', (row, start, count), at)
+            else:
+                if ref_helper() and items[0] == params[0].dest.bank:
+                    bank = items[0]
+                else:
+                    bank, _ = _writable_vector(items[0], symbols)
+                op = Op('remove-array', RemoveArray(bank, start, count), at)
         elif symbols.native and key == 'CALLF':
             # SP_CALLF takes a literal name with no tail, a comma list, or parentheses.
             # Validate the comma boundary before using the ordinary method expression:
@@ -6160,6 +6202,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if arg in symbols.reserved or not symbols.headers_known:
                 raise Unsupported('fill-target')
             op = Op('clear-text', arg, at)
+        elif (symbols.native and not author and key == 'VARSET' and symbols.game and symbols.engine_ordered
+              and (row := _row_head(arg.partition(',')[0].strip(), symbols)) is not None):
+            items = arguments(',' + arg)
+            if len(items) > 4 or _index_shadowed(key, symbols):
+                raise Unsupported('fill-range')
+            value = call_value(items[1], symbols) if len(items) > 1 else Literal('') if is_text(row) else 0
+            bounds = tuple(expression(part, symbols) for part in items[2:])
+            if is_text(value) != is_text(row) or any(map(is_text, bounds)):
+                raise Invalid('fill-type')
+            op = Op('fill-row', RowFill(row, value, bounds[0] if bounds else None,
+                                       bounds[1] if len(bounds) == 2 else None), at)
         elif (symbols.native and symbols.engine_ordered and key == 'VARSET'
               and (chara := symbols.shared_decl(arg)) is not None and chara.chara):
             op = Op(*_fill_whole(arg, symbols), at)
