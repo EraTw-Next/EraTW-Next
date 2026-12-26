@@ -63,12 +63,24 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         };
     }
 
+    internal static bool ExplicitWindowSize(IEnumerable<string> args) => args.Any(arg =>
+        arg == "--resolution" || arg.StartsWith("--resolution=", StringComparison.Ordinal) ||
+        arg.StartsWith("--next-window-size=", StringComparison.Ordinal));
+
+    internal static (int Width, int Height)? WindowTarget(long? requested, int[] supported, int width, int height)
+    {
+        if (width <= height || height <= 0 || requested is not (>= 360 and <= 4320) ||
+            !supported.Contains((int)requested.Value)) return null;
+        long pixels = (requested.Value * width + height - 1) / height;
+        return pixels <= int.MaxValue ? ((int)pixels, (int)requested.Value) : null;
+    }
+
     public static int[] WindowHeights(int[] candidates, int maxWidth, int maxHeight, int width, int height)
     {
-        if (width <= 0 || height <= 0) return [];
+        if (width <= height || height <= 0) return [];
         // The native list includes the monitor's longest side. A landscape window that
         // tall can place its bottom and right edges entirely outside the usable desktop.
-        return candidates.Where(h => h >= 360 && h <= maxHeight &&
+        return candidates.Where(h => h is >= 360 and <= 4320 && h <= maxHeight &&
             (long)h * width <= (long)height * maxWidth).Distinct().Order().ToArray();
     }
 

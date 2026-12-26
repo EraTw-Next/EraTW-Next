@@ -63,6 +63,18 @@ internal static class SettingsBackendChecks
             .SequenceEqual(new[] { 540, 720, 900 }), "Window choices could extend past the desktop");
         Check(!BackendSettingsBridge.WindowHeights([1920, 1080, 900, 720, 540], 800, 470, 640, 360).Any(),
             "Small desktops must not offer oversized windows");
+        Check(BackendSettingsBridge.ExplicitWindowSize(["--resolution", "800x600"]) &&
+            BackendSettingsBridge.ExplicitWindowSize(["--next-window-size=720x420"]) &&
+            !BackendSettingsBridge.ExplicitWindowSize(["--windowed"]), "Launch size precedence");
+        int[] heights = [540, 720, 900];
+        foreach (var invalid in new long?[] { null, -1, 543, 1080, (1L << 32) + 720 })
+            Check(BackendSettingsBridge.WindowTarget(invalid, heights, 1280, 720) == null, "Invalid saved height");
+        Check(BackendSettingsBridge.WindowTarget(720, heights, 1280, 720) == (1280, 720) &&
+            BackendSettingsBridge.WindowTarget(720, heights, 1001, 600) == (1202, 720) &&
+            BackendSettingsBridge.WindowTarget(720, heights, 600, 1001) == null,
+            "Restored size must use current landscape aspect and round up");
+        Check(!BackendSettingsBridge.WindowHeights(heights, 1201, 720, 1001, 600).Contains(720),
+            "Monitor change left an over-wide window available");
         bool extended = false;
         int lines = 120;
         bindings.DynamicChoice(0, "Native", "Visible", "Max", "", () => lines, v => lines = v,

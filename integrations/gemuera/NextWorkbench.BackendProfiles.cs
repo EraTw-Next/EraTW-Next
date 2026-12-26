@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using EraTW.Next.GEmuera;
 using Godot;
 using File = System.IO.File;
@@ -67,13 +68,14 @@ public partial class NextWorkbench
         }
     }
 
-    private static bool FitsDisplay(int height)
+    private static int[] SupportedWindowHeights()
     {
-        if (DisplayServer.GetName() == "headless" || OS.HasFeature("mobile")) return false;
+        if (DisplayServer.GetName() == "headless" || OS.HasFeature("mobile")) return [];
+        ResolutionHelper.RefreshResolutions();
         var size = DisplayServer.WindowGetSize();
         var border = DisplayServer.WindowGetSizeWithDecorations() - size;
         var area = DisplayServer.ScreenGetUsableRect(DisplayServer.WindowGetCurrentScreen()).Size - border;
-        return size.X > size.Y && BackendSettingsBridge.WindowHeights([height], area.X, area.Y, size.X, size.Y).Length != 0;
+        return BackendSettingsBridge.WindowHeights(ResolutionHelper.resolutions.ToArray(), area.X, area.Y, size.X, size.Y);
     }
 
     private static bool ValidNative(string section, string key, Variant value)
@@ -84,7 +86,7 @@ public partial class NextWorkbench
         return key switch
         {
             "FrameRateIndex" => Range(0, 5),
-            "ResolutionHeight" => Range(360, 4320) && FitsDisplay(value.AsInt32()),
+            "ResolutionHeight" => Range(360, 4320) && SupportedWindowHeights().Contains(value.AsInt32()),
             _ => false
         };
     }

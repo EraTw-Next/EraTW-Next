@@ -22,26 +22,41 @@ public partial class NextWorkbench
             b.Switch(0, display, "Fullscreen", "全屏", "可用 F11 随时切换",
                 () => GetWindow().Mode is Window.ModeEnum.Fullscreen or Window.ModeEnum.ExclusiveFullscreen,
                 v => GetWindow().Mode = v ? Window.ModeEnum.Fullscreen : Window.ModeEnum.Windowed, false, BackendTiming.Session);
-            int[] SupportedHeights()
+            var win = GetWindow();
+            int[] SupportedHeights() => win.Mode == Window.ModeEnum.Windowed ? SupportedWindowHeights() : [];
+
+            bool Resize(long? requested, bool persist)
             {
-                ResolutionHelper.RefreshResolutions();
-                var win = GetWindow();
-                var border = DisplayServer.WindowGetSizeWithDecorations() - win.Size;
-                var usable = DisplayServer.ScreenGetUsableRect(win.CurrentScreen).Size - border;
-                return BackendSettingsBridge.WindowHeights(ResolutionHelper.resolutions.ToArray(), usable.X,
-                    usable.Y, win.Size.X, win.Size.Y);
+                var size = win.Size;
+                if (BackendSettingsBridge.WindowTarget(requested, SupportedHeights(), size.X, size.Y)
+                    is not { } target) return false;
+                if (persist)
+                {
+                    SaveField("user://settings.cfg", "Display", "ResolutionHeight", target.Height);
+                    KeepNative("ResolutionHeight", target.Height);
+                }
+                win.Size = new Vector2I(target.Width, target.Height);
+                return true;
+            }
+
+            // The modern entry owns window sizing. An explicit launch size wins
+            // over the saved height, and restoring never rewrites preferences.
+            if (!BackendSettingsBridge.ExplicitWindowSize(OS.GetCmdlineArgs().Concat(OS.GetCmdlineUserArgs())
+                    .Concat(System.Environment.GetCommandLineArgs())))
+            {
+                using var settings = new ConfigFile();
+                if (settings.Load("user://settings.cfg") == Error.Ok)
+                {
+                    var raw = settings.GetValue("Display", "ResolutionHeight", -1);
+                    if (raw.VariantType == Variant.Type.Int) Resize(raw.AsInt64(), false);
+                }
             }
             b.DynamicChoice(0, display, "Resolution", "窗口高度", "窗口模式下按显示器支持的尺寸调整",
                     () => GetWindow().Size.Y, height =>
                     {
-                        int index = ResolutionHelper.resolutions.IndexOf(height);
-                        if (index < 0) throw new IOException();
-                        ResolutionHelper.resolution_index = index;
-                        ResolutionHelper.Apply();
-                        KeepNative("ResolutionHeight", height);
+                        if (!Resize(height, true)) throw new IOException();
                     }, SupportedHeights, () => SupportedHeights().MinBy(n => Math.Abs(720 - n)), n => n + "p",
-                    ready: () => GetWindow().Mode == Window.ModeEnum.Windowed &&
-                        GetWindow().Size.X > GetWindow().Size.Y && SupportedHeights().Length > 0);
+                    ready: () => SupportedHeights().Length > 0);
         }
     }
 
