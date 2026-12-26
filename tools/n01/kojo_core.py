@@ -1652,6 +1652,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             if wait:
                 # E calls ReadAnyKey() with anykey=false: ordinary EnterKey, not WAITANYKEY.
                 emit(4, Interact(i, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
+        elif k == 'w4-binput':
+            from .w4_d_pack import button_node
+            _check(not unit.author and not unit.method and len(sources) == 1, 'invalid W4 button site')
+            emit(4, button_node(op, i, ref(i+1), NodeRef(block, number)))
         elif k in _WAIT:
             intent = waits.get(i)
             _check(intent and intent.timing in range(4), 'missing wait intent')

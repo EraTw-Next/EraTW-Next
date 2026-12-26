@@ -198,7 +198,7 @@ internal static class TimedSites
 
 // The W2 verifier takes an immutable graph. Build only a routed entry's static
 // closure at run time, and hold its pages until the last frame has returned.
-public sealed class PackageSession : IDisposable
+public sealed partial class PackageSession : IDisposable
 {
     private readonly PackageReader reader;
     private readonly Dictionary<uint, BlockLease> held = new();
@@ -470,6 +470,20 @@ public sealed class PackageSession : IDisposable
     internal bool ButtonInputAt(NodeRef cursor, long fallback)
     {
         var source = WaitSource(cursor);
+        return ButtonInputSource(source, fallback);
+    }
+
+    // The isolated four-file reader has no interactive host. Only the host
+    // build supplies the additional W4 daily sites.
+    static partial void MatchDailyButton((string Path, string Digest, uint First, uint Last,
+        uint Occurrence, ulong Start, ulong Stop) source, long fallback, ref bool accepted);
+
+    internal static bool ButtonInputSource((string Path, string Digest, uint First, uint Last,
+        uint Occurrence, ulong Start, ulong Stop) source, long fallback)
+    {
+        bool daily = false;
+        MatchDailyButton(source, fallback, ref daily);
+        if (daily) return true;
         if (source.Path != "ERB/口上・メッセージ関連/個人口上/059 Koakuma [小悪魔]/魅影之花/M_KOJO_K59_2_事件系.ERB" ||
             source.Digest != "ef0eeb7ec3386787ea3a40a5361e9715ba23877bf4e59d73eee9684f3504c157" ||
             source.Occurrence != 1 || source.First != source.Last) return false;

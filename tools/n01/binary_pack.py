@@ -4017,6 +4017,12 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         or op.routes is not None or op.exact_target is not None or op.value is None
                         or type(op.value) is tuple or is_text(op.value)):
                     raise ValueError('CAPABILITY_DENIED: unbound key instruction')
+                if op.kind == 'w4-binput':
+                    from .w4_d_pack import button_bound
+                    if (t.block not in host_bound or t.block in origins or original.method or original.author
+                            or op not in original.ops or op.routes is not None or op.exact_target is not None
+                            or not button_bound(owner_src, op)):
+                        raise ValueError('CAPABILITY_DENIED: unbound W4 button input')
                 if op.kind == 'button-input-int':
                     # IntButton is an Interact, never a generic RESULT write or
                     # an Effect. Only the default may contain a live expression.

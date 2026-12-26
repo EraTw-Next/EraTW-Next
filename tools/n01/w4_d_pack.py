@@ -223,6 +223,18 @@ _BUTTON_FILES = {
     _K59+'日常系.ERB': (33, 1763, 'fb5ceca827c09abd9de0e74e42869a7426805bc5b07d7e3bd7fe2a16f77c314e'),
 }
 
+_BUTTON_SPANS = {
+    _K59 + '日常系.ERB': {(72, 3926, 3941): 0, (458, 26123, 26138): 0, (824, 52266, 52281): 0},
+    _K59 + '事件系.ERB': {(974, 52814, 52832): 1, (1158, 67202, 67223): 1,
+                        (1324, 79918, 79939): 0, (2030, 126914, 126931): 1,
+                        (2595, 170879, 170896): 1, (3030, 208304, 208323): 1, (4075, 284802, 284819): 1},
+}
+
+
+def button_bound(src, op):
+    return (src.path in _BUTTON_FILES and src.digest == _BUTTON_FILES[src.path][2]
+            and op.kind == 'w4-binput' and op.value[0] == _BUTTON_SPANS.get(src.path, {}).get(op.at))
+
 
 @lru_cache(maxsize=2)
 def _button_file(path, data):
@@ -246,6 +258,9 @@ def button_node(op, wait_id, accepted, retry):
     if op.kind!='w4-binput':
         raise ValueError('not an admitted W4 button wait')
     default, values = op.value
+    if (type(default) is not int or default not in values or len(set(values)) != len(values)
+            or any(type(value) is not int or not 0 <= value < 0x40000000 for value in values)):
+        raise ValueError('invalid W4 button values')
     # PRINTL and HPH_PRINT have already rendered the verbatim option captions
     # and effects. These are their hotkeys, not a second play of the dialogue.
     # EDGE_VERIFY: rebind the actual foreground WaitKey on cold load; do not consume history.

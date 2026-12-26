@@ -6256,14 +6256,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif (key == 'BINPUT' and symbols.native and symbols.engine_ordered and symbols.game
               and not author and not aliases and not _index_shadowed(key, symbols)
               and not _index_shadowed('RESULT', symbols)):
-            # SP_INPUT type-checks every supplied integer. Only the first
-            # becomes an IntButton default; trailing operands are not evaluated.
-            fields = _source_arguments(',' + arg) if arg else ()
-            if len(fields) > 4 or not all(fields):
-                raise Invalid('input-arguments')
-            values = tuple(fixed if (fixed := _static_integer(part, symbols)) is not None
-                           else expression(part, symbols) for part in fields)
-            op = Op('button-input-int', values, at)
+            from .w4_d_pack import button_op
+            op = button_op(source_path, raw, at) if not method else None
+            if op is None:
+                # SP_INPUT type-checks every supplied integer. Only the first
+                # becomes an IntButton default; trailing operands are not evaluated.
+                fields = _source_arguments(',' + arg) if arg else ()
+                if len(fields) > 4 or not all(fields):
+                    raise Invalid('input-arguments')
+                values = tuple(fixed if (fixed := _static_integer(part, symbols)) is not None
+                               else expression(part, symbols) for part in fields)
+                op = Op('button-input-int', values, at)
         elif (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases and not method
               and source_path == SAVE_SOURCE and source_name == 'Real_Time_Save' and at.line == 31
               and key == 'INPUT' and arg == '999999,1' and sha256(raw).hexdigest() == SAVE_DIGEST):

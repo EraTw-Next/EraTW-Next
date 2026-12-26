@@ -564,6 +564,8 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
 
     internal bool AtButtonInput => Waiting is { Kind: 3, Timing: 0, NoFocus: false, Options.IsEmpty: true,
         Prompt.IsEmpty: true, DefaultValue.Kind: 1 } wait && routes.Package?.ButtonInputAt(waitingCursor, wait.DefaultValue.Scalar) == true;
+    internal bool AtW4ButtonInput => Waiting is { Kind: 2, Timing: 0, NoFocus: false, Options.IsEmpty: false,
+        Prompt.IsEmpty: true, DefaultValue.Kind: 1 } wait && routes.Package?.ButtonInputAt(waitingCursor, wait.DefaultValue.Scalar) == true;
     internal bool AtMobChoice => Depth == 2 && AtSystemWait &&
         routes.Package!.WaitSource(waitingCursor) is ("ERB/COMMON.ERB", RestoreSite.CommonHash, 84, 84, 1, 2641, 2646);
     internal bool AtSlotChoice => Depth == 2 && AtSystemWait &&

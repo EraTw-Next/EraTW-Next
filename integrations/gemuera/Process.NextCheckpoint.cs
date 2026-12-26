@@ -884,6 +884,12 @@ internal sealed partial class Process
         switch (wait.Kind)
         {
             case 2: // Native buttons carry the option identity, not the authored value.
+                if (NextKojo!.AtW4ButtonInput)
+                {
+                    if (W4AbcdFacade.ButtonOption(wait, text) is not { } selected) return true;
+                    option = selected;
+                    break;
+                }
                 if (!uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out option) ||
                     option == 0 || !wait.Options.Any(choice => choice.Id == option))
                 {

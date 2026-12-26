@@ -148,6 +148,63 @@ internal static class Program
         }
     }
 
+    private static void ButtonSources()
+    {
+        const string root = "ERB/口上・メッセージ関連/個人口上/059 Koakuma [小悪魔]/魅影之花/M_KOJO_K59_2_";
+        const string daily = "fb5ceca827c09abd9de0e74e42869a7426805bc5b07d7e3bd7fe2a16f77c314e";
+        const string events = "ef0eeb7ec3386787ea3a40a5361e9715ba23877bf4e59d73eee9684f3504c157";
+        (uint Line, ulong Start, ulong Stop, long Default)[] pins = [
+            (72, 3926, 3941, 0), (458, 26123, 26138, 0), (824, 52266, 52281, 0),
+            (974, 52814, 52832, 1), (1158, 67202, 67223, 1), (1324, 79918, 79939, 0),
+            (2030, 126914, 126931, 1), (2595, 170879, 170896, 1), (3030, 208304, 208323, 1),
+            (4075, 284802, 284819, 1)];
+        foreach (var (line, start, stop, fallback) in pins)
+        {
+            var path = root + (line <= 824 ? "日常系.ERB" : "事件系.ERB");
+            var digest = line <= 824 ? daily : events;
+            var source = (path, digest, line, line, 1u, start, stop);
+            Assert(PackageSession.ButtonInputSource(source, fallback) &&
+                !PackageSession.ButtonInputSource(source, 1 - fallback) &&
+                !PackageSession.ButtonInputSource((path, digest, line, line, 2u, start, stop), fallback) &&
+                !PackageSession.ButtonInputSource((path, digest, line, line, 1u, start, stop + 1), fallback) &&
+                !PackageSession.ButtonInputSource((path, digest + "0", line, line, 1u, start, stop), fallback),
+                $"K59 source {line}");
+        }
+    }
+
+    private static void RunButtonPackage(string abi, string path)
+    {
+        using var reader = PackageReader.Import(path, abi, CompatDispatch.Authorize);
+        using var session = reader.OpenSession();
+        var program = session.Enter(session.Title, out var entry);
+        var host = new TestHost();
+        host.Service = (id, args, _) => session.Name(session.Grants[(int)id - 1]) == "RESULT" &&
+            args is [{ Kind: 1, Scalar: 0 }] && host.Accepted.Count == 1 ? new(0, host.Accepted[0].Value, "OK")
+                : throw new InvalidOperationException("unexpected button service");
+        var vm = new Execution(program, host, host);
+        var first = vm.Advance(1, entry);
+        var wait = vm.Waiting!;
+        const uint zero = W4DPackAdapter.FirstId;
+        Assert(first.State == 1 && wait is { Kind: 2, Timing: 0, Options.Length: 2 } &&
+               W4AbcdFacade.ButtonOption(wait, "") == zero && W4AbcdFacade.ButtonOption(wait, "0") == zero &&
+               W4AbcdFacade.ButtonOption(wait, "1") == zero + 1 &&
+               W4AbcdFacade.ButtonOption(wait, (zero + 1).ToString()) == zero + 1 &&
+               W4AbcdFacade.ButtonOption(wait, "-1") == null && W4AbcdFacade.ButtonOption(wait, "2") == null &&
+               W4AbcdFacade.ButtonOption(wait with { Timing = 1 }, "0") == null &&
+               W4AbcdFacade.ButtonOption(wait with { Kind = 3 }, "0") == null &&
+               W4AbcdFacade.ButtonOption(wait with { Options = [new(zero, Value.I64(1), [])] }, "0") == null,
+               "K59 option and business value");
+        int displayed = host.Output.Count;
+        var retry = vm.Resume(new(wait.Key, 0, Value.String("unknown"), 1));
+        Assert(retry.State == 1 && retry.Cursor == first.Cursor && retry.Key != first.Key &&
+               displayed > 0 && host.Output.Count == displayed && host.Accepted.Count == 0 &&
+               vm.Resume(new(first.Key, zero, default, 1)).Code == "INPUT_STALE" &&
+               vm.Resume(new(retry.Key, zero + 2, default, 1)).Code == "INPUT_STALE", "K59 retry");
+        var done = vm.Resume(new(retry.Key, zero, default, 1));
+        Assert(done.State == 2 && done.Result == Value.I64(11) && host.Accepted.Single().Value == Value.I64(0),
+               $"K59 zero option lost: {done}");
+    }
+
     private static void FrameJoin()
     {
         const string name = "frame.d.i.join";
@@ -613,6 +670,11 @@ internal static class Program
                     e.Message.Contains("QOL sort source", StringComparison.Ordinal)) { return 0; }
                 throw new InvalidOperationException("unauthenticated source entered the native graph");
             }
+            if (args is ["--w4-button", var buttonAbi, var buttonFile])
+            {
+                RunButtonPackage(buttonAbi, buttonFile);
+                return 0;
+            }
             if (args is ["--frame-output", ..] && args.Length >= 3 && args.Length % 2 == 1)
             {
                 for (int i = 1; i < args.Length; i += 2)
@@ -688,6 +750,7 @@ internal static class Program
             Assert(args.Length == 0, "Unknown arguments");
             Operators();
             PatternOrigins();
+            ButtonSources();
             FrameJoin();
             QolSort();
             DepthLimit();
