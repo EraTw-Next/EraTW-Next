@@ -17,6 +17,7 @@ public partial class NextWorkbench
         internal Button FixtureHistory => _historyKey;
         internal Button FixtureAppearance => _settingsKey;
         internal Panel FixtureSettings => _quickSettings;
+        internal string FixtureTheme => BetaThemes[_themeIndex].Id;
         internal Button FixtureSend => _sendAnswer;
         internal LineEdit FixtureInput => _answer;
         internal Label FixtureHeading => _confirmTitle;
@@ -83,7 +84,8 @@ public partial class NextWorkbench
                     AssertNative(ReadDefaultAppearance(path) == expected, "Explicit preference did not round-trip.");
                     break;
                 case "read":
-                    AssertNative(_savedAppearance == expected, "Restart did not decode the saved preference.");
+                    AssertNative(_savedAppearance == expected && view.FixtureTheme == "scarlet_mansion",
+                        "A fresh process did not recover the selected scroll theme and saved preference.");
                     break;
                 case "legacy":
                     AssertNative(_savedAppearance == new AppearancePreference(BlueHour, null, BodyTypeface.Sans),
@@ -119,7 +121,8 @@ public partial class NextWorkbench
         await WaitForLayout();
         var pane = view.FixtureSettings;
         AssertNative(pane.IsVisibleInTree() && GetViewportRect().Grow(1).Encloses(pane.GetGlobalRect()),
-            $"Scroll settings did not open within the short window: pane={pane.GetGlobalRect()} visible={pane.IsVisibleInTree()} focus={FocusOwner?.GetPath()} ready={ScrollReady()} top={_overlays.Top}.");
+            $"Scroll settings did not open within the short window: pane={pane.GetGlobalRect()} " +
+            $"visible={pane.IsVisibleInTree()} focus={FocusOwner?.GetPath()} ready={ScrollReady()} top={_overlays.Top}.");
         var keys = pane.GetChildren().OfType<Button>().Where(b => b.IsVisibleInTree() && !b.Disabled).ToArray();
         var initial = GetWindow().GuiGetFocusOwner();
         TapShortcut(Key.Tab);
@@ -142,13 +145,26 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(view.DrawerPaper != before && view.BetaThemeName == alternate.Text, "Theme did not reach the scroll.");
         PhysicalClick(theme);
-        PhysicalClick(plus);
+        bool increase = size < 42;
+        PhysicalClick(increase ? plus : minus);
         await WaitForLayout();
-        AssertNative(view.DrawerSize == size + 1 && view.Passage.GetThemeFontSize("normal_font_size") == size + 1,
+        int requested = size + (increase ? 1 : -1);
+        AssertNative(view.DrawerSize == requested && view.Passage.GetThemeFontSize("normal_font_size") == requested,
             "Quick type change missed the actual passage.");
-        PhysicalClick(minus);
+        PhysicalClick(increase ? minus : plus);
         await WaitForLayout();
         AssertNative(view.DrawerPaper == before && view.DrawerSize == size, "Quick reading preferences did not restore.");
+        if (mode == "write")
+        {
+            PhysicalClick(keys.Single(k => k.Name == "scarlet_mansion"));
+            await WaitForLayout();
+            using var settings = new ConfigFile();
+            AssertNative(view.FixtureTheme == "scarlet_mansion" &&
+                settings.Load(PlayerSettingPath("next-scroll.cfg")) == Error.Ok &&
+                settings.GetValue("appearance", "theme", "").AsString() == view.FixtureTheme &&
+                settings.GetValue("appearance", "size", 0).AsInt32() == size,
+                "The clicked scroll theme was not written for the next process.");
+        }
         TapShortcut(Key.Escape);
         await WaitForLayout();
         AssertNative(!pane.IsVisibleInTree() && ScrollReady(), "Escape failed to return the scroll.");
@@ -191,6 +207,11 @@ public partial class NextWorkbench
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
         AssertPendingScroll(text);
         AssertNative(input.Editable && input.Text == "灯下等候" && ScrollReady(), "History discarded a live draft.");
+        input.GrabFocus();
+        PushEnter();
+        await WaitForLayout();
+        AssertPendingScroll(text);
+        AssertNative(input.Text == "灯下等候", "Editor Enter bypassed the explicit submit action.");
         send.GrabFocus();
         PushEnter();
         var ended = await WaitFor(f => f.SessionId == text.SessionId && f.RequestId != text.RequestId &&
@@ -198,7 +219,7 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(ended);
         await WaitForLayout();
         AssertNative(ScrollAnswerButtons(ended).Length == 16 && input.Text.Length == 0 &&
-            ended.Receipt is { Outcome: "handled" } && ended.Receipt.RequestId == text.RequestId,
+            ended.Receipt is { Outcome: "handled", Value: "灯下等候" } && ended.Receipt.RequestId == text.RequestId,
             "New number prompt kept a stale draft or text was not consumed.");
         GD.Print("ERATW_INPUT_DRAFT:PASS freshPromptEmpty=true sameWaitDraft=true");
         GD.Print("ERATW_INPUT_CONTEXT:PASS continue=true text=true number=true sameVM=true");

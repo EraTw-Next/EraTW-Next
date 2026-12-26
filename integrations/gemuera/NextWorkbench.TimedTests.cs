@@ -30,15 +30,15 @@ public partial class NextWorkbench
             !System.Text.Json.JsonSerializer.Serialize(visible).Contains(nameof(NativeFrame.AuthorShowsTimer),
                 StringComparison.Ordinal), "Author visibility leaked into the native API frame.");
         AssertNative(visible.SessionId == frame.SessionId && visible.RequestId == NextBridge.Latest?.RequestId &&
-            NextBridge.Latest?.Receipt == visible.Receipt && !cue!.HasFocus(),
+            NextBridge.Latest?.Receipt == visible.Receipt && !cue.HasFocus(),
             "Timed indicator focused itself or changed the native request.");
         ToggleSettings();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(DrawerOpen && !cue!.IsVisibleInTree() && !ScrollReady(), "Cue duplicated the settings drawer.");
+        AssertNative(DrawerOpen && !cue.IsVisibleInTree() && !ScrollReady(), "Cue duplicated the settings drawer.");
         ToggleSettings();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(cue!.IsVisibleInTree() && NextBridge.Latest?.RequestId == visible.RequestId,
+        AssertNative(cue.IsVisibleInTree() && NextBridge.Latest?.RequestId == visible.RequestId,
             "Returning to reading lost the cue or restarted the timer request.");
         AssertPendingScroll(visible);
         input.Text = "181";

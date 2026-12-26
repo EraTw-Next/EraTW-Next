@@ -115,7 +115,8 @@ public partial class NextWorkbench
             .Select(b => b.GetMeta("native_index").AsInt32()).ToArray();
         int capacity = Visible().Length;
         AssertNative(capacity > 0 && capacity < keys.Length && port.ClipContents &&
-            view.FixtureBody.IsVisibleInTree() && view.Passage.IsVisibleInTree(), $"Compact answer layout missing: capacity={capacity} clip={port.ClipContents} input={view.FixtureInput.IsVisibleInTree()} passage={view.Passage.IsVisibleInTree()} body={view.FixtureBody.IsVisibleInTree()} port={port.GetGlobalRect()} key={keys[0].GetGlobalRect()}.");
+            view.FixtureBody.IsVisibleInTree() && view.Passage.IsVisibleInTree(),
+            $"Compact answer layout missing: capacity={capacity} port={port.GetGlobalRect()} key={keys[0].GetGlobalRect()}.");
         OnScreen(view.FixtureInput, view.FixtureSend, view.Passage, heading, previous, next, view.FixtureBody);
         void Verify(int offset)
         {
@@ -205,17 +206,26 @@ public partial class NextWorkbench
             await ResizeReadingFixtureAsync(size);
             AssertScrollFit(size);
             AssertNative(route.HasFocus() && route.IsVisibleInTree() && GetViewportRect().Grow(1).Encloses(route.GetGlobalRect()) &&
-                NextBridge.Latest?.DecisionId == original.DecisionId, $"Window change lost the live semantic choice: size={size} route={route.GetGlobalRect()} focus={FocusOwner?.GetPath()} visible={route.IsVisibleInTree()} overlay={_overlays.Top} decision={NextBridge.Latest?.DecisionId == original.DecisionId}.");
+                NextBridge.Latest?.DecisionId == original.DecisionId,
+                $"Window change lost the live semantic choice: size={size} route={route.GetGlobalRect()} " +
+                $"focus={FocusOwner?.GetPath()} visible={route.IsVisibleInTree()} overlay={_overlays.Top}.");
         }
         SendShortcut(Key.Enter, true);
         await ToSignal(GetTree().CreateTimer(.4), SceneTreeTimer.SignalName.Timeout);
-        var redisplay = await WaitFor(f => f.RequestId != original.RequestId && f.FunctionName == "NEXT_REFRESH_MENU");
-        AssertNative(redisplay.DecisionId == original.DecisionId &&
+        // Release once, at the start of a *new* timed request. A clock delay
+        // alone may expire in the last millisecond of the previous 80 ms wait.
+        var last = NextBridge.Latest!;
+        var redisplay = await WaitFor(f => f.RequestId != last.RequestId && f.FunctionName == "NEXT_REFRESH_MENU" &&
+            NextBridge.RemainingMs(f) >= 40);
+        AssertNative(route.HasFocus() && _overlays.Top == UiLayer.Search &&
+            redisplay.DecisionId == original.DecisionId && CurrentCommandWait() == KeyOf(redisplay) &&
             !NextBridge.Submit(original.SessionId, original.RequestId, original.Revision, "81"),
             "A raw wait survived redisplay or a semantic decision changed.");
         SendShortcut(Key.Enter, false);
+        AssertNative(!_tools.Visible && _submittedRevision == redisplay.Revision,
+            $"Releasing the held command missed the new wait: expected={redisplay.Revision} submitted={_submittedRevision}.");
         var result = await WaitFor(f => f.FunctionName == "NEXT_MENU" && Transcript(f).Contains("NEXT_REFRESH_DONE"));
-        AssertNative(result.Receipt is { Outcome: "handled", Value: "81" } receipt && receipt.RequestId != original.RequestId &&
+        AssertNative(result.Receipt is { Outcome: "handled", Value: "81" } receipt && receipt.RequestId == redisplay.RequestId && receipt.Revision == redisplay.Revision &&
             !NextBridge.Choose(original.DecisionId!, "81"), "Fresh semantic dispatch reused a raw or consumed input.");
         await WaitForPresentationAsync(result);
         await WaitForLayout();
