@@ -1,8 +1,6 @@
 import csv
 from dataclasses import replace
 from hashlib import sha256
-import os
-from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -15,11 +13,10 @@ from tools.n01.kojo_slots import AUNN_COM
 from tools.n01.scan_routes import _W3_PARAMETER_ROOT_IDS
 from tools.n01.symbols import Symbols
 from tools.n01.terms import BUILTINS, Call, Literal, Parameter, Slot
-from tools.n01.trace_sources import TABLES
+from tools.n01.trace_sources import TABLES, output_root, source_root
 
-studio = Path(__file__).resolve().parents[2]
-root = Path(os.getenv('PA_SOURCE', studio/'ERATW-NEXT/eraTW4.981-261127-SHISHASOSEI-ref'))
-out = Path(os.getenv('PA_OUT', studio/'ERATW-NEXT-work/phase-a'))
+root = source_root()
+out = output_root()
 scope = Symbols(native=True, builtins=BUILTINS, engine_ordered=True, headers_known=True,
                 methods=frozenset(), text_methods=frozenset(), macro_names=set())
 public = ('public', 0xffffffff)

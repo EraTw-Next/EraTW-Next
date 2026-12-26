@@ -1,5 +1,4 @@
 """Wave64 witnesses; PA_SOURCE is read-only. No build or full-package fixture."""
-import os
 import re
 import sys
 from pathlib import Path
@@ -7,6 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.n01.trace_sources import source_root
 from tools.n01 import w3_batch_caps_funcs as batch
 from tools.n01 import w3_s16_gfx_expr as gfx
 from tools.n01.binary_pack import _native_descriptors
@@ -15,7 +15,7 @@ from tools.n01.kojo_core import CoreLoweringError, lower_unit
 from tools.n01.symbols import Symbols
 from tools.n01.terms import Builtin, Expr, Format, SharedTextSlot, Slot
 
-SOURCE = Path(os.getenv('PA_SOURCE', 'D:/AI_studio/ERATW-NEXT/eraTW4.981-261127-SHISHASOSEI-ref'))
+SOURCE = source_root()
 
 @pytest.fixture
 def original():

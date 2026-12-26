@@ -3,21 +3,21 @@ import json
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
-import os
 import sys
 import re
 from types import SimpleNamespace as NS
 
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.n01.trace_sources import output_root, source_root
 from tools.n01 import terms as t
 from tools.n01.compiler import Op, Span, Unit
 from tools.n01.kojo_core import CoreLoweringError, lower_unit
 from tools.n01.symbols import Symbols
 from tools.n01.w3_batch_caps_funcs import CSV_HASH, SQL, SYNTAX, link_batch
 
-ROOT = Path(os.environ.get('PA_SOURCE', 'D:/AI_studio/ERATW-NEXT/eraTW4.981-261127-SHISHASOSEI-ref'))
-REPORT = Path(os.environ.get('PA_OUT', 'D:/AI_studio/ERATW-NEXT-work/phase-a'))/'W3/wave52-fresh/native.etw.report.json'
+ROOT = source_root()
+REPORT = output_root() / 'W3/wave52-fresh/native.etw.report.json'
 
 
 def bind(value, *, name='test', path='ERB/test.ERB', row=1, digest='', op='store', author=False, private=()):

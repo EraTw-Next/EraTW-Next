@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tests.n01_proof import declared_line
+from tools.n01.trace_sources import source_root
 from tools.n01.batch import Profile, Session
 from tools.n01.pack import _pack
 
@@ -964,7 +965,7 @@ class Stage7Wave1Tests(unittest.TestCase):
         from tools.n01.compiler import TR_INIT_PATH, lower
         from tools.n01.symbols import BUILTINS, Symbols
 
-        raw = (Path('eraTW4.981-261127-SHISHASOSEI-ref') / TR_INIT_PATH).read_bytes()
+        raw = (source_root() / TR_INIT_PATH).read_bytes()
         symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
         unit, = lower(raw, author=False, aliases={}, symbols=symbols, source_path=TR_INIT_PATH)
         self.assertFalse(unit.issues, unit.issues)
@@ -2380,7 +2381,7 @@ class Stage12Wave1Tests(unittest.TestCase):
         from tools.n01.compiler import lower
         from tools.n01.symbols import BUILTINS, Symbols
 
-        root = Path('eraTW4.981-261127-SHISHASOSEI-ref')
+        root = source_root()
         path = 'ERB/魔改内容/qol/qol_wood.ERB'
         symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
         for header in ('ERB/魔改内容/qol/qol_db.ERH', 'ERB/コマンド関連/COMF/外出系/FISH.ERH'):
@@ -2449,7 +2450,7 @@ class Stage12Wave2Tests(unittest.TestCase):
         from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
         from tools.n01.terms import _GAME_SCALARS
 
-        root = Path('eraTW4.981-261127-SHISHASOSEI-ref')
+        root = source_root()
         path = 'ERB/魔改内容/qol/' + stem + '.ERB'
         symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
                           methods=(name, 'get_mapid'), builtins=BUILTINS | GAME_QUERIES | _GAME_SCALARS.keys())
@@ -3684,7 +3685,7 @@ class Stage15Wave2Tests(unittest.TestCase):
 
 
 class Stage15Wave3Tests(unittest.TestCase):
-    root = Path('eraTW4.981-261127-SHISHASOSEI-ref')
+    root = source_root()
     units = Stage14Wave1Tests.units
     defaults = Stage4Wave1Tests.defaults
 
@@ -3807,10 +3808,9 @@ class Stage15Wave3Tests(unittest.TestCase):
 class Stage17SharpTests(unittest.TestCase):
     def test_original_release_has_exactly_two_operand_free_sites(self):
         from hashlib import sha256
-        from os import environ
         from tools.n01 import batch as b
         from tools.n01.compiler import SHARP_SOURCE, SHARP_DIGEST, Op, Span, lower
-        root = Path(environ.get('PA_SOURCE', 'eraTW4.981-261127-SHISHASOSEI-ref'))
+        root = source_root()
         profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
         snapshot = {}
         for path in b.game_inputs(root):
@@ -3859,10 +3859,9 @@ class Stage17Ruling(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from hashlib import sha256
-        from os import environ
         from tools.n01 import batch as b
         from tools.n01.compiler import K49_SOURCE, lower
-        root = Path(environ.get('PA_SOURCE', 'eraTW4.981-261127-SHISHASOSEI-ref'))
+        root = source_root()
         graph = 'ERB/魔改内容/qol/qol_graph_init.ERB'
         # Statement 7 resolves this real #FUNCTION at parse time; no body link here.
         method = 'ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/さとり/M_KOJO_K49_コマンド自動喘ぎ.ERB'

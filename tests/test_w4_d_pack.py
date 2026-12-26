@@ -1,5 +1,4 @@
 """Package D behavior at original 4.981 source and native service boundaries."""
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,12 +12,12 @@ from tools.n01.kojo_core import NodeRef
 from tools.n01.kojo_relink import Original, Relinks
 from tools.n01.symbols import Symbols
 from tools.n01.terms import BUILTINS, Builtin, Expr, Literal, Slot
-from tools.n01.trace_sources import TABLES
+from tools.n01.trace_sources import TABLES, source_root
 
 
 @pytest.fixture(scope='module')
 def cohort():
-    root = Path(os.environ.get('PA_SOURCE', 'D:/AI_studio/ERATW-NEXT/eraTW4.981-261127-SHISHASOSEI-ref'))
+    root = source_root()
     if not root.is_dir():
         pytest.skip('4.981 PA_SOURCE is not mounted')
     rows = frozen_table('04-events-123.csv',*TABLES['04-events-123.csv'])

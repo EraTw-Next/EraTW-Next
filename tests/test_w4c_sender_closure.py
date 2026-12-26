@@ -1,13 +1,12 @@
 """These are slices of the local 4.981 original. No synthetic sign-off when it is absent."""
 from dataclasses import replace
 from hashlib import sha256
-import os
-from pathlib import Path
 import re
 from types import SimpleNamespace
 
 import pytest
 
+from tools.n01.trace_sources import source_root
 from tools.n01 import terms as t, w4c_sender_closure as c
 from tools.n01.batch import Source
 from tools.n01.binary_pack import _native_descriptors, _private_terms
@@ -17,12 +16,9 @@ from tools.n01.symbols import Definition, Shared, Symbols
 
 @pytest.fixture(scope='module')
 def root():
-    paths = ([Path(os.environ['PA_SOURCE'])] if os.environ.get('PA_SOURCE') else []) + [
-        Path(__file__).resolve().parents[2] / 'ERATW-NEXT' / 'eraTW4.981-261127-SHISHASOSEI-ref',
-        Path(__file__).resolve().parents[1] / 'eraTW4.981-261127-SHISHASOSEI-ref']
-    for p in paths:
-        if (p / c.MISC[0]).is_file():
-            return p
+    p = source_root()
+    if (p / c.MISC[0]).is_file():
+        return p
     pytest.skip('PA_SOURCE: licensed 4.981 original unavailable')
 
 

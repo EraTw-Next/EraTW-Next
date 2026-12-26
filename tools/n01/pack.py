@@ -389,7 +389,8 @@ def _full_gate(root):
     import csv
     import io
     from .binary_pack import frozen_table
-    evidence = Path(os.environ.get('PA_OUT', 'D:/AI_studio/ERATW-NEXT-work/phase-a')) / 'W1'
+    from .trace_sources import output_root
+    evidence = output_root() / 'W1'
     with (evidence / 'sources.csv').open(encoding='utf-8-sig', newline='') as f:
         rows = list(csv.DictReader(f))
     with (evidence / 'missing.csv').open(encoding='utf-8-sig', newline='') as f:

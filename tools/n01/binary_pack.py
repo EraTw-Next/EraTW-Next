@@ -5,7 +5,6 @@ import csv
 from functools import lru_cache
 from hashlib import sha256
 import io
-import os
 from pathlib import Path
 from struct import Struct, pack, pack_into
 import zlib
@@ -2606,7 +2605,8 @@ TYPES = ('Void', 'I64', 'Text', 'Bool')
 
 
 def frozen_table(name, count, digest):
-    path = Path(os.environ.get('INPUT_ROOT', 'D:/AI_studio/ERATW-NEXT-inputs/phase-a')) / name
+    from .trace_sources import input_root
+    path = input_root() / name
     raw = path.read_bytes()
     if sha256(raw).hexdigest() != digest:
         raise ValueError(f'PACK_DIGEST: frozen table drift: {path}')
@@ -2616,8 +2616,9 @@ def frozen_table(name, count, digest):
     return rows
 
 
-@lru_cache(maxsize=1)
 def routing_table():
+    # Recheck D1 on each import. A previous workspace's grant table must
+    # never authorize bytes from a changed or unmounted INPUT_ROOT.
     rows = frozen_table('02-routing-354.csv', 354,
                         '6f8104ec36602d9468ff9f9cac6bee4320604f2e176fde9ac24840831810ecd8')
     result = {'op': {}, 'type': {}, 'builtin': {}}

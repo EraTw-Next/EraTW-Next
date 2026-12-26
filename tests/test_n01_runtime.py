@@ -99,8 +99,9 @@ def test_core_execution():
     from tools.n01.kojo_core import Binding, I64
     from tools.n01.symbols import Symbols
 
+    from tools.n01.trace_sources import source_root
     root = Path(__file__).resolve().parents[1]
-    original = (root / 'eraTW4.981-261127-SHISHASOSEI-ref/ERB/口上・メッセージ関連/個人口上'
+    original = (source_root() / 'ERB/口上・メッセージ関連/個人口上'
                 / '038 Koishi [こいし]/古明地恋_试制口上v0.053/自作/M_KOJO_K38_514_关系判定.ERB')
     # Fixture vocabulary, not a second expression parser. Let normal CSV resolution
     # replace all named axes before translating the bound column IDs for the probe.

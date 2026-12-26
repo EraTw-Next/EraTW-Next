@@ -1,17 +1,17 @@
-import os
 import sys
 from functools import lru_cache
 from pathlib import Path
 
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.n01.trace_sources import source_root
 from tools.n01 import binary_pack as bp, terms as t
 from tools.n01.compiler import Op, Span, Unit
 from tools.n01.kojo_core import CoreLoweringError, Interact, lower_unit, lower_expr
 from tools.n01.symbols import Symbols, Shared
 from tools.n01.w3_boot22_io_gfx import METHODS, SOURCES, SPRITES, descriptors, statement
 
-ROOT = Path(os.environ.get('PA_SOURCE', r'D:\AI_studio\ERATW-NEXT\eraTW4.981-261127-SHISHASOSEI-ref'))
+ROOT = source_root()
 
 @lru_cache(None)
 def source(tail):

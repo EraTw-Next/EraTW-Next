@@ -168,8 +168,9 @@ def test_map_and_timeout():
     from tools.n01.kojo_core import Binding, I64, TEXT, lower_ops
     from tools.n01.wait_intent import identify_waits
 
+    from tools.n01.trace_sources import source_root
     root = Path(__file__).resolve().parents[1]
-    erb = root / 'eraTW4.981-261127-SHISHASOSEI-ref/ERB'
+    erb = source_root() / 'ERB'
     maps = list(_map_sites(erb))
     battle = (erb / 'BATTLE.ERB').read_text(encoding='utf-8-sig').splitlines()
     source = '\n'.join(['@SYSTEM_TITLE', 'CALL ASK_BATTLE(10)', 'RETURN', battle[220], battle[222], *battle[243:256]])

@@ -21,10 +21,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-INPUT_DEFAULT = Path('D:/AI_studio/ERATW-NEXT-inputs/phase-a')
-SOURCE_DEFAULT = Path(__file__).resolve().parents[2] / 'eraTW4.981-261127-SHISHASOSEI-ref'
-OUT_DEFAULT = Path('D:/AI_studio/ERATW-NEXT-work/phase-a/W1')
-BASELINE_DEFAULT = Path(__file__).resolve().parents[2] / '.local/kojo-4981-delta/bulk/rev23'
+REPOSITORY = Path(__file__).resolve().parents[2]
+INPUT_DEFAULT = REPOSITORY.parent / 'ERATW-NEXT-inputs/phase-a'
+SOURCE_DEFAULT = REPOSITORY / 'eraTW4.981-261127-SHISHASOSEI-ref'
+OUT_DEFAULT = REPOSITORY.parent / 'ERATW-NEXT-work/phase-a/W1'
+BASELINE_DEFAULT = REPOSITORY / '.local/kojo-4981-delta/bulk/rev23'
+
+
+def source_root() -> Path:
+    return Path(os.environ.get('PA_SOURCE') or SOURCE_DEFAULT)
+
+
+def input_root() -> Path:
+    return Path(os.environ.get('INPUT_ROOT') or INPUT_DEFAULT)
+
+
+def output_root() -> Path:
+    return Path(os.environ.get('PA_OUT') or OUT_DEFAULT.parent)
+
 
 TABLES = {
     '02-routing-354.csv': (354, '6f8104ec36602d9468ff9f9cac6bee4320604f2e176fde9ac24840831810ecd8'),
@@ -769,9 +783,9 @@ def scan(args):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--inputs', type=Path, default=Path(os.environ.get('INPUT_ROOT', INPUT_DEFAULT)))
-    parser.add_argument('--source', type=Path, default=Path(os.environ.get('PA_SOURCE', SOURCE_DEFAULT)))
-    parser.add_argument('--out', type=Path, default=Path(os.environ.get('PA_OUT', OUT_DEFAULT.parent)) / 'W1')
+    parser.add_argument('--inputs', type=Path, default=input_root())
+    parser.add_argument('--source', type=Path, default=source_root())
+    parser.add_argument('--out', type=Path, default=output_root() / 'W1')
     parser.add_argument('--baseline', type=Path, default=BASELINE_DEFAULT)
     args = parser.parse_args()
     try:

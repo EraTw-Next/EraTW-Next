@@ -297,10 +297,8 @@ import pytest
 @pytest.fixture(scope='module')
 def w4_booklinks():
     from tools.n01.kojo_relink import plan
-    studio = Path(__file__).resolve().parents[2]
-    out = Path(os.getenv('PA_OUT', studio / 'ERATW-NEXT-work/phase-a'))
-    src = Path(os.getenv('PA_SOURCE', studio / 'ERATW-NEXT/eraTW4.981-261127-SHISHASOSEI-ref'))
-    inputs = Path(os.getenv('INPUT_ROOT', studio / 'ERATW-NEXT-inputs/phase-a'))
+    from tools.n01.trace_sources import input_root, output_root, source_root
+    out, src, inputs = output_root(), source_root(), input_root()
     if not ((out / 'W1/sources.csv').is_file() and (inputs/'04-events-123.csv').is_file() and src.is_dir()):
         pytest.skip('local frozen W1 / D6 / 4.981 not mounted')
     def rows(path):

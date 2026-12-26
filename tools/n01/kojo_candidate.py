@@ -1811,9 +1811,10 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     problems = defaultdict(dict)
     # The original ERB keeps the diagnostic and the ordered IF chain. This
     # exemption belongs to full inventory only, never to editor validation.
+    from .trace_sources import source_root
     historical = set()
     if (build is not None and profile.baseline == 'phase-a-game-4981' and
-            Path(root).resolve() == Path(__file__).resolve().parents[2] / 'eraTW4.981-261127-SHISHASOSEI-ref'):
+            Path(root).resolve() == source_root().resolve()):
         historical = {s.path for s in manifest if s.kind == 'erb' and s.path.startswith('ERB/')
                       and s.path.lower().endswith('.erb')}
     for d in diagnostics:

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 
+from tools.n01.trace_sources import source_root
 from tools.n01 import launch
 from tools.run_player import ROOT, host_command
 
@@ -20,7 +21,7 @@ def test_native_permit_source_bytes():
     """Original byte offsets and digests are a separate input-dependent check."""
     from tools.n01.binary_pack import native_policy
 
-    original = Path(os.environ.get('PA_SOURCE', ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'))
+    original = source_root()
     _, sites = native_policy(_NATIVE_SITES)
     assert len(sites) == len(_NATIVE_SITES)
     for site in sites:
