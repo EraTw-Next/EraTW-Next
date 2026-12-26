@@ -203,3 +203,37 @@ def test_results_copy_requires_fixed_typed_owners():
             lower_op(Op('copy-array', CopyArray(src, dst), AT), sym, private)
     for src, dst in (('RESULTS', 'SAVESTR'), ('SAVESTR', 'RESULTS'), ('RESULTS', 'RESULTS')):
         assert not lower_op(Op('copy-array', CopyArray(src, dst), AT), sym)[0]
+
+
+@pytest.mark.parametrize('read_score', [True, False])
+@pytest.mark.parametrize('owner,size', [('LOCAL', 2), ('SHEET', 8), ('SHEET', 5)])
+def test_score_copy_stops_at_the_smaller_declared_extent(read_score, owner, size):
+    from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes, encode_programs
+    from tools.n01.binary_verify import verify_package
+    from tools.n01.compiler import lower
+
+    name, wire = 'nTempScoreInfo', 'erh.nTempScoreInfo'
+    src, dst = (name, owner) if read_score else (owner, name)
+    decl = f'#LOCALSIZE {size}' if owner == 'LOCAL' else f'#DIM DYNAMIC {owner}, {size}'
+    path = 'ERB/Scores.ERB'
+    raw = f'@SYSTEM_TITLE\n{decl}\nARRAYCOPY "{src}", "{dst}"\nRETURN 0\n'.encode()
+    sym = syms(name)
+    u, = lower(raw, author=False, aliases={}, symbols=sym, source_path=path)
+    assert not u.issues
+    defaults = _SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {})
+    f = _frame_unit(u, defaults=defaults, symbols=sym, checked_erh=lambda w: w == wire)
+    stores = [o.value for o in f.ops if o.kind == 'store']
+    assert len(stores) == min(size, 5)
+    for i, store in enumerate(stores):
+        bank = Slot('frame.s.i', (1, size, i)) if owner == 'LOCAL' else Slot('frame.d.i', (3, size, i))
+        score = Slot(wire, (i,))
+        assert store == (Store(bank, score) if read_score else Store(score, bank))
+    grants = read_requirements([(1, f)])
+    assert ('write.' + wire in {b.name for b in grants}) == (not read_score)
+    p = lower_unit(f, bindings=grants)
+    origins = {p.block: {at: [(path, sha256(raw).hexdigest(), at)] for n in p.nodes for at in n.sources}}
+    verify_package(encode_programs([p], origins, grants=grants), native=True, tables=())
+    for invalid, proof in [(sym, False), (replace(sym, macro_names={name.upper()}), True),
+                           (replace(sym, shared={name: replace(sym.shared[name], size=6)}), True)]:
+        with pytest.raises(ValueError, match='score buffer owner'):
+            _frame_unit(u, defaults=defaults, symbols=invalid, checked_erh=lambda w: proof)

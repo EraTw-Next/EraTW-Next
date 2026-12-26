@@ -235,6 +235,30 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         put(right, a)
         return True
     if isinstance(v, CopyArray):
+        if 'nTempScoreInfo' in v and any(private(n) or n == 'LOCAL' for n in v):
+            # TR_VARS.ERH:3 is the only score buffer. A scalar grant on some
+            # other ERH bank is not evidence that it can receive a vector.
+            name, wire = 'nTempScoreInfo', 'erh.nTempScoreInfo'
+            read_score = v.source == name
+            local = v.dest if read_score else v.source
+            declared = sym.shared_decl(name)
+            if (op.kind != 'copy-array' or private(name) or canonical_key(name) in sym.macro_names
+                    or sym.has_shared(local) or local == 'LOCAL' and _index_shadowed(local, sym)
+                    or not declared or declared != replace(_ERH[wire], source=declared.source)
+                    or wire not in _WRITABLE or not checked_erh or not checked_erh(wire)):
+                raise ValueError('SPEC_CONFLICT: score buffer owner')
+            cells = vector(local)
+            if not 1 <= len(cells) <= 1000 or any(is_text(x) for x in cells):
+                raise ValueError('SPEC_CONFLICT: score vector layout')
+            # VariableEvaluator.CopyArray takes the common prefix in ascending
+            # order. Keep the unselected tail and the activation's REF alias.
+            for i, cell in enumerate(cells[:declared.size]):
+                score = Slot(wire, (i,))
+                if read_score:
+                    put(cell, score)
+                else:
+                    put(score, cell)
+            return True
         if 'RESULTS' in v and any(private(n) or n == 'LOCALS' for n in v):
             # VariableEvaluator.CopyArray reads and writes in ascending order.
             # The system inventory authenticates RESULTS separately from the
