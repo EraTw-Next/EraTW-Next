@@ -487,3 +487,80 @@ def test_declared_script_bytes_cannot_be_replaced_by_media(inputs, tmp_path):
     path.write_text(json.dumps(receipt), encoding="utf-8")
     assert rc.main(inputs) != 0
     assert not (tmp_path / "release-candidate").exists()
+
+
+def grid(mark):
+    return b"\r\n".join([mark * 150] * 45)
+
+
+def test_bad_apple_compressed_text_and_separate_media(inputs, tmp_path, monkeypatch, capsys):
+    from tools.n01.character_art import BADAPPLE_FRAMES
+    from tools.signoff import asset_budget_audit as audit, package_rc as rc
+
+    source = tmp_path / "source"
+    frames = source / "bad"
+    frames.mkdir()
+    for i in range(1, BADAPPLE_FRAMES + 1):
+        (frames / f"bad_apple{i}.txt").write_bytes(grid(b"#" if i == 1 else b"~"))
+    (source / "sound/bad-apple-audio.mp3").write_bytes(b"ID3" + bytes(75))
+    shutil.copyfile(tmp_path / "shipped.pak", source / "resources.pak")
+    pack, art = tmp_path / "native.etw", tmp_path / "art.zip"
+    out = tmp_path / "standalone"
+    assert rc.main([*inputs, "--out", str(out)]) == 0
+    archive = out / "mount/n01/text/bad-apple.zip"
+    assert archive.is_file() and not archive.stat().st_mode & 0o222
+    with ZipFile(archive) as z:
+        assert len(z.infolist()) == BADAPPLE_FRAMES == 6572
+        assert all(item.compress_type == ZIP_DEFLATED for item in z.infolist())
+        assert z.read("bad/bad_apple1.txt") == grid(b"#")
+        assert z.read("bad/bad_apple6572.txt") == grid(b"~")
+    assert archive.stat().st_size < len(grid(b"#")) * BADAPPLE_FRAMES
+    assert not list(out.rglob("bad_apple*.txt"))
+    manifest = read_json(out / rc.MANIFEST)
+    total = pack.stat().st_size + art.stat().st_size + archive.stat().st_size
+    assert manifest["layers"]["script_payload"] == total
+    for name in ("mount/sound/bad-apple-audio.mp3", "mount/media/boot/Bad Apple!!.mp4", rc.ARCHIVE):
+        assert manifest["files"][name]["layer"] == "media_assets"
+    ref = tmp_path / "ref.py"
+    ref.write_text("# test", encoding="utf8")
+    for bundle in (None, out):
+        row = audit.audit(source, pack, (), bundle, ref, script_resources=[art])
+        assert row["script_payload_bytes"] == total
+        assert row["bad_apple_bytes"] == archive.stat().st_size
+        if bundle:
+            assert row["status"] == "PASS", row
+    monkeypatch.setattr(rc, "LIMIT", total - 1)
+    assert rc.main([*inputs, "--out", str(tmp_path / "too big")]) == 1
+    assert "script_payload" in capsys.readouterr().err
+    missing = tmp_path / "withheld"
+    archive.rename(missing)
+    missing_report = audit.audit(source, pack, (), out, ref, script_resources=[art])
+    assert missing_report["status"] == "FAIL" and "missing Bad Apple" in str(missing_report["reasons"])
+    missing.rename(archive)
+    (frames / "bad_apple1.txt").write_bytes(grid(b"+"))
+    changed = audit.audit(source, pack, (), out, ref, script_resources=[art])
+    assert changed["status"] == "FAIL" and "Bad Apple" in str(changed["reasons"])
+
+
+def test_bad_apple_incomplete_and_malformed_frames(tmp_path, monkeypatch):
+    from tools.n01 import character_art
+    from tools.signoff import package_rc as rc
+
+    monkeypatch.setattr(character_art, "BADAPPLE_FRAMES", 2)
+    folder = tmp_path / "bad"
+    folder.mkdir()
+    (folder / "bad_apple1.txt").write_bytes(grid(b"!"))
+    with pytest.raises(ValueError, match="Bad Apple"):
+        rc.frame_payload(tmp_path)
+    second = folder / "bad_apple2.txt"
+    for raw in (grid(b"\x00"), grid(b" ")[:-1], grid(b".") + b"\nextra"):
+        second.write_bytes(raw)
+        with pytest.raises(ValueError, match="Bad Apple"):
+            rc.frame_payload(tmp_path)
+    second.write_bytes(grid(b"$"))
+    expected = rc.frame_payload(tmp_path)
+    os.utime(second, (1_700_000_000, 1_700_000_000))
+    assert expected == rc.frame_payload(tmp_path)
+    (folder / "bad_apple3.txt").write_bytes(grid(b"X"))
+    with pytest.raises(ValueError, match="Bad Apple"):
+        rc.frame_payload(tmp_path)

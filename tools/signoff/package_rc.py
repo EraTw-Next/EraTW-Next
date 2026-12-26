@@ -5,7 +5,8 @@ python -B -m tools.signoff.package_rc --build BUILD --pack W3/native.etw
     [--script-resource art.zip ...] [--media MEDIA] [--out PA_OUT/release-candidate]
 
 The default includes engine/, host/, runtime/python, runtime/dotnet and media.
-A published native.etw.f002 next to --pack is detected and bound automatically.
+A published native.etw.f002 and PA_SOURCE/bad text frames are detected automatically.
+The compressed ASCII grids count as scripts. The soundtrack and video count as media.
 --external-runtime pins an existing PA_RUNTIME instead. This file doubles as
 Play.py. Its --check validates the actual mount without calling Godot. The
 manifest counts its own bytes in runtime but does not recursively hash itself.
@@ -14,16 +15,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import lzma
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 import zlib
 
 HERE = Path(__file__).resolve()
@@ -37,6 +40,7 @@ LIMIT = 171_000_000
 MANIFEST = "RELEASE_MANIFEST.json"
 NATIVE = "mount/n01/native.etw"
 F002 = NATIVE + ".f002"
+FRAMES = "mount/n01/text/bad-apple.zip"
 ARCHIVE = "mount/resources.pak"
 PYTHON = "runtime/python/python.exe"
 LINUX_PYTHON = "runtime/python/bin/python3"
@@ -226,6 +230,8 @@ def verify_rc(root):
                 "external runtime must be separate from the RC")
     require(stamp.get("pack_format") == "ETWKJ001" and stamp.get("pack_sha256") == files[NATIVE]["sha256"],
             "candidate identity mismatch")
+    if FRAMES in files:
+        validate_frames(root / FRAMES)
     if F002 in files:
         validate_f002(root / F002, stamp["pack_sha256"])
     for key, value in binaries(runtime).items():
@@ -244,6 +250,50 @@ def copy_input(src, dst, *, extensions=None):
         dst.parent.mkdir(parents=True, exist_ok=True)
         require(not dst.exists(), f"duplicate destination: {dst.name}")
         shutil.copy(src, dst)
+
+
+def frame_names():
+    from tools.n01.character_art import BADAPPLE_FRAMES
+
+    return [f"bad_apple{i}.txt" for i in range(1, BADAPPLE_FRAMES + 1)]
+
+
+def check_frame(data, name):
+    # Same ASCII grid and optional final newline as BadAppleSource.ReadFrame.
+    require(re.fullmatch(rb"(?:[ -~]{150}\r?\n){44}[ -~]{150}(?:\r?\n)?", data),
+            f"invalid Bad Apple frame: {name}")
+
+
+def frame_payload(source):
+    """Produce identical ZIP bytes for read-only sizing and for the staged RC."""
+    if source is None or not os.path.lexists(source / "bad"):
+        return b""
+    folder = source / "bad"
+    names = frame_names()
+    require(stat.S_ISDIR(regular(folder).st_mode) and {p.name for p in folder.iterdir()} == set(names),
+            f"Bad Apple requires exactly {len(names)} numbered frames")
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as archive:
+        for name in names:
+            path = folder / name
+            info = regular(path)
+            require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 45 * 152, f"Bad Apple size: {name}")
+            data = path.read_bytes()
+            check_frame(data, name)
+            entry = ZipInfo("bad/" + name)  # Fixed ZIP epoch, no local mtimes or absolute paths.
+            entry.create_system = 3
+            entry.external_attr = 0o100444 << 16
+            archive.writestr(entry, data, compress_type=ZIP_DEFLATED, compresslevel=6)
+    return buf.getvalue()
+
+
+def validate_frames(path):
+    with ZipFile(path) as archive:
+        require(archive.namelist() == ["bad/" + n for n in frame_names()], "incomplete Bad Apple index")
+        for item in archive.infolist():
+            require(item.compress_type == ZIP_DEFLATED and 0 < item.file_size <= 45 * 152
+                    and not stat.S_ISLNK(item.external_attr >> 16), "invalid Bad Apple record")
+            check_frame(archive.read(item), item.filename)
 
 
 def script_inputs(pack, paths):
@@ -384,7 +434,10 @@ def assemble(args):
     require(len({p.name.casefold() for p in scripts}) == len(scripts), "duplicate script resource name")
     require(resources not in scripts and all(p.name.casefold() != "resources.pak" for p in scripts),
             "resources.pak belongs to media_assets")
-    script_bytes = sum(p.stat().st_size for p in scripts)
+    frames = frame_payload(source)
+    require(not any(p.name.casefold() == Path(FRAMES).name for p in scripts),
+            "bad-apple.zip is reserved for PA_SOURCE/bad")
+    script_bytes = len(frames) + sum(p.stat().st_size for p in scripts)
     check_budget(pack.stat().st_size + script_bytes)
     report = read_object(launch._local(pack.with_name(pack.name + ".report.json")))
     require(report.get("bootable") is True and report.get("publishable") is True and not report.get("isolated")
@@ -392,7 +445,7 @@ def assemble(args):
             and report["compiledUnits"] > 0 and report.get("fileBytes") == pack.stat().st_size,
             "missing formal, bootable W3 publication receipt")
     required = report.get("requiredSidecarBytes", 0)
-    require(type(required) is int and 0 <= required <= script_bytes, "required script sidecars incomplete")
+    require(type(required) is int and 0 <= required <= script_bytes - len(frames), "required script sidecars incomplete")
     pins = binaries(build)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".rc-", dir=out.parent) as tmp:
@@ -410,6 +463,11 @@ def assemble(args):
                 (stage / target).chmod(0o444)
             else:
                 copy_archive(path, stage / target)
+        if frames:
+            target = stage / FRAMES
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(frames)
+            target.chmod(0o444)
         external = args.external_runtime
         if not external:
             copy_shell(stage, build, source, media, resources)

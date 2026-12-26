@@ -12,7 +12,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.signoff.package_rc import (
-    ARCHIVE_ERRORS, F002, LIMIT, layer, script_inputs, script_target, validate_archive, validate_f002,
+    ARCHIVE_ERRORS, F002, FRAMES, LIMIT, frame_payload, layer, script_inputs, script_target,
+    validate_archive, validate_f002, validate_frames,
 )
 from tools.signoff.probe_env import is_launcher
 
@@ -143,6 +144,8 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
             key = path.name.casefold()
             if key == "resources.pak" or (source and path == (source / "resources.pak").resolve()):
                 raise ValueError("resources.pak belongs to media_assets")
+            if key == Path(FRAMES).name:
+                raise ValueError("bad-apple.zip is reserved for PA_SOURCE/bad")
             if key in scripts:
                 raise ValueError(f"duplicate script resource name: {key}")
             if not path.is_file():
@@ -156,9 +159,29 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
             scripts[key] = path
         except (OSError, ValueError) as exc:
             gaps.append(str(exc))
+    mounted_frames = bundle / FRAMES if bundle else None
+    frame_bytes = 0
+    try:
+        frames = frame_payload(source)
+        frame_bytes = len(frames)
+        if frames and extras:
+            excluded.update(p.resolve() for p in (source / "bad").iterdir())
+        if mounted_frames and mounted_frames.is_file():
+            frame_bytes = mounted_frames.stat().st_size
+            excluded.add(mounted_frames.resolve())
+            validate_frames(mounted_frames)
+            if frames and digest(mounted_frames) != hashlib.sha256(frames).hexdigest():
+                failures.append("mounted Bad Apple frames differ from PA_SOURCE")
+        elif frames and bundle and (bundle / "RELEASE_MANIFEST.json").is_file():
+            failures.append("release missing Bad Apple frames")
+    except ARCHIVE_ERRORS as exc:
+        gaps.append(f"Bad Apple: {exc}")
     rows, deployed, side = inventory(source, [*extras, *installed, *registration, *scripts.values()],
                                       excluded, gaps, bundle=bundle.resolve() if bundle else None,
                                       scripts=set(scripts.values()), pack=pack)
+    required_side = side
+    side += frame_bytes
+    deployed += frame_bytes
     complete = not gaps
     size = upper = lower = None
     if not is_launcher(reference):
@@ -192,9 +215,9 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
             bound = n("totalUpperBound")
             if bound < size:
                 raise ValueError("totalUpperBound smaller than package")
-            if "requiredSidecarBytes" in report and n("requiredSidecarBytes") > side:
+            if "requiredSidecarBytes" in report and n("requiredSidecarBytes") > required_side:
                 gaps.append("deployed sidecars incomplete")
-                lower += n("requiredSidecarBytes") - side
+                lower += n("requiredSidecarBytes") - required_side
                 complete = False
             upper = max(lower, bound + side) if complete else None
             if mounted and mounted.is_file():
@@ -219,6 +242,7 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
         failures.append("171,000,000 B exceeded")
     return dict(status="FAIL" if failures else "UNVERIFIED" if gaps else "PASS", reasons=failures + gaps,
                 limit_bytes=LIMIT, pack_bytes=size, deployed_sidecar_bytes=deployed, script_sidecar_bytes=side,
+                bad_apple_bytes=frame_bytes,
                 script_payload_bytes=size + side if size is not None else None, lower_bound_bytes=lower,
                 total_upper_bound_bytes=upper, headroom_bytes=None if upper is None else LIMIT-upper,
                 proven_over_bytes=max(0, (measured or 0)-LIMIT), categories=rows, resources_pak=pak)

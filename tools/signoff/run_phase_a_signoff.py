@@ -172,7 +172,8 @@ def measure(stages, pin, probe=None):
 def contract(key, rc, d, pin):
     if rc != 0 or d.get("status") != P:
         evidence = {k:d[k] for k in ("firstDifference", "missing", "reasons", "invalid", "summary", "traces",
-                    "completed", "seeds", "total_upper_bound_bytes", "script_payload_bytes", "proven_over_bytes", "resources_pak") if k in d}
+                    "completed", "seeds", "total_upper_bound_bytes", "script_payload_bytes", "bad_apple_bytes",
+                    "proven_over_bytes", "resources_pak") if k in d}
         failed = rc == 1 and d.get("status") == F
         return verdict(F if failed else U, evidence or ("reported FAIL" if failed else "incomplete child receipt"))
     if key == "budget":
@@ -180,7 +181,8 @@ def contract(key, rc, d, pin):
         if type(n) is not int or n < 0 or type(h) is not int or h != LIMIT-n: return verdict(U, "inconsistent total/headroom")
         return verdict(P if h >= 0 else F, {"totalBytes":n, "headroomBytes":h,
                        "scriptPayloadBytes":d.get("script_payload_bytes"), "scriptSidecarBytes":d.get("script_sidecar_bytes"),
-                       "resources_pak":d.get("resources_pak"), "deployedSidecarBytes":d.get("deployed_sidecar_bytes")})
+                       "badAppleBytes":d.get("bad_apple_bytes"), "resources_pak":d.get("resources_pak"),
+                       "deployedSidecarBytes":d.get("deployed_sidecar_bytes")})
     if key == "routes":
         summary, roots, slots = d["summary"], d["w3_parameter_roots"], d["slots"]
         if summary["package_identity"]["packageSha256"] != pin: return verdict(F, "scan candidate mismatch")
