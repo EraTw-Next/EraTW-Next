@@ -88,13 +88,14 @@ class _Command:
 
     def required(self, unit):
         """At bound: verify the actual typed calls, then give their names to the existing owner check."""
-        direct = [op.value for op in unit.ops if op.kind == 'call']
-        if any(direct.count(edge) != 1 for edge in self.calls):
+        names = {edge.name for edge in self.calls}
+        direct = tuple(op.value for op in unit.ops if op.kind == 'call' and op.value.name in names)
+        if direct != self.calls:
             raise ValueError('W4: missing or repeated bound checker: ' + unit.name)
-        return {edge.name for edge in self.calls}
+        return names
 
 
-def project_command(row, scope, present, peer, declared, paint):
+def project_command(row, scope, present, peer, declared, paint, *, templates=None):
     """In activate after same-book/old-edition vetoes; None means reject, not an absent checker."""
     if not dispatch._root(row):
         return None
@@ -107,16 +108,21 @@ def project_command(row, scope, present, peer, declared, paint):
                 return None
     if spec and peer(spec).params:
         return None
+    if templates is None:
+        templates = {}
+    shape = bool(pri or spec), paint is not None
+    if shape not in templates:
+        templates[shape] = dispatch._prologue(scope, shape[0], paint=shape[1])
+    entry = templates[shape]
     calls = (Call(spec, ()),) if spec else ()
     if pri:
         key = row['key'].upper()
         cmd, kind = int(key.rsplit('_', 1)[1]), ('SCOM' if '_SCOM_' in key else 'COM')
-        entry = d.priority_prelude(scope, peer(pri), peer(spec) if spec else None, cmd, kind, paint=paint is not None)
+        entry = d.priority_prelude(scope, peer(pri), peer(spec) if spec else None, cmd, kind,
+                                   paint=paint is not None, template=entry)
         if entry is None:
             return None
         calls = (Call(pri, (cmd, Literal(kind))), *calls)
-    else:
-        entry = dispatch._prologue(scope, bool(spec), paint=paint is not None)
     return _Command(tuple(entry), spec, calls)
 
 

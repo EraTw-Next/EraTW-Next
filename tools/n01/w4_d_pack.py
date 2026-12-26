@@ -167,7 +167,7 @@ def install(inventory, links):
                 raise ValueError('W4/D competing owner: '+name)
 
 
-def priority_prelude(scope, priority, specific, command, kind, *, paint=True):
+def priority_prelude(scope, priority, specific, command, kind, *, paint=True, template=None):
     """Specialize an ordinary COM/SCOM wrapper after same-book peer resolution.
 
     Return None on an incompatible checker; that is not the source's 'not
@@ -185,7 +185,7 @@ def priority_prelude(scope, priority, specific, command, kind, *, paint=True):
             or _try_steps(args,priority.params) != ('pass','pass')
             or specific is not None and (specific.method or specific.issues or specific.params)):
         return None
-    ops = list(_prologue(scope,True,paint=paint))
+    ops = list(_prologue(scope, True, paint=paint) if template is None else template)
     pos = next(i for i,o in enumerate(ops) if o.kind=='call' and o.value==Call('kj98_check',()))
     at = ops[pos].at
     # Source 239..246: -1 alone requests fallback, zero is an ACTIVE clear.

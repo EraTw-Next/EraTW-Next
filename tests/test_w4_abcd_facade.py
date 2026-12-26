@@ -1,3 +1,4 @@
+from collections import Counter
 import csv
 from dataclasses import replace
 from hashlib import sha256
@@ -6,6 +7,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from tools.n01 import kojo_relink as c, w4_abcd_facade as w, w4_d_pack as d
+from tools.n01 import kojo_dispatch as dispatch
 from tools.n01.binary_verify import verify_package
 from tools.n01.compiler import Op, Span, Unit, lower
 from tools.n01.kojo_core import CoreCall, CoreExpr, CoreNode, CoreProgram, Entry, I64, NodeRef, Return, lower_unit
@@ -64,6 +66,66 @@ def test_command_check_is_same_book_typed_and_minus_one_only():
         command.required(replace(body,ops=tuple(changed)))
     del peers['priority']
     assert w.project_command(row,scope,present,peers.get,declared,None) is None
+
+
+@pytest.mark.parametrize('kind,mode', [('COM', 'both'), ('SCOM', 'priority'), ('SCOM', 'specific'),
+                                      ('COM', 'foreign'), ('SCOM', 'ambiguous'), ('COM', 'unresolved'),
+                                      ('SCOM', 'duplicate-source')])
+def test_command_projection_preserves_the_selected_checkers(kind, mode):
+    key = f'm_kojo_message_{kind.lower()}_k59_300'
+    priority = 'm_kojo_message_messagecheck_pri_general_k59'
+    specific = key.replace('_message_', '_message_messagecheck_', 1)
+    path = 'ERB/口上・メッセージ関連/個人口上/059 Book/A/Example.ERB'
+    source = (f'@m_kojo_k59\nRETURN 1\n@{key}\nCALL TRAIN_MESSAGE\nCALL {key}_1\nRETURN RESULT\n'
+              f'@{key}_1\nPRINTL body\nRETURN 19\n@m_kojo_color_k59\nRETURN 1\n'
+              f'@{priority}(ARG, ARGS)\nRETURN -1\n@{specific}\nRETURN 2\n'
+              '@kj98_train_message\nRETURN 0\n@display_com_image(ARG)\nRETURN 0\n'
+              '@kj98_equip11(ARG)\nRETURN 0\n@kj98_equip12(ARG)\nRETURN 0\n'
+              '@set_kojo_color(ARG)\nRETURN 0\n').encode()
+    units = lower(source, author=False, aliases={}, symbols=scope)
+    assert not any(u.issues for u in units)
+    by_name = {u.name: u for u in units}
+    incoming = {n: u for n, u in by_name.items() if n.startswith('m_kojo')}
+    if mode == 'specific':
+        del incoming[priority]
+    if mode == 'priority':
+        del incoming[specific]
+    rows = [dict(actor=59, author='A', name=n, key=n.upper(), path=path, line=u.header.line,
+                 kind='event' if n == key else 'auxiliary', implemented=True, conflict=False,
+                 status='added', book_type='实装候选') for n, u in incoming.items()]
+    original = rows.copy()
+    if mode == 'foreign':
+        rows = [dict(r, path=path.replace('/A/', '/B/'), author='B') if r['name'] == priority else r
+                for r in rows]
+    if mode == 'ambiguous':
+        rows.append(dict(next(r for r in rows if r['name'] == priority), line=90))
+    if mode == 'duplicate-source':
+        original.append(dict(next(r for r in rows if r['name'] == priority), line=90))
+    if mode == 'unresolved':
+        del incoming[priority]
+    selector = 'm_kojo_k59'
+    owners = {(59, 'A'): next(r for r in rows if r['name'] == selector)}
+    leaves = {n: (path, source, by_name[n]) for n in dispatch._PLUGINS}
+    frozen = {path: (source, units)}
+    moved = dispatch.activate({dispatch.TRAIN: (path, source, by_name[dispatch.TRAIN])}, leaves,
+        NS(labels=Counter()), scope, rows, owners, {selector: ''}, {}, incoming, frozen,
+        {'display_com_image': (path, by_name['display_com_image'])}, {}, {(59, 'A'): selector},
+        Counter(r['name'] for r in rows), {}, original)
+    if mode in ('foreign', 'ambiguous', 'unresolved', 'duplicate-source'):
+        assert not moved and incoming[key] == by_name[key]
+        return
+    owner, paint, body, plan = moved[key]
+    assert (owner, paint, body) == (selector, 'm_kojo_color_k59', key + '_1')
+    adapted = incoming[key]
+    assert adapted in frozen[path][1] and adapted.ops[0].value == dispatch.origin(key)
+    checks = ([Call(priority, (300, Literal(kind)))] if mode != 'specific' else [])
+    if mode != 'priority':
+        checks.append(Call(specific, ()))
+    assert plan.calls == tuple(checks) and plan.required(adapted) == {c.name for c in checks}
+    assert adapted.ops[-2].value == Call(body, ()) and adapted.ops[-1].value == Slot('RESULT', (0,))
+    duplicate = Op('call', Call(checks[0].name, ()), adapted.header)
+    with pytest.raises(ValueError, match='bound checker'):
+        plan.required(replace(adapted, ops=(*adapted.ops, duplicate)))
 
 
 def test_button_generation_uses_original_wait_and_default():
