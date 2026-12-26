@@ -439,25 +439,50 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(self.store.exists())
 
     def test_csv_bound_slot_requires_exact_runtime_table(self):
-        from tools.n01.pack import compile_pack
+        from tools.authoring.validation import inspect_tree
+        from tools.n01.pack import _encode, compile_pack
         author = self.root / 'author'
         (author / 'CSV').mkdir(parents=True)
         table = b'7,GardenSeed\r\n'
         (author / 'CSV/FLAG.CSV').write_bytes(table)
+        (author / 'CSV/GAMEBASE.CSV').write_bytes(self.base.read_bytes())
         (author / 'garden.erb').write_bytes(b'@SYSTEM_TITLE\nFLAG:GardenSeed = 1\nRETURN 0\n')
-        self.pack.write_bytes(compile_pack(author))
+
+        # The legacy envelope matches table names case-insensitively. Build its
+        # fixture from the same IR and source digests as the binary candidate.
+        build, _ = inspect_tree(author)
+        unit, = build.files['garden.erb']
+        self.envelope['sources'] = [dict(path=s.path, digest=s.digest, encoding=s.encoding)
+                                    for s in build.manifest]
+        self.envelope['units'][0]['ops'] = _encode(unit.ops, {}, 'garden.erb')
+        self.pack.write_text(json.dumps(self.envelope), encoding='utf-8')
         op = json.loads(self.pack.read_bytes())['units'][0]['ops'][0]
         self.assertEqual(op['value']['dest']['indices'], [7])
-        runtime = self.base.with_name('flag.csv')
-        for data in (None, b'8,GardenSeed\r\n', b'7,GardenSeed\n'):
-            if data is not None:
-                runtime.write_bytes(data)
-            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'CSV dependency'), self.select():
-                self.fail('Missing or different FLAG table admitted')
-            self.assertFalse(self.store.exists())
-        runtime.write_bytes(table)
-        with self.select() as session:
-            session.verify()
+
+        binary = self.root / 'native.etw'
+        binary.write_bytes(compile_pack(author))
+        self.assertEqual(binary.read_bytes()[:8], b'ETWKJ001')
+        for pack, name, error in ((self.pack, 'flag.csv', 'CSV dependency'),
+                                  (binary, 'FLAG.CSV', 'PACK_CAPABILITY.*CSV mismatch')):
+            runtime = self.base.with_name(name)
+            store = self.root / ('saves-' + pack.suffix[1:])
+            for data in (None, b'8,GardenSeed\r\n', b'7,GardenSeed\n'):
+                if data is not None:
+                    runtime.write_bytes(data)
+                with self.subTest(pack=pack.name, data=data), self.assertRaisesRegex(ValueError, error):
+                    with launch.prepare(self.game, pack, store):
+                        self.fail('Missing or different FLAG table admitted')
+                self.assertFalse(store.exists())
+            runtime.write_bytes(table)
+            with launch.prepare(self.game, pack, store) as session:
+                session.verify()
+            if pack == self.pack:
+                # Same bytes with a different filename must fail the binary ABI check.
+                with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY.*CSV mismatch'):
+                    with launch.prepare(self.game, binary, self.store):
+                        self.fail('Unbound binary table name admitted')
+                self.assertFalse(self.store.exists())
+            runtime.unlink()
 
     def test_csv_manifest_must_map_one_to_one_without_flattening(self):
         entry = dict(path='CSV/GAMEBASE.CSV', digest=sha256(self.base.read_bytes()).hexdigest(), encoding='utf-8')
