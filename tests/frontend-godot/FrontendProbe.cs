@@ -17,6 +17,7 @@ public partial class FrontendProbe : Control
         {
             var root = OS.GetCmdlineUserArgs().Single(a => a.StartsWith("--media-root="))["--media-root=".Length..];
             await ProbePlayback(root);
+            await ProbeWindow(root);
             GD.Print("ERATW_FRONTEND:PASS");
             GetTree().Quit();
         }

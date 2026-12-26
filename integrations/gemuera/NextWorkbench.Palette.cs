@@ -346,6 +346,7 @@ public partial class NextWorkbench
 
     public override void _Input(InputEvent @event)
     {
+        if (ToggleScenePrivacy(@event)) return;
         // The gesture belongs to the opener, not to the viewport it brings into focus.
         // Consume both halves before giving the native surface ownership of the next key.
         if (@event is InputEventKey { Keycode: Key.Enter or Key.KpEnter } activation)

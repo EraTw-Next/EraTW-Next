@@ -10,6 +10,8 @@ $clips = Join-Path $env:TEMP ("eratw-fixtures-" + [Guid]::NewGuid())
 dotnet tests/frontend/bin/Release/net8.0/FrontendChecks.dll --fixtures $clips
 dotnet build tests/frontend-godot
 & $env:GODOT_BIN --headless --path tests/frontend-godot -- "--media-root=$clips"
+# $hostProject 是已构建并导入的隔离 Gemuera 宿主
+python -B -X utf8 tests/frontend/host_probe.py $hostProject $clips
 ```
 
 期望输出 `ERATW_FRONTEND:PASS`。托管分配量按预热后当前线程的 GC 字节增量计算，包含实际纹理更新，不统计引擎内部原生像素拷贝。宿主端另按 `tools/ci/native.py` 在合成后的隔离宿主上复测。测试素材由本机 FFmpeg 生成，不需要游戏资源或联网。

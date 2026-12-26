@@ -181,6 +181,7 @@ internal sealed partial class EmueraConsole
     {
         if (NextBridge.IsRecording)
         {
+            if (NextBridge.IsOwnerThread) line.MediaInterval = NextBridge.OutputStart;
             string text = LineText(line);
             var spans = NativeKojo.Enabled ? NextKojoSpans(line) : null;
             long? commandRequest = NextBridge.IsOwnerThread ? GlobalStatic.Process?.State?.NextRegionCalls
@@ -595,6 +596,7 @@ internal sealed partial class EmueraConsole
             OwnedItems = mounted && identity.RequestId >= 0 && wait == "SHOW_ALLITEM" &&
                 code?.Position is { Filename: "N01-1080.ir39", LineNo: 222 } &&
                 InputType == GameProc.InputType.IntValue ? NextOwnedItems() : null,
+            SceneMediaKeys = ConsoleDisplayLine.CurrentSpriteKeys(lines),
             Primitive = identity.RequestId >= 0 ? NextPrimitiveSurface() : null,
             ButtonSurface = buttons,
             ButtonGeneration = LastButtonGeneration,

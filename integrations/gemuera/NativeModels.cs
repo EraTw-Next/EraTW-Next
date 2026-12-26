@@ -35,6 +35,7 @@ internal sealed record NativeFrame(
     // Only the live SHOW_ALLITEM safe point. Never serialized into a save or journal.
     [JsonIgnore] internal ImmutableArray<NativeOwnedItem>? OwnedItems { get; init; }
     [JsonIgnore] internal NativePrimitiveSurface? Primitive { get; init; }
+    [JsonIgnore] internal string[]? SceneMediaKeys { get; init; }
     [JsonIgnore] internal NativeButtonSurface? ButtonSurface { get; init; }
     public NativeRegionFrame? Region { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

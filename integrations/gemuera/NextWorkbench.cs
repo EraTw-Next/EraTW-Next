@@ -184,6 +184,7 @@ public partial class NextWorkbench : Control
         ApplyNativeSurface();
         BuildScrollView();
         BuildCharacterArt();
+        BuildSceneMedia();
         BuildPrimitiveInput();
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
@@ -221,7 +222,8 @@ public partial class NextWorkbench : Control
         if (OS.GetCmdlineUserArgs().Contains("--next-w1-gpu-baseline"))
             _ = PrintGraphicsBaselineAsync();
         _elapsed.Start();
-        if (OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas-test")) _ = TestFixedCanvasAsync();
+        if (OS.GetCmdlineUserArgs().Contains("--next-frontend-test")) _ = TestFrontendAsync();
+        else if (OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas-test")) _ = TestFixedCanvasAsync();
         else if (_test) _ = SelfTestAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-world-fallback-test")) _ = TestW1WorldFallbackAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-movement-test")) _ = TestMovementWorkbenchAsync();
@@ -270,7 +272,7 @@ public partial class NextWorkbench : Control
             }
             _renderedArt = current;
         }
-        _artPanel.Visible = _artPopup.IsVisible && !_legacy && !_transitioning && !_closing && !_historyWindow.Visible;
+        _artPanel.Visible = !_privacy && _artPopup.IsVisible && !_legacy && !_transitioning && !_closing && !_historyWindow.Visible;
     }
 
     public override void _ExitTree()
@@ -476,6 +478,7 @@ public partial class NextWorkbench : Control
         }
         finally
         {
+            ObserveSceneMedia();
             RenderTimedInputNotice();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
