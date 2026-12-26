@@ -50,6 +50,16 @@ internal static class MapNavigationChecks
     {
         var previous = new PresentationWaitKey(Guid.NewGuid(), 101, 500, 1, 2, 3, "COM400");
         var current = previous with { Request = 104, Revision = 510, Generation = 6 };
+        var intermediate = previous with { Request = 102, Revision = 501, Generation = 4 };
+        Require(MapNavigationData.AwaitBinding(previous, intermediate, current, true) &&
+            MapNavigationData.AwaitBinding(previous, current, current, false) &&
+            !MapNavigationData.AwaitBinding(previous, current, current, true),
+            "The map must remain inert until the scroll and live permit agree.");
+        foreach (var unrelated in new[] { previous, current with { Session = Guid.NewGuid() },
+            current with { Load = 3 }, current with { Content = 4 }, current with { Decision = null },
+            current with { Decision = "other" }, current with { Request = -1 } })
+            Require(!MapNavigationData.AwaitBinding(previous, intermediate, unrelated, false),
+                "An obsolete map survived an unrelated wait.");
         var identical = data with { Nodes = [here with { People = ["舟舟"] },
             east with { People = ["阿南", "阿南"] }, west, shut] };
         Require(data.CanKeepControls(previous, current, identical), "Transport-only redraw lost a held destination.");

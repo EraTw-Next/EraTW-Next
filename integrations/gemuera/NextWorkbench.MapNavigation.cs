@@ -33,7 +33,7 @@ public partial class NextWorkbench
             frame.AtBuiltInTitle || frame.AtScriptedTitle || HomeMenu(frame) || frame.FunctionName == "SKIP_MOVE" ||
             Exploring || ReadingHistory || EditingPalette) return false;
         if (MapNavigationOpen && ReferenceEquals(_mapFrame, frame)) return true;
-        if (ProjectMap(frame) is not { } data) return false;
+        if (DisplayMap(frame) is not { } data) return false;
         bool keep = MapNavigationOpen && SameMapWait(_mapFrame, frame);
         if (!MapNavigationOpen && !OpenPanel(UiLayer.Map, CloseMapNavigation, origin)) return false;
         if (IsTravelPicker(frame)) _offeredMap = KeyOf(frame);
@@ -81,11 +81,31 @@ public partial class NextWorkbench
 
     // An unlocated, ambiguous or closed route remains visible as a read-only entry.
     // Residence and mid-journey decisions keep the illustrated scroll's own controls.
-    private static bool PreferMapPanel(NativeFrame frame, bool ready) =>
-        ready && IsTravelPicker(frame) && ProjectMap(frame) is { Nodes.Length: > 0 };
+    private bool PreferMapPanel(NativeFrame frame, bool ready) =>
+        ready && IsTravelPicker(frame) && DisplayMap(frame) is { Nodes.Length: > 0 };
+
+    // The toolbar, scroll and overlay share one immutable display projection.
+    // Release always recomputes ProjectMap and checks the current host permit.
+    private NativeFrame? _projectedFrame;
+    private MapNavigationData? _projectedMap;
+    private MapNavigationData? DisplayMap(NativeFrame frame)
+    {
+        if (!ReferenceEquals(frame, _shown)) return ProjectMap(frame);
+        if (!ReferenceEquals(frame, _projectedFrame))
+        {
+            _projectedMap = ProjectMap(frame);
+            _projectedFrame = frame;
+        }
+        return _projectedMap;
+    }
 
     private void UpdateMapNavigation()
     {
+        if (!ReferenceEquals(_shown, _projectedFrame))
+        {
+            _projectedFrame = null;
+            _projectedMap = null;
+        }
         // Present each standard travel decision once. Dismissing the map
         // keeps its underlying list available until the next real wait.
         if (_privacy) return;
@@ -106,7 +126,14 @@ public partial class NextWorkbench
             _shown is { Ended: false, Error: null } frame && frame.Revision != _submittedRevision)
         {
             if (ReferenceEquals(frame, _mapFrame)) return;
-            if (SameMapWait(_mapFrame, frame) && OpenMapNavigation()) return;
+            if (SameMapWait(_mapFrame, frame))
+            {
+                if (_mapFrame is { TimeoutMs: > 0 } previous && frame.TimeoutMs > 0 &&
+                    NextBridge.Latest is { TimeoutMs: > 0, Ended: false, Error: null } live &&
+                    SameMapWait(frame, live) && MapNavigationData.AwaitBinding(KeyOf(previous), KeyOf(frame),
+                        KeyOf(live), ReferenceEquals(frame, _boundScroll))) return;
+                if (OpenMapNavigation()) return;
+            }
         }
         CloseMapNavigation();
     }

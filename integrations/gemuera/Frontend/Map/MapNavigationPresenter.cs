@@ -26,6 +26,14 @@ internal sealed record MapNode(string Id, string Name, MapAccess Access, int? Ch
 
 internal sealed record MapNavigationData(string Title, string Location, MapMode Mode, MapNode[] Nodes)
 {
+    // An intermediate journal frame must not replace an open map while
+    // the scroll is catching up. This is never authority to dispatch.
+    internal static bool AwaitBinding(PresentationWaitKey previous, PresentationWaitKey shown,
+        PresentationWaitKey live, bool bound) =>
+        previous.SameDecision(shown) && shown.SameDecision(live) &&
+        shown.Request > previous.Request && shown.Revision > previous.Revision &&
+        (live == shown && !bound || live.Request > shown.Request && live.Revision > shown.Revision);
+
     // A timed redraw may replace the transport permit while a destination is held.
     // The fingerprint alone does not cover tooltip badges from the button surface.
     internal bool CanKeepControls(PresentationWaitKey previous, PresentationWaitKey current, MapNavigationData next)

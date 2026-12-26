@@ -559,7 +559,7 @@ public partial class NextWorkbench
         ReferenceEquals(_boundScroll, f) && ScrollSafe(f) && f.InputType != "Void" &&
         NextBridge.RemainingMs(f) != 0 && _playerCanSubmit && NextBridge.CanSubmitPlayer(f);
 
-    private static void BindTravelSurface(ScrollView ui, NativeFrame frame, bool ready)
+    private void BindTravelSurface(ScrollView ui, NativeFrame frame, bool ready)
     {
         if (!PreferMapPanel(frame, ready)) ui.BindAtlas(frame, ready);
     }
