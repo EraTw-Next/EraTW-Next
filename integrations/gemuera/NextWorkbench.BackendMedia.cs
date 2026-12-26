@@ -30,11 +30,37 @@ public partial class NextWorkbench
         b.Info(1, media, "SceneSource", "场景媒体来源", "可在启动环境指定场景素材目录", () =>
             System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") == null ? "默认目录" : "环境指定");
         b.Info(1, media, "ArchiveBudget", "单项解压上限", "原版资源包中每项媒体的读取限制", () => "64 MiB");
-        foreach (var (key, title) in new[] { ("music", "音乐"), ("ambience", "环境"), ("effect", "音效"), ("voice", "人声") })
-            b.Choice(1, "演出分轨", "Stage" + key, title, "仅调节当前演出轨道",
-                () => (int)_drawerStageLevels[key].Value, v => { _drawerStageLevels[key].Value = v; KeepNative(key, v, "stage"); },
-                Enumerable.Range(0, 21).Select(i => i * 5).ToArray(), 100, n => n + "%",
-                ready: () => _drawerStageLevels.ContainsKey(key));
+        RegisterStageControls(b);
+    }
+
+    private void RegisterStageControls(BackendSettingsBridge b)
+    {
+        const string stage = "演出分轨";
+        int[] steps = Enumerable.Range(0, 21).Select(i => i * 5).ToArray();
+        b.Switch(1, stage, "StageMute", "演出静音", "仅关闭演出声音，保留各轨音量",
+            () => _stageMuted, muted => { _stageMuted = muted; RenderStage(); },
+            false, BackendTiming.Session, ready: () => StageChannels.Any(c => HasStageAudio(c.Track)),
+            lockedReason: () => _stageAudio.Count == 0 ? "当前演出没有可播放的音轨" : null);
+        foreach (var (key, track, title) in StageChannels)
+        {
+            b.Choice(1, stage, "Stage" + key, title, track == StageTrack.Music ?
+                "同时调节场景配乐与演出音乐" : "调节演出中的" + title,
+                () => (int)MathF.Round(_stageMix.Gain(track) * 100), value =>
+                {
+                    SetStageGain(track, value);
+                    RenderStage();
+                    SaveField(StageVolumePath, "stage", key, value);
+                    KeepNative(key, value, "stage");
+                }, steps, 100, n => n + "%", ready: () => HasStageAudio(track),
+                lockedReason: () => HasStageAudio(track) ? null : "当前演出没有可播放的" + title + "轨道");
+        }
+        bool CanDuck() => HasStageAudio(StageTrack.Voice) &&
+            (HasStageAudio(StageTrack.Music) || HasStageAudio(StageTrack.Ambience));
+        b.Choice(1, stage, "StageDuck", "人声期间背景音量", "人声响起时保留的演出音乐和环境音比例",
+            () => (int)MathF.Round(_stageMix.Duck * 100),
+            value => { _stageMix = _stageMix with { Duck = value / 100f }; RenderStage(); },
+            steps, 35, n => n + "%", BackendTiming.Session, ready: CanDuck,
+            lockedReason: () => CanDuck() ? null : "需要可播放的人声与音乐或环境音轨");
     }
 
     private sealed partial class ScrollView

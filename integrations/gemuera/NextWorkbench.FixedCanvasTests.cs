@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Threading.Tasks;
+using System.Linq;
+using System.IO;
 using Godot;
 using EraTW.Next.GEmuera;
 
@@ -23,6 +25,41 @@ public partial class NextWorkbench
             bounds.Size.IsEqualApprox(design * scale) && bounds.Position.DistanceTo(expected) <= .72f &&
             play.GetGlobalRect().Grow(.6f).Encloses(bounds) && bounds.Grow(.6f).Encloses(view.Passage.GetGlobalRect()),
             $"Scroll transform or centering changed: area={size} design={view.Size} stage={bounds} expected={expected}.");
+    }
+
+    private void TestStageSettings()
+    {
+        string path = ProjectSettings.GlobalizePath(StageVolumePath);
+        string root = Path.GetDirectoryName(_gameRoot)!;
+        AssertNative(OperatingSystem.IsLinux() && path.StartsWith(Path.Combine(root, "data") + "/", StringComparison.Ordinal)
+            && !File.Exists(path), "Expected disposable stage preferences.");
+        var bridge = new BackendSettingsBridge();
+        RegisterStageControls(bridge);
+        BackendSetting Find(string id) => bridge.Items.Single(item => item.Id == id);
+        var voice = Find("Stagevoice");
+        var mute = Find("StageMute");
+        var duck = Find("StageDuck");
+        bool master = AudioServer.IsBusMute(0);
+        AssertNative(voice.Editable && Find("Stagemusic").Editable && !Find("Stageeffect").Editable &&
+            !Find("Stageambience").Editable && !bridge.Change(Find("Stageeffect"), -1),
+            "Missing audio was advertised as an editable track.");
+        AssertNative(bridge.Change(mute, 1) && _stageMuted && voice.Value == "100%" &&
+            AudioServer.IsBusMute(0) == master && bridge.Change(mute, 1) && !_stageMuted &&
+            bridge.Change(duck, 1) && _stageMix.Duck == .4f && bridge.Change(duck, 0) && _stageMix.Duck == .35f,
+            "Session mix controls diverged from stage state.");
+        AssertNative(bridge.Change(voice, -1) && _stageMix.Voice == .95f, "Stage gain was not applied.");
+        foreach (string file in new[] { path, PlayerSettingPath("next-backend.cfg") })
+        {
+            using var saved = new ConfigFile();
+            AssertNative(saved.Load(file) == Error.Ok && saved.GetValue("stage", "voice").AsInt32() == 95,
+                "Stage level did not persist.");
+        }
+        string copy = path + ".original";
+        File.Move(path, copy);
+        File.CreateSymbolicLink(path, copy);
+        AssertNative(!bridge.Change(voice, -1) && voice.Value == "90%" && _stageMix.Voice == .9f,
+            "A refused write was reported as saved or lost the session value.");
+        GD.Print("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true");
     }
 
     private async Task TestFixedCanvasAsync()
@@ -64,6 +101,8 @@ public partial class NextWorkbench
             AssertNative(!DrawerOpen && ScrollReady(), "Closing settings did not restore scroll ownership.");
             AssertPendingScroll(frame);
             AssertModernTree();
+            if (OS.GetCmdlineUserArgs().Contains("--next-stage-settings-test")) TestStageSettings();
+            AssertPendingScroll(frame);
             var media = _mediaWindow!;
             var notice = UiControl<Label>(view, "BetaMessage");
             string missing = System.IO.Path.Combine(_gameRoot, "missing_scene_probe.mp4");

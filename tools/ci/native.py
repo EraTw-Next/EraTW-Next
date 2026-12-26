@@ -177,15 +177,28 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
         root = Path(directory)
         game = root / "original"
         shutil.copytree(fixture, game)
+        args = []
+        env = dict(os.environ, ERATW_N01_PREFERENCES=str(root))
+        if sys.platform == "linux":
+            env["XDG_DATA_HOME"] = str(root / "data")
+            shutil.copyfile(OWN_ROOT / "integrations/gemuera/media/bgm/00-day.ogg", root / "track.ogg")
+            score = root / "stage.json"
+            source = {"File": "stage.ERB", "Function": "CHECK", "Line": 1}
+            score.write_text(json.dumps({"Wait": source, "Lines": [{"Source": source, "Text": "test"}],
+                "Cues": [{"Track": track, "Line": 1, "StartMs": 0, "DurationMs": 200,
+                          "Asset": "missing.ogg" if track == "Effect" else "track.ogg"}
+                         for track in ("Voice", "Music", "Effect")]}), encoding="utf-8")
+            args = ["--next-stage-score=" + str(score), "--next-stage-settings-test"]
         result = subprocess.run([
             executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
-            "--", "--next-fixed-canvas-test", "--game-root=" + str(game)
-        ], cwd=project, env=dict(os.environ, ERATW_N01_PREFERENCES=str(root)), capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=80)
+            "--", "--next-fixed-canvas-test", "--game-root=" + str(game), *args
+        ], cwd=project, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=80)
     print(result.stdout)
     print(result.stderr)
     check_clean_exit(result)
     lines = result.stdout.splitlines()
+    if args and lines.count("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true") != 1:
+        raise RuntimeError("Missing stage settings checks.")
     markers = [line for line in lines if line.startswith('ERATW_FIXED_CANVAS:PASS ')]
     for size in ('1920, 1080', '1280, 720', '1280, 800', '3840, 2160', '1920, 800'):
         count = sum(f'physical=({size}) logical=(1920, 1080)' in line for line in markers)

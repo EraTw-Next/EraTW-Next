@@ -74,11 +74,9 @@ public partial class NextWorkbench
         if (_stageScore.Cues.Length == 0) return;
         var row = new HBoxContainer();
         _stageSkip = new Button { Text = "\u8df3\u8fc7\u6f14\u51fa", Disabled = true };
-        var mute = new CheckButton { Text = "\u6f14\u51fa\u9759\u97f3" };
         _stageSubtitle = new Label { SizeFlagsHorizontal = SizeFlags.ExpandFill,
             AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _stageSkip.Pressed += () => RenderStage(skip: true);
-        mute.Toggled += pressed => { _stageMuted = pressed; RenderStage(); };
         _stagePose = new TextureRect
         {
             Visible = false, CustomMinimumSize = new Vector2(0, 96),
@@ -88,47 +86,40 @@ public partial class NextWorkbench
         column.AddChild(_stagePose);
         row.AddChild(_stageSubtitle);
         row.AddChild(_stageSkip);
-        row.AddChild(mute);
         column.AddChild(row);
-        var options = new Button { Text = "\u6f14\u51fa\u97f3\u91cf", ToggleMode = true };
-        row.AddChild(options);
-        var levels = new VBoxContainer { Visible = false };
-        options.Toggled += visible => levels.Visible = visible;
-        column.AddChild(levels);
-        const string levelsPath = "user://next-stage-volume.cfg";
-        var settings = new ConfigFile();
-        if (settings.Load(levelsPath) != Error.Ok) settings = new ConfigFile();
-        AddLevel("music", "\u97f3\u4e50", gain => _stageMix with { Music = gain });
-        AddLevel("ambience", "\u73af\u5883", gain => _stageMix with { Ambience = gain });
-        AddLevel("effect", "\u97f3\u6548", gain => _stageMix with { Effect = gain });
-        AddLevel("voice", "\u4eba\u58f0", gain => _stageMix with { Voice = gain });
-
-        void AddLevel(string key, string label, Func<float, StageMix> adjust)
+        using var settings = new ConfigFile();
+        if (settings.Load(StageVolumePath) == Error.Ok)
         {
-            var saved = settings.GetValue("stage", key, 100);
-            int initial = saved.VariantType == Variant.Type.Int && saved.AsInt64() is >= 0 and <= 100
-                ? (int)saved.AsInt64() : 100;
-            _stageMix = adjust(initial / 100f);
-            levels.AddChild(new Label { Text = label });
-            var slider = new HSlider { MinValue = 0, MaxValue = 100, Step = 1, Value = initial };
-            _drawerStageLevels[key] = slider;
-            bool dragging = false;
-            slider.DragStarted += () => dragging = true;
-            slider.DragEnded += changed => { dragging = false; if (changed) Save(slider.Value); };
-            slider.ValueChanged += value =>
+            foreach (var (key, track, _) in StageChannels)
             {
-                _stageMix = adjust((float)value / 100);
-                RenderStage();
-                if (!dragging) Save(value);
-            };
-            levels.AddChild(slider);
-
-            void Save(double value)
-            {
-                settings.SetValue("stage", key, (int)value);
-                if (settings.Save(levelsPath) != Error.Ok) GD.PushWarning("Stage volume could not be saved.");
+                var saved = settings.GetValue("stage", key, 100);
+                if (saved.VariantType == Variant.Type.Int && saved.AsInt64() is >= 0 and <= 100)
+                    SetStageGain(track, saved.AsInt32());
             }
         }
+    }
+
+    private const string StageVolumePath = "user://next-stage-volume.cfg";
+    private static readonly (string Key, StageTrack Track, string Title)[] StageChannels =
+    [
+        ("music", StageTrack.Music, "音乐"), ("ambience", StageTrack.Ambience, "环境"),
+        ("effect", StageTrack.Effect, "音效"), ("voice", StageTrack.Voice, "人声")
+    ];
+
+    private bool HasStageAudio(StageTrack track) => _stageScore?.Cues.Any(cue =>
+        cue.Track == track && !string.IsNullOrEmpty(cue.Asset) && _stageAudio.ContainsKey(cue.Asset)) == true;
+
+    private void SetStageGain(StageTrack track, int percent)
+    {
+        float gain = percent / 100f;
+        _stageMix = track switch
+        {
+            StageTrack.Music => _stageMix with { Music = gain },
+            StageTrack.Ambience => _stageMix with { Ambience = gain },
+            StageTrack.Effect => _stageMix with { Effect = gain },
+            StageTrack.Voice => _stageMix with { Voice = gain },
+            _ => throw new ArgumentOutOfRangeException(nameof(track))
+        };
     }
 
     private void ObserveStageEvent(NativeEvent entry)

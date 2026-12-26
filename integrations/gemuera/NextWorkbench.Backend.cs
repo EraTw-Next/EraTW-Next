@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using EraTW.Next.GEmuera;
 using Godot;
@@ -8,7 +7,6 @@ using HostLoader = MinorShift.Emuera.GameProc.ErbLoader;
 
 public partial class NextWorkbench
 {
-    private readonly Dictionary<string, HSlider> _drawerStageLevels = [];
     private int DrawerHistoryRows { get; set; } = PlayerHistoryPaging.DefaultSize;
 
     private void BindBackendSettings()
