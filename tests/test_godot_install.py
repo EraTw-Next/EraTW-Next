@@ -19,6 +19,17 @@ class GodotInstallTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_smoke_is_limited_to_the_standalone_sample(self):
+        project = Path(__file__).resolve().parents[1] / "apps/player"
+        result = subprocess.CompletedProcess([], 0, "ERATW_PLAYER_SMOKE:PASS fixture", "")
+        with patch.dict(os.environ, GODOT_BIN="unused"), patch("subprocess.run", return_value=result) as run:
+            with self.assertRaisesRegex(ValueError, "apps/player"):
+                godot.smoke(self.root)
+            run.assert_not_called()
+            godot.smoke(project)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args.args[0][-3:], ["res://Player.tscn", "--", "--self-test"])
+
     def run_install(self, *, corrupt=False, traversal=False):
         windows = os.name == 'nt'
         suffix = 'win64' if windows else 'linux_x86_64'
