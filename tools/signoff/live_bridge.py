@@ -20,7 +20,7 @@ GUI = "menu enter dispatch body-or-silence return exit cold-read public-callback
 
 @contextmanager
 def _tree(command, cwd, env):
-    """Assign the still-suspended Windows observer to a job before it can spawn a GUI."""
+    """Own a POSIX process group or assign the suspended Windows observer to a job."""
     win = os.name == "nt"
     job = proc = None
     assigned = False
@@ -50,7 +50,8 @@ def _tree(command, cwd, env):
         if proc:
             if win and not assigned and proc.poll() is None: proc.kill()
             proc.wait()
-            proc.stdin.close()
+            try: proc.stdin.close()
+            except BrokenPipeError: pass  # preserve a first difference/timeout if the other side exited
             proc.stdout.close()
 
 
@@ -73,9 +74,11 @@ def _live_image(frame, req, proc, job):
                     and k.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size)), label)
             actual = Path(name.value)
         finally: k.CloseHandle(h)
-    else:
+    elif sys.platform.startswith("linux"):
         w5.need(os.getpgid(pid) == proc.pid, label)
         actual = Path(f"/proc/{pid}/exe")
+    else:
+        raise w5.Gap(f"{req['side']}: live image evidence unavailable on {sys.platform}")
     w5.need(actual.is_file() and expected.samefile(actual), label)
 
 
@@ -151,7 +154,8 @@ def paired(requests, drivers, folder, identity, preset_hash, pools, actors, ran,
 def paths(args):
     bundle = args.bundle
     mounted = bundle / "mount/n01/native.etw" if bundle else None
-    package = args.package or (Path(os.environ["PA_OUT"]) / "W4/native.etw" if os.getenv("PA_OUT") else mounted)
+    published = Path(os.environ["PA_OUT"]) / "W4/native.etw" if os.getenv("PA_OUT") else None
+    package = args.package or (published if published and published.is_file() else mounted)
     host = args.host or (bundle / "host" if bundle else None)
     engine = engine_path(bundle) if bundle else None
     if bundle and args.godot and (bundle / "engine" / args.godot.name).is_file():
@@ -203,6 +207,11 @@ def main(argv=None):
     report = dict(status="UNVERIFIED", completed=done)
     try:
         package, host, godot, identity = paths(args)
+        if os.name == "posix":
+            for label, path in (("GODOT_BIN", godot), ("PA_REF_DRIVER", args.ref_driver),
+                                ("PA_NEXT_DRIVER", args.next_driver)):
+                via_python = label != "GODOT_BIN" and path.suffix.lower() == ".py"
+                w5.need(via_python or os.access(path, os.X_OK), f"{label}: missing execute permission: {path}")
         w5.need(args.story and args.story.suffix.lower()==".story", "missing original CP932 .story")
         story = w5.story_roundtrip(args.story, args.offset, args.encoding)
         done.append("U70728-byte")

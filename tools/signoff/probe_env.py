@@ -32,12 +32,17 @@ def is_launcher(path):
 
 
 def probe(source, roots):
-    def locate(name, paths, check=Path.is_file):
+    def locate(name, paths, check=Path.is_file, *, tool=False):
         configured = os.getenv(name)
-        for path in [configured, *paths]:
-            if path and check(Path(path).expanduser()):
-                return str(Path(path).expanduser().resolve())
-        return None
+        if configured and check(path := Path(configured).expanduser()):
+            return str(path.resolve())
+        matches = [Path(p).expanduser() for p in paths if p and check(Path(p).expanduser())]
+        # Keep foreign-target inventory possible, but never prefer a .exe or a
+        # non-executable copy to a native Linux tool when both are available.
+        if POSIX and tool:
+            matches.sort(key=lambda p: p.suffix.lower() == ".exe" or
+                         not (p.suffix.lower() == ".py" or os.access(p, os.X_OK)))
+        return str(matches[0].resolve()) if matches else None
 
     def candidates(*patterns):
         for directory in roots:
@@ -46,12 +51,13 @@ def probe(source, roots):
 
     bundle = locate("PA_BUNDLE", [*roots, *candidates("bundle", "release-candidate", "W3/bundle", "W4/bundle")],
                     lambda p: (p / "mount/n01/native.etw").is_file())
-    winget = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Microsoft/WinGet/Packages"
+    winlocal = os.getenv("LOCALAPPDATA") or (None if POSIX else Path.home() / "AppData/Local")
+    winget = Path(winlocal) / "Microsoft/WinGet/Packages" if winlocal else None
     engines = [*candidates("engine/Godot*mono*.exe", "engine/Godot*/Godot*mono*.exe",
                            ".local/engine/Godot*/Godot*mono*.exe", "Godot*mono*.exe"),
-               *sorted(winget.glob("GodotEngine*/*/Godot*mono*.exe")),
+               *(sorted(winget.glob("GodotEngine*/*/Godot*mono*.exe")) if winget else []),
                *(sorted(Path(os.environ["TEMP"]).glob("eratw-godot-*/Godot*/Godot*mono*.exe"))
-                 if os.getenv("TEMP") else [])]
+                 if not POSIX and os.getenv("TEMP") else [])]
     if POSIX:
         engines[:0] = candidates("engine/Godot*mono*linux*", "engine/Godot*/Godot*mono*linux*",
                                  "Godot*mono*linux*", "bin/godot4", "bin/godot", "godot4", "godot")
@@ -59,21 +65,25 @@ def probe(source, roots):
         engines.insert(0, engine_path(Path(bundle)))
     ffmpeg_dir = os.getenv("ERATW_FFMPEG_DIR")
     result = {
-        "PA_SOURCE": str(source.resolve()) if source.is_dir() else None,
-        "GODOT_BIN": locate("GODOT_BIN", [*engines, shutil.which("godot4"), shutil.which("godot")]),
-        "PA_REF": locate("PA_REF", sorted(source.glob("Emuera*")), is_launcher),
+        "PA_SOURCE": str(source.resolve()) if all(
+            any(p.is_file() and p.suffix.lower() == ext for p in (source / sub).rglob("*"))
+            for sub, ext in (("CSV", ".csv"), ("ERB", ".erb"))) else None,
+        "GODOT_BIN": locate("GODOT_BIN", [*engines, shutil.which("godot4"), shutil.which("godot")], tool=True),
+        "PA_REF": locate("PA_REF", sorted(source.glob("Emuera*")), is_launcher, tool=True),
         "PA_BUNDLE": bundle,
         "PA_REV23": locate("PA_REV23", candidates("rev23/launch.py", "rev23/launch", "rev23/*.exe",
-                                                 "rev23.py", "rev23", "rev23.exe"), is_launcher),
+                                                 "rev23.py", "rev23", "rev23.exe"), is_launcher, tool=True),
         "ffmpeg": locate("FFMPEG_BIN", [Path(ffmpeg_dir) / "ffmpeg" if POSIX and ffmpeg_dir else None,
                                        Path(ffmpeg_dir) / "ffmpeg.exe" if ffmpeg_dir else None,
                                        shutil.which("ffmpeg"), *candidates("ffmpeg", "bin/ffmpeg", "ffmpeg.exe", "bin/ffmpeg.exe"),
-                                       *sorted(winget.glob("Gyan.FFmpeg*/ffmpeg*/bin/ffmpeg.exe"))]),
+                                       *(sorted(winget.glob("Gyan.FFmpeg*/ffmpeg*/bin/ffmpeg.exe")) if winget else [])], tool=True),
         "PA_NEXT": locate("PA_NEXT", [*roots, *candidates("host", "W3/host")],
                           lambda p: (p / "project.godot").is_file() and (p / HOST_DLL).is_file()),
         "PA_GAME": locate("PA_GAME", candidates("W3/game", "game"), lambda p: (p / "CSV").is_dir()),
     }
     result["missing"] = [key for key, value in result.items() if value is None]
+    # Discovery is not acceptance. Leave formal identity and live execution to W5.
+    result["status"] = "LOCATED" if result["PA_BUNDLE"] and result["PA_REF"] else "UNVERIFIED"
     return result
 
 
@@ -91,7 +101,7 @@ def main(argv=None):
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "LOCAL_ENV_PROBE.json").write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0
+    return 2 if result["status"] == "UNVERIFIED" else 0
 
 
 if __name__ == "__main__":

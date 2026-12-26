@@ -12,7 +12,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.signoff.package_rc import (
-    ARCHIVE_ERRORS, F002, FRAMES, LIMIT, frame_payload, layer, script_inputs, script_target,
+    ARCHIVE_ERRORS, F002, FRAMES, LIMIT, frame_payload, layer, regular, script_inputs, script_target,
     validate_archive, validate_f002, validate_frames,
 )
 from tools.signoff.probe_env import is_launcher
@@ -50,11 +50,12 @@ def pak_inventory(path):
     with zipfile.ZipFile(path, "r") as archive:
         entries = archive.infolist()
         for entry in entries:
-            if entry.is_dir():
+            name = entry.filename.replace("\\", "/")
+            if name.endswith("/") and not entry.file_size:
                 continue
             with archive.open(entry) as stream:
                 sha = hashlib.file_digest(stream, "sha256").digest()
-            row = rows[category(Path(entry.filename))]
+            row = rows[category(Path(name))]
             row["files"] += 1
             row["raw_bytes"] += entry.file_size
             row["compressed_bytes"] += entry.compress_size
@@ -65,6 +66,34 @@ def pak_inventory(path):
     totals = {key: sum(row[key] for row in rows.values()) for key in rows["other"]}
     return dict(format="zip", archive_bytes=path.stat().st_size, entries=len(entries),
                 duplicate_files=duplicates, categories=rows, **totals)
+
+
+def restored_inventory(root):
+    """Inspect restored views, not transport ZIPs, manifests, or deployment inputs."""
+    groups, archives = {}, {}
+    def pak(path):
+        if path.name.casefold() == "resources.pak":
+            archives[path.relative_to(root).as_posix()] = pak_inventory(path)
+
+    for path in (root / "resources.pak", root / "mount/resources.pak"):
+        if path.is_file():
+            regular(path)
+            pak(path)
+    for name in ("reference-media/raw", "mount/media", "repo-media", "PA_SOURCE-media"):
+        directory = root / name
+        if not directory.is_dir():
+            continue
+        regular(directory)
+        count = size = 0
+        for path in files(directory):
+            size += regular(path).st_size
+            count += 1
+            pak(path)
+        groups[name] = {"files": count, "bytes": size}
+    if not groups and not archives:
+        raise ValueError(f"no restored media views or resources.pak at {root}")
+    return {"directories": groups, "resources_pak": archives,
+            "resources_pak_status": "INSPECTED" if archives else "UNVERIFIED"}
 
 
 def script_asset(path, bundle, scripts):
@@ -121,8 +150,14 @@ def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
-def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, script_resources=()):
+def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, script_resources=(), media_root=None):
     gaps, failures = [], []
+    restored = None
+    if media_root is not None:
+        try:
+            restored = restored_inventory(media_root)
+        except ARCHIVE_ERRORS as exc:
+            gaps.append(f"restored media: {exc}")
     mounted = bundle / "mount/n01/native.etw" if bundle else None
     marker = mounted.with_name("native.identity") if mounted else None
     manifest = bundle / "candidate.json" if bundle else None
@@ -245,7 +280,7 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
                 bad_apple_bytes=frame_bytes,
                 script_payload_bytes=size + side if size is not None else None, lower_bound_bytes=lower,
                 total_upper_bound_bytes=upper, headroom_bytes=None if upper is None else LIMIT-upper,
-                proven_over_bytes=max(0, (measured or 0)-LIMIT), categories=rows, resources_pak=pak)
+                proven_over_bytes=max(0, (measured or 0)-LIMIT), categories=rows, resources_pak=pak, restored_media=restored)
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
@@ -254,17 +289,26 @@ def main(argv=None):
     p.add_argument("--pack", type=Path, help="formal native.etw with its adjacent .report.json")
     p.add_argument("--extra-assets", type=Path, nargs="+", action="extend", default=[],
                    help="actual required deployed sidecars, files or folders (not speculative source assets)")
+    p.add_argument("--media-root", type=Path, help="read-only media restore directory (not PA_SOURCE or an RC)")
     p.add_argument("--script-resource", type=Path, action="append", default=[],
                    help="script-bound ZIP or native.etw.f002 as passed to package_rc (repeatable)")
     p.add_argument("--format", choices=("json", "markdown", "both"), default="both")
     a = p.parse_args(argv)
-    r = audit(a.source, a.pack, a.extra_assets, a.bundle, a.reference, script_resources=a.script_resource)
+    r = audit(a.source, a.pack, a.extra_assets, a.bundle, a.reference, script_resources=a.script_resource, media_root=a.media_root)
     if a.format != "markdown":
         print(json.dumps(r, ensure_ascii=True))
     if a.format != "json":
         print("| Category | Files | Raw B | zlib estimate B | SHA-256 waste B |\n|---|---:|---:|---:|---:|")
         for name, v in r["categories"].items():
             print("| " + " | ".join([name, *map(str, v.values())]) + " |")
+        if view := r["restored_media"]:
+            print("\n| Restored view (not deployment bytes) | Files | Bytes |\n|---|---:|---:|")
+            for name, row in view["directories"].items():
+                print(f"| {name} | {row['files']} | {row['bytes']} |")
+            if not view["resources_pak"]:
+                print("| resources.pak (UNVERIFIED: not present) | 0 | ? |")
+            for name, row in view["resources_pak"].items():
+                print(f"| {name} (archive) | {row['files']} | {row['archive_bytes']} |")
         if pak := r["resources_pak"]:
             print("\n| Source | Archive B | Entries | Files | Raw B | Compressed B | Duplicates | SHA-256 waste B |")
             print("|---|---:|---:|---:|---:|---:|---:|---:|")
