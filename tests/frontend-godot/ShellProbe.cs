@@ -40,9 +40,22 @@ public partial class FrontendProbe
         shell.ShowTitle(options, 9);
         await Wait(() => shell.DecoderId is not null && shell.FrameIndex > 0, "back");
         using var replay = Process.GetProcessById(shell.DecoderId!.Value);
+        int skipped = 0, submits = 0;
+        (long Revision, string Value) chosen = default;
+        shell.Skipped += () => skipped++;
+        shell.Chosen += (revision, value) => { ++submits; chosen = (revision, value); };
+        var first = (Button)shell.FindChild("TitleChoice0", true, false);
+        shell.Skip();
         shell.Skip();
         Require(replay.WaitForExit(1000) && shell.DecoderId is null, "skip");
-        await Wait(() => !shell.Visible, "skip fade");
+        await Frame();
+        Require(skipped == 1 && submits == 0 && shell.Visible && shell.IsFallback &&
+            shell.Phase == BootPhase.TitleOverlay && first.IsVisibleInTree(), "skip lost the live title");
+        first.EmitSignal(BaseButton.SignalName.ButtonDown);
+        first.EmitSignal(BaseButton.SignalName.Pressed);
+        Require(submits == 1 && chosen == (9L, "710"), "skip changed the current title wait");
+        shell.Leave();
+        await Wait(() => !shell.Visible, "explicit leave after skip");
         shell.Begin(null, .5f, true);
         Require(shell.IsFallback && shell.DecoderId == null, "no asset");
         shell.Begin(Path.Combine(root, "missing.mp4"), .5f, true);
