@@ -65,6 +65,10 @@ ARCHIVE_ERRORS = (OSError, ValueError, BadZipFile, RuntimeError, EOFError, zlib.
 ERRORS = (*ARCHIVE_ERRORS, ImportError, subprocess.SubprocessError)
 
 
+class Unverified(ValueError):
+    """A formal publication or its selected external runtime is unavailable."""
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -225,7 +229,9 @@ def verify_rc(root):
     runtime = root
     if external:
         approved = os.getenv("PA_RUNTIME")
-        require(approved and Path(approved).is_absolute(), "external runtime requires absolute PA_RUNTIME")
+        if not approved or not Path(approved).is_dir():
+            raise Unverified("external runtime missing: PA_RUNTIME")
+        require(Path(approved).is_absolute(), "external runtime requires absolute PA_RUNTIME")
         runtime = launch._local(Path(approved))
         require(not runtime.is_relative_to(root) and not root.is_relative_to(runtime),
                 "external runtime must be separate from the RC")
@@ -419,7 +425,10 @@ def assemble(args):
     from tools.n01 import launch
     from tools.run_mounted_trial import register_candidate
 
-    require(args.source and args.build and args.pack, "--source/PA_SOURCE, --build and --pack are required")
+    if not args.pack or not args.pack.is_file() or args.pack.name != "native.etw":
+        raise Unverified("missing formal native.etw")
+    if not args.source or not args.build or not args.build.is_dir() or not args.source.is_dir():
+        raise Unverified("missing --source/PA_SOURCE or prebuilt --build/PA_RUNTIME")
     build, source, pack, out = map(launch._local, (args.build, args.source, args.pack, args.out))
     game = launch._local(args.game) if args.game else None
     media = launch._local(args.media) if args.media else next(
@@ -427,11 +436,25 @@ def assemble(args):
     resources = launch._local(args.resources_pak or source / "resources.pak")
     scripts = script_inputs(pack, [launch._local(p) for p in args.script_resource])
     require(not out.exists(), f"output already exists: {out}")
-    require(not any(os.path.lexists(p / ".git") for p in out.parents), "RC must be outside Git")
+    # An empty read-only .git mount at a cloud scratch root is not a checkout.
+    for marker in (p / ".git" for p in out.parents):
+        if marker.is_mount() and marker.is_dir() and not any(marker.iterdir()):
+            continue
+        require(not os.path.lexists(marker), "RC must be outside Git")
     for path in (build, source, game, media, pack, resources, *scripts):
         require(path is None or not (out.is_relative_to(path) or path.is_relative_to(out)),
                 f"output overlaps input: {path}")
-    require(pack.name == "native.etw", "use formal native.etw")
+    report_path = launch._local(pack.with_name(pack.name + ".report.json"))
+    if not report_path.is_file():
+        raise Unverified("missing formal W3 publication receipt")
+    report = read_object(report_path)
+    if (report.get("bootable") is not True or report.get("publishable") is not True
+            or report.get("isolated") or report.get("titleBound") is not True
+            or type(report.get("compiledUnits")) is not int or report["compiledUnits"] <= 0):
+        raise Unverified("no formal, bootable W3 publication")
+    size = pack.stat().st_size
+    require(type(report.get("fileBytes")) is int and report["fileBytes"] == size,
+            "W3 receipt byte count differs from native.etw")
     require(len({p.name.casefold() for p in scripts}) == len(scripts), "duplicate script resource name")
     require(resources not in scripts and all(p.name.casefold() != "resources.pak" for p in scripts),
             "resources.pak belongs to media_assets")
@@ -439,12 +462,13 @@ def assemble(args):
     require(not any(p.name.casefold() == Path(FRAMES).name for p in scripts),
             "bad-apple.zip is reserved for PA_SOURCE/bad")
     script_bytes = len(frames) + sum(p.stat().st_size for p in scripts)
-    check_budget(pack.stat().st_size + script_bytes)
-    report = read_object(launch._local(pack.with_name(pack.name + ".report.json")))
-    require(report.get("bootable") is True and report.get("publishable") is True and not report.get("isolated")
-            and report.get("titleBound") is True and type(report.get("compiledUnits")) is int
-            and report["compiledUnits"] > 0 and report.get("fileBytes") == pack.stat().st_size,
-            "missing formal, bootable W3 publication receipt")
+    check_budget(size + script_bytes)
+    pending, upper = report.get("pendingRouteRawBudget"), report.get("totalUpperBound")
+    if pending is None or upper is None:
+        raise Unverified("missing W3 script payload upper bound")
+    require(type(pending) is int and pending >= 0 and type(upper) is int and upper >= size,
+            "invalid W3 script payload upper bound")
+    check_budget(max(size + pending, upper) + script_bytes)
     required = report.get("requiredSidecarBytes", 0)
     require(type(required) is int and 0 <= required <= script_bytes - len(frames), "required script sidecars incomplete")
     pins = binaries(build)
@@ -661,6 +685,9 @@ def main(argv=None):
         out = assemble(args)
         print(f"Created {out}")
         return 0
+    except Unverified as error:
+        print(f"UNVERIFIED: {error}", file=sys.stderr)
+        return 2
     except ERRORS as error:
         print(f"RC rejected: {error}", file=sys.stderr)
         return 1
@@ -669,6 +696,9 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         raise SystemExit(play(HERE.parent) if PLAY else main())
+    except Unverified as error:
+        print(f"UNVERIFIED: {error}", file=sys.stderr)
+        raise SystemExit(2)
     except ERRORS as error:
         print(f"RC rejected: {error}", file=sys.stderr)
         raise SystemExit(1)
