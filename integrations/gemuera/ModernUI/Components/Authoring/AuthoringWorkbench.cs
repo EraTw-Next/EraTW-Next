@@ -139,7 +139,15 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     public override void _ExitTree()
     {
         Shutdown();
-        _host?.Dispose();
+        // Normal shutdown already awaited DrainAsync. A forced tree removal
+        // must not synchronously wait for a pending save on the Godot thread.
+        if (_host != null) _ = DisposeAfterDrainAsync(_host);
+    }
+
+    private static async Task DisposeAfterDrainAsync(IAuthoringWorkbenchHost host)
+    {
+        try { await host.DrainAsync().ConfigureAwait(false); }
+        finally { host.Dispose(); }
     }
 
     private void ResetWorkspace()

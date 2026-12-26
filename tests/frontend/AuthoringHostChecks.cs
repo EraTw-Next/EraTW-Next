@@ -66,5 +66,63 @@ internal static class AuthoringHostChecks
             catch (OperationCanceledException) { }
             Check(!host.Connected, "late startup survived shutdown");
         }
+        await CheckShutdownAsync(story);
+    }
+
+    private static async Task CheckShutdownAsync(AuthorStory story)
+    {
+        using var service = new MediaFixtures();
+        using var workspace = new MediaFixtures();
+        string bridge = Path.Combine(service.Root, "tools", "authoring", "workbench_bridge.py");
+        Directory.CreateDirectory(Path.GetDirectoryName(bridge)!);
+        // The test service lives outside the workspace. It can stop reading
+        // entirely or pause after accepting a save until explicitly released.
+        File.WriteAllText(bridge, """
+            import json, sys, time
+            from pathlib import Path
+            root = Path(sys.argv[sys.argv.index("--workspace") + 1])
+            sys.stdin.readline()
+            def reply(result):
+                print(json.dumps(dict(ok=True, result=result)), flush=True)
+            reply(dict(root=str(root), writable=True, files=[], errors=[]))
+            if not (root / "save").exists():
+                sys.stdin.buffer.peek(1)
+                (root / "blocked").touch()
+                time.sleep(20)
+                sys.exit(0)
+            request = json.loads(sys.stdin.readline())
+            assert request["action"] == "apply"
+            (root / "accepted").touch()
+            for _ in range(400):
+                if (root / "release").exists():
+                    reply(dict(root=str(root), path=request["path"], revision="saved",
+                               encoding="utf-8", text=request["text"], analysis=None))
+                    break
+                time.sleep(.025)
+            """);
+        using var host = new PythonAuthoringWorkbenchHost(service.Root);
+        await host.ConnectAsync(workspace.Root);
+        var blocked = host.ReviewAsync(story, new string('x', 2 * 1024 * 1024));
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            while (!File.Exists(Path.Combine(workspace.Root, "blocked"))) await Task.Delay(10, timeout.Token);
+        Check(!blocked.IsCompleted, "Stalled service unexpectedly replied");
+        await host.DrainAsync().WaitAsync(TimeSpan.FromSeconds(6));
+        try { await blocked; throw new Exception("Unanswered review succeeded."); }
+        catch (Exception error) when (error is IOException or OperationCanceledException) { }
+        File.WriteAllText(Path.Combine(workspace.Root, "save"), "");
+        await host.ConnectAsync(workspace.Root);
+        var publication = host.SaveAsync(story, "edited", "proposal");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!File.Exists(Path.Combine(workspace.Root, "accepted"))) await Task.Delay(10, timeout.Token);
+            var drain = host.DrainAsync();
+            await Task.Delay(2200);
+            Check(!drain.IsCompleted && !publication.IsCompleted && !host.Connected,
+                "Closing the tab interrupted a reviewed save");
+        }
+        finally { File.WriteAllText(Path.Combine(workspace.Root, "release"), ""); }
+        Check((await publication).Revision == "saved", "Lost the in-flight save receipt");
+        await host.DrainAsync().WaitAsync(TimeSpan.FromSeconds(4));
     }
 }

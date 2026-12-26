@@ -143,7 +143,8 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
         // A queued request may first run after CloseAsync has disposed its source.
         private readonly CancellationToken _stop;
         public Session() => _stop = _closing.Token;
-        private Process? _process;
+        private volatile Process? _process;
+        private volatile bool _publishing;
         private Task<string>? _error;
         public bool Online => _process is { HasExited: false };
 
@@ -154,6 +155,9 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
             await _serial.WaitAsync(_stop);
             try
             {
+                // Mark a reviewed write before checking cancellation. Shutdown
+                // must never kill a service halfway through publishing a save.
+                _publishing = writing;
                 _stop.ThrowIfCancellationRequested();
                 if (launch != null)
                 {
@@ -162,10 +166,9 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
                 }
                 var child = _process ?? throw new IOException("编辑服务已断开，请重新连接。");
                 var input = JsonSerializer.Serialize(payload);
-                await child.StandardInput.WriteLineAsync(input);
-                await child.StandardInput.FlushAsync();
-                // Do not interrupt workspace publication after a reviewed save.
                 var token = writing ? CancellationToken.None : _stop;
+                await child.StandardInput.WriteLineAsync(input.AsMemory(), token);
+                await child.StandardInput.FlushAsync(token);
                 var line = await child.StandardOutput.ReadLineAsync(token);
                 if (line == null)
                 {
@@ -179,7 +182,7 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
                 return reply.GetProperty("result").Deserialize<T>(Json)
                     ?? throw new InvalidDataException("作者服务未返回结果。");
             }
-            finally { _serial.Release(); }
+            finally { _publishing = false; _serial.Release(); }
         });
 
         public Task CloseAsync()
@@ -187,13 +190,25 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
             _closing.Cancel();
             return Task.Run(async () =>
             {
-                await _serial.WaitAsync();
+                // A stalled reader can fill stdin before a reply is requested.
+                // Include that write in the shutdown deadline, not just process exit.
+                if (!await _serial.WaitAsync(TimeSpan.FromSeconds(2)))
+                {
+                    if (!_publishing && _process is { } stalled)
+                    {
+                        try { stalled.Kill(entireProcessTree: true); }
+                        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+                        { /* Process exited while the pipe was blocked. */ }
+                    }
+                    await _serial.WaitAsync();
+                }
                 try
                 {
                     using var child = _process;
                     if (child == null || child.HasExited) return;
-                    try { child.StandardInput.Close(); }
-                    catch (IOException) { /* Still wait for the child after a broken pipe. */ }
+                    // Every complete request is explicitly flushed. Never retry
+                    // a cancelled partial request by flushing a closing writer.
+                    child.StandardInput.BaseStream.Close();
                     try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
                     catch (TimeoutException)
                     {
