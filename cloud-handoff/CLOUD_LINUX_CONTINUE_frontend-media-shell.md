@@ -13,12 +13,18 @@
 - 此前底座 29 组通过。GPU 已跑标题、设置 5 页 × 5 尺寸、作者、原始 GIF 与图集。整套游玩回归尚未通过。
 - 未合入的隔离试验与截图不随 Git 迁移。不要把旧版截图、单项通过或演示程序当作整机验收。
 
-## 关机前增量
+## 最新已合入增量
 - `452cf8a` 与 `800f378` 完成绘卷主题直选。标题和游戏共用五套主题，纸色独立，分组、滑块和确认框已联动。
 - Windows AMD 真机设置专项通过 5 种窗口 × 5 页，62 张实图，7489 个矩形、162551 对检查，重叠与裁切均为 0。
 - `33fe397` 修正按下后右击、缩放、拖出再返回误提交，刷新抢焦及重绑后的 F10 编辑器失焦。查找仅取可见正文最近 200 行。
-- 这批工作实际在 Windows 完成。组件构建 0 错误，前端 29 组、Python 40 项与 47 个子测试通过。尚待 Linux 复验。
+- 这批工作实际在 Windows 完成。组件构建 0 错误，前端 29 组、Python 42 项与 96 个子测试通过。尚待 Linux 复验。
 - 真机只跑设置可用 `ERATW_UI_SCOPE=settings python3 tests/frontend/ui_probe.py .local/host .local/evidence/settings`，需 GODOT_BIN 和只读资源。
+- `714e328`、`de4fb4f`、`7c89b75` 迁移真实宿主验收。五轮预览、作者恢复、定时焦点及退出释放通过。缺失或重复标记会使测试失败。
+- `b55766a` 改按事件坐标取消拖出和折返点击，独立密集菜单 240 次未误提交。
+- `47a80a1` 接入 W1 角色、商店、移动与限时地图。合并后基本、密集、缓冲三组均通过跨进程冷恢复。
+- `c57de3f` 迁移四入口探针到真实卷轴。独立四入口无窗口回归通过后，又补了小窗焦点和换肤断言，末版仅编译核对。
+- 最后一次 Windows 宿主增量构建 0 错误，1 条既有 W3GfxExpr.cs 的 CS9107 警告。未修改冻结文件。
+- 远端分支 `feat/frontend-media-shell`，Draft PR #266 指向 `dev`。只在该功能分支续作，不启动或依赖原本机进程。
 
 ## Linux 先跑
 从仓库根目录执行。需 Python 3.11+、pytest、符合 `global.json` 的 .NET 10 SDK、net8.0 运行时及目标包。
@@ -32,13 +38,14 @@ dotnet test tests/frontend/FrontendChecks.csproj -c Release --no-restore --nolog
 NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot/FrontendGodot.csproj -c Release --nologo`。
 上述只覆盖纯逻辑及组件。完整宿主需另备锁定上游、Godot 4.7 .NET 和 .NET 9，参见 `tools/offline_build.py`。
 
-## 云端编码顺序
-1. 继续核对在游戏内快速换肤、标题重入、最大字号、小窗与目录弹窗。主题取自 `NextWorkbench.BetaTables.cs` 的 BetaThemes。
-2. 继续查找与手势对抗，特别是答案按钮按下后拖出再移回和 80ms 重绘。保留真实 WaitKey 与不提交断言。
-3. 将 `NextWorkbench.UiTests.cs`、`NextWorkbench.MapNavigationTests.cs`、`tests/frontend/host_probe.py` 的旧控件断言迁移到真实卷轴。
-   继续验证键盘、Esc、编辑态、隐私键、当前页查找、翻页、限时输入和原值回执。禁止启动旧界面做测试。
-4. W1 检查 `NextWorkbench.Movement.cs` 的 COM400 重绘退出地图、SKIP_MOVE、人物与场景提示、原生商店正文和冷恢复。
-5. 整理隐藏旧工具栏依赖，确保探索路径不能使其可见。作者诊断与保存复用 `tools/authoring/workbench_bridge.py`。
+## 云端继续顺序
+1. 先核对 `git status -sb` 和 `git log -1 --oneline`，运行以上命令。所有路径相对仓库根目录，宿主路径按实际准备位置替换。
+2. 复测 `tests/frontend/host_probe.py` 最后新增的编辑器、主题和 640×360 密集选项页焦点断言。核查一次偏好写入拒绝访问。
+3. 将 `integrations/gemuera/NextWorkbench.UiTests.cs` 和 `NextWorkbench.MapNavigationTests.cs` 后半段改为真实卷轴控件。
+   当前设置专项可独立通过。完整实图脚本仍有隐藏的 _send、_choiceButtons、_travel 等旧引用，需替换后跑全程。
+4. 检查快速换肤、标题重入、最大字号与确认框，保留独立纸色和键盘焦点。清理探索路径的隐藏工具栏依赖。
+5. 用真实等待复测 COM400、SKIP_MOVE、角色和商店提示。保留原值回执、过期拒绝与只读断言。作者校验仍走 Python。
+6. 完整已导入宿主可运行 `python3 -B tools/ci/native.py .local/host --prepared-host` 以及 `python3 -B tools/ci/world_movement.py .local/host`。
 
 ## 回程 Windows 才能签收
 - Win32 JobObject 子进程树、音频设备切换、DPI、真实 GPU、FFmpeg 与 FFprobe 退出清零。
