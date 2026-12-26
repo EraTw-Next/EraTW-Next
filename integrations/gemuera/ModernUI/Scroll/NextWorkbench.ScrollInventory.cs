@@ -120,8 +120,13 @@ public partial class NextWorkbench
                 tab.GuiInput += e => {
                     if (e is not InputEventKey { Pressed: true, Keycode: Key.Left or Key.Right } arrow) return;
                     tab.AcceptEvent();
-                    int next = _categories.IndexOf(tab) + (arrow.Keycode == Key.Left ? -1 : 1);
-                    if ((uint)next < (uint)_categories.Count && !_categories[next].Disabled) _categories[next].GrabFocus();
+                    int step = arrow.Keycode == Key.Left ? -1 : 1;
+                    for (int next = _categories.IndexOf(tab) + step; (uint)next < (uint)_categories.Count; next += step)
+                    {
+                        if (_categories[next].Disabled) continue;
+                        _categories[next].GrabFocus();
+                        break;
+                    }
                 };
                 tab.FocusEntered += () => SelectTabStop(tab);
             }

@@ -189,17 +189,10 @@ public partial class NextWorkbench
                 return "交流";
             // The common direct actions of the reviewed N01 command table belong near the dialogue.
             // The displayed live choice still owns its original selection; this is placement only.
-            if (choice.Source is { Function: "SHOW_USERCOM", File: "N01-1059.ir39", Line: > 0 } &&
-                NativeRegion.Resolve(choice.Source) is { Revision: "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f" } &&
-                frame.Choices.Count(c => c.Value == choice.Value) == 1)
-            {
-                bool hasOther = NativeStatus.ReadNumber(frame, "master") is long master &&
-                    (frame.Region ?? UnmappedRegion).People.Count(p => p.IsTarget) == 1 &&
-                    (frame.Region ?? UnmappedRegion).People.Any(p => p.IsTarget && p.Index != master);
-                if (choice.Value == "301") return hasOther ? "交流" : "日常";
-                if (choice.Value is "302" or "332" or "368" && hasOther) return "交流";
-                if (choice.Value is "410" or "411") return "日常";
-            }
+            if (choice.Source is { Function: "SHOW_USERCOM", File: "N01-1059.ir39", Line: > 0 } source &&
+                InteractionMap.TrainingGroup(choice.Value, NativeRegion.Resolve(source)?.Revision,
+                    frame.Choices.Count(c => c.Value == choice.Value), _partner is not null) is { } group)
+                return group;
             if (ReferenceEquals(choice, _timeEntry) && choice.Source?.Function == "SHOW_USERCOM") return "日常";
             return "其他指令";
         }
@@ -607,6 +600,12 @@ public partial class NextWorkbench
                     else _owner.DispatchScroll(frame, option.Choice);
                 };
                 _catalogue.Add(card);
+            }
+            if (_training)
+            {
+                var rest = _categories.First(tab => tab.Text == "休憩");
+                rest.Disabled = !_options.Any(o => o.Group == "休憩" && !_catalogue[o.Index].Disabled);
+                rest.TooltipText = rest.Disabled ? "当前没有可用的休憩指令" : "查看休憩指令";
             }
         }
 

@@ -5,6 +5,18 @@ internal static class CommandChecks
 {
     public static void Run()
     {
+        const string packet = "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f";
+        Check(InteractionMap.TrainingGroup("403", packet, 1, false) == "休憩" &&
+            InteractionMap.TrainingGroup("403", packet, 1, true) == "休憩" &&
+            InteractionMap.TrainingGroup("403", packet, 0, false) == null &&
+            InteractionMap.TrainingGroup("403", packet, 2, false) == null &&
+            InteractionMap.TrainingGroup("403", "mod", 1, false) == null &&
+            InteractionMap.TrainingGroup("402", packet, 1, false) == null,
+            "Rest requires the unique reviewed command, independent of partner");
+        Check(InteractionMap.TrainingGroup("301", packet, 1, false) == "日常" &&
+            InteractionMap.TrainingGroup("301", packet, 1, true) == "交流" &&
+            InteractionMap.TrainingGroup("368", packet, 1, false) == null &&
+            InteractionMap.TrainingGroup("410", packet, 1, true) == "日常", "Training group placement changed");
         var wait = new PresentationWaitKey(Guid.NewGuid(), 4, 5, 6, 7, 8, "request");
         IHostCommandProxy proxy = new HostCommandProxy(() => wait);
         int calls = 0;

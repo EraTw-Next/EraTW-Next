@@ -20,6 +20,22 @@ internal interface IInteractionMap
 /// <summary>Uses script context only for presentation. The returned caption never supplies input.</summary>
 internal sealed class InteractionMap : IInteractionMap
 {
+    // Only the reviewed command table gives these values a stable meaning.
+    // Unrecognized or repeated choices keep their original directory entries.
+    internal static string? TrainingGroup(string value, string? revision, int occurrences, bool hasPartner)
+    {
+        if (occurrences != 1 || revision != "f485df35978c4cc4df6835ccc8bb293c7d72b915eaee0144cb77e94942a7ba4f")
+            return null;
+        return value switch
+        {
+            "301" => hasPartner ? "交流" : "日常",
+            "302" or "332" or "368" when hasPartner => "交流",
+            "403" => "休憩",
+            "410" or "411" => "日常",
+            _ => null
+        };
+    }
+
     public PresentedCommand Route(string function, string label, string value, int count)
     {
         var caption = label.Trim();
