@@ -47,6 +47,28 @@ public partial class NextWorkbench
             AudioServer.IsBusMute(0) == master && bridge.Change(mute, 1) && !_stageMuted &&
             bridge.Change(duck, 1) && _stageMix.Duck == .4f && bridge.Change(duck, 0) && _stageMix.Duck == .35f,
             "Session mix controls diverged from stage state.");
+        // Use a real loaded stream without starting the audio device.
+        var scene = _sceneMusic;
+        using (var probe = new AudioStreamPlayer { Stream = _stageAudio["track.ogg"], Bus = PresentationBuses.Music })
+        {
+            AddChild(probe);
+            _sceneMusic = probe;
+            try
+            {
+                TickSceneMusic();
+                float baseline = probe.VolumeDb;
+                AssertNative(bridge.Select(Find("Stagemusic"), 0) && _stageMix.Music == 0,
+                    "Stage music was not muted independently.");
+                TickSceneMusic();
+                AssertNative(baseline > -10 && Mathf.IsEqualApprox(probe.VolumeDb, baseline) &&
+                    bridge.Change(Find("Stagemusic"), 0), "Stage music suppressed scene music.");
+            }
+            finally
+            {
+                _sceneMusic = scene;
+                RemoveChild(probe);
+            }
+        }
         AssertNative(bridge.Change(voice, -1) && _stageMix.Voice == .95f, "Stage gain was not applied.");
         foreach (string file in new[] { path, PlayerSettingPath("next-backend.cfg") })
         {

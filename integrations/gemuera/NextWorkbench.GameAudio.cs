@@ -71,7 +71,9 @@ public partial class NextWorkbench
     {
         if (_sceneMusic?.Stream is null) return;
         _sceneMusic.StreamPaused = _closing || _transitioning || _stagePlaying.ContainsKey(StageTrack.Music);
-        _sceneMusic.VolumeDb = Mathf.LinearToDb(Math.Max(.0001f, _stageMix.Music * .55f));
+        // The Music bus already carries the player's background volume.
+        // A previous performance's private gain must not silence a new scene.
+        _sceneMusic.VolumeDb = Mathf.LinearToDb(.55f);
     }
 
     private static float LegacyMasterLevel()

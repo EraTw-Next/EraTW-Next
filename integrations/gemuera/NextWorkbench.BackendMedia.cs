@@ -43,8 +43,7 @@ public partial class NextWorkbench
             lockedReason: () => _stageAudio.Count == 0 ? "当前演出没有可播放的音轨" : null);
         foreach (var (key, track, title) in StageChannels)
         {
-            b.Choice(1, stage, "Stage" + key, title, track == StageTrack.Music ?
-                "同时调节场景配乐与演出音乐" : "调节演出中的" + title,
+            b.Choice(1, stage, "Stage" + key, title, "仅调节演出中的" + title,
                 () => (int)MathF.Round(_stageMix.Gain(track) * 100), value =>
                 {
                     SetStageGain(track, value);
