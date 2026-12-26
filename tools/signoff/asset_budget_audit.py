@@ -2,9 +2,11 @@
 import argparse
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path
 import sys
+import zipfile
 import zlib
 
 if __package__ in (None, ""):
@@ -35,12 +37,36 @@ def files(root):
     for parent, _, names in os.walk(root, onerror=stop):
         yield from (Path(parent) / n for n in names)
 
+def pak_inventory(path):
+    """ZIP central-directory sizes, plus CRC-checked streaming hashes. Never extract."""
+    rows = {key: dict(files=0, raw_bytes=0, compressed_bytes=0, duplicate_waste_bytes=0)
+            for key in (*TYPES, "snake_gif", "other")}
+    hashes = set()
+    duplicates = 0
+    with zipfile.ZipFile(path, "r") as archive:
+        entries = archive.infolist()
+        for entry in entries:
+            if entry.is_dir():
+                continue
+            with archive.open(entry) as stream:
+                sha = hashlib.file_digest(stream, "sha256").digest()
+            row = rows[category(Path(entry.filename))]
+            row["files"] += 1
+            row["raw_bytes"] += entry.file_size
+            row["compressed_bytes"] += entry.compress_size
+            if sha in hashes:
+                row["duplicate_waste_bytes"] += entry.file_size
+                duplicates += 1
+            hashes.add(sha)
+    totals = {key: sum(row[key] for row in rows.values()) for key in rows["other"]}
+    return dict(format="zip", archive_bytes=path.stat().st_size, entries=len(entries),
+                duplicate_files=duplicates, categories=rows, **totals)
+
+
 def inventory(source, extras, excluded, gaps):
     rows = {k: dict(files=0, raw_bytes=0, zlib_bytes=0, duplicate_waste_bytes=0)
             for k in (*TYPES, "snake_gif", "other")}
     paths, hashes, deployed = {}, set(), 0
-    if source is None or not (source / "resources").is_dir():
-        gaps.append("PA_SOURCE/resources missing")
     roots = ([(source / "resources", False)] if source and (source / "resources").is_dir() else []) + [(p, True) for p in extras]
     for root, extra in roots:
         try:
@@ -82,6 +108,14 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None):
     registration = [p for p in (marker, manifest) if p and p.is_file()]
     excluded = {x.resolve() for p in (pack, mounted) if p for x in (p, p.with_name(p.name + ".report.json"))}
     installed = [p for p in (mounted.parent, bundle / "mount/tables") if p.is_dir()] if mounted else []
+    pak = None
+    if source and (source / "resources.pak").is_file():
+        try:
+            pak = pak_inventory(source / "resources.pak")
+        except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error, lzma.LZMAError) as e:
+            gaps.append(f"resources.pak: {e}")
+    elif not source or not (source / "resources").is_dir():
+        gaps.append("PA_SOURCE/resources missing")
     rows, side = inventory(source, [*extras, *installed, *registration], excluded, gaps)
     complete = not gaps
     size = upper = lower = None
@@ -144,7 +178,7 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None):
     return dict(status="FAIL" if failures else "UNVERIFIED" if gaps else "PASS", reasons=failures + gaps,
                 limit_bytes=LIMIT, pack_bytes=size, deployed_sidecar_bytes=side, lower_bound_bytes=lower,
                 total_upper_bound_bytes=upper, headroom_bytes=None if upper is None else LIMIT-upper,
-                proven_over_bytes=max(0, (measured or 0)-LIMIT), categories=rows)
+                proven_over_bytes=max(0, (measured or 0)-LIMIT), categories=rows, resources_pak=pak)
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
@@ -162,6 +196,11 @@ def main(argv=None):
         print("| Category | Files | Raw B | zlib estimate B | SHA-256 waste B |\n|---|---:|---:|---:|---:|")
         for name, v in r["categories"].items():
             print("| " + " | ".join([name, *map(str, v.values())]) + " |")
+        if pak := r["resources_pak"]:
+            print("\n| Source | Archive B | Entries | Files | Raw B | Compressed B | Duplicates | SHA-256 waste B |")
+            print("|---|---:|---:|---:|---:|---:|---:|---:|")
+            print("| resources.pak | " + " | ".join(str(pak[k]) for k in ("archive_bytes", "entries", "files",
+                  "raw_bytes", "compressed_bytes", "duplicate_files", "duplicate_waste_bytes")) + " |")
         print("\n| Gate | Limit B | Pack B | Deployed sidecars B | Upper bound B | Headroom B | Proven over B |")
         print("|---|---:|---:|---:|---:|---:|---:|")
         print("| " + " | ".join(str(r[k]) if r[k] is not None else "?" for k in ("status", "limit_bytes",

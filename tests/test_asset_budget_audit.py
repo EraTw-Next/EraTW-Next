@@ -106,3 +106,61 @@ def test_absent_live_paths_or_wrong_mounted_package(release, monkeypatch, capsys
     (pack.parent / "bundle/mount/n01/native.etw").write_bytes(b"not the tested candidate")
     assert run(pack, receipt) == 1
     assert "mounted package SHA-256 differs" in json.loads(capsys.readouterr().out)["reasons"]
+
+
+def test_pak_member_sizes_hashes_and_no_extraction(release, capsys):
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    assets, pack, receipt, registered = release
+    pak = assets.parent / "resources.pak"
+    with ZipFile(pak, "w") as z:
+        z.mkdir("resources/")
+        z.writestr("resources/one.webp", b"x" * 1024)
+        z.writestr("resources/two.png", b"x" * 1024, compress_type=ZIP_DEFLATED)
+        z.writestr("../outside.csv", b"y" * 1024)
+    with ZipFile(pak) as z:
+        compressed = sum(i.compress_size for i in z.infolist())
+    before = pak.read_bytes()
+    assert run(pack, receipt) == 0
+    result = json.loads(capsys.readouterr().out)
+    info = result["resources_pak"]
+    assert (info["entries"], info["files"], info["archive_bytes"]) == (4, 3, len(before))
+    assert (info["raw_bytes"], info["compressed_bytes"]) == (3072, compressed)
+    assert (info["duplicate_files"], info["duplicate_waste_bytes"]) == (1, 1024)
+    assert info["categories"]["image"]["raw_bytes"] == 2048
+    assert info["categories"]["csv"]["files"] == 1
+    assert result["deployed_sidecar_bytes"] == registered
+    assert not list(assets.iterdir()) and not (pack.parent / "outside.csv").exists()
+    assert pak.read_bytes() == before
+    assert run(pack, receipt, "--extra-assets", pak, pak) == 0
+    assert json.loads(capsys.readouterr().out)["deployed_sidecar_bytes"] == registered + len(before)
+
+
+def test_pak_only_and_markdown(release, capsys):
+    from zipfile import ZipFile
+
+    assets, pack, receipt, _ = release
+    assets.rmdir()
+    with ZipFile(assets.parent / "resources.pak", "w") as z:
+        z.writestr("resources/t.txt", b"abc")
+    assert run(pack, receipt, "--format", "markdown") == 0
+    output = capsys.readouterr().out
+    assert "resources.pak" in output and "Compressed B" in output
+
+
+@pytest.mark.parametrize("corrupt_member", [False, True])
+def test_invalid_pak_cannot_pass(release, capsys, corrupt_member):
+    from zipfile import ZipFile
+
+    assets, pack, receipt, _ = release
+    pak = assets.parent / "resources.pak"
+    if corrupt_member:
+        with ZipFile(pak, "w") as z:
+            z.writestr("image.png", b"asset-bytes")
+        pak.write_bytes(pak.read_bytes().replace(b"asset-bytes", b"broken-data"))
+    else:
+        pak.write_bytes(b"not a zip")
+    assert run(pack, receipt) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["resources_pak"] is None
+    assert any("resources.pak" in reason for reason in result["reasons"])
