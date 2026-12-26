@@ -61,6 +61,9 @@ SYSTEM_BEGIN_CALLERS = frozenset({
 AFTERTRAIN_CALLERS = frozenset({'com403', 'oyasumi', 'scom61'})
 
 
+RECORD_SOURCE = 'ERB/魔改内容/Misc.ERB'
+RECORD_DIGEST = '61e7d37de13e7cfb3c5e65813ca1b5dc1eed79285b7b8bd07983e3d9de51ee7e'
+RECORD_CELLS = ('GT_SET', 'WITHDRAWN_LIST', 'TSTR')
 SAVE_SOURCE = 'ERB/魔改内容/qol/隨時操作存檔.ERB'
 SAVE_DIGEST = '8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92'
 CA_SLOT_SOURCE = 'ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB'
@@ -3674,7 +3677,7 @@ class SoundSymbols(Symbols):
 
 
 def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
-          symbols: Symbols | None = None, source_path: str = '') -> tuple[Unit, ...]:
+          symbols: Symbols | None = None, source_path: str = '', _record_site: Span | None = None) -> tuple[Unit, ...]:
     """Unlinked units. Spans address original bytes, not Unicode offsets."""
     offset = len(BOM_UTF8) if raw.startswith(BOM_UTF8) else 0
     try:
@@ -5176,6 +5179,26 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     ops.append(Op('newline', None, at))
                 if output == 'pause-line':
                     ops.append(Op('wait', None, at))
+            return
+
+        if (at == _record_site and at.line == 236 and source_path == RECORD_SOURCE
+                and source_name == 'SET_UPDATECHECK' and symbols.game and symbols.native and symbols.engine_ordered
+                and not author and not aliases and sha256(raw).hexdigest() == RECORD_DIGEST
+                and line == 'SETVAR TEMP_VAR, @"%TEMP_VARVALUE%%ARGS%/"'):
+            # Only batch._record_methods supplies the proven site. Preserve the
+            # outer IF and evaluate the original append only in its taken arm.
+            value = formatted(arg.split('@"', 1)[1][:-1], symbols)
+            name_cell = slot('TEMP_VAR', symbols, string=True)
+            for i, bank in enumerate(RECORD_CELLS):
+                dest = _write_slot(bank, symbols, string=True)
+                if dest.bank != bank or dest.indices != (0,):
+                    raise Unsupported('record-destination')
+                ops.append(Op('elseif' if i else 'if', Expr('==', (name_cell, Literal(bank))), at))
+                ops.append(Op('text-store', TextStore(dest, value), at))
+            # No fallthrough write or silent success for an unproved entry.
+            ops.append(Op('else', None, at))
+            ops.append(Op('throw', Format(('SET_UPDATECHECK: unsupported destination',)), at))
+            ops.append(Op('end', None, at))
             return
 
         if (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases

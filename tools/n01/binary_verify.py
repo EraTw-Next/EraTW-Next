@@ -9,6 +9,8 @@ import zlib
 
 from .binary_pack import (HEADER, SECTION, BLOCK, ROUTE, CATALOG, SOURCE, GRANT, STRIDES,
                           MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest, _DISPATCH, dispatch_name, dispatch_signature)
+from .builtin_rules import VARIABLE_READS
+from .terms import pure_signature
 
 
 def _need(ok, code='PACK_DECODE', detail=''):
@@ -228,6 +230,14 @@ class _Graph:
                   (grant.id, grant.name, (grant.parameters, grant.result), grant.mode, grant.scope, grant.permission, grant.owner, grant.limit)
                   and (mode != 5 or self.view.caps & 2)
                   and (mode != 3 or self.view.caps & 16), 'PACK_CAPABILITY', f'binding={n}')
+            if grant.name in VARIABLE_READS:
+                _need(grant.access == 'pure' and pure_signature(grant.name) == self.signatures[sig]
+                      and (mode, scope, perm, owner, limit) == (1, 1, 4, 0, 0),
+                      'PACK_CAPABILITY', 'native variable query')
+            if grant.name == 'host.dt_ids':
+                _need(grant.access == 'effect' and self.signatures[sig] == ((2, 2, 2), 2)
+                      and (mode, scope, perm, owner, limit) == (4, 1, 4, 0, 0),
+                      'PACK_CAPABILITY', 'table IDs')
             self.bindings[n] = grant
         else:
             _need(len(data) == SOURCE.size, detail='source width')

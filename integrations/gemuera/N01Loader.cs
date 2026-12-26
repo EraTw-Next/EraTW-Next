@@ -715,7 +715,7 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryQol(name)));
                     else if (grant.Mode == 4 && name.StartsWith("map.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryMap(name)));
-                    else if (grant.Mode == 4 && name.StartsWith("dt.", StringComparison.Ordinal))
+                    else if (grant.Mode == 4 && (name == "host.dt_ids" || name.StartsWith("dt.", StringComparison.Ordinal)))
                         reads.Add(new(grant, new BinaryNativeTable(name)));
                     else if (grant.Mode == 4 && name is ("host.tr_connect" or "host.tr_csv" or "host.tr_taste"))
                         reads.Add(new(grant, new BinaryTranslation(name)));

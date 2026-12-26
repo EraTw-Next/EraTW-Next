@@ -12,9 +12,9 @@ import zlib
 
 from dataclasses import dataclass, fields, is_dataclass, replace
 
-from .builtin_rules import IFRAND_EFFECTS, SYSTEM_EFFECTS
+from .builtin_rules import IFRAND_EFFECTS, SYSTEM_EFFECTS, VARIABLE_READS
 from .compiler import BitWrite, Span
-from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _POOLS, button_layout, button_wire, checked_bit, lower_units
+from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
@@ -410,6 +410,7 @@ _EFFECTS = {**AUDIO_EFFECTS,
             'host.clock.text': ((), 2, 4), 'host.clock': ((), 1, 4), 'get-time': ((), 0, 4), 'redraw': ((1,), 0, 6),
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
+            'host.dt_ids': ((2, 2, 2), 2, 4),
             'host.random': ((1,), 1, 7), 'host.stop_bgm': ((), 0, 4), 'host.sound_volume': ((1,), 0, 4)}
 _EFFECTS.update({'gfx.' + kind + '.' + (shape or '0'):
                  (tuple(2 if t == 's' else 1 for t in shape.replace('m', 'i' * 25)), 0, 6)
@@ -506,7 +507,7 @@ def system_port(op):
 
 def read_requirements(ordered, *, system_requests=None):
     from .symbols import canonical_key
-    from .terms import Counted, SplitText
+    from .terms import Counted, Method, SplitText
     used, extra, typed = set(), set(), set()
     buffered_buttons, adjacent_buttons = set(), set()
     for block, unit in ordered:
@@ -630,10 +631,23 @@ def read_requirements(ordered, *, system_requests=None):
                 todo.append(v)
         while todo:
             v = todo.pop()
+            if isinstance(v, _DtWrite):
+                # This is an output vector, not a read of its first cell.
+                bank = v.write.dest.bank
+                extra.add(bank + '.set' if bank + '.set' in FRAME_SERVICES else 'write.' + bank)
+                todo.extend((v.ids, v.total, v.write.value))
+                continue
             if isinstance(v, Expr) and v.op == '*' and is_text(v):
                 used.add('text.mult.si' if is_text(v.args[0]) else 'text.mult.is')
             if isinstance(v, GetNum):
                 extra.add('getnum.' + v.bank)
+            # Install a bank used only through an explicitly named lookup. The
+            # normal approved_bank check still has to prove its ERH and shape.
+            if (not unit.author and isinstance(v, (Method, Builtin)) and v.args and type(v.args[0]) is Literal
+                    and v.name in ('GETVAR', 'GETVARS', 'var_or_default', 'vars_or_default')):
+                bank = v.args[0].text.partition(':')[0]
+                if 'erh.' + bank in _ERH:
+                    extra.add(bank if bank in _GAME_FIELDS else 'erh.' + bank)
             if isinstance(v, Slot) and any(isinstance(i, KeywordIndex) for i in v.indices):
                 extra.add('keyword.' + v.bank)
             if isinstance(v, CsvText):
@@ -644,7 +658,7 @@ def read_requirements(ordered, *, system_requests=None):
                 # VARSIZE is declaration metadata, never a cell read grant.
                 if v.name == 'GCREATED':
                     used.add('host.gcreated')
-                if not unit.author and (v.name.startswith(('host.xml.', 'host.menu.')) or v.name in ('host.bgi', 'host.bitmap_cache')):
+                if not unit.author and (v.name.startswith(('host.xml.', 'host.menu.')) or v.name in ('host.bgi', 'host.bitmap_cache', 'host.dt_ids')):
                     used.add(v.name)
                 if v.name == 'GETTIMES' and not unit.author:
                     used.add('host.clock.text')
@@ -653,7 +667,7 @@ def read_requirements(ordered, *, system_requests=None):
                 if v.name == 'GETMILLISECOND' and not unit.author:
                     used.add('host.clock.ms')
                 wire = pure_wire(v)
-                if pure_signature(wire):
+                if pure_signature(wire) and (not unit.author or wire not in VARIABLE_READS):
                     extra.add(wire)
                 if v.args and isinstance(v.args[0], Slot) and canonical_key(v.args[0].bank) in private:
                     if v.name in ('MINARRAY', 'FINDELEMENT'):
@@ -1005,10 +1019,20 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         for number, key in enumerate(extent, 1):
             extent[key] = extent[key] or defaults.get(key)
             hosted[key] = ('frame.s.' + ('s' if key == 'LOCALS' else 'i'), number, (extent[key],))
-        needs_bank = {canonical_key(v.args[0].bank) for op in unit.ops for v in _private_terms(op.value)
-                      if (isinstance(v, Expr) and v.op in ('++', '--') or isinstance(v, Builtin)
-                          and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))
-                      and v.args and isinstance(v.args[0], Slot)} if declarations else set()
+        needs_bank = set()
+        if declarations:
+            for op in unit.ops:
+                for v in _private_terms(op.value):
+                    # Even a one-cell dynamic destination requires a mode 2 bank.
+                    if isinstance(v, Builtin) and v.name == 'closed.dt_select' and len(v.args) == 4:
+                        head = v.args[3]
+                    elif (isinstance(v, Expr) and v.op in ('++', '--') or isinstance(v, Builtin)
+                          and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')) and v.args:
+                        head = v.args[0]
+                    else:
+                        continue
+                    if isinstance(head, Slot):
+                        needs_bank.add(canonical_key(head.bank))
         if declarations and not unit.author:
             # Even a one-cell array needs a checked live address on SET. Do
             # not fold it to cell zero or duplicate a side-effecting axis.
@@ -1414,7 +1438,70 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             result = Choice(match, frame_length(shape), result)
         return result
 
+    def table_guard(table):
+        name = Slot('LOCALS', (high['LOCALS'],))
+        high['LOCALS'] += 1
+        exists = Builtin('dt.DT_EXIST.s', (name,))
+        return name, _AxisTest(rewrite(table), name, Expr('!=', (exists, 0)))
+
+    def dt_select(args):
+        # E uses the identifier, not a sampled value or a runtime address.
+        if (defaults is None or unit.author or len(args) != 4 or not all(map(is_text, args[:3]))
+                or type(args[3]) is not Slot or is_text(args[3]) or args[3].indices != (0,)):
+            raise ValueError('SPEC_CONFLICT: DT_SELECT operands')
+        table, predicate, order, dest = args
+        key = canonical_key(dest.bank)
+        if key in hosted and key in frame_names:
+            first = host_cell(key, (0,))  # checks rank, extent and bank number, including REF
+            if first.bank not in ('frame.d.i', 'frame.s.i'):
+                raise ValueError('SPEC_CONFLICT: DT_SELECT frame type')
+            size = first.indices[1]
+        elif shared_ref and key == shared_key:
+            # Preserve the exact authenticated alias; never resolve the formal as a global.
+            first, size = Slot(shared_wire, (0,)), ref_shapes[key][0]
+        else:
+            bank = _bulk_bank(dest.bank)
+            if (key in frame_names or not bank or bank == 'RESULT' or bank in _TEXT_READS
+                    or _READS[bank] != 1 or not checked_erh or not checked_erh(bank)):
+                raise ValueError('CAPABILITY_DENIED: DT_SELECT destination')
+            field = _ERH.get('erh.' + bank if bank in _GAME_STATE else bank)
+            if field:
+                if (field.kind != 'int' or field.chara or field.second is not None or field.third is not None
+                        or field.const_values is not None or field.name != dest.bank):
+                    raise ValueError('CAPABILITY_DENIED: DT_SELECT shared layout')
+                size = field.size
+            else:
+                if not symbols or symbols.has_shared(key):
+                    raise ValueError('CAPABILITY_DENIED: DT_SELECT shared owner')
+                size = defaults.get(bank)
+            if type(size) is not int or not 1 <= size <= 1000:
+                raise ValueError('SPEC_CONFLICT: DT_SELECT capacity')
+            first = Slot(bank, (0,))
+
+        # Fresh by-value slots belong to this activation, never LOCAL's static
+        # bank. Bind inside the original short-circuit arm, before the probe.
+        name, test = table_guard(table)
+        buffer = Slot('LOCALS', (high['LOCALS'],))
+        index = Slot('LOCAL', (high['LOCAL'],))
+        high['LOCALS'] += 1
+        high['LOCAL'] += 1
+        ids = Builtin('host.dt_ids', (name, rewrite(predicate), rewrite(order)))
+
+        def number(i):
+            part = Builtin('SPLIT_ITEM', (buffer, Literal('|'), i, size + 1))
+            return Builtin('TOINT', (part,))
+
+        cell = first._replace(indices=(*first.indices[:-1], Index(index)))
+        write = Store(cell, number(Expr('+', (index, 1))))
+        return Choice(test, _DtWrite(ids, buffer, number(0), index, size, write), -1)
+
     def rewrite(v):
+        if isinstance(v, Builtin) and v.name == 'closed.dt_select':
+            return dt_select(v.args)
+        if defaults is not None and not unit.author and isinstance(v, Builtin) and v.name in (
+                'dt.DT_SELECT.ss', 'dt.DT_SELECT.sss'):
+            name, test = table_guard(v.args[0])
+            return Choice(test, Builtin(v.name, (name, *map(rewrite, v.args[1:]))), -1)
         if isinstance(v, (BorrowedIntVector, BorrowedTextVector)):
             key = canonical_key(v.bank)
             if key not in loans or key not in hosted or hosted[key][0].endswith('.s') != isinstance(v, BorrowedTextVector):
@@ -1966,25 +2053,26 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             continue
         if isinstance(v, SplitText) and canonical_key(v.dest) in frame_names:
             cells = vector(v.dest)
-            if len(cells) > 512 and type(v.delimiter) is not Literal:
-                # Large read-only views above have a non-escaping proof. A mutable
-                # destination still needs a statically nonempty separator.
-                raise ValueError('SPEC_CONFLICT: frame extent with unproved split delimiter')
-            if (not is_text(cells[0]) or not is_text(v.text) or type(v.delimiter) is not Literal
-                    or not v.delimiter.text):
+            dynamic = type(v.delimiter) is not Literal or not v.delimiter.text
+            if (not is_text(cells[0]) or not is_text(v.text) or not is_text(v.delimiter)
+                    or dynamic and (defaults is None or unit.author or canonical_key(v.dest) not in hosted)):
                 raise ValueError('SPEC_CONFLICT: frame split type or delimiter')
             count = rewrite(v.count) if v.count is not None else Slot('RESULT', (0,))
             if not isinstance(count, Slot) or is_text(count) or any(type(i) is not int for i in count.indices):
                 raise ValueError('SPEC_CONFLICT: frame split count')
-            # Snapshot the input once, then preflight the entire literal split before writing.
+            # A borrowed destination may alias either input. Snapshot both before writing the count.
             text = save(rewrite(v.text))
+            delimiter = v.delimiter
+            if dynamic:
+                sep = save(rewrite(delimiter))
+                delimiter = save(TextChoice(Expr('==', (sep, Literal(''))), Expr('+', (text, Literal(':'))), sep))
             total = Slot('LOCAL', (high['LOCAL'],))
             high['LOCAL'] += 1
-            ops.append(Op('host.split_count', (text, v.delimiter, len(cells), total), op.at))
+            ops.append(Op('host.split_count', (text, delimiter, len(cells), total), op.at))
             put(count, total)
             if canonical_key(v.dest) in hosted:
                 first = cells[0]
-                ops.append(Op(first.bank + '.split', (*first.indices[:2], text, v.delimiter), op.at))
+                ops.append(Op(first.bank + '.split', (*first.indices[:2], text, delimiter), op.at))
                 continue
             for j, cell in enumerate(cells):
                 item = Builtin('SPLIT_ITEM', (text, v.delimiter, j, len(cells)))
@@ -3702,8 +3790,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     author_grants = {key: b for key, b in trusted.items()
                      if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.', 'w52.', 'W52_', 'audio.', 'host.ifrand.'))
                              or key[1] in ('EXISTSOUND', 'EXISTFUNCTION', 'EXISTFUNCTION.si', 'MOUSEB', 'background', 'host.wait_mouse_options')
-                             or key[1] in _FILLS
-                             or key[1] in ('host.clock.ms', 'host.key_triggered') or key[1].startswith('host.menu.')
+                             or key[1] in _FILLS or key[1] in VARIABLE_READS
+                             or key[1] in ('host.clock.ms', 'host.key_triggered', 'host.dt_ids') or key[1].startswith('host.menu.')
                              or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS)
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
     scoped_grants = {key: b for key, b in trusted.items() if key[1] not in _CELL_LETTERS

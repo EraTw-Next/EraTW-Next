@@ -753,6 +753,71 @@ internal sealed partial class ErbLoader
     private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IAtomicHost
     {
         private readonly string name = wire.Split('.')[0];
+
+        // Look up the original system declaration or the exact global installed by
+        // InstallBinary. Never ask the identifier dictionary to create a frame slot.
+        private static VariableToken Declaration(string bank, bool read)
+        {
+            string key = Config.ICVariable ? bank.ToUpper() : bank;
+            if (GlobalStatic.VariableData.GetVarTokenDic().TryGetValue(key, out var token))
+            {
+                if (read && (!EraTW.Next.GEmuera.CompatDispatch.Readable(key) || token.Code.ToString() != key ||
+                    token.IsString != EraTW.Next.GEmuera.CompatDispatch.TextBank(key) ||
+                    token.Dimension + (token.IsCharacterData ? 1 : 0) != EraTW.Next.GEmuera.CompatDispatch.ReadArity(key) ||
+                    token.IsCalc && key is not ("CHARANUM" or "LINECOUNT" or "DRAWLINESTR"))) return null;
+            }
+            else
+            {
+                // BinaryGlobals is keyed by source spelling, not E's folded identifier.
+                if (!BinaryGlobals.TryGetValue(bank, out token) && Config.ICVariable)
+                    token = BinaryGlobals.Values.FirstOrDefault(v => v.Name == key);
+                if (token is null || token.Name != key || token.IsCalc) return null;
+            }
+            if (token.IsForbid || token.IsPrivate || token.IsLocal || token.IsReference ||
+                GlobalStatic.IdentifierDictionary.GetVariableToken(key, null, false) != token) return null;
+            return token;
+        }
+
+        private static EraTW.Next.KojoCore.ServiceResult ReadVariable(string wire, string input)
+        {
+            if (input is null || !EraTW.Next.GEmuera.NextBridge.IsOwnerThread) return new(1, default, "CAPABILITY_DENIED");
+            if (wire == "EXISTVAR")
+            {
+                var declaration = Declaration(input, false);
+                long flags = declaration is null ? 0 :
+                    (declaration.IsInteger ? 1 : declaration.IsString ? 2 : declaration.IsFloat ? 32 : 0) |
+                    (declaration.IsConst ? 4 : 0) | (declaration.IsArray2D ? 8 : 0) | (declaration.IsArray3D ? 16 : 0);
+                return new(0, EraTW.Next.KojoCore.Value.I64(flags), "OK");
+            }
+            EraTW.Next.KojoCore.ServiceResult invalid = new(2, default, "HOST_FAULT");
+            string[] parts = input.Split(':', 5, StringSplitOptions.TrimEntries);
+            if (parts.Length > 4 || parts.Any(p => p.Length == 0 || p.Contains('@'))) return invalid;
+            var token = Declaration(parts[0], true);
+            bool text = wire == "GETVARS";
+            if (token is null || (text ? !token.IsString : !token.IsInteger)) return invalid;
+
+            // Only literal indices and dictionary keys. The typed overload supplies
+            // E's implicit TARGET / zero and resolves keywords on the correct axis.
+            IOperandTerm Axis(int i) => i >= parts.Length ? null :
+                long.TryParse(parts[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long n)
+                    ? new SingleTerm(n) : new SingleTerm(parts[i]);
+            var term = VariableParser.ReduceVariable(token, Axis(1), Axis(2), Axis(3));
+            int actor = token.IsCharacterData ? 1 : 0;
+            if (term.ArgumentCount != token.Dimension + actor) return invalid;
+            var exm = GlobalStatic.EMediator;
+            var indices = new long[term.ArgumentCount];
+            for (int i = 0; i < indices.Length; ++i)
+            {
+                long index = term.GetElementInt(i, exm);
+                if (index < 0 || index >= (i < actor ? GlobalStatic.VEvaluator.CHARANUM : token.GetLength(i - actor)))
+                    return invalid;
+                indices[i] = index;
+            }
+            token.CheckElement(indices);
+            return new(0, text ? EraTW.Next.KojoCore.Value.String(token.GetStrValue(exm, indices) ?? "")
+                : EraTW.Next.KojoCore.Value.I64(token.GetIntValue(exm, indices)), "OK");
+        }
+
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
             if (args.Length > 256) return new(1, default, "CAPABILITY_DENIED");
@@ -872,6 +937,8 @@ internal sealed partial class ErbLoader
                     if (root.GetEraType() != EraType.Float) return new(1, default, "CAPABILITY_DENIED");
                     return new(0, EraTW.Next.KojoCore.Value.I64(root.GetIntValue(GlobalStatic.EMediator)), "OK");
                 }
+                if (wire is "EXISTVAR" or "GETVAR" or "GETVARS")
+                    return ReadVariable(wire, args[0].Text);
                 if (name is "keyword" or "getnum")
                 {
                     string bank = wire[(name.Length + 1)..];

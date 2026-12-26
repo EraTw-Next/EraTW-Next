@@ -4,12 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Iterable, NamedTuple
 
+from .builtin_rules import VARIABLE_READS
 from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_INIT, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
                     GetNum, Index, KeywordIndex, Literal, Method, TextMethod, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
-                    StyleRead, TextChoice, TextStore, is_text, native_signature, pure_wire, stable_index)
+                    StyleRead, TextChoice, TextStore, is_text, native_signature, pure_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
 
@@ -352,6 +353,26 @@ class _PendingAxis(NamedTuple):
     tag = None
 
 
+class _DtWrite(NamedTuple):
+    # Relocated four-argument DT_SELECT. Only the present-table arm owns this loop.
+    ids: Builtin
+    buffer: Slot
+    total: Builtin
+    index: Slot
+    capacity: int
+    write: Store
+
+
+class _PendingIds(NamedTuple):
+    query: Effect
+    total: CoreExpr
+    index: CoreExpr
+    capacity: CoreExpr
+    write: Effect
+    type = I64
+    tag = None
+
+
 class _PreDecrement(NamedTuple):
     args: tuple
     type = I64
@@ -379,7 +400,7 @@ class _FrameRead(_PendingCall):
 
 
 def _read_only_rhs(expr):
-    if isinstance(expr, (_PendingCall, _GroupMatch, _PreDecrement)) and not isinstance(expr, _FrameRead):
+    if isinstance(expr, (_PendingCall, _PendingIds, _GroupMatch, _PreDecrement)) and not isinstance(expr, _FrameRead):
         return False
     return all(map(_read_only_rhs, expr.args))
 
@@ -393,6 +414,7 @@ class _Body:
     def __init__(self, targets, grants, unit=None):
         self.targets = targets
         self.grants = grants
+        self.author = unit is not None and unit.author
         self.pure = False
         self.split = False
         self.slots = {}
@@ -547,6 +569,22 @@ class _Body:
                 name = 'text.mult.si' if args[0].type == TEXT else 'text.mult.is'
                 return CoreExpr(7, self.host('pure', name, args, TEXT), args, TEXT)
             return _operator(value.op, args)
+        if isinstance(value, _DtWrite):
+            _check(not self.author and value.ids.name == 'host.dt_ids' and is_text(value.ids)
+                   and type(value.capacity) is int and 1 <= value.capacity <= 1000, 'table ID destination')
+            args = tuple(map(self.expr, value.ids.args))
+            _check(tuple(a.type for a in args) == (TEXT, TEXT, TEXT), 'table ID operands')
+            buffer, index = self.local(value.buffer), self.local(value.index)
+            _check(buffer.type == TEXT and index.type == I64, 'table ID temporaries')
+            bank = value.write.dest.bank
+            if bank not in ('frame.d.i', 'frame.s.i'):
+                grant = self.grants.get(('write', bank))
+                if not grant or (grant.mode, grant.permission, grant.scope, grant.owner, grant.limit) != (3, 2, 4, 0, 0):
+                    raise CoreLoweringError('table ID writer', 'CAPABILITY_DENIED')
+            query = Effect(self.service(value.ids.name, 4, args, TEXT), args, buffer.value, None)
+            self.split = True
+            return _PendingIds(query, self.expr(value.total), index, self.expr(value.capacity),
+                               self.store(value.write, None))
         if isinstance(value, _AxisTest):
             axis = self.expr(value.source)
             temp = self.local(value.temp)
@@ -662,6 +700,10 @@ class _Body:
             _check(value.name.upper() not in _RANDOM, 'random builtin')
             args = tuple(map(self.expr, value.args))
             binding = self.grants.get(('pure', wire))
+            if wire in VARIABLE_READS and (self.author or not binding
+                    or pure_signature(wire) != (binding.parameters, binding.result)
+                    or (binding.mode, binding.scope, binding.permission, binding.owner, binding.limit) != (1, 1, 4, 0, 0)):
+                raise CoreLoweringError(wire, 'CAPABILITY_DENIED')
             if binding and len(binding.parameters) == len(args):
                 args = tuple(_integer(a) if t == I64 else a for a, t in zip(args, binding.parameters))
             result = TEXT if is_text(value) else I64
@@ -851,7 +893,7 @@ def _flow(ops):
 
 
 def _pending(expr):
-    return isinstance(expr, (_PendingCall, _PendingAxis, _GroupMatch, _PreDecrement)) or any(map(_pending, expr.args))
+    return isinstance(expr, (_PendingCall, _PendingAxis, _PendingIds, _GroupMatch, _PreDecrement)) or any(map(_pending, expr.args))
 
 
 def _split_calls(nodes, block, types, grants, mutable_args):
@@ -911,6 +953,27 @@ def _split_calls(nodes, block, types, grants, mutable_args):
             put(5, Effect(0, (axis,), expr.destination, after))
             here = after
             return split(expr.args[1])
+        if isinstance(expr, _PendingIds):
+            # We enter only after DT_EXIST. Finish filter then sort before the
+            # single host call; the returned text and loop state are frame-local.
+            args = ordered(expr.query.args)
+            after = reserve()
+            put(5, expr.query._replace(args=args, next=after))
+            here = after
+            total = capture(expr.total)
+            index = expr.index
+            head, write, advance, done = reserve(), reserve(), reserve(), reserve()
+            put(5, Effect(0, (_ZERO,), index.value, head))
+            here = head
+            guard = _operator('&&', (_operator('<', (index, total)), _operator('<', (index, expr.capacity))))
+            put(2, Branch(((guard, write),), done))
+            here = write
+            put(5, expr.write._replace(next=advance))
+            here = advance
+            step = _operator('+', (index, CoreExpr(1, 1, (), I64)))
+            put(5, Effect(0, (step,), index.value, head))
+            here = done
+            return total
         if isinstance(expr, _GroupMatch):
             # One base read. Evaluate all candidates, including duplicates, in
             # order. A balanced sum keeps 256 operands within the v1 depth bound.

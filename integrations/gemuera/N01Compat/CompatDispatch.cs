@@ -1495,6 +1495,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
 
     internal static bool NativeTableSignature(string wire, ReadOnlySpan<byte> parameters, byte result)
     {
+        if (wire == "host.dt_ids") return parameters is [2, 2, 2] && result == 2;
         string[] parts = wire.Split('.');
         if (parts.Length != 3 || parts[0] != "dt" || result == 0 || parts[2].Length != parameters.Length ||
             NativeTableShape(parts[1], parts[2]) != result) return false;
@@ -1511,7 +1512,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return wire[8..] is "ITEM" or "FLAG" or "EQUIP" or "TALENT" or "CFLAG" or "BASE" or "MAXBASE" or "TCVAR" or "ABL" ? (byte)1 : (byte)0;
         if (args is [2] && wire.StartsWith("getnum.", StringComparison.Ordinal))
             return wire[7..] is "TALENT" or "ABL" or "EXP" or "PALAM" or "MARK" or "BASE" or "EQUIP" or "TEQUIP"
-                or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or "ITEM" or "TRAINNAME" ? (byte)1 : (byte)0;
+                or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or "ITEM" or "TRAINNAME"
+                or "DAY" or "JUEL" ? (byte)1 : (byte)0;
         if (wire.StartsWith("fp.", StringComparison.Ordinal) || wire.StartsWith("ft.", StringComparison.Ordinal))
         {
             if (wire.Length > 67 || !wire.AsSpan(3).Contains('d')) return 0;
@@ -1585,8 +1587,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         }
         return wire switch
         {
-            "GETCONFIG" or "EXISTSOUND" or "EXISTFUNCTION" when args is [2] => 1,
-            "GETCONFIGS" when args is [2] => 2,
+            "GETCONFIG" or "EXISTSOUND" or "EXISTFUNCTION" or "EXISTVAR" or "GETVAR" when args is [2] => 1,
+            "GETCONFIGS" or "GETVARS" when args is [2] => 2,
             "GETFONT" or "CURRENTALIGN" or "MOUSEB" when args.IsEmpty => 2,
             "GETSTYLE" or "GETCOLOR" or "GETBGCOLOR" or "GETDEFBGCOLOR" or "GETFOCUSCOLOR" or "GETDEFCOLOR" or
                 "LINEISEMPTY" or "ISSKIP" or "MESSKIP" or "CURRENTREDRAW" or "PRINTCPERLINE" or
@@ -1837,7 +1839,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                     or "animation-await" or "add-bold" or "add-italic" or "force-wait" or "wait-any-key");
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("map.", StringComparison.Ordinal))
             return sig.Result != 0 && MapResult(name, sig.Parameters.AsSpan()) == sig.Result;
-        if (b is { Mode: 4, Permission: 4 } && name.StartsWith("dt.", StringComparison.Ordinal))
+        if (b is { Mode: 4, Permission: 4 } && (name == "host.dt_ids" || name.StartsWith("dt.", StringComparison.Ordinal)))
             return NativeTableSignature(name, sig.Parameters.AsSpan(), sig.Result);
         if (b is { Mode: 4, Permission: 4 } && sig.Parameters.Length is >= 2 and <= 256 &&
             name == "host.return." + sig.Parameters.Length.ToString(System.Globalization.CultureInfo.InvariantCulture))
@@ -1887,13 +1889,15 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             };
         if (b is { Mode: 1, Permission: 4 })
             return sig.Result != 0 && sig.Result == PureResult(name, sig.Parameters.AsSpan());
-        if (b is not { Mode: 1, Permission: 1 }) return false;
-        if (!CellWritable(name) && !ReadOnlyState.ContainsKey(name) && !TextBank(name) && name is not ("MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
-            or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"
-            or "PREVCOM" or "TARGET" or "NOWEX" or "LINECOUNT" or "ITEMPRICE")) return false;
+        if (b is not { Mode: 1, Permission: 1 } || !Readable(name)) return false;
         return sig.Result == (TextBank(name) ? 2 : 1) && (ReadArity(name) switch
         { 0 => sig.Parameters.IsEmpty, 1 => sig.Parameters is [1], _ => sig.Parameters is [1, 1] });
     }
+
+    internal static bool Readable(string name) => CellWritable(name) || ReadOnlyState.ContainsKey(name) || TextBank(name)
+        || name is "MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
+            or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"
+            or "PREVCOM" or "TARGET" or "NOWEX" or "LINECOUNT" or "ITEMPRICE";
 
     // Supplied only by the trusted mount, never from the package, its receipt
     // or the environment. A binding grant alone does not grant any call site.

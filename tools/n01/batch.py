@@ -30,7 +30,8 @@ from .control_rules import ORDERED_SCENES
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_BEGIN_CALLERS, AFTERTRAIN_CALLERS, RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
-                       TITLE_DIGEST, BareTextPair, _integer_vector_method as vector_signature, _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
+                       RECORD_CELLS, RECORD_DIGEST, RECORD_SOURCE, TITLE_DIGEST, BareTextPair, _integer_vector_method as vector_signature,
+                       _ref_leaf_body, _ref_guard, _writer_extent, _writer_predicate, lower)
 from .symbols import BUILTINS, GAME_QUERIES, HOST_FUNCTIONS, INSTRUCTION_METHODS, TABLES, PackageNames, Shared, Symbols, builtin_conflicts
 from .ref_rules import (BORROW_SHAPES, COMMAND_SELECTORS, LOCAL_BORROWS, ROLE_PARAMETERS,
                         ROUTED_CALLS, TRY_STEPS)
@@ -1305,12 +1306,12 @@ def _try_steps(actuals, params, *, borrow=False):
 
 
 def _record_methods(files, sources, names, package, symbols):
-    """Closed desktop 4.981 dictionary operations, never a GETVARS/SETVAR grant."""
-    common, misc = 'ERB/COMMON.ERB', 'ERB/魔改内容/Misc.ERB'
+    """Closed desktop 4.981 dictionary operations, never a dynamic write grant."""
+    common, misc = 'ERB/COMMON.ERB', RECORD_SOURCE
     if (not symbols or not symbols.game or not symbols.game_cstr or not symbols.native or not symbols.engine_ordered
             or not symbols.headers_known or not sources or not package or package.opaque
             or sha256(sources.get(common) or b'').hexdigest() != '2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c'
-            or sha256(sources.get(misc) or b'').hexdigest() != '61e7d37de13e7cfb3c5e65813ca1b5dc1eed79285b7b8bd07983e3d9de51ee7e'):
+            or sha256(sources.get(misc) or b'').hexdigest() != RECORD_DIGEST):
         return {}
     # Both whole-file fingerprints also pin SPLIT_F and COND_STR used by
     # GET_REF_VARNAME. Reject competing definitions and macro substitutions.
@@ -1330,8 +1331,8 @@ def _record_methods(files, sources, names, package, symbols):
                 or key != 'set_updatecheck' and unit.issues):
             return {}
         if key == 'set_updatecheck':
-            # Only the two unsupported dynamic operations are accounted for by
-            # the reviewed service. Keep the original failed unit for every other caller.
+            # Keep the legacy diagnostic whitelist for FIRSTTIME/ONCE. New
+            # direct calls additionally require a clean GETVARS below.
             for issue in unit.issues:
                 line = sources[path][issue.at.start:issue.at.stop].strip()
                 if (issue.code, line) not in (('function', b"TEMP_VARVALUE '= GETVARS(TEMP_VAR)"),
@@ -1356,6 +1357,29 @@ def _record_methods(files, sources, names, package, symbols):
                 or unit.ops[2].value != Expr('!', (call,))):
             return {}
         result[loc] = replace(unit, ops=(Op('return-method', Builtin('host.' + key, args), unit.ops[2].at),))
+
+    # The CSTR callers above are already closed. The remaining calls use an
+    # unindexed text cell; failure to prove these must not revoke either wrapper.
+    loc = names['set_updatecheck'][0]
+    unit = files[misc][loc[1]]
+    if (unit.author or len(unit.issues) != 1 or unit.issues[0].code != 'unknown'
+            or unit.issues[0].at.line != 236 or 'GETVARS' not in symbols.builtins
+            or any(k in symbols.macro_names or k.casefold() in symbols.methods for k in RECORD_CELLS)
+            or symbols.has_shared('TSTR') or 'TSTR' in symbols.reserved):
+        return result
+    for bank in ('GT_SET', 'WITHDRAWN_LIST'):
+        d = symbols.shared_decl(bank)
+        if (not d or d.name != bank or d.kind != 'str' or d.size != 1 or d.chara or d.second is not None
+                or d.third is not None or d.const_strings is not None or package.declarations[bank] != 1):
+            return result
+    # A rejection clears the ops. Re-lower only the pinned original with the
+    # exact rejected span enabled; retain normal parsing of all surrounding code.
+    bound = lower(sources[misc], author=False, aliases={}, symbols=symbols, source_path=misc,
+                  _record_site=unit.issues[0].at)[loc[1]]
+    if (not bound.issues and bound.name == unit.name and bound.header == unit.header
+            and tuple(p.default for p in bound.params) == (Literal(''), Literal(''), -1, 0)
+            and tuple(o.value.dest.bank for o in bound.ops if o.at.line == 236 and o.kind == 'text-store') == RECORD_CELLS):
+        result[loc] = bound
     return result
 
 
@@ -2119,6 +2143,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 resolved.append(location)
                 continue
             if (name in EVENTS or bool(target.method) != method or (dest, i) in ref_targets
+                    or name == 'set_updatecheck' and location in records
                     or (dest, i) in role_procedures
                     or ((required or compound) and (name in SYSTEM or (numeric and not com_numeric)))):
                 fail(loc, Issue('dispatch', op.at, via=(dest, i)))
@@ -2413,6 +2438,14 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                             targets = (folded,)
                         dest, index = targets[0]
                         target = files[dest][index]
+                        if (call.name == 'set_updatecheck' and (dest, index) in records
+                                and (unit.author or type(call) is not Method or len(call.args) != 4
+                                     or type(call.args[1]) is not Literal or call.args[1].text not in RECORD_CELLS
+                                     or call.args[2] not in (None, -1, Expr('-', (1,))))):
+                            # GET_REF_VARNAME returns the literal unchanged only
+                            # for these colon-free heads and the omitted (-1) index.
+                            fail(loc, Issue('record-destination', op.at, via=(dest, index)))
+                            continue
                         mismatch = (call is op.value and bool(op.exact_target)
                                     and op.exact_target != target.source_name)
                         static_try = call is op.value and type(call) is Call and op.kind in (

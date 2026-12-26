@@ -326,7 +326,8 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'host.menu.pop', 'host.xml.9', 'host.xml.10', 'host.xml.15', 'host.xml.16', 'GETTIMES', 'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'format.integer', 'format.text', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
+                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'GETVARS', 'host.dt_ids',
+                           'format.integer', 'format.text', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
                            'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF', 'MOUSEB', 'W52_ERD_TALENT', 'ERDNAME',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
@@ -389,6 +390,7 @@ def graphics_operands(kind, value):
 _PURE_SHAPES = {
     **{k: v for k, v in _GAME_SCALARS.items() if k not in ('ERDNAME', 'EXISTVAR')},
     'VARSIZE': ('s', 'si'),
+    'EXISTVAR': ('s',), 'GETVAR': ('s',), 'GETVARS': ('s',),
     **{name: _SIGNATURES[name] for name in (
         'STRFINDU UNICODE SPRITEHEIGHT SPRITEWIDTH EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL '
         'SQRT SIGN POWER CSVABL CSVBASE CSVCFLAG CSVCALLNAME CHKFONT GETPALAMLV CSVEXP LINEISEMPTY '
@@ -498,7 +500,7 @@ def pure_signature(wire):
         return (2, 1, 1), 2
     if wire == 'format.integer':
         return (1, 1, 1), 2
-    if (wire.startswith('getnum.') and wire[7:] in _GETNUM_BANKS or
+    if (wire.startswith('getnum.') and wire[7:] in _GETNUM_TABLES or
             wire.startswith('keyword.') and wire[8:] in _KEYWORD_AXIS.keys() | LIVE_COLUMNS.keys()):
         return (2,), 1
     if wire.startswith(('fp.', 'ft.')):
@@ -547,6 +549,9 @@ _NAME_READS = _SEARCH_NAMES - STRINGS
 _SEARCH_ARRAYS = _SEARCH_NAMES | (TEXT_BANKS - {'CSTR'}) | {'ABLNAME', 'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET', 'ITEM'}
 _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
                           'SOURCE EX STAIN CSTR ITEM TRAINNAME'.split())
+# ConstantData uses day.csv for DAY and the PALAM dictionary for JUEL.
+# Keep the variable codes distinct and don't add new VARSIZE heads.
+_GETNUM_TABLES = _GETNUM_BANKS | {'DAY', 'JUEL'}
 
 
 # The table grammar excludes reference destinations, odd name/value lists and
@@ -995,15 +1000,21 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
     if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
-    if name == 'EXISTVAR':
-        # ExistVarMethod mode zero returns declaration flags. Mode one parses
-        # arbitrary expression text, and an unbound name is not proof of absence.
+    if name in ('EXISTVAR', 'GETVAR', 'GETVARS'):
+        # Only mode zero queries declarations. GETVAR/S defaults would need
+        # default-before-name evaluation, not the ordinary operand order.
         if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)
-                or name not in symbols.builtins or kinds not in _GAME_SCALARS[name]
-                or type(args[0]) is not Literal or args[1:] not in ((), (0,))
-                or (decl := symbols.shared_decl(args[0].text)) is None or decl.name != args[0].text
-                or decl.chara or decl.kind not in ('int', 'str') or canonical_key(decl.name) in symbols.macro_names):
+                or name not in symbols.builtins or kinds != 's' and not (
+                    name == 'EXISTVAR' and kinds == 'si' and type(args[1]) is int and args[1] == 0)):
             raise Unsupported('function')
+        if name == 'GETVAR':
+            return Builtin(name, args)
+    if name == 'EXISTVAR':
+        # Keep the existing exact ERH proof; other declarations are live.
+        if (type(args[0]) is not Literal or (decl := symbols.shared_decl(args[0].text)) is None
+                or decl.name != args[0].text or decl.chara or decl.kind not in ('int', 'str')
+                or canonical_key(decl.name) in symbols.macro_names):
+            return Builtin(name, args[:1])
         kind = 1 if decl.kind == 'int' else 2
         const = 4 if decl.const_values is not None or decl.const_strings is not None else 0
         rank = 16 if decl.third is not None else 8 if decl.second is not None else 0
@@ -1060,8 +1071,13 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
                         and symbols.private.get(key) == 1 and key not in symbols.private_text
                         and key not in symbols.const_int and symbols.macro_names is not None and key not in symbols.macro_names):
                     return Builtin('closed.getvars', (stem.args[0], category, Slot(suffix.text[1:], (0,))))
-        # The pinned SET_UPDATECHECK binding relies on the original 'function' diagnostic.
-        raise Unsupported('function')
+        # A raw scratch/result register isn't a declared name parameter. Keep
+        # the closed selector above, literal names and the method's own text inputs.
+        source = args[0]
+        if not (type(source) is Literal or isinstance(source, Slot) and
+                (source.bank == 'ARGS' or canonical_key(source.bank) in symbols.private_text)):
+            raise Unsupported('function')
+        return Builtin(name, args)
     if ordered and symbols.game and name in GAME_QUERIES:
         if name == 'MOUSEB':
             if args or _index_shadowed(name, symbols):
@@ -1075,6 +1091,22 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
             elif not stable_index(args[0]) or len(args) == 2 and (type(args[1]) is not int or args[1] not in (0, 1)):
                 raise Unsupported('function-lookup')
             return Builtin(name, args)
+        if name == 'DT_SELECT' and len(args) == 4:
+            dest = args[3]
+            if (symbols.author_source or name not in symbols.builtins or _index_shadowed(name, symbols)
+                    or kinds != 'sssi' or type(dest) is not Slot or dest.indices != (0,)
+                    or dest.bank in READONLY or symbols.readonly_integer(dest.bank)):
+                raise Unsupported('dt-destination')
+            key = canonical_key(dest.bank)
+            decl = symbols.shared_decl(dest.bank)
+            if (key in symbols.private_text or key in symbols.macro_names
+                    or type(symbols.private.get(key)) is tuple
+                    or decl and (decl.kind != 'int' or decl.chara or decl.second is not None or decl.third is not None)
+                    or not decl and key not in symbols.private and (key not in ARRAYS or _index_shadowed(key, symbols))):
+                raise Unsupported('dt-destination')
+            # Keep the identifier intact. Only the backend can prove its bank
+            # and capacity and write the selected IDs; this isn't a pure query.
+            return Builtin('closed.dt_select', args)
         if name in DT_METHODS or name in MAP_METHODS:
             wire = ('map.' if name in MAP_METHODS else 'dt.') + name + '.' + kinds
             if name in ('MAP_GETKEYS', 'MAP_VALUES') and len(args) == 3:
@@ -2392,10 +2424,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 # Variable identity, not an ordinary evaluated argument. Keep
                 # the key as an operand: missing names yield -1 at runtime.
                 if (not symbols or not symbols.native or not symbols.headers_known or builtin not in symbols.builtins
-                        or pos + 2 >= len(tokens) or (canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]) not in _GETNUM_BANKS or tokens[pos + 2] != ','):
+                        or pos + 2 >= len(tokens) or (canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]) not in _GETNUM_TABLES or tokens[pos + 2] != ','):
                     raise Unsupported('getnum-bank')
                 table = canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]
-                if table == 'TRAINNAME' and not (ordered and symbols.game and not symbols.author_source):
+                if table in ('TRAINNAME', 'DAY', 'JUEL') and not (ordered and symbols.game and not symbols.author_source):
                     raise Unsupported('getnum-bank')
                 if (table in symbols.reserved or table in symbols.private
                         or ordered and (_index_shadowed(table, symbols) or _index_shadowed(builtin, symbols))):
@@ -2476,6 +2508,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         if (tokens[pos] == ',' and ordered and symbols.game and pure
                                 and builtin in ('GETMETH', 'GETMETHS') and len(actual) >= 2):
                             actual.append(0)  # explicit holes in the variadic tail
+                        elif (tokens[pos] == ',' and ordered and symbols.game and not symbols.author_source
+                              and pure and builtin == 'DT_SELECT' and len(actual) in (1, 2)):
+                            actual.append(Literal(''))  # absent filter or sort, never the destination
                         elif tokens[pos] == ',' and ordered and pure and builtin in ('SUBSTRING', 'SUBSTRINGU') and len(actual) == 1:
                             actual.append(0)
                         elif tokens[pos] == ',' and pure and builtin == 'SUMARRAY' and len(actual) == 1:
@@ -2581,6 +2616,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         # keep its None for the linker's arity and default checks.
                         if (ordered and symbols.game and tokens[pos] == ')' and
                                 (user_method and not symbols.author_source or
+                                 pure and builtin == 'DT_SELECT' and not symbols.author_source or
                                  pure and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))):
                             break
                         if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH' or ordered and builtin in _PURE_SHAPES)
