@@ -12,6 +12,11 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.modern_entry import verify_modern_entries
 
 
 def no_reparse(path: Path) -> None:
@@ -49,6 +54,7 @@ def stage(host: Path, game: Path, engine: Path, dest: Path, revision: str) -> No
     exe = engine / "Godot_v4.7-stable_mono_win64.exe"
     if not (host / binary).is_file() or not (host / ".godot/imported").is_dir() or not exe.is_file():
         raise ValueError("A prebuilt and imported Godot 4.7 Mono Windows host is required.")
+    verify_modern_entries(host)
     if not any(p.name.casefold() == "gamebase.csv" for p in (game / "CSV").iterdir()):
         raise ValueError("The private game must contain its own GameBase CSV.")
     if not (game / "setting.json").is_file():
@@ -84,7 +90,7 @@ if errorlevel 1 pause
     (dest / "README.txt").write_text(
         "EraTW-Next 本地试开版。双击 Play.cmd。\n"
         "首次启动需全量加载游戏规则；不是在线下载。此目录的 game 和 profile 独立保存进度。\n"
-        "可用原生视图游玩；现代界面的目标素材、口上合流与最终整包验收不在此候选。\n"
+        "仅使用现代绘卷界面。目标素材、口上合流与最终整包验收不在此候选。\n"
         "声音暂空。不要覆盖原游戏或将此含私有内容的目录公开分发。\n",
         encoding="utf-8-sig",
     )

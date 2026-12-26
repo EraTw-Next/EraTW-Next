@@ -12,8 +12,11 @@ import sys
 import tempfile
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.modern_entry import verify_modern_entries
+
+
 def author_fixture(project: Path) -> None:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from tools.authoring.editor_service import EditorService
 
     service = EditorService.create_project(project)
@@ -29,6 +32,7 @@ def author_fixture(project: Path) -> None:
 
 
 def exercise(host: Path, captures: Path) -> None:
+    verify_modern_entries(host)
     with tempfile.TemporaryDirectory(prefix="eratw-ui-") as temp:
         root = Path(temp)
         game = root / "neutral"

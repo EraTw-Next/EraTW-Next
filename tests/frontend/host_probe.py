@@ -8,7 +8,11 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.modern_entry import ALIASES, WORKBENCH, verify_modern_entries
 
 SCRIPT = """@SYSTEM_TITLE
 PLAYBGM "tone.tres"
@@ -87,25 +91,6 @@ REPEAT 23
 REND
 RETURN
 """.replace("{dense}", "\n".join(f'PRINTBUTTON "行動 {i:02d}　手帳を開く", {i}\nPRINTL' for i in range(1, 31)))
-
-
-WORKBENCH = "res://Next/NextWorkbench.tscn"
-ALIASES = ("res://first_window.tscn", "res://main.tscn")
-
-
-def verify_modern_entries(host: Path) -> None:
-    """Refuse to launch an upstream or stale host, even as a negative test."""
-    config = (host / "project.godot").read_text(encoding="utf-8-sig").splitlines()
-    if [line for line in config if line.startswith("run/main_scene=")] != [f'run/main_scene="{WORKBENCH}"']:
-        raise RuntimeError("Expected the modern workbench as the only default scene.")
-    scene = (host / WORKBENCH.removeprefix("res://")).read_text(encoding="utf-8-sig")
-    if (scene.count("[node ") != 1 or scene.count("[ext_resource ") != 1
-            or 'path="res://Next/NextWorkbench.cs"' not in scene
-            or '[node name="NextWorkbench" type="Control"]' not in scene):
-        raise RuntimeError("Unexpected workbench scene contents.")
-    for alias in ALIASES:
-        if (host / alias.removeprefix("res://")).read_text(encoding="utf-8-sig") != scene:
-            raise RuntimeError(f"Refusing to launch an unverified scene alias {alias}.")
 
 
 def main(host: Path, clips: Path, captures: Path | None) -> None:

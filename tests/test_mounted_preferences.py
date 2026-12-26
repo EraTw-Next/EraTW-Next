@@ -60,8 +60,13 @@ class MountedPreferencesTests(unittest.TestCase):
             path.write_bytes(b'[]' if item == 'watch.json' else b'{}')
         with self.assertRaisesRegex(ValueError, 'NextWorkbench.tscn'):
             main(args + ['--check'])
-        for component in ('host/Next/NextWorkbench.tscn', 'host/project.godot',
-                          'host/.godot/mono/temp/bin/Debug/gemuera-c#.deps.json',
+        scene = (Path(__file__).resolve().parents[1] / 'integrations/gemuera/NextWorkbench.tscn').read_bytes()
+        (host / 'host/Next').mkdir()
+        for route in ('Next/NextWorkbench.tscn', 'first_window.tscn', 'main.tscn'):
+            (host / 'host' / route).write_bytes(scene)
+        (host / 'host/project.godot').write_text(
+            '[application]\nrun/main_scene="res://Next/NextWorkbench.tscn"\n', encoding='utf-8')
+        for component in ('host/.godot/mono/temp/bin/Debug/gemuera-c#.deps.json',
                           'host/.godot/mono/temp/bin/Debug/gemuera-c#.runtimeconfig.json'):
             (host / component).parent.mkdir(parents=True, exist_ok=True)
             (host / component).write_bytes(b'{}')
@@ -88,6 +93,13 @@ class MountedPreferencesTests(unittest.TestCase):
         self.assertIn(str(root / 'data/history'), opted_in.getvalue())
         self.assertFalse((root / 'data/history').exists())
         self.assertFalse((host / 'host/.next-player.lock').exists())
+        (mount / 'media').rename(mount / 'absent-media')
+        with redirect_stdout(StringIO()):
+            self.assertEqual(main(args + ['--check']), 0)
+        (host / 'host/main.tscn').write_bytes(b'bad scene')
+        with self.assertRaisesRegex(ValueError, 'alias'):
+            main(args + ['--check'])
+        (host / 'host/main.tscn').write_bytes(scene)
         blocked = root / 'data/n01-checkpoints'
         blocked.write_bytes(b'preserve')
         with self.assertRaisesRegex(ValueError, '不是目录'):

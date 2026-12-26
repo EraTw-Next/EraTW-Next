@@ -66,7 +66,9 @@ class StageTests(unittest.TestCase):
         self.put("project", "Next/AgentPrompt.Default.g.cs",
                  s.agent_prompt_source(s.ROOT / "integrations/gemuera/agent.md"))
         self.put("project", "project.godot",
-                 b'[application]\nconfig/name="Original structural test"\n[dotnet]\nproject/assembly_name="gemuera-c#"\n')
+                 b'[application]\nrun/main_scene="res://Next/NextWorkbench.tscn"\nconfig/name="Original structural test"\n[dotnet]\nproject/assembly_name="gemuera-c#"\n')
+        for alias in ("first_window.tscn", "main.tscn"):
+            self.put("project", alias, (project / "Next/NextWorkbench.tscn").read_bytes())
         managed = {p.relative_to(project).as_posix(): s.digest(p)
                    for p in (project / "Next").rglob("*") if p.is_file()}
         self.put("project", ".next-overlay.json", s.encoded({"upstream": s.PIN, "files": managed}))

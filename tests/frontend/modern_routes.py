@@ -8,13 +8,12 @@ import sys
 import tempfile
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.modern_entry import ALIASES, WORKBENCH, verify_modern_entries
+
+
 def run(project: Path) -> None:
-    expected = (project / 'Next/NextWorkbench.tscn').read_bytes()
-    for name in ("first_window.tscn", "main.tscn"):
-        if (project / name).read_bytes() != expected:
-            raise RuntimeError(f"Unsafe historical scene alias {name}")
-    if 'run/main_scene="res://Next/NextWorkbench.tscn"' not in (project / "project.godot").read_text(encoding="utf8"):
-        raise RuntimeError("Default route may not use a launcher")
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="modern-route-") as temporary:
         root = Path(temporary)
         (root / "bad").mkdir()
@@ -23,7 +22,7 @@ def run(project: Path) -> None:
                    ERATW_MEDIA_ROOT=str(root), ERATW_N01_PREFERENCES=str(root / 'prefs'))
         for key in ('ERATW_BOOT_MEDIA', 'ERATW_SCENE_MEDIA'):
             env.pop(key, None)
-        for route in ("", "res://first_window.tscn", "res://main.tscn", "res://Next/NextWorkbench.tscn"):
+        for route in ("", *ALIASES, WORKBENCH):
             command = [env["GODOT_BIN"], "--headless", "--audio-driver", "Dummy", "--path", str(project)]
             if route:
                 command.append(route)

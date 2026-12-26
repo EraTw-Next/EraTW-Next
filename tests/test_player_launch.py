@@ -13,7 +13,7 @@ class PlayerLaunchTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.native = ["--upstream", str(self.root)]
         self.enterContext(patch("shutil.which", side_effect=lambda name: str(self.root / name)))
-        self.build = self.enterContext(patch("subprocess.run"))
+        self.build = self.enterContext(patch.object(run_player, "build_host"))
         self.launch = self.enterContext(patch("subprocess.call", return_value=7))
         self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
         self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
@@ -26,16 +26,12 @@ class PlayerLaunchTests(unittest.TestCase):
         with patch("sys.argv", ["run_player.py", *args]):
             return run_player.main()
 
-    def test_explicit_demo_never_composes_or_forwards_native_options(self):
-        self.assertEqual(self.invoke("--demo"), 7)
-        project = run_player.ROOT / "apps" / "player"
-        self.assertIn("非 ERB", self.output.getvalue())
-        build, prepare = self.build.call_args_list
-        self.assertIn("EraTW.Next.Player.csproj", build.args[0])
-        self.assertIn("--import", prepare.args[0])
-        self.assertEqual(self.launch.call_args.args[0][1:], ["--path", str(project)])
-        self.assertEqual(self.launch.call_args.kwargs["cwd"], project)
-        self.ask.assert_not_called()
+    def test_choice_one_cannot_open_the_synthetic_project(self):
+        self.ask.side_effect = ["1", "2"]
+        self.assertEqual(self.invoke("--select-source", *self.native), 7)
+        self.assertNotIn("合成演示", self.output.getvalue())
+        self.assertIn("res://Next/NextWorkbench.tscn", self.launch.call_args.args[0])
+        self.launch.assert_called_once()
 
     def test_missing_and_non_directory_return_to_explicit_choice(self):
         args = ["--select-source", *self.native, "--game", str(self.root / "absent")]
@@ -50,9 +46,9 @@ class PlayerLaunchTests(unittest.TestCase):
         self.ask.side_effect = ["4", "0"]
         self.assertEqual(self.invoke(*args), 0)
         self.launch.assert_called_once()
-        self.ask.side_effect = ["4", "1"]
-        self.assertEqual(self.invoke(*args), 7)
-        self.assertEqual(self.launch.call_args.args[0][-1], str(run_player.ROOT / "apps" / "player"))
+        self.ask.side_effect = ["4", "1", "0"]
+        self.assertEqual(self.invoke(*args), 0)
+        self.launch.assert_called_once()
 
     def test_bound_or_unattended_invocations_never_prompt_or_fall_back(self):
         for args in (["--demo", "--game", str(self.root)], ["--demo", "--watch", "profile"],
