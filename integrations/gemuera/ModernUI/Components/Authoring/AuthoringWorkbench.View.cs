@@ -295,7 +295,7 @@ internal sealed partial class AuthoringWorkbench
         else if (key.Keycode is Key.Tab or Key.F6)
         {
             var focus = _order.Where(item => item.IsVisibleInTree() && item is not Button { Disabled: true }
-                && item is not LineEdit { Editable: false }).ToArray();
+                && (item == _path || item is not LineEdit { Editable: false })).ToArray();
             if (focus.Length == 0) return;
             int i = Array.IndexOf(focus, GetViewport().GuiGetFocusOwner());
             if (i < 0 && key.ShiftPressed) i = 0;

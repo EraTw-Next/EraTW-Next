@@ -18,6 +18,7 @@ import struct
 import zlib
 
 OWN_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(OWN_ROOT))
 
 
 def author(workspace: Path, request: dict, *, write: bool = False) -> dict:
@@ -104,10 +105,16 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     settings.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ, ERATW_N01_PREFERENCES=str(settings))
     with tempfile.TemporaryDirectory(prefix="eratw-backdrop-probe-") as assets:
+        from tools.authoring.editor_service import EditorService
+        workspace = Path(assets).resolve() / "author"
+        EditorService.create_project(workspace).call("create_document", path="test.story",
+                                                     text="场景 INTRO\n说 晨风吹过窗台。\n返回 0\n")
+        environment.update(ERATW_AUTHOR_PROJECT=str(workspace), ERATW_AUTHOR_PYTHON=sys.executable,
+                           ERATW_AUTHORING_ROOT=str(OWN_ROOT))
         profile, watch = write_backdrop_probe(Path(assets))
         result = subprocess.run([
             executable, '--headless', '--path', str(project), 'res://Next/NextWorkbench.tscn',
-            '--', '--next-self-test', '--game-root=' + str(game), '--expected-welcome=' + expected,
+            '--', '--next-self-test', '--next-author-focus-test', '--game-root=' + str(game), '--expected-welcome=' + expected,
             '--next-watch=' + str(watch), '--next-background-map=' + str(profile),
             '--next-appearance-test-file=' + str(appearance), '--next-appearance-test-mode=' + appearance_mode
         ], cwd=project, env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
@@ -124,6 +131,7 @@ def required_scroll_markers(appearance_mode: str) -> list[str]:
         'ERATW_SCROLL_THEME:PASS compact=true type=true theme=true restore=true sameVM=true',
         'ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131',
         'ERATW_WIDE_MEASURE:PASS normal=true large=true restore=true sameVM=true',
+        'ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true',
         'ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true',
         'ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true',
         'ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true modernOnly=true',

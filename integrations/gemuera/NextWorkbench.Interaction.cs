@@ -15,7 +15,9 @@ public partial class NextWorkbench
     private static bool CanReturnFocus(Control? target) =>
         target != null && IsInstanceValid(target) && target.IsInsideTree() && !target.IsQueuedForDeletion() &&
         target.IsVisibleInTree() && target.FocusMode != Control.FocusModeEnum.None &&
-        target is not BaseButton { Disabled: true } && target is not LineEdit { Editable: false };
+        target is not BaseButton { Disabled: true } &&
+        // A read-only project path still supports selection and copying.
+        (target is not LineEdit { Editable: false } field || field.SelectingEnabled && field.Text.Length > 0);
 
     private static bool ReturnFocus(Control target)
     {

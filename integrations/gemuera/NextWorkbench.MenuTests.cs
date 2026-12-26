@@ -53,6 +53,39 @@ public partial class NextWorkbench
         GD.Print("ERATW_SHEETS:PASS arrows=true tab=true enter=true space=true cancel=true privacy=true wait=true");
     }
 
+    private async Task TestAuthorFocusAsync(NativeFrame waiting)
+    {
+        var origin = UiControl<Button>(_scroll!, "ScrollAuthor");
+        origin.GrabFocus();
+        origin.EmitSignal(BaseButton.SignalName.Pressed);
+        await WaitForLayout();
+        AssertNative(AuthorOpen && _overlays.Top == UiLayer.Authoring, "Author tab did not open.");
+        var panel = _workbench!;
+        var path = UiControl<LineEdit>(panel, "AuthorProject");
+        var editor = UiControl<CodeEdit>(panel, "AuthorEditor");
+        var status = UiControl<Label>(panel, "AuthorStatus");
+        UiControl<Button>(panel, "AuthorConnect").EmitSignal(BaseButton.SignalName.Pressed);
+        await UiWait(() => editor.Editable || status.Text.Contains("失败"), "Author connection timed out.", 15);
+        AssertNative(editor.Editable && !path.Editable && path.Text.Length > 0, "Author connection: " + status.Text);
+        var document = editor.Text;
+        path.GrabFocus();
+        AssertNative(path.HasFocus(), "Read-only project path cannot be selected.");
+        TapShortcut(Key.F10, ctrl: true);
+        AssertNative(_privacy && !panel.IsVisibleInTree(), "Author tab leaked during privacy.");
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(path.HasFocus() && !path.Editable && _overlays.Top == UiLayer.Authoring &&
+            editor.Text == document && !panel.HasDraft, "Lost project focus or changed document.");
+        TapShortcut(Key.Tab);
+        AssertNative(UiControl<Button>(panel, "AuthorBrowse").HasFocus(), "Path Tab skipped browse.");
+        UiControl<Button>(panel, "AuthorDisconnect").EmitSignal(BaseButton.SignalName.Pressed);
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(!AuthorOpen && origin.HasFocus() && NextBridge.Latest?.SameInput(waiting) == true,
+            "Closing the author tab lost the original wait or focus.");
+        GD.Print("ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true");
+    }
+
     private async Task TestAuthorUiAsync(Button key, NativeFrame waiting, bool connect)
     {
         key.GrabFocus();

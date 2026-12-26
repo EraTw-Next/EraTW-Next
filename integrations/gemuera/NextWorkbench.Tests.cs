@@ -353,6 +353,11 @@ public partial class NextWorkbench
                 "Duplicate animation frames polluted the retained first resource.");
             AssertNative(frame.World is not null && frame.World.Values.Any(v => v.Key == "master" && v.Available),
                 "Native world observation missing at safe point.");
+            if (OS.GetCmdlineUserArgs().Contains("--next-author-focus-test"))
+            {
+                await WaitForPresentationAsync(frame);
+                await TestAuthorFocusAsync(frame);
+            }
             frame = await TestActionPagingAsync(frame);
             frame = await TestWrappedActionAsync(frame);
             var nextMenu = await TestScrollRefreshAsync(frame);
