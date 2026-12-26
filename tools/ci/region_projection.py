@@ -16,6 +16,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
 from tools.native_client import NativeClient
 
 
@@ -32,6 +33,7 @@ def field(frame, person, variable, element):
 
 def run(project: Path):
     project = project.resolve()
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="next-region-") as name:
         folder = Path(name)
         game, endpoint, log = folder/"game", folder/"endpoint.json", folder/"host.log"

@@ -19,6 +19,7 @@ import zlib
 
 OWN_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(OWN_ROOT))
+from tools.modern_entry import verify_modern_entries
 
 
 def author(workspace: Path, request: dict, *, write: bool = False) -> dict:
@@ -98,6 +99,7 @@ def write_backdrop_probe(root: Path) -> tuple[Path, Path]:
 
 def execute(executable: str, project: Path, game: Path, expected: str,
             appearance: Path, appearance_mode: str) -> dict:
+    verify_modern_entries(project)
     # ScrollView writes its own per-player settings on resize/theme changes.
     # Keep these with the disposable test preferences, including across the two
     # processes that prove a fresh launch reads the selected theme.
@@ -170,6 +172,7 @@ def validate_preview(result: subprocess.CompletedProcess[str], expected: str, ap
 
 def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> None:
     """Run the real WAIT on a second disposable game, independent of the edit preview."""
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="eratw-scroll-fit-") as directory:
         root = Path(directory)
         game = root / "original"
@@ -194,6 +197,7 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
 
 def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> None:
     """Rejected startup is inert; only unscoped launches can reselect a game."""
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="eratw-startup-") as name:
         root = Path(name)
         invalid = root / "not-a-game"
@@ -223,6 +227,7 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
 
 def import_host(project: Path) -> None:
     """Import the just-built host once before any runtime probes."""
+    verify_modern_entries(project)
     executable = os.environ['GODOT_BIN']
     project = project.resolve()
     editor_args = ['--headless', '--path', str(project), '--editor', '--import', '--quit']
@@ -244,6 +249,7 @@ def import_host(project: Path) -> None:
 
 
 def run(project: Path, *, prepared_host: bool = False) -> None:
+    verify_modern_entries(project)
     project = project.resolve()
     if not prepared_host:
         import_host(project)

@@ -15,6 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
 from tools.native_client import NativeClient
 from tools.content.catalog import Catalog, build
 from tools.authoring.document import SourceDocument
@@ -81,6 +82,7 @@ def fragments(records):
 
 
 def run_one(project: Path, enabled: bool, *, exercise_ai: bool = False):
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="next-kojo-") as name:
         folder = Path(name)
         game, originals, profile, watch = prepare(project, folder, enabled)

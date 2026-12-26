@@ -22,6 +22,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
 from tools.native_client import NativeClient
 
 BASE = "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"
@@ -293,6 +294,7 @@ class Session:
 @contextmanager
 def native_session(project: Path, folder: Path, game: Path, profile: Path,
                    watch: Path, number: int, report: dict):
+    verify_modern_entries(project)
     endpoint, log = folder / f"endpoint-{number}.json", folder / f"host-{number}.log"
     environment = os.environ.copy()
     for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):

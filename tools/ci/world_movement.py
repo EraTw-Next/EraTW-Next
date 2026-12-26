@@ -8,10 +8,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import struct
+import sys
 import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
 
 
 def equipment_fixture(script):
@@ -177,6 +180,7 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
     if gpu_baseline and (not window or capture_dir is not None):
         raise ValueError("GPU baseline is a separate manual-window pass without PNG capture.")
     project = project.resolve()
+    verify_modern_entries(project)
     if capture_dir is not None:
         if window:
             raise ValueError("Manual playback and automated window capture are separate.")

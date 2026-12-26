@@ -62,6 +62,11 @@ class ModernEntryTest(unittest.TestCase):
             ("project.godot", 'run/main_scene.windows="res://first_window.tscn"'),
             ("override.cfg", '[application]\nrun/main_scene="res://main.tscn"'),
             ("project.godot", '[autoload]\nStartup="*res://Scripts/FirstWindow.cs"'),
+            ("project.godot", '[autoload]\nStartup="*res://addons/visual_bootstrap.tscn"'),
+            ("override.cfg", '[application]\n"run/main_scene"="res://other.tscn"'),
+            ("override.cfg", '[application]\nconfig/project_settings_override="res://external.cfg"'),
+            ("project.binary", "unverified"),
+            ("Next/NextWorkbench.cs.remap", '[remap]\npath="res://other.cs"'),
             ("Next/NextWorkbench.tscn.remap", '[remap]\npath="res://old.tscn"'),
             ("first_window.tscn", '[node name="Other" type="Control"]'),
             ("main.tscn", '[node name="Other" type="Control"]'),
@@ -72,6 +77,17 @@ class ModernEntryTest(unittest.TestCase):
                     stream.write("\n" + line + "\n")
                 with self.assertRaises(ValueError):
                     verify_modern_entries(project)
+
+    def test_ci_preflight_blocks_before_import_or_fixture_setup(self):
+        from tools.ci import native, world_movement
+        project = self.project()
+        (project / "override.cfg").write_text('[autoload]\nPlugin="*res://alternate.tscn"\n', encoding="utf8")
+        with patch("subprocess.run") as run, patch("subprocess.Popen") as popen:
+            for launch in (native.import_host, lambda p: native.run(p, prepared_host=True), world_movement.run):
+                with self.subTest(launch=launch), self.assertRaisesRegex(ValueError, "startup service"):
+                    launch(project)
+            run.assert_not_called()
+            popen.assert_not_called()
 
     def test_matching_aliases_cannot_hide_a_second_root(self):
         host = self.project()

@@ -21,6 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
 from tools.content.catalog import build
 from tools.native_client import NativeClient
 
@@ -85,6 +86,7 @@ def check(condition, message):
 
 def run(project: Path) -> None:
     project = project.resolve()
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="next-native-control-") as temp:
         temp = Path(temp)
         game, endpoint, log = temp / "game", temp / "endpoint.json", temp / "native.log"

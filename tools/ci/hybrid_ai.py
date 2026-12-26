@@ -18,6 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
 # Reuse only the original wire-response fixture, not its native unit double.
 sys.path.insert(0, str(ROOT / "tests"))
 from test_ai_hybrid import http_reply, ProviderTests
@@ -76,6 +77,7 @@ class Sidecar:
 
 def run(project: Path):
     project = project.resolve()
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="next-ai-native-") as name:
         folder = Path(name)
         game = folder / "game"
