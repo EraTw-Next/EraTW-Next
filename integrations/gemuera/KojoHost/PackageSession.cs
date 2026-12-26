@@ -490,6 +490,13 @@ public sealed class PackageSession : IDisposable
             Name(bindings[checked((int)actor.Binding - 1)]) is "RANDOM_CHARANUM" or "erh.RANDOM_CHARANUM";
     }
 
+    private static uint QolFrameLine(string name) => name switch
+    {
+        "frame.d.s.qolexists" or "frame.s.s.qolexists" => 300,
+        "frame.d.s.qolvalue" or "frame.s.s.qolvalue" => 302,
+        _ => 0
+    };
+
     private void CheckSystemEdges(Dictionary<NodeRef, Node> nodes, bool dispatchedGraph, NodeRef entry = default)
     {
         // The dynamic graph contains exactly the resolved target and its entire
@@ -506,7 +513,7 @@ public sealed class PackageSession : IDisposable
                 if (node is not Effect { Capability: > 0 } effect) continue;
                 var binding = bindings[checked((int)effect.Capability - 1)];
                 string name = Name(binding);
-                Check(!name.StartsWith("wide.", StringComparison.Ordinal) &&
+                Check(!name.StartsWith("wide.", StringComparison.Ordinal) && QolFrameLine(name) == 0 &&
                     !LegacyBinding(binding) && !name.StartsWith("system.", StringComparison.Ordinal) &&
                     !name.StartsWith("qol.", StringComparison.Ordinal) && !name.StartsWith("host.tr_", StringComparison.Ordinal) &&
                     name is not ("host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
@@ -514,7 +521,7 @@ public sealed class PackageSession : IDisposable
             return;
         }
         bool wide = bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal));
-        if (!wide && !bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal) ||
+        if (!wide && !bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal) || QolFrameLine(Name(b)) != 0 ||
             b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or
                 SharpSite.First or SharpSite.Second)) return;
         var unsafeNodes = new HashSet<NodeRef>();
@@ -564,24 +571,33 @@ public sealed class PackageSession : IDisposable
             }
         }
         Drain();
-        if (wide)
-        {
-            CheckWide(nodes, unsafeNodes);
-            if (entry == default) return; // union verification confers no runtime authority
-        }
+        if (wide) CheckWide(nodes, unsafeNodes);
+        if (entry == default && !bindings.Any(b => QolFrameLine(Name(b)) != 0)) return;
         // FrameOwner proves the currently executing capability, not a cursor.
         // Require ALL its possible sites in this exact graph to be clean. This
         // also handles statements carrying additional declaration provenance.
         var denied = new HashSet<uint>();
         foreach (var (key, node) in nodes)
         {
-            if (node is Interact { WaitId: SharpSite.FirstWait or SharpSite.SecondWait })
+            if (entry != default && node is Interact { WaitId: SharpSite.FirstWait or SharpSite.SecondWait })
                 Check(!unsafeNodes.Contains(key), "PACK_CAPABILITY");
-            if (node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
-            if (node is not Effect { Capability: > 0 } effect ||
-                !Name(bindings[checked((int)effect.Capability - 1)]).StartsWith("system.", StringComparison.Ordinal)) continue;
+            if (entry != default && node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
+            if (node is not Effect { Capability: > 0 } effect) continue;
+            string service = Name(bindings[checked((int)effect.Capability - 1)]);
+            uint line = QolFrameLine(service);
+            if (line != 0)
+            {
+                if (unsafeNodes.Contains(key) || effect.Sources.Length != 1 ||
+                    ExecutedSource(effect.Sources[0]) is not
+                    ("ERB/ステータス表示関連/QOL_能力表示.ERB", "8f871acefa95faa22f3058f314a26ecc36d079e0191491529b1f55f1f92e12cc",
+                     var first, var last, 1, _, _) || first != line || last != line)
+                    throw new PackageException("PACK_CAPABILITY", "QOL sort source");
+            }
+            else if (!service.StartsWith("system.", StringComparison.Ordinal)) continue;
+            if (entry == default) continue;
             (unsafeNodes.Contains(key) ? denied : systemEffects).Add(effect.Capability);
         }
+        if (entry == default) return; // union verification confers no runtime authority
         systemEffects.ExceptWith(denied);
         // A parked callee exposes no arguments to the scheduler. Cut just the
         // audited call edge; any remaining path to it denies that transfer.
@@ -906,7 +922,7 @@ public sealed class PackageSession : IDisposable
             // Enter/ResolveDispatch graph represents a single execution domain.
             if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
             else if (dynamicRoots == null) CheckSystemEdges(nodes, false, roots.Single());
-            else if (bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal)))
+            else if (bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal) || QolFrameLine(Name(b)) != 0))
                 CheckSystemEdges(nodes, false);
             if (dynamicRoots is { Count: > 0 })
             {

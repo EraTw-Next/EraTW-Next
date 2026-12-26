@@ -1014,6 +1014,16 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
     if name in ('EXISTVAR', 'GETVAR', 'GETVARS'):
+        if symbols.qol_sort_line and name in ('EXISTVAR', 'GETVAR'):
+            check = name == 'EXISTVAR'
+            if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)
+                    or symbols.qol_sort_line != (300 if check else 302)
+                    or symbols.private_text.get('VAR_STR') != 'VAR_STR' or symbols.private.get('VAR_STR') != 1
+                    or kinds != ('si' if check else 's') or not isinstance(args[0], SharedTextSlot)
+                    or args[0] != SharedTextSlot('VAR_STR', (0,))
+                    or check and (type(args[1]) is not int or args[1] != 1)):
+                raise Unsupported('function')
+            return Builtin('closed.qolexists' if check else 'closed.qolvalue', args[:1])
         # Only mode zero queries declarations. GETVAR/S defaults would need
         # default-before-name evaluation, not the ordinary operand order.
         if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)

@@ -1101,7 +1101,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     if isinstance(v, Builtin) and v.name == 'closed.dt_select' and len(v.args) == 4:
                         head = v.args[3]
                     elif (isinstance(v, Expr) and v.op in ('++', '--') or isinstance(v, Builtin)
-                          and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')) and v.args:
+                          and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT',
+                                         'closed.qolexists', 'closed.qolvalue')) and v.args:
                         head = v.args[0]
                     else:
                         continue
@@ -1751,6 +1752,18 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 return operand
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
+            if v.name in ('closed.qolexists', 'closed.qolvalue'):
+                from .w3_f0d1 import QOL_READS
+                action = v.name.split('.')[1]
+                if (unit.author or unit.method or (unit.source_name, unit.header.line) != ('QOL_SORT_LIST', 272)
+                        or op.at.line != QOL_READS[action] or 'VAR_STR' not in hosted or 'VAR_STR' in ref_positions
+                        or 'CHARA_LIST' not in ref_positions or hosted['CHARA_LIST'][0] != 'frame.d.i'
+                        or len(hosted['CHARA_LIST'][2]) != 1 or not hosted['VAR_STR'][0].endswith('.s')
+                        or hosted['VAR_STR'][2] != (1,) or not isinstance(head, SharedTextSlot)
+                        or v.args != (SharedTextSlot('VAR_STR', (0,)),)):
+                    raise ValueError('CAPABILITY_DENIED: unbound QOL variable')
+                cell = host_cell('VAR_STR', (0,))
+                return Builtin(cell.bank + '.' + action, cell.indices)
             if v.name == 'closed.getvars':
                 prefix, selector, index = v.args
                 table = symbols.shared_decl(selector.bank) if symbols and defaults is not None and not unit.author else None
@@ -3932,12 +3945,21 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     load_permits = {s.route[4] for s in permits if bindings[s.binding-1] ==
                     Binding(s.binding, 'compat', s.route[4], (), 0, 5, 4)}
     frozen_sites = getattr(inventory, 'frozen_targets', {})
+    qol_frames = set()
     for t in targets.values():
         try:
             resolved, redirects = {}, {}
             # Projected calls no longer carry routes. Keep the source sites
             # indexed once, including envelopes closed during REF relocation.
             owner_src, original, _ = inventory.units[t.block-1]
+            if original.source_name == 'QOL_SORT_LIST' and any(
+                    type(v) is Builtin and v.name in ('closed.qolexists', 'closed.qolvalue')
+                    for o in original.ops for v in _private_terms(o.value)):
+                from .w3_f0d1 import QOL, QOL_SHA
+                if (t.block not in system_requests or original.header.line != 272 or original.method
+                        or (owner_src.path, owner_src.digest) != (QOL, QOL_SHA)):
+                    raise ValueError('CAPABILITY_DENIED: unproved QOL frame')
+                qol_frames.add(t.block)
             if owner_src.path == SENDER and (original.source_name, original.header.line) in TIER_OWNERS.values():
                 for site in original.ops:
                     if site.at not in TIER_OWNERS:
@@ -4270,7 +4292,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             elif parent not in wide_chain:
                 wide_chain.add(parent)
                 queue.append(parent)
-    protected = wide_chain | {block for block, ports in system_requests.items() if ports}
+    protected = wide_chain | qol_frames | {block for block, ports in system_requests.items() if ports}
     if ref_layouts:
         # A specialized ERH alias may be invoked only through its proved
         # system chain, never by exporting a by-value wrapper to dispatch.

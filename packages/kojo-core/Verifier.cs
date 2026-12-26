@@ -97,7 +97,8 @@ public sealed class CoreProgram
             if (name != null && name.StartsWith("frame.", StringComparison.Ordinal))
             {
                 Check(b is { Scope: 1, Owner: 0, Limit: 512 or 1000, Mode: 2 or 3 } &&
-                      b.Permission == (name.Split('.')[^1] is "get" or "offset" or "range" or "match" or "find" or "last" ? 1 : 2));
+                      b.Permission == (name.Split('.')[^1] is "get" or "offset" or "range" or "match" or "find" or "last"
+                          or "qolexists" or "qolvalue" ? 1 : 2));
                 frameServices.Add(b.Id, name);
             }
             var op = name switch
@@ -421,6 +422,9 @@ public sealed class CoreProgram
                             // E validates the pair after narrowing; zero count has no cell access.
                             Check(binding.Permission == 2 && a.Args.Length == 4 && a.Destination == 0 &&
                                   Service(a.Capability).Parameters is [1, 1, 1, 1]);
+                        else if (parts[3] is "qolexists" or "qolvalue")
+                            Check(number > 2 && size == 1 && kind == 2 && binding.Limit == 1000 &&
+                                  a.Args is [_, _, Literal { Value.Scalar: 0 }] && a.Sources.Length == 1);
                         else if (parts[3] is "postinc" or "postdec")
                             Check(number > 2 && size == 1 && kind == 1 && a.Args[2] is Literal { Value.Scalar: 0 });
                         else if (a.Args[2] is Literal { Value.Kind: 1 } index)

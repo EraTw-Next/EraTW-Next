@@ -1759,6 +1759,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             bool read = wide || b.Permission == 1;
             int kind = parts[2] == "s" ? 2 : 1;
             if (parts[3] == "get") return read && sig.Result == kind && sig.Parameters is [1, 1, 1];
+            if (parts[3] is "qolexists" or "qolvalue")
+                return !wide && b.Limit == 1000 && read && kind == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 1];
             if (parts[3] == "offset") return b.Limit is 1000 or 2048 && kind == 1 && read &&
                 sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1];
             if (parts[3] == "range")

@@ -763,7 +763,7 @@ internal sealed partial class ErbLoader
 
         // Look up the original system declaration or the exact global installed by
         // InstallBinary. Never ask the identifier dictionary to create a frame slot.
-        private static VariableToken Declaration(string bank, bool read)
+        internal static VariableToken Declaration(string bank, bool read)
         {
             string key = Config.ICVariable ? bank.ToUpper() : bank;
             if (GlobalStatic.VariableData.GetVarTokenDic().TryGetValue(key, out var token))
@@ -1660,8 +1660,32 @@ internal sealed partial class ErbLoader
         };
     }
 
-    private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts, EraTW.Next.GEmuera.IHtmlTags
+    private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts, EraTW.Next.GEmuera.IHtmlTags,
+        EraTW.Next.GEmuera.IQolCharacterFields
     {
+        public EraTW.Next.KojoCore.ServiceResult ReadField(EraTW.Next.GEmuera.QolField field, bool check)
+        {
+            if (!EraTW.Next.GEmuera.NextBridge.IsOwnerThread ||
+                field.Bank is not ("BASE" or "ABL" or "MARK" or "TALENT" or "CFLAG") ||
+                BinaryPure.Declaration(field.Bank, true) is not
+                    { IsInteger: true, IsCharacterData: true, Dimension: 1 } token)
+                return new(1, default, "CAPABILITY_DENIED");
+            try
+            {
+                // Mode 1 tests whether E can form the term, even if the slot
+                // is currently out of bounds. Only GETVAR dereferences it.
+                var term = VariableParser.ReduceVariable(token, new SingleTerm(field.Actor), new SingleTerm(field.Column), null);
+                if (term.Identifier != token || term.ArgumentCount != 2) return new(1, default, "CAPABILITY_DENIED");
+                if (!check) token.CheckElement([field.Actor, field.Column]);
+                long result = check ? 1 : term.GetIntValue(GlobalStatic.EMediator);
+                return new(0, EraTW.Next.KojoCore.Value.I64(result), "OK");
+            }
+            catch (Exception e) when (e is CodeEE or ArgumentException or IndexOutOfRangeException or ArithmeticException)
+            {
+                return new(2, default, "HOST_FAULT");
+            }
+        }
+
         public string[] SplitTags(string source) => MinorShift.Emuera.GameView.HtmlManager.HtmlTagSplit(source);
         internal uint DefaultStyle;
         private (bool Display, string Message, bool Mouse)? settings;

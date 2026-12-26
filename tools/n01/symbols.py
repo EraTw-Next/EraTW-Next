@@ -855,6 +855,7 @@ class Symbols:
     game_cstr: bool = False  # Original FIRSTTIME and ONCE column definitions.
     dialogue_operands: bool = False  # Opt-in for the incoming author's quoted forms only.
     author_source: bool = False  # File-local dialect; a game profile can include author units.
+    qol_sort_line: int = 0  # Only while parsing the pinned private VAR_STR uses.
 
     def shared_decl(self, name: str) -> Shared | None:
         if not self.native or not self.shared:

@@ -249,6 +249,9 @@ for _life, _mode in (('s', 3), ('d', 2)):
         if _kind == I64:
             FRAME_SERVICES[_bank + 'offset'] = ((I64,) * 5, I64, _mode, 1)
         FRAME_SERVICES[_bank + 'get'] = ((I64, I64, I64), _kind, _mode, 1)
+        if _kind == TEXT:
+            for _action in ('qolexists', 'qolvalue'):
+                FRAME_SERVICES[_bank + _action] = ((I64,) * 3, I64, _mode, 1)
         FRAME_SERVICES[_bank + 'range'] = ((I64,) * 6, I64, _mode, 1)
         for _action in ('match', 'find', 'last'):
             FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), I64, _mode, 1)
@@ -677,7 +680,8 @@ class _Body:
                 self.split = True
                 return _PendingCall(self.service(name, 4, args, I64), args, I64)
             if value.name in FRAME_SERVICES and value.name.endswith((
-                    '.postinc', '.postdec', '.preinc', '.predec', '.range', '.match', '.find', '.last', '.offset')):
+                    '.postinc', '.postdec', '.preinc', '.predec', '.range', '.match', '.find', '.last',
+                    '.offset', '.qolexists', '.qolvalue')):
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall

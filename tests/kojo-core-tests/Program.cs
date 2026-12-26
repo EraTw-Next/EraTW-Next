@@ -150,6 +150,22 @@ internal static class Program
 
     private static void Verification()
     {
+        foreach (var bank in new[] { "BASE", "ABL", "MARK", "TALENT", "CFLAG" })
+            Assert(QolField.Parse(bank + ":7:-312", out var field) && field == new QolField(bank, 7, -312),
+                   "QOL character indices");
+        foreach (var input in new[] { null, "CFLAG:7", "TALENT::3", "CFLAG:1:+2", "CFLAG: 7:3", "CFLAG:2:3:4",
+            "CFLAG:٠:1", "MARK:1:2\0", "ABL:-:2", "BASE:1:9223372036854775808", "FLAG:2:3",
+            "CFLAG:2:3+1", "TALENT:GETVAR(ARGS):0", "CFLAG:1:2\n" })
+            Assert(!QolField.Parse(input, out _), "QOL accepted a nonliteral axis");
+        var fieldRead = new Binding(1, 1, 1, 2, 1, 1, 0, 1000);
+        var fieldSig = new Signature(1, [1, 1, 1], 1);
+        Assert(CompatDispatch.Authorize(fieldRead, "frame.d.s.qolexists", fieldSig) &&
+               CompatDispatch.Authorize(fieldRead with { Mode = 3 }, "frame.s.s.qolvalue", fieldSig) &&
+               !CompatDispatch.Authorize(fieldRead, "frame.d.i.qolvalue", fieldSig) &&
+               !CompatDispatch.Authorize(fieldRead with { Permission = 2 }, "frame.d.s.qolvalue", fieldSig) &&
+               !CompatDispatch.Authorize(fieldRead with { Limit = 512 }, "frame.d.s.qolvalue", fieldSig) &&
+               !CompatDispatch.Authorize(fieldRead, "frame.d.s.qolexists", fieldSig with { Parameters = [2] }),
+               "QOL field role");
         var query = new Binding(1, 1, 1, 1, 1, 4);
         var cell = query with { Permission = 1 };
         var text = new Signature(1, [1], 2);
@@ -537,6 +553,13 @@ internal static class Program
         {
             if (args is ["--probe"]) { Probe.Run(); return 0; }
             if (args is ["--wait-probe"]) { Probe.RunWait(); return 0; }
+            if (args is ["--reject-site", var rejectAbi, var rejectedPath])
+            {
+                try { using var rejected = PackageReader.Import(rejectedPath, rejectAbi, CompatDispatch.Authorize); }
+                catch (PackageException e) when (e.Code == "PACK_CAPABILITY" &&
+                    e.Message.Contains("QOL sort source", StringComparison.Ordinal)) { return 0; }
+                throw new InvalidOperationException("unauthenticated source entered the native graph");
+            }
             if (args is ["--frame-pattern", var cacheAbi, var path])
             {
                 using var reader = PackageReader.Import(path, cacheAbi, CompatDispatch.Authorize);

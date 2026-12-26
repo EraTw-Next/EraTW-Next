@@ -3755,14 +3755,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     # Scope is file-local during compilation, and cleared at every header.
     ifrand_verified = not author and getattr(symbols, 'ifrand_verified', False)
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
-                      private_parameters=(), local_sizes={}, author_source=author) if symbols is not None else Symbols()
+                      private_parameters=(), local_sizes={}, author_source=author, qol_sort_line=0) if symbols is not None else Symbols()
     symbols.ifrand_verified = ifrand_verified
     release = None
     boot22 = False
+    qol_sort = False
     if symbols.native and symbols.game and symbols.engine_ordered and not author:
         from .binary_pack import system_source
         from . import w3_boot22_arrays, w3_boot22_decl_frame, w3_boot22_io_gfx
         boot22 = not aliases and system_source(source_path)
+        from .w3_f0d1 import QOL, QOL_SHA
+        qol_sort = boot22 and source_path == QOL and sha256(raw).hexdigest() == QOL_SHA
         from .w3_s16_preproc_batch92 import ReleasePP
         from .w3_s16_gfx_expr import K9, PICTURE, k9_layout_line, picture_ops
         from .w3_s16_ref45_k69 import retired_method_operands, retired_ref_witness
@@ -8152,7 +8155,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if witness is not None:
                 prefix_calls.append(witness)
         try:
-            statement(line, at)
+            if (qol_sort and not method and at.line == number and at.line in (300, 302)
+                    and (source_name, header.line) == ('QOL_SORT_LIST', 272)):
+                symbols.qol_sort_line = at.line
+                try:
+                    statement(line, at)
+                finally:
+                    symbols.qol_sort_line = 0
+            else:
+                statement(line, at)
             if (not errors and at.line != number and line.startswith('CFLAG:')
                     and (len(ops) != before + 1 or not _joined_cflag_store(ops[-1], symbols))):
                 reject('unsupported-join', at)

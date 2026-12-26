@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using EraTW.Next.KojoCore;
 
 namespace EraTW.Next.GEmuera;
@@ -19,6 +20,33 @@ internal interface IArtEffect : IAtomicHost
 internal interface IHtmlTags
 {
     string[]? SplitTags(string source);
+}
+
+internal interface IQolCharacterFields
+{
+    ServiceResult ReadField(QolField field, bool check);
+}
+
+internal readonly record struct QolField(string Bank, long Actor, long Column)
+{
+    internal static bool Parse(string? text, out QolField field)
+    {
+        field = default;
+        if (text == null) return false;
+        var parts = text.Split(':', 4);
+        if (parts is not ["BASE" or "ABL" or "MARK" or "TALENT" or "CFLAG", var actor, var column]
+            || !Index(actor, out long a) || !Index(column, out long c)) return false;
+        field = new(parts[0], a, c);
+        return true;
+    }
+
+    private static bool Index(string text, out long value)
+    {
+        value = 0;
+        var digits = text.AsSpan(text.StartsWith('-') ? 1 : 0);
+        return !digits.IsEmpty && !digits.ContainsAnyExceptInRange('0', '9') &&
+            long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+    }
 }
 
 // The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
@@ -103,6 +131,11 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
         private readonly string action = name.Split('.')[3];
         private readonly byte kind = name.Split('.')[2] == "s" ? (byte)2 : (byte)1;
 
+        private bool CurrentSystemFrame(uint capability) =>
+            session.parents == 0 && session.nativeParent == null && !session.execution.HasDispatch &&
+            session.activeRoute is { } root && session.routes.Package is { } package &&
+            package.SystemGraph(session.program, root) && package.CanEnterSystem(capability);
+
         public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId) =>
             InvokeWithOrigins(capability, args, invocationId, default);
 
@@ -154,6 +187,11 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 if (args.Length != 4 || args[2].Kind != 1 || args[3].Kind != kind ||
                     index < 0 || index >= (1L << (2 * bits + 1)) || (index & mask) > size || ((index >> bits) & mask) > size)
                     return denied;
+            }
+            else if (action is "qolexists" or "qolvalue")
+            {
+                if (kind != 2 || id <= 2 || size != 1 || index != 0 || args.Length != 3 ||
+                    grant.Permission != 1 || !CurrentSystemFrame(capability)) return denied;
             }
             else if (action == "remove")
             {
@@ -242,6 +280,11 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
             if (search) return Search(cells, index, args[3], bits, mask, origins.IsLiteral(3));
             switch (action)
             {
+                case "qolexists":
+                case "qolvalue":
+                    if (session.ports is not IQolCharacterFields table || cells[0].Kind != 2 ||
+                        !QolField.Parse(cells[0].Text, out var field)) return denied;
+                    return table.ReadField(field, action == "qolexists");
                 case "get":
                     var cell = cells[index];
                     return new(0, cell.Kind != 0 ? cell : kind == 2 ? Value.String("") : Value.I64(0), "OK");

@@ -6,6 +6,9 @@ from .terms import Builtin, Call, FormCall, Literal, is_text
 
 
 K49 = 'ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/M_KOJO_K49_New_Api.ERB'
+QOL = 'ERB/ステータス表示関連/QOL_能力表示.ERB'
+QOL_SHA = '8f871acefa95faa22f3058f314a26ecc36d079e0191491529b1f55f1f92e12cc'
+QOL_READS = {'qolexists': 300, 'qolvalue': 302}
 
 
 @dataclass(frozen=True)

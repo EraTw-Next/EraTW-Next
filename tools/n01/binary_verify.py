@@ -310,6 +310,13 @@ class _Graph:
         if tag == 5:
             cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
             grant = self.bindings.get(cap)
+            if grant and grant.name.endswith(('.qolexists', '.qolvalue')):
+                from .w3_f0d1 import QOL, QOL_SHA, QOL_READS
+                block, row = first_source
+                path, sha, first, last, occurrence, _, _ = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+                _need(count == occurrence == 1 and (self.symbol(path, 7), sha.hex()) == (QOL, QOL_SHA)
+                      and first == last == QOL_READS[grant.name.split('.')[-1]],
+                      'PACK_CAPABILITY', 'QOL sort source')
             if grant and grant.name.startswith(('system.', 'host.ifrand.')):
                 from .builtin_rules import SYSTEM_EFFECTS, IFRAND_EFFECTS
                 from .binary_pack import system_source
@@ -583,6 +590,9 @@ class _Graph:
                     elif action in ('preinc', 'predec'):
                         _need(number == 1 and len(raw) >= 31 and raw[22] == 1
                               and 0 <= unpack_from('<q', raw, 23)[0] < size, 'PACK_BOUNDS', 'prefix cell')
+                    elif action in ('qolexists', 'qolvalue'):
+                        _need(number > 2 and size == 1 and b.limit == 1000 and len(raw) >= 31 and raw[22] == 1
+                              and unpack_from('<q', raw, 23)[0] == 0, 'PACK_CAPABILITY', 'QOL sort field')
                     elif action in ('postinc', 'postdec'):
                         _need(number > 2 and size == 1 and len(raw) >= 31 and raw[22] == 1
                               and unpack_from('<q', raw, 23)[0] == 0, 'PACK_BOUNDS', 'postfix cell')
