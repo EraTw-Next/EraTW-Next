@@ -28,12 +28,8 @@ public partial class NextWorkbench
             Name = "NativeTargetPortrait", Assets = new NextPortraitStage.OriginalAssets(path, layers), Visible = false,
             CustomMinimumSize = new(0, 128), MouseFilter = MouseFilterEnum.Ignore
         };
-        _portrait.GuiInput += input =>
-        {
-            if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } &&
-                _portrait.IsVisibleInTree() && SelectTarget(_shown, _portraitTarget))
-                GetViewport().SetInputAsHandled();
-        };
+        BindWaitClick(_portrait, frame => !_privacy && CanSelectTarget(frame),
+            frame => SelectTarget(frame, _portraitTarget));
         column.AddChild(_portrait);
         _portrait.SetReducedMotion(args.Contains("--next-reduced-motion"));
     }

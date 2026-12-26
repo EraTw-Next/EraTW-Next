@@ -154,9 +154,7 @@ public partial class NextWorkbench : Control
         _native.AddChild(_viewport);
         BuildReadingScene(_hostArea);
         _transcript.AddChild(_tail = new TranscriptFollower());
-        _transcript.GuiInput += ContinueOnReadingClick;
-        _readingRail.GuiInput += ContinueOnReadingClick;
-        _dialoguePaper.GuiInput += ContinueOnReadingClick;
+        BindReadingClicks();
         BuildPortrait(_readingColumn);
         if (MediaEnabled) AttachMedia();
         const string backgroundArg = "--next-background-map=";
@@ -374,7 +372,7 @@ public partial class NextWorkbench : Control
                 _reader = new PresentationCursor(journal, _reviewTools is null ? null : ObserveReviewRoot);
                 _presentationFailure = null;
                 if (Exploring) GoToWorld(WorldPage.Reading, true);
-                _cursor = 0; _shown = null;
+                _cursor = 0; _shown = null; _waitPress = null;
                 _screenRoles.Clear();
                 if (MediaEnabled) RefreshMedia(null);
                 _showLiveRoles = _startWithLiveRoles;
@@ -507,6 +505,7 @@ public partial class NextWorkbench : Control
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
                 if (!SameVisibleDecision(_shown, frame)) CancelShortcut();
+                if (_waitPress is { } press && !press.Wait.SameInput(frame)) _waitPress = null;
                 _shown = frame;
                 if (loaded)
                 {
@@ -695,6 +694,7 @@ public partial class NextWorkbench : Control
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {
+            _waitPress = null;
             _submittedRevision = frame.Revision;
             RenderChoices(); RenderInput();
         }
@@ -713,13 +713,6 @@ public partial class NextWorkbench : Control
         if (@event is InputEventKey { Pressed: true, Echo: false, AltPressed: false, CtrlPressed: false,
             MetaPressed: false, Keycode: Key.Enter or Key.KpEnter } &&
             GetViewport().GuiGetFocusOwner() is not (BaseButton or LineEdit) && TryContinueReading())
-            GetViewport().SetInputAsHandled();
-    }
-
-    private void ContinueOnReadingClick(InputEvent @event)
-    {
-        if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } &&
-            TryContinueReading())
             GetViewport().SetInputAsHandled();
     }
 

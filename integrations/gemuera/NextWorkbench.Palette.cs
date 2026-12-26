@@ -288,7 +288,7 @@ public partial class NextWorkbench
     {
         PaintDialoguePaper();
         bool narrow = _sceneLayout.Vertical;
-        int side = narrow ? 22 : 34;
+        int side = narrow || ShortModernReading ? 22 : 34;
         int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 :
             26 - WideRailInsetTrim(WideReadingTrim);
         if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600 && !ArtFirstReading)
@@ -363,6 +363,7 @@ public partial class NextWorkbench
 
     public override void _Input(InputEvent @event)
     {
+        if (_waitPress.HasValue && @event.IsPressed()) _waitPress = null;
         if (PresentationOwnsInput) return;
         // The gesture belongs to the opener, not to the viewport it brings into focus.
         // Consume both halves before giving the native surface ownership of the next key.

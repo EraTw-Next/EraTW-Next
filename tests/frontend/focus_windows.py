@@ -54,7 +54,7 @@ def drive(folder):
                 path = folder / f"{seq}.req"
                 if not path.exists():
                     continue
-                hwnd = int(path.read_text(encoding="utf-8")) or neutral
+                hwnd = int(path.with_suffix(".hwnd").read_text(encoding="utf-8")) or neutral
                 tid, owner = proc.GetWindowThreadProcessId(hwnd)
                 if hwnd != neutral and (owner != pid or desktop_of(tid) != folder.name):
                     raise RuntimeError("Unknown window")

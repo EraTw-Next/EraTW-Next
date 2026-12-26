@@ -11,6 +11,12 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     private readonly ColorRect _scrim = new() { Color = new Color("040c16ab"), MouseForcePassScrollEvents = false };
     private readonly PanelContainer _panel = new() { Name = "SettingsPanel", MouseForcePassScrollEvents = false };
     private readonly List<Control> _order = [];
+    private readonly HashSet<Key> _revealKeys = new(7);
+    private readonly ScrollContainer _port = new()
+    {
+        HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        SizeFlagsVertical = Control.SizeFlags.ExpandFill, FollowFocus = true
+    };
     private readonly VBoxContainer _body = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
     private IPresentationSettings _settings = null!;
     private Control? _previous;
@@ -47,15 +53,15 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         var close = Button("SettingsClose", "收起    Esc");
         close.Pressed += Close;
         heading.AddChild(close);
-        var scroll = new ScrollContainer
+        stack.AddChild(_port);
+        _port.Resized += () =>
         {
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill, FollowFocus = true
+            if (Visible && GetViewport().GuiGetFocusOwner() is { } owner && _body.IsAncestorOf(owner))
+                ChoiceVisibility.Reveal(_port, owner);
         };
-        stack.AddChild(scroll);
         var inset = new MarginContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         inset.AddThemeConstantOverride("margin_right", 12);
-        scroll.AddChild(inset);
+        _port.AddChild(inset);
         inset.AddChild(_body);
         _body.AddThemeConstantOverride("separation", 12);
 
@@ -151,6 +157,12 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         row.AddChild(value);
         slider.ValueChanged += v =>
         {
+            if (!ChoiceVisibility.EnsureReadable(_port, slider))
+            {
+                slider.SetValueNoSignal(Mathf.RoundToInt(get(_settings.Current) * 100));
+                InterruptDrag();
+                return;
+            }
             _settings.Update(set(_settings.Current, (float)(v / 100)), persist: false);
             _idle = 0;
             SetProcess(true);
@@ -175,7 +187,11 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         button.AccessibilityName = title;
         button.CustomMinimumSize = new Vector2(82, 36);
         row.AddChild(button);
-        button.Toggled += enabled => _settings.Update(set(_settings.Current, enabled));
+        button.Toggled += enabled =>
+        {
+            if (ChoiceVisibility.EnsureReadable(_port, button)) _settings.Update(set(_settings.Current, enabled));
+            else button.SetPressedNoSignal(get(_settings.Current));
+        };
         Sync += p =>
         {
             bool enabled = get(p);
@@ -200,6 +216,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             arrow.AccessibilityName = title + (step < 0 ? " · 上一档" : " · 下一档");
             arrow.Pressed += () =>
             {
+                if (!ChoiceVisibility.EnsureReadable(_port, arrow)) return;
                 var p = _settings.Current;
                 int i = (Array.IndexOf(values, get(p)) + step + values.Length) % values.Length;
                 _settings.Update(set(p, values[i]));
@@ -261,8 +278,37 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             viewport.SetInputAsHandled();
             return;
         }
-        if (input is not InputEventKey key) return;
         var owner = viewport.GuiGetFocusOwner();
+        if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } click &&
+            _port.GetGlobalRect().HasPoint(click.Position))
+        {
+            foreach (var target in _order)
+            {
+                if (!target.GetGlobalRect().HasPoint(click.Position) || !target.IsVisibleInTree()) continue;
+                if (!ChoiceVisibility.EnsureReadable(_port, target))
+                {
+                    target.GrabFocus();
+                    viewport.SetInputAsHandled();
+                }
+                return;
+            }
+        }
+        if (input is not InputEventKey key)
+        {
+            if (input is InputEventAction or InputEventJoypadButton && input.IsActionPressed("ui_accept") &&
+                owner != null && _body.IsAncestorOf(owner) &&
+                !ChoiceVisibility.EnsureReadable(_port, owner)) viewport.SetInputAsHandled();
+            return;
+        }
+        // A reveal consumes the entire keystroke, even when the row has
+        // scrolled back into view before the next repeat or release.
+        if ((!key.Pressed || key.Echo) && _revealKeys.Contains(key.Keycode))
+        {
+            if (!key.Pressed) _revealKeys.Remove(key.Keycode);
+            viewport.SetInputAsHandled();
+            return;
+        }
+        if (key.Pressed && !key.Echo) _revealKeys.Remove(key.Keycode);
         if (key.Keycode == Key.Escape)
         {
             viewport.SetInputAsHandled();
@@ -277,9 +323,16 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             _order[(_order.IndexOf(owner!) + step + _order.Count) % _order.Count].GrabFocus();
             return;
         }
-        if (owner == null || !IsAncestorOf(owner) ||
+        // A button already pressed while visible still needs its native
+        // release. Its signal checks visibility again before applying.
+        if (owner == null || !IsAncestorOf(owner) || key.Echo && owner is BaseButton ||
             key.Keycode is not (Key.Enter or Key.KpEnter or Key.Space or Key.Left or Key.Right or Key.Home or Key.End))
             viewport.SetInputAsHandled();
+        else if (key.Pressed && _body.IsAncestorOf(owner) && !ChoiceVisibility.EnsureReadable(_port, owner))
+        {
+            _revealKeys.Add(key.Keycode);
+            viewport.SetInputAsHandled();
+        }
     }
 
     private void Save()

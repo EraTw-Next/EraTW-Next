@@ -188,7 +188,8 @@ public partial class NextWorkbench
         for (int i = 0; i < 20; i++)
         {
             string target = "FRONTEND_HOLD_" + i;
-            current = await Act(current, i == 0 ? "draft" : "", target);
+            current = i == 0 ? await Act(current, "draft", target) :
+                await AdvanceReadingTestAsync(current, target, i % 2 == 1 ? Key.Enter : Key.KpEnter);
             await WaitForPresentationAsync(current);
             await WaitForLayout();
             if (NativeSurfaceActive && !MustKeepNativeVisible()) SetSurfaceMode(SurfaceMode.Reading);
@@ -198,6 +199,7 @@ public partial class NextWorkbench
                 $"Not a wait {i}: {start.InputType}/{start.RequestId}");
             if (i == 0)
             {
+                await TestReadingInterruptionsAsync(start);
                 SendShortcut(Key.Ctrl, true, true);
                 TapShortcut(Key.C, true);
                 await ToSignal(GetTree().CreateTimer(.22), SceneTreeTimer.SignalName.Timeout);
@@ -242,6 +244,10 @@ public partial class NextWorkbench
                 $"A presentation gesture advanced wait {i}");
         }
         GD.Print("ERATW_HOLDS:PASS realWaits=20 ctrl=10 right=10 unintended=0 copy=true");
+        current = await AdvanceReadingTestAsync(current, "FRONTEND_HOLD_20", Key.KpEnter);
+        current = await AdvanceReadingTestAsync(current, "FRONTEND_HOLD_21", Key.None);
+        current = await AdvanceReadingTestAsync(current, "FRONTEND_HOLD_22", Key.None);
+        GD.Print("ERATW_READING_ADVANCE:PASS enter=10 keypad=10 click=2 doubleSubmit=0");
         var graphic = await Act(current, "", "FRONTEND_GRAPHIC");
         await WaitForPresentationAsync(graphic);
         var timer = Stopwatch.StartNew();
@@ -257,6 +263,8 @@ public partial class NextWorkbench
             $"Missing choices: {dense.Choices.Length} mode={_surfaceMode} requires={dense.RequiresLegacy} " +
             $"type={dense.InputType} keys={dense.SceneMediaKeys?.Length}");
         await TestLayoutDialogAsync(dense);
+        await TestDrawerVisibilityAsync(dense);
+        await TestReadingHeightAsync(dense);
         await TestInterruptedPressAsync(dense);
         await TestChoiceFocusChangesAsync(dense);
         await TestChoiceEdgesAsync(dense);

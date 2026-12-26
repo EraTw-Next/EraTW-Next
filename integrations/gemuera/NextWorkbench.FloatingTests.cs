@@ -12,7 +12,10 @@ public partial class NextWorkbench
         var old = GetWindow().Size;
         int clicks = 0;
         var small = new Vector2I(640, 360);
-        foreach (var (size, type) in new[] { (old, 18), (small, 18), (small, 30), (small, 36) })
+        var samples = new[] { (old, 18), (small, 18), (small, 30), (small, 36) };
+        if (CapturePath != null)
+            samples = [.. samples, (new Vector2I(640, 492), 18), (new Vector2I(920, 360), 36)];
+        foreach (var (size, type) in samples)
         {
             GetWindow().Size = size;
             SaveReadingLayout(type, 8, 24, 1);

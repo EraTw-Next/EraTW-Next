@@ -74,6 +74,60 @@ public partial class NextWorkbench
         GD.Print($"ERATW_CHOICE_EDGES:PASS checks={checks} pixels=1-6 top=true bottom=true held=true sameWait=true");
     }
 
+    private async Task TestChoicePageBurstsAsync(NativeFrame wait, Button button, int first, string detail)
+    {
+        var view = _choiceScroll.GetGlobalRect();
+        int last = _choiceScroll.ScrollVertical;
+        int checks = 0;
+        foreach (var (key, reverse, edge) in new[]
+        {
+            (Key.Pageup, Key.Pagedown, first), (Key.Pagedown, Key.Pageup, last)
+        })
+        {
+            _choiceScroll.ScrollVertical = edge;
+            await WaitForLayout(2);
+            foreach (int count in new[] { 1, 2, 3, 5, 10 })
+            foreach (bool echo in new[] { false, true })
+            {
+                // Approach the edge from one page away. All repeats arrive
+                // before the container can redraw the newly scrolled row.
+                TapShortcut(reverse);
+                await WaitForLayout(2);
+                int near = _choiceScroll.ScrollVertical;
+                int step = Math.Abs(edge - near);
+                AssertNative(step > 0 && step < view.Size.Y, "Lost page overlap " + detail);
+                for (int i = 0; i < count; ++i)
+                {
+                    SendShortcut(key, true, echo: echo && i > 0);
+                    if (!echo || i == count - 1) SendShortcut(key, false);
+                }
+                await WaitForLayout(2);
+                var row = button.GetGlobalRect();
+                float overlap = row.Intersection(view).Size.Y;
+                AssertNative(_choiceScroll.ScrollVertical == edge && overlap >= view.Size.Y - 1 &&
+                    button.HasFocus() && _pressedChoices.All(p => p == null) && _submittedRevision != wait.Revision &&
+                    NextBridge.Latest is { } latest && latest.SameInput(wait) && latest.Receipt == wait.Receipt,
+                    $"Page burst {detail} key={key} count={count} echo={echo} before={step} " +
+                    $"offset={_choiceScroll.ScrollVertical - edge} overlap={overlap}/{view.Size.Y}");
+                ++checks;
+            }
+            // A held key must also move away from the boundary. Reverse
+            // immediately, before the list has caught up with either key.
+            SendShortcut(reverse, true);
+            int stride = _choiceScroll.ScrollVertical - edge;
+            SendShortcut(reverse, true, echo: true);
+            SendShortcut(reverse, false);
+            AssertNative(_choiceScroll.ScrollVertical == Math.Clamp(edge + 2 * stride, first, last),
+                $"Held {reverse} failed to advance " + detail);
+            TapShortcut(key);
+            TapShortcut(key);
+            await WaitForLayout(2);
+            AssertNative(_choiceScroll.ScrollVertical == edge && button.HasFocus() &&
+                NextBridge.Latest?.SameInput(wait) == true, "Rapid page reversal failed " + detail);
+        }
+        GD.Print($"ERATW_CHOICE_PAGE_BURST:PASS {detail} checks={checks} counts=1/2/3/5/10 bothEnds=true echo=true reversal=true sameWait=true");
+    }
+
     private async Task TestChoiceWrappingAsync(NativeFrame wait)
     {
         const int slot = 6;
@@ -112,6 +166,7 @@ public partial class NextWorkbench
                 $"Bad wrapped choice {detail} row={row} label={label.GetGlobalRect()}");
             await WaitForLayout();
             AssertNative(row == button.GetGlobalRect(), "Unstable choice " + detail);
+            int first = _choiceScroll.ScrollVertical;
             int pages = 0;
             while (button.GetGlobalRect().End.Y > view.End.Y && pages < 50)
             {
@@ -124,6 +179,7 @@ public partial class NextWorkbench
             }
             AssertNative(Math.Abs(label.GetGlobalRect().End.Y - view.End.Y) <= 1 && pages > 0,
                 "Inaccessible final line " + detail);
+            if (points is 23 or 36) await TestChoicePageBurstsAsync(wait, button, first, detail);
             SendShortcut(Key.Enter, true);
             AssertNative(_pressedChoices[slot]?.Value == wait.Choices[slot].Value, "Cannot confirm " + detail);
             _actionHeading.GrabFocus();

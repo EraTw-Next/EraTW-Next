@@ -56,7 +56,7 @@ REND
 PRINTL FRONTEND_MARKER second
 PRINTL FRONTEND_MARKER second
 INPUTS
-REPEAT 20
+REPEAT 23
     PRINTFORML FRONTEND_HOLD_{COUNT}
     WAIT
 REND
@@ -88,6 +88,8 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
         shutil.copytree(host / "Next" / "fixture", game)
         (game / "sound").mkdir(exist_ok=True)
         pcm = b"".join(struct.pack("<h", int(6400 * math.sin(math.tau * 440 * i / 44100))) for i in range(4410))
+        # The loop endpoint is addressable even when it falls inside a mix block.
+        pcm += pcm[:2]
         (game / "sound" / "tone.tres").write_text(
             '[gd_resource type="AudioStreamWAV" format=3]\n[resource]\nformat = 1\nmix_rate = 44100\n'
             'loop_mode = 1\nloop_end = 4410\ndata = PackedByteArray(' + ','.join(map(str, pcm)) + ')\n', encoding="ascii")

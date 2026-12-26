@@ -5,6 +5,21 @@ using Godot;
 
 public partial class FrontendProbe
 {
+    private static AudioStreamWav LoopTone(int rate, int hz, int amplitude)
+    {
+        // Supply the loop point itself as well as the complete one-second
+        // period. A mix block can include LoopEnd before it wraps.
+        byte[] pcm = new byte[(rate + 1) * sizeof(short)];
+        for (int i = 0; i < rate; i++)
+            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2), (short)(amplitude * Math.Sin(Math.Tau * hz * i / rate)));
+        pcm.AsSpan(0, 2).CopyTo(pcm.AsSpan(rate * 2));
+        return new AudioStreamWav
+        {
+            MixRate = rate, Format = AudioStreamWav.FormatEnum.Format16Bits, Data = pcm,
+            LoopMode = AudioStreamWav.LoopModeEnum.Forward, LoopEnd = rate
+        };
+    }
+
     private async Task ProbeMixer(string root)
     {
         Require(AudioServer.GetDriverName() == "Dummy", "run with --headless --audio-driver Dummy");
@@ -17,18 +32,6 @@ public partial class FrontendProbe
         using var capture = new AudioEffectCapture { BufferLength = 2 };
         var mixer = new PresentationMixer();
         AddChild(mixer);
-
-        AudioStreamWav Tone(int hz)
-        {
-            byte[] pcm = new byte[rate * 2];
-            for (int i = 0; i < rate; i++)
-                BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2), (short)(6400 * Math.Sin(Math.Tau * hz * i / rate)));
-            return new AudioStreamWav
-            {
-                MixRate = rate, Format = AudioStreamWav.FormatEnum.Format16Bits, Data = pcm,
-                LoopMode = AudioStreamWav.LoopModeEnum.Forward, LoopEnd = rate
-            };
-        }
 
         // The 100 ms window contains exactly 44 and 66 cycles. Phase is arbitrary.
         double Amplitude(Vector2[] samples, int hz)
@@ -83,8 +86,8 @@ public partial class FrontendProbe
             GD.Print($"ERATW_MIXER_FADE bus={bus} 0ms={start:F4} {midMs}ms={mid:F4} {timer.ElapsedMilliseconds}ms={target:F4}");
         }
 
-        using var low = Tone(440);
-        using var high = Tone(660);
+        using var low = LoopTone(rate, 440, 6400);
+        using var high = LoopTone(rate, 660, 6400);
         var music = new AudioStreamPlayer { Stream = low, Bus = PresentationBuses.Music };
         var media = new AudioStreamPlayer { Stream = high, Bus = PresentationBuses.Media };
         AudioServer.AddBusEffect(master, capture);

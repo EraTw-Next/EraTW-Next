@@ -36,14 +36,13 @@ public partial class NextWorkbench
     private readonly ChoiceIntent?[] _visibleChoices = new ChoiceIntent?[ChoicePageSize];
     private readonly ChoiceIntent?[] _pressedChoices = new ChoiceIntent?[ChoicePageSize];
     private int _readingType = NormalType;
-    private bool ShortModernReading => _sceneLayout.Vertical &&
-        _surfaceMode == SurfaceMode.Reading && _modern.Size.Y < ShortReadingHeight;
-    private bool StoryPriorityLayout => ShortModernReading && _readingType >= 2 * NormalType;
+    private bool ShortModernReading { get; set; }
+    private bool StoryPriorityLayout { get; set; }
 
     // A shared pixel budget for padding and choices, released one pixel at a time.
     // A binary short/tall switch would steal space back from the passage as the window grows.
     private int WideReadingTrim => !_sceneLayout.Vertical && _surfaceMode == SurfaceMode.Reading
-        ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _modern.Size.Y), 0, WideReadingMaxTrim) : 0;
+        ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _hostArea.Size.Y), 0, WideReadingMaxTrim) : 0;
     private static int WideRailInsetTrim(int totalTrim) => totalTrim / 4;
 
     private sealed record ChoiceIntent(NativeFrame Frame, string Value);
@@ -350,7 +349,8 @@ public partial class NextWorkbench
         entry.AddChild(_input); entry.AddChild(_send);
         BuildArtFirstTrim();
         SetReadingType(NormalType);
-        _modern.Resized += ReflowReadingScene;
+        area.Resized += ReflowReadingScene;
+        column.MinimumSizeChanged += ReflowCompactStage;
         _readingRail.Resized += PaintReadingRail;
         ReflowReadingScene();
         ApplyPalette();
@@ -458,36 +458,83 @@ public partial class NextWorkbench
         PlaceReadingSurfaces();
         _inlineToggle.Visible = _surfaceMode == SurfaceMode.InlineNative;
         FitSettingsButton();
-        bool narrow = _modern.Size.X < CompactWidth;
+        bool narrow = _hostArea.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
         SyncInlinePlaceStrip();
-        bool shortReading = ShortModernReading;
-        bool storyPriority = StoryPriorityLayout;
-        ReflowCompactStage();
-        _sceneStage.CustomMinimumSize = narrow
-            ? new Vector2(0, _surfaceMode == SurfaceMode.InlineNative
-                ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : storyPriority ? 44 : shortReading ? 62 : 118)
-            : ArtFirstReading ? Vector2.Zero : new Vector2(310, 0);
         _sceneStage.SizeFlagsVertical = narrow ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
         _sceneStage.SizeFlagsStretchRatio = 1;
         _readingRail.SizeFlagsStretchRatio = .95f;
         _readingRail.CustomMinimumSize = narrow || ArtFirstReading ? Vector2.Zero : new Vector2(475, 0);
-        PaintReadingRail();
-        _stageEyebrow.Visible = !shortReading;
-        _stageTitle.AddThemeFontSizeOverride("font_size", shortReading ? 20 : narrow ? 25 : 36);
-        _readingColumn.AddThemeConstantOverride("separation", storyPriority ? 4 : shortReading ? 6 : 8);
-        int wideTrim = WideReadingTrim;
-        int wideChoiceHeight = 152 - (wideTrim - 2 * WideRailInsetTrim(wideTrim));
-        _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : wideChoiceHeight);
-        PaintStageCaption();
+        ReflowCompactStage();
+    }
+
+    private (int Room, int Gaps) MeasureDecisionSpace(int height)
+    {
+        int gaps = 1; // paper and choice list
+        foreach (var child in _readingColumn.GetChildren())
+        {
+            if (child is not Control { Visible: true } row || row == _dialoguePaper || row == _choiceScroll) continue;
+            height -= Mathf.CeilToInt(row.GetCombinedMinimumSize().Y);
+            ++gaps;
+        }
+        // Reserve a line above ReturnToLatest where possible. Its button can
+        // still be empty here, so measure its font and skin before first use.
+        int line = Mathf.CeilToInt(_transcript.GetThemeFont("normal_font").GetHeight(_readingType)) + _readingSpacing;
+        int badge = Mathf.CeilToInt(_tail.GetThemeFont("font").GetHeight(_tail.GetThemeFontSize("font_size")) +
+            _tail.GetThemeStylebox("normal").GetMinimumSize().Y);
+        const int badgeBottom = 6, paperInsets = 2 * 4;
+        return (height - line - badge - badgeBottom - paperInsets, gaps);
     }
 
     private void ReflowCompactStage()
     {
-        // On a short decision screen, reserve the stage's height for the last
-        // paragraph. Native controls and the fixed preview keep their own geometry.
-        bool collapse = ShortModernReading && _modern.Size.Y < 340 && _choiceScroll.Visible && !ArtFirstReading;
-        _sceneStage.Visible = !collapse;
+        const int fullStage = 118, regularChoices = 112, compactChoices = 82;
+        bool narrow = _sceneLayout.Vertical;
+        bool reading = _surfaceMode == SurfaceMode.Reading && !ArtFirstReading;
+        // The panel can grow beyond its clipped parent under minimum-size pressure.
+        // Only the parent's allocation is spendable, even on the first frame of a shrink.
+        int height = Mathf.FloorToInt(_hostArea.Size.Y);
+        bool compact = narrow && reading && height < ShortReadingHeight;
+        bool tight = compact && _readingType >= 2 * NormalType;
+        float stage = _surfaceMode == SurfaceMode.InlineNative ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) :
+            tight ? 44 : compact ? 62 : fullStage;
+        int trim = WideReadingTrim;
+        int choices = narrow ? regularChoices : 152 - trim + 2 * WideRailInsetTrim(trim);
+        if (reading && _choiceScroll.Visible && _tail is not null)
+        {
+            var (room, gaps) = MeasureDecisionSpace(height);
+            // Include the insets painted by PaintReadingRail and PaintDialoguePaper
+            // together with each gap, before restoring the next larger layout.
+            int padding = narrow ? 14 + 5 : 26 - WideRailInsetTrim(trim) + 9;
+            int regular = room - 2 * padding - 8 * gaps - (narrow ? fullStage : 0);
+            int remaining = room - 2 * (8 + 2) - 6 * gaps;
+            compact = regular < compactChoices;
+            tight = compact && (_readingType >= 2 * NormalType || remaining < compactChoices);
+            stage = fullStage;
+            if (compact)
+            {
+                if (tight) remaining = room - 2 * (6 + 2) - 4 * gaps;
+                // Only restore a stacked stage when its whole caption fits.
+                int strip = tight ? 44 : 62;
+                stage = narrow && remaining >= compactChoices + strip
+                    ? Math.Clamp(remaining - regularChoices, strip, fullStage) : 0;
+                int rowHeight = Mathf.CeilToInt(_choiceLabels[0].GetThemeFont("font").GetHeight(_readingType)) + 14;
+                choices = Math.Max(Math.Max(40, rowHeight), remaining - (int)stage);
+            }
+            else choices = Math.Min(choices, regular);
+        }
+        ShortModernReading = compact;
+        StoryPriorityLayout = tight;
+        _sceneStage.Visible = !narrow || stage > 0;
+        _sceneStage.CustomMinimumSize = narrow ? new Vector2(0, stage) : ArtFirstReading ? Vector2.Zero : new Vector2(310, 0);
+        _choiceScroll.CustomMinimumSize = new Vector2(0, choices);
+        int separation = tight ? 4 : compact ? 6 : 8;
+        if (_readingColumn.GetThemeConstant("separation") != separation)
+            _readingColumn.AddThemeConstantOverride("separation", separation);
+        PaintReadingRail();
+        _stageEyebrow.Visible = !compact;
+        _stageTitle.AddThemeFontSizeOverride("font_size", compact ? 20 : narrow ? 25 : 36);
+        PaintStageCaption();
     }
 
     private void RenderTimedInputNotice()
@@ -521,7 +568,6 @@ public partial class NextWorkbench
     private void SetReadingType(int size)
     {
         if (_transcript is null) return;
-        bool oldPriority = StoryPriorityLayout;
         _readingType = size;
         int passageType = _fixedCanvasPreview ? Mathf.RoundToInt(size * 1.5f) : size;
         _transcript.AddThemeFontSizeOverride("normal_font_size", passageType);
@@ -533,12 +579,8 @@ public partial class NextWorkbench
             _choiceLabels[i].AddThemeFontSizeOverride("font_size", size);
             MeasureChoice(i);
         }
-        if (oldPriority != StoryPriorityLayout) ReflowReadingScene();
-        else
-        {
-            PaintReadingRail();
-            SyncInlinePlaceStrip();
-        }
+        ReflowCompactStage();
+        SyncInlinePlaceStrip();
     }
 
     private void UpdateStoryKeyCue()
@@ -591,15 +633,14 @@ public partial class NextWorkbench
             !IsTallFocusedChoice(button))
             return;
 
-        // Keep a small overlap between pages. Never jump into the
-        // adjacent choice or change focus, even at either boundary.
-        var view = _choiceScroll.GetGlobalRect();
-        var choice = button.GetGlobalRect();
+        // Consecutive key events can update the scrollbar before the list
+        // moves on screen. The row's position within the list stays fixed.
+        float page = _choiceScroll.Size.Y;
         int current = _choiceScroll.ScrollVertical;
-        int top = Mathf.RoundToInt(current + choice.Position.Y - view.Position.Y);
-        int bottom = Mathf.CeilToInt(current + choice.End.Y - view.End.Y);
-        int overlap = Math.Min(Mathf.RoundToInt(view.Size.Y / 2), _readingType + 4);
-        int step = Math.Max(1, Mathf.RoundToInt(view.Size.Y) - overlap);
+        int top = Mathf.RoundToInt(button.Position.Y);
+        int bottom = Mathf.CeilToInt(button.Position.Y + button.Size.Y - page);
+        int overlap = Math.Min(Mathf.RoundToInt(page / 2), _readingType + 4);
+        int step = Math.Max(1, Mathf.RoundToInt(page) - overlap);
         int direction = key.Keycode == Key.Pagedown ? 1 : -1;
         _choiceScroll.ScrollVertical = Math.Clamp(current + direction * step, top, bottom);
         GetViewport().SetInputAsHandled();

@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using EraTW.Next.GEmuera;
 using Godot;
@@ -24,18 +23,11 @@ public partial class FrontendProbe
         using var mute = new PresentationMute();
         var mixer = new PresentationMixer();
         int rate = (int)AudioServer.GetMixRate();
-        byte[] pcm = new byte[rate * 2];
-        for (int i = 0; i < rate; i++)
-            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(i * 2), (short)(8000 * Math.Sin(Math.Tau * 440 * i / rate)));
-        using var tone = new AudioStreamWav
-        {
-            MixRate = rate, Format = AudioStreamWav.FormatEnum.Format16Bits, Data = pcm,
-            LoopMode = AudioStreamWav.LoopModeEnum.Forward, LoopEnd = rate
-        };
+        using var tone = LoopTone(rate, 440, 8000);
         var player = new AudioStreamPlayer { Stream = tone, Bus = PresentationBuses.Media };
         var child = new Window { Visible = false, ForceNative = true, Size = new Vector2I(240, 160) };
         float baseline = 0;
-        using var capture = new AudioEffectCapture { BufferLength = 2 };
+        using var capture = new AudioEffectCapture { BufferLength = 4 };
         int slot = AudioServer.GetBusEffectCount(master);
         AudioServer.AddBusEffect(master, capture);
 
@@ -45,8 +37,10 @@ public partial class FrontendProbe
                 DisplayServer.HandleType.WindowHandle, target.GetWindowId());
             Require(target == null || hwnd != 0, "missing native HWND");
             string path = Path.Combine(directory, (++seq).ToString());
-            File.WriteAllText(path + ".tmp", hwnd.ToString());
-            File.Move(path + ".tmp", path + ".req");
+            // Publish a marker only after closing the data file. A renamed
+            // file may be visible before a Windows reader can open it.
+            File.WriteAllText(path + ".hwnd", hwnd.ToString());
+            File.WriteAllText(path + ".req", "");
             var timer = Stopwatch.StartNew();
             while (!File.Exists(path + ".done"))
             {
@@ -61,24 +55,38 @@ public partial class FrontendProbe
             // Consume real audio time. A stalled rendering frame can consume a
             // SceneTree timer in a single tick when the native child is created.
             int skip = rate / 20, window = rate / 10;
+            // Include every point of the loop twice, including the wrap.
+            if (stage == "initial") window = rate * 2;
             capture.ClearBuffer();
             var clock = Stopwatch.StartNew();
             while (capture.GetFramesAvailable() < skip + window)
             {
-                Require(clock.Elapsed.TotalSeconds < 3, $"no mixer samples during {stage}");
+                Require(clock.Elapsed.TotalSeconds < 4, $"no mixer samples during {stage}");
                 await Frame();
             }
             var samples = capture.GetBuffer(skip + window)[skip..];
+            Require(samples.Length == window && capture.GetDiscardedFrames() == 0, $"{stage} incomplete capture");
             double rms = Math.Sqrt(samples.Average(sample => (double)sample.X * sample.X));
+            double amplitude = 8000 * .60 / 32767;
+            float samplePeak = samples.Max(s => Math.Max(Math.Abs(s.X), Math.Abs(s.Y)));
+            if (stage == "initial")
+            {
+                double drift = 0;
+                for (int i = rate; i < samples.Length; ++i)
+                    drift = Math.Max(drift, samples[i].DistanceTo(samples[i - rate]));
+                Require(drift < .0001, $"WAV period discontinuity: {drift}");
+                GD.Print($"ERATW_FOCUS_PERIOD:PASS frames={rate} periods=2 drift={drift:F6} samplePeak={samplePeak:F5}");
+            }
             float mainGain = AudioServer.GetBusVolumeLinear(master);
             float mediaGain = AudioServer.GetBusVolumeLinear(AudioServer.GetBusIndex(PresentationBuses.Media));
             float peak = Math.Max(AudioServer.GetBusPeakVolumeLeftDb(master, 0),
                                   AudioServer.GetBusPeakVolumeRightDb(master, 0));
             GD.Print($"ERATW_FOCUS_PCM {stage} step={seq} output={peak:F2}dB in={_appFocusIn} out={_appFocusOut} " +
-                $"master={mainGain:F2} media={mediaGain:F2} preMasterRMS={rms:F5}");
+                $"master={mainGain:F2} media={mediaGain:F2} preMasterRMS={rms:F5} samplePeak={samplePeak:F5}");
             // Capture is pre-Master, while the peak meter includes mute and gain.
-            Require(samples.Length == window && Math.Abs(mainGain - .75f) < .001 && Math.Abs(mediaGain - .6f) < .001 &&
-                (silent || Math.Abs(rms - 8000 * .60 / 32768 / Math.Sqrt(2)) < .002), $"{stage} PCM or gain drift");
+            Require(Math.Abs(mainGain - .75f) < .001 && Math.Abs(mediaGain - .6f) < .001 &&
+                Math.Abs(rms - amplitude / Math.Sqrt(2)) < .002 && Math.Abs(samplePeak - amplitude) < .0001,
+                $"{stage} PCM or gain drift");
             Require(player.Playing && (silent ? peak < -90 : peak > -40 && (baseline == 0 || Math.Abs(peak - baseline) < .2)),
                 $"{stage}: unexpected Master peak {peak}dB, silent={silent}, baseline={baseline}dB");
             return peak;

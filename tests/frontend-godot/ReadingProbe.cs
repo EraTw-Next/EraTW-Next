@@ -59,7 +59,39 @@ public partial class FrontendProbe
         follow.Present(Page(811));
         await Settle();
         Require(follow.Following && follow.Unread == 0 && bar.Value + bar.Page >= bar.MaxValue - 1, "bottom relock");
-        follow.Present(Page(812));
+        label.FocusMode = Control.FocusModeEnum.All;
+        label.GrabFocus();
+        int clamped = 0;
+        foreach (var key in new[] { Key.None, Key.End, Key.Pagedown, Key.Down })
+        {
+            label.Size = new(640, 160);
+            await Settle();
+            Mouse(new Vector2(165, 100), MouseButton.WheelUp);
+            await Settle();
+            Require(!follow.Following && follow.Visible && bar.Value + bar.Page < bar.MaxValue - 1,
+                "reading near the bottom should unlock");
+            label.Size = new(640, 420);
+            await Settle();
+            Require(bar.Value + bar.Page >= bar.MaxValue - 1 && !follow.Following && follow.Visible,
+                "resizing alone should clamp without overriding a manual anchor");
+            if (key == Key.None) Mouse(new Vector2(165, 100), MouseButton.WheelDown);
+            else foreach (bool down in new[] { true, false })
+            {
+                using var input = new InputEventKey { Keycode = key, Pressed = down };
+                port.PushInput(input, true);
+            }
+            await Settle();
+            Require(follow.Following && !follow.Visible, $"clamped bottom lost {key} relock");
+            follow.Appended();
+            follow.Present(Page(812 + clamped++));
+            await Settle();
+            Require(follow.Following && follow.Unread == 0 && bar.Value + bar.Page >= bar.MaxValue - 1,
+                $"clamped {key} did not follow the next line");
+        }
+        label.Size = new(640, 320);
+        await Settle();
+        GD.Print($"ERATW_RELOCK:PASS clamped={clamped} wheel=true keys=3 unread=0");
+        follow.Present(Page(816));
         await Frame();
         bool received = false;
         label.GuiInput += e => { if (e is InputEventMouseButton { Pressed: true }) received = true; };

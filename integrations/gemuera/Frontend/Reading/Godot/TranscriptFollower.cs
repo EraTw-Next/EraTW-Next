@@ -92,7 +92,7 @@ internal sealed partial class TranscriptFollower : Button
 
     private void ObserveNavigation(InputEvent input)
     {
-        if (!Restoring || input is not (InputEventMouseButton {
+        if (input is not (InputEventMouseButton {
                 Pressed: true, CtrlPressed: false, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } or
                 InputEventKey { Pressed: true, Keycode: Key.Up or Key.Down or Key.Pageup or Key.Pagedown or Key.Home or Key.End } or
                 InputEventMouseMotion { ButtonMask: MouseButtonMask.Left })) return;
@@ -109,6 +109,14 @@ internal sealed partial class TranscriptFollower : Button
             },
             _ => 0
         };
+        if (!Restoring)
+        {
+            // A taller view can clamp the previous anchor to the end. The
+            // next deliberate downward scroll then emits no ValueChanged.
+            if (movement > 0 && !_feed.Following && _bar.Value + _bar.Page >= _bar.MaxValue - 1)
+                OnScroll(_bar.Value);
+            return;
+        }
         if (movement != 0) _queuedPages += movement;
         else if (_body.IsFinished())
         {
