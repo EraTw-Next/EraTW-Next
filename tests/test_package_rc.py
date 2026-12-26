@@ -1,0 +1,341 @@
+"""Real miniature ETWKJ001 and CSV admission. The host and engine are inert test files."""
+from hashlib import sha256
+import json
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import pytest
+
+from tools.n01 import launch
+from tools.n01.binary_pack import encode_programs
+from tools.n01.compiler import lower
+from tools.n01.kojo_core import lower_unit
+
+
+@pytest.fixture(scope="session")
+def portable_python(tmp_path_factory):
+    """A real isolated Python for Play.py. The Windows _pth is relocatable."""
+    python = tmp_path_factory.mktemp("portable-python")
+    shutil.copy2(sys.executable, python / "python.exe")
+    if sys.platform == "win32":
+        base = Path(sys.base_prefix)
+        lib = f"python{sys.version_info.major}{sys.version_info.minor}"
+        for name in (lib + ".dll", "python3.dll", "vcruntime140.dll"):
+            if (base / name).is_file():
+                shutil.copy2(base / name, python / name)
+        for name in ("_bz2.pyd", "_lzma.pyd", "_hashlib.pyd", "libcrypto-3.dll", "select.pyd",
+                     "_socket.pyd", "unicodedata.pyd", "_ctypes.pyd", "libffi-8.dll", "_decimal.pyd"):
+            if (base / "DLLs" / name).is_file():
+                shutil.copy2(base / "DLLs" / name, python / name)
+        with ZipFile(python / (lib + ".zip"), "w", ZIP_DEFLATED) as archive:
+            stdlib = base / "Lib"
+            for folder in stdlib.iterdir():
+                if folder.name in {"site-packages", "test", "idlelib", "ensurepip", "venv", "turtledemo"}:
+                    continue
+                for path in folder.rglob("*.py") if folder.is_dir() else [folder]:
+                    if path.suffix == ".py":
+                        archive.write(path, path.relative_to(stdlib).as_posix())
+        (python / (lib + "._pth")).write_text(f"{lib}.zip\n.\n", encoding="ascii")
+    return python
+
+
+@pytest.fixture
+def inputs(tmp_path, monkeypatch, portable_python):
+    source, build = tmp_path / "source", tmp_path / "built shell"
+    pack, assets = tmp_path / "native.etw", tmp_path / "shipped.pak"
+    (source / "CSV").mkdir(parents=True)
+    (source / "CSV/GAMEBASE.CSV").write_bytes(b"Code,1234\n")
+    (source / "CSV/extra.als").write_bytes(b"not a CSV")
+    (source / "sound").mkdir()
+    (source / "sound/theme.ogg").write_bytes(b"music")
+    (source / "resources.pak").write_bytes(b"large external source never shipped")
+    script = b"@SYSTEM_TITLE\nPRINT winter\nRETURN\n"
+    (source / "scene.erb").write_bytes(script)
+    unit, = lower(script, author=False, aliases={})
+    program = lower_unit(unit)
+    spans = {s: [("scene.erb", sha256(script).hexdigest(), s)] for node in program.nodes for s in node.sources}
+    report = {}
+    tables = launch._native_tables({"GAMEBASE.CSV": b"Code,1234\n"})
+    payload = encode_programs([program], {1: spans}, tables=tables, metrics=report)
+    pack.write_bytes(payload)
+    report.update(publishable=True, titleBound=True, compiledUnits=1, pendingRouteRawBudget=0,
+                  totalUpperBound=len(payload), packageSha256=sha256(payload).hexdigest())
+    pack.with_suffix(".etw.report.json").write_text(json.dumps(report), encoding="utf-8-sig")
+    with ZipFile(assets, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("resources/test.webp", b"pixels" * 100)
+    with ZipFile(tmp_path / "art.zip", "w", ZIP_DEFLATED) as archive:
+        archive.writestr("art.txt", b"frame" * 100)
+    # Use the test interpreter for the actual isolated child preflight. No mock PASS.
+    shutil.copytree(portable_python, build / "runtime/python")
+    debug = "host/.godot/mono/temp/bin/Debug/gemuera-c#"
+    for name in ["host/project.godot", "host/main.tscn", "host/Next/NextWorkbench.tscn",
+                 "host/.godot/imported/test.ctex", debug + ".dll", debug + ".runtimeconfig.json",
+                 debug + ".deps.json", "engine/Godot_v4.7-stable_mono_win64.exe", "engine/GodotSharp/API/a.dll",
+                 "runtime/dotnet/host/fxr/9.0.0/hostfxr.dll",
+                 "runtime/dotnet/shared/Microsoft.NETCore.App/9.0.0/coreclr.dll",
+                 "runtime/ffmpeg/ffmpeg.exe", "runtime/ffmpeg/ffprobe.exe",
+                 "media/snake/scene.gif", "media/boot/Bad Apple!!.mp4", "host/Next/media/bgm/t.ogg",
+                 "host/.next-player.lock", "host/.godot/mono/temp/obj/obj.dll", "host/Next/cache.tmp",
+                 "host/Next/__pycache__/misc.pyc", "host/Next/fixture/a.erb", "host/Next/foo.pdb",
+                 "mount/n01/old.etw", "n01-saves/save01.sav", "unrelated.txt"]:
+        path = build / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"inert fixture")
+    monkeypatch.setenv("PA_SOURCE", str(source))
+    monkeypatch.setenv("PA_RUNTIME", str(build))
+    monkeypatch.delenv("PA_GAME", raising=False)
+    monkeypatch.delenv("PA_OUT", raising=False)
+    monkeypatch.delenv("PA_PACKAGE_SHA256", raising=False)
+    monkeypatch.chdir(tmp_path)
+    return ["--build", str(build), "--pack", str(pack), "--resources-pak", str(assets),
+            "--script-resource", str(tmp_path / "art.zip")]
+
+
+def read_json(p):
+    return json.loads(p.read_text(encoding="utf-8-sig"))
+
+
+def play_check(rc, data):
+    interpreter = rc / "runtime/python/python.exe"
+    return subprocess.run([str(interpreter) if interpreter.exists() else sys.executable,
+                           "-I", "-B", "-X", "utf8", str(rc / "Play.py"),
+                           "--check", "--data-root", str(data)], cwd=data.parent,
+                          encoding="utf-8", capture_output=True, timeout=30)
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_clean_release_manifest_and_isolated_launcher(inputs, tmp_path, external):
+    from tools.signoff import package_rc as rc
+
+    out = tmp_path / "release-candidate"
+    source = tmp_path / "source"
+    before = {p: p.read_bytes() for p in source.rglob("*") if p.is_file()}
+    assert rc.main(inputs + (["--external-runtime"] if external else [])) == 0
+    manifest = read_json(out / "RELEASE_MANIFEST.json")
+    assert manifest["external_runtime"] is external
+    assert (out / "host").is_dir() is not external and (out / "engine").is_dir() is not external
+    files = {p.relative_to(out).as_posix(): p for p in out.rglob("*") if p.is_file()}
+    assert manifest["total_bytes"] == sum(p.stat().st_size for p in files.values()) == sum(manifest["layers"].values())
+    assert set(manifest["layers"]) == {"script_payload", "runtime", "media_assets"}
+    assert manifest["layers"]["script_payload"] == len(Path("native.etw").read_bytes()) + Path("art.zip").stat().st_size
+    assert set(manifest["files"]) == set(files) - {"RELEASE_MANIFEST.json"}
+    for name, row in manifest["files"].items():
+        assert row["bytes"] == files[name].stat().st_size
+        assert row["sha256"] == sha256(files[name].read_bytes()).hexdigest()
+    assert manifest["files"]["mount/tables/CSV/GAMEBASE.CSV"]["layer"] == "runtime"
+    assert manifest["files"]["mount/n01/text/art.zip"]["layer"] == "script_payload"
+    assert not files["mount/n01/text/art.zip"].stat().st_mode & 0o222
+    assert not any(p.suffix in {".tmp", ".pyc", ".erb", ".als", ".pdb", ".lock", ".sav"} for p in files.values())
+    assert "unrelated.txt" not in files and "mount/n01/old.etw" not in files
+    assert all("obj/" not in name for name in files)
+    if not external:
+        assert files["mount/resources.pak"].read_bytes() == Path("shipped.pak").read_bytes()
+        assert not files["mount/resources.pak"].stat().st_mode & 0o222
+        for key in ("mount/resources.pak", "mount/sound/theme.ogg", "mount/media/snake/scene.gif",
+                    "mount/media/boot/Bad Apple!!.mp4", "host/Next/media/bgm/t.ogg"):
+            assert manifest["files"][key]["layer"] == "media_assets"
+        assert "runtime/python/python.exe" in files and "Play.cmd" in files
+    else:
+        assert "mount/resources.pak" not in files and "runtime/python/python.exe" not in files
+        assert manifest["layers"]["media_assets"] == 0
+    assert read_json(out / "candidate.json")["pack_sha256"] == sha256(Path("native.etw").read_bytes()).hexdigest()
+    assert read_json(out / "EXTERNAL_ASSETS.json")["mode"] == ("external" if external else "bundled")
+    if not external:
+        # No local source or host is needed by the packaged launcher.
+        (tmp_path / "built shell").rename(tmp_path / "offline build")
+        source.rename(tmp_path / "offline source")
+    assert rc.main(["--verify", str(out)]) == 0
+    check = play_check(out, tmp_path / "player data")
+    assert check.returncode == 0, check.stdout + check.stderr
+    assert "Godot was not launched" in check.stdout
+    assert rc.main(["--verify", str(out)]) == 0
+    if not external:
+        (tmp_path / "offline source").rename(source)
+    assert before == {p: p.read_bytes() for p in source.rglob("*") if p.is_file()}
+
+
+def test_session_receives_real_archive_and_external_sound(inputs, tmp_path, monkeypatch):
+    from tools.signoff import package_rc as rc
+
+    out = tmp_path / "private rc"
+    assert rc.main([*inputs, "--out", str(out)]) == 0
+    captured = []
+
+    def inspect(session, command, *, cwd, env):
+        captured.append(session.game)
+        assert (session.game / "resources.pak").read_bytes() == Path("shipped.pak").read_bytes()
+        assert Path(env["ERATW_N01_SOUND_ROOT"]) == out / "mount/sound"
+        assert Path(env["ERATW_SCENE_MEDIA"]) == out / "mount/media/snake"
+        assert Path(env["ERATW_BOOT_MEDIA"]) == out / "mount/media/boot/Bad Apple!!.mp4"
+        assert Path(command[0]).is_relative_to(out / "engine")
+        assert not list((session.game / "ERB").iterdir())
+        return 0
+
+    monkeypatch.setattr(launch.Session, "run", inspect)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert rc.play(out, ["--data-root", str(tmp_path / "player")]) == 0
+    assert len(captured) == 1 and not captured[0].exists()
+    assert rc.main(["--verify", str(out)]) == 0
+
+
+@pytest.mark.parametrize("change", ["tamper", "extra", "tmp", "delete", "manifest", "changed-runtime"])
+def test_launcher_refuses_changed_tree_before_session(inputs, tmp_path, change):
+    from tools.signoff import package_rc as rc
+
+    out = tmp_path / "release-candidate"
+    assert rc.main([*inputs, "--external-runtime"]) == 0
+    if change == "tamper":
+        pack = out / "mount/n01/native.etw"
+        pack.write_bytes(pack.read_bytes()[:-1] + b"!")
+    elif change in ("tmp", "extra"):
+        (out / ("orphan.tmp" if change == "tmp" else "unexpected.dat")).touch()
+    elif change == "delete":
+        (out / "mount/n01/native.identity").unlink()
+    elif change == "manifest":
+        (out / "RELEASE_MANIFEST.json").unlink()
+    else:
+        (tmp_path / "built shell/engine/Godot_v4.7-stable_mono_win64.exe").write_bytes(b"changed")
+    player = tmp_path / "player"
+    check = play_check(out, player)
+    assert check.returncode != 0 and not player.exists()
+    assert "Traceback" not in check.stderr
+
+
+@pytest.mark.parametrize("change", ["missing-python", "isolated", "mismatch", "wrong-table", "corrupt-zip",
+                                    "unsafe-zip", "oversize", "missing-host", "check-fails", "missing-report"])
+def test_non_release_inputs_leave_no_candidate(inputs, tmp_path, change):
+    from tools.signoff import package_rc as rc
+
+    report_file = Path("native.etw.report.json")
+    report = read_json(report_file)
+    if change == "missing-python":
+        Path("built shell/runtime/python/python.exe").unlink()
+    elif change == "isolated":
+        report["publishable"] = False
+    elif change == "mismatch":
+        report["packageSha256"] = "0" * 64
+    elif change == "wrong-table":
+        Path("source/CSV/GAMEBASE.CSV").write_bytes(b"changed")
+    elif change == "corrupt-zip":
+        Path("shipped.pak").write_bytes(b"bad")
+    elif change == "unsafe-zip":
+        with ZipFile("shipped.pak", "w") as z:
+            z.writestr("../temporary.tmp", b"not content")
+    elif change == "oversize":
+        with Path("art.zip").open("ab") as stream:
+            stream.truncate(171_000_001)
+    elif change == "check-fails":
+        Path("built shell/runtime/python/python.exe").write_bytes(b"invalid executable")
+    elif change == "missing-host":
+        Path("built shell/host/project.godot").unlink()
+    report_file.write_text(json.dumps(report))
+    if change == "missing-report":
+        report_file.unlink()
+    assert rc.main(inputs) != 0
+    assert not (tmp_path / "release-candidate").exists()
+    assert not list(tmp_path.glob(".rc-*"))
+
+
+def test_never_overwrites_existing_or_source_directory(inputs, tmp_path):
+    from tools.signoff import package_rc as rc
+
+    out = tmp_path / "release-candidate"
+    out.mkdir()
+    (out / "kept").write_bytes(b"original")
+    assert rc.main(inputs) != 0
+    assert (out / "kept").read_bytes() == b"original"
+    assert rc.main([*inputs, "--out", str(tmp_path / "source/rc")]) != 0
+    assert not (tmp_path / "source/rc").exists()
+
+
+def test_runtime_and_media_are_not_script_bytes(inputs, tmp_path):
+    from tools.signoff import package_rc as rc
+
+    with Path("built shell/engine/Godot_v4.7-stable_mono_win64.exe").open("wb") as stream:
+        stream.truncate(179_074_568)
+    assert rc.main(inputs) == 0
+    report = read_json(tmp_path / "release-candidate/RELEASE_MANIFEST.json")
+    assert report["total_bytes"] > report["layers"]["runtime"] > 171_000_000
+    assert report["layers"]["media_assets"] > Path("shipped.pak").stat().st_size
+    assert report["layers"]["script_payload"] < 2048
+
+
+def test_exact_script_boundary(inputs, tmp_path, monkeypatch):
+    from tools.signoff import package_rc as rc
+
+    size = Path("native.etw").stat().st_size + Path("art.zip").stat().st_size
+    monkeypatch.setattr(rc, "LIMIT", size - 1)
+    assert rc.main(inputs) != 0
+    monkeypatch.setattr(rc, "LIMIT", size)
+    assert rc.check_budget(size) == 0
+    with pytest.raises(ValueError, match="script_payload"):
+        rc.check_budget(size + 1)
+
+
+def test_reject_repo_output_and_do_not_copy_game_scripts(inputs, tmp_path):
+    from tools.signoff import package_rc as rc
+
+    checkout = tmp_path / "repo"
+    (checkout / ".git").mkdir(parents=True)
+    assert rc.main([*inputs, "--out", str(checkout / "release-candidate")]) != 0
+    assert not (checkout / "release-candidate").exists()
+    assert rc.main([*inputs, "--game", str(tmp_path / "source")]) != 0
+
+
+def test_script_layer_cannot_be_laundered_via_manifest(inputs, tmp_path):
+    from tools.signoff import package_rc as rc
+
+    out = tmp_path / "release-candidate"
+    assert rc.main([*inputs, "--external-runtime"]) == 0
+    path = out / "RELEASE_MANIFEST.json"
+    doc = read_json(path)
+    item = doc["files"]["mount/n01/text/art.zip"]
+    item["layer"] = "media_assets"
+    doc["layers"]["media_assets"] += item["bytes"]
+    doc["layers"]["script_payload"] -= item["bytes"]
+    for _ in range(3):
+        doc["layers"]["runtime"] += len(rc.encode(doc)) - path.stat().st_size
+        doc["total_bytes"] = sum(doc["layers"].values())
+        path.write_bytes(rc.encode(doc))
+    check = play_check(out, tmp_path / "data")
+    assert check.returncode != 0 and "layer" in check.stderr
+
+
+@pytest.mark.parametrize("issue", ["ffprobe", "interpreter", "stale-csv", "bad-pin", "reused-archive"])
+def test_self_contained_rejects_missing_binding(inputs, tmp_path, issue):
+    from tools.signoff import package_rc as rc
+
+    if issue == "ffprobe":
+        Path("built shell/runtime/ffmpeg/ffprobe.exe").unlink()
+    if issue == "interpreter":
+        Path("built shell/runtime/python/python999._pth").write_text(str(tmp_path / "Lib"))
+    if issue == "stale-csv":
+        (tmp_path / "game/CSV").mkdir(parents=True)
+        (tmp_path / "game/CSV/GAMEBASE.CSV").write_bytes(b"wrong")
+        inputs.extend(["--game", str(tmp_path / "game")])
+    if issue == "bad-pin":
+        inputs.extend(["--expected-sha256", "e" * 64])
+    if issue == "reused-archive":
+        inputs.extend(["--script-resource", str(tmp_path / "shipped.pak")])
+    assert rc.main(inputs) != 0
+    assert not (tmp_path / "release-candidate").exists()
+
+
+def test_actual_csv_mount_and_external_host_pin(inputs, tmp_path, monkeypatch):
+    from tools.signoff import package_rc as rc
+
+    game = tmp_path / "game/CSV"
+    game.mkdir(parents=True)
+    shutil.copy2("source/CSV/GAMEBASE.CSV", game)
+    monkeypatch.setenv("PA_GAME", str(game.parent))
+    monkeypatch.setenv("PA_OUT", str(tmp_path / "deliveries"))
+    assert rc.main([*inputs, "--external-runtime"]) == 0
+    out = tmp_path / "deliveries/release-candidate"
+    assert rc.main(["--verify", str(out)]) == 0
+    (tmp_path / "built shell" / rc.HOST).write_bytes(b"other host")
+    assert rc.main(["--verify", str(out)]) != 0
+    monkeypatch.delenv("PA_RUNTIME")
+    assert play_check(out, tmp_path / "data").returncode != 0

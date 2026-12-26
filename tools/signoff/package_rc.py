@@ -1,0 +1,462 @@
+"""Assemble a new private RC from a prebuilt Godot shell and a formal native.etw.
+
+python -B -m tools.signoff.package_rc --build BUILD --pack W3/native.etw
+    [--source PA_SOURCE] [--game PA_GAME] [--resources-pak resources.pak]
+    [--script-resource art.zip ...] [--media MEDIA] [--out PA_OUT/release-candidate]
+
+The default includes engine/, host/, runtime/python, runtime/dotnet and media.
+--external-runtime pins an existing PA_RUNTIME instead. This file doubles as
+Play.py. Its --check validates the actual mount without calling Godot. The
+manifest counts its own bytes in runtime but does not recursively hash itself.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from zipfile import BadZipFile, ZipFile
+
+HERE = Path(__file__).resolve()
+PLAY = HERE.name == "Play.py"
+ROOT = HERE.parent / "runtime" if PLAY else HERE.parents[2]
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(ROOT))
+
+LIMIT = 171_000_000
+MANIFEST = "RELEASE_MANIFEST.json"
+NATIVE = "mount/n01/native.etw"
+ARCHIVE = "mount/resources.pak"
+PYTHON = "runtime/python/python.exe"
+HOST = "host/.godot/mono/temp/bin/Debug/gemuera-c#.dll"
+ENGINE = "engine/Godot_v4.7-stable_mono_win64.exe"
+REQUIRED = ("host/project.godot", "host/main.tscn", "host/Next/NextWorkbench.tscn", HOST,
+            HOST[:-4] + ".deps.json", HOST[:-4] + ".runtimeconfig.json", ENGINE)
+HOST_ITEMS = ("project.godot", "main.tscn", "first_window.tscn", "main.jpg", "main.jpg.import",
+              "config.toml", "config.toml.import", "Scripts", "assets", "src", "addons", "Next",
+              ".next-overlay.json", ".godot/imported", ".godot/uid_cache.bin",
+              ".godot/global_script_class_cache.cfg", ".godot/mono/temp/bin/Debug")
+SKIP = {".git", ".svn", ".pytest_cache", "__pycache__", ".cache", "obj", "logs", "tmp", "sav",
+        "n01-saves", "n01-checkpoints", "editor_data", "fixture", "fixtures", "thumbs.db", ".ds_store"}
+SUFFIXES = (".tmp", ".temp", ".bak", ".old", ".orig", ".log", ".lock", ".part", ".pdb", ".als",
+            ".pyc", ".pyo", ".sav", ".erb", ".erh", ".story", ".swp", "~")
+MEDIA = (".ogg", ".mp3", ".flac", ".wav", ".opus", ".mp4", ".webm", ".ogv", ".gif", ".avi", ".m4a")
+VIDEO = (".mp4", ".webm", ".gif", ".webp", ".apng")
+CHECKED = "Preflight only. Godot was not launched."
+ERRORS = (OSError, ValueError, ImportError, BadZipFile, RuntimeError, subprocess.SubprocessError)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def check_budget(size):
+    require(0 <= size <= LIMIT, f"script_payload {size:,} B exceeds {LIMIT:,} B")
+    return LIMIT - size
+
+
+def unwanted(relative):
+    name = relative.name.casefold()
+    if name == "temp":
+        return relative.as_posix() != "host/.godot/mono/temp"
+    return name in SKIP or name.startswith(("~$", ".#")) or name.endswith(SUFFIXES)
+
+
+def regular(path):
+    info = path.lstat()
+    require(not stat.S_ISLNK(info.st_mode) and
+            not getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0),
+            f"linked file: {path}")
+    require(stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode), f"special file: {path}")
+    return info
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read_object(path):
+    with path.open(encoding="utf-8-sig") as stream:
+        doc = json.load(stream)
+    require(isinstance(doc, dict), f"expected JSON object: {path}")
+    return doc
+
+
+def encode(doc):
+    return (json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
+def layer(name):
+    name = name.casefold()
+    if name == NATIVE or name.startswith("mount/n01/text/"):
+        return "script_payload"
+    if (name == ARCHIVE or name.startswith(("mount/media/", "mount/sound/", "mount/font/", "host/next/media/"))
+            or name.startswith("host/") and name.endswith(MEDIA)):
+        return "media_assets"
+    return "runtime"
+
+
+def inventory(root):
+    files = {}
+
+    def visit(directory):
+        for path in sorted(directory.iterdir()):
+            relative = path.relative_to(root)
+            info = regular(path)
+            require(not unwanted(relative), f"temporary or unrelated file: {relative}")
+            if stat.S_ISDIR(info.st_mode):
+                visit(path)
+            elif relative.as_posix() != MANIFEST:
+                name = relative.as_posix()
+                if name == ARCHIVE or name.startswith("mount/n01/text/"):
+                    require(not info.st_mode & 0o222, f"writable archive: {name}")
+                files[name] = {"bytes": info.st_size, "sha256": sha256(path), "layer": layer(name)}
+
+    visit(root)
+    return files
+
+
+def ledger(files, manifest_size):
+    totals = {"script_payload": 0, "runtime": manifest_size, "media_assets": 0}
+    for row in files.values():
+        totals[row["layer"]] += row["bytes"]
+    check_budget(totals["script_payload"])
+    return totals
+
+
+def write_manifest(root, external):
+    files = inventory(root)
+    size = 0
+    # The width of two decimal byte counts can grow when including the manifest.
+    while True:
+        totals = ledger(files, size)
+        raw = encode(dict(format="eratw-rc-1", external_runtime=external, limit_bytes=LIMIT,
+                          layers=totals, total_bytes=sum(totals.values()), files=files))
+        if size == len(raw):
+            (root / MANIFEST).write_bytes(raw)
+            return
+        size = len(raw)
+
+
+def binaries(root):
+    from tools.n01 import launch
+
+    for name in REQUIRED:
+        path = launch._local(root / name)
+        require(path.is_file() and path.stat().st_size, f"missing runtime file: {name}")
+    for pattern in ("host/.godot/imported/*", "engine/GodotSharp/**/*.dll",
+                    "runtime/dotnet/host/fxr/*/hostfxr.dll",
+                    "runtime/dotnet/shared/Microsoft.NETCore.App/*/coreclr.dll"):
+        require(any(p.is_file() and p.stat().st_size for p in root.glob(pattern)), f"missing {pattern}")
+    return {"host_sha256": sha256(root / HOST), "engine_sha256": sha256(root / ENGINE)}
+
+
+def check_portable(root, files):
+    for pth in (root / "runtime/python").glob("*._pth"):
+        for line in pth.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or line == "import site":
+                continue
+            path = PureWindowsPath(line)
+            require(not path.anchor and ".." not in path.parts, f"non-portable Python search path in {pth.name}")
+    if any(name.lower().startswith("mount/media/") and name.lower().endswith(VIDEO) for name in files):
+        for tool in ("ffmpeg.exe", "ffprobe.exe"):
+            require(files.get(f"runtime/ffmpeg/{tool}", {}).get("bytes"), f"missing media decoder: {tool}")
+
+
+def verify_rc(root):
+    doc = read_object(root / MANIFEST)
+    require(doc.get("format") == "eratw-rc-1" and doc.get("limit_bytes") == LIMIT and
+            type(doc.get("external_runtime")) is bool, "invalid release manifest")
+    files = inventory(root)
+    require(files == doc.get("files"), "file list, layer, size or SHA-256 mismatch")
+    totals = ledger(files, (root / MANIFEST).stat().st_size)
+    require(totals == doc.get("layers") and sum(totals.values()) == doc.get("total_bytes"),
+            "release accounting mismatch")
+    external = doc["external_runtime"]
+    required = ("candidate.json", "EXTERNAL_ASSETS.json", "Play.py", "Play.cmd", NATIVE,
+                "mount/n01/native.identity", "runtime/tools/run_mounted_trial.py", "runtime/tools/n01/launch.py")
+    for name in required + (() if external else (ARCHIVE, PYTHON)):
+        require(name in files, f"missing RC file: {name}")
+    if not external:
+        check_portable(root, files)
+    # Do not import bundled code until the installed inventory has been checked.
+    from tools.n01 import launch
+
+    runtime = root
+    if external:
+        approved = os.getenv("PA_RUNTIME")
+        require(approved and Path(approved).is_absolute(), "external runtime requires absolute PA_RUNTIME")
+        runtime = launch._local(Path(approved))
+        require(not runtime.is_relative_to(root) and not root.is_relative_to(runtime),
+                "external runtime must be separate from the RC")
+    stamp = read_object(root / "candidate.json")
+    require(stamp.get("pack_format") == "ETWKJ001" and stamp.get("pack_sha256") == files[NATIVE]["sha256"],
+            "candidate identity mismatch")
+    for key, value in binaries(runtime).items():
+        require(stamp.get(key) == value, f"runtime mismatch: {key}")
+    return doc, runtime, stamp
+
+
+def copy_input(src, dst, *, extensions=None):
+    """Only traverse ordinary, selected build subtrees. Never follow a junction."""
+    if unwanted(dst):
+        return
+    if stat.S_ISDIR(regular(src).st_mode):
+        for entry in sorted(src.iterdir()):
+            copy_input(entry, dst / entry.name, extensions=extensions)
+    elif extensions is None or src.suffix.casefold() in extensions:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        require(not dst.exists(), f"duplicate destination: {dst.name}")
+        shutil.copy(src, dst)
+
+
+def copy_archive(src, dst):
+    from tools.n01 import launch
+
+    src = launch._local(src)
+    require(src.is_file() and not unwanted(dst), f"invalid archive: {src}")
+    copy_input(src, dst)
+    with ZipFile(dst) as archive:
+        seen = set()
+        for item in archive.infolist():
+            name = PurePosixPath(item.filename.replace("\\", "/"))
+            require(name.parts and not name.is_absolute() and ".." not in name.parts and ":" not in str(name)
+                    and not stat.S_ISLNK(item.external_attr >> 16), f"unsafe archive member: {name}")
+            if not item.is_dir():
+                key = str(name).casefold()
+                require(key not in seen, f"duplicate archive member: {name}")
+                seen.add(key)
+        require(seen and archive.testzip() is None, f"empty or damaged archive: {src}")
+    dst.chmod(0o444)
+
+
+def prepare_game(source, game, temporary):
+    from tools.n01 import launch
+
+    # PA_SOURCE also holds .als and unrelated content. PA_GAME itself must be CSV-only.
+    csv = launch._local(source / "CSV")
+    for item in csv.iterdir():
+        if item.name.casefold() == "chara" or item.suffix.casefold() == ".csv":
+            copy_input(item, temporary / "CSV" / item.name, extensions={".csv"})
+    tables = launch._csv(temporary)
+    if game is None:
+        return temporary
+    require(launch._csv(game) == tables, "PA_GAME and PA_SOURCE CSV differ")
+    return game
+
+
+def runtime_files(stage):
+    # Binary verification reads the compatibility layout from the same pinned source tree.
+    required = ("tools/run_mounted_trial.py", "tools/compose_gemuera.py", "tools/kojo_regex_overlay.py",
+                "tools/mod_vm_hooks.py", "tools/authoring/__init__.py", "tools/authoring/document.py",
+                "tools/authoring/file_lock.py", "tools/authoring/preview_diff.py",
+                "integrations/gemuera/N01Compat/CompatDispatch.cs")
+    for name in required:
+        copy_input(ROOT / name, stage / "runtime" / name)
+    for path in (ROOT / "tools/n01").glob("*.py"):
+        copy_input(path, stage / "runtime/tools/n01" / path.name)
+
+
+def copy_shell(stage, build, source, media, resources):
+    from tools.n01 import launch
+
+    for name in (*("host/" + item for item in HOST_ITEMS), ENGINE, "engine/GodotSharp",
+                 "runtime/python", "runtime/dotnet", "runtime/ffmpeg"):
+        src = launch._local(build / name)
+        if src.exists():
+            copy_input(src, stage / name)
+    copy_archive(resources, stage / ARCHIVE)
+    for name, extensions in (("sound", MEDIA), ("font", (".ttf", ".ttc", ".otf"))):
+        if (source / name).is_dir():
+            copy_input(source / name, stage / "mount" / name, extensions=extensions)
+    if media is not None:
+        require(media.is_dir(), f"missing media root: {media}")
+        copy_input(media, stage / "mount/media", extensions=VIDEO + MEDIA + (".csv", ".json", ".png", ".jpg", ".jpeg"))
+    for slot in ("snake", "boot"):
+        (stage / "mount/media" / slot).mkdir(parents=True, exist_ok=True)
+
+
+def preflight(stage, build, external):
+    interpreter = sys.executable if external else stage / PYTHON
+    env = dict(os.environ, PA_RUNTIME=str(build))
+    result = subprocess.run([str(interpreter), "-I", "-B", "-X", "utf8", str(stage / "Play.py"), "--check"],
+                            cwd=stage, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            env=env, timeout=600)
+    require(result.returncode == 0 and CHECKED in result.stdout,
+            f"Play.py --check failed ({result.returncode}): {result.stderr[-1200:]}")
+    print(result.stdout.strip())
+
+
+def assemble(args):
+    from tools.n01 import launch
+    from tools.run_mounted_trial import register_candidate
+
+    require(args.source and args.build and args.pack, "--source/PA_SOURCE, --build and --pack are required")
+    build, source, pack, out = map(launch._local, (args.build, args.source, args.pack, args.out))
+    game = launch._local(args.game) if args.game else None
+    media = launch._local(args.media) if args.media else next(
+        (launch._local(p) for p in (build / "media", build / "mount/media") if p.is_dir()), None)
+    resources = launch._local(args.resources_pak or source / "resources.pak")
+    scripts = [launch._local(p) for p in args.script_resource]
+    require(not out.exists(), f"output already exists: {out}")
+    require(not any(os.path.lexists(p / ".git") for p in out.parents), "RC must be outside Git")
+    for path in (build, source, game, media, pack, resources, *scripts):
+        require(path is None or not (out.is_relative_to(path) or path.is_relative_to(out)),
+                f"output overlaps input: {path}")
+    require(pack.name == "native.etw", "use formal native.etw")
+    require(len({p.name.casefold() for p in scripts}) == len(scripts), "duplicate script resource name")
+    require(resources not in scripts and all(p.name.casefold() != "resources.pak" for p in scripts),
+            "resources.pak belongs to media_assets")
+    check_budget(pack.stat().st_size + sum(p.stat().st_size for p in scripts))
+    report = read_object(launch._local(pack.with_name(pack.name + ".report.json")))
+    require(report.get("bootable") is True and report.get("publishable") is True and not report.get("isolated")
+            and report.get("titleBound") is True and type(report.get("compiledUnits")) is int
+            and report["compiledUnits"] > 0 and report.get("fileBytes") == pack.stat().st_size,
+            "missing formal, bootable W3 publication receipt")
+    pins = binaries(build)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".rc-", dir=out.parent) as tmp:
+        stage = Path(tmp) / "release-candidate"
+        stage.mkdir()
+        mounted = prepare_game(source, game, Path(tmp) / "game")
+        stamp = register_candidate(stage, mounted, pack)
+        for digest in (args.expected_sha256, report.get("packageSha256")):
+            require(digest is None or digest == stamp["pack_sha256"], "native.etw SHA-256 mismatch")
+        for path in scripts:
+            copy_archive(path, stage / "mount/n01/text" / path.name)
+        external = args.external_runtime
+        if not external:
+            copy_shell(stage, build, source, media, resources)
+        runtime_files(stage)
+        copy_input(HERE, stage / "Play.py")
+        cmd = "python" if external else r'"%~dp0runtime\python\python.exe"'
+        (stage / "Play.cmd").write_text(f'@echo off\n{cmd} -I -B -X utf8 "%~dp0Play.py" %*\n',
+                                        encoding="ascii", newline="\r\n")
+        (stage / "candidate.json").write_bytes(encode({**stamp, **pins}))
+        (stage / "EXTERNAL_ASSETS.json").write_bytes(encode({
+            "mode": "external" if external else "bundled",
+            "resources": "PA_SOURCE/resources.pak" if external else ARCHIVE,
+            "sound": "PA_SOURCE/sound" if external else "mount/sound",
+            "media": "PA_RUNTIME/media" if external else "mount/media",
+        }))
+        write_manifest(stage, external)
+        receipt = read_object(stage / MANIFEST)
+        preflight(stage, build, external)
+        require((stage / MANIFEST).read_bytes() == encode(receipt) and inventory(stage) == receipt["files"],
+                "preflight modified the RC")
+        require(not out.exists(), f"output already exists: {out}")
+        stage.rename(out)
+    return out
+
+
+def run_host(root, runtime, data, home, session):
+    from tools.n01 import launch
+    from tools.run_mounted_trial import preference_directory
+
+    external = root != runtime
+    assets = launch._local(Path(os.environ["PA_SOURCE"])) if external and os.getenv("PA_SOURCE") else root / "mount"
+    media = runtime / "media" if external else assets / "media"
+    if external and not media.is_dir():
+        media = runtime / "mount/media"
+    prefs = preference_directory(home)
+    dotnet = runtime / "runtime/dotnet"
+    env = dict(session.env, DOTNET_ROOT=str(dotnet), DOTNET_ROOT_X64=str(dotnet), DOTNET_MULTILEVEL_LOOKUP="0",
+               ERATW_N01_LOCAL_LARGE_PACK="384", ERATW_N01_PREFERENCES=str(prefs))
+    for key in ("ERATW_SCENE_MEDIA", "ERATW_BOOT_MEDIA", "ERATW_FFMPEG_DIR"):
+        env.pop(key, None)
+    if (sound := launch.sound_directory(assets)) is not None:
+        env["ERATW_N01_SOUND_ROOT"] = str(sound)
+    if (media / "snake").is_dir():
+        env["ERATW_SCENE_MEDIA"] = str(launch._local(media / "snake"))
+    boot = sorted(p for p in (media / "boot").glob("*") if p.is_file() and p.suffix.lower() in VIDEO)
+    if boot:
+        env["ERATW_BOOT_MEDIA"] = str(launch._local(boot[0]))
+    if (runtime / "runtime/ffmpeg").is_dir():
+        env["ERATW_FFMPEG_DIR"] = str(launch._local(runtime / "runtime/ffmpeg"))
+    host = runtime / "host"
+    cmd = [str(runtime / ENGINE), "--path", str(host), "res://Next/NextWorkbench.tscn", "--",
+           f"--game-root={session.game}", f"--next-n01-checkpoint-root={data / 'n01-checkpoints'}"]
+    # The native loader opens resources.pak relative to its private game snapshot.
+    # Keep it out of failed recovery snapshots as well as the user's save files.
+    local = session.game / "resources.pak"
+    with launch.exclusive(prefs.parent / "mounted-player.lock"):
+        try:
+            archive = launch._local(assets / "resources.pak")
+            if archive.is_file():
+                shutil.copyfile(archive, local)
+                with launch._stable_pack(local):
+                    return session.run(cmd, cwd=host, env=env)
+            require(external, "missing bundled resources.pak")
+            return session.run(cmd, cwd=host, env=env)
+        finally:
+            local.unlink(missing_ok=True)
+
+
+def play(root, argv=None):
+    parser = argparse.ArgumentParser(description="Verify and play the registered native RC.", allow_abbrev=False)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--data-root", type=Path)
+    args = parser.parse_args(argv)
+    doc, runtime, stamp = verify_rc(root)
+    from tools.n01 import launch
+    from tools.run_mounted_trial import mounted_session, player_directory
+
+    home = Path(os.getenv("LOCALAPPDATA") or os.getenv("XDG_CONFIG_HOME") or Path.home())
+    data = launch._local(player_directory(root, home, args.data_root))
+    for path in (root, runtime):
+        require(not data.is_relative_to(path) and not path.is_relative_to(data), "data overlaps installation")
+    require(not any(p.name.casefold() in ("n01-saves", "n01-checkpoints") for p in (data, *data.parents)),
+            "choose a player directory above n01-saves")
+    marker = (root / "mount/n01/native.identity").read_text(encoding="ascii")
+    with tempfile.TemporaryDirectory(prefix="rc-check-") as scratch:
+        store = (Path(scratch) if args.check else data) / "n01-saves"
+        with mounted_session(root, stamp, store) as session:
+            session.verify()
+            require(session.env["ERATW_N01_IDENTITY"] == marker, "native.identity mismatch")
+            if args.check:
+                print(CHECKED, json.dumps(doc["layers"], sort_keys=True))
+                return 0
+            return run_host(root, runtime, data, home, session)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--build", type=Path, default=os.getenv("PA_RUNTIME"))
+    parser.add_argument("--source", type=Path, default=os.getenv("PA_SOURCE"))
+    parser.add_argument("--game", type=Path, default=os.getenv("PA_GAME"))
+    parser.add_argument("--pack", type=Path)
+    parser.add_argument("--expected-sha256", default=os.getenv("PA_PACKAGE_SHA256"))
+    parser.add_argument("--resources-pak", type=Path)
+    parser.add_argument("--script-resource", type=Path, action="append", default=[])
+    parser.add_argument("--media", type=Path, help="Optional media tree with snake/ and boot/ slots.")
+    parser.add_argument("--out", type=Path, default=Path(os.getenv("PA_OUT", ".")) / "release-candidate")
+    parser.add_argument("--external-runtime", action="store_true", help="Pin PA_RUNTIME, omit engine and media.")
+    parser.add_argument("--verify", type=Path, help="Check an existing RC without launching Godot.")
+    args = parser.parse_args(argv)
+    try:
+        if args.verify:
+            return play(args.verify.resolve(strict=True), ["--check"])
+        out = assemble(args)
+        print(f"Created {out}")
+        return 0
+    except ERRORS as error:
+        print(f"RC rejected: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(play(HERE.parent) if PLAY else main())
+    except ERRORS as error:
+        print(f"RC rejected: {error}", file=sys.stderr)
+        raise SystemExit(1)
