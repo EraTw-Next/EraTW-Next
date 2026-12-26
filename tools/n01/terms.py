@@ -1169,6 +1169,11 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
         return Builtin(name, (0,))
     elif name in SCALARS:
         valid = kinds in SCALARS[name][0]
+        if name in ('GWIDTH', 'GHEIGHT', 'GGETCOLOR'):
+            # E can reject the graphics ID before reading either coordinate.
+            valid = (valid and symbols.game and not symbols.author_source and not _index_shadowed(name, symbols)
+                     and all(type(v) is int or type(v) is Slot and v.indices == (0,)
+                             and type(symbols.private.get(canonical_key(v.bank))) is int for v in args[1:]))
     elif ordered_search:
         head = args[0]
         key = canonical_key(head.bank)
@@ -1531,7 +1536,9 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
                 or name in (symbols.macro_names or ()) or name in symbols.constant_keys):
             raise Unsupported('builtin-shadow')
         if not (type(gid) is int and 0 <= gid <= 2147483647
-                or isinstance(gid, Slot) and not is_text(gid) and stable_index(gid)):
+                or isinstance(gid, Slot) and not is_text(gid) and stable_index(gid)
+                or ordered and symbols.game and not symbols.author_source and type(gid) is Builtin
+                   and gid.name == 'TOINT' and len(gid.args) == 1 and stable_index(gid.args[0])):
             raise Invalid('gcreated-gid')
     if name == 'UNICODE':
         _check_builtin_bound(args[0], 0xffff)
@@ -2361,7 +2368,12 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     if tokens[pos] == ',':
                         new_range = (symbols.headers_known and symbols.macro_names is not None
                                      and 'RAND' not in symbols.macro_names)
-                        if not (type(limit) is int and (limit in (0, 1) or
+                        signed_range = (ordered and symbols.game and not symbols.author_source and new_range
+                                        and not _index_shadowed('RAND', symbols))
+                        if (signed_range and type(limit) is Expr and limit.op == '-' and len(limit.args) == 1
+                                and type(limit.args[0]) is int and 0 <= limit.args[0] <= 1 << 63):
+                            limit = -limit.args[0]
+                        if not (type(limit) is int and (limit in (0, 1) or signed_range and limit < 0 or
                                 new_range and 0 <= limit < 2147483647) or
                                 type(limit) is Slot and not is_text(limit) and stable_index(limit) or
                                 symbols.headers_known and _range_extreme(limit, 'MIN', '-')):
@@ -2411,7 +2423,13 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             and direct_int_cell(limit.args[0], symbols)
                             and type(limit.args[1]) is int and limit.args[1] >= 0)):
                         raise Invalid('random-bound')
-                if is_text(limit) or (type(limit) is int and (limit <= 0 or type(low) is int and limit <= low)) or (
+                if type(low) is int and low < 0 and signed_range:
+                    if type(limit) is Expr and limit.op == '-' and len(limit.args) == 1 and type(limit.args[0]) is int:
+                        limit = -limit.args[0]
+                    if type(limit) is not int or not 0 < limit - low < 1 << 63:
+                        raise Invalid('random-bound')
+                    live_range = True
+                elif is_text(limit) or (type(limit) is int and (limit <= 0 or type(low) is int and limit <= low)) or (
                         isinstance(limit, Expr) and limit.op == '-' and len(limit.args) == 1):
                     raise Invalid('random-bound')
                 if not live_range and type(low) is int and low not in (0, 1) and not (

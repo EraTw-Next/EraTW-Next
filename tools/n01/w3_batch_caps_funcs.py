@@ -10,7 +10,9 @@ from hashlib import sha256
 READ = {'SPRITEPOSX': ('s', 'i'), 'SPRITEPOSY': ('s', 'i'), 'GETSOUNDORBGMINFO': ('ii', 'i'),
         'GETTEXTBOX': ('', 's'), 'MOUSEX': ('', 'i'), 'MOUSEY': ('', 'i'),
         'HTML_STRINGLINES': ('si', 'i'), 'XML_GET': ('ss', 'i')}
-EFFECT = {'HTML_POPPRINTINGSTR': ('', 's', 6), 'HTML_SUBSTRING': ('si', 's', 4)}
+# E's ReadGraphics materializes an entry for an unknown ID, even on a query.
+EFFECT = {'HTML_POPPRINTINGSTR': ('', 's', 6), 'HTML_SUBSTRING': ('si', 's', 4),
+          'GWIDTH': ('i', 'i', 4), 'GHEIGHT': ('i', 'i', 4), 'GGETCOLOR': ('iii', 'i', 4)}
 SYNTAX = {k: ((shape,), result, False) for k, (shape, result, *_) in (READ | EFFECT).items()}
 SQL_NAMES = {'SQL_EXECUTE_READER':'R', 'SQL_P_EXECUTE_READER':'P', 'SQL_P_EXECUTE_SCALAR_LONG':'I', 'SQL_P_EXECUTE_SCALAR_STRING':'S'}
 SYNTAX.update({k: (('ss',) if code == 'R' else tuple('s'*i for i in range(2, 7)), 's' if code == 'S' else 'i', False) for k,code in SQL_NAMES.items()})
@@ -47,8 +49,8 @@ _SQL_RANGES = (
     (3501, 3715), (2205, 2361), (2751, 2910), (3392, 3527), (5836, 5989), (6555, 6684),
     (7409, 7570), (8463, 8596), (12303, 12475), (13552, 13716), (8160, 8271), (14579, 14708),
 )
-SQL_PINS = {'qol.w52.sql' + str(number): (path, digest, line, *_SQL_RANGES[number])
-            for (path, line), (digest, number, *_) in SQL.items()}
+_SQL_PINS = {'qol.w52.sql' + str(number): (path, digest, line, *_SQL_RANGES[number])
+             for (path, line), (digest, number, *_) in SQL.items()}
 NO_PIN = ('ERB/NEWGAME/NEWGAME_MAKE.ERB', '68ba46083babc215f410ead972ca11bb5b19ae7ade70e38584220db0ae5ecc05', 17, 480, 493)
 
 
@@ -58,7 +60,7 @@ def _descriptor(access, shape, result, mode, scope=1):
 
 
 # Descriptions, not grants. Neither parsing nor linking changes terms' registries.
-BATCH = {
+_BATCH = {
     **{'W52_' + name: _descriptor('pure', shape, result, 1) for name, (shape, result) in READ.items()},
     'W52_FINDLAST_CFLAG': _descriptor('pure', 'iii', 'i', 1),
     'W52_ERD_SPELL': _descriptor('pure', 'ii', 's', 1),
@@ -73,11 +75,24 @@ BATCH = {
 }
 
 
+def __getattr__(name):
+    # builtin_rules imports SYNTAX while terms is still loading. The picture
+    # module needs both terms and _descriptor, so defer only the two tables.
+    if name not in ('BATCH', 'SQL_PINS'):
+        raise AttributeError(name)
+    from .w3_s16_gfx_expr import DESCRIPTORS, PINS
+    global BATCH, SQL_PINS
+    BATCH = _BATCH | DESCRIPTORS
+    SQL_PINS = _SQL_PINS | PINS
+    return BATCH if name == 'BATCH' else SQL_PINS
+
+
 def link_batch(inventory, targets, bindings):
     """Resolve only witnessed individual native cells and value calls; return exact v1 grants."""
     from . import terms as t
     from .binary_pack import _native_descriptors
     from .compiler import BitWrite
+    from .w3_s16_gfx_expr import DESCRIPTORS, gfx_grant
     sym = getattr(inventory, 'symbols', None)
     if not (inventory.linked and sym and sym.native and sym.game and sym.engine_ordered and sym.headers_known
             and sym.macro_names is not None):
@@ -113,7 +128,11 @@ def link_batch(inventory, targets, bindings):
         if isinstance(x, t.Builtin):
             n, args = x.name, tuple(visit(a) for a in x.args)
             shape = ''.join('s' if t.is_text(a) else 'i' for a in args)
-            if n in READ and shape == READ[n][0]:
+            if n in DESCRIPTORS or n == 'W52_XML_GET':
+                spec = DESCRIPTORS.get(n) or _BATCH[n]
+                if gfx_grant(n, src, op.at) and spec[1] == tuple(2 if c == 's' else 1 for c in shape):
+                    grant(n)
+            elif n in READ and shape == READ[n][0]:
                 n = grant('W52_' + n)
             elif n in EFFECT and shape == EFFECT[n][0]:
                 n = grant('qol.w52.' + n)

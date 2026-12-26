@@ -320,7 +320,7 @@ def link_purity(targets, resolved, grants):
                 elif isinstance(value, Builtin) and value.name != 'GROUPMATCH':
                     grant = grants.get(('pure', pure_wire(value)))
                     if (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name.upper() in _RANDOM
-                            or value.name == 'GETMILLISECOND' or
+                            or value.name in ('GETMILLISECOND', 'GETANIMETIMER') or
                             not grant or grant.mode != 1 or not grant.permission & 4):
                         break
                 elif isinstance(value, Slot) and (value.bank.upper() in _RANDOM or value.bank.startswith('frame.')):
@@ -571,7 +571,9 @@ class _Body:
             return _operator(value.op, args)
         if isinstance(value, _DtWrite):
             _check(not self.author and value.ids.name == 'host.dt_ids' and is_text(value.ids)
-                   and type(value.capacity) is int and 1 <= value.capacity <= 1000, 'table ID destination')
+                   and type(value.capacity) is int and (1 <= value.capacity <= 1000 or
+                       (value.write.dest.bank, value.capacity) in (('TEMP_LOG_ROWS', 10000), ('TEMP_MLOG_ROWS', 5000))),
+                   'table ID destination')
             args = tuple(map(self.expr, value.ids.args))
             _check(tuple(a.type for a in args) == (TEXT, TEXT, TEXT), 'table ID operands')
             buffer, index = self.local(value.buffer), self.local(value.index)
@@ -662,6 +664,8 @@ class _Body:
                 self.split = True
                 return _PendingCall(self.service(value.name, 4, args, I64), args, I64)
             if value.name.startswith(('dt.', 'map.', 'qol.', 'dispatch.')):
+                if self.author and value.name.startswith('qol.w52.boot22_sprite.'):
+                    raise CoreLoweringError(value.name, 'CAPABILITY_DENIED')
                 signature = native_signature(value.name)
                 _check(signature and len(value.args) == len(signature[0]), 'invalid typed service')
                 params, result, mode = signature
@@ -700,6 +704,9 @@ class _Body:
             _check(value.name.upper() not in _RANDOM, 'random builtin')
             args = tuple(map(self.expr, value.args))
             binding = self.grants.get(('pure', wire))
+            if wire == 'GETANIMETIMER' and (self.author or self.pure or args or not binding
+                    or (binding.mode, binding.scope, binding.permission, binding.owner, binding.limit) != (1, 1, 4, 0, 0)):
+                raise CoreLoweringError(wire, 'CAPABILITY_DENIED')
             if wire in VARIABLE_READS and (self.author or not binding
                     or pure_signature(wire) != (binding.parameters, binding.result)
                     or (binding.mode, binding.scope, binding.permission, binding.owner, binding.limit) != (1, 1, 4, 0, 0)):
@@ -1245,7 +1252,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
                 k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result', 'print-values', 'method-display') or
-                not unit.author and k in ('foreground', 'reset-foreground') or
+                not unit.author and k in ('foreground', 'reset-foreground', 'debug-format-line') or
                 k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
@@ -1692,6 +1699,14 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             # Only fixed frame values and cell zero of an independently
             # authorized, non-character state bank are total reads.
             def fixed_operand(a):
+                if type(a) is Expr and a.op == '-' and len(a.args) == 1:
+                    return fixed_operand(a.args[0])
+                if type(a) is Builtin and len(a.args) == 1 and isinstance(a.args[0], Slot):
+                    # No user calls or new samples before the graphics guard.
+                    # Size lookups refer to the very sprite being drawn.
+                    return (a.name == 'TOINT' and k in ('gdispose', 'gdrawg')
+                            or k == 'gdraw-sprite' and a.name in ('SPRITEWIDTH', 'SPRITEHEIGHT')
+                            and a.args[0] == operands[1]) and fixed_operand(a.args[0])
                 if not isinstance(a, Slot):
                     return type(a) in (int, Literal)
                 if a.bank in ('LOCAL', 'LOCALS', 'ARG', 'ARGS', 'frame.s.i', 'frame.d.i', 'frame.s.s', 'frame.d.s'):
@@ -1732,6 +1747,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             _check(not unit.author and type(v) is str and v and not v.startswith(';'), 'literal bar')
             args = (body.expr(v),)
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
+        elif k.startswith('host.boot22.'):
+            from .w3_boot22_io_gfx import PINS
+            _check(not unit.author and k in PINS and v is None, 'invalid boot22 presentation')
+            emit(5, Effect(body.service(k, 6, ()), (), 0, ref(i+1)))
         elif k in ('stop-sound', 'reset-foreground', 'separator-line'):
             _check(v is None, 'unexpected service payload')
             name, mode = ('host.stop_sound', 4) if k == 'stop-sound' else (k, 6)

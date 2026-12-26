@@ -117,7 +117,7 @@ namespace MinorShift.Emuera.GameProc
         private static Host.F002CharacterArtAdapter art;
 
         private static bool ApproveBinary(EraTW.Next.KojoCore.Binding b, string name, EraTW.Next.KojoCore.Signature sig) =>
-            W3BatchAllows(b, name, sig) || Host.CompatDispatch.Authorize(b, name, sig) ||
+            Boot22Allows(b, name, sig) || W3BatchAllows(b, name, sig) || Host.CompatDispatch.Authorize(b, name, sig) ||
             b is { Mode: 6, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } && b.SignatureId == sig.Id &&
             sig is { Role: 8, Result: 0 } && (name == "aa.show" && sig.Parameters is [2] ||
             name == "aa.close" && sig.Parameters.IsEmpty);
@@ -704,6 +704,8 @@ namespace MinorShift.Emuera.GameProc
                     if (name.StartsWith("host.ifrand.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryIfRand(int.Parse(name[12..], System.Globalization.CultureInfo.InvariantCulture))));
                     else if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
+                    else if (Boot22Endpoint(name) is { } boot22)
+                        reads.Add(new(grant, boot22));
                     else if (W3BatchEndpoint(name, BinaryQol.BatchConnection) is { } batch)
                         reads.Add(new(grant, batch));
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;

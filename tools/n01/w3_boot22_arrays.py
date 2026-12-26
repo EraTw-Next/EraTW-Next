@@ -163,6 +163,12 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
                 or wire not in _WRITABLE or not checked_erh or not checked_erh(wire)
                 or not all(stable_index(x) for x in v)):
             return False
+        # Match _frame_unit: an existing writable game bank has one wire,
+        # even when its declaration was authenticated via its ERH record.
+        if name in _WRITABLE:
+            if not checked_erh(name):
+                return False
+            wire = name
         pair = []
         for x in v:
             axis, = x.indices
@@ -194,6 +200,10 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
                 wire = 'erh.' + d.name
                 if wire not in _ERH or not checked_erh or not checked_erh(wire):
                     return False
+                if d.name in _WRITABLE:
+                    if not checked_erh(d.name):
+                        return False
+                    wire = d.name
                 slot = SharedTextSlot if d.kind == 'str' else Slot
                 src = tuple(slot(wire, (i,)) for i in range(d.size))
         dst = vector(v.dest) if private(v.dest) else tuple(Slot('RESULTS', (i,)) for i in range(200))

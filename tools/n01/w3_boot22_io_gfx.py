@@ -43,6 +43,22 @@ SPRITES = {
 
 SPRITE = 'qol.w52.boot22_sprite'
 TIMER = 'GETANIMETIMER'
+
+# Mirror Boot22Ui.Allows: multiple source rows may share one zero-argument effect.
+PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row, start, stop in sites)
+        for wire, sites in {
+    'host.boot22.center': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 741, 19339, 19357),),
+    'host.boot22.left': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 745, 19440, 19456),
+                         ('ERB/fromEN/MISC.ERB', 199, 6165, 6180)),
+    'host.boot22.right': (('ERB/fromEN/MISC.ERB', 183, 5608, 5625),),
+    'host.boot22.clearbox': (('ERB/DLC/开锁系统.ERB', 230, 10803, 10817),),
+    'host.boot22.resetbg': (('ERB/SHOP関連/TUTORIAL.ERB', 901, 78464, 78476),),
+    SPRITE + '.child': (('ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB', 206, 6684, 6736),),
+    SPRITE + '.mob': [('ERB/ステータス表示関連/モブ子表示.ERB', 159+i, 6714+52*i, 6764+52*i) for i in range(12)],
+    SPRITE + '.shop': [('ERB/ステータス表示関連/モブ店員関連.ERB', 568+i, 21701+50*i, 21749+50*i) for i in range(6)],
+    SPRITE + '.cache': [('ERB/魔改内容/DAIRICN_PLAYER_SPRITE.ERB', *span) for span in (
+        (70, 3644, 3715), (79, 3836, 3884), (84, 3962, 4010), (91, 4111, 4148))],
+}.items()}
 UI = {'ALIGNMENT': 'align', 'RESETBGCOLOR': 'resetbg', 'CLEARTEXTBOX': 'clearbox'}
 DEBUG = {'DEBUGPRINT', 'DEBUGPRINTL', 'DEBUGPRINTFORM', 'DEBUGPRINTFORML'}
 METHODS = {'SPRITECREATED', 'HTML_POPPRINTINGSTR', 'GETSOUNDORBGMINFO'}

@@ -60,13 +60,15 @@ internal sealed partial class ErbLoader
         int.TryParse(s.AsSpan(11), out var n) && (uint)n < W3Sql.Length && s == "qol.w52.sql" + n ? W3Sql[n] : null;
     private static (string Args, char Result, int Mode) BatchMethod(string s) => s switch {
         "W52_SPRITEPOSX" or "W52_SPRITEPOSY" => ("s", 'i', 1),
+        "qol.w52.GWIDTH" or "qol.w52.GHEIGHT" => ("i", 'i', 4),
+        "qol.w52.GGETCOLOR" => ("iii", 'i', 4),
         "W52_GETSOUNDORBGMINFO" => ("ii", 'i', 1), "W52_GETTEXTBOX" => ("", 's', 1),
         "W52_MOUSEX" or "W52_MOUSEY" => ("", 'i', 1), "W52_HTML_STRINGLINES" => ("si", 'i', 1),
         "W52_XML_GET" => ("ss", 'i', 1), "W52_FINDLAST_CFLAG" => ("iii", 'i', 1),
         "W52_ERD_TALENT" or "W52_ERD_DLC" => ("i", 's', 1),
         "W52_ERD_SPELL" => ("ii", 's', 1), "qol.w52.HTML_POPPRINTINGSTR" => ("", 's', 6),
         "qol.w52.HTML_SUBSTRING" => ("si", 's', 4), _ when Query(s) is {} q => (q.Args, q.Result == 'r' ? 'i' : q.Result, 4),
-        _ => default };
+        _ => GfxMethod(s) };
     private static bool W3BatchAllows(Binding b, string name, Signature sig)
     {
         if (b.Owner != 0 || b.Limit != 0 || sig.Role != 8 || sig.Id != b.SignatureId) return false;
@@ -88,7 +90,7 @@ internal sealed partial class ErbLoader
     private static IAtomicHost W3BatchEndpoint(string name, Func<string,string> connection) => name.StartsWith("W52_", StringComparison.Ordinal)
         || name.StartsWith("w52.", StringComparison.Ordinal) || name.StartsWith("write.w52.", StringComparison.Ordinal)
         || name.StartsWith("qol.w52.", StringComparison.Ordinal) ? Query(name) != null || name == "write.w52.NO"
-            ? new PinnedW3(name, connection) : new W3Endpoint(name, connection) : null;
+            ? new PinnedW3(name, connection) : GfxEndpoint(name) ?? new W3Endpoint(name, connection) : null;
     private sealed class PinnedW3(string wire, Func<string,string> connection) : W3Endpoint(wire, connection), Host.IPinnedEffect
     {
         public bool Allows(DataRef source) => Query(Wire) is {} q

@@ -505,9 +505,18 @@ def system_port(op):
     return _SYSTEM_ACTIONS.get(op.kind)
 
 
+@lru_cache(maxsize=1)
+def _boot22_registry():
+    # BATCH itself depends on terms; wait until the native registry is requested.
+    from . import w3_boot22_io_gfx
+    w3_boot22_io_gfx.descriptors(_EFFECTS, _PURE)
+    return w3_boot22_io_gfx
+
+
 def read_requirements(ordered, *, system_requests=None):
     from .symbols import canonical_key
     from .terms import Counted, Method, SplitText
+    boot22 = _boot22_registry()
     used, extra, typed = set(), set(), set()
     buffered_buttons, adjacent_buttons = set(), set()
     for block, unit in ordered:
@@ -681,6 +690,8 @@ def read_requirements(ordered, *, system_requests=None):
                         extra.update(map_writes(v.name))
                 if ports is not None and v.name == 'CHKDATA':
                     ports.add('system.chkdata')
+                if ports is not None and v.name == boot22.TIMER:
+                    ports.add(v.name)
                 if v.name.startswith('dispatch.'):
                     extra.add(v.name)
                 if not unit.author and v.name in IFRAND_EFFECTS:
@@ -709,6 +720,14 @@ def read_requirements(ordered, *, system_requests=None):
             extra.update(ports)
     if buffered_buttons:
         used.update(buffered_buttons | adjacent_buttons)
+    # A typed picture operation is not itself authority: link_batch must
+    # see its original source, digest and statement span before granting it.
+    from .w3_s16_gfx_expr import PINS as gfx_pins
+    typed.difference_update(gfx_pins)
+    # Only the authenticated per-block port set can supply Boot22 requirements.
+    typed.difference_update(boot22.PINS)
+    used.difference_update(boot22.PINS)
+    used.discard(boot22.TIMER)
     return native_policy(extra | typed | (used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys())))[0]
 
 
@@ -937,6 +956,13 @@ def _ref_layouts(units, defaults, names, scopes, books, events, *, closure=None)
     return closure.shapes
 
 
+@dataclass(frozen=True)
+class _SystemFrameSizes:
+    """Pass proven array extents through frame_for without widening other frame operations."""
+    frame: dict
+    arrays: dict
+
+
 def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_erh=None, method_names=None,
                 shared_ref=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
@@ -949,6 +975,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     from .terms import (BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
                         Expr, Fill, Index, Method, PostIncrementIndex, RandomIndex, RandomRange, RemoveArray,
                         SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
+    from .w3_s16_split_tail import prepare_frame
+    from . import w3_boot22_arrays
+    boot22 = isinstance(defaults, _SystemFrameSizes) and not unit.author and w3_boot22_arrays.native(symbols)
+    if boot22:
+        defaults, array_sizes = defaults.frame, defaults.arrays
+    unit = prepare_frame(unit, defaults, ref_shapes)
     declarations, persistent, seen = {}, [], set()
     ref_positions = {}
     loans = set()
@@ -1474,7 +1506,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 if not symbols or symbols.has_shared(key):
                     raise ValueError('CAPABILITY_DENIED: DT_SELECT shared owner')
                 size = defaults.get(bank)
-            if type(size) is not int or not 1 <= size <= 1000:
+            # These two verified ERH buffers are not private frame banks.
+            if (type(size) is not int or not 1 <= size <= 1000 and not (
+                    field and bank in ('TEMP_LOG_ROWS', 'TEMP_MLOG_ROWS') and size == _GAME_STATE[bank][1])):
                 raise ValueError('SPEC_CONFLICT: DT_SELECT capacity')
             first = Slot(bank, (0,))
 
@@ -1494,6 +1528,11 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         cell = first._replace(indices=(*first.indices[:-1], Index(index)))
         write = Store(cell, number(Expr('+', (index, 1))))
         return Choice(test, _DtWrite(ids, buffer, number(0), index, size, write), -1)
+
+    def take(bank):
+        temp = Slot(bank, (high[bank],))
+        high[bank] += 1
+        return temp
 
     def rewrite(v):
         if isinstance(v, Builtin) and v.name == 'closed.dt_select':
@@ -1530,7 +1569,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             # RandMethod.GetIntValue: GetNextRand(high - low) + low. With a
             # literal zero origin the existing host.random positive-width gate
             # checks the live upper bound once, inside the original lazy arm.
-            if type(v.low) is int and type(v.high) is int and 0 <= v.low < v.high < 1 << 63:
+            if (type(v.low) is int and type(v.high) is int and -(1 << 63) <= v.low < v.high < 1 << 63
+                    and v.high - v.low < 1 << 63):
                 draw = Draw(v.high - v.low)
                 return Expr('+', (draw, v.low)) if v.low else draw
             if (type(v.low) is int and v.low == 0 and isinstance(v.high, (Slot, Expr))
@@ -1551,6 +1591,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                                or numeric and v.width <= 1)):
                 return Builtin('format.integer' if numeric else 'format.text',
                                (rewrite(raw), rewrite(v.width), int(v.align == 'LEFT')))
+        if boot22 and (isinstance(v, Slot) or type(v) is Builtin and v.name == 'FINDELEMENT'):
+            operand = w3_boot22_arrays.const_operand(v, declarations, rewrite, lambda: take('LOCAL'), checked_erh)
+            if operand is not None:
+                return operand
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
             if v.name == 'closed.getvars':
@@ -1593,19 +1637,21 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                         # Range validation precedes the needle. Only total reads
                         # can be materialized early; no effect or computed index.
                         needle = () if v.name == 'SUMARRAY' else (rewrite(v.args[1]),)
-                        if needle and not (type(needle[0]) in (int, Literal) or isinstance(needle[0], Slot)
-                                and needle[0].bank in ('ARG', 'ARGS', 'LOCAL', 'LOCALS', 'frame.s.i',
-                                                   'frame.d.i', 'frame.s.s', 'frame.d.s')
-                                and all(type(i) is int for i in needle[0].indices)):
-                            raise ValueError('SPEC_CONFLICT: lazy array needle')
+                        total = not needle or type(needle[0]) in (int, Literal) or (
+                            isinstance(needle[0], Slot) and needle[0].bank in ('ARG', 'ARGS', 'LOCAL', 'LOCALS',
+                                                                             'frame.s.i', 'frame.d.i', 'frame.s.s', 'frame.d.s')
+                            and all(type(i) is int for i in needle[0].indices))
                         axes = head.indices
                         if v.name == 'FINDCHARA':
                             # FindcharaMethod reads the column, never the actor.
                             axes = (0, *axes[1:])
-                        if (v.name == 'FINDCHARA' and not all(type(i) is int for i in axes)
+                        if (not total or v.name == 'FINDCHARA' and not all(type(i) is int for i in axes)
                                 or not all(type(i) is int or i in ('TARGET', 'MASTER', 'ASSI', 'PLAYER', 'ARG', 'LOCAL')
                                            or type(i) is Index and type(i.value) is Slot
                                            and all(type(j) is int for j in i.value.indices) for i in axes)):
+                            if needle:
+                                from .w3_s16_boot_tail14 import late_query
+                                return late_query(v, rewrite, take)
                             raise ValueError('SPEC_CONFLICT: array query axis')
                         values = tuple(Slot(i, (0,)) if type(i) is str else i.value if type(i) is Index else i for i in axes)
                         return Builtin(wire, (*rewrite(bounds), *rewrite(values), *needle))
@@ -1743,9 +1789,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                    else Op('store', Store(cell, rhs), op.at))
 
     def save(rhs):
-        bank = 'LOCALS' if is_text(rhs) else 'LOCAL'
-        temp = Slot(bank, (high[bank],))
-        high[bank] += 1
+        temp = take('LOCALS' if is_text(rhs) else 'LOCAL')
         put(temp, rhs)
         return temp
 
@@ -1813,6 +1857,11 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             window = windows.get(i)
             if op.kind == 'if' and window is None:
                 window = guarded_result(v)
+        if (boot22 and op.kind in ('array-shift', 'swap-int', 'copy-array', 'split-text')
+                and w3_boot22_arrays.emit(op, sym=symbols, defaults=array_sizes, declarations=declarations,
+                    hosted=hosted, vector=vector, checked_erh=checked_erh, rewrite=rewrite, save=save,
+                    fresh=lambda: take('LOCAL'), put=put, ops=ops)):
+            continue
         if defaults is not None and not unit.author and op.kind in ('print-data', 'print-data-line'):
             # Compact DATAFORM rows are individual choices, not one DATALIST.
             op = op._replace(kind='data-groups-line' if op.kind == 'print-data-line' else 'data-groups')
@@ -1830,6 +1879,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             cell = host_cell(idx, counter.indices)
             axis = Index(Builtin(cell.bank + '.postinc', cell.indices))
             v = v._replace(dest=v.dest._replace(indices=(axis,)))
+        if defaults is not None and not unit.author and unit.method and op.kind == 'debug-format-line':
+            # As in E, a disabled debug print does not evaluate the interpolation.
+            ops.append(Op('if', Builtin('debug.enabled', ()), op.at))
+            ops.append(op._replace(value=rewrite(v)))
+            ops.append(Op('end', None, op.at))
+            continue
         if op.kind in GRAPHICS and graphics_operands(op.kind, v)[1].endswith('m'):
             matrix = v[-1]
             key = canonical_key(matrix.bank) if type(matrix) is Slot else None
@@ -2055,7 +2110,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             cells = vector(v.dest)
             dynamic = type(v.delimiter) is not Literal or not v.delimiter.text
             if (not is_text(cells[0]) or not is_text(v.text) or not is_text(v.delimiter)
-                    or dynamic and (defaults is None or unit.author or canonical_key(v.dest) not in hosted)):
+                    or dynamic and (defaults is None or unit.author or unit.name == 'split_single'
+                                    or canonical_key(v.dest) not in hosted)):
                 raise ValueError('SPEC_CONFLICT: frame split type or delimiter')
             count = rewrite(v.count) if v.count is not None else Slot('RESULT', (0,))
             if not isinstance(count, Slot) or is_text(count) or any(type(i) is not int for i in count.indices):
@@ -2790,6 +2846,7 @@ def native_policy(names):
 
 def _native_descriptors(names):
     """Rebuild ordered descriptors only; site, source and host checks grant authority."""
+    _boot22_registry()
     from .w3_batch_caps_funcs import BATCH
     names = set(names)
     batch = names.intersection(BATCH)
@@ -3318,11 +3375,43 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     host_bound = set()
     table = getattr(inventory, 'symbols', None)
     from .w3_ref_closure import prove_ref_closure
+    from .w3_s16_preproc_batch92 import _V as v_stores, batch92
+    from .w3_boot22_arrays import native as boot22_native
+    from .w3_boot22_decl_frame import bind_frames
+    boot22 = _boot22_registry()
+    manifest = {s.path: s.digest for s in inventory.manifest if s.kind == 'erb' and s.digest}
+    unique_paths = Counter(s.path.casefold() for s in inventory.manifest if s.kind == 'erb')
+
+    def system_unit(block, src, caller):
+        loc = src.path, caller.header.line
+        return (system_source(src.path) and unique_paths[src.path.casefold()] == 1
+                and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest
+                and not caller.author and not caller.issues and books[block] is None and block not in event_routes
+                and scope_by_loc is not None and scope_by_loc.get(loc) == ('public', PUBLIC)
+                and public_actor_nos.get(loc) == PUBLIC)
+
     physical = inventory.units
+    boot22_blocks = set()
     ref_layouts = None
     origins, linked_layouts = {}, {}
     if inventory.linked and getattr(table, 'game', False) and table.native:
-        ref_layouts = prove_ref_closure(physical, table.sum_sizes, scope_by_block, books, event_routes)
+        if boot22_native(table):
+            # Use physical spans and formals before REF closure or specialization.
+            physical = list(physical)
+            for block, (src, u, cause) in enumerate(physical, 1):
+                if cause or src.kind != 'erb' or not system_unit(block, src, u):
+                    continue
+                boot22_blocks.add(block)
+                try:
+                    bound = bind_frames(u, src, table.sum_sizes)
+                except (ValueError, RecursionError) as exc:
+                    physical[block-1] = (src, u, str(exc))
+                else:
+                    if bound is not u:
+                        physical[block-1] = (src, bound, cause)
+            inventory = replace(inventory, units=physical)
+        ref_layouts = prove_ref_closure(physical, table.sum_sizes, scope_by_block, books, event_routes,
+                                        inventory=inventory)
         # Same-book linked layouts describe storage only. Procedure calls
         # still require a separately proved edge and destination below.
         linked_layouts = _ref_layouts(physical, table.sum_sizes, names, scope_by_block, books, event_routes,
@@ -3340,6 +3429,13 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # RESULTS is text, so it is not in the numeric sum_sizes table.
     size_csv = [(s.path, s.digest) for s in inventory.manifest if s.path.casefold() == 'csv/variablesize.csv'] == [
         ('CSV/VariableSize.csv', 'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787')]
+    array_sizes = {}
+    if boot22_blocks and size_csv:  # VariableSize.csv:24,70; neither is a SUMARRAY default.
+        if not _index_shadowed('TARGET', table):
+            array_sizes['TARGET'] = 300
+        if not _index_shadowed('RESULTS', table):
+            array_sizes['RESULTS'] = 200
+
     def approved_bank(bank):
         table = getattr(inventory, 'symbols', None)
         if bank in _CELL_LETTERS:
@@ -3393,6 +3489,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 symbols = getattr(inventory, 'symbols', None)
                 defaults = (symbols.sum_sizes if inventory.linked and not u.author and getattr(src, 'kind', None) == 'erb'
                             and getattr(symbols, 'game', False) and symbols.native else None)
+                if (defaults is not None and book is None and scope_by_block[block] == ('public', PUBLIC)
+                        and u.source_name in v_stores and not any(canonical_key(d.name) == 'V' for d in u.private)):
+                    # S15 already emits write.V. Verify only the original V[0]
+                    # stores here; no vector, alias or personal-cell grant.
+                    for op in u.ops:
+                        if (op.kind == 'store' and type(op.value) is Store and op.value.dest == Slot('V', (0,))
+                                and not batch92(src, u, op, scope=scope_by_block[block], book=book,
+                                                symbols=symbols, manifest=inventory.manifest)):
+                            raise ValueError('CAPABILITY_DENIED: unproved public V store')
                 if u.name in ('qol_card_init', 'qol_card_load_defs', 'portrait_map_init', 'img_sql_init'):
                     from .terms import QOL_TABLES, QOL_SITES
                     bound = []
@@ -3428,6 +3533,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     if (size_csv and block in ref_layouts.entries and any(o.kind == 'copy-array'
                             and o.value.dest == 'RESULTS' for o in u.ops) and not _index_shadowed('RESULTS', symbols)):
                         defaults = dict(defaults, RESULTS=200)
+                    if block in boot22_blocks:
+                        defaults = _SystemFrameSizes(defaults, array_sizes)
                     u = ref_layouts.closed(block, u, names, inventory.linked)
                 else:
                     u = _closed_unit(u, names, inventory.linked)
@@ -3465,8 +3572,6 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # Only a linked public physical declaration in the original ERB manifest
     # can request a system port. A scope override or an owner-less draft is
     # insufficient. The host still authenticates the active stack and state.
-    manifest = {s.path: s.digest for s in inventory.manifest if s.kind == 'erb' and s.digest}
-    unique_paths = Counter(s.path.casefold() for s in inventory.manifest if s.kind == 'erb')
     system_requests = {}
     personal_cells = {}
     personal_root = (BASE / PERSONAL).as_posix() + '/'
@@ -3493,12 +3598,16 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 if cells:
                     cells.difference_update(canonical_key(d.name) for d in caller.private)
                     personal_cells[block] = {n for n in cells if not _index_shadowed(n, table)}
-        if (system_source(src.path) and unique_paths[src.path.casefold()] == 1
-                and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest
-                and not caller.author and not caller.issues and books[block] is None and block not in event_routes
-                and scope_by_loc is not None and scope_by_loc.get(loc) == ('public', PUBLIC)
-                and public_actor_nos.get(loc) == PUBLIC):
-            system_requests[block] = set()
+        if system_unit(block, src, caller):
+            ports = system_requests[block] = set()
+            if block in boot22_blocks and src.path in boot22.SOURCES:
+                for op in caller.ops:
+                    wire = op.kind
+                    if (wire == 'store' and type(op.value) is Store and op.value.dest == Slot('RESULT', (0,))
+                            and op.value.operator == '=' and type(op.value.value) is Builtin):
+                        wire = op.value.value.name
+                    if (src.path, src.digest, op.at.line, op.at.start, op.at.stop) in boot22.PINS.get(wire, ()):
+                        ports.add(wire)
     reads = read_requirements(((t.block, t.unit) for t in targets.values()), system_requests=system_requests)
     approved = []
     for grant in reads:
@@ -3523,7 +3632,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     bindings = link_batch(inventory, targets, bindings)
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
-    restricted = {b.name: b for b in bindings if b.name in SYSTEM_EFFECTS}
+    restricted = {b.name: b for b in bindings
+                  if b.name in SYSTEM_EFFECTS or b.name in boot22.PINS or b.name == boot22.TIMER}
     trusted = _bindings(b for b in bindings if b.name not in restricted and (b.mode != 5 or dispatch_signature(b.name)))
     compiled, graph = {}, {}
     phase_sites, scene_roots = defaultdict(dict), defaultdict(list)
@@ -3694,6 +3804,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                 and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
                                 and name not in ('tf_player_name', 'tf_text_color', 'tfdp_taste')
                                 and declarations[name] not in event_routes and op.routes is None
+                                # A later I64 tail rewrite must not turn a unique
+                                # foreign spelling into proof of a callable edge.
+                                and not (t.result == I64 and op.kind in ('jump', 'tryjump') and call is op.value)
                                 and op.kind != 'form-jump' and op.at not in form_sites):
                             candidates = (declarations[name],)
                     elif not candidates and (names[name] == 1 or name in winners):
@@ -3794,8 +3907,12 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                              or key[1] in ('host.clock.ms', 'host.key_triggered', 'host.dt_ids') or key[1].startswith('host.menu.')
                              or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS)
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
+    from .w3_s16_gfx_expr import DESCRIPTORS as gfx_descriptors
     scoped_grants = {key: b for key, b in trusted.items() if key[1] not in _CELL_LETTERS
-                     and not key[1].startswith('w52.')}
+                     and key[1] not in gfx_descriptors and not key[1].startswith('w52.')}
+    if ref_layouts is not None:
+        from .w3_s16_split_tail import forward_i64_tails
+        forward_i64_tails(targets, graph)
     link_purity(targets, graph, trusted)
     for block, resolved in graph.items():
         t = targets[block]

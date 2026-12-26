@@ -2565,7 +2565,8 @@ def _ordered_integer_list(dest, fields, symbols, lengths, private=(), *, game=Fa
     if any(not (type(v) is int or type(v) is Slot and stable_index(v)
                 or type(v) is Builtin and (v.name in LIST_BUILTINS or game and v.name == 'LIMIT'
                     and len(v.args) == 3 and not any(map(is_text, v.args))) and stable_index(v)
-                or type(v) is Expr and v.op in LIST_OPERATORS and len(v.args) == 2 and stable_index(v))
+                or type(v) is Expr and (v.op in LIST_OPERATORS or game and v.op in ('&', '>>'))
+                   and len(v.args) == 2 and not is_text(v) and stable_index(v))
            for v in values):
         raise Unsupported('integer-list')
     return dest, values
@@ -3677,7 +3678,8 @@ class SoundSymbols(Symbols):
 
 
 def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
-          symbols: Symbols | None = None, source_path: str = '', _record_site: Span | None = None) -> tuple[Unit, ...]:
+          symbols: Symbols | None = None, source_path: str = '', _record_site: Span | None = None,
+          layout_header: bytes | None = None, spell_columns: tuple[str, str] | None = None) -> tuple[Unit, ...]:
     """Unlinked units. Spans address original bytes, not Unicode offsets."""
     offset = len(BOM_UTF8) if raw.startswith(BOM_UTF8) else 0
     try:
@@ -3692,7 +3694,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
                       private_parameters=(), local_sizes={}, author_source=author) if symbols is not None else Symbols()
     symbols.ifrand_verified = ifrand_verified
+    release = None
+    boot22 = False
     if symbols.native and symbols.game and symbols.engine_ordered and not author:
+        from .binary_pack import system_source
+        from . import w3_boot22_arrays, w3_boot22_decl_frame, w3_boot22_io_gfx
+        boot22 = not aliases and system_source(source_path)
+        from .w3_s16_preproc_batch92 import ReleasePP
+        from .w3_s16_gfx_expr import K9, PICTURE, k9_layout_line, picture_ops
+        from .w3_s16_ref45_k69 import retired_ref_witness
+        from .w3_s16_boot_tail14 import private_shape, ordered_store
+        release = ReleasePP(symbols.macro_names or ())
         # Native quoted FORM operands use the same live name tokens as PRINTFORM.
         symbols.dialogue_operands = True
     title_source = (symbols.game and symbols.game_title and not author and not aliases
@@ -4664,6 +4676,31 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('qol-parameters')
         return Op('store', Store(Slot('RESULT', (0,)), Builtin(wire, values)), at)
 
+    def ordered_frame_set(bank, index, operator, source, at):
+        # The ordinary private/REF postinc path already has its own frame opcode.
+        text = operator == "'="
+        dest = _text_target(bank, '', symbols) if text else _write_slot(bank, symbols, update='=')
+        post = index.endswith('++')
+        axis = _write_slot(index[:-2].strip(), symbols) if post else expression(index, symbols)
+        if is_text(axis) or (not post and not isinstance(axis, (RandomIndex, RandomRange))):
+            raise Unsupported('unstable-index')
+        rhs = call_value(source, symbols) if text else expression(source, symbols, float_set=True)
+        scratch = []
+        def take(kind):
+            # Non-source names, relocated as DYNAMIC scalars, never spare script LOCAL cells.
+            key = f'$SET.{len(private) + len(scratch)}'
+            if kind == 'LOCALS':
+                scratch.append(PrivateText(key, 1, True, at, (), False))
+                return SharedTextSlot(key, (0,))
+            scratch.append(Private(key, 1, True, at))
+            return Slot(key, (0,))
+        try:
+            rows = ordered_store(dest, rhs, axis, at, take, private, post=post, operator=operator)
+        except ValueError as exc:
+            raise Unsupported('unstable-index') from exc
+        private.extend(scratch)
+        ops.extend(rows)
+
     def statement(line: str, at: Span, *, debug_statement: bool = False, paired: bool = False) -> None:
         nonlocal single, method, transfer, returns, data_block
         parts = re.split(r'[ \t]', line, maxsplit=1)
@@ -4760,6 +4797,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     reject('method-policy', at)
                 return
             text_decl = key == '#DIMS'
+            if boot22 and not errors and ('=' in arg or text_decl and arg.count(',') == 2):
+                try:
+                    record = w3_boot22_decl_frame.declaration(key, arg, symbols, at, owner=source_name, author=author)
+                except (Invalid, Unsupported):
+                    record = None  # The original grammar still checks specialized sizes and initializers.
+                if record is not None:
+                    private.append(record)
+                    return
             left, sep, initial = arg.partition('=') if symbols.native else (arg, '', '')
             left = left.strip(' \t')
             if symbols.native and symbols.engine_ordered and not author:
@@ -4799,6 +4844,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('private-const-initial')
                 left = left.split(None, 1)[1]
             second = None
+            if release is not None and ',' in left and ('*' in left or '(' in left):
+                # A VARSIZE axis may itself contain a comma. Only fold the bounded
+                # extension; retain ordinary declarations for the existing REF proof.
+                head, *extents = arguments(',' + left)
+                try:
+                    shape = private_shape(key, extents, symbols)
+                except ValueError:
+                    pass  # The ordinary parser still checks the original spelling below.
+                else:
+                    left = ','.join((head, *map(str, shape)))
             if symbols.native and not text_decl and not sep and left.count(',') == 2:
                 head, first, last = left.split(',')
                 # Both axes must resolve independently, without allocating storage
@@ -4922,6 +4977,26 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
+        if boot22 and not errors and not debug_statement and not paired:
+            if source_path in w3_boot22_io_gfx.SOURCES and key in w3_boot22_io_gfx.COMMANDS:
+                extra = w3_boot22_io_gfx.statement(source_path, raw, at, line, symbols, author=author,
+                    method=method is not None, release=release is not None, spell_columns=spell_columns)
+                if extra is not None and (not single or len(extra) <= 1):
+                    # A release DEBUG no-op still consumes the SIF body; the outer loop closes it.
+                    ops.extend(extra)
+                    return
+            if key in ('ARRAYCOPY', 'ARRAYSHIFT') or key == 'VARSET' and ',' not in arg and arg.endswith(':0'):
+                array_op = w3_boot22_arrays.syntax(key, arg, symbols, at)
+                if array_op is not None:
+                    ops.append(array_op)
+                    return
+        if release is not None and not aliases and source_path == PICTURE and not errors:
+            picture = picture_ops(source_path, raw, source_name, at, symbols, author=author)
+            if picture:
+                if picture[-1].kind == 'if':
+                    blocks.append(Block('if', at))
+                ops.extend(picture)
+                return
         if menu and source_name == menu and not method and not params:
             # These guards surround complete sibling arms, not part of the
             # preceding arm. Keep the comparison lazy and preserve the CALLs.
@@ -5246,6 +5321,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 rhs = expression(source, symbols)
                 if not errors:
                     ops.append(Op('store', Store(dest, rhs), at))
+                return
+        if (release is not None and not errors and not aliases and symbols.headers_known
+                and symbols.macro_names is not None and ':(' in line and ('++' in line or 'RAND' in line)
+                and (live_set := re.fullmatch(r"(\w+):\(\s*((?:\w+(?::[0-9]+)?\s*\+\+|RAND:\w+|RAND" + _PAREN
+                                              + r"))\s*\)[ \t]*('=|=(?!=))[ \t]*(.+)", line))):
+            bank, axis, operator, source = live_set.groups()
+            dst = canonical_key(bank)
+            counter = canonical_key(axis.partition(':')[0].removesuffix('++').strip()) if axis.endswith('++') else 'RAND'
+            if (not {dst, counter}.intersection(symbols.macro_names)
+                    and (operator == '=' and (dst == 'LOCAL' or type(symbols.private.get(dst)) is int
+                                              and dst not in symbols.private_text)
+                         or operator == "'=" and (dst in ('RESULTS', 'LOCALS') or dst in symbols.private_text
+                                                  and (counter == 'LOCAL' or counter == 'RAND')))):
+                ordered_frame_set(bank, axis, operator, source, at)
                 return
         if (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases
                 and method and returns == 'str' and source_name == 'MOB_TR' and at.line == 247
@@ -6016,7 +6105,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or type(params[0].dest) is not Slot or type(params[1].dest) is not SharedTextSlot):
                 raise Unsupported('character-file-name')
             op = Op('load-character', (file_slot,), at)
-        elif symbols.native and symbols.engine_ordered and key in CORE_ACTIONS:
+        elif (symbols.native and symbols.engine_ordered and key in CORE_ACTIONS
+              and not (symbols.game and not author and key == 'GCLEAR')):
             if method and key in ('DOTRAIN', 'SAVEGAME', 'LOADGAME'):
                 raise Invalid('unsafe-method')
             action, payload = parse_core_action(key, arg, symbols)
@@ -7426,6 +7516,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         at = Span(number, offset, stop - int(physical.endswith('\r')))
         offset = stop + 1
         raw_line = physical.removesuffix('\r')
+        if release is not None and opening is None:
+            # E selects the opening line, then joins physical rows verbatim.
+            # Indentation and comment-like text inside a joined string are data.
+            active = release.line(number, raw_line, symbols)
+            if active is None:
+                continue
+            raw_line = (k9_layout_line(source_path, raw, number, active, symbols, layout_header, author=author)
+                        if source_path == K9 else active)
         if title_source and name == 'badapple' and 136 <= number <= 174:
             # The pinned title owns the entire presentation, including the
             # introductory blank lines. Both exit edges use the same teardown.
@@ -7790,7 +7888,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if ';' in command and command.partition(';')[0] in PRINT_SEPARATORS:
                     reject('print-separator', at)
                     continue
-                if ';!;' in line or ';#;' in line:
+                if release is None and (';!;' in line or ';#;' in line):
                     reject('conditional-comment', at)
                     continue
                 # The host consumes one command separator before lexing comments.
@@ -7908,6 +8006,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         closing = single
         guarded = closing and ops and ops[-1].kind == 'debug-sif'
         before = len(ops)
+        if release is not None and errors and not data_block:
+            witness = retired_ref_witness(line, at, symbols, private, errors=errors, author=author)
+            if witness is not None:
+                prefix_calls.append(witness)
         try:
             statement(line, at)
             if (not errors and at.line != number and line.startswith('CFLAG:')
@@ -7931,6 +8033,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif not errors:
                 ops.append(Op('end', None, closing))
             single = None
+    if release is not None:
+        release.finish(len(physical_lines))  # Release directives report warnings, not executable errors.
     if opening is not None:
         reject('unclosed-join', opening)
     if macro_skip is not None:

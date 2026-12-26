@@ -133,7 +133,7 @@ internal sealed partial class ErbLoader
             token.IsCalc || token.IsConst || token.Dimension != (bank == "MASTERNAME" ? 0 : 1) ||
             token.IsCharacterData != (axes == 2 || bank == "MASTERNAME") ||
             (text ? !token.IsString : !token.IsInteger)) return false;
-        if (bank is "A" or "I")
+        if (bank is "A" or "I" or "V")
             return !text && axes == 1 && token.Code.ToString() == bank && token.GetLength(0) == 200;
         if (!EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out var field))
             return token.Code.ToString() == bank;
@@ -162,7 +162,7 @@ internal sealed partial class ErbLoader
                 !BinaryCell(GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false), bank,
                     EraTW.Next.GEmuera.CompatDispatch.TextBank(bank), args.Length))
                 return new(1, default, "CAPABILITY_DENIED");
-            if ((bank is "A" or "I") && args[0].Scalar >= 200) return new(1, default, "CAPABILITY_DENIED");
+            if ((bank is "A" or "I" or "V") && args[0].Scalar >= 200) return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);

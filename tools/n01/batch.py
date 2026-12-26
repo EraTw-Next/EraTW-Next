@@ -1556,12 +1556,44 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             linked[path][slot] = replace(old, ops=(), prefix_calls=prefix, issues=old.issues + (issue,))
             pending.append(loc)
 
+    from . import w3_s16_boot_tail14 as tail
+    tail_sources = {}
+    inbound = defaultdict(list)
+    if (engine_order and writer_symbols and writer_symbols.game and writer_symbols.native
+            and package and not package.opaque and sources):
+        for path, digest in tail._DIGEST.items():
+            data = sources.get(path)
+            if data and sha256(data).hexdigest() == digest:
+                tail_sources[path] = Source(path, digest, 'utf-8-sig' if data.startswith(BOM_UTF8) else 'utf-8')
+    # The full packer's first (AuthorSession) bind precedes FullInventory.
+    # Supply only the scopes required by pinned arm proofs, never a blanket
+    # fallback for general dispatch or an implied shared edge between books.
+    arm_scopes = scopes
+    if tail_sources and scopes is None:
+        from .kojo_delta import BASE, PERSONAL
+        personal = (BASE / PERSONAL).as_posix() + '/'
+        book = tail._K69.rpartition('/')[0] + '/'
+        arm_scopes = {}
+        for path, group in files.items():
+            if path.startswith(book):
+                scope = ('book', book)
+            elif path.startswith('ERB/') and not path.startswith(personal):
+                scope = ('public', W3_PUBLIC_ACTOR)
+            else:
+                continue
+            for i in range(len(group)):
+                arm_scopes[path, i] = scope
     role_procedures = set()
     ref_targets = set()
     for path, group in files.items():
         for slot, unit in enumerate(group):
             if unit.name:
                 names[unit.name].append((path, slot))
+            if tail_sources:
+                for edge in unit.ops or unit.prefix_calls:
+                    if type(edge.value) is Call and (edge.value.name in tail._VIEWS or edge.value.name in (
+                            'set_mob_combination', 'get_string_state_general', 'gmf_map_method')):
+                        inbound[edge.value.name].append(((path, slot), unit, edge))
             if not unit.method and len(unit.params) == 1 and unit.params[0].dest.bank in ROLE_PARAMETERS:
                 if not package or package.opaque or package.labels[unit.name] != 1:
                     fail((path, slot), Issue('dispatch', unit.header))
@@ -1575,6 +1607,29 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     records = _record_methods(files, sources, names, package, writer_symbols) if engine_order else {}
     if engine_order:
         records.update(_card_effect_sites(files, sources, names, package, writer_symbols))
+    view_edges = []
+    for view_key in tail._VIEWS:
+        if (tail._UFU not in tail_sources or len(inbound[view_key]) != 1
+                or len(names.get(view_key, ())) != 1 or package.labels[view_key] != 1):
+            continue
+        caller, owner, op = inbound[view_key][0]
+        dest, = names[view_key]
+        if (caller[0] == dest[0] == tail._UFU and caller in arm_scopes and arm_scopes[caller] == arm_scopes.get(dest)
+                and not owner.author and not owner.method and not owner.issues and op in owner.ops
+                and not any(d.name.upper() == 'TEMP_LOG_ROWS' for d in owner.private)):
+            incoming = tuple((loc[0], u.name, edge.at.line) for loc, u, edge in inbound[view_key])
+            try:
+                edge, body = tail.ufufu_view(tail_sources[caller[0]], op, files[dest[0]][dest[1]], incoming,
+                                             writer_symbols.shared_decl('TEMP_LOG_ROWS'))
+            except ValueError:
+                pass  # Keep the original REF obligation.
+            else:
+                current = records.get(caller, owner)
+                records[caller] = replace(current, ops=tuple(edge if v is op else v for v in current.ops))
+                records[dest] = body
+                if not any(isinstance(d, PrivateRef) for d in body.private):
+                    ref_targets.discard(dest)
+                view_edges.append((dest, caller, op.at))
     obj = 'ERB/魔改内容/qol/qol_OBJ.ERB'
     if (engine_order and writer_symbols and writer_symbols.game and sources and package and not package.opaque
             and sha256(sources.get(obj) or b'').hexdigest() == '188c7e1b6c737a41e08ab23cf87668c7b311e7069d10993cb5b7e7685a75a677'):
@@ -1767,8 +1822,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     def route_location(name: str, caller, form, routed):
         return runtime_route_location(name, caller, form, routed) or resolved_location(name, caller)
 
+    from .w3_s16_ref45_k69 import k69_candidates, k69_input
     callback_sites = {}
     bracket_domains = {}
+    literal_tries = set()
 
     def bracket_domain(loc, form):
         # A private callback may receive BOTH ends of a name by value. Keep
@@ -1783,7 +1840,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if loc in bracket_domains:
             return bracket_domains[loc]
         banks = {v.bank for v in form.fragments[::2]}
-        if len(banks) != 2 or not scopes or loc not in scopes:
+        domain_scopes = arm_scopes if loc[0] == tail._K69 and loc[0] in tail_sources else scopes
+        if len(banks) != 2 or not domain_scopes or loc not in domain_scopes:
             return None
         def mentions(value):
             if isinstance(value, tuple):
@@ -1800,22 +1858,37 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             if mentions(value):
                 return None  # may reassign or forward one end
         pairs = set()
+        projected = set()
         for path, group in files.items():
             for idx, caller in enumerate(group):
-                if scopes.get((path, idx)) != scopes[loc]:
+                if domain_scopes.get((path, idx)) != domain_scopes[loc]:
                     continue
                 for row in caller.ops or caller.prefix_calls:
-                    call = row.value
+                    if type(row.value) not in (Call, FormCall):
+                        continue
+                    call, kind = k69_input(owner, row, path, sources)
                     if type(call) is not Call or call.name != owner.name:
                         continue
-                    if (caller.author or row.kind != 'call' or len(call.args) < 2
+                    if (caller.author or kind != 'call' or len(call.args) < 2
                             or any(type(a) is not Literal for a in call.args[:2])):
                         return None
                     left, right = (a.text for a in call.args[:2])
                     if not NAME.fullmatch(left) or right and not re.fullmatch(r'\w+', right):
                         return None
                     pairs.add((left.casefold().upper(), right.casefold().upper()))
+                    if kind != row.kind and not caller.issues:
+                        projected.add((loc, (path, idx), row.at))
         if not pairs:
+            return None
+        exact = k69_candidates(loc[0], owner, form, pairs, index_names, sources, writer_symbols)
+        if exact is not None:
+            # Shape only: the incoming TRY and each outgoing CATCH stay in the IR.
+            literal_tries.update(projected)
+            bracket_domains[loc] = exact
+            return exact
+        if projected or loc[0] == tail._K69 and loc[0] in tail_sources:
+            # The EV variant has no projected TRY callers. It still needs the same
+            # source/role proof before opening a site-specific route.
             return None
         matches = {n for left, right in pairs for n in _candidates((left, '*', right), index_names)}
         if not matches or len({_fold(n) for n in matches}) != len(matches):
@@ -1910,6 +1983,36 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             return False
         return LIVE_REQUIRED.get(shape) == op.kind
 
+    arm_sites = {tail._MOB: (13,), tail._BODY: (28, 33), tail._MOD: (208, 311), tail._QOL: (288,),
+                 tail._GMF: (123,), tail._K69: (515, 522, 529, 536, 543, 550, 586)}
+
+    def arm_domain(loc, op, form):
+        path, index = loc
+        owner = files[path][index]
+        if path == tail._MOD:
+            # Both components and the optional pose are decimal. Check every matching
+            # declaration against the module registry, not just those that compiled.
+            prefix = 'ADD_SEX_ABLE_' if op.at.line == 208 else 'ADD_SEX_ACTION_'
+            return tuple(k for k in _candidates((prefix, '*'), index_names)
+                         if re.fullmatch(r'[0-9]+_[0-9]+(?:_[0-9]+)?', k[len(prefix):]))
+        if path == tail._QOL:
+            # The query value remains live. The pinned purchase registry is not a
+            # general license to call arbitrary procedures named by the database.
+            return tuple(sorted(u.name for u in files[path] if u.source_name.startswith('ITEM_BUY_')))
+        pos = 1 if path == tail._BODY else 2
+        if (package.labels[owner.name] != 1 or len(owner.params) <= pos
+                or form.fragments != (owner.params[pos].dest,)):
+            return ()
+        result = set()
+        for src, parent, edge in inbound[owner.name]:
+            args = edge.value.args
+            if (parent.author or edge.kind != 'call' or resolved_location(owner.name, src) != loc
+                    or len(args) <= pos or type(args[pos]) is not Literal or not NAME.fullmatch(args[pos].text)):
+                return ()
+            result.add(args[pos].text.casefold())
+        callback_sites[loc] = op.at
+        return tuple(sorted(result))
+
     def link_form(loc, op, op_index):
         nonlocal compound_index
         # Dynamic dispatch is outside the proof for a live borrowed vector.
@@ -1917,9 +2020,13 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if not package or package.opaque:
             fail(loc, Issue('dynamic-coverage', op.at))
             return
+        arm_source = tail_sources.get(loc[0]) if op.at.line in arm_sites.get(loc[0], ()) else None
         bracketed = None
         if engine_order and writer_symbols and writer_symbols.game and op.kind in ('try-catch-form', 'try-catch-form-args'):
             bracketed = bracket_domain(loc, op.value.form if type(op.value) is FormCall else op.value)
+        if arm_source and loc[0] == tail._K69 and bracketed is None:
+            fail(loc, Issue('dynamic-coverage', op.at))
+            return
         if (bracketed is None and engine_order and writer_symbols and writer_symbols.game and
                 op.kind in ('try-form', 'try-catch-form', 'call-form') and isinstance(op.value, Format)):
             # Only a zero-actual procedure can use the closed mode-5 router.
@@ -1965,6 +2072,11 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         elif bracketed is not None:
             candidates = bracketed
             callback_sites[loc] = op.at
+        elif arm_source and loc[0] != tail._MOB:
+            candidates = arm_domain(loc, op, form)
+            if not candidates or len({_fold(k) for k in candidates}) != len(candidates):
+                fail(loc, Issue('dynamic-coverage', op.at))
+                return
         elif compound or engine_order and op.kind == 'call-form-args' and len(form.fragments) == 3:
             # Procedure names use the host's folded lookup, not the ordinal
             # method namespace. Never substitute a folded name into the IR.
@@ -2086,8 +2198,26 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         selector = (engine_order and op.kind in ('call-form', 'try-catch-form', 'try-form-args')
                     and len(form.fragments) == 2 and isinstance(form.fragments[0], str)
                     and form.fragments[1] == Slot('SELECTCOM', (0,)))
+        roots = [None]
+        if arm_source and loc[0] == tail._MOB:
+            roots = []
+            for src, parent, edge in inbound['set_mob_combination']:
+                data = sources.get(src[0])
+                if not data or resolved_location('set_mob_combination', src) != loc:
+                    fail(loc, Issue('ref-argument', op.at))
+                    return
+                origin = Source(src[0], sha256(data).hexdigest(), 'utf-8-sig' if data.startswith(BOM_UTF8) else 'utf-8')
+                roots.append((origin, parent, edge))
+            if not roots or not frame_form:
+                fail(loc, Issue('ref-argument', op.at))
+                return
+            callback_sites[loc] = op.at
         for name in candidates:
             location = route_location(name, loc, form, routed)
+            if arm_source and _w3_target_locations(name, loc, names, scopes=arm_scopes,
+                    public_actor_nos=public_actor_nos, shared_edges=shared_edges) != (location,):
+                fail(loc, Issue('dynamic-coverage', op.at))
+                return
             if (location is None or name in event_groups
                     or (package.labels[name] != 1 and name not in equivalent
                         and name not in equivalent_methods and name not in ordered_winners)):
@@ -2096,6 +2226,31 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             dest, i = location
             target = files[dest][i]
             numeric = SYSTEM_NUMBER.fullmatch(name) is not None
+            if arm_source:
+                if target.issues:
+                    resolved.append(location)  # Keep the failed dependency, not a TRY miss.
+                    continue
+                if location in role_procedures or location in ref_targets and loc[0] != tail._MOB:
+                    fail(loc, Issue('dispatch', op.at, via=location))
+                    return
+                try:
+                    for root in roots:
+                        arm = tail.route_arm(arm_source, (loc, files[loc[0]][loc[1]]), op, location, target,
+                                             names=names, scopes=arm_scopes, domain=candidates, public=public_actor_nos,
+                                             shared=shared_edges, root=root)
+                except ValueError:
+                    fail(loc, Issue('dispatch', op.at, via=location))
+                    return
+                if type(arm) is not Call:
+                    routes.append((name, arm))  # None is an actual conversion failure; retain CATCH.
+                    resolved.append(location)
+                    continue
+                # BBAS returns the converted call. Preserve the original BareActuals
+                # for the ordinary per-arm REF proof and later frame relocation.
+                if (location not in ordered_refs or arm.name != name or len(arm.args) != len(target.params)
+                        or not all(isinstance(a, BorrowedIntVector) for a in arm.args[:2])):
+                    fail(loc, Issue('ref-argument', op.at, via=location))
+                    return
             # CallFunction rejects a method at dispatch before argument conversion.
             # Keep the registered method and live lookup, without a procedure body edge.
             if engine_order and not required and not method and target.method and name not in EVENTS:
@@ -2697,13 +2852,17 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 if tails:
                     ops = _explicit_methods(ops, tails)
                 linked[path][slot] = replace(unit, ops=ops)
+    for dest, caller, at in view_edges:
+        if callers[dest] != [(caller, at)]:
+            fail(dest, Issue('ref-argument', files[dest[0]][dest[1]].header))
     # Every incoming edge must be one of the literal calls checked above.
     # Run this after linking to include forms and jumps that occur later.
     for owner, at in callback_sites.items():
         for (src, idx), span in callers[owner]:
-            if ((owner in bracket_domains and scopes.get((src, idx)) != scopes[owner])
-                    or not any(op.at == span and op.kind == 'call' and op.value.name == files[owner[0]][owner[1]].name
-                               for op in files[src][idx].ops)):
+            if ((owner in bracket_domains and arm_scopes.get((src, idx)) != arm_scopes[owner])
+                    or (owner, (src, idx), span) not in literal_tries and not any(
+                        op.at == span and op.kind == 'call' and op.value.name == files[owner[0]][owner[1]].name
+                        for op in files[src][idx].ops)):
                 fail(owner, Issue('dynamic-coverage', at))
                 break
     if ref_guards:
@@ -2960,7 +3119,10 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
     # duplicate-method proof, independently of private #DIM declarations.
     package.declarations.update(symbols.reserved)
     _game_headers(symbols, rows)
+    from .w3_boot22_arrays import spell_axis
     for path, stem, raw in user_tables:
+        if spell_axis(symbols, path, stem, raw):
+            continue
         if stem.endswith('@2'):
             # HeaderFileLoader numbers declared dimensions from one; the
             # character owner is separate and never consumes an ERD axis.
@@ -3213,6 +3375,11 @@ class Session:
                    symbols.text_methods, symbols.absent_display, tuple(symbols.shared.values()), frozenset(symbols.constants),
                    frozenset(symbols.time_macros.items()), symbols.macro_names is not None)
         previous = self._cache if context == self._context else {}
+        from .w3_s16_gfx_expr import LAYOUT
+        # ERH digests are already in dependencies; sources retains the actual header bytes.
+        layout_header = sources.get(LAYOUT) if full_game and sources else None
+        spell_columns = next(((s.path, s.digest) for s in dependencies
+                              if s.path == 'CSV/M_SPELL@2.csv' and s.path not in inert), None) if full_game else None
         fresh = {}
         hits = 0
         for src, data in snapshot.items():
@@ -3228,7 +3395,8 @@ class Session:
                 units = previous[src]
                 hits += 1
             else:
-                units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols, source_path=src.path)
+                units = lower(data, author=src.kind == 'story', aliases=aliases, symbols=symbols,
+                              source_path=src.path, layout_header=layout_header, spell_columns=spell_columns)
             fresh[src] = units
         files = {s.path: units for s, units in fresh.items()}
         groups = certify_methods(grants, files, sources)
@@ -3247,7 +3415,7 @@ class Session:
                 text = raw.decode('utf-8-sig').casefold()
                 if any(name in text for name in revoked):
                     files[src.path] = lower(raw, author=src.kind == 'story', aliases=aliases, symbols=symbols,
-                                            source_path=src.path)
+                                            source_path=src.path, layout_header=layout_header, spell_columns=spell_columns)
             grants = {name: grants[name] for name in groups}
             groups = certify_methods(grants, files, sources)
         prepared = Build(tuple(snapshot), profile, files, hits, symbols, inert=inert, inactive=views,

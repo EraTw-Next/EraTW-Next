@@ -234,6 +234,16 @@ class _Graph:
                 _need(grant.access == 'pure' and pure_signature(grant.name) == self.signatures[sig]
                       and (mode, scope, perm, owner, limit) == (1, 1, 4, 0, 0),
                       'PACK_CAPABILITY', 'native variable query')
+            if grant.name == 'GETANIMETIMER':
+                _need(grant.access == 'pure' and self.signatures[sig] == ((), 1)
+                      and (mode, scope, perm, owner, limit) == (1, 1, 4, 0, 0),
+                      'PACK_CAPABILITY', 'animation timer')
+            if grant.name.startswith(('host.boot22.', 'qol.w52.boot22_sprite.')):
+                from .w3_boot22_io_gfx import PINS, SPRITE
+                shape = ((2,), 1) if grant.name.startswith(SPRITE + '.') else ((), 0)
+                _need(grant.name in PINS and grant.access == 'effect' and self.signatures[sig] == shape
+                      and (mode, scope, perm, owner, limit) == (6, 1, 4, 0, 0),
+                      'PACK_CAPABILITY', 'boot22 effect')
             if grant.name == 'host.dt_ids':
                 _need(grant.access == 'effect' and self.signatures[sig] == ((2, 2, 2), 2)
                       and (mode, scope, perm, owner, limit) == (4, 1, 4, 0, 0),
@@ -296,7 +306,15 @@ class _Graph:
                       and offsets.get(first) == (start, stop) and self.symbol(path, 7) == 'ERB/BODY_INFO/BBAS_DATASET.ERB'
                       and sha.hex() == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01',
                       'PACK_CAPABILITY', 'XML source')
-            if grant and (grant.name.startswith('qol.w52.') or grant.name == 'write.w52.NO'):
+            if grant and grant.name.startswith(('host.boot22.', 'qol.w52.boot22_sprite.')):
+                from .w3_boot22_io_gfx import PINS
+                block, row = first_source
+                origin = tuple(records(self.view.block(block)))[row-1]
+                path, sha, first, last, occurrence, start, stop = SOURCE.unpack(origin)
+                _need(count == 1 and first == last and occurrence == 1 and
+                      (self.symbol(path, 7), sha.hex(), first, start, stop) in PINS[grant.name],
+                      'PACK_CAPABILITY', 'boot22 source')
+            elif grant and (grant.name.startswith('qol.w52.') or grant.name == 'write.w52.NO'):
                 from .w3_batch_caps_funcs import BATCH, NO_PIN, SQL_PINS
                 _need(BATCH.get(grant.name) == (grant.access, grant.parameters, grant.result, grant.mode,
                                                 grant.permission, grant.scope) and not grant.owner and not grant.limit,
@@ -368,7 +386,11 @@ class _Graph:
                 elif tag == 8:
                     sig = self.target(r.ref(), True)
                 else:
-                    sig = self.binding(r.u(), (1,), 1 if tag == 4 else 4)
+                    binding = r.u()
+                    sig = self.binding(binding, (1,), 1 if tag == 4 else 4)
+                    if tag == 7 and self.pure:
+                        _need(self.bindings[binding].name != 'GETANIMETIMER',
+                              'PACK_CAPABILITY', 'animation timer in pure entry')
                 n = r.u()
                 _need(n <= len(r.data)-r.pos and n + len(pending) <= len(r.data),
                       'PACK_BOUNDS', 'expression children')

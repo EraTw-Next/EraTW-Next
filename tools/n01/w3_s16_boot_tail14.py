@@ -186,33 +186,75 @@ def route_arm(source, caller, op, target_loc, target, *, names, scopes, domain=(
         return None  # Real TRY conversion miss; the caller must retain CATCH and linked dependencies.
     return _try_steps(args, target.params)
 
+_VIEWS = {'print_ufufu_log_list': (182, 534, 4, 556),
+          'calc_and_print_ufufu_stats': (185, 466, 2, 490),
+          'create_ufufu_log_view_list': (162, 337, 2, None)}
+
+
 def ufufu_view(source, op, target, incoming, field):
-    """Specialize the only proven edge; any other inbound or use of ARR_IDS retains the REF refusal."""
+    """Capture only the shared array; REF_COUNT still borrows its caller's live cell."""
     from .binary_pack import _ERH, _private_terms
-    if (source.path != _UFU or source.digest != _DIGEST[_UFU] or op.kind != 'call' or op.at.line != 182 or
-            tuple(incoming) != ((_UFU, 'show_ufufu_history', 182),) or target.author or target.issues or
-            target.header.line != 534 or target.name != 'print_ufufu_log_list' or op.value.name != target.name or
-            len(op.value.args) != 4 or op.value.args[0] != Slot('TEMP_LOG_ROWS', (0,)) or
+    from .terms import Fill
+    if target.name not in _VIEWS:
+        raise ValueError('unknown history view')
+    row, header, width, read = _VIEWS[target.name]
+    formal = 'ARR_IDS' if read else 'REF_ARR'
+    if (source.path != _UFU or source.digest != _DIGEST[_UFU] or op.kind != 'call' or op.at.line != row or
+            tuple(incoming) != ((_UFU, 'show_ufufu_history', row),) or target.author or target.issues or target.method or
+            target.header.line != header or op.value.name != target.name or op.routes is not None or
+            len(op.value.args) != width or op.value.args[0] != Slot('TEMP_LOG_ROWS', (0,)) or
             0 not in getattr(op.value.args, 'bare', ()) or not field or field.size != 10000 or
-            field != replace(_ERH['erh.TEMP_LOG_ROWS'], source=field.source) or len(target.params) != 4 or
-            target.params[0].dest.bank != 'ARR_IDS'):
+            field != replace(_ERH['erh.TEMP_LOG_ROWS'], source=field.source) or len(target.params) != width or
+            target.params[0].dest != Slot(formal, (0,)) or target.params[0].default is not None or
+            any(canonical_key(d.name) == field.name for d in target.private)):
         raise ValueError('unproved shared view')
-    ref, = (d for d in target.private if type(d) is PrivateRef)
-    if ref.name != 'ARR_IDS' or ref.text or ref.rank != 1:
+    refs = [d for d in target.private if type(d) is PrivateRef]
+    if ([d.name for d in refs] != ([formal] if read else [formal, 'REF_COUNT']) or
+            any(d.text or d.rank != 1 for d in refs)):
         raise ValueError('shared view type')
-    ops, found = [], 0
+    args = op.value.args[1:]
+    if not read:
+        if (args != (Slot('L_LOG_COUNT', (0,)),) or 1 not in op.value.args.bare or
+                target.params[1].dest.bank != 'REF_COUNT' or target.params[1].default is not None):
+            raise ValueError('unproved count reference')
+        args = BareActuals(args, {0})
+    expected = {read} if read else {346, 387, 396, 400, 406, 408}
+    ops = []
     for item in target.ops:
-        uses = [v for v in _private_terms(item.value) if isinstance(v, Slot) and v.bank == 'ARR_IDS']
-        if uses:
-            v = item.value
-            if (len(uses) != 1 or item.at.line != 556 or item.kind != 'store' or v.operator != '=' or
-                    v.dest.bank != 'L_ROW_INDEX' or v.value != uses[0] or
-                    v.value.indices not in (('L_IDX',), (Index(Slot('L_IDX', (0,))),))):
-                raise ValueError('shared view escape/write')
-            item = item._replace(value=v._replace(value=v.value._replace(bank='TEMP_LOG_ROWS')))
-            found += 1
-        ops.append(item)
-    if found != 1:
-        raise ValueError('missing shared read')
-    return (op._replace(value=Call(target.name, op.value.args[1:])), replace(target, params=target.params[1:],
-            private=tuple(d for d in target.private if d != ref), ops=tuple(ops)))
+        v, line = item.value, item.at.line
+        if not any(type(a) is str and a == formal for a in _private_terms(v)):
+            ops.append(item)
+            continue
+        if line not in expected:
+            raise ValueError('shared view escape/write')
+        expected.remove(line)
+        if line == 346 and item.kind == 'fill' and v == Fill(formal, 0):
+            v = Fill(field.name, 0)
+        elif line == 406 and item.kind == 'clear-array' and v == formal:
+            v = field.name
+        elif item.kind == 'store' and type(v) is Store and v.operator == '=':
+            rhs = v.value
+            if line in (387, 396):
+                index = 3 if line == 387 else 1
+                if type(rhs) is not Builtin or rhs.name != ('closed.dt_select' if line == 387 else 'dt.DT_CELL_GET.sisi'):
+                    raise ValueError('history table access')
+                cell = rhs.args[index]
+            else:
+                cell = v.dest if line == 408 else rhs
+            if (type(cell) is not Slot or cell.bank != formal or
+                    (cell.indices != (0,) if line == 387 else cell.indices not in (('L_IDX',), (Index(Slot('L_IDX', (0,))),))) or
+                    read and v.dest.bank != 'L_ROW_INDEX'):
+                raise ValueError('shared view index')
+            bound = cell._replace(bank=field.name)
+            if line in (387, 396):
+                bound = replace(rhs, args=(*rhs.args[:index], bound, *rhs.args[index+1:]))
+            v = v._replace(dest=bound) if line == 408 else v._replace(value=bound)
+        else:
+            raise ValueError('shared view use')
+        if any(type(a) is str and a == formal for a in _private_terms(v)):
+            raise ValueError('shared view escape')
+        ops.append(item._replace(value=v))
+    if expected:
+        raise ValueError('missing shared access')
+    return (op._replace(value=Call(target.name, args)), replace(target, params=target.params[1:],
+            private=tuple(d for d in target.private if d is not refs[0]), ops=tuple(ops)))

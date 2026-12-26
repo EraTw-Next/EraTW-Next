@@ -227,7 +227,7 @@ def ref_form_steps(owner, target, args, defaults, *, optional=False):
     return tuple(steps) + ('drop',) * (len(args) - len(steps))
 
 
-def prove_ref_closure(units, defaults, scopes, books, events):
+def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None):
     """Require complete native inventory; a blocked caller is shape evidence, not executable."""
     proof = _Proof(units)
     labels, decl, params = defaultdict(list), {}, {}
@@ -350,7 +350,19 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 # the worklist never installs a live edge for a retired caller.
                 pos, ref = next(iter(formals.items()))
                 if not loans[pos] and not ref.text and ref.rank == 1:
-                    loans[pos] = _shared_loan(units[i-1][0], u, units[child-1][0], target, args, pos)
+                    src, dest = units[i-1][0], units[child-1][0]
+                    loan = _shared_loan(src, u, dest, target, args, pos)
+                    if (loan and inventory is not None and not (units[i-1][2] or u.issues)
+                            and target.source_name in ('IFOn', 'SET_DATES')):
+                        # The existing specialization owns the bank. Check the live
+                        # caller's exact site and ERH identity, never a second loan.
+                        from .w3_s16_preproc_batch92 import batch92
+                        cell = batch92(src, u, op, scope=scopes[i], book=books[i], symbols=inventory.symbols,
+                                       manifest=inventory.manifest, target=target, target_src=dest,
+                                       target_scope=scopes[child], target_book=books[child])
+                        if not cell or (cell.formal, cell.wire, (cell.extent,)) != (pos, loan.shared, loan.dimensions):
+                            continue
+                    loans[pos] = loan
             if name in ('card_trigger', 'card_effect_blank', 'card_effect_trade_winds', 'card_effect_centipede'):
                 # batch.bind authenticates these calls. A blocked DANMAKU_BATTLE
                 # may instead retain its original bare actual in prefix_calls.
