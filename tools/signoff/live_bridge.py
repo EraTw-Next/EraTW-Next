@@ -171,7 +171,8 @@ def paths(args):
     pin = check["identity"]["sha256"]
     w5.diff(pin, w5.digest(mounted), "mounted package digest")
     receipt = json.loads(Path(str(package)+".report.json").read_text(encoding="utf-8-sig"))
-    w5.need(receipt.get("bootable") is True and receipt.get("titleBound") is True and receipt.get("compiledUnits", 0) > 0
+    w5.need(isinstance(receipt, dict) and receipt.get("publishable") is not False
+            and receipt.get("bootable") is True and receipt.get("titleBound") is True and receipt.get("compiledUnits", 0) > 0
             and receipt.get("fileBytes") == package.stat().st_size and package.stat().st_size >= 128, "no bootable same-size formal package receipt")
     for left, right, label in ((host/dll,bundle/"host"/dll,"host"), (godot,engine,"engine")):
         if not left.samefile(right): w5.diff(w5.digest(left), w5.digest(right), label+" digest")
@@ -186,7 +187,8 @@ def main(argv=None):
                       ("godot","GODOT_BIN"), ("ref-driver","PA_REF_DRIVER"), ("next-driver","PA_NEXT_DRIVER"),
                       ("source","PA_SOURCE"), ("story","PA_STORY"), ("preset","PA_PRESET")):
         p.add_argument("--"+flag, type=Path, default=os.getenv(env))
-    for flag in ("package","out"): p.add_argument("--"+flag, type=Path)
+    p.add_argument("--package", "--pack", type=Path)
+    p.add_argument("--out", type=Path)
     p.add_argument("--expected-sha256", default=os.getenv("PA_PACKAGE_SHA256"))
     p.add_argument("--offset", type=int, default=os.getenv("PA_STORY_OFFSET"))
     p.add_argument("--encoding", choices=["cp932"], default="cp932")

@@ -120,3 +120,23 @@ def test_missing_real_paths_are_unverified(tmp_path, monkeypatch, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "UNVERIFIED" and not report["seeds"]
     assert all(x in report["missing"][0] for x in ("PA_REF","PA_BUNDLE","GODOT_BIN","native.etw"))
+
+
+def test_isolated_or_invalid_receipt_cannot_start_live(tmp_path, monkeypatch, capsys):
+    for name in ("PA_OUT", "PA_NEXT", "PA_SOURCE", "PA_REF_IMAGE", "PA_REF_SHA256"):
+        monkeypatch.delenv(name, raising=False)
+    bundle = tmp_path / "bundle"
+    package = bundle / "mount/n01/native.etw"
+    engine = bundle / "engine/Godot_v4.7-stable_mono_win64.exe"
+    for path in [engine, package, bundle / "host/.godot/mono/temp/bin/Debug/gemuera-c#.dll"]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"ETWKJ001" + bytes(120))
+    (tmp_path / "game/CSV").mkdir(parents=True)
+    argv = ["--pack", str(package), "--bundle", str(bundle), "--game", str(tmp_path / "game"),
+            "--godot", str(engine), "--expected-sha256", live.w5.digest(package),
+            "--reference", sys.executable, "--ref-driver", __file__, "--next-driver", __file__]
+    for receipt in [[], dict(bootable=True, publishable=False, titleBound=True, compiledUnits=1, fileBytes=128)]:
+        Path(str(package) + ".report.json").write_text(json.dumps(receipt))
+        assert live.main(argv) == 2
+        data = json.loads(capsys.readouterr().out)
+        assert "formal package" in data["missing"][0] and not data["completed"]

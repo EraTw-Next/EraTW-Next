@@ -122,3 +122,49 @@ def test_lily_must_represent_all_ten_visible_buttons_after_invalid_input():
             frames[1]["options"] = [{"value":n} for n in range(9)]
     with pytest.raises(Difference,match="visible-buttons/9"):
         paired("lily-U57361",["retry"],observations)
+
+
+def test_live_forwards_arguments_and_exit_code_without_changing_native_mode(monkeypatch):
+    from tools.signoff import live_bridge
+
+    forwarded = []
+    monkeypatch.setattr(live_bridge, "main", lambda args: forwarded.append(args) or 1)
+    args = ["--package", "bundle path/native.etw", "--reference", "ref.py",
+            "--seeds", "4981", "261127", "--timeout", "3"]
+    assert main([*args[:2], "--live", *args[2:]]) == 1
+    assert forwarded == [args]
+
+
+def test_live_executable_entry_reports_missing_inputs(tmp_path, monkeypatch):
+    import subprocess
+
+    clear_inputs(monkeypatch)
+    script = ROOT / "tools/phase_a_e2e.py"
+    result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script),
+                             "--live", "--pack", "native.etw"], cwd=tmp_path,
+                            encoding="utf-8", capture_output=True)
+    assert result.returncode == 2
+    report = json.loads(result.stdout)
+    assert report["status"] == "UNVERIFIED" and "PA_BUNDLE" in report["missing"][0]
+
+
+def test_native_instance_still_launches_prepared_session(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from tools.n01 import launch
+
+    host, game, package, store = (tmp_path / name for name in ("host", "game", "native.etw", "store"))
+    received = []
+
+    def prepare(*paths):
+        assert paths == (game, package, store / "saves")
+        return nullcontext(SimpleNamespace(game=game, env={"isolated": "1"},
+                                           run=lambda cmd, **kw: received.append((cmd, kw)) or 7))
+
+    monkeypatch.setattr(launch, "prepare", prepare)
+    monkeypatch.setenv("GODOT_BIN", "engine")
+    monkeypatch.setattr(sys, "argv", ["phase_a_e2e.py", "--native-instance", *map(str, (host, game, package, store))])
+    assert main() == 7
+    command, options = received[0]
+    assert command[0] == "engine" and "--next-trial-acceptance" in command
+    assert options == {"cwd": host, "env": {"isolated": "1"}}

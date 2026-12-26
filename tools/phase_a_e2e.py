@@ -239,7 +239,12 @@ def main(argv=None):
         with prepare(game, package, store/"saves") as session:
             options = ["--next-control=" + str(store/"control"), "--next-trial-acceptance"]
             return session.run(host_command(host, os.environ["GODOT_BIN"], session.game, [], options), cwd=host, env=session.env)
-    p = argparse.ArgumentParser(description=__doc__)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--live" in argv:
+        from tools.signoff import live_bridge
+        argv.remove("--live")
+        return live_bridge.main(argv)
+    p = argparse.ArgumentParser(description=__doc__, epilog="Use --live --help for the paired W5 GUI bridge.")
     for flag in ("root", "routes", "hook-contract", "ref-driver", "next-driver", "story", "preset", "sources", "inputs", "source","out","package"):
         p.add_argument("--"+flag, type=Path)
     for name, env in (("reference", "PA_REF"), ("host", "PA_NEXT"), ("bundle", "PA_BUNDLE"), ("game", "PA_GAME")):

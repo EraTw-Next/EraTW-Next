@@ -151,3 +151,131 @@ def test_dry_run_and_missing_real_inputs_start_no_program(tmp_path,monkeypatch):
         report=json.loads((out/"signoff.json").read_text(encoding="utf8"))
         assert [v["status"] for v in report["gates"].values()]==["UNVERIFIED"]*5+["PASS"]
         assert "tools.signoff.live_bridge" in report["commands"]["live"] and report["dry_run"]==bool(flags)
+
+
+def test_explicit_pack_and_relative_paths_are_bound_before_subprocess(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PA_OUT", str(tmp_path / "phase-a"))
+    monkeypatch.setenv("PA_BUNDLE", "rc")
+    monkeypatch.setenv("PA_REF", "original/ref.exe")
+    monkeypatch.delenv("PA_LOADER_PROBE", raising=False)
+    assert r.main(["--dry-run", "--pack", "formal/native.etw", "--extra-assets", "shipped data", "assets.zip",
+                   "--source", "original", "--inputs", "inputs", "--story", "sample.story", "--offset", "0",
+                   "--out", "reports"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    commands = result["commands"]
+    assert result["package"] == str(tmp_path / "formal/native.etw")
+    assert str(tmp_path / "phase-a/W1/sources.csv") in commands["routes"]
+    assert str(tmp_path / "assets.zip") in commands["budget"] and str(tmp_path / "shipped data") in commands["budget"]
+    for key, flag in [("routes", "--source"), ("live", "--source"), ("budget", "--source")]:
+        assert commands[key][commands[key].index(flag) + 1] == str(tmp_path / "original")
+    assert result["hard_gates"] == dict.fromkeys(
+        ["candidate-identity", "W3-size", "W3-loader-hot", "W3-W5-performance", "W4-routes", "W5-live-story"],
+        "UNVERIFIED")
+    assert result["gates"]["command-plan"]["status"] == "PASS"
+    assert (tmp_path / "reports/signoff.json").is_file()
+
+
+def test_non_object_report_is_not_a_receipt(tmp_path, monkeypatch, capsys):
+    pack, pin = candidate(tmp_path, monkeypatch)
+    Path(str(pack) + ".report.json").write_text("[]")
+    assert r.main(["--pack", str(pack), "--expected-sha256", pin]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "UNVERIFIED"
+
+
+def test_partial_run_preserves_hard_failures_and_sidecar_overflow(tmp_path, monkeypatch, capsys):
+    pack, pin = candidate(tmp_path, monkeypatch)
+    partial = bench("baseline", pin)[:5]
+    partial[0]["sample"].update(coldPrivate=None, badPackages=None, requiredSidecarBytes=101)
+    partial[1]["sample"]["route_bytes"] = 12
+    partial[2]["T_host"] = 650
+    partial.insert(0, dict(status="RAW", reason="layout", totalUpperBound=170999900,
+                           fileBytes=pack.stat().st_size, pendingRouteRawBudget=0))
+    partial.append(dict(status="MEASURE_INVALID", reason="missing reference"))
+    responses = dict(budget=(0, dict(status="PASS", total_upper_bound_bytes=170999900,
+                                    headroom_bytes=100)),
+                     baseline=(2, partial), routes=(2, dict(status="INPUT_INCOMPLETE")))
+    calls = standins(tmp_path, monkeypatch, responses)
+    assert r.main(["--pack", str(pack), "--expected-sha256", pin]) == 1
+    report = json.loads(capsys.readouterr().out)
+    for key in ("W3-size", "W3-loader-hot", "W3-W5-performance"):
+        assert report["gates"][key]["status"] == "FAIL"
+    assert "live" not in calls
+
+
+def test_complete_report_keeps_measurement_traces_and_separates_plan(tmp_path, monkeypatch, capsys):
+    pack, pin = candidate(tmp_path, monkeypatch)
+    monkeypatch.setenv("PA_OUT", str(tmp_path / "phase-a"))
+    monkeypatch.setenv("PA_PACKAGE_SHA256", pin)
+    answers = {s: (0, bench(s, pin)) for s in ("baseline", "final")}
+    for stage, (_, rows) in answers.items():
+        rows[-1].update(data=str(tmp_path / stage))
+        rows.insert(-1, dict(status="RANGE", reason="p95", entry="developer", worstRatio=1.3))
+    answers.update(budget=(0, dict(status="PASS", total_upper_bound_bytes=900, headroom_bytes=170999100,
+                                   resources_pak={"archive_bytes": 222})),
+                   routes=(0, route(pin)), live=(0, dict(story(), traces="recorded-frames")))
+    calls = standins(tmp_path, monkeypatch, answers)
+    assert r.main(["--pack", str(pack)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["hard_gates"]) == 6 and set(report["hard_gates"].values()) == {"PASS"}
+    assert "command-plan" not in report["hard_gates"]
+    assert calls == ["budget", "baseline", "routes", "final", "live"]
+    base = report["gates"]["W3-W5-performance"]["evidence"][0]["evidence"]
+    assert base["data"] == str(tmp_path / "baseline") and base["ranges"][0]["worstRatio"] == 1.3
+    assert report["gates"]["W5-live-story"]["evidence"]["traces"] == "recorded-frames"
+    assert report["gates"]["W3-size"]["evidence"]["resources_pak"]["archive_bytes"] == 222
+    out = tmp_path / "phase-a/W5/signoff"
+    assert json.loads((out / "signoff.json").read_text(encoding="utf-8")) == report
+    assert "candidate-identity" in (out / "signoff.md").read_text(encoding="utf-8")
+
+
+def test_explicit_pin_cannot_be_inferred_from_pack(tmp_path, monkeypatch, capsys):
+    pack, pin = candidate(tmp_path, monkeypatch)
+    monkeypatch.delenv("PA_PACKAGE_SHA256", raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("launch")))
+    for options, code, status in [([], 2, "UNVERIFIED"), (["--expected-sha256", "a" * 64], 1, "FAIL")]:
+        assert r.main(["--pack", str(pack), *options]) == code
+        report = json.loads(capsys.readouterr().out)
+        assert report["hard_gates"]["candidate-identity"] == status
+        assert report["expected_sha256"] != pin
+
+
+def test_generated_argv_reach_real_child_parsers_without_an_engine(tmp_path, monkeypatch, capsys):
+    """Exercise all five repository commands, with missing files so none can start a game."""
+    for key in ("PA_LOADER_PROBE", "PA_OUT", "PA_PACKAGE_SHA256"):
+        monkeypatch.delenv(key, raising=False)
+    opts = ["--dry-run", "--pack", str(tmp_path / "native.etw"), "--expected-sha256", "a" * 64,
+            "--offset", "0", "--timeout", "2.5"]
+    for flag in ["reference", "bundle", "source", "inputs", "sources", "missing", "host", "game",
+                 "rev23", "godot", "ref-driver", "next-driver", "story", "preset", "extra-assets"]:
+        opts.extend(["--" + flag, str(tmp_path / (flag + " with spaces"))])
+    assert r.main(opts) == 2
+    commands = json.loads(capsys.readouterr().out)["commands"]
+    assert list(commands) == ["budget", "baseline", "routes", "final", "live"]
+    for key, command in commands.items():
+        process = subprocess.run(command, cwd=r.ROOT, capture_output=True, encoding="utf-8", timeout=20)
+        assert process.returncode == 2 and not process.stderr, (key, process.stderr)
+        assert json.loads(process.stdout)["status"] in ("UNVERIFIED", "INPUT_INCOMPLETE", "MEASURE_INVALID")
+
+
+def test_live_failure_reports_trace_location():
+    data = dict(status="FAIL", firstDifference="first divergent step", traces="local log", completed=["W1/4981"])
+    result = r.contract("live", 1, data, "pin")
+    assert result["status"] == "FAIL"
+    assert result["evidence"]["traces"] == "local log"
+    assert result["evidence"]["firstDifference"] == "first divergent step"
+
+
+def test_partial_performance_violation_outweighs_missing_rounds():
+    rows = [dict(status="PAIR", reason="developer-1", T_host=400, T_full=900, T_kojo=401),
+            dict(status="MEASURE_INVALID", reason="lost cold observer")]
+    _, perf = r.measure({"baseline": (2, rows)}, "pin")
+    assert perf["status"] == "FAIL"
+
+
+def test_out_can_supply_workspace_for_frozen_sources(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("PA_OUT", raising=False)
+    out = tmp_path / "phase-a"
+    assert r.main(["--pack", str(tmp_path / "native.etw"), "--out", str(out), "--dry-run"]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert str(out / "W1/sources.csv") in report["commands"]["routes"]
