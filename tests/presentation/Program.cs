@@ -433,6 +433,30 @@ try
         }
         Check(cursor.Position == 5001 && tail.Text == "later", "New tail was skipped.");
     });
+    Test("idle_cursors_prefetch_on_publish_without_an_extra_ui_poll", () =>
+    {
+        using var log = New();
+        using var a = new PresentationCursor(log);
+        using var b = new PresentationCursor(log);
+        var discarded = new PresentationCursor(log);
+        Check(!a.TryTake(out _) && !b.TryTake(out _) && !discarded.TryTake(out _), "Empty cursor advanced.");
+        discarded.Dispose();
+        var tail = log.WaitForAppend(0);
+        Check(!tail.IsCompleted && ReferenceEquals(tail, log.WaitForAppend(0)), "Lost shared wake-up.");
+        int ui = Environment.CurrentManagedThreadId;
+        log.Append("state", state: ChoiceFrame());
+        Check(tail.IsCompletedSuccessfully && log.WaitForAppend(0).IsCompletedSuccessfully,
+            "Subscription race lost an already committed prompt.");
+        Check(SpinWait.SpinUntil(() => a.LastReadThreadId != 0 && b.LastReadThreadId != 0, 5000) &&
+            a.LastReadThreadId != ui && b.LastReadThreadId != ui, "Idle publication waited for another UI frame.");
+        foreach (var cursor in new[] { a, b })
+        {
+            NativeEvent entry = null!;
+            Check(SpinWait.SpinUntil(() => cursor.TryTake(out entry), 5000) &&
+                entry.State is { TimeoutMs: 80 } && entry.Sequence == 1 && !cursor.TryTake(out _),
+                "Missing or duplicated prompt after tail wake-up.");
+        }
+    });
     Test("cursor_failure_is_observable_not_an_empty_page", () =>
     {
         var log = New();

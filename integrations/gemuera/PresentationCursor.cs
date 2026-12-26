@@ -48,8 +48,12 @@ internal sealed class PresentationCursor : IDisposable
                 long first = Position;
                 if (_loading is null)
                 {
-                    if (first >= _journal.Count) return false;
-                    _loading = Task.Run(() => Read(first), _stop.Token);
+                    // Arm a single worker read while idle. A short timed
+                    // prompt should not spend its first render frame just
+                    // scheduling disk IO. ContinueWith always targets the
+                    // pool, including publication during registration.
+                    _loading = _journal.WaitForAppend(first).ContinueWith(_ => Read(first),
+                        _stop.Token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
                 }
                 if (!_loading.IsCompleted)
                 {
