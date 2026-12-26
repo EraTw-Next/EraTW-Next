@@ -366,7 +366,15 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         {
             if (visit == _visit)
             {
-                if (switching)
+                if (switching && _story == null && candidate != null && _host.Connected)
+                {
+                    // A bad first document does not invalidate its siblings.
+                    // Only expose the new tree when no earlier editor needs recovery.
+                    _project = candidate;
+                    PopulateTree();
+                    if (IsVisibleInTree()) _files.GrabFocus();
+                }
+                else if (switching)
                 {
                     _host.Disconnect();
                     _project = null;

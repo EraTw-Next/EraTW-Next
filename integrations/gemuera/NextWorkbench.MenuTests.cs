@@ -153,11 +153,24 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(!approve.IsVisibleInTree() && !panel.HasDraft && path.Editable && !editor.Editable,
             "A fresh approval did not disconnect the temporary project.");
+        path.Text = active + "-broken";
+        connect.EmitSignal(BaseButton.SignalName.Pressed);
+        await UiWait(() => !connect.Disabled && status.Text.Contains("失败"), "Broken document did not fail.", 15);
+        var files = UiControl<Tree>(panel, "AuthorFiles");
+        AssertNative(files.IsVisibleInTree() && files.HasFocus() && !path.Editable &&
+            !editor.Editable && !panel.HasDraft, "A broken first document hid the rest of the project.");
+        var sibling = files.GetRoot().GetChildren().Single(item => item.GetText(0) == "valid.story");
+        sibling.Select(0);
+        await UiWait(() => editor.Text == document && !connect.Disabled, "Could not open a valid sibling.", 15);
+        AssertNative(!editor.Editable && !panel.HasDraft && UiControl<Button>(panel, "AuthorSave").Disabled,
+            "A read-only sibling became writable.");
+        AssertPendingScroll(waiting);
+        disconnect.EmitSignal(BaseButton.SignalName.Pressed);
         TapShortcut(Key.Escape);
         await WaitForLayout();
         AssertNative(!AuthorOpen && origin.HasFocus() && NextBridge.Latest?.SameInput(waiting) == true,
             "Closing the author tab lost the original wait or focus.");
-        GD.Print("ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true draftGuard=true");
+        GD.Print("ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true draftGuard=true sibling=true");
     }
 
     private async Task TestAuthorUiAsync(Button key, NativeFrame waiting, bool connect)

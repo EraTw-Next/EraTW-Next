@@ -117,6 +117,8 @@ def execute(executable: str, project: Path, game: Path, expected: str,
         broken.parent.mkdir()
         invalid = b"\xff\xfe\x00\x00"
         broken.write_bytes(invalid)
+        sibling = broken.with_name("valid.story")
+        sibling.write_bytes(original)
         environment.update(ERATW_AUTHOR_PROJECT=str(workspace), ERATW_AUTHOR_PYTHON=sys.executable,
                            ERATW_AUTHORING_ROOT=str(OWN_ROOT))
         profile, watch = write_backdrop_probe(Path(assets))
@@ -126,7 +128,7 @@ def execute(executable: str, project: Path, game: Path, expected: str,
             '--next-watch=' + str(watch), '--next-background-map=' + str(profile),
             '--next-appearance-test-file=' + str(appearance), '--next-appearance-test-mode=' + appearance_mode
         ], cwd=project, env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
-        if story.read_bytes() != original or broken.read_bytes() != invalid:
+        if story.read_bytes() != original or broken.read_bytes() != invalid or sibling.read_bytes() != original:
             raise RuntimeError("Failed project switch wrote to an author document.")
     print(result.stdout)
     print(result.stderr)
@@ -141,7 +143,7 @@ def required_scroll_markers(appearance_mode: str) -> list[str]:
         'ERATW_SCROLL_THEME:PASS compact=true type=true theme=true restore=true sameVM=true',
         'ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131',
         'ERATW_WIDE_MEASURE:PASS normal=true large=true restore=true sameVM=true',
-        'ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true draftGuard=true',
+        'ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true draftGuard=true sibling=true',
         'ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true riskParity=true',
         'ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true delayedCursor=true',
         'ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true modernOnly=true',
