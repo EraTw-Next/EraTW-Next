@@ -133,6 +133,18 @@ public partial class NextWorkbench
             AssertPendingScroll(menu);
         }
         Verify(0);
+        // The fixture records the number only. Its first caption exercises
+        // the same confirmation as an actual return-to-title action.
+        keys[0].GrabFocus();
+        PushEnter();
+        await WaitForLayout();
+        AssertNative(_overlays.Top == UiLayer.Confirmation &&
+            UiControl<Button>(_confirm, "SheetBack").HasFocus(), "Direct risky answer skipped safe confirmation.");
+        AssertPendingScroll(menu);
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(keys[0].HasFocus() && !_confirm.Visible, "Cancel lost the original answer.");
+        AssertPendingScroll(menu);
         AssertNative(SameSearchTarget(menu, menu, 16) &&
             !SameSearchTarget(menu, menu with { ScrollTargets = false }, 16) &&
             !SameSearchTarget(menu, menu, -1) && !SameSearchTarget(menu, menu, menu.Choices.Length),
@@ -149,6 +161,20 @@ public partial class NextWorkbench
             search.Text = term;
             search.EmitSignal(LineEdit.SignalName.TextChanged, term);
         }
+        Filter("101");
+        await WaitForLayout();
+        TapShortcut(Key.Down);
+        PushEnter();
+        await WaitForLayout();
+        AssertNative(_overlays.Top == UiLayer.Confirmation && UiControl<Button>(_confirm, "SheetBack").HasFocus(),
+            "Search gave a risky answer a different confirmation policy.");
+        AssertPendingScroll(menu);
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(find.HasFocus() && !_confirm.Visible, "Search cancellation lost the opener.");
+        PushEnter();
+        await WaitForLayout();
+        search = UiControl<LineEdit>(_tools, "CommandSearch");
         Filter("no-match-000");
         PushEnter();
         AssertNative(search.HasFocus(), "No-result Enter moved focus to an unrelated command.");
@@ -171,7 +197,7 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(find.HasFocus() && !_tools.Visible, "Search lost the page control on return.");
         Verify(0);
-        GD.Print("ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true");
+        GD.Print("ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true riskParity=true");
         keys[0].GrabFocus();
         keys[0].EmitSignal(BaseButton.SignalName.ButtonDown);
         TapShortcut(Key.Pagedown);

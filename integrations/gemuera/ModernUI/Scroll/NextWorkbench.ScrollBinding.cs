@@ -603,10 +603,10 @@ public partial class NextWorkbench
         }
     }
 
-    private void DispatchScroll(NativeFrame frame, NativeChoice? selected, bool confirmation = false)
+    private void DispatchScroll(NativeFrame frame, NativeChoice? selected, bool answerCard = false)
     {
         if (!ReferenceEquals(frame, _shown) || !ScrollReady() ||
-            ScrollView.IsNativeConfirmation(frame) != confirmation) return;
+            ScrollView.IsNativeConfirmation(frame) != answerCard) return;
         if (selected is null)
         {
             if (frame.InputType is not ("EnterKey" or "AnyKey") || frame.Choices.Length != 0) return;
@@ -617,7 +617,9 @@ public partial class NextWorkbench
             _scroll!.ShowBetaMessage("当前不能选择此项，请重新选择。");
             return;
         }
-        if (!confirmation && selected != null && ProjectCommand(frame, selected) is { Dangerous: true } risk)
+        // An answer card identifies the control layout. It is not consent to
+        // discard progress. The direct path must match search and the title.
+        if (selected != null && ProjectCommand(frame, selected) is { Dangerous: true } risk)
         {
             ConfirmUi(risk.Caption + "？", "执行后可能丢失当前进度。", risk.Caption, () =>
             {

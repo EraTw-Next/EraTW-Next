@@ -992,7 +992,13 @@ public partial class NextWorkbench
                         (uint)index >= (uint)frame.Choices.Length || !ReferenceEquals(frame.Choices[index], choice) ||
                         _pressedAccess is not { } held || AnswerAccess(frame) != held) return;
                     CancelAnswerPress();
-                    if (surface is null) _owner.DispatchScroll(frame, choice, confirmation: true);
+                    if (surface is null) _owner.DispatchScroll(frame, choice, answerCard: true);
+                    else if (_owner.ProjectCommand(frame, choice, label) is { Dangerous: true } risk)
+                    {
+                        int button = vk;
+                        _owner.ConfirmUi(risk.Caption + "？", "执行后可能丢失当前进度。", risk.Caption,
+                            () => DispatchCardTarget(frame, index, held, button));
+                    }
                     else DispatchCardTarget(frame, index, held, vk);
                     if (_submittedChoice is { } sent && ReferenceEquals(sent.Frame, frame)) key.Text = "等待回应…";
                 }, font + 2, _confirmButtons);
