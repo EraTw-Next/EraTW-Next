@@ -166,7 +166,7 @@ public sealed class Execution : IKojoExecution
     private bool Accept(Answer answer)
     {
         if (Waiting is not { } wait || answer.Key == default || answer.Key != wait.Key ||
-            answer.Cause is < 1 or > 3 || !CoreProgram.Valid(answer.Value)) return false;
+            answer.Cause is < 1 or > 3 || wait.ExpiryOnly && answer.Cause != 2 || !CoreProgram.Valid(answer.Value)) return false;
         var node = (Interact)program.Nodes[Current.Cursor];
         var next = node.Accepted;
         if (answer.Cause == 2)
@@ -221,17 +221,27 @@ public sealed class Execution : IKojoExecution
         return parts.MoveToImmutable();
     }
 
-    private PendingWait Open(Interact w, bool noFocus = false)
+    private PendingWait Open(Interact w, CoreProgram.SchedulerOp mode = CoreProgram.SchedulerOp.None)
     {
         var prompt = Render(w.Prompt);
         var deadline = Eval(w.Deadline);
         Require(deadline.Scalar >= 0, "INVALID_DEADLINE");
         var fallback = Eval(w.DefaultValue);
+        if (mode == CoreProgram.SchedulerOp.OneText)
+        {
+            fallback = PendingWait.FirstCharacter(fallback);
+            Require(CoreProgram.Valid(fallback), "INVALID_TEXT");
+        }
         var choices = ImmutableArray.CreateBuilder<Choice>(w.Options.Length);
         foreach (var o in w.Options) choices.Add(new(o.Id, Eval(o.Value), Render(o.Label)));
         request = checked(request + 1);
         return new(new(session, currentEpoch, request, request), w.WaitId, w.Kind, w.Timing,
-                   prompt, deadline, fallback, choices.MoveToImmutable()) { NoFocus = noFocus };
+                   prompt, deadline, fallback, choices.MoveToImmutable())
+        {
+            NoFocus = mode == CoreProgram.SchedulerOp.NoFocus,
+            ExpiryOnly = mode == CoreProgram.SchedulerOp.ExpiryOnly,
+            OneInput = mode == CoreProgram.SchedulerOp.OneText
+        };
     }
 
     private Value Invoke(uint id, ReadOnlySpan<Value> args, bool effect)
@@ -316,14 +326,24 @@ public sealed class Execution : IKojoExecution
                     return Suspended();
                 case Effect a:
                     var operation = program.Operation(a.Capability);
-                    if (operation is CoreProgram.SchedulerOp.NoFocus or CoreProgram.SchedulerOp.WaitSettings)
+                    if (operation is CoreProgram.SchedulerOp.NoFocus or CoreProgram.SchedulerOp.OneText or
+                        CoreProgram.SchedulerOp.ExpiryOnly or CoreProgram.SchedulerOp.WaitSettings or CoreProgram.SchedulerOp.MouseSettings)
                     {
                         // Evaluate settings in source order, but publish them only once the
                         // matching wait is ready. No yield or failed deadline can strand a latch.
-                        bool configured = operation == CoreProgram.SchedulerOp.WaitSettings;
+                        bool configured = operation is CoreProgram.SchedulerOp.WaitSettings or CoreProgram.SchedulerOp.MouseSettings;
                         var settings = configured ? Arguments(a.Args) : null;
-                        f.Cursor = configured ? ((Effect)program.Nodes[a.Next]).Next : a.Next;
-                        var ready = Open((Interact)program.Nodes[f.Cursor], noFocus: true);
+                        f.Cursor = a.Next;
+                        if (configured)
+                        {
+                            operation = CoreProgram.SchedulerOp.None;
+                            if (program.Nodes[a.Next] is Effect marker)
+                            {
+                                operation = program.Operation(marker.Capability);
+                                f.Cursor = marker.Next;
+                            }
+                        }
+                        var ready = Open((Interact)program.Nodes[f.Cursor], operation);
                         if (settings != null) Invoke(a.Capability, settings, true);
                         Waiting = ready;
                         return Suspended();

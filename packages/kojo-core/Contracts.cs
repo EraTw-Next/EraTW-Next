@@ -37,6 +37,11 @@ public sealed record PendingWait(WaitKey Key, uint WaitId, byte Kind, byte Timin
     ImmutableArray<Rendered> Prompt, Value Deadline, Value DefaultValue, ImmutableArray<Choice> Options)
 {
     public bool NoFocus { get; init; }
+    public bool ExpiryOnly { get; init; }
+    public bool OneInput { get; init; }
+
+    internal static Value FirstCharacter(Value value) => value.Text is { Length: > 1 } text
+        ? Value.String(text[..1]) : value;
 }
 
 // Optional scheduler port. Resolution returns a checked graph, never runs a child.

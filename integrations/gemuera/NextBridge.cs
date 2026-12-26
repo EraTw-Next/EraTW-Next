@@ -162,7 +162,7 @@ internal static class NextBridge
         frame = frame with { Region = NativeRegion.Capture(frame), Kojo = NativeKojo.Snapshot(),
             ContentEpoch = NativeKojo.ContentEpoch };
         if (MinorShift.Emuera.GlobalStatic.Process?.NextOwnedWait(frame.RequestId) is { Timing: 1 or 3 } wait)
-            frame = frame with { TimeoutMs = wait.Deadline.Scalar, AuthorShowsTimer = true };
+            frame = frame with { TimeoutMs = wait.Deadline.Scalar };
         var receipt = LastInput;
         if (receipt is { FollowingRequestId: null } && receipt.SessionId == _session)
         {

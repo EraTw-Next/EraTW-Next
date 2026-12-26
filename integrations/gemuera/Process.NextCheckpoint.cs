@@ -298,7 +298,8 @@ internal sealed partial class Process
     internal Core.Step NextResumeKojo(long request, in Core.Answer answer)
     {
         if (!NextBridge.IsOwnerThread || request < 0 || request != nextCoreRequest ||
-            !console.NextAccepts(request) || NextOwnedWait(request)?.Key != answer.Key)
+            !console.NextAccepts(request) || NextOwnedWait(request) is not { } wait || wait.Key != answer.Key ||
+            wait.ExpiryOnly && answer.Cause != 2)
             return new(3, default, default, default, "INPUT_STALE");
         if (NextKojo!.AtButtonInput && (answer.Cause != 1 || answer.Value.Kind != 1 ||
             !console.NextButtonAccepts(request, answer.Value.Scalar)))
@@ -877,6 +878,7 @@ internal sealed partial class Process
         }
         if (NextOwnedWait(request) is not { } wait)
             return ErbLoader.BinarySelected && (state.NextBinaryRoot() || nextSceneLine != null);
+        if (wait.ExpiryOnly) return true;
         uint option = 0;
         Core.Value value = default;
         switch (wait.Kind)
@@ -898,7 +900,12 @@ internal sealed partial class Process
                     value = Core.Value.I64(number);
                 else return true;
                 break;
-            case 4: value = Core.Value.String(text); break;
+            case 4:
+                if (wait.OneInput && text.Length > 1 && (mouseButton == 0 || !Config.AllowLongInputByMouse))
+                    text = text[..1];
+                value = string.IsNullOrEmpty(text) && wait.Timing == 0 && wait.DefaultValue.Kind == 2
+                    ? wait.DefaultValue : Core.Value.String(text);
+                break;
         }
         if (!NextBridge.IsOwnerThread) throw new Core.CoreException("INPUT_STALE");
         NextSaveInput(wait, value, mouseButton);

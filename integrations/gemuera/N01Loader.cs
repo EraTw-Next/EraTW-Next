@@ -739,7 +739,8 @@ namespace MinorShift.Emuera.GameProc
                     else if (grant.Mode == 4 && name == "host.clear_memory") reads.Add(new(grant, new BinaryClearMemory()));
                     else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
                         reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));
-                    else if (name == "host.wait_no_focus") continue; // Core scheduler operation only.
+                    else if (name is "host.wait_no_focus" or "host.wait_expiry_only" or "host.wait_one_text")
+                        continue; // Core scheduler operations only.
                     else if (grant.Mode == 6 && name is ("aa.show" or "aa.close"))
                         reads.Add(new(grant, new BinaryArt(name == "aa.show")));
                     else if (grant.Mode == 6 && name is ("force-wait" or "wait-any-key"))

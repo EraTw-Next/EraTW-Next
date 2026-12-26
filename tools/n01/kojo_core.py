@@ -12,6 +12,7 @@ from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builti
                     GetNum, Index, KeywordIndex, Literal, Method, TextMethod, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
                     StyleRead, TextChoice, TextStore, is_text, native_signature, pure_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
+from .timed_input import WAIT_SETTINGS, wait_marker
 
 
 class CoreLoweringError(ValueError):
@@ -1236,10 +1237,13 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             count += sum(type(a) is not int for a in op.value.dest.indices)
         if op.kind == 'select' and type(op.value) is Store:
             count += 3 + sum(type(a) is not int for a in op.value.dest.indices)
-        if op.kind in _NF:
-            count += 1  # The one-shot marker must be the last step before Interact.
-            if len(op.value) > 2:
+        if op.kind in _WAIT and op.kind.startswith('timed-'):
+            marker = wait_marker(op.kind, op.value)
+            count += int(marker is not None)
+            if len(op.value) > 2 and waits[i].timing & 1:
                 count += 3  # sample time/default, then pass presentation settings
+            elif marker == 'host.wait_expiry_only' and type(op.value[0]) is not int:
+                count += 1  # sample an effectful delay before the marker
         if op.kind in ('for', 'repeat'):
             _check(isinstance(op.value, Counted) and type(op.value.step) is int and op.value.step != 0,
                    'unproven loop stride')
@@ -1633,14 +1637,14 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
         elif k in _WAIT:
             intent = waits.get(i)
             _check(intent and intent.timing in range(4), 'missing wait intent')
-            # No input flag, timeout caption or wait variant may disappear into a
-            # plain wait. Reject variants whose extra semantics have no v1 field.
-            if k in _NF:
-                _check(2 <= len(v) <= 4 or k == 'timed-text-nofocus' and len(v) == 5 and not unit.author
-                       and type(v[4]) is int and v[4] in (0, 1), 'invalid no-focus options')
+            marker = wait_marker(k, v)
+            if k == 'timed-wait':
+                _check(len(v) == 2 and type(v[1]) is int and v[1] in (0, 1), 'invalid timed wait')
             elif k.startswith('timed-'):
-                _check(len(v) == 2 and k != 'timed-one-text' and (k != 'timed-wait' or v[1] == 0),
-                       f'unsupported timed options: {k}')
+                _check(2 <= len(v) <= 4 or k == 'timed-text-nofocus' and len(v) == 5 and not unit.author
+                       and type(v[4]) is int and v[4] in (0, 1), 'invalid timed options')
+                if intent.timing == 2:
+                    _check(v[2:] in ((), (0,), (0, Literal(''))), 'unsupported refresh options')
             accepted = ref(intent.accepted if intent.accepted is not None else len(ops)+1)
             retry = ref(intent.retry) if intent.retry is not None else None
             expired = (accepted if intent.expired is None and intent.accepted is None else
@@ -1673,18 +1677,23 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             if options:
                 _check(all(o.value.type == required for o in options), 'button value type')
                 retry = retry or NodeRef(block, number)
-            if k in _NF:
-                # Never let call splitting separate the one-shot mark from its wait.
+            configured = k.startswith('timed-') and len(v) > 2 and intent.timing & 1
+            if marker or configured:
+                # A split call must never intervene between the settings or marker
+                # and the wait. Sample operands in the same order as SP_TINPUT.
                 _check(not options or all(o.value.tag in (1, 2) and all(p.tag == 1 for p in o.label)
-                                          for o in options), 'live no-focus buttons')
-                if len(v) > 2:
+                                          for o in options), 'live timed buttons')
+                if configured:
                     deadline, fallback = capture(deadline), capture(fallback)
                     settings = (_integer(body.expr(v[2])), *map(body.expr, v[3:]))
-                    name = {3: 'host.wait_display', 4: 'host.wait_options', 5: 'host.wait_mouse_options'}[len(v)]
+                    name = WAIT_SETTINGS[len(v)]
                     _check(tuple(a.type for a in settings) == (I64, TEXT, I64)[:len(settings)], 'wait options')
                     emit(5, Effect(body.service(name, 6, settings), settings, 0, NodeRef(block, len(nodes)+2)))
-                _check(not _pending(deadline) and not _pending(fallback), 'effectful no-focus wait')
-                emit(5, Effect(body.service('host.wait_no_focus', 6, ()), (), 0, NodeRef(block, len(nodes)+2)))
+                elif marker == 'host.wait_expiry_only' and type(v[0]) is not int:
+                    deadline = capture(deadline)
+                _check(not _pending(deadline) and not _pending(fallback), 'effectful marked wait')
+                if marker:
+                    emit(5, Effect(body.service(marker, 6, ()), (), 0, NodeRef(block, len(nodes)+2)))
             if k in ('force-wait', 'wait-any-key'):
                 emit(5, Effect(body.service(k, 6, ()), (), 0, NodeRef(block, number+1)))
             emit(4, Interact(i, 2 if options else kind, intent.timing, (), deadline, fallback,

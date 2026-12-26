@@ -354,6 +354,78 @@ internal static class Program
         Console.WriteLine("KojoCore: closed dispatch, suspended continuations and NF restore passed");
     }
 
+    private static void TimedInputModes()
+    {
+        var names = new[] { "", "host.wait_options", "host.wait_expiry_only", "host.wait_one_text",
+                            "host.wait_display", "host.wait_mouse_options", "host.wait_no_focus" };
+        Interact Wait(uint id, byte kind, Literal value) => new(id, kind, 1, Template.Empty, N(25),
+            value, [], At(id + 1), default, At(id + 1));
+        var nodes = new Dictionary<NodeRef, Node>
+        {
+            [Root] = new Effect(1, [N(0), T("time")], 0, At(2)) { Entry = new(1, 1, []) },
+            [At(2)] = Wait(2, 3, N(-7)),
+            [At(3)] = new Effect(2, [], 0, At(4)),
+            [At(4)] = Wait(4, 1, new Literal(default(Value))),
+            [At(5)] = new Effect(4, [N(1)], 0, At(6)),
+            [At(6)] = new Effect(3, [], 0, At(7)),
+            [At(7)] = Wait(7, 4, T("pqr")),
+            [At(8)] = new Effect(5, [N(0), T(""), N(1)], 0, At(9)),
+            [At(9)] = new Effect(6, [], 0, At(10)),
+            [At(10)] = Wait(10, 4, T("UPDATE")),
+            [At(11)] = new Return(1, N(42))
+        };
+        CoreProgram Build() => new(new("package", "tables", 3), nodes.Select(p => KeyValuePair.Create(p.Key,
+            p.Value with { Sources = [new(10, p.Key.Node)] })), [Root],
+            [new(1, [], 1), new(2, [1, 2], 0), new(3, [], 0), new(4, [1], 0), new(5, [1, 2, 1], 0)],
+            [new(1, 1, 2, 6, 1, 4), new(2, 2, 3, 6, 1, 4), new(3, 3, 3, 6, 1, 4),
+             new(4, 4, 4, 6, 1, 4), new(5, 5, 5, 6, 1, 4), new(6, 6, 3, 6, 1, 4)],
+            (b, s) => CompatDispatch.Authorize(b, names[b.NameId], s), null, b => names[b.NameId]);
+        var host = new TestHost();
+        host.Service = (id, args, invocation) =>
+        {
+            Assert((invocation, id) switch
+            {
+                (1, 1) => args is [{ Scalar: 0 }, { Text: "time" }],
+                (2, 4) => args is [{ Scalar: 1 }],
+                (3, 5) => args is [{ Scalar: 0 }, { Text: "" }, { Scalar: 1 }],
+                _ => false
+            }, "settings replay, wrong order or scheduler marker sent to host");
+            return new(0, default, "OK");
+        };
+        var program = Build();
+        var vm = new Execution(program, host, host);
+        var first = vm.Advance(12, Root);
+        Assert(first.State == 1 && vm.Waiting is { Kind: 3, NoFocus: false, DefaultValue.Scalar: -7 },
+               "configured numeric input");
+        var locked = vm.Resume(new(first.Key, 0, default, 2));
+        Assert(host.Accepted.Single().Value == Value.I64(-7) && vm.Waiting!.ExpiryOnly &&
+               vm.Resume(new(first.Key, 0, default, 2)).Code == "INPUT_STALE" &&
+               vm.Resume(new(locked.Key, 0, default, 1)).Code == "INPUT_STALE" &&
+               vm.Resume(new(locked.Key, 0, default, 3)).Code == "INPUT_STALE" &&
+               vm.Waiting.Key == locked.Key && host.Accepted.Count == 1, "expiry-only input consumed a key");
+        var stack = new StackState(1, 0, 0, false, false, false, true);
+        var saved = vm.Capture(stack, [1]);
+        var cold = new Execution(program, host, host);
+        Assert(cold.Restore(saved with { Wait = saved.Wait with { ExpiryOnly = false } }, 12, 2).State == 3,
+               "checkpoint downgraded expiry-only wait");
+        var restored = cold.Restore(saved, 12, 2);
+        var single = cold.Resume(new(restored.Key, 0, default, 2));
+        Assert(single.State == 1 && cold.Waiting is { OneInput: true, NoFocus: false, DefaultValue.Text: "p" } &&
+               host.Accepted[1].Value == default, "TWAIT wrote a result or single text lost its default");
+        var next = new Execution(program, host, host);
+        var one = next.Restore(cold.Capture(stack, [1]), 12, 3);
+        var nf = next.Resume(new(one.Key, 0, default, 2));
+        Assert(next.Waiting is { OneInput: false, NoFocus: true, DefaultValue.Text: "UPDATE" } &&
+               host.Accepted[2].Value == Value.String("p") && host.Invocations == 3, "single default or NF settings");
+        Assert(next.Resume(new(nf.Key, 0, Value.String("player"), 1)).Result == Value.I64(42) &&
+               host.Accepted[3].Value == Value.String("player"), "focused result leaked across waits");
+        nodes[At(3)] = new Effect(3, [], 0, At(4));
+        Rejected(() => Build(), "PACK_DECODE");
+        nodes[At(3)] = new Effect(2, [], 0, At(4));
+        nodes[At(8)] = new Effect(5, [N(0), T(""), N(1)], 0, At(10));
+        Rejected(() => Build(), "CAPABILITY_DENIED");
+    }
+
     private static int Main(string[] args)
     {
         try
@@ -366,6 +438,7 @@ internal static class Program
             Verification();
             WaitAndFrames();
             DispatchAndFocus();
+            TimedInputModes();
             Console.WriteLine("KojoCoreTests: operators, depth, verification, waits and cold frames passed");
             return 0;
         }

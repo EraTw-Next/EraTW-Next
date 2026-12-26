@@ -13,6 +13,7 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .builtin_rules import IFRAND_EFFECTS, INPUT_MACROS, MACRO_SOURCE, SYSTEM_EFFECTS, VARIABLE_READS, macro_site
+from .timed_input import WAIT_SETTINGS, wait_marker
 from .compiler import (BitWrite, Span, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
                        K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
 from .kojo_relink import SENDER, SENDER_SHA
@@ -392,6 +393,7 @@ _EFFECTS = {**AUDIO_EFFECTS,
             'sprite-create.si': ((2, 1), 0, 6), 'sprite-create.siiiii': ((2, 1, 1, 1, 1, 1), 0, 6),
             'host.stop_sound': ((), 0, 4), 'reset-foreground': ((), 0, 6),
             'host.wait_no_focus': ((), 0, 6), 'host.debug_line': ((2,), 0, 6),
+            'host.wait_expiry_only': ((), 0, 6), 'host.wait_one_text': ((), 0, 6),
             'animation-await': ((), 0, 6), 'animation-await.i': ((1,), 0, 6),
             'host.wait_mouse_options': ((1, 2, 1), 0, 6),
             'host.wait_options': ((1, 2), 0, 6), 'host.wait_display': ((1,), 0, 6),
@@ -572,10 +574,11 @@ def read_requirements(ordered, *, system_requests=None):
                 extra.add('dispatch.call' if op.kind == 'call-form' else 'dispatch.try')
                 if op.at in TIER_OWNERS and TIER_OWNERS[op.at] == (unit.source_name, unit.header.line):
                     extra.add('TOUPPER')
-            elif op.kind in ('timed-int-nofocus', 'timed-text-nofocus'):
-                used.add('host.wait_no_focus')
-                if len(op.value) > 2:
-                    used.add({3: 'host.wait_display', 4: 'host.wait_options', 5: 'host.wait_mouse_options'}[len(op.value)])
+            elif op.kind.startswith('timed-'):
+                if marker := wait_marker(op.kind, op.value):
+                    used.add(marker)
+                if op.kind != 'timed-wait' and len(op.value) in WAIT_SETTINGS:
+                    used.add(WAIT_SETTINGS[len(op.value)])
             elif op.kind == 'stop-sound':
                 used.add('host.stop_sound')
             elif op.kind == 'debug-format-line':

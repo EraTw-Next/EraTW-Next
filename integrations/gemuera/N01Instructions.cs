@@ -1694,10 +1694,7 @@ internal sealed partial class ErbLoader
         public void Accept(in EraTW.Next.KojoCore.Answer answer)
         {
             if (answer.Cause == 2 && !string.IsNullOrEmpty(activeTimeout))
-            {
-                GlobalStatic.Console.Print(activeTimeout);
-                GlobalStatic.Console.NewLine();
-            }
+                GlobalStatic.Console.PrintSingleLine(activeTimeout);
             activeTimeout = null;
             if (answer.Value.Kind == 1) GlobalStatic.VEvaluator.RESULT = answer.Value.Scalar;
             else if (answer.Value.Kind == 2) GlobalStatic.VEvaluator.RESULTS = answer.Value.Text;
@@ -1707,12 +1704,13 @@ internal sealed partial class ErbLoader
         {
             // W2 installs the restored screen and a new native request before this callback.
             var restored = GlobalStatic.Console.NextCaptureCheckpointWait(0);
-            if (restored == null || restored.NoFocus != wait.NoFocus ||
+            if (restored == null || restored.NoFocus != wait.NoFocus || restored.OneInput != wait.OneInput ||
+                (restored.Type == InputType.Void) != wait.ExpiryOnly ||
                 !GlobalStatic.Console.NextAccepts(GlobalStatic.Console.NextIdentity().RequestId))
                 throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
             settings = null;
             keyMode = null;
-            activeTimeout = wait.NoFocus ? restored.TimeUpMessage : null;
+            activeTimeout = (wait.Timing & 1) != 0 && wait.Kind != 1 ? restored.TimeUpMessage : null;
         }
 
         internal void Publish(EraTW.Next.KojoCore.Step step, EraTW.Next.KojoCore.PendingWait wait)
@@ -1720,23 +1718,28 @@ internal sealed partial class ErbLoader
             var output = GlobalStatic.Console;
             if (step.State == 1 && wait != null)
             {
-                if (keyMode != null && wait.Kind != 1) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                if (keyMode != null && (wait.Kind != 1 || wait.Timing != 0))
+                    throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
                 if (!wait.Prompt.IsEmpty) output.Print(Render(wait.Prompt.AsSpan()));
                 foreach (var option in wait.Options) output.PrintButton(Render(option.Label.AsSpan()), (long)option.Id);
                 output.PrintFlush(false);
                 // Only the core clock may expire this request. Never arm an independent native timeout.
-                if (settings != null && !wait.NoFocus) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
-                activeTimeout = wait.NoFocus ? settings?.Message ?? Config.TimeupLabel : null;
-                var input = new InputRequest { NoFocus = wait.NoFocus, DisplayTime = wait.NoFocus && (settings?.Display ?? true),
+                bool timedInput = (wait.Timing & 1) != 0 && wait.Kind != 1;
+                if (settings != null && (!timedInput || settings.Value.Mouse && !wait.NoFocus))
+                    throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                activeTimeout = timedInput ? settings?.Message ?? Config.TimeupLabel : null;
+                var input = new InputRequest { NoFocus = wait.NoFocus, OneInput = wait.OneInput,
+                    DisplayTime = timedInput && (settings?.Display ?? true),
                     MouseInput = settings?.Mouse ?? false, TimeUpMes = activeTimeout, StopMesskip = keyMode == "force-wait", InputType = wait.Kind switch
                 {
+                    1 when wait.ExpiryOnly => InputType.Void,
                     1 => keyMode == "wait-any-key" ? InputType.AnyKey : InputType.EnterKey,
                     2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
                     _ => throw new EraTW.Next.KojoCore.CoreException("PACK_DECODE")
                 } };
                 settings = null;
                 keyMode = null;
-                if (wait.Kind == 3 && wait.Timing == 0 && wait.DefaultValue.Kind == 1)
+                if (wait.Kind == 3 && wait.DefaultValue.Kind == 1)
                 {
                     input.HasDefValue = true;
                     input.DefIntValue = wait.DefaultValue.Scalar;

@@ -4,7 +4,7 @@ import unittest
 
 from tests.test_n01_f09_arrays import build, unit
 from tools.n01.compiler import State
-from tools.n01.pack import _pack
+from tools.n01.pack import _pack, _rule_proof
 from tools.n01.terms import Draw, Expr, Literal, Slot
 
 
@@ -31,10 +31,17 @@ class OrderedTimedInputTests(unittest.TestCase):
                 self.assertFalse(target.issues)
                 self.assertEqual((target.ops[0].kind, target.ops[0].value), (kind, expected))
                 self.assertIn('\n' + word + ' ', built.draft('a.erb'))
-                wire = json.loads(_pack(built))['units'][0]['ops'][0]
+                # The declaration proof retains source operands. The ETWKJ001
+                # encoder separately enforces private lifetime across the wait.
+                wire = _rule_proof(built)['units'][0]['ops'][0]
                 self.assertEqual((wire['kind'], len(wire['value'])), (kind, len(expected)))
                 if isinstance(expected[1], Literal):
                     self.assertEqual(wire['value'][1], {'type': 'Literal', 'text': expected[1].text})
+                with self.assertRaisesRegex(ValueError, 'private frame across wait'):
+                    _pack(built)
+                dynamic = build({'a.erb': f'@SYSTEM_TITLE\n#DIM DYNAMIC N01_DELAY\n{line}\nRETURN\n'})
+                self.assertEqual(unit(dynamic).ops[0].value, expected)
+                self.assertEqual(_pack(dynamic)[:8], b'ETWKJ001')
 
     def test_live_wait_before_back_edge_and_loop_restart(self):
         # RESTART inside DO requires a real yield. Retain the dollar edge and
@@ -174,8 +181,8 @@ def test_map_and_timeout():
     assert wait.deadline == Slot('制限時間', (0,)) and target.ops[0].value[2] == 1
     assert wait.accepted == wait.expired and target.ops[wait.expired - 1].kind == 'select'
     delay, = caller.ops[0].value.args
-    # v1 does not encode one-character/display flags. Keep the original timed
-    # instruction as the fixture boundary and lower the entire SELECTCASE tail.
+    # This probe isolates the authored SELECTCASE continuation. Timed mode
+    # markers have separate binary and scheduler coverage.
     body = lower_ops(target.ops[wait.accepted - 1:], source_name=target.name,
                      bindings=[Binding(1, 'read', wait.result_slot, (I64,), TEXT, 1, 1)])
     nodes = []

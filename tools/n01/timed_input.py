@@ -24,6 +24,18 @@ _SIGNATURES = {
 TIMED_INPUTS = {key: (kind, word) for key, (kind, word, _) in _SIGNATURES.items()}
 _WORDS = dict(TIMED_INPUTS.values())
 
+# The markers carry no script data. They belong to the immediately following
+# Interact and cannot turn an arbitrary host call into a wait.
+WAIT_MARKERS = {'timed-int-nofocus': 'host.wait_no_focus', 'timed-text-nofocus': 'host.wait_no_focus',
+                'timed-one-text': 'host.wait_one_text'}
+WAIT_SETTINGS = {3: 'host.wait_display', 4: 'host.wait_options', 5: 'host.wait_mouse_options'}
+
+
+def wait_marker(kind, values):
+    if kind == 'timed-wait' and len(values) == 2 and values[1] == 1:
+        return 'host.wait_expiry_only'
+    return WAIT_MARKERS.get(kind)
+
 
 def parse_timed_input(key, arg, symbols):
     if not (symbols.native and symbols.engine_ordered and key in _SIGNATURES):

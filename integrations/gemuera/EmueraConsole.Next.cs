@@ -619,7 +619,8 @@ internal sealed partial class EmueraConsole
                 (buttons is not null || !visualTarget && !pointer) && inputReq is {
                     InputType: GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue } entry
                 ? new(entry.OneInput, entry.HasDefValue, emuera == null || emuera.InputMacroEnabled, entry.IsSystemInput) : null,
-            AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { Timelimit: > 0, DisplayTime: true }
+            AuthorShowsTimer = identity.RequestId >= 0 && inputReq is { DisplayTime: true } &&
+                (inputReq.Timelimit > 0 || GlobalStatic.Process?.NextOwnedWait(identity.RequestId) is { Timing: 1 or 3 })
         };
     }
 }

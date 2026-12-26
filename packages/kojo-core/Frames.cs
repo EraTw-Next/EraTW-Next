@@ -99,10 +99,16 @@ internal sealed class Frame(CoreProgram program, NodeRef entry, NodeRef cursor, 
                 });
             }
         }
-        Require(program.ValidFocus(top.Entry, top.Cursor, wait.NoFocus));
+        Require(program.ValidWait(top.Entry, top.Cursor, wait));
+        var fallback = node.DefaultValue;
+        if (wait.OneInput)
+        {
+            Require(wait.DefaultValue.Text is { Length: <= 1 });
+            if (fallback is Literal l) fallback = new Literal(PendingWait.FirstCharacter(l.Value));
+        }
         Require(wait.Key != default && wait.WaitId == node.WaitId && wait.Kind == node.Kind &&
                 wait.Timing == node.Timing && Matches(node.Deadline, wait.Deadline) && wait.Deadline.Scalar >= 0 &&
-                Matches(node.DefaultValue, wait.DefaultValue) && !wait.Options.IsDefault &&
+                Matches(fallback, wait.DefaultValue) && !wait.Options.IsDefault &&
                 wait.Options.Length == node.Options.Length);
         CheckTemplate(node.Prompt, wait.Prompt);
         for (int i = 0; i < wait.Options.Length; i++)

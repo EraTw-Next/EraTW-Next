@@ -632,12 +632,24 @@ class _Graph:
                 tag, payload = self.nodes[edges[-1]]
                 _need(tag == 4 and len(payload) >= 6 and payload[4:6] == b'\x01\x00',
                       'PACK_CAPABILITY', 'orphan key mode')
-            if cap and b.name == 'host.wait_no_focus':
-                _need(self.nodes[edges[-1]][0] == 4, 'PACK_CAPABILITY', 'orphan no-focus marker')
+            if cap and b.name in ('host.wait_no_focus', 'host.wait_one_text', 'host.wait_expiry_only'):
+                tag, payload = self.nodes[edges[-1]]
+                _need(tag == 4 and len(payload) >= 6 and (b.name == 'host.wait_no_focus' or
+                      payload[4:6] == (b'\x04\x01' if b.name == 'host.wait_one_text' else b'\x01\x01')),
+                      'PACK_CAPABILITY', 'orphan wait mode')
             if cap and b.name in ('host.wait_options', 'host.wait_display', 'host.wait_mouse_options'):
                 tag, payload = self.nodes[edges[-1]]
-                _need(tag == 5 and len(payload) >= 4 and
-                      getattr(self.bindings.get(unpack_from('<I', payload)[0]), 'name', '') == 'host.wait_no_focus',
+                marker = None
+                if tag == 5:
+                    # A zero-argument mode effect has exactly one next edge.
+                    m = _Cursor(payload)
+                    marker = getattr(self.bindings.get(m.u()), 'name', '')
+                    _need(marker in ('host.wait_no_focus', 'host.wait_one_text') and not m.u() and not m.u(),
+                          'PACK_CAPABILITY', 'invalid wait settings mode')
+                    tag, payload = self.nodes.get(m.ref(), (0, b''))
+                    m.done()
+                _need(tag == 4 and len(payload) >= 6 and payload[4] in (2, 3, 4) and payload[5] == 1
+                      and (b.name != 'host.wait_mouse_options' or marker == 'host.wait_no_focus' and payload[4] == 4),
                       'PACK_CAPABILITY', 'orphan wait settings')
         else:
             kind, value, disposition = r.u(1), self.expr(r), r.u(1)

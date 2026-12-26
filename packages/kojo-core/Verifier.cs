@@ -24,13 +24,14 @@ public sealed class CoreProgram
     private readonly HashSet<uint> formats;
     private readonly HashSet<NodeRef> methods = [];
     private readonly HashSet<NodeRef> dispatchRoots = [];
-    private readonly HashSet<(NodeRef Entry, NodeRef Wait)> markedWaits = [];
-    private readonly HashSet<(NodeRef Entry, NodeRef Wait)> directWaits = [];
-    internal enum SchedulerOp { None, Try, Call, NoFocus, WaitSettings }
+    private readonly Dictionary<(NodeRef Entry, NodeRef Wait), SchedulerOp> waitModes = [];
+    internal enum SchedulerOp { None, Try, Call, NoFocus, OneText, ExpiryOnly, WaitSettings, MouseSettings }
     private readonly Dictionary<uint, SchedulerOp> scheduler = [];
     internal SchedulerOp Operation(uint capability) => scheduler.GetValueOrDefault(capability);
-    internal bool ValidFocus(NodeRef entry, NodeRef cursor, bool noFocus) =>
-        (noFocus ? markedWaits : directWaits).Contains((entry, cursor));
+    internal bool ValidWait(NodeRef entry, NodeRef cursor, PendingWait wait) =>
+        waitModes.TryGetValue((entry, cursor), out var mode) &&
+        wait.NoFocus == (mode == SchedulerOp.NoFocus) && wait.ExpiryOnly == (mode == SchedulerOp.ExpiryOnly) &&
+        wait.OneInput == (mode == SchedulerOp.OneText);
     public bool IsDispatchTarget(NodeRef key) => (dispatchRoots.Contains(key) || roots.Contains(key)) &&
         !methods.Contains(key) && Nodes[key].Entry is { Flags: 1 } e && signatures[e.SignatureId].Parameters.IsEmpty;
 
@@ -106,13 +107,18 @@ public sealed class CoreProgram
                 string key when key.StartsWith("dispatch.required_", StringComparison.Ordinal) => SchedulerOp.Call,
                 string key when key.StartsWith("dispatch.", StringComparison.Ordinal) => SchedulerOp.Try,
                 "host.wait_no_focus" => SchedulerOp.NoFocus,
+                "host.wait_one_text" => SchedulerOp.OneText,
+                "host.wait_expiry_only" => SchedulerOp.ExpiryOnly,
+                "host.wait_mouse_options" => SchedulerOp.MouseSettings,
                 "host.wait_options" or "host.wait_display" => SchedulerOp.WaitSettings,
                 _ => SchedulerOp.None
             };
             if (op == SchedulerOp.None) continue;
             bool valid = op switch
             {
-                SchedulerOp.NoFocus => b.Mode == 6 && sig.Parameters.IsEmpty && sig.Result == 0,
+                SchedulerOp.NoFocus or SchedulerOp.OneText or SchedulerOp.ExpiryOnly =>
+                    b.Mode == 6 && sig.Parameters.IsEmpty && sig.Result == 0,
+                SchedulerOp.MouseSettings => b.Mode == 6 && sig.Result == 0 && sig.Parameters is [1, 2, 1],
                 SchedulerOp.WaitSettings => b.Mode == 6 && sig.Result == 0 &&
                     (name == "host.wait_options" ? sig.Parameters is [1, 2] : sig.Parameters is [1]),
                 _ => b.Mode == 5 && DispatchSignature(name!, sig)
@@ -278,11 +284,17 @@ public sealed class CoreProgram
         bool? methodReturn = null;
         Dictionary<long, (byte Mode, byte Kind, long Size)>? banks = null;
         var work = new Stack<NodeRef>();
-        void Edge(NodeRef key, bool marked = false)
+        void Edge(NodeRef key, SchedulerOp mode = SchedulerOp.None)
         {
             Check(Nodes.TryGetValue(key, out var next));
-            if (marked) Check(next is Interact);
-            if (next is Interact) (marked ? markedWaits : directWaits).Add((root, key));
+            if (mode != SchedulerOp.None) Check(next is Interact);
+            if (next is Interact w)
+            {
+                if (mode == SchedulerOp.ExpiryOnly) Check(w is { Kind: 1, Timing: 1 });
+                if (mode == SchedulerOp.OneText) Check(w is { Kind: 4, Timing: 1 });
+                // A second path must not bypass a mode or make a checkpoint ambiguous.
+                Check(waitModes.TryAdd((root, key), mode) || waitModes[(root, key)] == mode);
+            }
             if (reachable.Add((root, key))) work.Push(key);
         }
         void Invoke(Signature sig, ImmutableArray<Expr> args, uint destination)
@@ -421,11 +433,21 @@ public sealed class CoreProgram
                     }
                     else Require(a.Capability, binding.Mode is 2 or 3 ? 2 : 4);
                     var operation = Operation(a.Capability);
-                    if (operation == SchedulerOp.WaitSettings &&
-                        (!Nodes.TryGetValue(a.Next, out var marker) || marker is not Effect nf ||
-                         Operation(nf.Capability) != SchedulerOp.NoFocus))
-                        throw new CoreException("CAPABILITY_DENIED");
-                    Edge(a.Next, operation == SchedulerOp.NoFocus); break;
+                    if (operation is SchedulerOp.WaitSettings or SchedulerOp.MouseSettings)
+                    {
+                        var next = Nodes.GetValueOrDefault(a.Next);
+                        bool noFocus = false;
+                        if (next is Effect marker && Operation(marker.Capability) is SchedulerOp.NoFocus or SchedulerOp.OneText)
+                        {
+                            noFocus = Operation(marker.Capability) == SchedulerOp.NoFocus;
+                            next = Nodes.GetValueOrDefault(marker.Next);
+                        }
+                        if (next is not Interact { Kind: 2 or 3 or 4, Timing: 1 } input ||
+                            operation == SchedulerOp.MouseSettings && (!noFocus || input.Kind != 4))
+                            throw new CoreException("CAPABILITY_DENIED");
+                    }
+                    Edge(a.Next, operation is SchedulerOp.NoFocus or SchedulerOp.OneText or SchedulerOp.ExpiryOnly
+                        ? operation : SchedulerOp.None); break;
                 case Return { Tag: 6 } r:
                     methodReturn ??= r.Kind == 3;
                     Check(methodReturn == (r.Kind == 3));

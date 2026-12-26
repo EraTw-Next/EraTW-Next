@@ -2810,6 +2810,40 @@ class Stage13Wave2Tests(unittest.TestCase):
         unit, _ = self.source(b'PRINTFORM %ERDNAME(LOCAL + 1,LOCAL), 10, LEFT%')
         self.assertTrue(unit.issues)
 
+    def test_timed_modes_and_settings_survive_v1(self):
+        from dataclasses import replace
+        from hashlib import sha256
+        from tools.n01.binary_pack import encode_programs
+        from tools.n01.binary_verify import verify_package
+
+        raw = ('@SYSTEM_TITLE\nTINPUT 850, -7, 0\nTINPUTS 400, "TRY", 1, "expired"\n'
+               'TWAIT 500, 1\nTONEINPUTS 700, "AbC", 0\nTWAIT 500, 0\nRETURN 0\n')
+        unit, = self.units(raw)
+        self.assertFalse(unit.issues)
+        program, grants, effects = self.compile_frame(unit)
+        timed = [n.value for n in program.nodes if n.tag == 4]
+        self.assertEqual([(w.kind, w.timing, w.default_value.type) for w in timed],
+                         [(3, 1, 1), (4, 1, 2), (1, 1, 0), (4, 1, 2), (1, 1, 0)])
+        self.assertTrue(all(w.accepted == w.expired for w in timed))
+        self.assertEqual([(b.name, tuple(a.value for a in e.args)) for b, e in effects],
+                         [('host.wait_display', (0,)), ('host.wait_options', (1, 'expired')),
+                          ('host.wait_expiry_only', ()), ('host.wait_display', (0,)), ('host.wait_one_text', ())])
+        self.assertEqual([n.value.destination for n in program.nodes[:2]], [1, 2])
+        self.assertEqual((timed[0].deadline.value, timed[0].default_value.value), (1, 2))
+        spans = {op.at: [('test.erb', sha256(raw.encode()).hexdigest(), op.at)] for op in unit.ops}
+
+        def check(p):
+            verify_package(encode_programs([p], {1: spans}, grants=grants), native=True, tables=())
+
+        check(program)
+        # Both markers have the same signature. Swapping them must still fail.
+        expiry, single = effects[2][0].id, effects[4][0].id
+        swapped = {expiry: single, single: expiry}
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            check(replace(program, nodes=tuple(
+                replace(n, value=n.value._replace(capability=swapped[n.value.capability]))
+                if n.tag == 5 and n.value.capability in swapped else n for n in program.nodes)))
+
     def test_mouse_timed_text_rejoins_after_ordinary_input(self):
         unit, _ = self.source(b'IF FLAG:1\nTINPUTSNF 2000, "UPDATE", 0, "", 1\nELSE\nINPUTS "UPDATE", 1\nENDIF\n'
                               b'IF MOUSEB() != ""\nRETURN 1\nENDIF')
