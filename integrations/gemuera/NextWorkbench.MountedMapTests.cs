@@ -54,7 +54,37 @@ public partial class NextWorkbench
                 arrived.Receipt is { Outcome: "handled", Value: "23" } receipt &&
                 receipt.RequestId == frame.RequestId && receipt.Revision == frame.Revision,
                 "Travel receipt did not match the chosen destination.");
-            GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23");
+            await AdvanceW1ReadingAsync(arrived);
+            var plain = await WaitFor(f => f.FunctionName == "COM604" && f.Choices.Length == 2);
+            await WaitForPresentationAsync(plain);
+            await WaitForLayout(5);
+            AssertNative(MapNavigationOpen && UiControl<Button>(_mapNavigation, "MapTool_0").HasFocus(),
+                $"No plain route menu: {plain.Region?.Status} {plain.Choices[0]} pointer={plain.ButtonSurface?.Pointer}");
+            var row = plain.Choices[0];
+            var unmapped = plain with { Region = null };
+            AssertNative(ProjectMap(unmapped) is { Nodes: [{ Access: MapAccess.Tool, Value: "23" },
+                    { Access: MapAccess.Tool, Value: "100" }] } &&
+                !PlainTravelTool(unmapped with { Choices = [row, row with { Label = "别处" }] }, row) &&
+                !PlainTravelTool(unmapped with { Choices = [row, row with { Value = "24" }] }, row) &&
+                !PlainTravelTool(unmapped with { ButtonSurface = new([], true) }, row) &&
+                !PlainTravelTool(unmapped with { SourceFile = "OTHER.ERB" }, row) &&
+                !PlainTravelTool(unmapped with { FunctionName = "COM400" }, row) &&
+                !PlainTravelTool(unmapped, row with { Label = "[99] 渡口" }),
+                "Plain command bypassed source, label, pointer or uniqueness checks.");
+            TapShortcut(Key.Tab);
+            await WaitForLayout();
+            AssertNative(UiControl<Button>(_mapNavigation, "MapTool_1").HasFocus() &&
+                UiControl<Label>(_mapNavigation, "MapSelection").Text.StartsWith("回去"),
+                "Tab did not select the original return command.");
+            TapShortcut(Key.Enter);
+            var back = await WaitFor(f => f.FunctionName == "COM604" && f.RequestId != plain.RequestId &&
+                f.InputType is "EnterKey" or "AnyKey");
+            await WaitForPresentationAsync(back);
+            AssertNative(!MapNavigationOpen && Transcript(back).Contains("已返回 100") &&
+                back.Receipt is { Outcome: "handled", Value: "100" } result &&
+                result.RequestId == plain.RequestId && result.Revision == plain.Revision,
+                "Plain return did not use the live WaitKey.");
+            GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100");
             await CloseAsync(0);
         }
         catch (Exception failure)

@@ -263,11 +263,12 @@ public partial class NextWorkbench
             {
                 if (choice.Source?.Function != frame.FunctionName || !SafeTravelLabel(choice.Label.Trim())) continue;
                 string label = choice.Label.Trim();
-                bool toolAllowed = markers && choice.Source.File == frame.SourceFile &&
+                bool plain = PlainTravelTool(frame, choice);
+                bool toolAllowed = plain || markers && choice.Source.File == frame.SourceFile &&
                     (label == "地图切换" || choice.Value is "C" or "Y" or "Z" or "X" &&
                         label.StartsWith("[" + choice.Value + "]", StringComparison.Ordinal)) &&
                     ReferenceEquals(UniqueTravelChoice(frame, frame.FunctionName, choice.Label), choice) && Allowed(choice);
-                nodes.Add(new(scope + "custom/" + index, label, markers ? MapAccess.Tool : MapAccess.Unknown,
+                nodes.Add(new(scope + "custom/" + index, label, markers || plain ? MapAccess.Tool : MapAccess.Unknown,
                     toolAllowed ? index : null, toolAllowed ? choice.Value : null));
                 continue;
             }

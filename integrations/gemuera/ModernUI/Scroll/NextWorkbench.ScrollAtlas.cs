@@ -44,7 +44,7 @@ public partial class NextWorkbench
             f is not { Ended:false, Error:null, DecisionId:{ Length: > 0 }, InputType:"IntValue" or "StrValue" }) return false;
         // A script can offer named rows without publishing local coordinates.
         // Their identity comes solely from this wait, never a label or cached route.
-        if (IsTravelPicker(f) && f.Choices.Any(c => TravelRow(f, c) != null)) return true;
+        if (IsTravelPicker(f) && f.Choices.Any(c => TravelRow(f, c) != null || PlainTravelTool(f, c))) return true;
         if (f.Region is not { Status:"observed", Current:{Area:not null, Room:not null} } region) return false;
         if (f.FunctionName=="SKIP_MOVE") return region.ProfileId=="n01-tw-a-4910" && region.Movement is { Progress:"in-progress", Destination:not null } &&
             f.Choices.Length==2 && f.Choices.All(c=>UniqueTravelChoice(f,"SKIP_MOVE",c.Label)!=null);
@@ -52,6 +52,22 @@ public partial class NextWorkbench
         // navigator, outing and region menus also have real, non-tile choices.
         return (f.FunctionName is "COM400" or "COM604" or "OTHERREGIONS") &&
             f.Choices.Any(c=>c.Source?.Function==f.FunctionName || MapOutput(c.Source?.Function));
+    }
+
+    // A plain PRINTBUTTON is a script command, never evidence of a place.
+    // Keep malformed numbered rows and graphical controls outside this path.
+    private static bool PlainTravelTool(NativeFrame frame, NativeChoice choice)
+    {
+        if (frame.FunctionName is not ("OTHERREGIONS" or "COM604") || frame.InputType != "IntValue" ||
+            frame.ButtonSurface != null || frame.Primitive != null ||
+            choice.Source is not { Line: > 0, File.Length: > 0 } source ||
+            source.Function != frame.FunctionName || source.File != frame.SourceFile ||
+            !long.TryParse(choice.Value, out _) || !choice.Value.All(char.IsAsciiDigit)) return false;
+        string label = choice.Label.Trim();
+        return SafeTravelLabel(label) && label.Any(char.IsLetter) && label.IndexOfAny(['[', ']']) < 0 &&
+            frame.Choices.Count(c => c.Label.Trim() == label) == 1 &&
+            frame.DecisionId is { } id && NativeDecision.Allows(frame, id, choice.Value) &&
+            ScrollOptionAllowed(frame, choice);
     }
 
     private static string? TravelRow(NativeFrame frame, NativeChoice choice)
