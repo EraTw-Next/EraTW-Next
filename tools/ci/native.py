@@ -140,7 +140,7 @@ def required_scroll_markers(appearance_mode: str) -> list[str]:
         'ERATW_COMPACT_HISTORY:PASS fits=true escape=true return=true sameVM=true',
         'ERATW_CONTROLLER_RETURN:PASS history=true appearance=true sameVM=true',
         'ERATW_HISTORY_LATEST:PASS recent=true previous=true stable=true sameVM=true',
-        'ERATW_INPUT_DRAFT:PASS freshPromptEmpty=true sameWaitDraft=true',
+        'ERATW_INPUT_DRAFT:PASS freshPromptEmpty=true sameWaitDraft=true guardedPress=true',
         'ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true route=modernBoard',
         'ERATW_WORKBENCH_NAV:PASS sameVM=true modern=true readOnly=true focus=true sameDestination=true portrait=true actorComposition=true',
         'ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true sharedExploration=true',

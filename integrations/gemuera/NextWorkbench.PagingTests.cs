@@ -133,6 +133,10 @@ public partial class NextWorkbench
             AssertPendingScroll(menu);
         }
         Verify(0);
+        AssertNative(SameSearchTarget(menu, menu, 16) &&
+            !SameSearchTarget(menu, menu with { ScrollTargets = false }, 16) &&
+            !SameSearchTarget(menu, menu, -1) && !SameSearchTarget(menu, menu, menu.Choices.Length),
+            "A search result survived loss of the live text surface or an invalid source index.");
         var find = items.Single(b => b.Name == "ScrollFindAction");
         OnScreen(heading, find, previous, next);
         find.GrabFocus();

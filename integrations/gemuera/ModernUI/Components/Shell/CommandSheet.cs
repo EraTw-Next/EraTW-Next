@@ -105,36 +105,15 @@ internal sealed partial class CommandSheet : CanvasLayer
             b.SizeFlagsHorizontal = confirm ? Control.SizeFlags.ShrinkEnd : Control.SizeFlags.ExpandFill;
             b.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             UiButtons.Availability(b, item.Disabled == null, item.Hint, item.Disabled ?? "");
-            Vector2? origin = null;
-            bool cancelled = false;
-            b.GuiInput += input =>
-            {
-                if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } down)
-                {
-                    origin = down.Position;
-                    cancelled = down.Canceled || down.DoubleClick;
-                }
-                else if (input is InputEventKey { Pressed: true, Echo: false } or InputEventJoypadButton { Pressed: true })
-                {
-                    origin = null;
-                    cancelled = false;
-                }
-                if (origin is { } start && input is InputEventMouse mouse &&
-                    (mouse.Position.DistanceTo(start) > 8 || !new Rect2(Vector2.Zero, b.Size).HasPoint(mouse.Position) ||
-                     mouse is InputEventMouseButton { Canceled: true } or InputEventMouseButton { ButtonIndex: not MouseButton.Left }))
-                    cancelled = true;
-                if (cancelled && _action == b) _action = null;
-            };
-            b.MouseExited += () => { if (origin.HasValue && _action == b) _action = null; };
-            b.ButtonDown += () => _action = !cancelled && (confirm || ChoiceVisibility.EnsureReadable(_port, b)) ? b : null;
+            UiButtons.GuardPress(b,
+                () => _action = confirm || ChoiceVisibility.EnsureReadable(_port, b) ? b : null,
+                () => { if (_action == b) _action = null; });
             b.Pressed += () =>
             {
                 if (!Visible || b.Disabled || _action != b || !b.IsVisibleInTree()) return;
                 _action = null;
                 if (confirm || ChoiceVisibility.EnsureReadable(_port, b)) item.Execute();
             };
-            b.ButtonUp += () => _action = null;
-            b.FocusExited += () => _action = null;
             if (confirm) _footer.AddChild(b);
             else _rows.AddChild(b);
             _keys.Add(b);

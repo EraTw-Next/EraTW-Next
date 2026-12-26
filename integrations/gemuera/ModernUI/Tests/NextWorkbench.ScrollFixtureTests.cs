@@ -212,6 +212,36 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertPendingScroll(text);
         AssertNative(input.Text == "灯下等候", "Editor Enter bypassed the explicit submit action.");
+        var hit = send.GetGlobalRect().GetCenter();
+        foreach (var mode in new[] { "return", "drag", "double", "edit", "restore" })
+        {
+            ReadingPointer(hit, true, twice: mode == "double");
+            if (mode is "return" or "drag")
+            {
+                foreach (var point in new[] { mode == "return" ? Vector2.Zero : hit + new Vector2(20, 0), hit })
+                {
+                    using var motion = new InputEventMouseMotion {
+                        Position = point, GlobalPosition = point, ButtonMask = MouseButtonMask.Left };
+                    GetViewport().PushInput(motion, true);
+                }
+            }
+            if (mode is "edit" or "restore")
+            {
+                input.Text = "换一行";
+                if (mode == "restore")
+                {
+                    input.EmitSignal(LineEdit.SignalName.TextChanged, input.Text);
+                    input.Text = "灯下等候";
+                }
+            }
+            ReadingPointer(hit, false);
+            await WaitForLayout();
+            AssertPendingScroll(text);
+            AssertNative(input.Text == (mode == "edit" ? "换一行" : "灯下等候") &&
+                NextBridge.Latest?.Receipt == text.Receipt && !send.Disabled,
+                $"Cancelled answer press changed the draft or submitted: {mode}.");
+            input.Text = "灯下等候";
+        }
         send.GrabFocus();
         PushEnter();
         var ended = await WaitFor(f => f.SessionId == text.SessionId && f.RequestId != text.RequestId &&
@@ -221,7 +251,7 @@ public partial class NextWorkbench
         AssertNative(ScrollAnswerButtons(ended).Length == 16 && input.Text.Length == 0 &&
             ended.Receipt is { Outcome: "handled", Value: "灯下等候" } && ended.Receipt.RequestId == text.RequestId,
             "New number prompt kept a stale draft or text was not consumed.");
-        GD.Print("ERATW_INPUT_DRAFT:PASS freshPromptEmpty=true sameWaitDraft=true");
+        GD.Print("ERATW_INPUT_DRAFT:PASS freshPromptEmpty=true sameWaitDraft=true guardedPress=true");
         GD.Print("ERATW_INPUT_CONTEXT:PASS continue=true text=true number=true sameVM=true");
         return ended;
     }

@@ -27,11 +27,14 @@ public partial class NextWorkbench
         if (NextBridge.Latest is not { } live || KeyOf(live) != wait) return null;
         if (wait != original && (!original.SameDecision(wait) ||
             !NativeDecision.Allows(live, original.Decision!, intent.Value))) return null;
-        if (intent.SearchIndex is int index && ((uint)index >= (uint)live.Choices.Length ||
-            live.Choices[index] != intent.Frame.Choices[index] || !TextChoiceAllowed(live, live.Choices[index])))
-            return null;
+        if (intent.SearchIndex is int index && !SameSearchTarget(intent.Frame, live, index)) return null;
         return wait == original ? intent.Frame : live;
     }
+
+    // The display fingerprint does not carry the live graphical-input flag.
+    private static bool SameSearchTarget(NativeFrame shown, NativeFrame live, int index) =>
+        live.ScrollTargets && (uint)index < (uint)shown.Choices.Length && (uint)index < (uint)live.Choices.Length &&
+        live.Choices[index] == shown.Choices[index] && TextChoiceAllowed(live, live.Choices[index]);
 
     private bool DispatchPresented(NativeFrame frame, string value, Func<string, bool> submit) =>
         _commands.TryDispatch(KeyOf(frame), value, submit);

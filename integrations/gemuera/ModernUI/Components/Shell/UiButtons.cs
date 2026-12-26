@@ -32,6 +32,36 @@ internal static class UiButtons
             button.AddThemeColorOverride("font_" + state + "_color", Colors.White);
     }
 
+    // Godot may emit Pressed when a drag returns to its origin. Treat a
+    // cancelled press as final until a new pointer, keyboard or pad down.
+    internal static void GuardPress(Button b, System.Action begin, System.Action cancel)
+    {
+        Vector2? origin = null;
+        bool cancelled = false;
+        b.GuiInput += input =>
+        {
+            if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } down)
+            {
+                origin = down.Position;
+                cancelled = down.Canceled || down.DoubleClick;
+            }
+            else if (input is InputEventKey { Pressed: true, Echo: false } or InputEventJoypadButton { Pressed: true })
+            {
+                origin = null;
+                cancelled = false;
+            }
+            if (origin is { } start && input is InputEventMouse mouse &&
+                (mouse.Position.DistanceTo(start) > 8 || !new Rect2(Vector2.Zero, b.Size).HasPoint(mouse.Position) ||
+                 mouse is InputEventMouseButton { Canceled: true } or InputEventMouseButton { ButtonIndex: not MouseButton.Left }))
+                cancelled = true;
+            if (cancelled) cancel();
+        };
+        b.MouseExited += () => { if (origin.HasValue) { cancelled = true; cancel(); } };
+        b.ButtonDown += () => { if (!cancelled) begin(); };
+        b.ButtonUp += cancel;
+        b.FocusExited += cancel;
+    }
+
     internal static void Compact(Button button)
     {
         button.AddThemeFontSizeOverride("font_size", 14);

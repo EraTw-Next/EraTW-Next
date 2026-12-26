@@ -17,7 +17,8 @@ public partial class NextWorkbench
         private bool _manualAnswerExpanded;
         private (Key Key, NativeFrame Frame, string Query)? _lookupPress;
         private string _original = "", _localWords = "", _storyMode = "", _storyHint = "";
-        private NativeFrame? _armed, _answerPress;
+        private NativeFrame? _armed;
+        private (NativeFrame Frame, string Text)? _answerPress;
         private Control _answerRow = null!;
         private NativeInputAccess? _pressedAccess;
         private bool _answeredPrompt;
@@ -50,19 +51,21 @@ public partial class NextWorkbench
             _answer = At(_answerRow, new LineEdit { Name = "ScrollInput", ClearButtonEnabled = true,
                 MouseForcePassScrollEvents = false }, 104, 0, 744, 42);
             _sendAnswer = KeyButton(_answerRow, "提交", 860, 0, 124, 42, SendAnswer, 19);
-            _sendAnswer.ButtonDown += () => {
+            UiButtons.GuardPress(_sendAnswer, () => {
                 CancelAnswerPress();
                 if (_answer.HasImeText() || !_answerRow.IsVisibleInTree()) return;
-                _answerPress = _frame;
+                _answerPress = (_frame, _answer.Text);
                 _pressedAccess = AnswerAccess(_frame);
-            };
-            _sendAnswer.FocusExited += CancelAnswerPress;
+            }, () => { if (_answerPress.HasValue) CancelAnswerPress(); });
             _answerToggle = KeyButton(this, "查找", 491, 1024, 76, 36,
                 () => SetLookup(!_manualAnswerExpanded));
             _answerToggle.Name = "BetaAnswerToggle";
             _answerToggle.TooltipText = "Ctrl+F 查找名称或编号，回车只定位";
             _answer.FocusExited += () => _lookupPress = null;
-            _answer.TextChanged += _ => _lookupPress = null;
+            _answer.TextChanged += _ => {
+                _lookupPress = null;
+                if (_answerPress.HasValue) CancelAnswerPress();
+            };
             _answerToggle.Hide();
 
             DialogueInput = At(_intent, new LineEdit { Name = "DialogueInput", MaxLength = 220, ClearButtonEnabled = true,
@@ -186,12 +189,13 @@ public partial class NextWorkbench
 
         private void SendAnswer()
         {
-            var frame = _answerPress;
+            var held = _answerPress;
             var access = _pressedAccess;
             CancelAnswerPress();
-            if (frame is null || access is null || AnswerAccess(frame) != access ||
-                !_answer.IsVisibleInTree() || _answer.HasImeText() || AtlasMenu(frame)) return;
-            string value = _answer.Text;
+            if (held is not { } press || press.Text != _answer.Text || access is null ||
+                AnswerAccess(press.Frame) != access || !_answer.IsVisibleInTree() ||
+                _answer.HasImeText() || AtlasMenu(press.Frame)) return;
+            var (frame, value) = press;
             if (!FreeAnswer(frame))
             {
                 LocateQuery(frame, value);
