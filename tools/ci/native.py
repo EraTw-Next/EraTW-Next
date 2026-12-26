@@ -195,6 +195,36 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
         raise RuntimeError('Missing physical hit test on the scaled scroll.')
 
 
+def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
+    """Exercise the live regional map without a renderer, private assets or save data."""
+    verify_modern_entries(project)
+    with tempfile.TemporaryDirectory(prefix="eratw-map-input-") as directory:
+        root = Path(directory)
+        game = root / "original"
+        shutil.copytree(fixture, game)
+        source = game / "ERB" / "MAIN.ERB"
+        choices = [(23, "松林渡口　单程 18 分"), (46, "竹林小径　单程 12 分"),
+                   (58, "雾之湖　单程 25 分"), (61, "寺子屋　单程 30 分"),
+                   (79, "集市　单程 8 分"), (100, "返回")]
+        rows = "".join(f'PRINTBUTTON "[{n}] - {title}", {n}\nPRINTL\n' for n, title in choices)
+        source.write_text("@SYSTEM_TITLE\nCALL OTHERREGIONS\nRETURN\n\n@OTHERREGIONS\n" +
+                          rows + "INPUT\nPRINTFORML 已选择 {RESULT}\nWAIT\nRETURN\n", encoding="utf-8-sig")
+        region = root / "region.json"
+        region.write_text(json.dumps({"Adapter": "tw-a-4910", "Id": "ui-neutral-navigation",
+            "Files": {"ERB/MAIN.ERB": hashlib.sha256(source.read_bytes()).hexdigest()}}), encoding="utf-8")
+        result = subprocess.run([
+            executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
+            "--", "--next-map-input-test", "--next-window-size=1280x720", "--game-root=" + str(game),
+            "--next-region=" + str(region)
+        ], cwd=project, env=dict(os.environ, ERATW_N01_PREFERENCES=str(root)), capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=80)
+    print(result.stdout)
+    print(result.stderr)
+    check_clean_exit(result)
+    if result.stdout.splitlines().count("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23") != 1:
+        raise RuntimeError("Missing live map input checks.")
+
+
 def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> None:
     """Rejected startup is inert; only unscoped launches can reselect a game."""
     verify_modern_entries(project)
@@ -265,6 +295,7 @@ def run(project: Path, *, prepared_host: bool = False) -> None:
         appearance = Path(temporary) / 'preferences' / 'appearance.json'
         results = [execute(executable, project, baseline, 'NEXT_READY', appearance, 'write')]
         exercise_scroll_canvas(executable, project, fixture)
+        exercise_map_input(executable, project, fixture)
         exercise_startup_recovery(executable, project, fixture)
         relative = 'ERB/MAIN.ERB'
         source = edited / relative

@@ -155,6 +155,11 @@ internal sealed partial class MapNavigationOverlay : Control
         }
     }
 
+    internal void ReportRefusal()
+    {
+        _detail.Text = _detail.TooltipText = "未能提交，请核对当前可选地点后再试。";
+    }
+
     internal void Dismiss()
     {
         Hide();

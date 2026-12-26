@@ -7,6 +7,63 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    // Headless real-VM coverage. Force a rejection only at the final proxy
+    // boundary, after hit testing, projection and host checks have passed.
+    private async Task TestMapInputAsync()
+    {
+        try
+        {
+            var frame = await WaitFor(f => f.FunctionName == "OTHERREGIONS" && f.Choices.Length == 6);
+            await WaitForPresentationAsync(frame);
+            await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+            AssertModernTree();
+            AssertNative(MapNavigationOpen && _overlays.Top == UiLayer.Map, "Map did not own the travel wait.");
+            var button = UiControl<Button>(_mapNavigation, "MapDestination_0");
+            AssertNative(button.HasFocus() && button.GetMeta("native_value").AsString() == "23",
+                "Map did not bind the first original choice.");
+            SendShortcut(Key.Enter, true);
+            TapShortcut(Key.F10);
+            await WaitForLayout();
+            AssertNative(_privacy && !button.IsVisibleInTree() && AudioServer.IsBusMute(0), "Map leaked under privacy.");
+            TapShortcut(Key.F10);
+            SendShortcut(Key.Enter, false);
+            await WaitForLayout();
+            AssertPendingScroll(frame);
+            AssertNative(button.HasFocus(), "Privacy lost the map destination.");
+
+            int attempts = 0;
+            var original = _commands;
+            _commands = new HostCommandProxy(() => { ++attempts; return null; });
+            try { PhysicalClick(button); }
+            finally { _commands = original; }
+            await WaitForLayout();
+            AssertPendingScroll(frame);
+            AssertNative(attempts == 1 && MapNavigationOpen && _overlays.Top == UiLayer.Map &&
+                button.IsVisibleInTree() && button.HasFocus(),
+                $"Rejected travel closed or replayed the map: attempts={attempts} top={_overlays.Top}.");
+            TapShortcut(Key.Escape);
+            await WaitForLayout();
+            await TestMountedMapAsync(frame);
+            PhysicalClick(UiControl<Button>(_scroll!, "BetaAllActions"));
+            await WaitForLayout();
+            PhysicalClick(UiControl<Button>(_mapNavigation, "MapDestination_0"));
+            var arrived = await WaitFor(f => f.FunctionName == "OTHERREGIONS" && f.RequestId != frame.RequestId &&
+                f.InputType is "EnterKey" or "AnyKey");
+            await WaitForPresentationAsync(arrived);
+            AssertNative(!MapNavigationOpen && Transcript(arrived).Contains("已选择 23") &&
+                arrived.Receipt is { Outcome: "handled", Value: "23" } receipt &&
+                receipt.RequestId == frame.RequestId && receipt.Revision == frame.Revision,
+                "Travel receipt did not match the chosen destination.");
+            GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23");
+            await CloseAsync(0);
+        }
+        catch (Exception failure)
+        {
+            GD.PushError("ERATW_MAP_LIVE:FAIL " + failure);
+            await CloseAsync(1);
+        }
+    }
+
     // Geometry/ownership probe only. No N01 identity, fake input authority, or command submission.
     // Called in ui_probe after Escape from the real neutral OTHERREGIONS wait.
     private async Task TestMountedMapAsync(NativeFrame cross)

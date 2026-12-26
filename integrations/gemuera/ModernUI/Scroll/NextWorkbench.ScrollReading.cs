@@ -390,7 +390,7 @@ public partial class NextWorkbench
             return LockSubmittedChoice(frame, value, tile, command);
         }
 
-        private bool LockSubmittedChoice(NativeFrame frame, string value, RegionTile? tile, NativeChoice? command)
+        internal bool LockSubmittedChoice(NativeFrame frame, string value, RegionTile? tile, NativeChoice? command)
         {
             _displayWait = null;
             _resumeNotice.Hide();

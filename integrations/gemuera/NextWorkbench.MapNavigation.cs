@@ -157,10 +157,16 @@ public partial class NextWorkbench
         // authority has already moved on, without replaying the click.
         if (CurrentCommandWait() != KeyOf(frame) || !NextBridge.CanSubmitPlayer(frame) ||
             frame.TimeoutMs > 0 && NextBridge.RemainingMs(frame) is not > 0) return;
+        // Keep the map as the input owner through the final WaitKey check.
+        // Closing first loses focus and filters if the mailbox refuses.
+        if (!SceneInputAvailable(frame) || !ScrollSafe(frame)) return;
+        if (!QueuePlayerChoice(frame, choice.Value))
+        {
+            _mapNavigation.ReportRefusal();
+            return;
+        }
         CloseMapNavigation();
-        if (!ScrollReady() || !ReferenceEquals(frame, _shown) || !ReferenceEquals(frame, _boundScroll)) return;
-        // SubmitChoice records the pending travel receipt and uses the host command proxy.
-        scroll.SubmitChoice(frame, choice.Value, tile, AtlasMenu(frame) ? null : choice);
+        scroll.LockSubmittedChoice(frame, choice.Value, tile, AtlasMenu(frame) ? null : choice);
     }
 
     private static MapNavigationData? ProjectMap(NativeFrame frame)

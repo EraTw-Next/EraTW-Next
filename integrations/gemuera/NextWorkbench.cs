@@ -194,6 +194,7 @@ public partial class NextWorkbench : Control
         if (OS.GetCmdlineUserArgs().Contains("--next-modern-entry-test")) _ = CheckModernEntryAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-frontend-test")) _ = TestFrontendAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas-test")) _ = TestFixedCanvasAsync();
+        else if (OS.GetCmdlineUserArgs().Contains("--next-map-input-test")) _ = TestMapInputAsync();
         else if (_test) _ = SelfTestAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-world-fallback-test")) _ = TestW1WorldFallbackAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-movement-test")) _ = TestMovementWorkbenchAsync();
@@ -566,13 +567,13 @@ public partial class NextWorkbench : Control
             $"{_choiceOffset + 1}–{Math.Min(_choiceOffset + ChoicePageSize, count)} / {count}";
     }
 
-    private bool Submit(NativeFrame frame, string value)
-    {
-        if (PresentationOwnsInput || MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory ||
-            Exploring || _presentationFailure is not null || _transitioning || _closing ||
-            frame.Revision == _submittedRevision) return false;
-        return QueuePlayerChoice(frame, value);
-    }
+    private bool SceneInputAvailable(NativeFrame frame) =>
+        !OtherPanelOwnsInput && !MediaPanelOpen && !_checkpointPanel.Visible && !EditingPalette &&
+        !ReadingHistory && !Exploring && _presentationFailure is null && !_transitioning && !_closing &&
+        frame.Revision != _submittedRevision;
+
+    private bool Submit(NativeFrame frame, string value) =>
+        !MapNavigationOpen && SceneInputAvailable(frame) && QueuePlayerChoice(frame, value);
 
     private bool QueuePlayerChoice(NativeFrame frame, string value)
     {
