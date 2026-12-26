@@ -50,6 +50,28 @@ internal static class PresentationChecks
         var inaccessible = new PresentationSettings(Path.Combine(file, "nested.json"));
         inaccessible.Update(inaccessible.Current with { PanelOpacity = 80 });
         Check(inaccessible.SavePending && inaccessible.Current.PanelOpacity == 80, "Write failure reported success");
+        if (OperatingSystem.IsLinux() && Environment.UserName != "root")
+        {
+            // Real EACCES during atomic staging, with a previously valid file.
+            var directory = Path.GetDirectoryName(file)!;
+            var mode = File.GetUnixFileMode(directory);
+            var denied = new PresentationSettings(file);
+            int errors = 0, applied = 0;
+            denied.SaveFailed += _ => ++errors;
+            denied.Changed += _ => ++applied;
+            try
+            {
+                File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                denied.Update(denied.Current with { PanelOpacity = 81 });
+                Check(denied.SavePending && errors == 1 && applied == 1 &&
+                    denied.Current.PanelOpacity == 81 && File.ReadAllText(file) == "{}" &&
+                    !Directory.EnumerateFiles(directory, "*.tmp").Any(), "Read-only profile lost pending state");
+            }
+            finally { File.SetUnixFileMode(directory, mode); }
+            denied.Flush();
+            Check(!denied.SavePending && errors == 1 && applied == 1 &&
+                new PresentationSettings(file).Current.PanelOpacity == 81, "Retry lost or reapplied preferences");
+        }
         var gate = new SceneMediaEpoch();
         var a = new MediaBoundary(Guid.NewGuid(), 1, 10, 0, 0, "ANIMATION.ERB", "PRINT_IMAGE_ANIMATION", true);
         Check(gate.Observe(a, "x.gif") && gate.Epoch == 0, "first request");

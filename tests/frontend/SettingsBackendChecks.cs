@@ -38,6 +38,8 @@ internal static class SettingsBackendChecks
         bindings.Choice(0, "Theme", "Protected", "Test", "", () => fps, n => fps = n, [30, 60], 60,
             confirmChange: () => "needs confirmation");
         Check(!bridge.Select(bridge.Items.Last(), 0) && fps == 60, "Direct selection bypassed confirmation");
+        Check(!bridge.Change(items[0] with { }, 1) && !bridge.Select(items[0] with { }, 1) && fps == 60,
+            "A copied setting bypassed the registered control identity");
         Check(bridge.Change(items[0], 1) && fps == 120 && rows == 200, "Engine step leaked across bindings");
         Check(bridge.Change(items[1], -1) && rows == 100 && items[1].Timing == BackendTiming.Restart,
             "Missing restart preference");

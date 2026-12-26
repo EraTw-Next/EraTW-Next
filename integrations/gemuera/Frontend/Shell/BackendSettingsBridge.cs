@@ -128,7 +128,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
 
     public bool Change(BackendSetting item, int step)
     {
-        if (!_items.Contains(item) || !item.Editable || step == 0 && item.ConfirmChange?.Invoke() != null) return false;
+        if (!_items.Exists(entry => ReferenceEquals(entry, item)) || !item.Editable || step == 0 && item.ConfirmChange?.Invoke() != null) return false;
         try { item.Write!(Math.Sign(step)); return true; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
