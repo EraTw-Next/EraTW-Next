@@ -16,6 +16,15 @@ public partial class FrontendProbe : Control
         try
         {
             var root = OS.GetCmdlineUserArgs().Single(a => a.StartsWith("--media-root="))["--media-root=".Length..];
+            if (DisplayServer.GetName() != "headless")
+            {
+                await ProbeWindowModes();
+                if (OS.GetCmdlineUserArgs().Contains("--shortcut-only"))
+                {
+                    GetTree().Quit();
+                    return;
+                }
+            }
             if (OS.GetCmdlineUserArgs().Contains("--reading-only"))
             {
                 await ProbeReading();
@@ -26,6 +35,8 @@ public partial class FrontendProbe : Control
                 await ProbeSlowBoot(root);
             await ProbePlayback(root);
             await ProbeWindow(root);
+            await ProbeArtWindow();
+            await ProbePrivacy();
             await ProbeReading();
             await ProbeShell(root);
             await ProbeShellAudio(root);

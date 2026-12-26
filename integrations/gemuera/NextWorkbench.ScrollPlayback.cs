@@ -283,6 +283,13 @@ public partial class NextWorkbench
                 }
             }
             TickNotice(dt);
+            if (_owner._shortcuts.Covered || _owner.Accelerating)
+            {
+                PauseDisplay();
+                if (!_owner._shortcuts.Covered && _reading.Visible && _question == null &&
+                    !_intent.Visible && !_veil.Visible && !_notice.Visible) RevealPassage();
+                return;
+            }
             TickDisplayWait();
             if (BetaAutoPaused) return;
             if (Passage.VisibleCharacters >= 0)

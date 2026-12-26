@@ -431,7 +431,7 @@ public partial class NextWorkbench
             });
             _artKey.Visible = art is not null;
             _audioKey = KeyButton(this, "静音", 1642, 750, 67, 36, () => {
-                if (ReadGameMute() is not { } muted || !_owner.TrySetGameMute(!muted)) return;
+                if (_owner.ReadGameMute() is not { } muted || !_owner.TrySetGameMute(!muted)) return;
                 SyncMuteKey();
             });
             _notice = CreateChrome(this, 570, 150, 780, 240, out var rim);
@@ -1635,7 +1635,7 @@ public partial class NextWorkbench
 
         private void SyncMuteKey()
         {
-            bool? muted = ReadGameMute();
+            bool? muted = _owner.ReadGameMute();
             _audioKey.Disabled = _muteMaster.Disabled = muted is null;
             _audioKey.Text = muted switch { true => "静音开", false => "静音关", null => "无声道" };
             _audioKey.AccessibilityName = muted switch { true => "开声", false => "静音", null => "无主声道" };

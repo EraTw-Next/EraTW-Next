@@ -8,6 +8,9 @@ namespace EraTW.Next.GEmuera;
 internal sealed record PresentationPreferences
 {
     public WindowMediaLayout MediaLayout { get; init; } = WindowMediaLayout.Default;
+    public WindowMediaLayout ArtLayout { get; init; } = new(.14f, .16f, 1, 1, DockEdge.None);
+    public int PrivacyKey { get; init; } = 10;
+    public bool PrivacyCurtain { get; init; }
     public bool ClipMuted { get; init; }
     public string? BootVideo { get; init; }
     public bool ShowBootHint { get; init; } = true;
@@ -16,6 +19,8 @@ internal sealed record PresentationPreferences
     internal PresentationPreferences Normalized() => this with
     {
         MediaLayout = MediaLayout.Normalized(),
+        ArtLayout = ArtLayout.Normalized(),
+        PrivacyKey = PrivacyKey is >= 6 and <= 10 or 12 ? PrivacyKey : 10,
         MediaVolume = float.IsFinite(MediaVolume) ? Math.Clamp(MediaVolume, 0, 1) : .7f
     };
 }

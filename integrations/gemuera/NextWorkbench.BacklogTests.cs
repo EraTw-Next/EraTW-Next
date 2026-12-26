@@ -79,6 +79,10 @@ public partial class NextWorkbench
                 foreach (char c in "FRONTEND_MARKER") Press((Key)c, code: c);
                 await Wait(() => _backlog.Count == 3 && _backlog.Result.Text.Contains("FRONTEND_MARKER first"),
                     "Expected three matching lines including a duplicate.");
+                Press(Key.F10);
+                AssertNative(_privacy && _backlog.Query.HasFocus() && AudioServer.IsBusMute(0), "Search intercepted privacy");
+                Press(Key.F10);
+                CheckDraft();
                 Press(Key.Enter);
                 AssertNative(_backlog.Result.Text == "FRONTEND_MARKER second" && copied.Count == 0,
                     "Enter should advance only the selected match.");

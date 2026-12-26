@@ -94,7 +94,7 @@ public partial class NextWorkbench
 
         private AudioStreamPlayer? _agentMusic, _pausedStageMusic;
         private NativeFrame? _agentMusicWait;
-        private float AgentGain() => _owner._stageMuted || ReadGameMute() != false || AudioServer.GetOutputDevice() == "Dummy"
+        private float AgentGain() => _owner._stageMuted || _owner.ReadGameMute() != false || AudioServer.GetOutputDevice() == "Dummy"
             ? 0 : _owner._stageMix.Gain(StageTrack.Music);
 
         private void TickAgentMusic(NativeFrame? shown, NativeFrame? live)

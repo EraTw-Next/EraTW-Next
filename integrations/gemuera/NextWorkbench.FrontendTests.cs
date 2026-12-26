@@ -74,6 +74,7 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(reading);
             await TestReadingAsync(reading);
             await TestBacklogAsync();
+            await TestShortcutsAsync(reading);
             AssertNative(await RestartAsync(), "Restart did not complete.");
             var back = await WaitFor(f => f.SessionId != title.SessionId && f.RequestId >= 0 &&
                 Transcript(f).Contains("FRONTEND_TITLE"));

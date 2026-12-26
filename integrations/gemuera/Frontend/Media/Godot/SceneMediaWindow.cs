@@ -19,6 +19,7 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
 
     public long Epoch { get; private set; } = -1;
     public bool IsPlaying { get; private set; }
+    public bool NeedsSpace => _enabled && (IsPlaying || IsProcessing());
     public event Action<WindowMediaLayout>? LayoutChanged;
     public event Action<bool>? MuteChanged;
     public event Action<string>? PlaybackFailed;
@@ -180,6 +181,7 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
 
     public void SetSafeArea(Rect2 area)
     {
+        if (_safe == area) return;
         _safe = area;
         Reflow();
     }
@@ -200,16 +202,9 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
         if (_fits)
         {
             float width = Math.Min(380 * _layout.Scale, area.Size.X);
-            Size = new Vector2(width, Math.Min(width * .5625f + 40, area.Size.Y));
-            var offset = new Vector2(_layout.X, _layout.Y);
-            switch (_layout.Dock)
-            {
-                case DockEdge.Left: offset.X = 0; break;
-                case DockEdge.Right: offset.X = 1; break;
-                case DockEdge.Top: offset.Y = 0; break;
-                case DockEdge.Bottom: offset.Y = 1; break;
-            }
-            Position = area.Position + (area.Size - Size) * offset;
+            var rect = FloatingGeometry.Place(area, new Vector2(width, width * .5625f + 40), _layout);
+            Size = rect.Size;
+            Position = rect.Position;
             _surface.Size = Size - new Vector2(10, 41);
             _surface.Modulate = new Color(1, 1, 1, _layout.Opacity);
             _opacity.Position = new Vector2(width - 184, 4);
@@ -248,17 +243,7 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
         }
         else if (input is InputEventMouseMotion motion && _grab is { } anchor)
         {
-            var travel = _area.Size - Size;
-            var p = (Position + motion.Position - anchor - _area.Position).Clamp(Vector2.Zero, travel);
-            const float snap = 16;
-            var dock = p.X <= snap ? DockEdge.Left : travel.X - p.X <= snap ? DockEdge.Right :
-                p.Y <= snap ? DockEdge.Top : travel.Y - p.Y <= snap ? DockEdge.Bottom : DockEdge.None;
-            SetLayout(_layout with
-            {
-                X = travel.X > 0 ? p.X / travel.X : _layout.X,
-                Y = travel.Y > 0 ? p.Y / travel.Y : _layout.Y,
-                Dock = dock
-            });
+            SetLayout(FloatingGeometry.Drag(_area, GetRect(), motion.Position - anchor, _layout));
             AcceptEvent();
         }
     }

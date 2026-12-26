@@ -74,7 +74,8 @@ public partial class NextWorkbench
     }
 
     private Button _gameMute = null!;
-    private bool? _entryGameMute, _beforeAudioPreview, _lastGameMuteWrite;
+    private IPresentationMute _mute = null!;
+    private bool? _beforeAudioPreview, _lastGameMuteWrite;
     private bool _changedAudioPreview;
 
     private void BuildGameAudioControl(HBoxContainer row)
@@ -95,21 +96,11 @@ public partial class NextWorkbench
         row.AddChild(_gameMute);
     }
 
-    private static bool? ReadGameMute()
-    {
-        int bus = AudioServer.GetBusIndex("Master");
-        return bus >= 0 ? AudioServer.IsBusMute(bus) : null;
-    }
+    private bool? ReadGameMute() => _mute.Manual;
 
     private bool TrySetGameMute(bool muted)
     {
-        int bus = AudioServer.GetBusIndex("Master");
-        if (bus < 0) return false;
-        bool before = AudioServer.IsBusMute(bus);
-        if (before == muted) return false;
-        _entryGameMute ??= before;
-        // Never rewrite script volume, stop/replay streams, or touch the VM.
-        AudioServer.SetBusMute(bus, muted);
+        if (!_mute.SetManual(muted)) return false;
         _lastGameMuteWrite = muted;
         return true;
     }
@@ -129,11 +120,5 @@ public partial class NextWorkbench
             TrySetGameMute(before);
         _beforeAudioPreview = null;
         _changedAudioPreview = false;
-    }
-
-    private void RestoreGameAudioOnExit()
-    {
-        if (_entryGameMute is { } before && _lastGameMuteWrite is { } last && ReadGameMute() == last)
-            TrySetGameMute(before);
     }
 }

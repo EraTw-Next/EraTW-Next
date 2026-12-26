@@ -566,6 +566,8 @@ public partial class NextWorkbench
 
         private void RoutePage(InputEvent e, Control surface)
         {
+            if (e is InputEventMouseButton { CtrlPressed: true, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown })
+                return;
             // An upward notch on the reading surface opens the log, not the previous page.
             // Scroll containers in panels own their own input.
             if (e is InputEventMouseButton { ButtonIndex: MouseButton.WheelUp, Pressed: true } up &&

@@ -27,11 +27,13 @@ public partial class NextWorkbench
         var settings = new PresentationSettings(ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json")));
         settings.SaveFailed += error => GD.PushWarning("显示偏好仅应用到本次会话 · " + error);
         _preferences = settings;
+        _mute = new PresentationMute();
         _boot = new BootTitleMediaShell();
         AddChild(_boot);
         _boot.HintChanged += show => _preferences.Update(_preferences.Current with { ShowBootHint = show });
         _boot.Chosen += ChooseTitle;
         _boot.Skipped += () => { if (_native != null) ApplyNativeInputOwner(); };
+        InstallShortcuts();
         BeginClip();
         if (BehindLauncher)
         {

@@ -1,0 +1,82 @@
+#nullable enable
+using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private async Task TestFloatingAsync(NativeFrame dense)
+    {
+        var clip = _mediaWindow!;
+        var art = _artPanel!;
+        var prefs = _preferences.Current;
+        const string sample = "     . .   .\n   /      \\\n   |  夜  |\n    \\____/";
+        AssertNative(_artPopup.Show(101, "F002", 1, sample), "Neutral art page rejected");
+        art.Content.Text = _artPopup.Text;
+        // A printed sprite delegates the entire menu to the native canvas (covered above).
+        // Exercise the same real clip through the window API on this plain-text decision.
+        string path = System.IO.Path.Combine(System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA")!, "NEXT_STATIC.gif");
+        AssertNative(clip.Play(path, clip.Epoch), $"Window refused current epoch {clip.Epoch}");
+        _input.GrabFocus();
+        var timer = Stopwatch.StartNew();
+        while (!clip.IsPlaying && timer.Elapsed.TotalSeconds < 4) await WaitForLayout(1);
+        await WaitForLayout();
+        void CheckWindows()
+        {
+            AssertNative(art.Visible && clip.Visible && !art.GetGlobalRect().Intersects(clip.GetGlobalRect()) &&
+                _input.HasFocus(), $"Floating panels at {Size}: {art.Visible} {art.GetRect()} / {clip.IsPlaying} {clip.Visible} {clip.GetRect()}");
+            foreach (var panel in new Control[] { art, clip })
+            foreach (var control in new Control[] { _input, _send, _pager, _choiceScroll, _sceneToolbar })
+                AssertNative(!control.IsVisibleInTree() || !panel.GetGlobalRect().Intersects(control.GetGlobalRect()),
+                    $"{panel.Name} over {control.Name}: {panel.GetGlobalRect()} / {control.GetGlobalRect()}");
+        }
+        CheckWindows();
+        _preferences.Update(prefs with { PrivacyKey = 8, PrivacyCurtain = true });
+        bool muted = AudioServer.IsBusMute(0);
+        TapShortcut(Key.F10);
+        AssertNative(!_privacy, "Old shortcut remained active");
+        for (int i = 0; i < 10; i++)
+        {
+            TapShortcut(Key.F8);
+            await WaitForLayout(2);
+            AssertNative(_privacy && _shield.Solid && AudioServer.IsBusMute(0) && !art.Visible && !clip.Visible,
+                "Curtain failed to cover host");
+            TapShortcut(Key.Key1);
+            TapShortcut(Key.Enter);
+            TapShortcut(Key.F8);
+            await WaitForLayout(2);
+            CheckWindows();
+            AssertNative(!_privacy && !_shield.Solid && AudioServer.IsBusMute(0) == muted && _input.Text.Length == 0 &&
+                NextBridge.Latest?.SameInput(dense) == true, "Curtain leaked input or retained mute");
+        }
+        _preferences.Update(prefs);
+        // Leave the pressed item without releasing on it. The next key must still own confirmation.
+        var target = _choiceButtons[0];
+        Vector2 at = target.GetGlobalRect().Intersection(_choiceScroll.GetGlobalRect()).GetCenter();
+        void Motion(Vector2 point, MouseButtonMask mask = 0)
+        {
+            using var move = new InputEventMouseMotion { Position = point, GlobalPosition = point, ButtonMask = mask };
+            GetViewport().PushInput(move, true);
+        }
+        Motion(at);
+        var hover = (StyleBoxFlat)target.GetThemeStylebox("hover");
+        var pressed = (StyleBoxFlat)target.GetThemeStylebox("pressed");
+        AssertNative(target.GetDrawMode() == BaseButton.DrawMode.Hover && hover.BorderWidthLeft > 0 &&
+            pressed.BorderWidthLeft > hover.BorderWidthLeft && pressed.BgColor != hover.BgColor,
+            $"Missing hover feedback at {at} mode={target.GetDrawMode()}");
+        using (var down = new InputEventMouseButton { Position = at, GlobalPosition = at, Pressed = true,
+            ButtonIndex = MouseButton.Left, ButtonMask = MouseButtonMask.Left }) GetViewport().PushInput(down, true);
+        AssertNative(target.GetDrawMode() is BaseButton.DrawMode.HoverPressed or BaseButton.DrawMode.Pressed,
+            "Choice did not show its pressed state");
+        Motion(Vector2.Zero, MouseButtonMask.Left);
+        using (var up = new InputEventMouseButton { ButtonIndex = MouseButton.Left }) GetViewport().PushInput(up, true);
+        await WaitForLayout();
+        AssertNative(NextBridge.Latest?.SameInput(dense) == true, "A drag away confirmed the choice");
+        _artPopup.Close(101, "test");
+        art.Content.Text = "";
+        await WaitForLayout();
+        GD.Print("ERATW_FLOATING:PASS dense=30 realGif=true neutralArt=true remap=F8 curtain=10 overlap=0");
+    }
+}

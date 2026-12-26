@@ -475,6 +475,7 @@ public partial class NextWorkbench
     {
         var source = backwards ? _previousChoices : _nextChoices;
         if (!_pager.IsVisibleInTree() || source.Disabled) return;
+        CancelShortcut();
         _choiceOffset += backwards ? -ChoicePageSize : ChoicePageSize;
         // A physical press can outlive a page. Recycled buttons must never
         // dispatch the choice recorded for the same slot on the previous page.
@@ -538,7 +539,7 @@ public partial class NextWorkbench
         bool showKeys = focused is Button button && Array.IndexOf(_choiceButtons, button) >= 0 &&
             IsTallFocusedChoice(button);
         const string title = "当前行动";
-        var text = showKeys ? title + " · Page Up / Page Down 阅读长选项" : title;
+        var text = title + ShortcutHint + (showKeys ? " · Page Up / Page Down 阅读长选项" : "");
         if (_actionHeading.Text != text) _actionHeading.Text = text;
     }
 

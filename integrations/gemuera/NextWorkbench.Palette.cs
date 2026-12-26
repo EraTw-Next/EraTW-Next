@@ -233,6 +233,21 @@ public partial class NextWorkbench
     {
         var p = CurrentPalette;
         SetThemeRoles(_readingTheme, p);
+        // Keep the caption stable while hover, press and focus remain distinct without color alone.
+        var hover = Surface(p.Hover, 10, 5);
+        hover.BorderWidthLeft = 4;
+        hover.BorderColor = FocusAccent(p);
+        var down = Surface(p.Pressed, 10, 5);
+        down.BorderWidthLeft = 8;
+        down.BorderWidthBottom = 2;
+        down.BorderColor = FocusAccent(p);
+        foreach (var choice in _choiceButtons)
+        {
+            choice.MouseDefaultCursorShape = CursorShape.PointingHand;
+            choice.AddThemeStyleboxOverride("hover", hover);
+            choice.AddThemeStyleboxOverride("pressed", down);
+            choice.AddThemeStyleboxOverride("hover_pressed", down);
+        }
         var storyFocus = Surface(Colors.Transparent);
         storyFocus.BorderColor = FocusAccent(p);
         storyFocus.SetBorderWidthAll(3);
@@ -348,7 +363,7 @@ public partial class NextWorkbench
 
     public override void _Input(InputEvent @event)
     {
-        if (ToggleScenePrivacy(@event) || BootOwnsInput) return;
+        if (BootOwnsInput || _shortcuts.Covered) return;
         // The gesture belongs to the opener, not to the viewport it brings into focus.
         // Consume both halves before giving the native surface ownership of the next key.
         if (@event is InputEventKey { Keycode: Key.Enter or Key.KpEnter } activation)

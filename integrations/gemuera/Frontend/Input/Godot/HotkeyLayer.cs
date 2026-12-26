@@ -1,0 +1,168 @@
+#nullable enable
+using System;
+using Godot;
+
+namespace EraTW.Next.GEmuera;
+
+/// <summary>Translate Godot gestures before GUI dispatch. A confirmed action still
+/// belongs to the original button and its press/release validity checks.</summary>
+internal sealed partial class HotkeyLayer : Node
+{
+    private IHotkeyFocusRouter _router = null!;
+    private IPresentationSettings _settings = null!;
+    private Func<Control?, InputEvent, HotkeyFocus> _context = null!;
+    private Func<Control?, int> _index = null!;
+    private (Key Key, BaseButton Button)? _accept;
+    private Window.ModeEnum _restore = Window.ModeEnum.Windowed;
+    public event Action? Privacy;
+    public event Action? Preview;
+    public event Action? CancelPreview;
+    public event Action? HoldStarted;
+    public event Action? FullscreenChanged;
+    private bool _covered;
+    private event Action<bool>? CoverChanged;
+
+    public bool Covered
+    {
+        get => _covered;
+        set { _covered = value; CoverChanged?.Invoke(value); }
+    }
+
+    public override void _EnterTree() => GetTree().NodeAdded += OnAdded;
+    public override void _ExitTree() => GetTree().NodeAdded -= OnAdded;
+
+    private void OnAdded(Node node)
+    {
+        if (node is not Window child || !GetParent().IsAncestorOf(child)) return;
+        // A Window has a separate viewport and never bubbles its keys to the main one.
+        Callable.From(() =>
+        {
+            if (!IsInstanceValid(this) || !IsInsideTree() || !IsInstanceValid(child) ||
+                !GetParent().IsAncestorOf(child) || child.HasNode("PresentationGuard")) return;
+            child.AddChild(new WindowGuard { Name = "PresentationGuard", Layer = 120, Origin = this });
+        }).CallDeferred();
+    }
+
+    private sealed partial class WindowGuard : CanvasLayer
+    {
+        internal HotkeyLayer Origin = null!;
+        private readonly ColorRect _cover = new() { Color = new Color("152331"), MouseForcePassScrollEvents = false };
+
+        public override void _EnterTree()
+        {
+            Origin.CoverChanged += Cover;
+            Cover(Origin.Covered);
+        }
+
+        public override void _Ready()
+        {
+            AddChild(_cover);
+            _cover.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        }
+
+        private void Cover(bool active) => _cover.Visible = active;
+        public override void _ExitTree() => Origin.CoverChanged -= Cover;
+
+        public override void _Input(InputEvent input)
+        {
+            if (IsInstanceValid(Origin) && Origin.IsInsideTree() && Origin.Handle(input, true))
+                GetViewport().SetInputAsHandled();
+        }
+    }
+
+    public void Bind(IHotkeyFocusRouter router, IPresentationSettings settings,
+        Func<Control?, InputEvent, HotkeyFocus> context, Func<Control?, int> index)
+    {
+        _router = router;
+        _settings = settings;
+        _context = context;
+        _index = index;
+        Name = "PresentationShortcuts";
+    }
+
+    public override void _Notification(int what)
+    {
+        if (what == NotificationApplicationFocusOut && _router != null)
+        {
+            _router.Reset(true);
+            _accept = null;
+            CancelPreview?.Invoke();
+        }
+    }
+
+    public override void _Input(InputEvent input)
+    {
+        if (Handle(input)) GetViewport().SetInputAsHandled();
+    }
+
+    private bool Handle(InputEvent input, bool dialog = false)
+    {
+        if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
+            CancelPreview?.Invoke();
+        var key = input as InputEventKey;
+        var mouse = input as InputEventMouseButton;
+        if (key == null && mouse == null) return Covered;
+        var mods = (InputEventWithModifiers)input;
+        bool modified = mods.ShiftPressed || mods.MetaPressed || mods.CtrlPressed && key?.Keycode != Key.Ctrl;
+        bool pressed = key?.Pressed ?? mouse!.Pressed;
+        var code = key?.Keycode ?? Key.None;
+        bool privacy = code == (Key)((long)Key.F1 + _settings.Current.PrivacyKey - 1);
+        if (Covered && !privacy && pressed) return true;
+        if (dialog && !privacy && code is not (Key.F11 or Key.Enter or Key.KpEnter))
+            return Covered;
+
+        Hotkey? hotkey = privacy ? Hotkey.Privacy : code switch
+        {
+            >= Key.Key0 and <= Key.Key9 => Hotkey.D0 + (int)(code - Key.Key0),
+            >= Key.Kp0 and <= Key.Kp9 => Hotkey.D0 + (int)(code - Key.Kp0),
+            Key.Up => Hotkey.Up, Key.Down => Hotkey.Down,
+            Key.Left => Hotkey.Left, Key.Right => Hotkey.Right,
+            Key.Backspace => Hotkey.Backspace, Key.Escape => Hotkey.Escape,
+            Key.Enter => Hotkey.Enter, Key.KpEnter => Hotkey.KpEnter,
+            Key.Ctrl => Hotkey.Ctrl, Key.F11 => Hotkey.F11,
+            _ when mouse?.ButtonIndex == MouseButton.Right => Hotkey.RightMouse,
+            _ when mods.CtrlPressed && pressed => Hotkey.Chord,
+            _ => null
+        };
+        if (hotkey == null) return Covered;
+        var owner = GetViewport().GuiGetFocusOwner();
+        var focus = Covered ? HotkeyFocus.Curtain : dialog ? HotkeyFocus.Overlay : _context(owner, input);
+        var action = _router.Route(hotkey.Value, focus, (long)Time.GetTicksMsec(), pressed,
+            key?.Echo == true, mods.AltPressed, modified, _index(owner));
+        if (!pressed && _accept is { } accept && code == accept.Key)
+        {
+            _accept = null;
+            return owner != accept.Button || focus != HotkeyFocus.Choices;
+        }
+        if (pressed && !modified && !mods.AltPressed && focus == HotkeyFocus.Reading &&
+            hotkey is Hotkey.Ctrl or Hotkey.RightMouse) HoldStarted?.Invoke();
+        switch (action)
+        {
+            case HotkeyAction.Privacy:
+                _accept = null;
+                Privacy?.Invoke();
+                return true;
+            case HotkeyAction.Fullscreen:
+                var window = GetWindow();
+                if (window.Mode is Window.ModeEnum.Fullscreen or Window.ModeEnum.ExclusiveFullscreen)
+                    window.Mode = _restore;
+                else
+                {
+                    _restore = window.Mode;
+                    window.Mode = Window.ModeEnum.Fullscreen;
+                }
+                FullscreenChanged?.Invoke();
+                return true;
+            case HotkeyAction.Preview:
+                Preview?.Invoke();
+                return true;
+            case HotkeyAction.Confirm:
+                if (owner is not BaseButton { Disabled: false } button || _index(owner) != _router.PreviewIndex)
+                    return true;
+                _accept = (code, button);
+                return false;
+            default:
+                return action == HotkeyAction.Consume;
+        }
+    }
+}

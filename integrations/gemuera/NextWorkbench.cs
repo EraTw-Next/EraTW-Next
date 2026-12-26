@@ -182,6 +182,7 @@ public partial class NextWorkbench : Control
         BuildSceneMedia();
         BuildPrimitiveInput();
         MoveChild(_boot, -1);
+        MoveChild(_shortcuts, -1);
         if (!await LoadingStep("正在连接原生宿主")) return;
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
@@ -231,55 +232,11 @@ public partial class NextWorkbench : Control
             _ = TestColdRestoreWorkbenchAsync(reloadArg["--next-w1-reload-test=".Length..]);
     }
 
-    private readonly CharacterArtPopup _artPopup = new();
-    private PanelContainer? _artPanel;
-    private Label? _artLabel;
-    private F002CharacterArtAdapter.Frame? _renderedArt;
-    private Button? _dismissArt;
-    private Action? _dismissPage;
-
-    private void BuildCharacterArt()
-    {
-        _artPanel = new PanelContainer { Name = "CharacterArtPopup", Visible = false,
-            AnchorLeft = .12f, AnchorRight = .88f, AnchorTop = .07f, AnchorBottom = .72f, ZIndex = 30 };
-        AddChild(_artPanel);
-        var column = new VBoxContainer(); _artPanel.AddChild(column);
-        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        column.AddChild(scroll);
-        _artLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Off, AccessibilityName = "等宽字符画" };
-        _artLabel.AddThemeFontOverride("font", new SystemFont {
-            FontNames = ["Sarasa Mono SC", "Noto Sans Mono CJK SC", "MS Gothic", "Consolas", "monospace"] });
-        scroll.AddChild(_artLabel);
-        _dismissArt = new Button { Text = "关闭字符画", AccessibilityName = "关闭字符画，不推进剧情" };
-        column.AddChild(_dismissArt);
-    }
-
-    private void RenderCharacterArt()
-    {
-        if (_artPanel is null) return;
-        var current = F002CharacterArtAdapter.Visible;
-        if (!ReferenceEquals(current, _renderedArt))
-        {
-            if (_dismissPage is not null) _dismissArt!.Pressed -= _dismissPage;
-            _dismissPage = null;
-            _artPopup.Close(_artPopup.Generation, "event");
-            _artLabel!.Text = "";
-            if (current != null && _artPopup.Show(current.Source.Generation, "F002", current.Page, current.Text))
-            {
-                _artLabel.Text = _artPopup.Text;
-                _dismissPage = () => F002CharacterArtAdapter.Skip(current);
-                _dismissArt!.Pressed += _dismissPage;
-            }
-            _renderedArt = current;
-        }
-        _artPanel.Visible = !_privacy && _artPopup.IsVisible && !_legacy && !_transitioning && !_closing && !_historyWindow.Visible;
-    }
-
     public override void _ExitTree()
     {
-        _artPopup.Dispose();
+        ReleaseFloatingWindows();
         if (MediaEnabled) DisposeMedia();
-        RestoreGameAudioOnExit();
+        _mute?.Dispose();
         _reviewCancel?.Cancel();
         _control?.Dispose(); _control = null;
         _reader?.Dispose();
@@ -369,7 +326,7 @@ public partial class NextWorkbench : Control
 
     private void ApplyNativeInputOwner()
     {
-        bool allowed = NativeSurfaceActive && !BootOwnsInput && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
+        bool allowed = NativeSurfaceActive && !BootOwnsInput && !_privacy && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
         _native.InputSuspended = !allowed;
         _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
         _viewport.GuiDisableInput = !allowed;
@@ -430,7 +387,8 @@ public partial class NextWorkbench : Control
             }
             if (_presentationFailure is not null) return;
             bool dirty = false;
-            for (int i = 0; i < 32 && _reader!.TryTake(out var entry); i++)
+            bool fast = Accelerating;
+            for (int i = 0; i < (fast ? 96 : 32) && _reader!.TryTake(out var entry); i++)
             {
                 long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 entry = ProjectInputSurface(entry);
@@ -442,7 +400,8 @@ public partial class NextWorkbench : Control
                 _cursor = _reader.Position;
                 if (entry.State is { } applied) TrialInteractionTiming.Mark(applied, TrialInteractionTiming.Stage.JournalApplied);
                 dirty = worked = true;
-                if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 2) break;
+                if (fast && entry.State is { RequestId: >= 0 }) { CancelShortcut(); break; }
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= (fast ? 4 : 2)) break;
             }
             if (dirty)
             {
@@ -483,6 +442,7 @@ public partial class NextWorkbench : Control
             SyncTitle();
             ObserveSceneMedia();
             RenderTimedInputNotice();
+            PlaceFloatingWindows();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
             ObserveW3Frame(elapsed, worked);
@@ -543,6 +503,7 @@ public partial class NextWorkbench : Control
                     _choiceScroll.ScrollVertical = 0;
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
                 }
+                if (!SameVisibleDecision(_shown, frame)) CancelShortcut();
                 _shown = frame;
                 if (loaded)
                 {
@@ -743,7 +704,8 @@ public partial class NextWorkbench : Control
     public override void _UnhandledKeyInput(InputEvent @event)
     {
         if (BootOwnsInput) return;
-        if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Enter or Key.KpEnter } &&
+        if (@event is InputEventKey { Pressed: true, Echo: false, AltPressed: false, CtrlPressed: false,
+            MetaPressed: false, Keycode: Key.Enter or Key.KpEnter } &&
             GetViewport().GuiGetFocusOwner() is not (BaseButton or LineEdit) && TryContinueReading())
             GetViewport().SetInputAsHandled();
     }

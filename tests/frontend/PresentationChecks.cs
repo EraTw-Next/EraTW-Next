@@ -17,6 +17,13 @@ internal static class PresentationChecks
         var saved = new PresentationSettings(file);
         Check(changes == 1 && saved.Current.MediaLayout == new WindowMediaLayout(0, .55f, 2, .35f, DockEdge.Left) &&
             saved.Current.ClipMuted && saved.Current.MediaVolume == .7f, "round trip, clamp and change count");
+        var art = new WindowMediaLayout(.2f, .3f, 1.3f, 1, DockEdge.Bottom);
+        store.Update(saved.Current with { ArtLayout = art, PrivacyKey = 8, PrivacyCurtain = true });
+        var both = new PresentationSettings(file);
+        Check(both.Current is { PrivacyKey: 8, PrivacyCurtain: true } &&
+            both.Current.ArtLayout == art && both.Current.MediaLayout == saved.Current.MediaLayout, "separate windows and remap");
+        both.Update(both.Current with { PrivacyKey = 11 });
+        Check(both.Current.PrivacyKey == 10, "reserved fullscreen key");
         File.WriteAllText(file, "broken");
         Check(new PresentationSettings(file).Current == new PresentationPreferences(), "broken preference fallback");
         var gate = new SceneMediaEpoch();

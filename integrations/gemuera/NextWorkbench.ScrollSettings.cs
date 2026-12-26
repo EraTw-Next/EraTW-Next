@@ -173,7 +173,7 @@ public partial class NextWorkbench
             var quieter = KeyButton(page, "音量 －", 284, 78, 153, 46, () => Adjust(-5));
             var louder = KeyButton(page, "音量 ＋", 452, 78, 153, 46, () => Adjust(5));
             _muteMaster = KeyButton(page, "静音", 620, 78, 221, 46, () => {
-                if (ReadGameMute() is not bool previous || !_owner.TrySetGameMute(!previous)) return;
+                if (_owner.ReadGameMute() is not bool previous || !_owner.TrySetGameMute(!previous)) return;
                 _rememberedMute = !previous;
                 ApplyScrollPreferences(_themeIndex);
             });

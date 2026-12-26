@@ -16,6 +16,7 @@ public partial class NextWorkbench
         string root = System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") ??
             ProjectSettings.GlobalizePath("user://media/snake");
         var window = _mediaWindow = new SceneMediaWindow { ZIndex = 29 };
+        window.SetSafeArea(default);
         AddChild(window);
         window.PlaybackFailed += error => GD.PushWarning("场景媒体不可用 · " + error);
         _sceneMedia = new SceneMediaSession(window, SnakeMediaCatalog.Load(root), _preferences);
@@ -25,8 +26,7 @@ public partial class NextWorkbench
     private void ObserveSceneMedia()
     {
         if (_sceneMedia == null) return;
-        _sceneMedia.SetVisible(!_privacy && !ReadingHistory && !EditingPalette && !_checkpointPanel.Visible &&
-            !MediaPanelOpen && !Exploring);
+        _sceneMedia.SetVisible(FloatingAllowed);
         var frame = NextBridge.Latest;
         if (_transitioning || _closing || _presentationFailure != null || frame is null or { Ended: true }
             or { Error: not null } or { AtBuiltInTitle: true } or { AtScriptedTitle: true } ||
@@ -42,19 +42,5 @@ public partial class NextWorkbench
         _sceneObservation = (frame.SessionId, frame.Revision);
         _sceneMedia.Observe(new MediaBoundary(frame.SessionId, frame.Revision, frame.RequestId, frame.LoadEpoch,
             frame.ContentEpoch, frame.SourceFile, frame.FunctionName, frame.TimeoutMs > 0), frame.SceneMediaKeys);
-    }
-
-    private bool ToggleScenePrivacy(InputEvent input)
-    {
-        if (input is not InputEventKey { Keycode: Key.F10 } key) return false;
-        if (key.Pressed && !key.Echo)
-        {
-            _privacy = !_privacy;
-            _boot.SetPrivacy(_privacy);
-            ObserveSceneMedia();
-            RenderCharacterArt();
-        }
-        GetViewport().SetInputAsHandled();
-        return true;
     }
 }

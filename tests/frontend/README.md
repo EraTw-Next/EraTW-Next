@@ -26,6 +26,13 @@ python -B -X utf8 tests/frontend/host_probe.py $hostProject $clips
 
 `ERATW_READING:PASS` 检查相同文字的不同记录、上滚后追加 100 行、旧行淘汰、重挂阅读栏与胶囊点击。`ERATW_TYPE:PASS` 和 `ERATW_BACKLOG:PASS` 由真实宿主送入 500 行中日文及重复命中，校验排版、文字对比度、输入草稿与等待点。自动化复制只写入内存接收器。`ERATW_AUDIO_RETIRE:PASS` 检查最后一块 PCM 的所有权以及混音结束后的释放。
 
+## 键鼠与隐私
+
+- 阅读区按住 Ctrl 或正文右键 180 毫秒可加快已交付的文字显示。松开、离开应用或遇到新的输入请求即停止。复制、缩放、编辑框、原生图形输入和弹窗保留自己的操作。
+- 普通行动列表支持数字、退格、方向键预览，Esc 清空，Enter 确认。1、10、11 分别匹配完整的原始选项值。原生画布上的选项沿用原控件。F11 或 Alt+Enter 切换全屏。
+- F10 临时隐藏画面与浮窗并静音，再次按键恢复。可在 next-frontend.json 设置 PrivacyKey 为 6–10 或 12，对应功能键，PrivacyCurtain 设为 true 时整窗盖上纯色幕并拦截输入。只控制本游戏的显示和声音。两扇浮窗可分别拖动和停靠，空间不足时优先保留交互区。
+- 宿主探针分别检查 20 个真实 WAIT、含图片的原生菜单、纯文本 30 项跨页选择和重绑 F8 后的纯色幕。纯文本列表不输出图片，测试通过窗口 API 在当前代次播放真实 GIF，并向 CharacterArtPopup 发送中性字符画。图形模式下另检查子窗口遮罩像素与 12 次全屏切换。
+
 ## 本地素材
 
 把自备片头放在 `user://media/bad_apple.mp4` 或宿主的 `res://assets/boot/bad_apple.mp4`，也可使用 WebM、GIF、WebP、APNG。独立启动器可能为每次启动分配临时 user://，这时推荐把 `ERATW_BOOT_MEDIA` 设为本地绝对文件名，或在偏好目录的 `next-frontend.json` 填 `BootVideo`。H 切换加载提示，Esc 跳过。默认背景由程序绘制，未附带视频。

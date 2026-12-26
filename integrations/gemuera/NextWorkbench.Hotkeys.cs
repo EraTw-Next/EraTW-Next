@@ -1,0 +1,128 @@
+#nullable enable
+using System;
+using System.Linq;
+using Godot;
+using EraTW.Next.GEmuera;
+
+public partial class NextWorkbench
+{
+    private readonly IHotkeyFocusRouter _hotkeys = new HotkeyFocusRouter();
+    private HotkeyLayer _shortcuts = null!;
+    private PrivacyShield _shield = null!;
+    private NativeFrame? _choiceBinding;
+
+    private void InstallShortcuts()
+    {
+        _shield = new PrivacyShield();
+        AddChild(_shield);
+        _shield.Bind(this, item => item is NextPortraitStage);
+        _shortcuts = new HotkeyLayer();
+        _shortcuts.Bind(_hotkeys, _preferences, ShortcutFocus, ShortcutIndex);
+        _shortcuts.Privacy += TogglePrivacy;
+        _shortcuts.CancelPreview += CancelShortcut;
+        _shortcuts.Preview += PreviewShortcut;
+        _shortcuts.HoldStarted += () => _scroll?.PauseForGesture();
+        AddChild(_shortcuts);
+    }
+
+    private void TogglePrivacy()
+    {
+        _privacy = !_privacy;
+        CancelShortcut();
+        _mute.SetPrivacy(_privacy);
+        _shortcuts.Covered = _privacy && _preferences.Current.PrivacyCurtain;
+        _shield.Apply(_privacy, _shortcuts.Covered);
+        _boot.SetPrivacy(_privacy);
+        if (_nativeMain == null) return;
+        ObserveSceneMedia();
+        RenderCharacterArt();
+        ApplyNativeInputOwner();
+        PlaceFloatingWindows();
+    }
+
+    private bool ShortcutBlocked => _nativeMain == null || _closing || _transitioning || BootOwnsInput ||
+        ReadingHistory || EditingPalette || MediaPanelOpen || _readingDialog.Visible || _checkpointPanel.Visible ||
+        _playerInfo.Dialog.Visible || _targetInfo.Dialog.Visible || NativeSurfaceActive || Exploring ||
+        _presentationFailure != null;
+
+    private bool Accelerating => _hotkeys.IsAccelerating((long)Time.GetTicksMsec()) && !ShortcutBlocked &&
+        GetViewport().GuiGetFocusOwner() is not (LineEdit or TextEdit);
+
+    private int ShortcutIndex(Control? owner)
+    {
+        if (owner is not Button button) return -1;
+        if (_scroll is { Visible: true }) return _scroll.AnswerIndex(button);
+        int slot = Array.IndexOf(_choiceButtons, button);
+        return slot < 0 ? -1 : _choiceOffset + slot;
+    }
+
+    private HotkeyFocus ShortcutFocus(Control? owner, InputEvent input)
+    {
+        if (ShortcutBlocked) return HotkeyFocus.Overlay;
+        if (owner is LineEdit or TextEdit) return HotkeyFocus.Editing;
+        if (input is InputEventMouseButton mouse &&
+            (_mediaWindow is { Visible: true } clip && clip.GetGlobalRect().HasPoint(mouse.Position) ||
+            _artPanel is { Visible: true } art && art.GetGlobalRect().HasPoint(mouse.Position)))
+            return HotkeyFocus.Overlay;
+        if (_scroll is { Visible: true } scroll)
+            return scroll.ShortcutScope(owner, input);
+        if (owner is BaseButton && ShortcutIndex(owner) < 0 && owner != _send)
+            return HotkeyFocus.Overlay;
+        if (_shown is { Choices.Length: > 0 } frame && _choiceScroll.IsVisibleInTree() &&
+            _playerCanSubmit && _submittedRevision != frame.Revision)
+        {
+            if (owner == _send) return HotkeyFocus.Editing;
+            BindShortcuts(frame, _choiceOffset);
+            return HotkeyFocus.Choices;
+        }
+        if (input is InputEventMouseButton press && !_transcript.GetGlobalRect().HasPoint(press.Position))
+            return HotkeyFocus.Overlay;
+        return HotkeyFocus.Reading;
+    }
+
+    private void BindShortcuts(NativeFrame frame, int start)
+    {
+        if (ReferenceEquals(_choiceBinding, frame)) return;
+        _choiceBinding = frame;
+        _hotkeys.BindChoices(frame.Choices.Select(c => c.Value).ToArray(), start);
+    }
+
+    private void CancelShortcut()
+    {
+        _choiceBinding = null;
+        bool active = _hotkeys.PreviewIndex >= 0 || _hotkeys.Digits.Length > 0;
+        _hotkeys.Reset();
+        if (active && _nativeMain != null)
+        {
+            UpdateChoiceReadHint();
+            _scroll?.ClearAnswerHint();
+        }
+    }
+
+    private string ShortcutHint => _hotkeys.Digits.Length == 0 ? "" :
+        $" · {_hotkeys.Digits} " + (_hotkeys.PreviewIndex < 0 ? "待补全" : "↵ 确认");
+
+    private void PreviewShortcut()
+    {
+        int index = _hotkeys.PreviewIndex;
+        if (_scroll is { Visible: true } scroll) { scroll.PreviewAnswer(index); return; }
+        if (index >= 0)
+        {
+            int page = index / ChoicePageSize * ChoicePageSize;
+            if (_choiceOffset != page)
+            {
+                _choiceOffset = page;
+                Array.Clear(_pressedChoices);
+                RenderChoices();
+            }
+            var button = _choiceButtons[index - _choiceOffset];
+            if (button.IsVisibleInTree() && !button.Disabled)
+            {
+                button.GrabFocus();
+                _choiceScroll.EnsureControlVisible(button);
+            }
+        }
+        else _actionHeading.GrabFocus();
+        UpdateChoiceReadHint();
+    }
+}
