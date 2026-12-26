@@ -1175,6 +1175,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
                 k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result', 'print-values') or
+                not unit.author and k in ('foreground', 'reset-foreground') or
                 k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)

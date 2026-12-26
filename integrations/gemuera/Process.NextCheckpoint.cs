@@ -121,10 +121,27 @@ internal sealed partial class Process
 
     private Core.Step NextDispatchKojo(Core.Step step)
     {
+        try { return NextPublishKojo(step); }
+        catch
+        {
+            nextCoreRequest = -1;
+            NextEndSystemSave();
+            throw;
+        }
+    }
+
+    private Core.Step NextPublishKojo(Core.Step step)
+    {
         var owner = NextKojo!;
         if (step.State == 3) throw new Core.CoreException(step.Code);
         long before = console.NextIdentity().RequestId;
         nextCoreRequest = -1;
+        // Only the original post-save notice can suspend a pending mark.
+        if (step.State == 1 && systemSave is { Writer: not null } pending &&
+            (pending.Marked || !NextShopRoot() || !owner.AtSystemWait ||
+             owner.Waiting is not { Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true } notice ||
+             notice.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.Wait or TitleLoadSite.ManageWait))
+            throw new Core.CoreException("CAPABILITY_DENIED");
         if (step.State == 1 && owner.Waiting is { WaitId: PhaseSite.SnapshotWait } snapshot)
         {
             if (!ErbLoader.BinarySelected || !NextBridge.IsOwnerThread || !owner.AtSnapshot || nextTitleLoad != null ||
@@ -268,6 +285,7 @@ internal sealed partial class Process
     private sealed class SystemSave(bool writing)
     {
         internal readonly bool Writing = writing;
+        internal bool Fresh = true;
         internal int Page = 1, Slot = -1;
         internal bool Checking, Confirmed, Marked;
         internal Core.WaitKey? Confirmation;
@@ -307,14 +325,21 @@ internal sealed partial class Process
             return;
         }
         var save = systemSave;
+        save.Fresh = false;
         if (save.Confirmation is { } key)
         {
             save.Confirmation = null;
-            save.Confirmed = key == wait.Key && choice == 0 && NextShopRoot();
+            if (key != wait.Key || !NextShopRoot()) throw new Core.CoreException("CAPABILITY_DENIED");
+            if (choice is not (0 or 1)) { save.Checking = true; return; }
+            save.Confirmed = choice == 0;
             if (!save.Confirmed) save.Slot = -1;
             return;
         }
-        if (choice == 10000 || save.Writer != null || save.Confirmed) { systemSave = null; return; }
+        if (choice == 10000 || save.Confirmed || wait.DefaultValue is not { Kind: 1, Scalar: 999999 })
+        {
+            NextEndSystemSave();
+            return;
+        }
         save.Page = NextSavePage(save.Page, choice);
         save.Slot = choice is >= 0 and <= 1000 && OnSavePage(save.Page, (int)choice) ? (int)choice : -1;
     }
@@ -330,10 +355,11 @@ internal sealed partial class Process
     {
         if (systemSave is not { } save || !(NextShopRoot() || !save.Writing && state.NextBinaryRoot()))
             throw new Core.CoreException("CAPABILITY_DENIED");
+        save.Fresh = false;
         long index = args.IsEmpty ? save.Slot : args[0].Scalar;
         if (index is < 0 or > 1000 || !OnSavePage(save.Page, (int)index)) throw new Core.CoreException("CAPABILITY_DENIED");
         int slot = (int)index;
-        if (name == "system.chkdata" && save.Writer == null && !save.Checking && !save.Confirmed)
+        if (name == "system.chkdata" && save.Writer == null && !save.Checking && !save.Confirmed && save.Confirmation == null)
             return Core.Value.I64((long)NextCheckData(slot, false));
         if (slot != save.Slot) throw new Core.CoreException("CAPABILITY_DENIED");
         if (name == "system.check-save" && save.Writer == null && !save.Checking && !save.Confirmed && save.Confirmation == null)
@@ -359,8 +385,7 @@ internal sealed partial class Process
             }
             var before = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
             if (before.State != save.State || before.State == Sub.EraDataState.OK && before.DataMes != save.Note ||
-                !vEvaluator.SaveTo(slot, note)) throw new Core.CoreException("HOST_FAULT");
-            InvalidateSaveSlotHeaderCache(slot);
+                !NextWriteSlot(slot, note)) throw new Core.CoreException("HOST_FAULT");
             var after = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
             if (!NextShopRoot() || after.State != Sub.EraDataState.OK || after.DataMes != note)
                 throw new Core.CoreException("HOST_FAULT");
@@ -389,6 +414,27 @@ internal sealed partial class Process
         return default;
     }
 
+    private bool NextWriteSlot(int slot, string note)
+    {
+        try { return vEvaluator.SaveTo(slot, note); }
+        finally { InvalidateSaveSlotHeaderCache(slot); }
+    }
+
+    private void NextPersistMenuMark(int slot, VariableToken mark, long value)
+    {
+        long previous = mark.GetIntValue(GlobalStatic.EMediator, [slot]);
+        mark.SetValue(value, [slot]);
+        try
+        {
+            if (!vEvaluator.SaveGlobal()) throw new Core.CoreException("HOST_FAULT");
+        }
+        catch
+        {
+            mark.SetValue(previous, [slot]);
+            throw;
+        }
+    }
+
     private sealed class TitleLoad(long baseline, long redraw, LegacySite site)
     {
         internal readonly long Baseline = baseline, Redraw = redraw;
@@ -413,13 +459,14 @@ internal sealed partial class Process
         bool shop = save || permit.Site.Route.EventKey == TitleLoadSite.Manage;
         if (!NextBridge.IsOwnerThread || !ReferenceEquals(this, GlobalStatic.Process) || nextTitleLoad != null ||
             permit.Operation != 16 || payload.Tag != 0 || !ReferenceEquals(state, originalState) || HasSequenceInput ||
-            (shop ? !NextShopRoot() || vEvaluator.RESULT != (save ? 200 : 300) || NextKojo?.AtManagement(permit.Site, true) != true
+            (shop ? !NextShopRoot() || systemSave is not { Fresh: true } selection || selection.Writing != save ||
+                    vEvaluator.RESULT != (save ? 200 : 300) || NextKojo?.AtManagement(permit.Site, true) != true
                   : !nextTitleSelected || NextKojo is not { InTitleService: true } ||
                     permit.Site != TitleLoadSite.Pin || !state.NextBinaryRoot()))
             throw new Core.CoreException("CAPABILITY_DENIED");
         nextTitleSelected = false;
         var menu = new TitleLoad(console.LineCount, console.Redraw == GameView.ConsoleRedraw.None ? 0 : 1, permit.Site);
-        systemSave = null;
+        NextEndSystemSave(completed: true);
         nextTitleLoad = menu;
         try
         {
@@ -552,16 +599,13 @@ internal sealed partial class Process
                         throw new Core.CoreException("HOST_FAULT");
                     vEvaluator.RESULTS_ARRAY.Clear();
                     string note = ErbLoader.NextCreateSaveInfo();
-                    if (!NextSaveOwner(menu) || !vEvaluator.SaveTo(slot, note))
+                    if (!NextSaveOwner(menu) || !NextWriteSlot(slot, note))
                         throw new Core.CoreException("HOST_FAULT");
                     var saved = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
                     if (saved.State != Sub.EraDataState.OK || saved.DataMes != note || !NextSaveOwner(menu))
                         throw new Core.CoreException("HOST_FAULT");
                     if (!note.Contains("⭐即时存档⭐", StringComparison.Ordinal))
-                    {
-                        mark.SetValue(1L, [slot]);
-                        if (!vEvaluator.SaveGlobal()) throw new Core.CoreException("HOST_FAULT");
-                    }
+                        NextPersistMenuMark(slot, mark, 1L);
                     console.PrintSingleLine($"已存档{slot}，存档备注信息：{note}");
                 }
                 NextTitleRequest(InputType.EnterKey);
@@ -590,13 +634,15 @@ internal sealed partial class Process
                     if (confirmed)
                     {
                         var mark = ErbLoader.NextSaveMark(slot);
-                        if (vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal).State != Sub.EraDataState.OK)
+                        var current = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+                        if (menu.CheckedState != Sub.EraDataState.OK || current.State != menu.CheckedState ||
+                            current.DataMes != menu.CheckedNote || !NextSaveOwner(menu))
                             throw new Core.CoreException("HOST_FAULT");
-                        vEvaluator.DelData(slot);
+                        try { vEvaluator.DelData(slot); }
+                        finally { InvalidateSaveSlotHeaderCache(slot); }
                         if (vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal).State != Sub.EraDataState.FILENOTFOUND)
                             throw new Core.CoreException("HOST_FAULT");
-                        mark.SetValue(0L, [slot]);
-                        if (!vEvaluator.SaveGlobal()) throw new Core.CoreException("HOST_FAULT");
+                        NextPersistMenuMark(slot, mark, 0L);
                     }
                     console.PrintSingleLine(confirmed ? $"存档{slot}删除完成" : "未删除存档");
                     NextTitleRequest(InputType.EnterKey);
@@ -779,7 +825,7 @@ internal sealed partial class Process
     // commit and install the returned request at the same VM-owner safe point.
     internal NativeVmCheckpoint.Prepared? NextPrepareVmCheckpoint(NativeVmCheckpoint saved, PackageSession? stagedPackage)
     {
-        if (!NextSupportsCheckpoint() || !console.IsWaitingInput ||
+        if (systemSave != null || nextTitleLoad != null || !NextSupportsCheckpoint() || !console.IsWaitingInput ||
             saved.Execution.Restore(console, labelDic) is not { } execution) return null;
         var menu = saved.TrainMenu;
         if (NativeVmCheckpoint.IsRootTrainMenu(saved.Execution))

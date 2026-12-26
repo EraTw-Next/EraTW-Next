@@ -161,20 +161,31 @@ def prove_ref_closure(units, defaults, scopes, books, events):
             elif (type(op.value) is FormCall and op.kind in
                   ('call-form-args', 'call-compound-args', 'try-form-args', 'try-catch-form-args', 'try-catch-jump-form-args')):
                 rows = op.routes
+                retired = units[i-1][2] or u.issues
+                if rows is None or retired:
+                    form = op.value.form
+                    folded = form._replace(fragments=tuple(_fold(v) if isinstance(v, str) else v
+                                                           for v in form.fragments))
+                if rows and retired:
+                    # batch.bind replaces lexical BareActuals with loan tokens
+                    # before propagating a failed sibling. Only a surviving
+                    # route matching this site's own FORM is storage evidence.
+                    for n, steps in rows:
+                        if (steps is not None and n in wanted and counts[n] == 1
+                                and dispatch_name(n) and may_name(folded, _fold(n))):
+                            yield op, Call(n, op.value.args), steps
+                    continue
                 if rows is None:
                     # An unlinked compound CALL needs the linker's exact spelling
                     # and conversion proof. Never infer it from a name prefix.
                     if op.kind == 'call-compound-args':
                         continue
-                    form = op.value.form
                     if not form.fragments or not isinstance(form.fragments[0], str) or not form.fragments[0]:
                         continue
-                    folded = form._replace(fragments=tuple(_fold(v) if isinstance(v, str) else v
-                                                           for v in form.fragments))
                     candidates = tuple(_candidates(_template(folded, exact=True), index))
                     if len({_fold(n) for n in candidates}) != len(candidates):
                         continue
-                    if units[i-1][2] or u.issues:
+                    if retired:
                         # A retired body contributes storage evidence only. Enumerate
                         # its actual FORM, not just a prefix. A failed unrelated
                         # by-value arm cannot erase a different, unique REF owner.
@@ -291,6 +302,10 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                     queue.append((child, block, shape))
                 proof.destinations[site] = group[layout]
                 proof.variants[site] = shape
+                # Prefixes may anchor layouts and their nested reborrows but
+                # never install callable dispatch arms for a retired caller.
+                if units[origin-1][2] or units[origin-1][1].issues:
+                    continue
                 proof.edges[site] = call.name, call.args, tuple(args)
                 if steps is not None:
                     proof.arms[origin, span][call.name] = frozenset(loans)

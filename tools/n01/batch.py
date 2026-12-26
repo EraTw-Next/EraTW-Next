@@ -1513,8 +1513,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             if issue.code == 'callee' and engine_order and writer_symbols and writer_symbols.game and not old.author:
                 # Keep only lexical storage evidence. A failed caller never contributes
                 # a runnable edge; the REF closure rechecks each template and owner.
-                prefix += tuple(o for o in old.ops if type(o.value) is FormCall
-                                and isinstance(o.value.args, BareActuals) and o.value.args.bare)
+                prefix += tuple(o for o in old.ops if type(o.value) in (Call, FormCall) and o not in prefix
+                                and (type(o.value) is FormCall and isinstance(o.value.args, BareActuals)
+                                     and o.value.args.bare or any(isinstance(a, (BorrowedTextVector, BorrowedIntVector))
+                                                                 for a in o.value.args)))
             linked[path][slot] = replace(old, ops=(), prefix_calls=prefix, issues=old.issues + (issue,))
             pending.append(loc)
 
@@ -2085,6 +2087,31 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         for target_loc in resolved:
             callers[target_loc].append((loc, op.at))
 
+    def ordered_text_method(owner, target, location):
+        # Native interpolation invokes the very same by-value method as an
+        # ordinary expression. Do not inline its callees or infer purity: each
+        # edge is bound separately and participates in failure propagation.
+        if not (engine_order and writer_symbols and writer_symbols.game and not owner.author
+                and not target.author and target.returns == 'str' and target.ops
+                and location not in ref_targets and not any(isinstance(d, PrivateRef) for d in owner.private)
+                and tuple(p.dest for p in target.params) == (Slot('ARG', (0,)), Slot('ARG', (1,)))
+                and all(type(p.default) is int for p in target.params)):
+            return False
+        local = {d.name for d in target.private if getattr(d, 'dynamic', False)}
+        for op in target.ops:
+            if op.kind in ('store', 'text-store', 'string-store'):
+                if op.value.dest.bank not in local or not stable_index(op.value.dest):
+                    return False
+            elif op.kind not in ('if', 'elseif', 'else', 'end', 'select', 'case', 'default',
+                                  'end-select', 'return-text-method'):
+                return False
+            for edge in calls(op.value):
+                candidates = names.get(edge.name, ())
+                if not (isinstance(edge, Method) and len(candidates) == 1 and package.labels[edge.name] == 1
+                        and candidates[0] not in ref_targets and candidates[0] != location):
+                    return False
+        return True
+
     def format_actual(value):
         if value is None or stable_index(value):
             return True
@@ -2333,7 +2360,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                               and (not package or package.opaque or package.labels[call.name] != 1
                                    or not engine_order and len(call.args) != len(target.params)
                                    or engine_order and not all(map(format_actual, call.args))
-                                   or not _format_method(target, files, names, package, ordered=bool(engine_order)))):
+                                   or not (_format_method(target, files, names, package, ordered=bool(engine_order))
+                                           or ordered_text_method(unit, target, (dest, index))))):
                             fail(loc, Issue('format-method', op.at, via=(dest, index)))
                         elif (op.kind == 'character-update' and op.value.dest.bank == 'ITEM'
                               and op.value.operator == '+=' and target.params):

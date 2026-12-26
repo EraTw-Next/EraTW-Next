@@ -3235,3 +3235,83 @@ class Stage14Wave2Tests(unittest.TestCase):
         self.assertNotIn('host.wait_mouse_options', {b.name for b in grants})
         self.assertFalse(any(n.tag == 5 and n.value.capability and grants[n.value.capability-1].name == 'write.RESULT'
                              and unit.ops[0].at in n.sources for n in p.nodes))
+
+
+class Stage14Wave3Tests(unittest.TestCase):
+    units = Stage14Wave1Tests.units
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def dlc_unit(self, source, path):
+        from tools.n01.symbols import Shared
+        field = Shared('DLC_Toggle', 'int', 200, True, 0, 60, second=10)
+        unit, = self.units(source, source_path=path, shared={field.name: field}, reserved={field.name})
+        self.assertFalse(unit.issues, unit.issues)
+        return unit
+
+    def test_newgame_dynamic_dlc_first_axis_and_live_index(self):
+        source = ('\n' * 52 + '@游戏前的选择设定\n#DIM DYNAMIC 行数统计\n'
+                  '#DIM DYNAMIC 可选择的DLC,VARSIZE("DLC_Toggle")\n' + '\n' * 11 +
+                  '可选择的DLC:LOCAL = 1\nRETURN\n')
+        unit = self.dlc_unit(source, 'ERB/NEWGAME/NEWGAME_MAKE.ERB')
+        vector = unit.private[1]
+        self.assertEqual((vector.at.line, vector.dynamic, vector.size), (55, True, 200))
+        _, _, effects = self.compile_frame(unit)
+        read, = [e for b, e in effects if b.name == 'frame.s.i.get']
+        write, = [e for b, e in effects if b.name == 'frame.d.i.set']
+        self.assertEqual(tuple(a.value for a in read.args), (1, 200, 0))
+        self.assertEqual(tuple(a.value for a in write.args), (4, 200, read.destination, 1))
+
+    def test_private_extent_rejects_unresolved_dlc(self):
+        unit, = self.units('@游戏前的选择设定\n#DIM DYNAMIC 可选择的DLC,VARSIZE("DLC_Toggle")\nRETURN\n')
+        self.assertIn(2, [issue.at.line for issue in unit.issues])
+
+    def test_pt01_local_and_interleaved_formals(self):
+        from tools.n01.terms import Literal
+        unit = self.dlc_unit('@Pt01(LOCAL,ARG,ARGS,ARG:1,ARGS:1,ARG:2,ARGS:2,ARG:3,ARGS:3)\n'
+                             '#LOCALSIZE 2\n#LOCALSSIZE 1\n#DIM C_List,VARSIZE("DLC_Toggle");按钮颜色表\n'
+                             'C_List:3=5\nRETURN\n', 'ERB/DLC/OPTIONPRINT.ERB')
+        self.assertEqual([(p.dest.bank, p.dest.indices, p.default) for p in unit.params],
+                         [('LOCAL', (0,), 0)] + [(bank, (i,), value) for i in range(4)
+                                                 for bank, value in (('ARG', 0), ('ARGS', Literal('')))])
+        self.assertEqual((unit.local_size, unit.private[0].size, unit.private[0].dynamic), (2, 200, False))
+
+    def test_coloredmap_procedure_reborrows_seed_into_method(self):
+        from collections import Counter
+        from tools.n01.binary_pack import _ref_layouts
+        from tools.n01.w3_ref_closure import prove_ref_closure
+        body = ('#DIMS TYPE\n#DIM EFFECT_SEED\nCALL GETSEASONALCOLORS(TYPE,EFFECT_SEED)\nRETURN\n'
+                '@GETSEASONALCOLORS(TYPE,EFFECT_SEED)\n#DIM REF EFFECT_SEED\n#DIMS TYPE\n'
+                'IF GETEFFECTCOND(EFFECT_SEED)\nRETURN 1\nENDIF\nRETURN 0\n'
+                '@GETEFFECTCOND(EFFECT_SEED)\n#FUNCTION\n#DIM REF EFFECT_SEED\nEFFECT_SEED++\nRETURNF EFFECT_SEED\n')
+        units = ProcedureBorrowTests.build(self, body).files['test.erb']
+        self.assertFalse([u.issues for u in units if u.issues])
+        physical = [(None, u, None) for u in units]
+        scope = dict.fromkeys(range(1, 4))
+        proof = prove_ref_closure(physical, self.defaults, scope, scope, {})
+        self.assertEqual(proof.get(2), {'EFFECT_SEED': (1,)})
+        shapes = _ref_layouts(physical, self.defaults, Counter(u.name for u in units), scope, scope, {}, closure=proof)
+        self.assertEqual(shapes[3], {'EFFECT_SEED': (1,)})
+
+    def test_name_from_place_format_preserves_live_argument_and_default(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.symbols import PackageNames, Symbols
+        from tools.n01.terms import Slot, TextMethod, calls
+        names = frozenset({'name_from_place'})
+        units = self.units('@COM604\nPRINTFORML %NAME_FROM_PLACE(LOCAL), 20%\nRETURN 1\n'
+                           '@NAME_FROM_PLACE(ARG, ARG:1)\n#FUNCTIONS\n#DIMS DYNAMIC PNAME\n'
+                           'IF ARG:1\nRETURNF "隙间空间"\nENDIF\nPNAME = 很棒的地方\nRETURNF PNAME\n',
+                           methods=names, text_methods=names)
+        self.assertFalse([u.issues for u in units if u.issues])
+        package = PackageNames(labels=Counter(u.name for u in units), strings=set(names))
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), methods=names, text_methods=names)
+        linked = bind({'game': units}, package=package, writer_symbols=symbols, engine_order=('game',))['game']
+        self.assertFalse([u.issues for u in linked if u.issues])
+        self.assertEqual(list(calls(linked[0].ops[0].value)), [TextMethod('name_from_place', (Slot('LOCAL', (0,)), 0))])
+
+    def test_ca_load_csv_slot_cannot_use_parameter_as_io_grant(self):
+        unit, = self.units('\n' * 15 + '@CA_LOAD_CSV_SLOT(CHARACTER, FILE)\n#DIM DYNAMIC CHARACTER\n'
+                           '#DIMS DYNAMIC FILE\n' + '\n' * 9 + 'LOADCHARA FILE\nRETURN RESULT\n',
+                           source_path='ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB')
+        self.assertIn(28, [issue.at.line for issue in unit.issues])

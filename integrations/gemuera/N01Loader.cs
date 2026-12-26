@@ -114,9 +114,8 @@ namespace MinorShift.Emuera.GameProc
 
         // The authority is the live mount + native root, never a grant or a
         // package argument. Only a fresh tail can be renamed, copied or removed.
-        private sealed class BinarySystem : Host.ISystemGate
+        private sealed class BinarySystem(Process process) : Host.ISystemGate
         {
-            private Process process;
             private CharacterData tail, backup, destination;
             private object owner;
             private long number;
@@ -127,10 +126,15 @@ namespace MinorShift.Emuera.GameProc
             {
                 if (!installed || !ReferenceEquals(mounted, package) || reader?.Identity != mounted.Identity ||
                     !Host.NativeN01CheckpointIdentity.Loaded() || GlobalStatic.Process is not { } live ||
-                    !live.NextSystemRoot(session, this, root) || process != null && process != live ||
-                    dispatch && (tail != null || !live.NextDispatchAllowed))
+                    !ReferenceEquals(live, process) || !live.NextSystemRoot(session, this, root))
                     throw new Core.CoreException("CAPABILITY_DENIED");
-                process = live;
+                if (dispatch && (tail != null || !live.NextDispatchAllowed))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (tail != null)
+                {
+                    RequireTail();
+                    if (creating && number > 0 && CompletedEntity()) FinishTail(false);
+                }
             }
 
             private static long Field(string name, params long[] indices)
@@ -145,7 +149,9 @@ namespace MinorShift.Emuera.GameProc
             private bool CompletedEntity()
             {
                 long uid = Field("CA_ENTITY_UID", slot, 0);
-                if (number <= 0 || tail.NO != number || uid is <= 0 or > 20000 || uid > Field("CA_COUNT", 0) ||
+                if (number <= 0 || tail.NO != number || Field("CA_ENABLED", 0) == 0 ||
+                    uid is <= 0 or > 20000 || uid > Field("CA_COUNT", 0) ||
+                    Field("CA_WORLD_TOKEN", 0) <= 0 || Field("CA_RECORD", uid, 16) <= 0 ||
                     Field("CA_RECORD", uid, 12) == 0 || Field("CA_RECORD", uid, 0) != 4 ||
                     Field("CA_ENTITY_WORLD", slot, 0) != Field("CA_WORLD_TOKEN", 0) ||
                     Field("CA_ENTITY_TOKEN", slot, 0) != Field("CA_RECORD", uid, 16)) return false;
@@ -164,18 +170,24 @@ namespace MinorShift.Emuera.GameProc
             {
                 RequireTail();
                 var evaluator = GlobalStatic.VEvaluator;
-                if (rollback && backup != null) backup.CopyTo(destination, evaluator.VariableData);
-                if (rollback || !creating) evaluator.DelCharacter(slot);
-                backup?.Dispose();
-                backup = destination = tail = null;
-                owner = null;
+                try
+                {
+                    if (rollback && backup != null) backup.CopyTo(destination, evaluator.VariableData);
+                }
+                finally
+                {
+                    if (rollback || !creating) evaluator.DelCharacter(slot);
+                    backup?.Dispose();
+                    backup = destination = tail = null;
+                    owner = null;
+                }
                 if (evaluator.CHARANUM != slot + (creating && !rollback ? 1 : 0))
                     throw new Core.CoreException("HOST_FAULT");
             }
 
             public void Boundary(byte state)
             {
-                if (state != 1) process?.NextEndSystemSave(state == 2);
+                if (state != 1) process.NextEndSystemSave(state == 2);
                 if (tail == null) return;
                 RequireTail();
                 if (state != 3 && creating && CompletedEntity()) FinishTail(false);
@@ -191,11 +203,6 @@ namespace MinorShift.Emuera.GameProc
                 var evaluator = GlobalStatic.VEvaluator;
                 var data = evaluator.VariableData;
                 var list = data.CharacterList;
-                if (tail != null)
-                {
-                    RequireTail();
-                    if (creating && number > 0 && CompletedEntity()) FinishTail(false);
-                }
                 if (name is "system.chkdata" or "system.check-save" or "system.save-live" or "system.save-mark" or "system.save-global")
                 {
                     if (tail != null) throw new Core.CoreException("CAPABILITY_DENIED");
@@ -477,7 +484,7 @@ namespace MinorShift.Emuera.GameProc
                     else if (grant.Mode == 3 && name == "kojo.com-result") reads.Add(new(grant, new BinaryComResult()));
                     else throw new Host.PackageException("PACK_CAPABILITY", name);
                 }
-                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package, Host.CompatDispatch.DispatchAllowed) { Gate = new BinarySystem() },
+                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package, Host.CompatDispatch.DispatchAllowed) { Gate = new BinarySystem(GlobalStatic.Process) },
                     binaryServices, ports, reads, route, ports.Publish, ports.Rebind);
             };
         }

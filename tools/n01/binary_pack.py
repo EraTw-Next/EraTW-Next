@@ -910,7 +910,7 @@ def _inline_frame_borrows(unit, resolve):
     return replace(unit, private=tuple(private), ops=tuple(out))
 
 
-def _ref_layouts(units, defaults, names, scopes, books, events):
+def _ref_layouts(units, defaults, names, scopes, books, events, *, closure=None):
     """Propagate exact owner extents down linked static edges, including reborrows.
 
     No anchor, incompatible incoming shapes or a cycle without an owner is not
@@ -929,6 +929,13 @@ def _ref_layouts(units, defaults, names, scopes, books, events):
         if refs:
             targets[u.name] = block, u, refs
     shapes, forward = defaultdict(set), defaultdict(set)
+    if closure is not None:
+        # A procedure can reborrow a bound REF into an expression method.
+        # Seed the physical declaration with every witnessed instance; only
+        # unanimous extents can reach the non-specialized method below.
+        for (_, _, child), layout in closure.variants.items():
+            for bank, axes in layout.items():
+                shapes[child, bank].add(axes)
     for block, (_, u, cause) in enumerate(units, 1):
         if cause or u.author:
             continue
@@ -1183,7 +1190,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 # Permit only fixed local reads; never multiply an expression tree.
                 if n > 64 and not (d.dynamic and text and len(shape) == 1 and isinstance(axis, Slot)):
                     raise ValueError(f'SPEC_CONFLICT: oversized indexed frame expression {v.bank}')
-                if not frame_axis(axis):
+                # A bounded CONST read can snapshot a live integer selector
+                # (e.g. RAND) in _private_read, without duplicating its effects.
+                if not frame_axis(axis) and not (hosted and not unit.author and getattr(d, 'const', False)
+                                                 and len(shape) == 1 and not is_text(axis)):
                     raise ValueError(f'SPEC_CONFLICT: unstable private slot {v.bank}')
                 count, stride = n, 1
         cells = []
@@ -1570,7 +1580,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 if axis is None:
                     return cells[0]
                 temp = None
-                if hosted and any(map(hosted_axis, _private_terms(axis))):
+                if hosted and (not frame_axis(axis) or any(map(hosted_axis, _private_terms(axis)))):
                     # Bind inside the selected expression arm, never before a
                     # short-circuit branch or an earlier operand that can fail.
                     temp = Slot('LOCAL', (high['LOCAL'],))
@@ -2018,6 +2028,18 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             ops.append(Op('end-select', None, op.at))
             continue
         value = rewrite(v)
+        if (defaults is not None and not unit.author and op.kind == 'store' and type(value) is Store
+                and value.operator in ('+=', '-=', '*=', '/=', '%=') and type(value.dest) is Slot
+                and value.dest.bank in ('frame.d.i', 'frame.s.i') and isinstance(value.dest.indices[-1], Index)):
+            # A fixed by-value ARG or a relocated scalar LOCAL cannot be
+            # changed by a nested callee. Do not extend this to static banks,
+            # REF axes, or an expression that mutates the caller's ARG itself.
+            axis = value.dest.indices[-1].value
+            if (type(axis) is Slot and axis.bank in ('ARG', 'LOCAL') and len(axis.indices) == 1
+                    and type(axis.indices[0]) is int and not any(isinstance(x, Expr) and x.op == 'predec'
+                                                                for x in _private_terms(value.value))):
+                dest = value.dest._replace(indices=(*value.dest.indices[:-1], Index(save(axis))))
+                value = Store(dest, Expr(value.operator[:-1], (dest, value.value)))
         if isinstance(value, Counted) and (not isinstance(value.counter, Slot) or
                 value.counter.bank.startswith('frame.') and any(type(i) is not int for i in value.counter.indices)):
             raise ValueError('SPEC_CONFLICT: dynamic private counter')
@@ -3047,7 +3069,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         ref_layouts = prove_ref_closure(physical, table.sum_sizes, scope_by_block, books, event_routes)
         # Same-book linked layouts describe storage only. Procedure calls
         # still require a separately proved edge and destination below.
-        linked_layouts = _ref_layouts(physical, table.sum_sizes, names, scope_by_block, books, event_routes)
+        linked_layouts = _ref_layouts(physical, table.sum_sizes, names, scope_by_block, books, event_routes,
+                                      closure=ref_layouts)
         origins = ref_layouts.origins
         if origins:
             rows = list(physical)

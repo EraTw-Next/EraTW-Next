@@ -527,6 +527,15 @@ def _private_dimension(left: str, symbols: Symbols) -> re.Match[str] | None:
     scale = 1
     if symbols.engine_ordered and (product := re.fullmatch(r'([1-9][0-9]{0,6})[ \t]*\*[ \t]*(.+)', extent)):
         scale, extent = int(product[1]), product[2]
+    if (symbols.engine_ordered and symbols.game and not symbols.author_source
+            and 'VARSIZE' in symbols.builtins and re.fullmatch(
+                r'VARSIZE\([ \t]*"[^"\\\r\n]+"[ \t]*(?:,[ \t]*0[ \t]*)?\)', extent, re.I)):
+        # Only an already resolved static dimension is a declaration constant.
+        # Never manufacture a length for a REF or an active frame.
+        length = expression(extent, symbols)
+        if type(length) is int and 1 <= scale * length <= 1_000_000:
+            return DECL.fullmatch(f'{name},{scale * length}')
+        return None
     match = re.fullmatch(r'([^\W\d]\w*)(?:[ \t]*\+[ \t]*(0|[1-9][0-9]{0,6}))?', extent)
     if not match:
         return None
@@ -1999,6 +2008,34 @@ def _local_regions(ops: list[Op], symbols: Symbols) -> list[Op] | None:
     return _bounded_structure(result) if not active and not loop_stack else None
 
 
+def _punctuated_label(name, symbols):
+    # Full-width punctuation is part of a native identifier, not ASCII syntax.
+    return (symbols.game and not symbols.author_source and symbols.macro_names is not None
+            and len(name) <= 512 and re.fullmatch(r'[^\W\d][\w＿]*[！？][\w＿！？]*', name)
+            and all(ord(c) <= 0xffff and (c.isalpha() or c.isdecimal() or c in '_＿！？') for c in name)
+            and canonical_key(name) not in symbols.macro_names and canonical_key(name) not in symbols.macros)
+
+
+def _bind_dollar(ops, symbols, **checks):
+    # The common binder accepts only word keys. Intern extended keys locally
+    # for that check alone, then restore the actual declaration spelling.
+    keys = {canonical_key(o.value) for o in ops if o.kind in LOCAL_KINDS}
+    extended = {k for k in keys if _punctuated_label(k, symbols)}
+    if not extended:
+        return bind_local(ops, symbols, **checks)
+    aliases = {k: f'_LABEL_{i}' for i, k in enumerate(sorted(extended))}
+    if keys.intersection(aliases.values()):
+        return None
+    labels = {aliases[canonical_key(o.value)]: o.value for o in ops
+              if o.kind == 'local-label' and canonical_key(o.value) in aliases}
+    view = [o._replace(value=aliases.get(canonical_key(o.value), o.value)) if o.kind in LOCAL_KINDS else o
+            for o in ops]
+    bound = bind_local(view, symbols, **checks)
+    if bound is None:
+        return None
+    return [o._replace(value=labels[o.value]) if o.kind in LOCAL_KINDS and o.value in labels else o for o in bound]
+
+
 def _native_local(ops: list[Op], symbols: Symbols) -> list[Op] | None:
     """Emit only already-bound edges, without restructuring their branch or loop."""
     if not (symbols.native and symbols.engine_ordered and symbols.headers_known
@@ -3414,9 +3451,11 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
             raise Invalid('parameter-index')
         bank, index = match[1], int(digits)
         key = canonical_key(bank)
-        if symbols.engine_ordered and key in ('ARG', 'ARGS'):
+        frame_local = (symbols.engine_ordered and symbols.game and not author and key in ('LOCAL', 'LOCALS')
+                       and not _index_shadowed(key, symbols))
+        if symbols.engine_ordered and key in ('ARG', 'ARGS') or frame_local:
             bank = key
-        if bank not in ('ARG', 'ARGS'):
+        if bank not in ('ARG', 'ARGS') and not frame_local:
             if (len(items) > (ORDERED_ARITY if symbols.engine_ordered else 17)
                     or key in reserved or bank.upper() in reserved
                     or (not symbols.engine_ordered and bank.casefold() in symbols.methods)
@@ -3585,6 +3624,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
                       private_parameters=(), local_sizes={}, author_source=author) if symbols is not None else Symbols()
     symbols.ifrand_verified = ifrand_verified
+    if symbols.native and symbols.game and symbols.engine_ordered and not author:
+        # Native quoted FORM operands use the same live name tokens as PRINTFORM.
+        symbols.dialogue_operands = True
     title_source = (symbols.game and symbols.game_title and not author and not aliases
                     and symbols.native and symbols.engine_ordered and sha256(raw).hexdigest() == TITLE_DIGEST)
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
@@ -3741,7 +3783,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     dest = (SharedTextSlot if refs[bank].text else Slot)(bank, (0,))
                     bound.append(Parameter(dest, None))
                     continue
-                if bank in ('ARG', 'ARGS'):
+                if bank in ('LOCAL', 'LOCALS') and symbols.game and symbols.engine_ordered and not author:
+                    # LOCAL is the callee's own cell, not an ARG renumbering or a REF.
+                    limit = lengths.get('#' + bank + 'SIZE', frozen_sum_sizes.get(bank))
+                    if not limit or index >= limit or _index_shadowed(bank, symbols):
+                        reject('parameter-index', header)
+                        return
+                    text = bank == 'LOCALS'
+                    dest = Slot(bank, (index,))
+                elif bank in ('ARG', 'ARGS'):
                     text = bank == 'ARGS'
                     dest = Slot(bank, (index,))
                 else:
@@ -4257,8 +4307,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         native_local_ops = any(op.kind in ('local-point', 'local-edge') for op in ops)
         dollar = ordered and (native_local_ops or not author and transfer is not None)
         if not errors and (dollar or ordered and restart):
-            bound = bind_local(ops, symbols, numbered=bool(SYSTEM_NUMBER.fullmatch(name)),
-                               writer=any(isinstance(d, PrivateRef) for d in private))
+            bound = _bind_dollar(ops, symbols, numbered=bool(SYSTEM_NUMBER.fullmatch(name)),
+                                 writer=any(isinstance(d, PrivateRef) for d in private))
             if bound is None:
                 if transfer:
                     reject('unsupported-transfer', transfer)
@@ -4747,7 +4797,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if not 1 <= len(items) <= size <= 1_000_000 or (const and len(items) != size):
                     raise Invalid('private-size')
                 for item in items:
-                    if symbols.native and not author and const and re.fullmatch(r'0[xX][0-9a-fA-F]{1,16}', item):
+                    if (symbols.native and not author and (const or symbols.game and symbols.engine_ordered)
+                            and re.fullmatch(r'0[xX][0-9a-fA-F]{1,16}', item)):
                         number = expression(item, symbols)
                         if type(number) is not int or not 0 <= number < 2**63:
                             raise Unsupported('private-initial')
@@ -5443,7 +5494,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                 values = tuple(a for a, _ in parsed)
                                 value = FormCall(form, BareActuals(values, bare) if bare else values)
                             else:
-                                value = FormCall(form, tuple(call_value(item, symbols) for item in items))
+                                values = tuple(call_value(item, symbols) for item in items)
+                                if (symbols.game and symbols.engine_ordered and not author and key == 'TRYCALLFORM'
+                                        and len(parts) == 1 and type(parts[0]) is SharedTextSlot
+                                        and any(p.dest == parts[0] and type(p.default) is Literal for p in params)):
+                                    # A live callback parameter does not imply a closed domain.
+                                    # Preserve explicit subscripts for the route binder; no loans.
+                                    indexed = {i for i, (item, v) in enumerate(zip(items, values))
+                                               if type(v) is Slot and v.bank in ('ARG', 'ARGS')
+                                               and re.fullmatch(r'ARGS?:[0-9]+', item, re.I | re.ASCII)}
+                                    if indexed:
+                                        values = BareActuals(values, (), indexed)
+                                value = FormCall(form, values)
                             kind += '-args'
                         if catching:
                             blocks.append(Block('try-catch', at))
@@ -5488,7 +5550,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('unsupported-transfer')
             ordered_local = symbols.native and symbols.engine_ordered and (not author or native_edge)
             if ((label and single) or not symbols.headers_known
-                    or (local_key(target, symbols) is None if ordered_local else
+                    or (local_key(target, symbols) is None and not _punctuated_label(target, symbols) if ordered_local else
                         not re.fullmatch(r'(?:[^\W\d]|＿)[\w＿]*' if symbols.native and not case_edge else r'[^\W\d]\w*',
                                          target, 0 if symbols.native else re.ASCII)
                         or target.upper() in symbols.reserved or target.upper() in symbols.private)):
@@ -6709,7 +6771,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 row = symbols.engine_ordered and canonical_key(head.partition(':')[0]) in CHAR_ARRAYS
                 if (single or debug_statement or paired or marked_debug or transfer and not row
                         or any(b.kind in ('debug', 'empty-debug') for b in blocks)
-                        or physical_lines[at.line - 1].removesuffix('\r').strip(' \t') != line
+                        or (physical_lines[at.line - 1].removesuffix('\r').strip(' \t') != line
+                            and not (symbols.game and symbols.engine_ordered and not author
+                                     and canonical_key(head) in symbols.private
+                                     and strip_comment(physical_lines[at.line - 1].removesuffix('\r')).strip(' \t') == line))
                         or not symbols.headers_known or symbols.macro_names is None
                         or key in symbols.macro_names or key in symbols.macros
                         or key.casefold() in symbols.methods):
@@ -7581,7 +7646,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             params = parameters(tail)
                         except (Invalid, Unsupported):
                             signature = _native_header(tail, author, symbols)
-                            pending = tuple(bank for bank, _, _, _ in signature if bank not in ('ARG', 'ARGS'))
+                            pending = tuple(bank for bank, _, _, _ in signature
+                                            if bank not in ('ARG', 'ARGS', 'LOCAL', 'LOCALS'))
                     else:
                         try:
                             params = parameters(tail)
