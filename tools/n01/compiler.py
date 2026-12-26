@@ -27,7 +27,7 @@ from .array_rules import (HOST_SHORT_RANGE, ORDERED_VECTOR_RANGES, FillShape, de
                           fill_shape, ref_rank, vector_capacity)
 from .symbols import BUILTINS, DT_METHODS, MAP_METHODS, FALLEN_DEFAULTS, HOST_FUNCTIONS, LETTER_BANKS, PURE_BUILTINS, Symbols, _IDENTIFIER, _PACKAGE_HEAD, canonical_key
 from .terms import (AUDIO_EFFECTS, audio_operand, ARRAYS, CHAR_ARRAYS, GRAPHICS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
-                    Button, Choice, CopyArray, DataGroups, Draw, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
+                    Button, Choice, CopyArray, DataGroups, Draw, Expr, FormArgs, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareActuals, PostIncrementIndex, BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
                     TextChoice, TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _map_number, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
                     TEXT_BANKS, TOKEN, TextStore, Unsupported, stable_index, tcvar_text_destination,
@@ -63,6 +63,8 @@ AFTERTRAIN_CALLERS = frozenset({'com403', 'oyasumi', 'scom61'})
 
 SAVE_SOURCE = 'ERB/魔改内容/qol/隨時操作存檔.ERB'
 SAVE_DIGEST = '8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92'
+CA_SLOT_SOURCE = 'ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB'
+CA_SLOT_DIGEST = '32575487432ea3f60f1f62b623d0d28059127c457db00066ee908ecdee64a189'
 TR_INIT_PATH = 'ERB/魔改内容/qol/qol_db.ERB'
 TR_INIT_DIGEST = '432deae7307d0f8ef1055d010cef3e6bc2cf6a72bf4453dae0d3ccbeeb073e7d'
 TR_INIT = {
@@ -210,6 +212,8 @@ class Unit:
     # Only lower() can witness a nonempty native ERB body before it appends
     # the loader's structural method tail. Not part of the author dialect.
     native_end: Span | None = field(default=None, compare=False, repr=False)
+    # Source semantics only; never infer SP_SET order from an unbound Store.
+    ordered_compounds: bool = field(default=False, compare=False, repr=False)
 
     def native_method_tail(self) -> bool:
         if (not self.adapted_return or self.author or not self.method or self.native_end is None
@@ -1227,6 +1231,10 @@ def _ordered_output(key: str, arg: str, symbols: Symbols, author: bool, at: Span
     if key in SECOND_FORMAT:
         if key in VALUE_FORMAT and re.match(r'[^\W\d]\w*[ \t]*\(', arg.strip()):
             method = call_value(arg.strip(), symbols)
+            if type(method) is TextMethod and symbols.game and not author:
+                # Retain positional holes until the ordered binder selects the
+                # declaration. This is still a display, not a line or a template.
+                return Op(VALUE_FORMAT[key][0], TextMethod(method.name, FormArgs(method.args)), at)
             if type(method) is not TextMethod or len(method.args) != 1:
                 raise Unsupported('unsupported-output')
             cell, = method.args
@@ -2435,10 +2443,13 @@ def _local_only_index(value, symbols: Symbols) -> bool:
 
 
 def _integer_vector_capacity(dest: Slot, symbols: Symbols) -> int | None:
-    if (type(dest) is not Slot or is_text(dest) or dest.indices != (0,)
-            or not symbols.headers_known):
+    if (type(dest) is not Slot or is_text(dest) or not symbols.headers_known
+            or len(dest.indices) != 1 or type(dest.indices[0]) is not int or dest.indices[0] < 0):
         return None
     bank = dest.bank
+    if dest.indices[0] and (not (symbols.native and symbols.engine_ordered and symbols.game)
+                            or symbols.author_source or canonical_key(bank) in symbols.private and symbols.has_shared(bank)):
+        return None
     if bank in symbols.shared:
         decl = symbols.shared[bank]
         if (decl.name == bank and decl.kind == 'int' and not decl.chara
@@ -2478,7 +2489,7 @@ def _integer_row_capacity(dest: Slot, symbols: Symbols, private=()) -> int | Non
 def _integer_list_target(dest: Slot, symbols: Symbols, private=()) -> tuple[Slot, int] | None:
     capacity = _integer_vector_capacity(dest, symbols)
     if capacity is not None:
-        return Slot(dest.bank, (0,)), capacity
+        return dest, capacity - dest.indices[0]
     capacity = _integer_row_capacity(dest, symbols, private)
     if capacity is not None:
         return dest, capacity
@@ -4461,7 +4472,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         units.append(Unit(name, header, tuple(ops), tuple(errors.values()), params, tuple(private), method,
                           source_name, returns, empty_candidate, adapted_return,
                           lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE'), tuple(prefix_calls),
-                          author=author, native_end=native_end))
+                          author=author, native_end=native_end,
+                          ordered_compounds=symbols.native and symbols.engine_ordered and symbols.game and not author))
         prefix_calls.clear()
         lengths.clear()
         tcvar_owners.clear()
@@ -4824,7 +4836,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
         bind_parameter()
         output = TEXT.get(key)
-        if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'TRY_ORIGINAL_NAME', 'RETURN', 'WAIT', 'WAITANYKEY', 'FORCEWAIT', 'INPUT', 'INPUTS')
+        if method and (key in ('CALL', 'JUMP', 'TRYCALL', 'TRYJUMP', 'TRY_ORIGINAL_NAME', 'RETURN', 'WAIT', 'WAITANYKEY', 'FORCEWAIT', 'INPUT', 'INPUTS', 'BINPUT')
                        or key in COLUMN_OUTPUT
                        or key in ('SAVEDATA', 'LOADDATA', 'QUIT', 'TWAIT') or key in FORM_TRANSFERS or key in CATCH_FLOW
                        or output in ('pause-line', 'default-pause-line')):
@@ -5831,6 +5843,20 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or bank == 'LOCALS' and _index_shadowed(bank, symbols)):
                 raise Invalid('html-split-destination')
             op = Op('html-tag-split', (source, bank, count), at)
+        elif (key == 'LOADCHARA' and arg == 'FILE' and symbols.native and symbols.engine_ordered
+              and symbols.game and not author and not aliases and not method
+              and source_path == CA_SLOT_SOURCE and source_name == 'CA_LOAD_CSV_SLOT'
+              and header == Span(16, 446, 480) and at == Span(28, 797, 811)
+              and sha256(raw).hexdigest() == CA_SLOT_DIGEST):
+            # Only this intact helper may forward its actual text parameter.
+            # The system linker still owns both caller identity and slot policy.
+            file_slot = call_value(arg, symbols)
+            if (_index_shadowed(key, symbols) or type(file_slot) is not SharedTextSlot
+                    or file_slot != SharedTextSlot('FILE', (0,)) or symbols.private_parameters != ('CHARACTER', 'FILE')
+                    or params != (Parameter(Slot('CHARACTER', (0,)), 0), Parameter(file_slot, Literal('')))
+                    or type(params[0].dest) is not Slot or type(params[1].dest) is not SharedTextSlot):
+                raise Unsupported('character-file-name')
+            op = Op('load-character', (file_slot,), at)
         elif symbols.native and symbols.engine_ordered and key in CORE_ACTIONS:
             if method and key in ('DOTRAIN', 'SAVEGAME', 'LOADGAME'):
                 raise Invalid('unsafe-method')
@@ -5854,6 +5880,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not re.fullmatch('[0-9]', arg):
                 raise Invalid('load-slot')
             op = Op('load', int(arg), at)
+        elif (key == 'BINPUT' and symbols.native and symbols.engine_ordered and symbols.game
+              and not author and not aliases and not _index_shadowed(key, symbols)
+              and not _index_shadowed('RESULT', symbols)):
+            # SP_INPUT type-checks every supplied integer. Only the first
+            # becomes an IntButton default; trailing operands are not evaluated.
+            fields = _source_arguments(',' + arg) if arg else ()
+            if len(fields) > 4 or not all(fields):
+                raise Invalid('input-arguments')
+            values = tuple(fixed if (fixed := _static_integer(part, symbols)) is not None
+                           else expression(part, symbols) for part in fields)
+            op = Op('button-input-int', values, at)
         elif (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases and not method
               and source_path == SAVE_SOURCE and source_name == 'Real_Time_Save' and at.line == 31
               and key == 'INPUT' and arg == '999999,1' and sha256(raw).hexdigest() == SAVE_DIGEST):
@@ -7165,6 +7202,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     dest = _character_cell(dest)
                     if not all(type(i) is int for i in dest.indices):
                         kind = 'character-update'
+            # Keep the original operator through REF checks and frame relocation.
+            # Store.ordered_set() needs the final read and write addresses.
             op = Op(kind, Store(dest, rhs, operator), at)
         if not errors:
             ops.append(op)

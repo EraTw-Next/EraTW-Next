@@ -2769,10 +2769,28 @@ class Call(NamedTuple):
         return self.name + '(' + ', '.join(map(render, self.args)) + ')'
 
 
+def _single_integer(value: Operand) -> bool:
+    # SP_SET tests SingleTerm *after* Restructure. Signed literals and
+    # arithmetic on integer constants qualify; a stable slot is still live.
+    return (type(value) is int or type(value) is Expr
+            and (value.op in LEVEL or value.op in ('!', '~'))
+            and all(map(_single_integer, value.args)))
+
+
 class Store(NamedTuple):
     dest: Slot
     value: Operand
     operator: str = '='
+
+    @property
+    def plus_value(self) -> bool:
+        return self.operator in ('+=', '-=') and _single_integer(self.value)
+
+    def ordered_set(self) -> Store:
+        """Expand a bound binary SP_SET in read, RHS, write-address order."""
+        if self.operator not in ('+=', '-=', '*=', '/=', '%=') or self.plus_value:
+            return self
+        return Store(self.dest, Expr(self.operator[:-1], (self.dest, self.value)))
 
     def render(self) -> str:
         return f'{self.dest.render()} {self.operator} {render(self.value)}'

@@ -8,7 +8,7 @@ from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_I
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
-                    GetNum, Index, KeywordIndex, Literal, Method, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
+                    GetNum, Index, KeywordIndex, Literal, Method, TextMethod, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
                     StyleRead, TextChoice, TextStore, is_text, native_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
 
@@ -700,7 +700,7 @@ class _Body:
             if any(type(i) is not int for i in dest.indices):
                 # PlusValue and character-update bind once. For a binary update
                 # only coalesce stable axes across a side-effect-free RHS.
-                once = single_cell or (operator in ('+=', '-=') and type(store.value) is int and store.value >= 0)
+                once = single_cell or store.plus_value
                 # Immediate indices and caller-owned scalar slots cannot be
                 # changed by a nested by-value call. Never assume that for host reads.
                 local_axes = (dest.bank in ('CUP', 'CDOWN', 'A', 'I')
@@ -763,7 +763,7 @@ _OUTPUT = {'text', 'format', 'print-string', 'print-string-line', 'print-string-
            'default-text', 'default-line', 'pause-line', 'default-pause-line'}
 _POOLS = {'data-groups', 'data-groups-line', 'data-groups-wait',
           'data-groups-d', 'data-groups-d-line', 'data-groups-d-wait'}
-_WAIT = {**_NF, 'wait': 1, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
+_WAIT = {**_NF, 'wait': 1, 'button-input-int': 3, 'input-int': 3, 'input-text': 4, 'timed-int': 3, 'timed-text': 4,
          'timed-one-text': 4, 'timed-input': 3, 'timed-wait': 1, 'wait-any-key': 1, 'force-wait': 1}
 
 
@@ -1067,6 +1067,13 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
                    and o.value[3] == n for o in unit.ops), 'unbound frame parameter')
         _check(body.local(p.dest).value == n, 'duplicate parameter')
     ops = unit.ops
+    if unit.ordered_compounds and not unit.author:
+        # SP_SET's binary source reads the address before the RHS. Its write
+        # resolves the destination again afterwards; PlusValue binds only once.
+        ops = tuple(op._replace(value=op.value.ordered_set())
+                    if op.kind == 'store' and type(op.value) is Store and op.value.operator != '='
+                    and op.value.dest.bank not in _FRAME and any(type(a) is not int for a in op.value.dest.indices)
+                    else op for op in ops)
     native_proc = not unit.author and not unit.method and unit.native_end is not None
     # Do not emit a structural RETURNF behind an unconditional edge. Resolve
     # end-of-body like any other successor, using the declared method type.
@@ -1102,7 +1109,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             _check(isinstance(op.value, BitWrite) and op.value.bits and isinstance(op.value.dest, Slot)
                    and not is_text(op.value.dest) and not body.pure, 'invalid bit write')
             count += sum(2 if checked_bit(bit) else 4 for bit in op.value.bits) - 1
-        if not unit.author and op.kind in _PRINT_EFFECTS | {'return-values', 'print-values'}:
+        if not unit.author and op.kind in _PRINT_EFFECTS | {'return-values', 'print-values', 'method-display'}:
             count += 1
         if not unit.author and op.kind == 'replace-result':
             count += 3  # base, pattern, regex validation, then replacement + write
@@ -1174,7 +1181,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result', 'print-values') or
+                k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result', 'print-values', 'method-display') or
                 not unit.author and k in ('foreground', 'reset-foreground') or
                 k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc', 'add-bold', 'add-italic')), f'impure {k}')
@@ -1354,6 +1361,14 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             # A plain TRY has no handler; dispatch.call must fault on a miss.
             miss = false_edge(i) if k == 'try-catch-form' else ref(i+1)
             emit(2, Branch(((hit, ref(i+1)),), miss))
+        elif k in ('load-character', 'load-live'):
+            # The host consumes a verified parked cursor. No filename, slot,
+            # legacy capability or succeeding UI answer is passed by the core.
+            wire = phase_sites.get(op.at) if phase_sites else None
+            _check(not unit.author and not unit.method and wire in (k, k + '.mob') and
+                   ('compat', wire) not in grants, 'unbound system restore')
+            wait = {'load-character': 0xfffffffb, 'load-character.mob': 0xfffffffa, 'load-live': 0xfffffff9}[wire]
+            emit(4, Interact(wait, 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
         elif k == 'save-character':
             _check(not unit.author and not unit.method and not params and unit.source_name == 'COM444'
                    and phase_sites and phase_sites.get(op.at) == 'TEMP_MOB'
@@ -1416,7 +1431,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         elif k in ('html-buffer', 'html-print', 'html-printc', 'html-printlc', 'plain-text', 'plain-format', 'add-bold', 'add-italic'):
             args = () if v is None else (body.expr(v),)
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
-        elif k == 'print-values' and not unit.author:
+        elif k in ('print-values', 'method-display') and not unit.author:
+            if k == 'method-display':
+                _check(type(v) is TextMethod, 'unbound PRINTFORMS')
+                v = (v,)
             _check(isinstance(v, tuple) and v, 'empty PRINTV')
             skip = _condition(body.expr(Builtin('ISSKIP', ())))
             emit(2, Branch(((skip, ref(i+1)),), NodeRef(block, number+1)))
@@ -1486,7 +1504,11 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
                        ref(intent.expired)) if intent.timing & 1 else None
             refresh = ref(intent.refresh) if intent.timing & 2 else None
             deadline = body.expr(intent.refresh_delay if intent.timing == 2 else intent.deadline)
-            if k == 'input-int' and v is not None:
+            if k == 'button-input-int':
+                _check(not unit.author and not unit.method and not intent.timing and type(v) is tuple
+                       and 1 <= len(v) <= 4 and all(type(a) is int for a in v[1:]), 'button input shape')
+                fallback = _integer(body.expr(v[0]))
+            elif k == 'input-int' and v is not None:
                 _check(not unit.author and not intent.timing and (
                     unit.source_name == 'Real_Time_Save' and op.at.line == 31 and v == (999999, 1)
                     or type(v) is tuple and len(v) == 2 and type(v[0]) is int and v[0] < 0 and v[1] == 1),

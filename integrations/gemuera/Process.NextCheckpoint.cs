@@ -88,6 +88,17 @@ internal sealed partial class Process
 
     internal bool NextDispatchAllowed => systemSave == null;
     internal bool NextCharacterRoot() => nextSceneLine != null && systemSave == null;
+    private long nextMobChoice = -1;
+    internal bool NextMobRoot() => ErbLoader.BinarySelected && NextBridge.IsOwnerThread &&
+        ReferenceEquals(this, GlobalStatic.Process) && ReferenceEquals(state, originalState) &&
+        !HasSequenceInput && nextTitleLoad == null && systemSave == null && !state.isBegun &&
+        state.SystemState == SystemStateCode.Train_CallComXX && vEvaluator.SELECTCOM == 444 &&
+        nextSceneLine is { ParentLabelLine.LabelName: "COM444" } line && state.NextSceneRoot(line);
+
+    private bool NextLoadRoot() => nextTitleLoad == null && (NextShopRoot() ||
+        nextSceneLine == null && ErbLoader.BinarySelected && NextBridge.IsOwnerThread &&
+        ReferenceEquals(this, GlobalStatic.Process) && ReferenceEquals(state, originalState) &&
+        !HasSequenceInput && !state.isBegun && state.NextBinaryRoot());
 
 
     internal void NextEnterScene(ProcessState caller, InstructionLine line, KojoRoute route)
@@ -125,6 +136,9 @@ internal sealed partial class Process
         catch
         {
             nextCoreRequest = -1;
+            nextMobChoice = -1;
+            if (NextKojo?.Waiting?.WaitId is RestoreSite.CharacterWait or RestoreSite.MobWait)
+                nextMount?.Routes.Gate?.Boundary(3);
             NextEndSystemSave();
             throw;
         }
@@ -140,19 +154,37 @@ internal sealed partial class Process
         if (step.State == 1 && systemSave is { Writer: not null } pending &&
             (pending.Marked || !NextShopRoot() || !owner.AtSystemWait ||
              owner.Waiting is not { Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true } notice ||
-             notice.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.Wait or TitleLoadSite.ManageWait))
+             notice.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.Wait or TitleLoadSite.ManageWait or
+                 RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait))
             throw new Core.CoreException("CAPABILITY_DENIED");
         if (step.State == 1 && owner.Waiting is { WaitId: PhaseSite.SnapshotWait } snapshot)
         {
-            if (!ErbLoader.BinarySelected || !NextBridge.IsOwnerThread || !owner.AtSnapshot || nextTitleLoad != null ||
-                !ReferenceEquals(this, GlobalStatic.Process) || !ReferenceEquals(state, originalState) || HasSequenceInput ||
-                state.isBegun || state.SystemState != SystemStateCode.Train_CallComXX || vEvaluator.SELECTCOM != 444 ||
-                nextSceneLine is not { ParentLabelLine.LabelName: "COM444" } line || !state.NextSceneRoot(line) ||
-                vEvaluator.RESULT != 1) throw new Core.CoreException("CAPABILITY_DENIED");
-            // No prompt, filename, index or continuation is supplied by the package.
-            int actor = ErbLoader.NextMobIdentity();
-            vEvaluator.SaveChara("TEMP_MOB", "刚刚遇到的女孩子", [actor]);
+            if (!NextMobRoot() || nextMobChoice != 1 || vEvaluator.RESULT != 1)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            nextMobChoice = -1;
+            owner.SnapshotMob();
             return NextDispatchKojo(owner.Resume(new(snapshot.Key, 0, default, 1)));
+        }
+        if (step.State == 1 && owner.Waiting?.WaitId is RestoreSite.CharacterWait or RestoreSite.MobWait)
+        {
+            if (!NextMobRoot() || nextMobChoice != 2) throw new Core.CoreException("CAPABILITY_DENIED");
+            nextMobChoice = -1;
+            return NextDispatchKojo(owner.RestoreAtWait());
+        }
+        if (systemSave is { Loading: true, Confirmed: true } &&
+            (step.State != 1 || owner.Waiting?.WaitId != RestoreSite.LiveWait))
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        if (step.State == 1 && owner.Waiting?.WaitId == RestoreSite.LiveWait)
+        {
+            if (systemSave is not { Writing: false, Loading: true, Confirmed: true, State: Sub.EraDataState.OK,
+                    Checking: false, Confirmation: null, Writer: null, Slot: >= 0 and <= 1000 } load ||
+                !OnSavePage(load.Page, load.Slot) || !NextLoadRoot() || vEvaluator.RESULT != 0)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            NextEndSystemSave();
+            NextRecheckLoad(load.Slot, load.Note);
+            var terminal = owner.RestoreAtWait();
+            NextLoadWorld(owner, load.Slot);
+            return terminal;
         }
         if (step.State == 1 && owner.Waiting?.WaitId == PhaseSite.Wait)
         {
@@ -230,14 +262,27 @@ internal sealed partial class Process
         }
         if (step.State == 1 && systemSave is { Checking: true } save)
         {
-            if (!NextShopRoot() || !owner.AtSystemWait || owner.Waiting is not { Kind: 3, Timing: 0,
+            if (!(save.Writing ? NextShopRoot() : save.Loading && NextLoadRoot() && owner.AtLoadConfirmation) ||
+                !owner.AtSystemWait || owner.Waiting is not { Kind: 3, Timing: 0, NoFocus: false,
                     DefaultValue.Kind: 0, Prompt.IsEmpty: true, Options.IsEmpty: true } confirm)
                 throw new Core.CoreException("CAPABILITY_DENIED");
             save.Checking = false;
             save.Confirmation = confirm.Key;
-            console.PrintSingleLine($"确认写入存档 {save.Slot}？[0] 是  [1] 否");
+            console.PrintSingleLine(save.Writing ? $"确认写入存档 {save.Slot}？[0] 是  [1] 否" :
+                $"确认读取存档 {save.Slot}？[0] 是  [1] 否");
         }
-        nextMount!.Publish(step, owner.Waiting);
+        if (step.State == 1 && owner.AtButtonInput && owner.Waiting is { } button)
+        {
+            // E SP_INPUT(IntButton) evaluates only the default, finishes the
+            // current line, and never asks for input if there are no buttons.
+            if (!console.EmptyLine) console.NewLine();
+            console.RefreshStrings(true);
+            if (!console.HasCurrentGenerationButton(true))
+                return NextDispatchKojo(owner.Resume(new(button.Key, 0, button.DefaultValue, 1)));
+            console.NextInstallCheckpointWait(new InputRequest { InputType = InputType.IntButton,
+                HasDefValue = true, DefIntValue = button.DefaultValue.Scalar });
+        }
+        else nextMount!.Publish(step, owner.Waiting);
         if (step.State == 1)
         {
             long id = console.NextIdentity().RequestId;
@@ -258,6 +303,9 @@ internal sealed partial class Process
     {
         if (!NextBridge.IsOwnerThread || request < 0 || request != nextCoreRequest ||
             !console.NextAccepts(request) || NextOwnedWait(request)?.Key != answer.Key)
+            return new(3, default, default, default, "INPUT_STALE");
+        if (NextKojo!.AtButtonInput && (answer.Cause != 1 || answer.Value.Kind != 1 ||
+            !console.NextButtonAccepts(request, answer.Value.Scalar)))
             return new(3, default, default, default, "INPUT_STALE");
         if (answer.Cause != 1) NextEndSystemSave();
         if (answer.Cause != 2 && NextBridge.Expired(answer.Key))
@@ -287,7 +335,7 @@ internal sealed partial class Process
         internal readonly bool Writing = writing;
         internal bool Fresh = true;
         internal int Page = 1, Slot = -1;
-        internal bool Checking, Confirmed, Marked;
+        internal bool Checking, Confirmed, Marked, Loading;
         internal Core.WaitKey? Confirmation;
         internal Sub.EraDataState State;
         internal string? Note;
@@ -321,7 +369,7 @@ internal sealed partial class Process
         long choice = value.Scalar;
         if (systemSave == null)
         {
-            if (NextKojo.AtTitleInput && choice == 1) systemSave = new(false);
+            if (NextKojo.AtTitleInput && choice == 1 && NextLoadRoot()) systemSave = new(false) { Loading = true };
             return;
         }
         var save = systemSave;
@@ -329,10 +377,22 @@ internal sealed partial class Process
         if (save.Confirmation is { } key)
         {
             save.Confirmation = null;
-            if (key != wait.Key || !NextShopRoot()) throw new Core.CoreException("CAPABILITY_DENIED");
+            if (key != wait.Key || !(save.Writing ? NextShopRoot() : save.Loading && NextLoadRoot() && NextKojo.AtLoadConfirmation))
+                throw new Core.CoreException("CAPABILITY_DENIED");
             if (choice is not (0 or 1)) { save.Checking = true; return; }
             save.Confirmed = choice == 0;
             if (!save.Confirmed) save.Slot = -1;
+            return;
+        }
+        if (!save.Writing && (!NextKojo.AtSlotChoice || !NextLoadRoot()))
+        {
+            NextEndSystemSave();
+            return;
+        }
+        if (!save.Writing && NextShopRoot() && choice is >= 1001 and <= 1004)
+        {
+            save.Loading = choice == 1002;
+            save.Slot = -1;
             return;
         }
         if (choice == 10000 || save.Confirmed || wait.DefaultValue is not { Kind: 1, Scalar: 999999 })
@@ -351,7 +411,7 @@ internal sealed partial class Process
         9997 => Math.Min(25, page + 1), 9998 => Math.Min(25, page + 10), 9999 => 25, _ => page
     };
 
-    internal Core.Value NextSystemSave(string name, object activation, ReadOnlySpan<Core.Value> args)
+    internal Core.Value NextSystemSave(string name, object activation, Core.DataRef source, ReadOnlySpan<Core.Value> args)
     {
         if (systemSave is not { } save || !(NextShopRoot() || !save.Writing && state.NextBinaryRoot()))
             throw new Core.CoreException("CAPABILITY_DENIED");
@@ -364,9 +424,14 @@ internal sealed partial class Process
         if (slot != save.Slot) throw new Core.CoreException("CAPABILITY_DENIED");
         if (name == "system.check-save" && save.Writer == null && !save.Checking && !save.Confirmed && save.Confirmation == null)
         {
+            if (save.Loading && (!NextLoadRoot() || NextKojo?.Depth != 3 ||
+                nextMount?.Routes.Package?.ExecutedSource(source) is not
+                    (RestoreSite.SavePath, RestoreSite.SaveHash, 270, 270, 1, 8520, 8546)))
+                throw new Core.CoreException("CAPABILITY_DENIED");
             save.State = NextCheckData(slot, true);
             save.Note = vEvaluator.RESULTS;
-            save.Checking = save.Writing && save.State is Sub.EraDataState.OK or Sub.EraDataState.FILENOTFOUND;
+            save.Checking = save.Writing ? save.State is Sub.EraDataState.OK or Sub.EraDataState.FILENOTFOUND
+                                         : save.Loading && save.State == Sub.EraDataState.OK;
             return default;
         }
         if (!save.Writing || !NextShopRoot()) throw new Core.CoreException("CAPABILITY_DENIED");
@@ -561,6 +626,36 @@ internal sealed partial class Process
         NextTitleRequest(InputType.IntValue, true);
     }
 
+    private void NextRecheckLoad(int slot, string? note)
+    {
+        if (slot is < 0 or > 1000 || !NextBridge.IsOwnerThread || !NativeN01CheckpointIdentity.Loaded())
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        var now = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+        if (now.State != Sub.EraDataState.OK || now.DataMes != note) throw new Core.CoreException("HOST_FAULT");
+    }
+
+    // Both menus hand over only after retiring the old graph and confirmation.
+    // E's successful LoadFrom already calls NextBridge.LoadedSave once.
+    private void NextLoadWorld(KojoSession owner, int slot)
+    {
+        nextSceneLine = null;
+        nextSceneRoute = default;
+        nextCoreRequest = -1;
+        nextTitleLoad = null;
+        nextTitleSelected = false;
+        nextMobChoice = -1;
+        NextKojo = null;
+        loadDataStartTick = Environment.TickCount;
+        // A failed destructive load cannot be resumed as the previous world.
+        if (!vEvaluator.LoadFrom(slot)) throw new Core.CoreException("HOST_FAULT");
+        state.ClearFunctionList();
+        state.SystemState = SystemStateCode.LoadData_DataLoaded;
+        owner.StartLoadedWorld();
+        NextKojo = owner;
+        console.NextInstallCheckpointWait(new InputRequest { InputType = InputType.EnterKey });
+        console.PressEnterKey(false, "", false);
+    }
+
     private void NextTitleInput(TitleLoad menu, long request, string text, int mouseButton)
     {
         var owner = NextKojo!;
@@ -653,25 +748,11 @@ internal sealed partial class Process
             if (menu.FirstYes != null) throw new Core.CoreException("CAPABILITY_DENIED");
             menu.Confirm = null;
             menu.Notice = true;
-            if (!cancel && choice == 0 && vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal).State == Sub.EraDataState.OK)
+            if (!cancel && choice == 0 && menu.CheckedState == Sub.EraDataState.OK)
             {
-                // E LOADDATA: failure may have changed the world. Never resume
-                // or retry the old core after attempting the destructive load.
+                NextRecheckLoad(slot, menu.CheckedNote);
                 owner.RetireTitle(request, menu.Site);
-                nextSceneLine = null;
-                nextCoreRequest = -1;
-                nextTitleLoad = null;
-                NextKojo = null;
-                loadDataStartTick = Environment.TickCount;
-                if (!vEvaluator.LoadFrom(slot)) throw new Core.CoreException("HOST_FAULT");
-                state.ClearFunctionList();
-                state.SystemState = SystemStateCode.LoadData_DataLoaded;
-                owner.StartLoadedWorld();
-                NextKojo = owner;
-                // Resume E without interpreting the confirmation as a second
-                // integer submission into the newly loaded RESULT array.
-                console.NextInstallCheckpointWait(new InputRequest { InputType = InputType.EnterKey });
-                console.PressEnterKey(false, "", false);
+                NextLoadWorld(owner, slot);
                 return;
             }
             console.PrintSingleLine("未读取存档");
@@ -766,9 +847,11 @@ internal sealed partial class Process
         }
         if (!NextBridge.IsOwnerThread) throw new Core.CoreException("INPUT_STALE");
         NextSaveInput(wait, value, mouseButton);
+        nextMobChoice = mouseButton != 2 && wait is { Kind: 3, Timing: 0, DefaultValue.Kind: 0 } &&
+            value is { Kind: 1, Scalar: 1 or 2 } && NextMobRoot() && NextKojo!.AtMobChoice ? value.Scalar : -1;
         nextTitleSelected = mouseButton != 2 && value is { Kind: 1, Scalar: 1 } && NextKojo!.AtTitleInput;
         try { NextResumeKojo(request, new(wait.Key, option, value, 1)); }
-        finally { nextTitleSelected = false; }
+        finally { nextTitleSelected = false; nextMobChoice = -1; }
         return true;
     }
 
@@ -784,7 +867,8 @@ internal sealed partial class Process
     private Core.CaptureDecision NextCheckpointDecision(bool pending, out Core.StackState stack)
     {
         var (depth, unknown, dynamic) = state?.NextFrameState() ?? (0u, true, false);
-        unknown |= !ReferenceEquals(state, originalState) || systemSave != null;
+        // The v1 checkpoint has no button-generation identity.
+        unknown |= !ReferenceEquals(state, originalState) || systemSave != null || NextKojo?.AtButtonInput == true;
         bool core = NextKojo is { Depth: > 0 };
         bool atWait = console.IsWaitingInput;
         // Do not lose a native caller merely because it has no CalledFunction.

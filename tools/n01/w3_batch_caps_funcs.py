@@ -76,7 +76,7 @@ BATCH = {
 def link_batch(inventory, targets, bindings):
     """Resolve only witnessed individual native cells and value calls; return exact v1 grants."""
     from . import terms as t
-    from .binary_pack import native_policy
+    from .binary_pack import _native_descriptors
     from .compiler import BitWrite
     sym = getattr(inventory, 'symbols', None)
     if not (inventory.linked and sym and sym.native and sym.game and sym.engine_ordered and sym.headers_known
@@ -190,4 +190,4 @@ def link_batch(inventory, targets, bindings):
             value = visit(op.value)
             result.append(op if value == op.value else op._replace(value=value))
         if any(a is not b for a,b in zip(target.unit.ops, result)): target.unit = replace(target.unit, ops=tuple(result))
-    return native_policy(existing | grants)[0] if grants - existing else bindings
+    return _native_descriptors(existing | grants)[0] if grants - existing else bindings

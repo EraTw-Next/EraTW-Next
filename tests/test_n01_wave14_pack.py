@@ -3315,3 +3315,109 @@ class Stage14Wave3Tests(unittest.TestCase):
                            '#DIMS DYNAMIC FILE\n' + '\n' * 9 + 'LOADCHARA FILE\nRETURN RESULT\n',
                            source_path='ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB')
         self.assertIn(28, [issue.at.line for issue in unit.issues])
+
+
+class Stage15Wave1Tests(unittest.TestCase):
+    units = Stage14Wave1Tests.units
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def test_restore_mode5_pins_have_no_script_payload(self):
+        from types import SimpleNamespace
+        from tools.n01.binary_pack import _NATIVE_SITES, _legacy_op, native_sites, routing_table
+        from tools.n01.compiler import Span
+        names = ('load-character', 'load-character.mob', 'load-live')
+        manifest = [SimpleNamespace(path=path, digest=digest) for _, _, path, digest, _ in
+                    (_NATIVE_SITES[name] for name in names)]
+        d1 = routing_table()
+        sites = native_sites(SimpleNamespace(verified_sites=names, manifest=manifest), d1)
+        self.assertEqual([(s.binding, s.route[5], _legacy_op(s.route[4], d1), s.items) for s in sites], [
+            (1, 'CA_LOAD_CSV_SLOT:28', 108, ((Span(28, 797, 811), names[0], (0, None)),)),
+            (2, 'COM444:122', 108, ((Span(122, 3240, 3260), names[1], (0, None)),)),
+            (3, 'HANDLE_SAVE_SLOT_ACTION:295', 110, ((Span(295, 9090, 9117), names[2], (0, None)),))])
+
+    def test_restore_mode5_rejects_missing_source_and_wrong_d1(self):
+        from types import SimpleNamespace
+        from tools.n01.binary_pack import _legacy_op, native_sites, routing_table
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_sites(SimpleNamespace(verified_sites=('load-live',), manifest=()), routing_table())
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            _legacy_op('load-character.mob', {'op': {'load-character': (110, True)}})
+
+    def test_com444_trycall_requires_the_mob_identity_and_literal(self):
+        from types import SimpleNamespace
+        from tools.n01.binary_pack import _NATIVE_SITES, _load_caller
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.terms import Call, Literal, Slot
+        _, owner, path, digest, _ = _NATIVE_SITES['load-character.mob']
+        source = SimpleNamespace(path=path, digest=digest)
+
+        def admitted(actor, stem):
+            call = Call('ca_load_csv_slot', (Slot(actor, (0,)), Literal(stem)))
+            op = Op('trycall', call, Span(117, 3117, 3172), 'CA_LOAD_CSV_SLOT')
+            raw = Unit('com444', Span(6, 158, 165), (op,), (), source_name=owner)
+            return _load_caller(source, raw, raw, op, call)
+
+        self.assertTrue(admitted('RANDOM_CHARANUM', 'TEMP_MOB'))
+        self.assertFalse(admitted('MASTER', 'TEMP_MOB'))
+        self.assertFalse(admitted('RANDOM_CHARANUM', 'TEMP_MOB_2'))
+
+    def test_printforms_binds_omitted_argument_and_emits_text_once(self):
+        from collections import Counter
+        from tools.n01.batch import bind
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.kojo_core import lower_units
+        from tools.n01.symbols import PackageNames, Symbols
+        from tools.n01.terms import Slot, TextMethod, calls
+        names = frozenset({'name_from_place'})
+        units = self.units('@COM604\nPRINTFORMS NAME_FROM_PLACE(LOCAL)\nRETURN 1\n'
+                           '@NAME_FROM_PLACE(ARG, ARG:1)\n#FUNCTIONS\nIF ARG:1\nRETURNF "隙间空间"\n'
+                           'ENDIF\nRETURNF "很棒的地方"\n', methods=names, text_methods=names)
+        package = PackageNames(labels=Counter(u.name for u in units), strings=set(names))
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), methods=names, text_methods=names)
+        linked = bind({'game': units}, package=package, writer_symbols=symbols, engine_order=('game',))['game']
+        self.assertFalse([u.issues for u in linked if u.issues])
+        self.assertEqual(list(calls(linked[0].ops[0].value)), [TextMethod('name_from_place', (Slot('LOCAL', (0,)), 0))])
+        framed = [_frame_unit(u, defaults=self.defaults) for u in linked]
+        caller, _ = lower_units(framed, bindings=read_requirements(enumerate(framed, 1)))
+        say, = [n.value for n in caller.nodes if n.tag == 1]
+        self.assertEqual((say.output_flags, len(say.template), say.template[0].tag), (2, 1, 2))
+        self.assertFalse(any(n.tag == 4 for n in caller.nodes))
+
+    def test_integer_list_preserves_offset_and_reads_before_writes(self):
+        unit, = self.units('@SYSTEM_TITLE\n#LOCALSIZE 5\nLOCAL:1 = 4, LIMIT(LOCAL:1, 1, 9), LOCAL:2\nRETURN\n')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, _ = self.compile_frame(unit)
+        trace = []
+        cursor = program.entry
+        for _ in program.nodes:
+            node = program.node(cursor)
+            if node.tag != 5:
+                break
+            effect = node.value
+            if effect.capability and grants[effect.capability - 1].name in ('frame.s.i.get', 'frame.s.i.set'):
+                trace.append((grants[effect.capability - 1].name, effect.args[2].value))
+            cursor = effect.next.node
+        self.assertEqual(trace, [('frame.s.i.get', 1), ('frame.s.i.get', 2),
+                                 ('frame.s.i.set', 1), ('frame.s.i.set', 2), ('frame.s.i.set', 3)])
+
+    def test_integer_list_rejects_overrun(self):
+        unit, = self.units('@SYSTEM_TITLE\n#LOCALSIZE 2\nLOCAL:1 = 7, 8\nRETURN\n')
+        self.assertIn(3, [issue.at.line for issue in unit.issues])
+
+    def test_binput_uses_first_integer_only_as_default(self):
+        unit, = self.units('@SYSTEM_TITLE\nBINPUT 1,1,0\nRETURN\n')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual((unit.ops[0].kind, unit.ops[0].value), ('button-input-int', (1, 1, 0)))
+        program, _, _ = self.compile_frame(unit)
+        wait, = [n.value for n in program.nodes if n.tag == 4]
+        self.assertEqual((wait.kind, wait.timing, wait.default_value.value, wait.options), (3, 0, 1, ()))
+
+    def test_compound_cup_reads_and_writes_same_argument_axis(self):
+        unit, = self.units('@COM604(ARG)\nCUP:ARG:1 *= 3\nRETURN 1\n')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        write, = [e for b, e in effects if b.name == 'write.CUP']
+        old, factor = write.args[-1].args
+        self.assertEqual((grants[old.value - 1].name, old.args, factor.value), ('CUP', write.args[:2], 3))
+        self.assertEqual(write.args[1].value, 1)

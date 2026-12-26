@@ -69,6 +69,31 @@ internal static class PhaseSite
     }
 }
 
+// The D1 item names the stripped instruction. Core provenance still includes
+// the physical indentation; neither record carries a path or slot argument.
+internal static class RestoreSite
+{
+    internal const string Character = "load-character", Mob = "load-character.mob", Live = "load-live";
+    internal const uint CharacterWait = 0xfffffffb, MobWait = 0xfffffffa, LiveWait = 0xfffffff9;
+    internal const string SavePath = "ERB/魔改内容/qol/隨時操作存檔.ERB";
+    internal const string SaveHash = "8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92";
+    internal const string CsvPath = "ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB";
+    internal const string CsvHash = "32575487432ea3f60f1f62b623d0d28059127c457db00066ee908ecdee64a189";
+    internal const string CommonHash = "2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c";
+    internal static LegacySite Pin(string name, uint id)
+    {
+        LegacySite Site(string variant, string path, string hash, uint line, ulong start, ulong stop) =>
+            new(new("system", uint.MaxValue, "", "compat", name, variant), id, 0, 1, path, hash, line, start, stop);
+        return name switch
+        {
+            Character when id is >= 1 and <= 14 => Site("CA_LOAD_CSV_SLOT:28", CsvPath, CsvHash, 28, 797, 811),
+            Mob when id is >= 1 and <= 15 => Site("COM444:122", PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest, 122, 3240, 3260),
+            Live when id is >= 1 and <= 16 => Site("HANDLE_SAVE_SLOT_ACTION:295", SavePath, SaveHash, 295, 9090, 9117),
+            _ => throw new PackageException("PACK_CAPABILITY")
+        };
+    }
+}
+
 // Kept with the decoder so even a permissive host callback cannot widen the
 // two D1 exceptions. Binding numbers are dense among selected legacy grants.
 internal static class TimedSites
@@ -81,10 +106,10 @@ internal static class TimedSites
                 id, 0, 1, path, hash, line, start, end);
         const string map = "ERB/魔改内容/qol/qol_MAP.ERB";
         const string digest = "5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777";
-        for (uint id = 1; id <= 14; ++id)
+        for (uint id = 1; id <= 17; ++id)
             yield return (Pin(id, Integer, "SYSTEM_TITLE:88", "ERB/TITLE.ERB",
                 "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 88, 3114, 3151), 192);
-        for (uint id = 1; id <= 15; ++id)
+        for (uint id = 1; id <= 18; ++id)
         {
             yield return (Pin(id, Text, "QOL_COM400:54", map, digest, 54, 1614, 1645), 194);
             yield return (Pin(id, Text, "QOL_COM604:417", map, digest, 417, 11795, 11826), 194);
@@ -200,6 +225,8 @@ public sealed class PackageSession : IDisposable
                     Check(code == bindings.Count + 1 && b.Mode is >= 1 and <= 7 && b.Scope is >= 1 and <= 5 &&
                         b.Permission <= 7 && b.Limit >= 0 && signatures.ContainsKey(b.SignatureId));
                     string name = Symbol(b.NameId, 6);
+                    if (name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)
+                        Check(b.Mode == 5 && signatures[b.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                     Check((b.Mode != 3 || (reader.Caps & 16) != 0) &&
                         reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) == true, "PACK_CAPABILITY");
                     if (b.Mode == 5) Check(b is { Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
@@ -271,7 +298,41 @@ public sealed class PackageSession : IDisposable
     internal bool CanEnterSystem(uint capability) => systemEffects.Contains(capability);
     internal bool SystemWaitAt(NodeRef cursor) => systemWaits.Contains(cursor);
 
-    private void CheckSystemEdges(Dictionary<NodeRef, Node> nodes, bool dispatchedGraph)
+    internal (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop)
+        WaitSource(NodeRef cursor)
+    {
+        if (!held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1) return default;
+        var r = new Cursor(page.Record(cursor.Node), this);
+        if (r.B() != 4 || r.B() > 1 || r.H() != 1) return default;
+        return ExecutedSource(new(r.U(), r.U()));
+    }
+
+    // v1 has no IntButton kind. Only these physical SP_INPUT instructions
+    // may narrow an ordinary integer wait to E's current button generation.
+    internal bool ButtonInputAt(NodeRef cursor, long fallback)
+    {
+        var source = WaitSource(cursor);
+        if (source.Path != "ERB/口上・メッセージ関連/個人口上/059 Koakuma [小悪魔]/魅影之花/M_KOJO_K59_2_事件系.ERB" ||
+            source.Digest != "ef0eeb7ec3386787ea3a40a5361e9715ba23877bf4e59d73eee9684f3504c157" ||
+            source.Occurrence != 1 || source.First != source.Last) return false;
+        return (source.First, source.Start, source.Stop, fallback) is (974, 52814, 52832, 1) or
+            (1158, 67202, 67223, 1) or (1324, 79918, 79939, 0) or (2030, 126914, 126931, 1) or
+            (2595, 170879, 170896, 1) or (3030, 208304, 208323, 1) or (4075, 284802, 284819, 1);
+    }
+
+    private bool RestoreCaller(Call call, uint wait)
+    {
+        if (call.Sources.Length != 1 || call.Destination != 0) return false;
+        var source = ExecutedSource(call.Sources[0]);
+        if (wait == RestoreSite.LiveWait)
+            return source == (RestoreSite.SavePath, RestoreSite.SaveHash, 68u, 68u, 1u, 1794UL, 1860UL) && call.Args.Length == 3;
+        return source == (PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest, 117u, 117u, 1u, 3117UL, 3172UL) &&
+            call.Args is [Read { Args: [Literal { Value: { Kind: 1, Scalar: 0 } }] } actor,
+                Literal { Value: { Kind: 2, Text: "TEMP_MOB" } }] &&
+            Name(bindings[checked((int)actor.Binding - 1)]) is "RANDOM_CHARANUM" or "erh.RANDOM_CHARANUM";
+    }
+
+    private void CheckSystemEdges(Dictionary<NodeRef, Node> nodes, bool dispatchedGraph, NodeRef entry = default)
     {
         // The dynamic graph contains exactly the resolved target and its entire
         // static closure (including expression calls). Never merge its authority
@@ -282,7 +343,8 @@ public sealed class PackageSession : IDisposable
             {
                 Check(node.Sources.All(SystemSource), "PACK_CAPABILITY");
                 Check(node is not Interact { WaitId: TitleLoadSite.Wait or TitleLoadSite.ManageWait or
-                    PhaseSite.Wait or PhaseSite.SnapshotWait }, "PACK_CAPABILITY");
+                    PhaseSite.Wait or PhaseSite.SnapshotWait or RestoreSite.CharacterWait or RestoreSite.MobWait or
+                    RestoreSite.LiveWait }, "PACK_CAPABILITY");
                 if (node is not Effect { Capability: > 0 } effect) continue;
                 var binding = bindings[checked((int)effect.Capability - 1)];
                 string name = Name(binding);
@@ -292,7 +354,8 @@ public sealed class PackageSession : IDisposable
             }
             return;
         }
-        if (!bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal))) return;
+        if (!bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal)) &&
+            !nodes.Values.Any(n => n is Interact { WaitId: RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait })) return;
         var unsafeNodes = new HashSet<NodeRef>();
         var queue = new Queue<NodeRef>();
         void Visit(NodeRef key)
@@ -301,25 +364,44 @@ public sealed class PackageSession : IDisposable
         }
         foreach (var (key, node) in nodes)
             if (!node.Sources.All(SystemSource)) Visit(key);
-        while (queue.TryDequeue(out var key))
+        void Drain(uint omitCaller = 0, bool confirm = false)
         {
-            var node = nodes[key];
-            switch (node)
+            while (queue.TryDequeue(out var key))
             {
-                case Say say: Visit(say.Next); break;
-                case Branch branch:
-                    foreach (var arm in branch.Arms) Visit(arm.Target);
-                    Visit(branch.Otherwise); break;
-                case Pool pool:
-                    foreach (var group in pool.Groups) Visit(group.Target);
-                    break;
-                case Interact wait:
-                    foreach (var choice in wait.Options) Visit(choice.Target);
-                    Visit(wait.Accepted); Visit(wait.Retry); Visit(wait.Expired); Visit(wait.Refresh); break;
-                case Effect e: Visit(e.Next); break;
-                case Call call: Visit(call.Target); Visit(call.Next); break;
+                switch (nodes[key])
+                {
+                    case Say say: Visit(say.Next); break;
+                    case Branch branch:
+                        foreach (var arm in branch.Arms) Visit(arm.Target);
+                        Visit(branch.Otherwise); break;
+                    case Pool pool:
+                        foreach (var group in pool.Groups) Visit(group.Target);
+                        break;
+                    case Interact wait:
+                        foreach (var choice in wait.Options) Visit(choice.Target);
+                        Visit(wait.Accepted); Visit(wait.Retry); Visit(wait.Expired); Visit(wait.Refresh); break;
+                    case Effect e:
+                        if (omitCaller == RestoreSite.MobWait && e.Capability > 0 &&
+                            Name(bindings[checked((int)e.Capability - 1)]) == "system.delete-character" &&
+                            e.Sources.Length == 1 && ExecutedSource(e.Sources[0]) == (PhaseSite.Snapshot.Path,
+                                PhaseSite.Snapshot.Digest, 121u, 121u, 1u, 3210UL, 3236UL) &&
+                            nodes[e.Next] is Interact { WaitId: RestoreSite.MobWait }) break;
+                        Visit(e.Next); break;
+                    case Call call:
+                        if (confirm || omitCaller is not (RestoreSite.CharacterWait or RestoreSite.LiveWait) ||
+                            !RestoreCaller(call, omitCaller)) Visit(call.Target);
+                        if (call.Sources.Length == 1 && call.Destination == 0)
+                        {
+                            if (omitCaller == PhaseSite.SnapshotWait && ExecutedSource(call.Sources[0]) ==
+                                (PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest, 83u, 83u, 1u, 2045UL, 2226UL)) break;
+                            if (confirm && ExecutedSource(call.Sources[0]) ==
+                                (RestoreSite.SavePath, RestoreSite.SaveHash, 292u, 292u, 1u, 9022UL, 9036UL)) break;
+                        }
+                        Visit(call.Next); break;
+                }
             }
         }
+        Drain();
         // FrameOwner proves the currently executing capability, not a cursor.
         // Require ALL its possible sites in this exact graph to be clean. This
         // also handles statements carrying additional declaration provenance.
@@ -332,6 +414,21 @@ public sealed class PackageSession : IDisposable
             (unsafeNodes.Contains(key) ? denied : systemEffects).Add(effect.Capability);
         }
         systemEffects.ExceptWith(denied);
+        // A parked callee exposes no arguments to the scheduler. Cut just the
+        // audited call edge; any remaining path to it denies that transfer.
+        void RequireEdge(uint id, bool confirm = false)
+        {
+            if (!systemWaits.Any(k => ((Interact)nodes[k]).WaitId == id)) return;
+            unsafeNodes.Clear();
+            Visit(entry);
+            Drain(id, confirm);
+            systemWaits.RemoveWhere(k => ((Interact)nodes[k]).WaitId == id && unsafeNodes.Contains(k));
+        }
+        RequireEdge(PhaseSite.SnapshotWait);
+        RequireEdge(RestoreSite.CharacterWait);
+        RequireEdge(RestoreSite.MobWait);
+        RequireEdge(RestoreSite.LiveWait);
+        RequireEdge(RestoreSite.LiveWait, confirm: true);
     }
 
     internal LegacyRoute RouteIdentity(PackageKey key) => new(Symbol(key.Domain, 1), key.ActorNo,
@@ -396,6 +493,8 @@ public sealed class PackageSession : IDisposable
         {
             PhaseSite.End204 or PhaseSite.End527 => label == "EVENTCOMEND" && root.Variant != 0,
             PhaseSite.Sleep => root.Variant == 0 && label is "COM402" or "COM490" or "USERCOM",
+            RestoreSite.Character or RestoreSite.Mob => root.Variant == 0 && label == "COM444",
+            RestoreSite.Live => root.Variant == 0 && label is "SYSTEM_TITLE" or "USERSHOP",
             _ => root.Variant == 0 && label == pin.Route.Variant.Split(':')[0]
         };
         if (!allowedRoot) return false;
@@ -410,9 +509,20 @@ public sealed class PackageSession : IDisposable
             r.U();
             r.Take(r.Count());
         }
-        ulong indent = pin.Route.EventKey switch { PhaseSite.First => 4UL, PhaseSite.Train or PhaseSite.After or PhaseSite.End204 or PhaseSite.End527 or TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL, _ => 0UL };
-        uint wait = pin == PhaseSite.Snapshot ? PhaseSite.SnapshotWait :
-            pin.Route.EventKey is TitleLoadSite.Manage or TitleLoadSite.Save ? TitleLoadSite.ManageWait : PhaseSite.Wait;
+        ulong indent = pin.Route.EventKey switch
+        {
+            PhaseSite.First or RestoreSite.Live => 4UL, RestoreSite.Mob => 2UL,
+            PhaseSite.Train or PhaseSite.After or PhaseSite.End204 or PhaseSite.End527 or
+                TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL,
+            _ => 0UL
+        };
+        uint wait = pin.Route.EventKey switch
+        {
+            RestoreSite.Character => RestoreSite.CharacterWait, RestoreSite.Mob => RestoreSite.MobWait,
+            RestoreSite.Live => RestoreSite.LiveWait,
+            TitleLoadSite.Manage or TitleLoadSite.Save => TitleLoadSite.ManageWait,
+            _ => pin == PhaseSite.Snapshot ? PhaseSite.SnapshotWait : PhaseSite.Wait
+        };
         return source.Path == pin.Path && source.Digest == pin.Digest && source.First == pin.Line &&
             source.Last == pin.Line && source.Occurrence == 1 && source.Start + indent == pin.Start &&
             source.Stop == pin.Stop && r.U() == wait;
@@ -609,7 +719,7 @@ public sealed class PackageSession : IDisposable
             // VerifyAll decodes the union of unrelated roots. Only a live
             // Enter/ResolveDispatch graph represents a single execution domain.
             if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
-            else if (dynamicRoots == null) CheckSystemEdges(nodes, false);
+            else if (dynamicRoots == null) CheckSystemEdges(nodes, false, roots.Single());
             if (dynamicRoots is { Count: > 0 })
             {
                 var permitted = bindings.Where(b => b.Mode == 5 && IsDispatch(Name(b)))
@@ -652,7 +762,8 @@ public sealed class PackageSession : IDisposable
             pending.Enqueue(entry);
             var program = Graph([entry], title: route == Title);
             if (route.Domain == Title.Domain && route.ActorNo == uint.MaxValue && route.Author == 0 &&
-                route.EventClass == Title.EventClass && systemEffects.Count != 0)
+                route.EventClass == Title.EventClass && (systemEffects.Count != 0 ||
+                bindings.Any(b => b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)))
             {
                 systemRoot = route;
                 systemProgram = program;
@@ -834,6 +945,10 @@ public sealed class PackageSession : IDisposable
                         TitleLoadSite.Save => TitleLoadSite.SaveShop(id), TitleLoadSite.Manage => TitleLoadSite.Shop(id),
                         _ => throw new PackageException("PACK_CAPABILITY", "invalid save site") }) && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
+                if (op is 108 or 110 || name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)
+                    Check(op == (name == RestoreSite.Live ? 110 : 108) && item.Site == RestoreSite.Pin(name, id) &&
+                        item.Payload == new LegacyValue(0) &&
+                        owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                 if (op is 192 or 194 || name is TimedSites.Integer or TimedSites.Text)
                     Check(TimedSites.Matches(name, owner.signatures[binding.SignatureId]) &&
                         TimedSites.Valid(name, item), "PACK_CAPABILITY");
@@ -922,8 +1037,28 @@ public sealed class PackageSession : IDisposable
                     var prompt = TemplateValue(); var deadline = Expression(); var fallback = Expression();
                     var options = ImmutableArray.CreateBuilder<Option>(Count(17));
                     while (options.Count < options.Capacity) options.Add(new(U(), Expression(), TemplateValue(), Edge()));
-                    node = new Interact(wait, kind, timing, prompt, deadline, fallback, options.MoveToImmutable(), Edge(), Edge(), Edge(), Edge()); break;
-                case 5: node = new Effect(U(), Args(), U(), Edge()); break;
+                    node = new Interact(wait, kind, timing, prompt, deadline, fallback, options.MoveToImmutable(), Edge(), Edge(), Edge(), Edge());
+                    if (wait is RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait)
+                    {
+                        string wire = wait == RestoreSite.LiveWait ? RestoreSite.Live :
+                            wait == RestoreSite.MobWait ? RestoreSite.Mob : RestoreSite.Character;
+                        var mounted = owner;
+                        var pin = RestoreSite.Pin(wire, 1);
+                        var origin = mounted.ExecutedSource(origins[0]);
+                        ulong indent = wire == RestoreSite.Live ? 4UL : wire == RestoreSite.Mob ? 2UL : 0UL;
+                        Check(flags == 0 && count == 1 && kind == 1 && timing == 0 && prompt.Segments.IsEmpty &&
+                            deadline is Literal { Value.Kind: 0 } && fallback is Literal { Value.Kind: 0 } &&
+                            node is Interact { Options.IsEmpty: true, Retry: { Block: 0, Node: 0 } } &&
+                            origin == (pin.Path, pin.Digest, pin.Line, pin.Line, 1u, pin.Start - indent, pin.Stop) &&
+                            mounted.bindings.Any(b => b.Mode == 5 && mounted.Name(b) == wire), "PACK_CAPABILITY");
+                    }
+                    break;
+                case 5:
+                    uint capability = U();
+                    if (capability != 0 && capability <= owner.bindings.Count)
+                        Check(owner.Name(owner.bindings[(int)capability - 1]) is not
+                            (RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live), "PACK_CAPABILITY");
+                    node = new Effect(capability, Args(), U(), Edge()); break;
                 case 6: node = new Return(B(), Expression(), B()); break;
                 case 7: node = new Call(Edge(), Args(), U(), Edge()); break;
                 default: throw new PackageException("PACK_DECODE");

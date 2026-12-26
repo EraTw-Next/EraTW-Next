@@ -322,7 +322,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         Depth == 1 && !execution.HasDispatch && routes.Package is { } package && activeRoute == package.Title;
     internal bool AtTitleInput => AtTitleRoot && Waiting is { Kind: 3 } && routes.Package!.TitleWaitAt(waitingCursor, false);
     internal bool AtSystemWait => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
-        !execution.HasDispatch && Waiting != null && system.Count != 0 && routes.Gate != null &&
+        !execution.HasDispatch && Waiting != null && routes.Gate != null &&
         graphReady && activeRoute is { } root && routes.Package is { } package &&
         package.SystemGraph(program, root) && package.SystemWaitAt(waitingCursor);
     internal bool AtTitleCall => AtTitleRoot && Waiting is { WaitId: TitleLoadSite.Wait, Kind: 1, Timing: 0,
@@ -336,7 +336,14 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         package.TitleWaitAt(waitingCursor, true);
     internal uint Depth => execution.Depth;
     internal PendingWait? Waiting => execution.Waiting;
-    internal PendingWait? OwnedWait { get { lock (gate) return parents > executionParents ? null : Waiting; } }
+    internal PendingWait? OwnedWait
+    {
+        get
+        {
+            lock (gate) return retired || parents > executionParents || Waiting?.WaitId is
+                RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait ? null : Waiting;
+        }
+    }
     internal ulong Epoch { get { lock (gate) return epoch; } }
 
     internal Step Start(in KojoRoute route) => Start(route, out _);
@@ -408,6 +415,72 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
         routes.Package?.PhaseWaitAt(waitingCursor, root, PhaseSite.Snapshot) == true;
 
+    internal bool AtButtonInput => Waiting is { Kind: 3, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+        Prompt.IsEmpty: true, DefaultValue.Kind: 1 } wait && routes.Package?.ButtonInputAt(waitingCursor, wait.DefaultValue.Scalar) == true;
+    internal bool AtMobChoice => Depth == 2 && AtSystemWait &&
+        routes.Package!.WaitSource(waitingCursor) is ("ERB/COMMON.ERB", RestoreSite.CommonHash, 84, 84, 1, 2641, 2646);
+    internal bool AtSlotChoice => Depth == 2 && AtSystemWait &&
+        routes.Package!.WaitSource(waitingCursor) is (RestoreSite.SavePath, RestoreSite.SaveHash, 31, 31, 1, 1047, 1062);
+    internal bool AtLoadConfirmation => Depth == 4 && AtSystemWait &&
+        routes.Package!.WaitSource(waitingCursor) is ("ERB/COMMON.ERB", RestoreSite.CommonHash, 1559, 1559, 1, 49655, 49660);
+
+    internal void SnapshotMob()
+    {
+        if (!AtSnapshot || !AtSystemWait || routes.Gate is not { } guard || activeRoute is not { } root)
+            throw new CoreException("CAPABILITY_DENIED");
+        guard.RequireRoot(this, routes.Package!, root, dispatch: false);
+        using var lease = EnterCompat();
+        guard.SnapshotMob();
+    }
+
+    // Not reachable through Start(route) or through a normal answer. Bind the
+    // synchronous handoff to this exact wait and consume it before entering E.
+    private WaitKey? restoring;
+    internal Step RestoreAtWait()
+    {
+        if (!AtSystemWait || restoring != null || Waiting is not { Kind: 1, Timing: 0, NoFocus: false,
+                Options.IsEmpty: true, Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } wait)
+            throw new CoreException("CAPABILITY_DENIED");
+        string wire = wait.WaitId switch
+        {
+            RestoreSite.CharacterWait when Depth == 2 => RestoreSite.Character,
+            RestoreSite.MobWait when Depth == 1 => RestoreSite.Mob,
+            RestoreSite.LiveWait when Depth == 3 => RestoreSite.Live,
+            _ => throw new CoreException("CAPABILITY_DENIED")
+        };
+        var package = routes.Package!;
+        foreach (var grant in package.Grants)
+        {
+            if (grant.Mode != 5 || package.Name(grant) != wire) continue;
+            restoring = wait.Key;
+            try
+            {
+                var result = RunNativeSite(RestoreSite.Pin(wire, grant.Id));
+                if (result.State != 2 || restoring != null) throw new CoreException(Violation);
+                return wire == RestoreSite.Live ? result : Run(default, new Answer(wait.Key, 0, default, 1), false);
+            }
+            finally { restoring = null; }
+        }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
+
+    internal void AcceptRestore(LegacySite pin)
+    {
+        if (!AtSystemWait || restoring == null || restoring != Waiting!.Key || activeRoute is not { } root ||
+            routes.Gate is not { } guard || routes.Package is not { } package ||
+            !package.PhaseWaitAt(waitingCursor, root, pin))
+            throw new CoreException("CAPABILITY_DENIED");
+        restoring = null;
+        guard.RequireRoot(this, package, root, dispatch: false);
+        using var lease = EnterCompat();
+        if (pin.Route.EventKey == RestoreSite.Live) RetireWorld();
+        else
+        {
+            guard.RestoreMob(pin.Route.EventKey == RestoreSite.Character);
+            art?.Clear();
+        }
+    }
+
     internal bool AtManagement(LegacySite pin, bool leased) => IsOwner && !running && atomicDepth == 0 &&
         parents == (leased ? 1 : 0) && (nativeParent != null) == leased && Depth == 1 && !execution.HasDispatch &&
         activeRoute is { } root && (pin == TitleLoadSite.Shop(pin.Binding) || pin == TitleLoadSite.SaveShop(pin.Binding)) &&
@@ -469,8 +542,18 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     {
         if ((site == TitleLoadSite.Pin ? !InTitleService : !AtManagement(site, true)) || !FinishNativeWait(request))
             throw new CoreException(Violation);
-        art?.Clear();
+        RetireWorld();
+    }
+
+    private void RetireWorld()
+    {
         retired = true;
+        art?.Clear();
+        routes.Gate?.Boundary(3);
+        execution = new(program, this, this, checked(++epoch));
+        waitingCursor = default;
+        activeRoute = null;
+        graphReady = false;
         routes.Package!.ReleaseGraph();
     }
 
@@ -483,10 +566,9 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         statics.Clear();
         dynamics.Clear();
         cardLoans.Clear();
-        execution = new(program, this, this, ++epoch);
-        activeRoute = null;
-        waitingCursor = default;
-        graphReady = false;
+        lastResult = default;
+        lastCapability = 0;
+        executionParents = 0;
         retired = false;
     }
 
@@ -501,7 +583,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     }
 
     internal Step Continue(NodeRef cursor) => Run(cursor, null, false);
-    internal Step Resume(in Answer answer) => Run(default, answer, false);
+    internal Step Resume(in Answer answer) => Waiting?.WaitId is RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait
+        ? new(3, default, default, default, "INPUT_STALE") : Run(default, answer, false);
 
     private Step Run(NodeRef cursor, Answer? input, bool start, PackageKey route = default, long started = 0)
     {
@@ -534,7 +617,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 graphReady = true;
             }
             var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
-            if (step.State != 0) routes.Gate?.Boundary(step.State);
+            if (step.State != 0) routes.Gate?.Boundary(step.State, Waiting?.WaitId ?? 0);
             if (step.State == 1) waitingCursor = step.Cursor;
             if ((step.State == 2 || step.State == 3 && Depth == 0) && routes.Package is { } finished)
             {
@@ -592,7 +675,9 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             throw new CoreException("CAPABILITY_DENIED");
         var owner = execution.FrameOwner(capability);
         guard.RequireRoot(this, package, root, dispatch: false);
-        return guard.Apply(operation, owner.Activation, args);
+        var source = operation is "system.check-save" or "system.delete-character" or
+            "system.copy-character" or "system.character-no" ? execution.EffectSource(capability) : default;
+        return guard.Apply(operation, owner.Activation, source, args);
     }
 
     public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
@@ -729,8 +814,10 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         var staged = new Execution(restoredProgram, this, this, next);
         Step step = staged.Restore(saved.Core, session, next);
         if (step.State != 1) throw new CoreException(step.Code);
-        if (stagedPackage != null && (staged.Waiting?.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.ManageWait ||
-            staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage.TitleWaitAt(step.Cursor, true)))
+        if (stagedPackage != null && (staged.Waiting?.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.ManageWait or
+            RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait ||
+            staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage.TitleWaitAt(step.Cursor, true) ||
+            staged.Waiting is { Kind: 3 } button && stagedPackage.ButtonInputAt(step.Cursor, button.DefaultValue.Scalar)))
             throw new CoreException("CHECKPOINT_MIXED_STACK");
         return () =>
         {

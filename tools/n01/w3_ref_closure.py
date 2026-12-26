@@ -11,7 +11,7 @@ from .compiler import (EVENTS, SYSTEM, SYSTEM_NUMBER, BareTextPair, Private, Pri
                        PrivateRef, PrivateText)
 from .symbols import canonical_key as key
 from .terms import (BareFirst, BorrowedIntVector, BorrowedTextVector, Call, FormCall, SharedTextSlot,
-                    Slot, is_text)
+                    Method, Slot, TextMethod, calls, is_text)
 
 _PUBLIC = ('public', 0xffffffff)
 _DIRECT = {'call', 'trycall', 'jump', 'tryjump', 'try-catch-call', 'try-catch-jump', 'form-jump'}
@@ -27,6 +27,9 @@ class _Proof:
         self.shapes, self.edges, self.targets, self.arms, self.envelopes = {}, {}, {}, defaultdict(dict), {}
         self.variants = {}  # (logical caller, span, physical child) -> complete shape
         self.destinations, self.entries, self.origins = {}, {}, {}
+        # Several nested methods can share a source span. Keep the exact
+        # expression identity until relocation, never select by span alone.
+        self.method_names, self.method_targets = defaultdict(dict), {}
     def get(self, block): return self.shapes.get(block)
     def frame_for(self, site, *, defaults, symbols=None, closed=None, checked_erh=None):
         _, u, cause = self.units[site[2]-1]
@@ -34,7 +37,7 @@ class _Proof:
         if closed is None:
             closed = self.closed(self.destinations[site], u, {x.name for _, x, _ in self.units}, True)
         frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site],
-                            checked_erh=checked_erh)
+                            checked_erh=checked_erh, method_names=self.method_names.get(self.destinations[site]))
         if self.destinations[site] in self.origins:
             # Static banks are keyed by entry, not by declaration. Only clone
             # cells whose previous activation cannot affect this call.
@@ -146,16 +149,23 @@ def prove_ref_closure(units, defaults, scopes, books, events):
     for i, (_, u, _) in enumerate(units, 1):
         labels[scopes[i], u.name.casefold()].append(i)
         decl[i] = {key(d.name): d for d in u.private}
-        if (not u.author and not u.method and i not in events and u.name not in EVENTS
+        if (not u.author and i not in events and u.name not in EVENTS
                 and u.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(u.name) and (f := _formals(u))):
             params[i] = f
-    wanted = {units[i-1][1].name.casefold() for i in params}
+    wanted = {units[i-1][1].name.casefold() for i in params if not units[i-1][1].method}
+    methods = {units[i-1][1].name.casefold() for i in params if units[i-1][1].method}
     # Complete case table, including known misses; never project by name prefix alone.
     counts = Counter(u.name.casefold() for _, u, _ in units)
     index = sorted((_fold(n), n) for n in counts)
     pending = {}
     def edges(i, u):
         for op in (*u.ops, *u.prefix_calls):
+            if methods and op.routes is None:
+                for method in calls(op.value):
+                    if isinstance(method, Method) and method.name.casefold() in methods:
+                        yield op, method, None
+            if u.method:
+                continue
             if op.kind in _DIRECT and op.routes is None and type(op.value) is Call:
                 yield op, op.value, None
             elif (type(op.value) is FormCall and op.kind in
@@ -213,22 +223,27 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                         yield op, Call(n, op.value.args), steps
     sites, outgoing = {}, defaultdict(list)
     for i, (_, u, _) in enumerate(units, 1):
-        if u.author or u.method or isinstance(scopes[i], tuple) and scopes[i][0] in ('unscoped', 'unassigned'):
+        if u.author or isinstance(scopes[i], tuple) and scopes[i][0] in ('unscoped', 'unassigned'):
             continue
         for op, call, steps in edges(i, u):
             name = call.name.casefold()
-            if name not in wanted:
+            method = isinstance(call, Method)
+            if not method and name not in wanted:
                 continue
             dests = labels.get((scopes[i], name)) or labels.get((_PUBLIC, name), ())
-            if len(dests) != 1 or (child := dests[0]) not in params:
+            if len(dests) != 1 or (child := dests[0]) not in params or len(decl[i]) != len(u.private):
                 continue
             target = units[child-1][1]
-            if not (scopes[i] == scopes[child] and books[i] == books[child] or
-                    scopes[child] == _PUBLIC and books[child] is None):
-                continue
-            if len(decl[i]) != len(u.private) or op.exact_target is not None and op.exact_target != target.source_name:
-                continue
-            proof.targets[i, op.at, name] = child
+            local = scopes[i] == scopes[child] and books[i] == books[child]
+            if method:
+                if (not local or counts[name] != 1 or not target.method
+                        or type(call) is not (TextMethod if target.returns == 'str' else Method)):
+                    continue
+            else:
+                if (target.method or not local and not (scopes[child] == _PUBLIC and books[child] is None)
+                        or op.exact_target is not None and op.exact_target != target.source_name):
+                    continue
+                proof.targets[i, op.at, name] = child
             formals, args = params[child], call.args
             if (len(args) > len(target.params) or any(p.default is None for p in target.params[len(args):])
                     or any(pos >= len(args) for pos in formals)):
@@ -270,21 +285,38 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                     len(steps) < len(args) or any(steps[pos] not in ('borrow', 'pass') for pos in formals)
                     or any(s in ('drop', 'text') for s in steps[:len(args)])):
                 continue
-            site = i, op.at, child
+            if method and not (units[i-1][2] or u.issues) and any(
+                    type(args[pos]) is not (BorrowedTextVector if ref.text else BorrowedIntVector)
+                    for pos, ref in formals.items()):
+                continue  # Live method borrows require the linker's explicit operand.
+            site = i, (op.at, id(call)) if method else op.at, child
             sites[site] = call, loans, steps
             outgoing[i].append(site)
     # Propagate whole tuples, not independent unions of dimensions. Re-enter
     # a cycle only for a newly witnessed shape, never for an unanchored REF.
     layouts = defaultdict(dict)
     queue = deque((i, i, {}) for i in outgoing if i not in params)
-    while queue:
-        origin, caller, incoming = queue.popleft()
+    # Only after all anchored callers: a REF owner with no incoming shape can
+    # still supply a separate, fully declared tuple to a same-book child. Walk
+    # the child's reborrows, but never grant the owner an executable edge.
+    independent = deque(i for i in outgoing if i in params)
+    while queue or independent:
+        if queue:
+            origin, caller, incoming = queue.popleft()
+        else:
+            caller = origin = independent.popleft()
+            if origin in layouts:
+                continue
+            incoming = None
         for raw_site in outgoing.get(origin, ()):
             _, span, child = raw_site
             call, loans, steps = sites[raw_site]
+            if incoming is None and (steps is not None or child == origin or scopes[origin] != scopes[child]
+                                     or books[origin] != books[child]):
+                continue
             args, shape = list(call.args), {}
             for pos, loan in loans.items():
-                axes = loan.dimensions or incoming.get(loan.bank)
+                axes = loan.dimensions or (incoming and incoming.get(loan.bank))
                 if not axes:
                     break
                 shape[key(params[child][pos].name)] = axes
@@ -304,7 +336,15 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 proof.variants[site] = shape
                 # Prefixes may anchor layouts and their nested reborrows but
                 # never install callable dispatch arms for a retired caller.
-                if units[origin-1][2] or units[origin-1][1].issues:
+                if incoming is None or units[origin-1][2] or units[origin-1][1].issues:
+                    continue
+                if isinstance(call, Method):
+                    dest = group[layout]
+                    name = label = call.name.casefold()
+                    if dest != child:
+                        label = f'{name}\0{dest}'
+                        proof.method_names[caller][id(call)] = label
+                    proof.method_targets[caller, label] = name, dest
                     continue
                 proof.edges[site] = call.name, call.args, tuple(args)
                 if steps is not None:
@@ -312,18 +352,6 @@ def prove_ref_closure(units, defaults, scopes, books, events):
     for child, group in layouts.items():
         if len(group) == 1:
             proof.shapes[child] = dict(next(iter(group)))
-    # An unanchored REF caller can still own the entire actual tuple itself.
-    # Preserve that evidence without creating an entry or authorizing an edge.
-    independent = defaultdict(set)
-    for (caller, _, child), (_, loans, steps) in sites.items():
-        if (child not in layouts and caller in params and caller not in proof.entries
-                and steps is None and not units[caller-1][2] and scopes[caller] == scopes[child]
-                and books[caller] == books[child] and all(loan.dimensions for loan in loans.values())):
-            independent[child].add(tuple(sorted((key(params[child][pos].name), loan.dimensions)
-                                                for pos, loan in loans.items())))
-    for child, shapes in independent.items():
-        if len(shapes) == 1:
-            proof.shapes[child] = dict(next(iter(shapes)))
     for site, rows in pending.items():
         if all(n not in wanted or n in proof.arms[site] for n, _ in rows):
             proof.envelopes[site] = tuple((n, sites[(*site, proof.targets[site + (n,)])][2] if n in wanted else r) for n, r in rows)

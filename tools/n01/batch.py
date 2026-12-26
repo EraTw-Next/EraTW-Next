@@ -2344,10 +2344,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         elif (call.name in EVENTS or isinstance(call, Method) != bool(target.method)
                               or isinstance(call, TextMethod) != (target.returns == 'str')):
                             fail(loc, Issue('dispatch', op.at))
-                        elif (op.kind == 'method-display' and (not engine_order or not package or package.opaque
-                              or package.labels[call.name] != 1 or call is not op.value or type(call) is not TextMethod
-                              or (dest, index) in ref_targets or len(target.params) != 1
-                              or is_text(target.params[0].dest))):
+                        elif (op.kind == 'method-display' and call is op.value and (not engine_order or not package
+                              or package.opaque or package.labels[call.name] != 1 or type(call) is not TextMethod
+                              or (dest, index) in ref_targets or not isinstance(call.args, FormArgs) and
+                              (len(target.params) != 1 or is_text(target.params[0].dest)))):
                             fail(loc, Issue('format-method', op.at, via=(dest, index)))
                         elif (op.kind == 'indexed-store' and (not package or package.opaque
                               or package.labels[call.name] != 1 or (dest, index) in ref_targets

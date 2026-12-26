@@ -33,7 +33,7 @@ class WaitIntent:
         return self.timing == 3
 
 
-_INPUTS = {'input-int': 'RESULT', 'input-text': 'RESULTS', 'timed-int': 'RESULT',
+_INPUTS = {'input-int': 'RESULT', 'button-input-int': 'RESULT', 'input-text': 'RESULTS', 'timed-int': 'RESULT',
            'timed-input': 'RESULT', 'timed-text': 'RESULTS', 'timed-one-text': 'RESULTS',
            'timed-int-nofocus': 'RESULT', 'timed-text-nofocus': 'RESULTS'}
 _WAITS = {*_INPUTS, 'wait', 'timed-wait', 'wait-any-key', 'force-wait', 'default-pause-line', 'pause-line'}

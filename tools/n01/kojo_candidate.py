@@ -1829,7 +1829,10 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             token = 'BEGIN AFTERTRAIN'
         if name == 'shop.save':
             token = 'CALL Real_Time_Save(1001)'
-        pins[path].append((name, digest, ((owner, span),), token.encode('ascii')))
+        if name in ('load-character', 'load-character.mob', 'load-live'):
+            token = {'load-character': 'LOADCHARA FILE', 'load-character.mob': 'LOADCHARA "TEMP_MOB"',
+                     'load-live': 'LOADDATA 选择的存档位'}[name]
+        pins[path].append((name, digest, ((owner, span),), token.encode('utf-8')))
     for name, (_, path, digest, sites, text, _) in _NF_SITES.items():
         pins[path].append((name, digest, sites, text.encode('utf-8')))
     verified_sites = set()

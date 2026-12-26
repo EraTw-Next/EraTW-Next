@@ -21,8 +21,10 @@ internal sealed record KojoMount(ulong Session, CoreProgram Program, RouteDispat
 internal interface ISystemGate
 {
     void RequireRoot(KojoSession owner, PackageSession package, PackageKey root, bool dispatch);
-    Value Apply(string name, object activation, ReadOnlySpan<Value> args);
-    void Boundary(byte state);
+    Value Apply(string name, object activation, DataRef source, ReadOnlySpan<Value> args);
+    void SnapshotMob();
+    void RestoreMob(bool csv);
+    void Boundary(byte state, uint waitId = 0);
 }
 
 internal sealed class RouteDispatch

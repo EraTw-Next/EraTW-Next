@@ -583,7 +583,8 @@ def read_requirements(ordered, *, system_requests=None):
                         extra.add('write.' + dest.bank)
                     if dest.bank + '.set' in FRAME_SERVICES:
                         extra.add(dest.bank + '.set')
-            if not unit.author and (op.kind == 'print-values' or op.kind in _PRINT_EFFECTS):
+            if not unit.author and (op.kind in ('print-values', 'method-display') or op.kind in _PRINT_EFFECTS):
+                # PRINTFORMS must skip before evaluating its bound text method.
                 extra.add('ISSKIP')
             if not unit.author and op.kind == 'return-values':
                 used.add(f'host.return.{len(op.value)}')
@@ -911,81 +912,14 @@ def _inline_frame_borrows(unit, resolve):
 
 
 def _ref_layouts(units, defaults, names, scopes, books, events, *, closure=None):
-    """Propagate exact owner extents down linked static edges, including reborrows.
-
-    No anchor, incompatible incoming shapes or a cycle without an owner is not
-    a layout. Ordinary graph linking still checks every edge and dependency.
-    """
-    from collections import defaultdict, deque
-    from .compiler import Private, PrivateMatrix, PrivateRef, PrivateText, SYSTEM, SYSTEM_NUMBER, EVENTS
-    from .symbols import canonical_key
-    from .terms import BorrowedIntVector, BorrowedTextVector, calls
-    targets = {}
-    for block, (_, u, cause) in enumerate(units, 1):
-        if (cause or u.author or names[u.name] != 1 or block in events or u.name in EVENTS or
-                u.name in SYSTEM or SYSTEM_NUMBER.fullmatch(u.name)):
-            continue
-        refs = {canonical_key(d.name): d for d in u.private if type(d) is PrivateRef}
-        if refs:
-            targets[u.name] = block, u, refs
-    shapes, forward = defaultdict(set), defaultdict(set)
-    if closure is not None:
-        # A procedure can reborrow a bound REF into an expression method.
-        # Seed the physical declaration with every witnessed instance; only
-        # unanimous extents can reach the non-specialized method below.
-        for (_, _, child), layout in closure.variants.items():
-            for bank, axes in layout.items():
-                shapes[child, bank].add(axes)
-    for block, (_, u, cause) in enumerate(units, 1):
-        if cause or u.author:
-            continue
-        owned = {canonical_key(d.name): d for d in u.private}
-        for op in u.ops:
-            if op.routes is not None:
-                continue
-            for call in calls(op.value):
-                if call.name not in targets:
-                    continue
-                child, target, refs = targets[call.name]
-                if scopes[child] != scopes[block] or books[child] != books[block]:
-                    continue
-                for p, arg in zip(target.params, call.args):
-                    key = canonical_key(p.dest.bank)
-                    ref = refs.get(key)
-                    if not ref or type(arg) is not (BorrowedTextVector if ref.text else BorrowedIntVector):
-                        continue
-                    bank = canonical_key(arg.bank)
-                    source = owned.get(bank)
-                    if type(source) is PrivateRef:
-                        if (source.text, source.rank) == (ref.text, ref.rank):
-                            forward[block, bank].add((child, key))
-                        continue
-                    if (bank == 'CARD_TRIGGER_DUMMY' and source is None and u.name == 'danmaku_battle'
-                            and call.name == 'card_trigger' and key == 'MOD_VALUE' and not ref.text and ref.rank == 1):
-                        shape = (1,)
-                    elif bank in ('LOCAL', 'LOCALS') and ref.rank == 1 and ref.text == (bank == 'LOCALS'):
-                        shape = ((u.locals_size if ref.text else u.local_size) or defaults.get(bank),)
-                    elif type(source) is (PrivateMatrix if ref.rank == 2 else PrivateText if ref.text else Private) and not getattr(source, 'const', False):
-                        shape = (source.size, source.second) if ref.rank == 2 else (source.size,)
-                    else:
-                        continue
-                    if all(type(n) is int and n > 0 for n in shape) and shape[0] * (shape[1] if ref.rank == 2 else 1) <= 1000:
-                        shapes[child, key].add(shape)
-    queue = deque(shapes)
-    while queue:
-        src = queue.popleft()
-        for dest in forward.get(src, ()):
-            if not shapes[src] <= shapes[dest]:
-                shapes[dest].update(shapes[src])
-                queue.append(dest)
-    result = defaultdict(dict)
-    for (block, key), values in shapes.items():
-        if len(values) == 1:
-            result[block][key] = next(iter(values))
-    return result
+    """Return unambiguous whole layouts; never splice axes from unrelated calls."""
+    if closure is None:
+        from .w3_ref_closure import prove_ref_closure
+        closure = prove_ref_closure(units, defaults, scopes, books, events)
+    return closure.shapes
 
 
-def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_erh=None):
+def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_erh=None, method_names=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
     if defaults is None and not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
                                                 'split-text', 'remove-array', 'array-shift', 'array-sort') for op in unit.ops):
@@ -1060,6 +994,11 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                               if isinstance(op.value, (Store, TextStore))
                               and any(isinstance(i, Index) and isinstance(i.value, Expr) and i.value.op in ('++', '--')
                                       for i in op.value.dest.indices))
+            # A SELECT expansion fixes the write address before the RHS. Keep
+            # the live operand for the core's two-address binary SET instead.
+            needs_bank.update(canonical_key(op.value.dest.bank) for op in unit.ops
+                              if op.kind == 'store' and type(op.value) is Store and op.value.operator != '='
+                              and any(type(i) is not int for i in op.value.dest.indices))
         for number, (key, (d, shape, text)) in enumerate(declarations.items(), 3):
             if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,) or key in needs_bank or key in loans):
                 hosted[key] = ('frame.' + ('d.' if d.dynamic else 's.') + ('s' if text else 'i'), number, shape)
@@ -1610,6 +1549,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 return v._replace(bank='erh.' + v.bank, indices=axes)
             return v._replace(indices=axes)
         if is_dataclass(v):
+            if method_names and isinstance(v, Method) and id(v) in method_names:
+                # Keep the original expression in place (including lazy arms).
+                return replace(v, name=method_names[id(v)], args=rewrite(v.args))
             return replace(v, **{f.name: rewrite(getattr(v, f.name)) for f in fields(v) if f.init})
         if isinstance(v, tuple):
             items = tuple(map(rewrite, v))
@@ -1766,19 +1708,42 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             put(left, old_right)
             put(right, old_left)
             continue
-        if op.kind == 'integer-list-store' and hosted and canonical_key(v[0].bank) in hosted:
+        if op.kind == 'integer-list-store' and hosted and not unit.author:
             dest, values = v
             key = canonical_key(dest.bank)
-            bank, _, shape = hosted[key]
-            if (not bank.endswith('.i') or len(shape) != len(dest.indices)
-                    or not all(type(a) is int for a in dest.indices)
+            if key in hosted:
+                bank, _, shape = hosted[key]
+                if not bank.endswith('.i') or not all(type(a) is int for a in dest.indices):
+                    raise ValueError('SPEC_CONFLICT: integer list bounds')
+            elif key in frame_names:
+                raise ValueError('SPEC_CONFLICT: non-writable integer list')
+            elif dest.bank == 'RESULT' and symbols and not symbols.has_shared('RESULT'):
+                bank, shape = 'RESULT', (defaults.get('RESULT'),)
+            else:
+                bank = 'erh.' + dest.bank
+                field = _ERH.get(bank)
+                if (not field or field.kind != 'int' or field.chara or bank not in _WRITABLE
+                        or dest.bank in _WRITABLE or not checked_erh or not checked_erh(bank)):
+                    raise ValueError('CAPABILITY_DENIED: unbound integer list ' + dest.bank)
+                shape = tuple(n for n in (field.size, field.second, field.third) if n is not None)
+            if (type(dest) is not Slot or is_text(dest) or len(dest.indices) != len(shape)
+                    or type(shape[-1]) is not int or type(dest.indices[-1]) is not int or dest.indices[-1] < 0
                     or not 2 <= len(values) <= shape[-1] - dest.indices[-1]):
                 raise ValueError('SPEC_CONFLICT: integer list bounds')
-            # SP_SET evaluates the complete run before changing any cell.
-            cells = [host_cell(key, (*dest.indices[:-1], dest.indices[-1] + j)) for j in range(len(values))]
+            # SP_SET evaluates the complete RHS, then resolves the row once.
+            # Write ordinary checked cells only, never grant a whole-bank port.
             items = [x if type(x) is int else save(rewrite(x)) for x in values]
-            for cell, item in zip(cells, items):
-                put(cell, item)
+            prefix = []
+            for axis, length in zip(dest.indices[:-1], shape):
+                if type(axis) is int and 0 <= axis < length:
+                    prefix.append(axis)
+                elif isinstance(axis, Index) and type(axis.value) is Slot and not is_text(axis.value):
+                    prefix.append(Index(save(rewrite(axis.value))))
+                else:
+                    raise ValueError('SPEC_CONFLICT: integer list row')
+            for j, item in enumerate(items, dest.indices[-1]):
+                axes = (*prefix, j)
+                put(host_cell(key, axes) if key in hosted else Slot(bank, axes), item)
             continue
         # Only consume whole-bank identities here. Unrelated host operations
         # retain their identities and still require their own lowering/grant.
@@ -2036,8 +2001,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             # REF axes, or an expression that mutates the caller's ARG itself.
             axis = value.dest.indices[-1].value
             if (type(axis) is Slot and axis.bank in ('ARG', 'LOCAL') and len(axis.indices) == 1
-                    and type(axis.indices[0]) is int and not any(isinstance(x, Expr) and x.op == 'predec'
-                                                                for x in _private_terms(value.value))):
+                    and type(axis.indices[0]) is int and not any(isinstance(x, PostIncrementIndex)
+                        or isinstance(x, Expr) and x.op in ('predec', '++', '--') for x in _private_terms(value.value))):
                 dest = value.dest._replace(indices=(*value.dest.indices[:-1], Index(save(axis))))
                 value = Store(dest, Expr(value.operator[:-1], (dest, value.value)))
         if isinstance(value, Counted) and (not isinstance(value.counter, Slot) or
@@ -2495,6 +2460,78 @@ _AFTERTRAIN = {
 _PHASE_SITES.update(_AFTERTRAIN)
 _NATIVE_SITES.update({wire: (11, *pin[:4]) for wire, pin in _AFTERTRAIN.items()})
 
+# The physical instruction excludes indentation. The IR span starts at the
+# beginning of the line; these are separate, independently checked anchors.
+_NATIVE_SITES.update({
+    'load-character': (108, 'CA_LOAD_CSV_SLOT', 'ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB',
+        '32575487432ea3f60f1f62b623d0d28059127c457db00066ee908ecdee64a189', Span(28, 797, 811)),
+    'load-character.mob': (108, 'COM444', 'ERB/コマンド関連/COMF/日常系/COMF444 女の子を物色.ERB',
+        'bca8869a19eba5bf48e33b3b2ff1118f32b5169790cdad3efaa981a33365531a', Span(122, 3240, 3260)),
+    'load-live': (110, 'HANDLE_SAVE_SLOT_ACTION', 'ERB/魔改内容/qol/隨時操作存檔.ERB',
+        '8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92', Span(295, 9090, 9117)),
+})
+
+
+def _load_site(src, raw, target, op):
+    """Match the physical operand *and* its by-value destination after relocation."""
+    from .compiler import Private, PrivateText
+    from .terms import SharedTextSlot
+    mob = op.kind == 'load-character' and raw.source_name == 'COM444'
+    wire = 'load-character.mob' if mob else op.kind
+    _, owner, path, digest, pin = _NATIVE_SITES[wire]
+    if mob:
+        header, start, formals = Span(6, 158, 165), 3238, ()
+    elif wire == 'load-character':
+        header, start, formals = Span(16, 446, 480), 797, ('CHARACTER', 'FILE')
+    else:
+        header, start, formals = Span(261, 8301, 8371), 9086, ('操作模式', '选择的存档位', 'qSave_Mode')
+    if ((src.path, src.digest) != (path, digest) or raw.source_name != owner or raw.header != header
+            or raw.method or raw.author or op.at != Span(pin.line, start, pin.stop)
+            or op.routes is not None or op.exact_target is not None or type(op.value) is not tuple
+            or len(raw.params) != len(formals) or len(target.params) != len(formals)):
+        return None
+    for name, p, bound in zip(formals, raw.params, target.params):
+        text = name == 'FILE'
+        if (type(p.dest) is not (SharedTextSlot if text else Slot) or p.dest != (name, (0,))
+                or type(p.default) is not (Literal if text else int) or type(bound.default) is not type(p.default)
+                or p.default != (Literal('') if text else 0) or bound.default != p.default
+                or type(bound.dest) is not Slot or bound.dest.bank != ('LOCALS' if text else 'LOCAL')
+                or len(bound.dest.indices) != 1 or type(bound.dest.indices[0]) is not int or bound.dest.indices[0] < 0
+                or not any(type(d) is (PrivateText if text else Private) and d.name == name
+                           and d.dynamic and d.size == 1 and not d.const and not d.initial for d in raw.private)):
+            return None
+    original = Literal('TEMP_MOB') if mob else raw.params[1].dest
+    bound = original if mob else target.params[1].dest
+    physical = [o for o in raw.ops if o.at == op.at]
+    if (len(physical) != 1 or type(physical[0].value) is not tuple or physical[0].value != (original,)
+            or type(physical[0].value[0]) is not type(original) or physical[0]._replace(value=op.value) != op
+            or op.value != (bound,) or type(op.value[0]) is not type(bound)):
+        return None
+    return wire
+
+
+def _load_caller(src, raw, target, op, call):
+    # The other CA_LOAD_CSV_SLOT calls pass computed file stems. A verified
+    # routine is not authority to reinterpret those as the TEMP_MOB snapshot.
+    if call is not op.value or type(call) is not Call or op.routes is not None or raw.method:
+        return False
+    if call.name == 'ca_load_csv_slot':
+        _, owner, path, digest, _ = _NATIVE_SITES['load-character.mob']
+        return ((src.path, src.digest) == (path, digest) and raw.source_name == owner
+                and raw.header == Span(6, 158, 165) and not raw.params and op in raw.ops
+                and op.kind == 'trycall' and op.exact_target == 'CA_LOAD_CSV_SLOT'
+                and op.at == Span(117, 3117, 3172) and call.args == (Slot('RANDOM_CHARANUM', (0,)), Literal('TEMP_MOB'))
+                and type(call.args[0]) is Slot and type(call.args[1]) is Literal)
+    _, _, path, digest, _ = _NATIVE_SITES['load-live']
+    result = Slot('RESULT', (0,))
+    return ((src.path, src.digest) == (path, digest) and raw.source_name == 'Real_Time_Save'
+            and raw.header == Span(6, 348, 397) and op.at == Span(68, 1794, 1860)
+            and op.kind == 'call' and op.exact_target is None and len(target.params) == 2
+            and tuple(p.dest for p in raw.params) == (Slot('操作模式', (0,)), Slot('qSave_Mode', (0,)))
+            and call.args == (target.params[0].dest, result, target.params[1].dest)
+            and all(type(a) is Slot for a in call.args)
+            and op._replace(value=Call(call.name, (raw.params[0].dest, result, raw.params[1].dest))) in raw.ops)
+
 
 def _legacy_op(name, d1=None):
     if name in _PHASE_SITES:
@@ -2503,7 +2540,8 @@ def _legacy_op(name, d1=None):
         return 11
     nf = name in _NF_SITES
     op = (_NF_SITES if nf else _NATIVE_SITES)[name][0]
-    operation = 'call' if name in (_TITLE_LOAD, _SHOP_MANAGE, 'shop.save') else name.removesuffix('-nofocus')
+    operation = ('call' if name in (_TITLE_LOAD, _SHOP_MANAGE, 'shop.save') else
+                 'load-character' if name == 'load-character.mob' else name.removesuffix('-nofocus'))
     if d1 is not None and d1['op'].get(operation) != (op, not nf):
         raise ValueError('PACK_CAPABILITY: D1 drift: ' + name)
     return op
@@ -2513,6 +2551,7 @@ def dispatch_name(name):
     # The wire stores the original spelling. Never normalize a lookup key.
     return (0 < len(name) <= 512 and all(c == '_' or c.isalpha() or c.isdecimal() for c in name)
             and not name.upper().startswith(('SYSTEM_', 'EVENT')) and name.upper() not in {
+                'CA_LOAD_CSV_SLOT', 'HANDLE_SAVE_SLOT_ACTION', 'COM444',
                 'REAL_TIME_SAVE', 'DELETE_SAVE', 'DELETESAVE', 'DO_TRAIN', 'DOTRAIN', 'GCREATE', 'SAVE', 'LOAD',
                 'INIT_RAND', 'INITRAND', 'RANDOMIZE', 'SAVEGLOBAL', 'LOADGLOBAL', 'SWAPCHARA',
                 'SORTCHARA', 'DELCHARA', 'ADDCHARA', 'RESETDATA', 'SAVEDATA', 'LOADDATA'})
@@ -2536,6 +2575,14 @@ def _scope_declaration_ok(book, name, block, names, scoped, events, event_routes
 
 
 def native_policy(names):
+    names = set(names)
+    if names.intersection(('load-character', 'load-character.mob', 'load-live')):
+        raise ValueError('PACK_CAPABILITY: restore requires verified compatibility sites')
+    return _native_descriptors(names)
+
+
+def _native_descriptors(names):
+    """Rebuild ordered descriptors only; site, source and host checks grant authority."""
     from .w3_batch_caps_funcs import BATCH
     names = set(names)
     batch = names.intersection(BATCH)
@@ -2619,7 +2666,7 @@ def native_sites(inventory, d1):
         path, digest = _NF_SITES[name][1:3] if name in _NF_SITES else _NATIVE_SITES[name][2:4]
         if manifest.get(path) != digest:
             raise ValueError(f'PACK_CAPABILITY: D1 or source drift: {name}')
-    return native_policy(inventory.verified_sites)[1]
+    return _native_descriptors(inventory.verified_sites)[1]
 
 
 def _legacy_value(value, services, symbols, texts, ids=None, refs=None):
@@ -2711,7 +2758,7 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
     system_ports = any(g.name.startswith(('system.', 'dispatch.')) for g in grants)
     if system_ports and (inventory is None or not inventory.linked):
         raise ValueError('PACK_CAPABILITY: system ports require a linked source inventory')
-    if (compat or system_ports or any(g.mode == 5 for g in grants)) and native_policy(b.name for b in grants) != (grants, compat):
+    if (compat or system_ports or any(g.mode == 5 for g in grants)) and _native_descriptors(b.name for b in grants) != (grants, compat):
         raise ValueError('PACK_CAPABILITY: unapproved service descriptor or site')
     if services != {entry.binding for entry in compat} or any(g.mode == 5 and g.permission != 4 for g in grants):
         raise ValueError('PACK_CAPABILITY: missing exact service permit')
@@ -3176,9 +3223,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                               closed=u, checked_erh=approved_bank)
                 else:
                     shape = linked_layouts.get(block)
-                    if shape and not u.method and shape != ref_layouts.get(block):
-                        shape = None
-                    u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=shape, checked_erh=approved_bank)
+                    u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=shape, checked_erh=approved_bank,
+                                    method_names=ref_layouts.method_names.get(block) if ref_layouts else None)
                 if defaults is not None and not u.private:
                     host_bound.add(block)
             except (ValueError, RecursionError) as exc:
@@ -3237,7 +3283,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             banks = [grant.name.split('.', 2)[2] if grant.name in _FILLS else grant.name.removeprefix('write.')]
         if all(map(approved_bank, banks)):
             approved.append(grant.name)
-    bindings, permits = native_policy(approved + [s.items[0][1] for s in compat] + sorted(writes))
+    bindings, permits = _native_descriptors(approved + [s.items[0][1] for s in compat] + sorted(writes))
     from .w3_batch_caps_funcs import link_batch
     bindings = link_batch(inventory, targets, bindings)
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
@@ -3247,10 +3293,36 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     compiled, graph = {}, {}
     phase_sites, scene_roots = defaultdict(dict), defaultdict(list)
     emitted_scenes = set()
+    load_permits = {s.route[4] for s in permits if bindings[s.binding-1] ==
+                    Binding(s.binding, 'compat', s.route[4], (), 0, 5, 4)}
     for t in targets.values():
         try:
             resolved, redirects = {}, {}
             for op in t.unit.ops:
+                if op.kind == 'button-input-int':
+                    # IntButton is an Interact, never a generic RESULT write or
+                    # an Effect. Only the default may contain a live expression.
+                    src, caller, _ = inventory.units[t.block-1]
+                    scope = scope_by_block[t.block]
+                    if (t.block not in host_bound or caller.issues or caller.method or not src.digest
+                            or manifest.get(src.path) != src.digest or unique_paths[src.path.casefold()] != 1
+                            or isinstance(scope, tuple) and scope[0] in ('unassigned', 'unscoped')
+                            or op.routes is not None or op.exact_target is not None or type(op.value) is not tuple
+                            or len(op.value) > 4 or op.value and (op.value[0] is None or is_text(op.value[0]))
+                            or any(type(x) is not int for x in op.value[1:])):
+                        raise ValueError('CAPABILITY_DENIED: unbound button input')
+                if op.kind in ('load-character', 'load-live'):
+                    src, caller, _ = inventory.units[t.block-1]
+                    wire = _load_site(src, caller, t.unit, op)
+                    if (wire not in load_permits or t.block not in system_requests or t.block in origins
+                            or names[caller.name] != 1 or op.at in phase_sites[t.block]
+                            or op.kind == 'load-character' and not approved_bank('RANDOM_CHARANUM')):
+                        raise ValueError('CAPABILITY_DENIED: unbound system load')
+                    # Mark the entire reverse closure as protected, but never
+                    # include a scheduler rendezvous in the Effect grants.
+                    system_requests[t.block].add(wire)
+                    phase_sites[t.block][op.at] = wire
+                    continue
                 if op.kind == 'save-character':
                     src, caller, _ = inventory.units[t.block-1]
                     if (not inventory.linked or t.block not in host_bound or books[t.block] is not None
@@ -3314,8 +3386,16 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     edges = (*edges, *(Call(n, ()) for n, steps in op.routes if steps is None))
                 for call in edges:
                     name = call.name.casefold()
+                    variant = None
+                    if isinstance(call, Method) and ref_layouts and '\0' in name:
+                        name, variant = ref_layouts.method_targets.get((t.block, name), (name, None))
                     if name not in names:
                         raise ValueError(f'SPEC_CONFLICT: missing static target {name}')
+                    if name in ('ca_load_csv_slot', 'handle_save_slot_action'):
+                        src, caller, _ = inventory.units[t.block-1]
+                        if (t.block not in system_requests or t.block in origins or names[caller.name] != 1
+                                or names[name] != 1 or not _load_caller(src, caller, t.unit, op, call)):
+                            raise ValueError('CAPABILITY_DENIED: unproved system load argument')
                     if name == 'real_time_save':
                         # The site alone is not an implementation. Keep normal
                         # resolution and reverse-edge failure propagation below.
@@ -3366,6 +3446,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         raise ValueError(f'SPEC_CONFLICT: ambiguous or foreign static target {name}')
                     child = candidates[0]
                     declaration = physical[child-1][1]
+                    if name in ('ca_load_csv_slot', 'handle_save_slot_action'):
+                        required = 'load-character' if name == 'ca_load_csv_slot' else 'load-live'
+                        # A same-name stub cannot satisfy the pinned call. The
+                        # actual load op is checked on its own block, even when
+                        # the callee occurs later in the physical ordering.
+                        if required not in load_permits or not any(row.kind == required for row in declaration.ops):
+                            raise ValueError('blocked dependency: ' + name)
+                    if variant is not None:
+                        if origins.get(variant) != child or not declaration.method or t.block not in host_bound:
+                            raise ValueError('SPEC_CONFLICT: unproved REF method specialization')
+                        child = variant
                     if not declaration.method and any(p.default is None for p in declaration.params):
                         if (call is not op.value or ref_layouts is None or t.block not in host_bound
                                 or not ref_layouts.allows(t.block, op, child)):
@@ -3375,7 +3466,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         raise ValueError(f'blocked dependency: {name}')
                     callee = targets[child]
                     if declaration.method and any(p.default is None for p in callee.unit.params) and (
-                            names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
+                            not ref_layouts or ref_layouts.method_targets.get((t.block, call.name.casefold())) != (name, child)
+                            or names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
                             or t.unit.author or child in event_routes or op.routes is not None or
                             any(raw.at == op.at and raw.routes is not None for raw in inventory.units[t.block-1][1].ops)):
                         raise ValueError('SPEC_CONFLICT: foreign or indirect frame borrow')
@@ -3387,7 +3479,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         # _compile looks up by spelling. Disambiguate only this
                         # call operand after checking the original exact label.
                         name = f'{name}\0{child}'
-                        redirects[id(op)] = op._replace(value=call._replace(name=name))
+                        if variant is None:
+                            redirects[id(op)] = op._replace(value=call._replace(name=name))
                     resolved[name] = callee
             if redirects:
                 t.unit = replace(t.unit, ops=tuple(redirects.get(id(op), op) for op in t.unit.ops))

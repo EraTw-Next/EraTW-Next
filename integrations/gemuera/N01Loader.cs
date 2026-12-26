@@ -31,6 +31,16 @@ public partial class NextWorkbench
     }
 }
 
+namespace MinorShift.Emuera.GameView
+{
+    internal sealed partial class EmueraConsole
+    {
+        // The Kojo mailbox bypasses EmueraConsole's keyboard input handler.
+        internal bool NextButtonAccepts(long request, long value) => NextAccepts(request) &&
+            inputReq.InputType == GameProc.InputType.IntButton && CurrentGenerationButtonAcceptsInt(value);
+    }
+}
+
 namespace MinorShift.Emuera.GameProc.Function
 {
     internal sealed partial class FunctionIdentifier
@@ -121,6 +131,101 @@ namespace MinorShift.Emuera.GameProc
             private long number;
             private int slot;
             private bool creating;
+            private sealed record Mob(int Actor, long No, CharacterData Character, CharacterData Master, byte[] Data);
+            private Mob mob;
+            private bool pendingDrop, restoringCsv;
+
+            private static bool PlainMob(int index) => Field("CA_ENTITY_UID", index, 0) == 0 &&
+                Field("CA_ENTITY_WORLD", index, 0) == 0 && Field("CA_ENTITY_TOKEN", index, 0) == 0;
+
+            private int CurrentMob()
+            {
+                var vm = GlobalStatic.VEvaluator;
+                int actor = NextMobIdentity();
+                if (!process.NextMobRoot() || actor < 1 || vm.CHARANUM > 300 || vm.MASTER < 0 ||
+                    vm.MASTER >= vm.CHARANUM || !PlainMob(actor)) throw new Core.CoreException("CAPABILITY_DENIED");
+                return actor;
+            }
+
+            public void SnapshotMob()
+            {
+                if (tail != null || pendingDrop || restoringCsv) throw new Core.CoreException("CAPABILITY_DENIED");
+                mob = null;
+                int actor = CurrentMob();
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                var character = list[actor];
+                // Only E's saved fields survive a SAVECHARA/LOADCHARA round trip.
+                // The logical TEMP_MOB slot never resolves a player file.
+                using var stream = new MemoryStream();
+                using (var writer = new EraBinaryDataWriter(stream))
+                {
+                    writer.WriteHeader();
+                    character.SaveToStreamBinary(writer, vm.VariableData);
+                    writer.WriteEOF();
+                }
+                mob = new(actor, character.NO, character, list[(int)vm.MASTER], stream.ToArray());
+            }
+
+            private Mob RequireMob(bool csv)
+            {
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                if (mob is not { } saved || saved.Actor != CurrentMob() || saved.No != list[saved.Actor].NO ||
+                    !ReferenceEquals(list[saved.Actor], saved.Character) || !ReferenceEquals(list[(int)vm.MASTER], saved.Master) ||
+                    (Field("CA_ENABLED", 0) != 0) != csv || tail != null || restoringCsv ||
+                    (csv ? list.Count >= 300 || vm.TARGET == list.Count || vm.ASSI == list.Count : saved.Actor != list.Count - 1))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                return saved;
+            }
+
+            public void RestoreMob(bool csv)
+            {
+                if (pendingDrop == csv) throw new Core.CoreException("CAPABILITY_DENIED");
+                pendingDrop = false;
+                var saved = RequireMob(csv);
+                mob = null; // An aborted transfer cannot be replayed.
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                vm.RESULT = 0;
+                using var stream = new MemoryStream(saved.Data, writable: false);
+                using var reader = EraBinaryDataReader.CreateReader(stream) ?? throw new Core.CoreException("HOST_FAULT");
+                var restored = new CharacterData(GlobalStatic.ConstantData, vm.VariableData);
+                int before = list.Count;
+                try
+                {
+                    restored.LoadFromStreamBinary(reader);
+                    if (restored.NO != saved.No) throw new Core.CoreException("CAPABILITY_DENIED");
+                    // :121 is staged until its adjacent :122. Detach without
+                    // disposing the old tail until the replacement is proven.
+                    if (!csv) list.RemoveAt(saved.Actor);
+                    slot = list.Count;
+                    list.Add(restored);
+                    if (!PlainMob(slot) || list.Count != slot + 1 || (!csv && NextMobIdentity() != slot))
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+                catch
+                {
+                    if (ReferenceEquals(list[^1], restored)) list.RemoveAt(list.Count - 1);
+                    if (!csv && list.Count == before - 1) list.Add(saved.Character);
+                    restored.Dispose();
+                    throw;
+                }
+                if (csv)
+                {
+                    mob = saved;
+                    tail = restored;
+                    number = saved.No;
+                    creating = false;
+                    restoringCsv = true;
+                }
+                else
+                {
+                    saved.Character.Dispose();
+                    mob = saved with { Character = restored };
+                }
+                vm.RESULT = 1;
+            }
 
             public void RequireRoot(Host.KojoSession session, Host.PackageSession mounted, Host.PackageKey root, bool dispatch)
             {
@@ -128,7 +233,7 @@ namespace MinorShift.Emuera.GameProc
                     !Host.NativeN01CheckpointIdentity.Loaded() || GlobalStatic.Process is not { } live ||
                     !ReferenceEquals(live, process) || !live.NextSystemRoot(session, this, root))
                     throw new Core.CoreException("CAPABILITY_DENIED");
-                if (dispatch && (tail != null || !live.NextDispatchAllowed))
+                if (dispatch && (tail != null || restoringCsv || pendingDrop || !live.NextDispatchAllowed))
                     throw new Core.CoreException("CAPABILITY_DENIED");
                 if (tail != null)
                 {
@@ -185,9 +290,27 @@ namespace MinorShift.Emuera.GameProc
                     throw new Core.CoreException("HOST_FAULT");
             }
 
-            public void Boundary(byte state)
+            public void Boundary(byte state, uint waitId = 0)
             {
-                if (state != 1) process.NextEndSystemSave(state == 2);
+                if (state != 1)
+                {
+                    mob = null;
+                    process.NextEndSystemSave(state == 2);
+                }
+                if (pendingDrop)
+                {
+                    if (state == 1 && waitId == Host.RestoreSite.MobWait) return;
+                    pendingDrop = false;
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+                if (restoringCsv)
+                {
+                    restoringCsv = false;
+                    if (tail == null) FinishMobCopy(rollback: true);
+                    else FinishTail(true);
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                    return;
+                }
                 if (tail == null) return;
                 RequireTail();
                 if (state != 3 && creating && CompletedEntity()) FinishTail(false);
@@ -198,15 +321,69 @@ namespace MinorShift.Emuera.GameProc
                 }
             }
 
-            public Core.Value Apply(string name, object activation, ReadOnlySpan<Core.Value> args)
+            private void FinishMobCopy(bool rollback)
+            {
+                try
+                {
+                    if (rollback) backup.CopyTo(destination, GlobalStatic.VEvaluator.VariableData);
+                }
+                finally
+                {
+                    backup.Dispose();
+                    backup = destination = null;
+                    owner = null;
+                    restoringCsv = false;
+                }
+            }
+
+            public Core.Value Apply(string name, object activation, Core.DataRef source, ReadOnlySpan<Core.Value> args)
             {
                 var evaluator = GlobalStatic.VEvaluator;
                 var data = evaluator.VariableData;
                 var list = data.CharacterList;
+                if (pendingDrop) throw new Core.CoreException("CAPABILITY_DENIED");
                 if (name is "system.chkdata" or "system.check-save" or "system.save-live" or "system.save-mark" or "system.save-global")
                 {
-                    if (tail != null) throw new Core.CoreException("CAPABILITY_DENIED");
-                    return process.NextSystemSave(name, activation, args);
+                    if (tail != null || restoringCsv) throw new Core.CoreException("CAPABILITY_DENIED");
+                    return process.NextSystemSave(name, activation, source, args);
+                }
+                var origin = source == default ? default : package.ExecutedSource(source);
+                if (name == "system.delete-character" && origin == (Host.PhaseSite.Snapshot.Path,
+                    Host.PhaseSite.Snapshot.Digest, 121u, 121u, 1u, 3210UL, 3236UL))
+                {
+                    if (args[0].Scalar != RequireMob(false).Actor) throw new Core.CoreException("CAPABILITY_DENIED");
+                    pendingDrop = true;
+                    return default;
+                }
+                if (restoringCsv)
+                {
+                    if (!process.NextMobRoot() || Field("CA_ENABLED", 0) == 0 || mob == null ||
+                        mob.Actor != CurrentMob() || !ReferenceEquals(mob.Character, list[mob.Actor]) ||
+                        !ReferenceEquals(mob.Master, list[(int)evaluator.MASTER]) || mob.Character.NO != mob.No ||
+                        origin.Path != Host.RestoreSite.CsvPath || origin.Digest != Host.RestoreSite.CsvHash ||
+                        origin.First != origin.Last || origin.Occurrence != 1)
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    if (name == "system.copy-character" && backup == null && args[1].Scalar == mob.Actor &&
+                        (origin.First, origin.Start, origin.Stop) is (39, 1023, 1056) && PlainMob(slot))
+                        owner = activation; // Fall through to the ordinary backed-up COPYCHARA below.
+                    else if (name == "system.delete-character" && backup != null && tail != null &&
+                        ReferenceEquals(owner, activation) && args[0].Scalar == slot && PlainMob(slot) &&
+                        (origin.First, origin.Start, origin.Stop) is (40, 1058, 1079))
+                    {
+                        evaluator.DelCharacter(slot);
+                        tail = null; // Keep the backup through the original NO assignment.
+                        return default;
+                    }
+                    else if (name == "system.character-no" && tail == null && backup != null &&
+                        ReferenceEquals(owner, activation) && list.Count == slot &&
+                        args[0].Scalar == mob.Actor && args[1].Scalar == mob.No &&
+                        (origin.First, origin.Start, origin.Stop) is (41, 1081, 1107))
+                    {
+                        // COPYCHARA already restored the identical NO. Never grant a rename.
+                        FinishMobCopy(rollback: false);
+                        return default;
+                    }
+                    else throw new Core.CoreException("CAPABILITY_DENIED");
                 }
                 if (!process.NextCharacterRoot() || Field("CA_ENABLED", 0) == 0 || list.Count is < 1 or > 300 ||
                     evaluator.MASTER < 0 || evaluator.MASTER >= list.Count)
@@ -518,7 +695,9 @@ namespace MinorShift.Emuera.GameProc
             {
                 string endpoint = package.Name(binding);
                 if (endpoint == "system.save-mark") required.Add("erh.NEW_SAVE_MARK");
-                if (endpoint is "system.add-void-character" or "system.add-character")
+                if (endpoint is Host.RestoreSite.Character or Host.RestoreSite.Mob)
+                    required.UnionWith(["RANDOM_CHARANUM", "erh.CA_ENTITY_WORLD", "erh.CA_ENTITY_TOKEN"]);
+                if (endpoint is "system.add-void-character" or "system.add-character" or Host.RestoreSite.Character or Host.RestoreSite.Mob)
                 {
                     required.Add("erh.CA_ENABLED");
                     required.Add("erh.CA_ENTITY_UID");

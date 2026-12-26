@@ -739,7 +739,7 @@ def _legacy_frame_profile(grants):
 def native_profile(view, tables):
     # Names only select among host-owned descriptors. Check every byte of the
     # selected grant records, including order, before accepting the table hash.
-    from .binary_pack import native_policy
+    from .binary_pack import _native_descriptors
     graph = _Graph(view, ())
     rows = []
     for n, row in view.blocks.items():
@@ -750,7 +750,7 @@ def native_profile(view, tables):
             for data in records(view.block(n)):
                 _need(len(data) == GRANT.size, 'PACK_CAPABILITY', 'grant width')
                 rows.append(data)
-    grants, sites = native_policy(graph.symbol(GRANT.unpack(row)[1], 6) for row in rows)
+    grants, sites = _native_descriptors(graph.symbol(GRANT.unpack(row)[1], 6) for row in rows)
     # Legacy frame descriptors retain their smaller, enforced ceiling. A new
     # operation can never be smuggled into that profile.
     if len(rows) == len(grants) and any(g.name.startswith('frame.') and GRANT.unpack(row)[-1] == 512
@@ -768,7 +768,7 @@ def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, 
     view = PackageView.__new__(PackageView)
     view._open(BytesIO(data))
     grants = tuple(sorted(grants, key=lambda b: b.id))
-    from .binary_pack import native_policy
+    from .binary_pack import _native_descriptors
     compat = tuple(compat)
     if native:
         _need(tables is not None and not grants and not compat, 'PACK_CAPABILITY', 'native authority')
@@ -776,7 +776,7 @@ def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, 
     elif tables is not None:
         _need(view.abi == host_digest(tables, grants), 'PACK_CAPABILITY', 'ABI/tables mismatch')
     if compat or any(b.mode == 5 for b in grants):
-        expected, sites = native_policy(b.name for b in grants)
+        expected, sites = _native_descriptors(b.name for b in grants)
         if any(g.name.startswith('frame.') and g.limit == 512 for g in grants):
             expected = _legacy_frame_profile(expected)
         _need((expected, sites) == (grants, compat), 'PACK_CAPABILITY', 'untrusted site')

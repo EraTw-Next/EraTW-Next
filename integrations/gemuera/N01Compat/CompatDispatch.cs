@@ -16,6 +16,7 @@ internal sealed class CompatDispatch
         PhaseSite.First or PhaseSite.Shop or PhaseSite.Train => 11,
         _ when PhaseSite.IsAfter(name) => 11,
         TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
+        RestoreSite.Character or RestoreSite.Mob => 108, RestoreSite.Live => 110,
         TimedSites.Integer => 192, TimedSites.Text => 194, _ => 0
     };
 
@@ -1924,6 +1925,12 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         for (uint id = 1; id <= 4; ++id)
             yield return Pin(id, "stop-sound", "EVENTLOAD:42", "ERB/SYSTEM.ERB",
                 "406566e961eabf2ec4cb566457b97cf44e52068ee43b59029756a35871183825", 42, 920, 929);
+        for (uint id = 1; id <= 16; ++id)
+        {
+            if (id <= 14) yield return new(RestoreSite.Pin(RestoreSite.Character, id), 108);
+            if (id <= 15) yield return new(RestoreSite.Pin(RestoreSite.Mob, id), 108);
+            yield return new(RestoreSite.Pin(RestoreSite.Live, id), 110);
+        }
     }
 
     // Timed endpoints require explicit opt-in from the native input owner.
@@ -1939,8 +1946,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             if (!sites.TryAdd(permit.Site, permit.Operation)) throw new PackageException("PACK_CAPABILITY", "duplicate permit");
         return (b, name, item) => b is { Mode: 5, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
             item.Site.Binding == b.Id && sites.TryGetValue(item.Site, out var op) && op == item.Operation &&
-            op != 0 && op == Operation(name) &&
-            (op is 192 or 194 ? TimedSites.Valid(name, item) : item.Payload.Tag == 0);
+            op != 0 && op == Operation(name) && item.Site.Route.EventKey == name &&
+            (op is 192 or 194 ? TimedSites.Valid(name, item) : item.Payload == new LegacyValue(0));
     }
 
     // Reconstruct only descriptors already admitted by the trusted schema.
@@ -1972,6 +1979,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 name.StartsWith("tr.", StringComparison.Ordinal) || name.StartsWith("aa.", StringComparison.Ordinal) ? 215 :
                 b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210,
                     // BEGIN was appended after the four original sites. Keep title binding 1.
+                    5 when name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live => 184,
                     5 when PhaseSite.IsAfter(name) => 183,
                     5 when Operation(name) == 11 => 180,
                     5 when name == TitleLoadSite.Manage => 181,
@@ -2010,7 +2018,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 if (permit.Site.Binding != grant.Id || permit.Operation != operation ||
                     permit.Site.Route.EventKey != package.Name(grant)) continue;
                 var key = package.BindSite(permit.Site.Route);
-                Action? execute = timed || operation is 11 or 16 ? null : bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
+                Action? execute = timed || operation is 11 or 16 or 108 or 110 ? null : bind(permit) ?? throw new CoreException("CAPABILITY_DENIED");
                 dispatch.native.Add(permit.Site, (key, grant, permit, execute));
                 found = true;
             }
@@ -2033,6 +2041,14 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         if (item.Site.Binding != body.Binding.Id || !native.TryGetValue(item.Site, out var target) ||
             target.Key != route || target.Grant != body.Binding || target.Permit.Operation != item.Operation)
             throw new CoreException("CAPABILITY_DENIED");
+        if (item.Operation is 108 or 110)
+        {
+            if (caller != item.Site || item.Payload != new LegacyValue(0) ||
+                item.Site != RestoreSite.Pin(item.Site.Route.EventKey, body.Binding.Id))
+                throw new CoreException("CAPABILITY_DENIED");
+            owner.AcceptRestore(item.Site);
+            return false;
+        }
         if (item.Operation == 11)
         {
             if (caller != item.Site || item.Payload.Tag != 0 || !owner.AtPhase(item.Site))
