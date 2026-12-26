@@ -8,6 +8,8 @@ public partial class FrontendProbe
         var port = new SubViewport { Size = new(960, 540), RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
         AddChild(port);
         var label = new RichTextLabel { Size = new(640, 320), Threaded = true, BbcodeEnabled = false };
+        // Match the modern shell instead of resolving a fallback font for every CJK glyph.
+        label.AddThemeFontOverride("normal_font", FolioSkin.Body());
         var group = new Control { Size = port.Size, MouseFilter = Control.MouseFilterEnum.Ignore };
         port.AddChild(group);
         group.AddChild(label);
@@ -16,14 +18,27 @@ public partial class FrontendProbe
         var bar = label.GetVScrollBar();
         ReadingPage Page(int last) => ReadingPage.From(Enumerable.Range(last - 199, 200)
             .Select(i => new ReadingLine(i, $"〔{i:D3}〕山月照衣，かな と カナ。  [１０]　読む / 12")).ToList(), true);
-        async Task Settle()
+        long peakMs = 0;
+        async Task Settle([System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
         {
-            for (int i = 0; i < 120; i++)
+            // Headless rendering can outrun the threaded CJK font layout.
+            // Bound the actual wait independently of the render frame rate.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int frames = 0;
+            while (clock.Elapsed.TotalSeconds < 5)
             {
                 await Frame();
-                if (label.IsFinished() && !follow.Restoring && i > 3) return;
+                ++frames;
+                if (label.IsFinished() && !follow.Restoring && frames >= 5)
+                {
+                    peakMs = Math.Max(peakMs, clock.ElapsedMilliseconds);
+                    if (clock.ElapsedMilliseconds > 1500) GD.Print($"Reading layout line={line} ms={clock.ElapsedMilliseconds} frames={frames}");
+                    return;
+                }
             }
-            throw new TimeoutException("text layout did not settle");
+            throw new TimeoutException($"Text layout at line {line} still pending after {clock.ElapsedMilliseconds} ms " +
+                $"({frames} frames): finished={label.IsFinished()} restoring={follow.Restoring} " +
+                $"visible={label.IsVisibleInTree()} processing={follow.IsProcessing()}.");
         }
         follow.Present(Page(500));
         await Settle();
@@ -129,7 +144,7 @@ public partial class FrontendProbe
         await Settle();
         Require(Math.Abs(bar.Value - label.GetParagraphOffset(119) - 3) <= 1,
             "identical text hid a change in paragraph identity");
-        GD.Print($"ERATW_READING:PASS mixed=500 appended=100 drift={drift:F2} capsule=true eviction=true relock=true wheel=true remount=3 repeated=true");
+        GD.Print($"ERATW_READING:PASS mixed=500 appended=100 drift={drift:F2} capsule=true eviction=true relock=true wheel=true remount=3 repeated=true peakMs={peakMs}");
         port.QueueFree();
         await Frame();
     }
