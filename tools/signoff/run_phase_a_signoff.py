@@ -303,7 +303,7 @@ def main(argv=None):
     p.add_argument("--offset", type=int, default=os.getenv("PA_STORY_OFFSET"))
     p.add_argument("--extra-assets", type=Path, action="extend", nargs="+", default=[])
     p.add_argument("--script-resource", type=Path, action="append", default=[],
-                   help="script-bound ZIP as passed to package_rc (repeatable)")
+                   help="script-bound ZIP or native.etw.f002 as passed to package_rc (repeatable)")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
     if a.out and not os.getenv("PA_OUT"):

@@ -5,6 +5,7 @@ python -B -m tools.signoff.package_rc --build BUILD --pack W3/native.etw
     [--script-resource art.zip ...] [--media MEDIA] [--out PA_OUT/release-candidate]
 
 The default includes engine/, host/, runtime/python, runtime/dotnet and media.
+A published native.etw.f002 next to --pack is detected and bound automatically.
 --external-runtime pins an existing PA_RUNTIME instead. This file doubles as
 Play.py. Its --check validates the actual mount without calling Godot. The
 manifest counts its own bytes in runtime but does not recursively hash itself.
@@ -35,6 +36,7 @@ if __name__ == "__main__":
 LIMIT = 171_000_000
 MANIFEST = "RELEASE_MANIFEST.json"
 NATIVE = "mount/n01/native.etw"
+F002 = NATIVE + ".f002"
 ARCHIVE = "mount/resources.pak"
 PYTHON = "runtime/python/python.exe"
 LINUX_PYTHON = "runtime/python/bin/python3"
@@ -102,7 +104,7 @@ def encode(doc):
 
 def layer(name):
     name = name.casefold()
-    if name == NATIVE or name.startswith("mount/n01/text/"):
+    if name in (NATIVE, F002) or name.startswith("mount/n01/text/"):
         return "script_payload"
     if (name == ARCHIVE or name.startswith(("mount/media/", "mount/sound/", "mount/font/", "host/next/media/"))
             or name.startswith("host/") and name.endswith(MEDIA)):
@@ -122,7 +124,7 @@ def inventory(root):
                 visit(path)
             elif relative.as_posix() != MANIFEST:
                 name = relative.as_posix()
-                if name == ARCHIVE or name.startswith("mount/n01/text/"):
+                if name in (ARCHIVE, F002) or name.startswith("mount/n01/text/"):
                     require(not info.st_mode & 0o222, f"writable archive: {name}")
                 files[name] = {"bytes": info.st_size, "sha256": sha256(path), "layer": layer(name)}
 
@@ -224,6 +226,8 @@ def verify_rc(root):
                 "external runtime must be separate from the RC")
     require(stamp.get("pack_format") == "ETWKJ001" and stamp.get("pack_sha256") == files[NATIVE]["sha256"],
             "candidate identity mismatch")
+    if F002 in files:
+        validate_f002(root / F002, stamp["pack_sha256"])
     for key, value in binaries(runtime).items():
         require(stamp.get(key) == value, f"runtime mismatch: {key}")
     return doc, runtime, stamp
@@ -240,6 +244,42 @@ def copy_input(src, dst, *, extensions=None):
         dst.parent.mkdir(parents=True, exist_ok=True)
         require(not dst.exists(), f"duplicate destination: {dst.name}")
         shutil.copy(src, dst)
+
+
+def script_inputs(pack, paths):
+    result = list(paths)
+    companion = pack.with_name(pack.name + ".f002") if pack else None
+    if companion and os.path.lexists(companion) and all(p.absolute() != companion.absolute() for p in result):
+        result.append(companion)
+    return result
+
+
+def script_target(path):
+    return F002 if path.name.casefold() == "native.etw.f002" else "mount/n01/text/" + path.name
+
+
+def validate_f002(path, pin):
+    """Match F002Archive's pinned table and verify each bounded zlib stream."""
+    from tools.n01 import character_art as art
+
+    with path.open("rb") as stream:
+        require(stream.read(8) == b"F002AA01" and stream.read(32).hex() == pin, "F002 package mismatch")
+        table = stream.read(art.F002_PAGES * art._F002_ROW.size)
+        require(hashlib.sha256(table).hexdigest() == art._F002_INDEX, "F002 index mismatch")
+        for i, row in enumerate(art._F002_ROW.iter_unpack(table), 1):
+            length = stream.read(4)
+            n = int.from_bytes(length, "little")
+            require(len(length) == 4 and 0 < n <= art._MAX_PAGE + 64, f"F002 page boundary {i}")
+            record = stream.read(n)
+            reader = zlib.decompressobj()
+            try:
+                raw = reader.decompress(record, art._MAX_PAGE + 1)
+                raw.decode("utf-8")
+            except (zlib.error, UnicodeError) as exc:
+                raise ValueError(f"F002 corrupt page {i}") from exc
+            require(len(record) == n and reader.eof and not reader.unused_data and len(raw) == row[4]
+                    and hashlib.sha256(raw).digest() == row[5], f"F002 corrupt page {i}")
+        require(not stream.read(1), "F002 trailing bytes")
 
 
 def copy_archive(src, dst):
@@ -334,7 +374,7 @@ def assemble(args):
     media = launch._local(args.media) if args.media else next(
         (launch._local(p) for p in (build / "media", build / "mount/media") if p.is_dir()), None)
     resources = launch._local(args.resources_pak or source / "resources.pak")
-    scripts = [launch._local(p) for p in args.script_resource]
+    scripts = script_inputs(pack, [launch._local(p) for p in args.script_resource])
     require(not out.exists(), f"output already exists: {out}")
     require(not any(os.path.lexists(p / ".git") for p in out.parents), "RC must be outside Git")
     for path in (build, source, game, media, pack, resources, *scripts):
@@ -344,12 +384,15 @@ def assemble(args):
     require(len({p.name.casefold() for p in scripts}) == len(scripts), "duplicate script resource name")
     require(resources not in scripts and all(p.name.casefold() != "resources.pak" for p in scripts),
             "resources.pak belongs to media_assets")
-    check_budget(pack.stat().st_size + sum(p.stat().st_size for p in scripts))
+    script_bytes = sum(p.stat().st_size for p in scripts)
+    check_budget(pack.stat().st_size + script_bytes)
     report = read_object(launch._local(pack.with_name(pack.name + ".report.json")))
     require(report.get("bootable") is True and report.get("publishable") is True and not report.get("isolated")
             and report.get("titleBound") is True and type(report.get("compiledUnits")) is int
             and report["compiledUnits"] > 0 and report.get("fileBytes") == pack.stat().st_size,
             "missing formal, bootable W3 publication receipt")
+    required = report.get("requiredSidecarBytes", 0)
+    require(type(required) is int and 0 <= required <= script_bytes, "required script sidecars incomplete")
     pins = binaries(build)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".rc-", dir=out.parent) as tmp:
@@ -360,7 +403,13 @@ def assemble(args):
         for digest in (args.expected_sha256, report.get("packageSha256")):
             require(digest is None or digest == stamp["pack_sha256"], "native.etw SHA-256 mismatch")
         for path in scripts:
-            copy_archive(path, stage / "mount/n01/text" / path.name)
+            target = script_target(path)
+            if target == F002:
+                copy_input(launch._local(path), stage / target)
+                validate_f002(stage / target, stamp["pack_sha256"])
+                (stage / target).chmod(0o444)
+            else:
+                copy_archive(path, stage / target)
         external = args.external_runtime
         if not external:
             copy_shell(stage, build, source, media, resources)
@@ -385,6 +434,8 @@ def assemble(args):
         }))
         write_manifest(stage, external)
         receipt = read_object(stage / MANIFEST)
+        require(receipt["layers"]["script_payload"] == report["fileBytes"] + script_bytes,
+                "script payload changed while staging")
         preflight(stage, build, external)
         require((stage / MANIFEST).read_bytes() == encode(receipt) and inventory(stage) == receipt["files"],
                 "preflight modified the RC")

@@ -11,7 +11,9 @@ import zlib
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.signoff.package_rc import ARCHIVE_ERRORS, LIMIT, layer, validate_archive
+from tools.signoff.package_rc import (
+    ARCHIVE_ERRORS, F002, LIMIT, layer, script_inputs, script_target, validate_archive, validate_f002,
+)
 from tools.signoff.probe_env import is_launcher
 
 PARTS = ("coreBytes", "compatBytes", "textBytes", "indexBytes", "metadataBytes")
@@ -74,7 +76,7 @@ def script_asset(path, bundle, scripts):
             (category(path) == "art_text" or path.suffix.lower() in (".zip", ".pak", ".xz", ".gz", ".zst")))
 
 
-def inventory(source, extras, excluded, gaps, *, bundle, scripts):
+def inventory(source, extras, excluded, gaps, *, bundle, scripts, pack):
     rows = {k: dict(files=0, raw_bytes=0, zlib_bytes=0, duplicate_waste_bytes=0)
             for k in (*TYPES, "snake_gif", "other")}
     paths, hashes, deployed, text_bytes = {}, set(), 0, 0
@@ -99,14 +101,16 @@ def inventory(source, extras, excluded, gaps, *, bundle, scripts):
             row["zlib_bytes"] += zipped + len(z.flush())
             row["files"] += 1
             row["raw_bytes"] += raw
-            digest = h.digest()
-            row["duplicate_waste_bytes"] += raw if digest in hashes else 0
-            hashes.add(digest)
+            fingerprint = h.digest()
+            row["duplicate_waste_bytes"] += raw if fingerprint in hashes else 0
+            hashes.add(fingerprint)
             if extra:
                 deployed += raw
                 if script_asset(p, bundle, scripts):
                     text_bytes += raw
-                    if p in scripts or (bundle and p.is_relative_to(bundle / "mount/n01/text")):
+                    if script_target(p) == F002:
+                        validate_f002(p, digest(pack) if pack and pack.is_file() else None)
+                    elif p in scripts or (bundle and p.is_relative_to(bundle / "mount/n01/text")):
                         validate_archive(p)
         except ARCHIVE_ERRORS as e:
             gaps.append(str(e))
@@ -133,7 +137,7 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
     elif not source or not (source / "resources").is_dir():
         gaps.append("PA_SOURCE/resources missing")
     scripts = {}
-    for src in script_resources:
+    for src in script_inputs(pack, script_resources):
         try:
             path = src.resolve(strict=True)
             key = path.name.casefold()
@@ -143,7 +147,7 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
                 raise ValueError(f"duplicate script resource name: {key}")
             if not path.is_file():
                 raise ValueError(f"invalid script archive: {path}")
-            target = mounted.parent / "text" / path.name if mounted else None
+            target = bundle / script_target(path) if bundle else None
             if target and target.is_file() and target.resolve() != path:
                 if digest(path) != digest(target):
                     failures.append(f"mounted script resource SHA-256 differs: {key}")
@@ -154,7 +158,7 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, scr
             gaps.append(str(exc))
     rows, deployed, side = inventory(source, [*extras, *installed, *registration, *scripts.values()],
                                       excluded, gaps, bundle=bundle.resolve() if bundle else None,
-                                      scripts=set(scripts.values()))
+                                      scripts=set(scripts.values()), pack=pack)
     complete = not gaps
     size = upper = lower = None
     if not is_launcher(reference):
@@ -227,7 +231,7 @@ def main(argv=None):
     p.add_argument("--extra-assets", type=Path, nargs="+", action="extend", default=[],
                    help="actual required deployed sidecars, files or folders (not speculative source assets)")
     p.add_argument("--script-resource", type=Path, action="append", default=[],
-                   help="script-bound ZIP as passed to package_rc (repeatable)")
+                   help="script-bound ZIP or native.etw.f002 as passed to package_rc (repeatable)")
     p.add_argument("--format", choices=("json", "markdown", "both"), default="both")
     a = p.parse_args(argv)
     r = audit(a.source, a.pack, a.extra_assets, a.bundle, a.reference, script_resources=a.script_resource)

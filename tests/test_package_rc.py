@@ -440,3 +440,50 @@ def test_delivery_chain_with_real_miniature_etw(inputs, tmp_path, monkeypatch):
     check = play_check(out, tmp_path / "player")
     assert check.returncode == 0 and rc.CHECKED in check.stdout, check.stderr
     assert not (tmp_path / "player").exists()
+
+
+def test_f002_uses_native_sibling_and_rejects_changed_frames(tmp_path, monkeypatch):
+    import struct
+    import zlib
+    from tools.n01 import character_art as art
+    from tools.signoff import package_rc as rc
+
+    pack = tmp_path / "native.etw"
+    pack.write_bytes(b"miniature pack identity")
+    pin = sha256(pack.read_bytes())
+    page = b"    frame\n"
+    row = art._F002_ROW.pack(1, 1, 0, 9, len(page), sha256(page).digest())
+    compressed = zlib.compress(page)
+    monkeypatch.setattr(art, "F002_PAGES", 1)
+    monkeypatch.setattr(art, "_F002_INDEX", sha256(row).hexdigest())
+    blob = b"F002AA01" + pin.digest() + row + struct.pack("<I", len(compressed)) + compressed
+    sidecar = tmp_path / "native.etw.f002"
+    sidecar.write_bytes(blob)
+    assert rc.script_inputs(pack, [sidecar]) == [sidecar]
+    assert rc.script_inputs(pack, []) == [sidecar]
+    assert rc.layer("mount/n01/native.etw.f002") == "script_payload"
+    rc.validate_f002(sidecar, pin.hexdigest())
+    for damaged in (b"not f002", blob[:8] + bytes(32) + blob[40:], blob[:40] + bytes(len(row)) + blob[40 + len(row):],
+                    blob[:-1], blob + b"garbage", blob[:-2] + b"??"):
+        sidecar.write_bytes(damaged)
+        with pytest.raises(ValueError, match="F002"):
+            rc.validate_f002(sidecar, pin.hexdigest())
+
+
+def test_publisher_companion_with_foreign_identity_blocks_release(inputs, tmp_path):
+    from tools.signoff import package_rc as rc
+
+    (tmp_path / "native.etw.f002").write_bytes(b"F002AA01" + bytes(32))
+    assert rc.main(inputs) != 0
+    assert not (tmp_path / "release-candidate").exists()
+
+
+def test_declared_script_bytes_cannot_be_replaced_by_media(inputs, tmp_path):
+    from tools.signoff import package_rc as rc
+
+    path = tmp_path / "native.etw.report.json"
+    receipt = read_json(path)
+    receipt["requiredSidecarBytes"] = (tmp_path / "art.zip").stat().st_size + 1
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    assert rc.main(inputs) != 0
+    assert not (tmp_path / "release-candidate").exists()

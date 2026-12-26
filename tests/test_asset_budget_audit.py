@@ -220,3 +220,13 @@ def test_bound_resource_digest_and_crc_checked_before_scoring(release, tmp_path,
     assert run(pack, receipt, "--script-resource", original) != 0
     assert json.loads(capsys.readouterr().out)["status"] != "PASS"
     assert run(pack, receipt) != 0
+
+
+def test_foreign_f002_is_charged_and_cannot_pass(release, capsys):
+    _, pack, receipt, _ = release
+    companion = pack.with_name("native.etw.f002")
+    companion.write_bytes(b"F002AA01" + bytes(32))
+    assert run(pack, receipt) != 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["script_payload_bytes"] == pack.stat().st_size + companion.stat().st_size
+    assert any("F002" in s for s in row["reasons"])
