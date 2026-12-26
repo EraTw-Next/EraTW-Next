@@ -20,6 +20,15 @@ RUNTIME_TOOLS = ('run_mounted_trial.py','modern_entry.py','native_client.py','co
                  'n01/launch.py','n01/rule_profile.py','authoring/document.py',
                  'authoring/file_lock.py','authoring/preview_diff.py')
 
+def stage_runtime_tools(source, put):
+    for name in RUNTIME_TOOLS:
+        put(source/'tools'/name, 'runtime/tools/'+name)
+    # The verifier is imported from the extracted runtime. Its reference
+    # scene must be independent of all three host files under inspection.
+    scene = 'integrations/gemuera/NextWorkbench.tscn'
+    put(source/scene, 'runtime/'+scene)
+
+
 def recipe():
     os.environ['SOURCE_SHA'] = os.environ['GITHUB_SHA']
     spec = importlib.util.spec_from_file_location('release022', Path('old-recipe/.github/release-021/package.py').resolve())
@@ -163,8 +172,7 @@ def assemble(old, rc, build, source, output):
         require(digest(host/old.DLL)==digest(build/old.DLL) and digest(host/deps)==digest(build/deps),
                 'Wrong managed build output')
         put(Path(os.environ['NEW_LAUNCHER']),'EraTW-Next.exe')
-        for name in RUNTIME_TOOLS:
-            put(source/'tools'/name,'runtime/tools/'+name)
+        stage_runtime_tools(source, put)
         mods={}
         for rel in git('ls-files','--','mods/official').splitlines():
             p=source/rel

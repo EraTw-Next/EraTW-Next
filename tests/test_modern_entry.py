@@ -1,5 +1,7 @@
 """All scene entrypoints must lead to the same modern shell without a native view."""
 from pathlib import Path
+import runpy
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -93,6 +95,24 @@ class ModernEntryTest(unittest.TestCase):
                     launch(project)
             run.assert_not_called()
             popen.assert_not_called()
+
+    def test_shipping_verifier_uses_an_independent_staged_template(self):
+        stage = runpy.run_path(str(ROOT / ".github/release-030/package.py"))["stage_runtime_tools"]
+        bundle = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def put(source, relative):
+            target = bundle / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+
+        stage(ROOT, put)
+        verify = runpy.run_path(str(bundle / "runtime/tools/modern_entry.py"))["verify_modern_entries"]
+        host = self.project()
+        verify(host)
+        for name in ("Next/NextWorkbench.tscn", "first_window.tscn", "main.tscn"):
+            (host / name).write_text("unverified", encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "contents"):
+            verify(host)
 
     def test_matching_aliases_cannot_hide_a_second_root(self):
         host = self.project()
