@@ -58,7 +58,7 @@ internal sealed partial class PresentationDrawer
                 bool ok = _backend.Select(_skinSetting, index);
                 RefreshBackend();
                 ShowReading();
-                Status(ok ? "已切换至" + _skin.Name : "未能保存主题");
+                Status(ok ? "已切换至" + _skin.Name : _readSkin() == index ? Unsaved : "未能保存主题");
             }, toggle: true);
             _swatches.Add(key);
             key.AccessibilityName = key.TooltipText = "绘卷主题 · " + swatch.Name;

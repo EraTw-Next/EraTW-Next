@@ -65,6 +65,19 @@ public partial class NextWorkbench
         var issues = UiControl<ItemList>(panel, "AuthorDiagnostics");
         if (connect)
         {
+            var help = UiControl<Label>(panel, "AuthorHelp");
+            AssertNative(help.Text.Contains("Tab") && !help.Text.Contains("F6"), "Author help advertises a rebindable privacy key");
+            var profile = _preferences.Current;
+            _preferences.Update(profile with { PrivacyKey = 6 }, persist: false);
+            UiControl<LineEdit>(panel, "AuthorProject").GrabFocus();
+            TapShortcut(Key.Tab);
+            var browse = UiControl<Button>(panel, "AuthorBrowse");
+            AssertNative(browse.HasFocus(), "Author keyboard navigation did not advance focus");
+            TapShortcut(Key.F6);
+            AssertNative(_privacy && !panel.IsVisibleInTree(), "Author navigation intercepted privacy");
+            TapShortcut(Key.F6);
+            AssertNative(!_privacy && browse.HasFocus(), "Author privacy did not restore the selected tool");
+            _preferences.Update(profile, persist: false);
             await UiShot("author-start", UiLeaves(panel));
             PhysicalClick(UiControl<Button>(panel, "AuthorConnect"));
             await UiWait(() => editor.Editable && issues.ItemCount > 0 || status.Text.Contains("失败"),

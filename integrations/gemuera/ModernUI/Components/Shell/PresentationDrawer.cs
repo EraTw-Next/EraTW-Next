@@ -167,7 +167,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         if (!Visible || !_scrim.Visible) return;
         _tabs[page].GrabFocus();
         if (page == 0) ShowReading();
-        if (page == 4) CheckDisplay();
+        if (page is 1 or 4) CheckDisplay();
     }
 
     public void Toggle()

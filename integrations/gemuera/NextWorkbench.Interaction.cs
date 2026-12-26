@@ -5,15 +5,30 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private readonly IUiOverlayStack<Control> _overlays = new UiInteractionCoordinator<Control>(ReturnFocus);
+    private readonly IUiOverlayStack<Control> _overlays;
+
+    public NextWorkbench() =>
+        _overlays = new UiInteractionCoordinator<Control>(ReturnFocus, FocusCurrentWait);
+
     private Control? FocusOwner => GetViewport().GuiGetFocusOwner();
 
-    private static void ReturnFocus(Control target)
+    private static bool CanReturnFocus(Control? target) =>
+        target != null && IsInstanceValid(target) && target.IsInsideTree() && !target.IsQueuedForDeletion() &&
+        target.IsVisibleInTree() && target.FocusMode != Control.FocusModeEnum.None &&
+        target is not BaseButton { Disabled: true } && target is not LineEdit { Editable: false };
+
+    private static bool ReturnFocus(Control target)
     {
-        if (IsInstanceValid(target) && target.IsInsideTree() && !target.IsQueuedForDeletion() &&
-            target.IsVisibleInTree() && target.FocusMode != Control.FocusModeEnum.None &&
-            target is not BaseButton { Disabled: true } && target is not LineEdit { Editable: false })
-            target.GrabFocus();
+        if (!CanReturnFocus(target)) return false;
+        target.GrabFocus();
+        return target.HasFocus();
+    }
+
+    private void FocusCurrentWait()
+    {
+        if (_privacy || _closing || !IsInsideTree() || CanReturnFocus(FocusOwner) ||
+            _scroll is not { } view || !view.IsVisibleInTree() || !ScrollReady()) return;
+        view.FocusWait();
     }
 
     private bool OpenPanel(UiLayer layer, Action dismiss, Control? origin = null)

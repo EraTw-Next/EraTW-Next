@@ -318,6 +318,15 @@ public partial class NextWorkbench
         var ui = _scroll!;
         AssertNative(dense.Choices.Length == 30 && ui.HostQuestion(dense) && !_mediaWindow!.IsPlaying,
             "Expected a text-only prompt with 30 choices");
+        // The opener can disappear on redisplay. Returning without an origin
+        // must focus the live prompt, never the first actionable answer.
+        FocusOwner?.ReleaseFocus();
+        ToggleSettings();
+        AssertNative(DrawerOpen && _overlays.Top == UiLayer.Settings, "No drawer over the dense prompt");
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(!DrawerOpen && ui.HostHeading.HasFocus(), "Back lost the current prompt without an opener");
+        CheckScrollWait(dense);
         await TestScrollFloatingAsync(dense);
         await TestScrollPressAsync(dense);
         await CheckScrollButtonsAsync(dense);

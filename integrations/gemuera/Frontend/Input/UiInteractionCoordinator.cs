@@ -20,7 +20,7 @@ internal interface IUiOverlayStack<T> where T : class
 
 /// <summary>Owns only view lifetimes. A peer switch inherits the initial return
 /// target, so the keyboard never visits a discarded panel between two draws.</summary>
-internal sealed class UiInteractionCoordinator<T>(Action<T> restore) : IUiOverlayStack<T> where T : class
+internal sealed class UiInteractionCoordinator<T>(Func<T, bool> restore, Action focusCurrent) : IUiOverlayStack<T> where T : class
 {
     private sealed record Entry(UiLayer Layer, T? Return, Action Dismiss);
     private readonly List<Entry> _entries = [];
@@ -73,7 +73,15 @@ internal sealed class UiInteractionCoordinator<T>(Action<T> restore) : IUiOverla
         }
         if (!returnFocus) return;
         if (Concealed) _privateFocus = target;
-        else if (target != null) restore(target);
+        else RestoreFocus(target);
+    }
+
+    private void RestoreFocus(T? target)
+    {
+        if (target != null && restore(target)) return;
+        // A live wait may have replaced the opener. Never send focus past a
+        // surviving parent sheet, even when its own child has disappeared.
+        if (_entries.Count == 0) focusCurrent();
     }
 
     public bool Conceal(T? focus)
@@ -89,7 +97,7 @@ internal sealed class UiInteractionCoordinator<T>(Action<T> restore) : IUiOverla
         Concealed = false;
         var target = _privateFocus;
         _privateFocus = null;
-        if (target != null) restore(target);
+        RestoreFocus(target);
         return true;
     }
 }

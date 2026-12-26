@@ -71,5 +71,31 @@ internal static class SettingsBackendChecks
         Check(bridge.Reset(0) && lines == 360, "Used a stale default after the display profile changed");
         bindings.Switch(1, "Sound", "Muted", "Muted", "", () => false, _ => throw new IOException(), false);
         Check(!bridge.Change(bridge.Items.Last(), 1), "Failed persistence must not announce success");
+
+        int pace = 30;
+        bindings.Choice(3, "Reading", "Pace", "Pace", "", () => pace, next =>
+        {
+            pace = next;
+            throw new UnauthorizedAccessException();
+        }, [15, 30, 60], 30);
+        var paceItem = bridge.Items.Last();
+        Check(!bridge.Change(paceItem, 1) && paceItem.Value == "60" &&
+            !bridge.Select(paceItem, 0) && paceItem.Value == "15" &&
+            !bridge.Reset(3) && paceItem.Value == "30", "Unsaved live settings reported as persisted");
+
+        var tools = Directory.CreateTempSubdirectory();
+        try
+        {
+            string Tool(string name) => Path.Combine(tools.FullName, OperatingSystem.IsWindows() ? name + ".exe" : name);
+            string Status() => BackendSettingsBridge.DecoderFiles(tools.FullName);
+            Check(Status() == "均未找到", "Empty override silently fell back to PATH");
+            File.WriteAllText(Tool("ffprobe"), "");
+            Check(Status() == "缺 FFmpeg", "Probe alone reported a decoder");
+            File.WriteAllText(Tool("ffmpeg"), "");
+            Check(Status() == "已找到", "File discovery tried to play media");
+            File.Delete(Tool("ffprobe"));
+            Check(Status() == "缺 FFprobe", "Missing probe was not detected on refresh");
+        }
+        finally { tools.Delete(true); }
     }
 }

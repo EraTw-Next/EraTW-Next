@@ -19,8 +19,8 @@ public partial class NextWorkbench
                 MediaSceneKey.Length != 0 && _sceneMusic?.Stream != null);
         b.Info(1, media, "AudioDriver", "音频后端", "启动时由引擎选择", AudioServer.GetDriverName);
         b.Info(1, media, "MixRate", "混音采样率", "当前输出设备的混音频率", () => $"{AudioServer.GetMixRate():0} Hz");
-        b.Info(1, media, "Decoder", "视频解码", "文件视频使用 FFmpeg，音轨缺失时仅重试画面",
-            () => _boot.OriginalPlaying ? "原版片头播放中" : "FFmpeg");
+        b.Info(1, media, "Decoder", "视频解码", "仅检查 FFmpeg 与 FFprobe 程序文件，不启动播放",
+            () => _boot.OriginalPlaying ? "原版片头播放中" : b.DecoderFileStatus);
         b.Info(1, media, "MediaBuffer", "视频缓冲", "每路使用双帧 RGBA 和固定 PCM 队列", () => "2 帧 / 48 块");
         b.Info(1, media, "AudioStream", "视频音轨", "按已播放的音频采样对齐画面", () => MediaInfo.SampleRate + " Hz");
         b.Info(1, media, "BootSource", "片头来源", "启动参数优先，未指定时自动查找", () =>
@@ -52,12 +52,17 @@ public partial class NextWorkbench
             return Math.Max(0, Array.FindIndex(BetaThemes, theme => theme.Id == id));
         }
 
+        private void SaveDrawerPreferences(int index)
+        {
+            ApplyScrollPreferences(index);
+            if (!_savedAppearance) throw new System.IO.IOException("绘卷设置无法保存");
+        }
+
         private static void ChooseDrawerTheme(ScrollView? view, int index)
         {
             if (view != null)
             {
-                view.ApplyScrollPreferences(index);
-                if (!view._savedAppearance) throw new System.IO.IOException("绘卷设置无法保存");
+                view.SaveDrawerPreferences(index);
                 return;
             }
             using var prefs = new ConfigFile();
@@ -75,7 +80,7 @@ public partial class NextWorkbench
             {
                 var view = View();
                 adjust(view);
-                view.ApplyScrollPreferences(view._themeIndex);
+                view.SaveDrawerPreferences(view._themeIndex);
             }
             const string group = "绘卷";
             b.Choice(0, group, "ScrollTheme", "绘卷主题", "背景、文字与面板一起变化",

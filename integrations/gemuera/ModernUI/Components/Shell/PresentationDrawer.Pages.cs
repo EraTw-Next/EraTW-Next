@@ -1,7 +1,5 @@
 #nullable enable
 using System;
-using System.IO;
-using System.Threading.Tasks;
 using Godot;
 
 namespace EraTW.Next.GEmuera;
@@ -97,7 +95,7 @@ internal sealed partial class PresentationDrawer
                 request != _positionRequest) return;
             bool saved = _backend?.Reset(page) != false;
             RefreshBackend();
-            if (page == 0 && _read != null) ApplyReading(_read().Defaults);
+            if (page == 0 && _read != null) saved &= ApplyReading(_read().Defaults);
             _settings.Update(SettingsPages.Reset(page, _settings.Current));
             Status(saved ? SettingsPages.Titles[page] + "已恢复默认值" : "部分设置未能保存");
         });
@@ -116,24 +114,15 @@ internal sealed partial class PresentationDrawer
     private async void CheckDisplay()
     {
         ReadDisplay();
-        RefreshBackend();
-        if (_checking) return;
+        if (_checking || _backend == null) return;
         _checking = true;
         _tools.Text = "检测中";
-        bool found = await Task.Run(() =>
-        {
-            try
-            {
-                FfmpegTools.Resolve("ffmpeg", null);
-                FfmpegTools.Resolve("ffprobe", null);
-                return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            {
-                return false;
-            }
-        });
+        var check = _backend.CheckDecoderFilesAsync();
+        RefreshBackend();
+        var result = await check;
         _checking = false;
-        if (IsInstanceValid(_tools)) _tools.Text = found ? "已找到" : "未找全";
+        if (!IsInstanceValid(_tools)) return;
+        _tools.Text = result;
+        if (Visible && CurrentPage == 1) SyncBackend?.Invoke(1);
     }
 }

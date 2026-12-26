@@ -78,10 +78,11 @@ internal sealed partial class PresentationDrawer
             }
             void Apply(int step)
             {
+                string previous = item.Value;
                 bool ok = backend.Change(item, step);
                 RefreshBackend();
                 if (item.Page == 0) ShowReading();
-                Status(!ok ? "设置未能保存" : item.Title + "  " + item.Value +
+                Status(!ok ? (previous != item.Value ? Unsaved : "设置未能保存") : item.Title + "  " + item.Value +
                     (item.Timing == BackendTiming.Restart ? " · 重启生效" : ""));
             }
             if (item.IsSwitch)

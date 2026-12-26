@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace EraTW.Next.GEmuera;
 
@@ -26,12 +27,41 @@ internal interface IBackendSettingsBridge
     bool Change(BackendSetting item, int step);
     bool Select(BackendSetting item, int index);
     bool Reset(int page);
+    Task<string> CheckDecoderFilesAsync();
 }
 
 internal sealed class BackendSettingsBridge : IBackendSettingsBridge
 {
     private readonly List<BackendSetting> _items = [];
     public IReadOnlyList<BackendSetting> Items => _items;
+
+    internal string DecoderFileStatus { get; private set; } = "未检测";
+
+    public async Task<string> CheckDecoderFilesAsync()
+    {
+        DecoderFileStatus = "检测中";
+        return DecoderFileStatus = await Task.Run(() => DecoderFiles());
+    }
+
+    // Match the playback resolver without launching either executable.
+    internal static string DecoderFiles(string? directory = null)
+    {
+        bool Found(string tool)
+        {
+            try { FfmpegTools.Resolve(tool, directory); return true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return false;
+            }
+        }
+        return (Found("ffmpeg"), Found("ffprobe")) switch
+        {
+            (true, true) => "已找到",
+            (true, false) => "缺 FFprobe",
+            (false, true) => "缺 FFmpeg",
+            _ => "均未找到"
+        };
+    }
 
     public static int[] WindowHeights(int[] candidates, int maxWidth, int maxHeight, int width, int height)
     {

@@ -41,9 +41,14 @@ public partial class NextWorkbench
             ReadLayoutValue(prefs, "theme", ReadingThemes, _readingLayoutTheme));
     }
 
-    private void ApplyDrawerLayout(SettingsReading next)
+    private bool ApplyDrawerLayout(SettingsReading next)
     {
-        if (next.Scroll && _scroll != null) _scroll.DrawerSize = next.Points;
+        bool sizeSaved = true;
+        if (next.Scroll && _scroll != null && _scroll.DrawerSize != next.Points)
+        {
+            _scroll.DrawerSize = next.Points;
+            sizeSaved = _scroll.DrawerSizeSaved;
+        }
         if (_readingDialog == null)
         {
             (_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme) =
@@ -52,11 +57,11 @@ public partial class NextWorkbench
             string path = PlayerSettingPath("next-reading.cfg");
             prefs.Load(path);
             WriteReadingValues(prefs);
-            if (prefs.Save(path) != Error.Ok) GD.PushWarning("阅读设置未能保存，仅本次有效。");
-            return;
+            return prefs.Save(path) == Error.Ok && sizeSaved;
         }
         // Mounted scroll owns its own 16–42 range. Never write those sizes into next-reading.cfg.
-        SaveReadingLayout(next.Scroll ? _readingPoints : next.Points, next.Spacing, next.Gutter, next.Theme);
+        return SaveReadingLayout(next.Scroll ? _readingPoints : next.Points, next.Spacing, next.Gutter, next.Theme)
+            && sizeSaved;
     }
 
     private void PaintDrawerLayout(RichTextLabel sample, SettingsReading reading)
@@ -74,6 +79,7 @@ public partial class NextWorkbench
     private sealed partial class ScrollView
     {
         internal Color DrawerPaper => CurrentLook.ChromeBg;
+        internal bool DrawerSizeSaved => _savedAppearance;
         internal int DrawerSize
         {
             get => _type;

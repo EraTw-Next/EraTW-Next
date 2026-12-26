@@ -17,7 +17,7 @@ internal sealed partial class AuthoringWorkbench
         _seal = new() { Text = "稿", HorizontalAlignment = HorizontalAlignment.Center },
         _empty = new() { ClipText = true, HorizontalAlignment = HorizontalAlignment.Center },
         _position = new() { Name = "AuthorCaret" }, _encoding = new(),
-        _help = new() { Text = "Ctrl+F  筛选     Ctrl+S  保存     F6  切换焦点     Esc  返回" };
+        _help = new() { Name = "AuthorHelp", Text = "Ctrl+F  筛选     Ctrl+S  保存     Tab / Shift+Tab  切换焦点     Esc  返回" };
     private readonly SystemFont _song = new()
         { FontNames = ["Source Han Serif SC", "Noto Serif CJK SC", "SimSun", "serif"] };
     private readonly LineEdit _path = new()

@@ -167,14 +167,16 @@ public partial class NextWorkbench
         SetReadingMargins(_previewMargins, _gutterPicker.GetSelectedId());
     }
 
-    private void SaveReadingLayout(int points, int spacing, int gutter, int theme)
+    private bool SaveReadingLayout(int points, int spacing, int gutter, int theme)
     {
         ApplyReadingLayout(points, spacing, gutter, theme);
         using var settings = new ConfigFile();
         string path = PlayerSettingPath("next-reading.cfg");
         settings.Load(path);
         WriteReadingValues(settings);
-        if (settings.Save(path) != Error.Ok) GD.PushWarning("未能保存阅读偏好，本次会话仍然有效。");
+        if (settings.Save(path) == Error.Ok) return true;
+        GD.PushWarning("未能保存阅读偏好，本次会话仍然有效。");
+        return false;
     }
 
     private void ApplyReadingLayout(int points, int spacing, int gutter, int theme)

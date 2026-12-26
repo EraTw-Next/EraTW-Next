@@ -7,7 +7,13 @@ internal static class OverlayChecks
     public static void Run()
     {
         var events = new List<string>();
-        IUiOverlayStack<string> ui = new UiInteractionCoordinator<string>(target => events.Add("focus " + target));
+        bool Restore(string target)
+        {
+            if (target == "expired") return false;
+            events.Add("focus " + target);
+            return true;
+        }
+        IUiOverlayStack<string> ui = new UiInteractionCoordinator<string>(Restore, () => events.Add("current wait"));
         bool Open(UiLayer layer, string focus) => ui.Open(layer, focus, () =>
         {
             events.Add("close " + layer);
@@ -44,7 +50,23 @@ internal static class OverlayChecks
             Check(ui.Reveal() && !ui.Reveal() && events.SequenceEqual(["focus cancel"]), "reveal");
             Check(ui.Back() && ui.Top == panel && ui.Back() && events[^1] == "focus draft", "covered order");
         }
-        Check(ui.Conceal(null) && ui.BlocksFloating && ui.Reveal() && !ui.BlocksFloating, "independent floating");
+        events.Clear();
+        Check(ui.Conceal(null) && ui.BlocksFloating && ui.Reveal() && !ui.BlocksFloating &&
+            events.SequenceEqual(["current wait"]), "missing privacy origin did not return to wait");
+        events.Clear();
+        Check(Open(Map, "expired") && Open(Search, "expired") && ui.Back() &&
+            events.SequenceEqual(["close Search"]), "expired child focused through parent map");
+        Check(ui.Back() && events.SequenceEqual(["close Search", "close Map", "current wait"]),
+            "expired map opener left the new wait without focus");
+        events.Clear();
+        Check(Open(Settings, "expired") && ui.Conceal("option"), "privacy setup");
+        ui.Closed(Settings);
+        Check(events.Count == 0 && ui.Reveal() && events.SequenceEqual(["current wait"]),
+            "rollover under privacy restored too soon or twice");
+        events.Clear();
+        Check(Open(Settings, "expired") && Open(History, "query") &&
+            events.SequenceEqual(["close Settings"]) && ui.Back() && events[^1] == "current wait",
+            "peer replacement restored an expired origin before dismissal");
         Check(new PresentationPreferences { SettingsPage = 17 }.Normalized().SettingsPage == 0, "range");
         var router = new HotkeyFocusRouter();
         foreach (var key in new[] { Hotkey.Privacy, Hotkey.Settings, Hotkey.F11 })

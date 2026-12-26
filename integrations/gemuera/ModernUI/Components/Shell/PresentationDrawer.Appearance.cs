@@ -7,7 +7,7 @@ namespace EraTW.Next.GEmuera;
 internal sealed partial class PresentationDrawer
 {
     private Func<SettingsReading>? _read;
-    private Action<SettingsReading>? _write;
+    private Func<SettingsReading, bool>? _write;
     private Action<RichTextLabel, SettingsReading>? _paint;
     private event Action<SettingsReading>? ReadingChanged;
     private readonly RichTextLabel _sample = new()
@@ -16,7 +16,7 @@ internal sealed partial class PresentationDrawer
         MouseFilter = Control.MouseFilterEnum.Ignore, BbcodeEnabled = false
     };
 
-    internal void BindReading(Func<SettingsReading> read, Action<SettingsReading> write,
+    internal void BindReading(Func<SettingsReading> read, Func<SettingsReading, bool> write,
         Action<RichTextLabel, SettingsReading> paint) => (_read, _write, _paint) = (read, write, paint);
 
     private void ShowReading()
@@ -28,10 +28,11 @@ internal sealed partial class PresentationDrawer
         RefreshInspector();
     }
 
-    private void ApplyReading(SettingsReading next)
+    private bool ApplyReading(SettingsReading next)
     {
-        _write?.Invoke(next);
+        bool saved = _write?.Invoke(next) == true;
         ShowReading();
+        return saved;
     }
 
     private static int Cycle(int[] values, int current, int step) =>
@@ -49,8 +50,8 @@ internal sealed partial class PresentationDrawer
                 if (_read == null) return;
                 var before = _read();
                 var next = change(before, step);
-                if (before != next) ApplyReading(next);
-                Status($"{title}  {value(next)}");
+                bool saved = before == next || ApplyReading(next);
+                Status(saved ? $"{title}  {value(next)}" : Unsaved);
             });
             ReadingChanged += s => badge.Text = value(s);
         }

@@ -15,7 +15,7 @@ internal sealed partial class PresentationDrawer
     private void Status(string text)
     {
         _lastStatus = text;
-        bool failed = _settings.SavePending && !IsProcessing();
+        bool failed = text == Unsaved || _settings.SavePending && !IsProcessing();
         _status.Text = failed ? Unsaved : text;
         _status.ThemeTypeVariation = failed ? "FolioWarning" : "FolioValue";
     }
