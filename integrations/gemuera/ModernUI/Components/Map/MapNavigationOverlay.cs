@@ -29,6 +29,21 @@ internal sealed partial class MapNavigationOverlay : Control
     private bool _small;
     private int _generation;
     private (Key Key, string Query)? _searchPress;
+    private Button? _armedDestination;
+
+    internal void CancelGesture()
+    {
+        _searchPress = null;
+        _armedDestination = null;
+    }
+
+    internal void Suspend(bool concealed)
+    {
+        CancelGesture();
+        // The visibility layer masks the picture only. Hide the interactive
+        // subtree too so a covered editor cannot retain keyboard input.
+        _paper.Visible = !concealed;
+    }
 
     internal MapNavigationData? Data { get; private set; }
     internal event Action<MapNavigationData, MapNode>? Navigate;
@@ -150,7 +165,7 @@ internal sealed partial class MapNavigationOverlay : Control
 
     private void ClearBoard()
     {
-        _searchPress = null;
+        CancelGesture();
         _generation++;
         _cards.Clear();
         _groups.Clear();
@@ -269,20 +284,20 @@ internal sealed partial class MapNavigationOverlay : Control
 
     private Button ActionKey(string key, string caption, MapNavigationData data, MapNode node)
     {
-        Button? armed = null;
-        var button = Tool(_board, key, caption, () =>
+        Button button = null!;
+        button = Tool(_board, key, caption, () =>
         {
-            var held = armed;
-            armed = null;
-            if (held != null && held.HasFocus() && ReferenceEquals(data, Data) &&
+            if (_armedDestination != button) return;
+            _armedDestination = null;
+            if (button.HasFocus() && ReferenceEquals(data, Data) &&
                 (node.Access == MapAccess.Tool || ReferenceEquals(node, _preview)) &&
-                MapReadable(held))
+                MapReadable(button))
                 Navigate?.Invoke(data, node);
         });
         button.Disabled = !node.CanChoose;
         UiButtons.GuardPress(button, () =>
         {
-            armed = null;
+            _armedDestination = null;
             if (button.Disabled || !ReferenceEquals(data, Data)) return;
             if (!MapReadable(button))
             {
@@ -290,8 +305,8 @@ internal sealed partial class MapNavigationOverlay : Control
                 return;
             }
             button.GrabFocus();
-            armed = button;
-        }, () => armed = null);
+            _armedDestination = button;
+        }, () => { if (_armedDestination == button) _armedDestination = null; });
         return button;
     }
 
@@ -357,7 +372,7 @@ internal sealed partial class MapNavigationOverlay : Control
 
     public override void _Input(InputEvent input)
     {
-        if (!IsVisibleInTree() || VisibilityLayer == 0 || input is not InputEventKey key) return;
+        if (!_paper.IsVisibleInTree() || VisibilityLayer == 0 || input is not InputEventKey key) return;
         var focus = GetViewport().GuiGetFocusOwner();
         if (focus == _search && _search.HasImeText()) { _searchPress = null; return; }
         // Moving focus on key-down can deliver repeats to a travel button.

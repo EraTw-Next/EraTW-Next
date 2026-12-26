@@ -51,6 +51,17 @@ public partial class FrontendProbe
         Click(hit, false);
         Require(sent == 0, "A double click repeated travel");
         Click(hit, true);
+        overlay.CancelGesture();
+        Click(hit, false);
+        Require(sent == 0, "Focus loss did not cancel travel");
+        Enter(true);
+        overlay.Suspend(true);
+        Require(!Card(0).IsVisibleInTree() && !search.IsVisibleInTree(), "Map controls exposed under privacy");
+        overlay.Suspend(false);
+        Card(0).GrabFocus();
+        Enter(false);
+        Require(sent == 0, "A pre-privacy press travelled after reveal");
+        Click(hit, true);
         Click(hit, false);
         Require(sent == 1 && value == "022", "Map changed the native destination");
         search.GrabFocus();
@@ -83,6 +94,6 @@ public partial class FrontendProbe
         overlay.Dismiss();
         port.QueueFree();
         await Frame();
-        GD.Print("ERATW_MAP_INPUT:PASS drag=true double=true searchRelease=true exactValue=true");
+        GD.Print("ERATW_MAP_INPUT:PASS drag=true double=true privacy=true searchRelease=true exactValue=true");
     }
 }

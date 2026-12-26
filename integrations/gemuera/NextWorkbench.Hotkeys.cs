@@ -54,6 +54,7 @@ public partial class NextWorkbench
         _tools.Suspend(_privacy);
         _confirm.Suspend(_privacy);
         _drawer.Suspend(_privacy);
+        _mapNavigation?.Suspend(_privacy);
         if (AuthorOpen && _workbench != null)
         {
             if (_privacy)
@@ -132,6 +133,7 @@ public partial class NextWorkbench
         CancelPrimitive();
         _scroll?.CancelGesture();
         _drawer.InterruptDrag();
+        _mapNavigation?.CancelGesture();
         _mediaWindow?.CancelDrag();
         _artPanel?.CancelDrag();
         _shortcuts.CancelHeldButton();
