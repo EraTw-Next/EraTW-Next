@@ -326,11 +326,12 @@ class ConditionalText:
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'host.menu.pop', 'host.xml.9', 'host.xml.10', 'host.xml.15', 'host.xml.16', 'GETTIMES', 'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'GETVARS', 'host.dt_ids',
+                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'STRJOIN', 'closed.getvars', 'GETVARS', 'host.dt_ids',
                            'format.integer', 'format.text', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
                            'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF', 'MOUSEB', 'W52_ERD_TALENT', 'ERDNAME',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
-    name for name, (_, result, _) in SCALARS.items() if result == 's')
+    name for name, (_, result, _) in SCALARS.items() if result == 's') | frozenset(
+    f'frame.{life}.{kind}.{op}' for life in 'sd' for kind in 'is' for op in ('join', 'joinrest'))
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
 # Additional scalar methods are visible only in the ordered game profile.
 _GAME_SCALARS = {
@@ -1005,6 +1006,21 @@ def audio_operand(value):
 def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Operand:
     # FindElementMethod resolves an omitted end to the array length, not zero.
     kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
+    if name == 'STRJOIN':
+        # JoinMethod treats the first operand as an array, never as its value.
+        # Only a zero head may be elided without losing an evaluated subscript.
+        if (not symbols.native or not symbols.engine_ordered or not symbols.game
+                or _index_shadowed(name, symbols) or not 1 <= len(args) <= 4
+                or not isinstance(args[0], Slot) or args[0].indices != (0,)
+                or kinds[1:2] == 'i' or 's' in kinds[2:]):
+            raise Invalid('builtin-arguments')
+        key = canonical_key(args[0].bank)
+        if key not in symbols.private and (key not in ('LOCAL', 'LOCALS') or _index_shadowed(key, symbols)):
+            raise Unsupported('unproved join array')
+        delimiter = args[1] if len(args) > 1 and args[1] is not None else Literal(',')
+        start = args[2] if len(args) > 2 and args[2] is not None else 0
+        count = args[3:] if len(args) == 4 and args[3] is not None else ()
+        return Builtin(name, (args[0], delimiter, start, *count))
     ordered_search = (symbols.native and symbols.engine_ordered and symbols.game and symbols.headers_known
                       and name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT') and args
                       and isinstance(args[0], Slot) and (args[0].bank in ('LOCAL', 'LOCALS')
@@ -2585,6 +2601,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                                 raise Invalid('builtin-arguments')
                             actual.append(0)
                         elif (tokens[pos] == ',' and ordered and symbols.game and pure
+                              and builtin == 'STRJOIN' and 1 <= len(actual) < 4):
+                            actual.append(None)
+                        elif (tokens[pos] == ',' and ordered and symbols.game and pure
                               and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
                               and 2 <= len(actual) < (4 if builtin == 'MATCH' else 5)
                               and isinstance(actual[0], Slot) and (actual[0].bank in ('LOCAL', 'LOCALS')
@@ -2688,7 +2707,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         if (ordered and symbols.game and tokens[pos] == ')' and
                                 (user_method and not symbols.author_source or
                                  pure and builtin == 'DT_SELECT' and not symbols.author_source or
-                                 pure and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))):
+                                 pure and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT', 'STRJOIN'))):
                             break
                         if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH' or ordered and builtin in _PURE_SHAPES)
                                 and (actual[-1] is not None or (callf and not pure and pos == len(tokens) - 2))):

@@ -1103,7 +1103,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     if isinstance(v, Builtin) and v.name == 'closed.dt_select' and len(v.args) == 4:
                         head = v.args[3]
                     elif (isinstance(v, Expr) and v.op in ('++', '--') or isinstance(v, Builtin)
-                          and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT',
+                          and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT', 'STRJOIN',
                                          'closed.qolexists', 'closed.qolvalue')) and v.args:
                         head = v.args[0]
                     else:
@@ -1754,6 +1754,25 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 return operand
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
+            if v.name == 'STRJOIN':
+                key = canonical_key(head.bank) if isinstance(head, Slot) else None
+                if (key not in hosted or head.indices != (0,) or len(v.args) not in (3, 4)
+                        or not is_text(v.args[1]) or any(map(is_text, v.args[2:]))):
+                    raise ValueError('SPEC_CONFLICT: unproved join array')
+                bank, number, shape = hosted[key]
+                if len(shape) != 1 or shape[0] > 1000 or is_text(head) != bank.endswith('.s'):
+                    raise ValueError('SPEC_CONFLICT: join frame shape')
+                # Delimiter, start and explicit count are each sampled once.
+                # An omitted count uses the live start even when it has effects.
+                suffix = '.join' if len(v.args) == 4 else '.joinrest'
+                operands = tuple(map(rewrite, v.args[1:]))
+                remaining = shape[0]
+                for bound in operands[1:]:
+                    if type(bound) is int:
+                        if not 0 <= bound <= remaining:
+                            raise ValueError('SPEC_CONFLICT: frame join bounds')
+                        remaining -= bound
+                return Builtin(bank + suffix, (number, shape[0], *operands))
             if v.name in ('closed.qolexists', 'closed.qolvalue'):
                 from .w3_f0d1 import QOL_LINES
                 action = v.name.split('.')[1]

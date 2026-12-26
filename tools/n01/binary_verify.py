@@ -587,6 +587,9 @@ class _Graph:
                               'PACK_CAPABILITY', 'matrix shape')
                     elif action in ('match', 'find', 'last'):
                         _need(raw[22] != 1, 'PACK_CAPABILITY', 'unchecked search range')
+                    elif action in ('join', 'joinrest'):
+                        loan = self.loans.get(self.start, {}).get(number)
+                        _need(not large and (not loan or loan[1][2] == 0), 'PACK_CAPABILITY', 'join vector')
                     elif action in ('preinc', 'predec'):
                         _need(number == 1 and len(raw) >= 31 and raw[22] == 1
                               and 0 <= unpack_from('<q', raw, 23)[0] < size, 'PACK_BOUNDS', 'prefix cell')
@@ -630,6 +633,18 @@ class _Graph:
                     kinds.append(self.expr(r))
                     selectors.append(unpack_from('<q', r.data, pos+1)[0] if r.data[pos] == 1 else None)
                 self.loan_calls.append((self.start, target, selectors))
+                args = tuple(kinds)
+            elif cap and b.name.endswith(('.join', '.joinrest')) and b.name.startswith('frame.'):
+                _need(r.u() == len(params), 'PACK_CAPABILITY', 'frame join arity')
+                kinds = []
+                remaining = size
+                for i in range(len(params)):
+                    pos = r.pos
+                    kinds.append(self.expr(r))
+                    if i >= 3 and r.data[pos] == 1:
+                        value = unpack_from('<q', r.data, pos+1)[0]
+                        _need(0 <= value <= remaining, 'PACK_BOUNDS', 'frame join range')
+                        remaining -= value
                 args = tuple(kinds)
             elif cap and b.name.endswith('.range') and b.name.startswith('frame.'):
                 _need(r.u() == 6, 'PACK_CAPABILITY', 'frame range arity')

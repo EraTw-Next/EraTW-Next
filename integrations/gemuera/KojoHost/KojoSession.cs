@@ -242,6 +242,7 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 return new(0, Value.I64(index | (args[3].Scalar << bits) | (args[4].Scalar == 0 ? 0L : 1L << (2 * bits))), "OK");
             }
             bool search = action is "match" or "find" or "last";
+            bool join = action is "join" or "joinrest";
             if (action is "bind" or "lend")
             {
                 if (args is not [_, _, { Kind: 1 }, { Kind: 1 }] || grant.Permission != 2) return denied;
@@ -251,6 +252,12 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 if (args.Length != 4 || args[2].Kind != 1 || args[3].Kind != kind ||
                     index < 0 || index >= (1L << (2 * bits + 1)) || (index & mask) > size || ((index >> bits) & mask) > size)
                     return denied;
+            }
+            else if (join)
+            {
+                if (grant.Permission != 1 || size > 1000 ||
+                    (action == "join" ? args is not [_, _, { Kind: 2, Text: not null }, { Kind: 1 }, { Kind: 1 }]
+                                      : args is not [_, _, { Kind: 2, Text: not null }, { Kind: 1 }])) return denied;
             }
             else if (action is "qolexists" or "qolvalue")
             {
@@ -342,6 +349,25 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
             if (action == "lend" && cells.Length == size) return new(0, default, "OK");
             if (cells.Length != size) return denied;
             if (search) return Search(cells, index, args[3], bits, mask, origins.IsLiteral(3));
+            if (join)
+            {
+                long start = args[3].Scalar;
+                if (start < 0 || start > size) return new(2, default, "HOST_FAULT");
+                long count = action == "join" ? args[4].Scalar : size - start;
+                if (count < 0 || count > size - start) return new(2, default, "HOST_FAULT");
+                if (count == 0) return new(0, Value.String(""), "OK");
+                var delimiter = args[2].Text!;
+                var text = new System.Text.StringBuilder();
+                for (int j = 0; j < count; ++j)
+                {
+                    if (j != 0) text.Append(delimiter);
+                    var value = cells[start + j];
+                    if (value.Kind != 0 && value.Kind != kind) return denied;
+                    if (kind == 2) text.Append(value.Text);
+                    else text.Append(value.Scalar);
+                }
+                return new(0, Value.String(text.ToString()), "OK");
+            }
             switch (action)
             {
                 case "qolexists":

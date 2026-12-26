@@ -148,6 +148,29 @@ internal static class Program
         }
     }
 
+    private static void FrameJoin()
+    {
+        const string name = "frame.d.i.join";
+        var grant = new Binding(1, 1, 2, 2, 1, 1, 0, 1000);
+        var signature = new Signature(2, [1, 1, 2, 1, 1], 2);
+        Assert(CompatDispatch.Authorize(grant, name, signature) &&
+               !CompatDispatch.Authorize(grant, name, signature with { Result = 1 }) &&
+               !CompatDispatch.Authorize(grant, "frame.d.i.joinrest", signature) &&
+               !CompatDispatch.Authorize(grant with { Permission = 2 }, name, signature) &&
+               !CompatDispatch.Authorize(grant with { Permission = 2, Limit = 2048 }, "wide.d.i.join", signature),
+               "join requires a read-only frame and the correct count signature");
+        CoreProgram Read(long start, long count) => new(new("package", "tables", 1),
+            [new(Root, new Effect(1, [N(3), N(4), T(","), N(start), N(count)], 1, At(2))
+                { Entry = new(1, 1, [2]), Sources = [new(10, 1)] }),
+             new(At(2), new Return(1, N(0)) { Sources = [new(10, 2)] })],
+            [Root], [new(1, [], 1), signature], [grant],
+            (b, sig) => CompatDispatch.Authorize(b, name, sig), null, _ => name);
+        Read(4, 0);
+        Rejected(() => Read(-1, 0), "PACK_DECODE");
+        Rejected(() => Read(2, 3), "PACK_DECODE");
+        Rejected(() => Read(1, long.MaxValue), "PACK_DECODE");
+    }
+
     private static void QolSort()
     {
         var grant = new Binding(1, 1, 1, 2, 1, 2, 0, 1000);
@@ -590,6 +613,24 @@ internal static class Program
                     e.Message.Contains("QOL sort source", StringComparison.Ordinal)) { return 0; }
                 throw new InvalidOperationException("unauthenticated source entered the native graph");
             }
+            if (args is ["--frame-output", ..] && args.Length >= 3 && args.Length % 2 == 1)
+            {
+                for (int i = 1; i < args.Length; i += 2)
+                {
+                    using var reader = PackageReader.Import(args[i+1], args[i], CompatDispatch.Authorize);
+                    using var session = reader.OpenSession();
+                    var host = new TestHost();
+                    var vm = new KojoSession(1, session.Enter(session.Title, out _), new RouteDispatch(session),
+                        new CompatDispatch([]), host, [], () => 1);
+                    var k = session.Title;
+                    var result = vm.Start(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+                    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
+                        result.State, result.Code, result.Result.Scalar,
+                        Text = string.Concat(host.Output.Select(t => t.Value.Text))
+                    }));
+                }
+                return 0;
+            }
             if (args is ["--frame-pattern", var cacheAbi, var path])
             {
                 using var reader = PackageReader.Import(path, cacheAbi, CompatDispatch.Authorize);
@@ -647,6 +688,7 @@ internal static class Program
             Assert(args.Length == 0, "Unknown arguments");
             Operators();
             PatternOrigins();
+            FrameJoin();
             QolSort();
             DepthLimit();
             Verification();

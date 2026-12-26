@@ -253,6 +253,8 @@ for _life, _mode in (('s', 3), ('d', 2)):
             for _action in ('qolexists', 'qolvalue'):
                 FRAME_SERVICES[_bank + _action] = ((I64,) * 3, I64, _mode, 1)
         FRAME_SERVICES[_bank + 'range'] = ((I64,) * 6, I64, _mode, 1)
+        FRAME_SERVICES[_bank + 'joinrest'] = ((I64, I64, TEXT, I64), TEXT, _mode, 1)
+        FRAME_SERVICES[_bank + 'join'] = ((I64, I64, TEXT, I64, I64), TEXT, _mode, 1)
         for _action in ('match', 'find', 'last'):
             FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), I64, _mode, 1)
         if _kind == I64:
@@ -681,11 +683,12 @@ class _Body:
                 return _PendingCall(self.service(name, 4, args, I64), args, I64)
             if value.name in FRAME_SERVICES and value.name.endswith((
                     '.postinc', '.postdec', '.preinc', '.predec', '.range', '.match', '.find', '.last',
-                    '.offset', '.qolexists', '.qolvalue', '.qolsort')):
+                    '.offset', '.qolexists', '.qolvalue', '.qolsort', '.join', '.joinrest')):
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall
-                return pending(self.frame_service(value.name, args, I64), args, I64)
+                result = FRAME_SERVICES[value.name][1]
+                return pending(self.frame_service(value.name, args, result), args, result)
             if value.name.startswith('bulk.'):
                 from .binary_pack import _bulk_signature
                 args = tuple(_integer(self.expr(a)) for a in value.args)
@@ -1171,7 +1174,7 @@ WIDE_LAYOUTS = {(19, 1500): (100, 15), (10, 1200): (1200,)}
 WIDE_SERVICES = {'wide.' + n[6:]: (args, result, mode, 2)
                  for n, (args, result, mode, _) in FRAME_SERVICES.items()
                  if n.startswith('frame.d.i.') and not n.endswith(
-                     ('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec'))}
+                     ('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec', '.join', '.joinrest', '.qolsort'))}
 
 
 def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False):

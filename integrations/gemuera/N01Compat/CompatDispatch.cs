@@ -1768,6 +1768,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1];
             if (parts[3] == "range")
                 return read && sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1, 1];
+            if (parts[3] is "join" or "joinrest")
+                return !wide && read && sig.Result == 2 && (parts[3] == "join"
+                    ? sig.Parameters is [1, 1, 2, 1, 1] : sig.Parameters is [1, 1, 2, 1]);
             if (parts[3] is "match" or "find" or "last")
                 return read && sig.Result == 1 && sig.Parameters is [1, 1, 1, var needle] && needle == kind;
             if (parts[3] is "preinc" or "predec")

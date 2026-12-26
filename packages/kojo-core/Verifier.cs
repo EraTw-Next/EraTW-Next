@@ -98,7 +98,7 @@ public sealed class CoreProgram
             {
                 Check(b is { Scope: 1, Owner: 0, Limit: 512 or 1000, Mode: 2 or 3 } &&
                       b.Permission == (name.Split('.')[^1] is "get" or "offset" or "range" or "match" or "find" or "last"
-                          or "qolexists" or "qolvalue" ? 1 : 2));
+                          or "join" or "joinrest" or "qolexists" or "qolvalue" ? 1 : 2));
                 frameServices.Add(b.Id, name);
             }
             var op = name switch
@@ -418,6 +418,21 @@ public sealed class CoreProgram
                         }
                         else if (parts[3] is "match" or "find" or "last")
                             Check(a.Args.Length == 4 && a.Args[2] is not Literal);
+                        else if (parts[3] is "join" or "joinrest")
+                        {
+                            var signature = Service(a.Capability);
+                            Check(signature.Result == 2 && (parts[3] == "join"
+                                ? signature.Parameters is [1, 1, 2, 1, 1] : signature.Parameters is [1, 1, 2, 1]));
+                            Check(!Loans.TryGetValue(root, out var available) ||
+                                  !available.TryGetValue(number, out var vector) || vector.Columns == 0);
+                            long remaining = size;
+                            for (int j = 3; j < a.Args.Length; j++)
+                                if (a.Args[j] is Literal bound)
+                                {
+                                    Check(bound.Value.Scalar >= 0 && bound.Value.Scalar <= remaining);
+                                    remaining -= bound.Value.Scalar;
+                                }
+                        }
                         else if (parts[3] == "remove")
                             // E validates the pair after narrowing; zero count has no cell access.
                             Check(binding.Permission == 2 && a.Args.Length == 4 && a.Destination == 0 &&
