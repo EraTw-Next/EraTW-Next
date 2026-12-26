@@ -178,10 +178,13 @@ public partial class NextWorkbench : Control
                     return completion.Task;
                 }, OS.GetCmdlineUserArgs().Contains("--next-trial-acceptance") ? RunTrialAcceptance : null);
         }
-        catch (Exception failure) when (failure is IOException or ArgumentException or System.Net.Sockets.SocketException)
+        catch (Exception failure) when (failure is IOException or InvalidDataException or UnauthorizedAccessException
+            or ArgumentException or NotSupportedException or System.Net.Sockets.SocketException)
         {
-            GD.PushError("Local control could not start: " + failure.Message);
-            await CloseStartupAsync(2); return;
+            GD.PushWarning("Local control could not start: " + failure.Message);
+            ShowStartupRecovery("local_control_unavailable",
+                "本地控制服务未启动。请检查控制文件是否已被占用、目录写入权限和角色配置，再重新启动。");
+            return;
         }
         StartSessionServices();
         SetProcess(true);

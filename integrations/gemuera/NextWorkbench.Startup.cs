@@ -33,8 +33,9 @@ public partial class NextWorkbench
         if (MinorShift.Emuera.GameProc.ErbLoader.BinarySelected)
         {
             Console.Error.WriteLine($"Native player could not start: {reason} {detailText}");
-            _boot.ShowFailure("游戏包无法启动 · " + reason);
-            if (DisplayServer.GetName() == "headless") _ = CloseStartupAsync(1);
+            bool controlFailed = reason == "local_control_unavailable";
+            _boot.ShowFailure(controlFailed ? detailText! : "游戏包无法启动 · " + reason);
+            if (DisplayServer.GetName() == "headless") _ = CloseStartupAsync(controlFailed ? 2 : 1);
             return;
         }
         _boot.Leave();

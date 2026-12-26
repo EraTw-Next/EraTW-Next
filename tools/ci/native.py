@@ -252,7 +252,17 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
         if scoped.returncode != 2 or endpoint.exists() or "ERATW_STARTUP_SCOPED:PASS noReselect=true noHost=true" not in scoped.stdout:
             raise RuntimeError("A scoped failed launch was allowed to carry configuration to another game.\n" +
                                scoped.stdout[-5000:] + scoped.stderr[-5000:])
-        print("ERATW_STARTUP:PASS headlessFailure=true reselectOriginal=true scopedBlocked=true")
+        # An occupied endpoint must preserve its owner and leave only the
+        # modern recovery panel. No directory switch or VM start is valid.
+        endpoint.write_bytes(b"existing owner")
+        entry[-1] = "--game-root=" + str(reviewed_fixture)
+        occupied = run_args(probe, "--next-control=" + str(endpoint))
+        if (occupied.returncode != 2 or endpoint.read_bytes() != b"existing owner" or
+                list(root.glob(".*.endpoint.tmp")) or
+                "ERATW_STARTUP_SCOPED:PASS noReselect=true noHost=true" not in occupied.stdout or
+                "local_control_unavailable" not in occupied.stderr):
+            raise RuntimeError("Occupied control endpoint did not recover safely.\n" + occupied.stderr[-1500:])
+        print("ERATW_STARTUP:PASS headlessFailure=true reselectOriginal=true scopedBlocked=true endpointPreserved=true")
 
 
 def import_host(project: Path) -> None:
