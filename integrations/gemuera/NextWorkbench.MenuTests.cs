@@ -96,8 +96,39 @@ public partial class NextWorkbench
         AssertPendingScroll(waiting);
         var disconnect = UiControl<Button>(panel, "AuthorDisconnect");
         var approve = UiControl<Button>(panel, "AuthorConfirm");
-        editor.Text = "\n" + document;
+        editor.SetCaretLine(0);
+        editor.SetCaretColumn(0);
+        editor.InsertTextAtCaret("\n");
         editor.EmitSignal(TextEdit.SignalName.TextChanged);
+        editor.SetCaretLine(1);
+        editor.SetCaretColumn(2);
+        string active = path.Text;
+        var connect = UiControl<Button>(panel, "AuthorConnect");
+        foreach (string candidate in new[] { active + "-missing", active + "-broken" })
+        {
+            picker.EmitSignal(FileDialog.SignalName.DirSelected, candidate);
+            await WaitForLayout();
+            AssertNative(approve.IsVisibleInTree(), "Project switch bypassed draft review.");
+            PhysicalClick(approve);
+            await UiWait(() => !connect.Disabled && !approve.IsVisibleInTree(), "Project switch hung.", 15);
+            AssertNative(path.Text == active && panel.HasDraft && !editor.Editable && editor.HasUndo() &&
+                editor.Text == "\n" + document && editor.GetCaretLine() == 1 && editor.GetCaretColumn() == 2,
+                $"Switch recovery: original={path.Text == active} draft={panel.HasDraft} editable={editor.Editable} " +
+                $"undo={editor.HasUndo()} caret={editor.GetCaretLine()}/{editor.GetCaretColumn()}");
+            AssertPendingScroll(waiting);
+            TapShortcut(Key.Escape);
+            await WaitForLayout();
+            origin.EmitSignal(BaseButton.SignalName.Pressed);
+            await WaitForLayout();
+            connect.EmitSignal(BaseButton.SignalName.Pressed);
+            await UiWait(() => !connect.Disabled, "Draft reconnect timed out.", 15);
+            AssertNative(editor.Editable && editor.HasUndo() && editor.Text == "\n" + document &&
+                panel.HasDraft && path.Text == active, "Reconnecting replaced the retained draft.");
+        }
+        editor.Undo();
+        AssertNative(editor.Text == document && !panel.HasDraft, "Undo failed after project switch.");
+        editor.Redo();
+        AssertNative(panel.HasDraft, "Redo failed after project switch.");
         editor.SetCaretLine(1);
         editor.SetCaretColumn(2);
         disconnect.EmitSignal(BaseButton.SignalName.Pressed);

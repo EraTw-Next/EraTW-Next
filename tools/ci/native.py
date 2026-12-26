@@ -111,6 +111,12 @@ def execute(executable: str, project: Path, game: Path, expected: str,
         workspace = Path(assets).resolve() / "author"
         EditorService.create_project(workspace).call("create_document", path="test.story",
                                                      text="场景 INTRO\n说 晨风吹过窗台。\n返回 0\n")
+        story = workspace / "test.story"
+        original = story.read_bytes()
+        broken = workspace.with_name(workspace.name + "-broken") / "broken.story"
+        broken.parent.mkdir()
+        invalid = b"\xff\xfe\x00\x00"
+        broken.write_bytes(invalid)
         environment.update(ERATW_AUTHOR_PROJECT=str(workspace), ERATW_AUTHOR_PYTHON=sys.executable,
                            ERATW_AUTHORING_ROOT=str(OWN_ROOT))
         profile, watch = write_backdrop_probe(Path(assets))
@@ -120,6 +126,8 @@ def execute(executable: str, project: Path, game: Path, expected: str,
             '--next-watch=' + str(watch), '--next-background-map=' + str(profile),
             '--next-appearance-test-file=' + str(appearance), '--next-appearance-test-mode=' + appearance_mode
         ], cwd=project, env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
+        if story.read_bytes() != original or broken.read_bytes() != invalid:
+            raise RuntimeError("Failed project switch wrote to an author document.")
     print(result.stdout)
     print(result.stderr)
     return validate_preview(result, expected, appearance_mode)

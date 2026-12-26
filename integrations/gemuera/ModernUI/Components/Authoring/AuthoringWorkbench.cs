@@ -307,6 +307,8 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private async void LoadStory(string? path, int targetLine = 1, string? reopen = null)
     {
+        bool switching = path == null;
+        AuthorProject? candidate = null;
         int visit = ++_visit;
         _busy = true;
         _checking = _saveWanted = false;
@@ -318,12 +320,14 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
                 _project = null;
                 _filter.Text = "";
                 PopulateTree();
-                Display(null);
+                // Connecting retires the previous service. Keep the old editor
+                // read-only, including its undo history, until the new file opens.
+                RenderAnalysis(null);
+                Refresh();
                 Status("正在启动本地编辑服务并读取工程…");
                 var project = await _host.ConnectAsync(_path.Text.Trim());
                 if (visit != _visit) return;
-                _project = project;
-                PopulateTree();
+                candidate = project;
                 if (reopen != null && project.Files.Contains(reopen)) path = reopen;
                 else
                 {
@@ -332,6 +336,11 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
                 }
                 if (path == null)
                 {
+                    if (project.Errors.Length > 0 && _story != null)
+                        throw new InvalidOperationException(string.Join("\n", project.Errors));
+                    _project = project;
+                    PopulateTree();
+                    Display(null);
                     if (project.Errors.Length > 0) Status(string.Join("\n", project.Errors), true);
                     else Status("已连接。工程内没有 .story 文稿。");
                     return;
@@ -341,6 +350,13 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             Status("正在读取 " + path);
             var story = await _host.OpenAsync(path);
             if (visit != _visit) return;
+            if (candidate != null)
+            {
+                if (story.Root != candidate.Root || story.Path != path)
+                    throw new InvalidOperationException("打开的文稿与所选工程不一致。");
+                _project = candidate;
+                PopulateTree();
+            }
             Display(story);
             if (targetLine > 1) Jump(targetLine);
             if (_project is { Writable: false })
@@ -350,8 +366,18 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         {
             if (visit == _visit)
             {
-                if (_project == null) _host.Disconnect();
-                if (_dirty && _analysis == null) _debounce = .32;
+                if (switching)
+                {
+                    _host.Disconnect();
+                    _project = null;
+                    if (_story != null)
+                    {
+                        _path.Text = _story.Root;
+                        Status("切换失败 · 已保留原文稿，可重新连接原工程。 " + e.Message, true);
+                        return;
+                    }
+                }
+                else if (_dirty && _analysis == null) _debounce = .32;
                 SelectCurrent();
                 Error(e);
             }
