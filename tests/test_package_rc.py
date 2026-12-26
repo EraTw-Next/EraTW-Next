@@ -564,3 +564,47 @@ def test_bad_apple_incomplete_and_malformed_frames(tmp_path, monkeypatch):
     (folder / "bad_apple3.txt").write_bytes(grid(b"X"))
     with pytest.raises(ValueError, match="Bad Apple"):
         rc.frame_payload(tmp_path)
+
+
+def test_offline_frame_mount_ignores_developer_paths_and_restores_game(inputs, tmp_path, monkeypatch):
+    from tools.n01 import character_art
+    from tools.signoff import package_rc as rc
+
+    monkeypatch.setattr(character_art, "BADAPPLE_FRAMES", 2)
+    root, source = tmp_path / "portable", tmp_path / "source"
+    assert rc.main([*inputs, "--out", str(root)]) == 0
+    folder = source / "bad"
+    folder.mkdir()
+    for i, key in enumerate((b"!", b"~"), 1):
+        (folder / f"bad_apple{i}.txt").write_bytes(grid(key))
+    frames = root / rc.FRAMES
+    frames.write_bytes(rc.frame_payload(source))
+    frames.chmod(0o444)
+    music = root / "mount/sound/bad-apple-audio.mp3"
+    music.write_bytes(b"ID3 offline")
+    rc.write_manifest(root, False)
+    source.rename(tmp_path / "unplugged")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("ERATW_MEDIA_ROOT", str(tmp_path / "developer-media"))
+    calls = []
+
+    def inspect(session, command, *, cwd, env):
+        assert "PA_SOURCE" not in env
+        assert Path(env["ERATW_MEDIA_ROOT"]) == session.game
+        assert Path(env["ERATW_N01_SOUND_ROOT"]) == music.parent
+        mounted = session.game / "resources.pak"
+        with ZipFile(mounted) as z:
+            assert z.read("bad/bad_apple1.txt") == grid(b"!")
+            assert z.read("bad/bad_apple2.txt") == grid(b"~")
+            assert z.read("sound/bad-apple-audio.mp3") == music.read_bytes()
+            assert z.read("resources/test.webp") == b"pixels" * 100
+        calls.append(mounted)
+        return 0
+
+    monkeypatch.setattr(launch.Session, "run", inspect)
+    assert rc.play(root, ["--check"]) == 0
+    assert calls == []
+    assert rc.play(root, ["--data-root", str(tmp_path / "user data")]) == 0
+    assert len(calls) == 1 and not calls[0].exists()
+    assert (root / rc.ARCHIVE).read_bytes() == (tmp_path / "shipped.pak").read_bytes()
+    assert rc.play(root, ["--check"]) == 0

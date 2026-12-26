@@ -14,6 +14,7 @@ manifest counts its own bytes in runtime but does not recursively hash itself.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -502,12 +503,62 @@ def assemble(args):
     return out
 
 
+def asset_root(root, runtime):
+    from tools.n01 import launch
+
+    if root != runtime and os.getenv("PA_SOURCE"):
+        return launch._local(Path(os.environ["PA_SOURCE"]))
+    return root / "mount"
+
+
+@contextmanager
+def mounted_media(root, runtime, game):
+    """Expose one private archive to the native background and modern media readers."""
+    from tools.n01 import launch
+
+    assets = asset_root(root, runtime)
+    archive = launch._local(assets / "resources.pak")
+    grids = root / FRAMES
+    local = game / "resources.pak"
+    require(not os.path.lexists(local), "occupied session archive")
+    try:
+        if archive.is_file():
+            shutil.copyfile(archive, local)
+        else:
+            require(root != runtime, "missing bundled resources.pak")
+        if grids.is_file():
+            # Only the disposable copy is extended. Never extract archive member paths.
+            track = "sound/bad-apple-audio.mp3"
+            audio = launch._local(assets / track)
+            with ZipFile(grids) as frames, ZipFile(local, "a" if local.exists() else "x") as view:
+                names = {item.filename.casefold(): item.filename for item in view.infolist()}
+                for item in frames.infolist():
+                    require(item.filename.casefold() not in names, "duplicate Bad Apple frame in resources.pak")
+                    view.writestr(item.filename, frames.read(item))
+                if audio.is_file() and track.casefold() not in names:
+                    require(0 < audio.stat().st_size <= 16 * 1024 * 1024, "invalid Bad Apple audio size")
+                    view.write(audio, track)
+            with ZipFile(local) as view:
+                for name in ("bad_apple1.txt", frame_names()[-1]):
+                    check_frame(view.read("bad/" + name), name)
+                if audio.is_file():
+                    require(view.read(names.get(track, track))
+                            == audio.read_bytes(), "Bad Apple audio mismatch")
+        if local.is_file():
+            with launch._stable_pack(local):
+                yield game
+        else:
+            yield assets
+    finally:
+        local.unlink(missing_ok=True)
+
+
 def run_host(root, runtime, data, home, session):
     from tools.n01 import launch
     from tools.run_mounted_trial import preference_directory
 
     external = root != runtime
-    assets = launch._local(Path(os.environ["PA_SOURCE"])) if external and os.getenv("PA_SOURCE") else root / "mount"
+    assets = asset_root(root, runtime)
     media = runtime / "media" if external else assets / "media"
     if external and not media.is_dir():
         media = runtime / "mount/media"
@@ -515,7 +566,9 @@ def run_host(root, runtime, data, home, session):
     dotnet = runtime / "runtime/dotnet"
     env = dict(session.env, DOTNET_ROOT=str(dotnet), DOTNET_ROOT_X64=str(dotnet), DOTNET_MULTILEVEL_LOOKUP="0",
                ERATW_N01_LOCAL_LARGE_PACK="384", ERATW_N01_PREFERENCES=str(prefs))
-    for key in ("ERATW_SCENE_MEDIA", "ERATW_BOOT_MEDIA", "ERATW_FFMPEG_DIR"):
+    if not external:
+        env.pop("PA_SOURCE", None)
+    for key in ("ERATW_MEDIA_ROOT", "ERATW_SCENE_MEDIA", "ERATW_BOOT_MEDIA", "ERATW_FFMPEG_DIR"):
         env.pop(key, None)
     if (sound := launch.sound_directory(assets)) is not None:
         env["ERATW_N01_SOUND_ROOT"] = str(sound)
@@ -529,20 +582,10 @@ def run_host(root, runtime, data, home, session):
     host = runtime / "host"
     cmd = [str(engine_path(runtime)), "--path", str(host), "res://Next/NextWorkbench.tscn", "--",
            f"--game-root={session.game}", f"--next-n01-checkpoint-root={data / 'n01-checkpoints'}"]
-    # The native loader opens resources.pak relative to its private game snapshot.
-    # Keep it out of failed recovery snapshots as well as the user's save files.
-    local = session.game / "resources.pak"
     with launch.exclusive(prefs.parent / "mounted-player.lock"):
-        try:
-            archive = launch._local(assets / "resources.pak")
-            if archive.is_file():
-                shutil.copyfile(archive, local)
-                with launch._stable_pack(local):
-                    return session.run(cmd, cwd=host, env=env)
-            require(external, "missing bundled resources.pak")
+        with mounted_media(root, runtime, session.game) as selected:
+            env["ERATW_MEDIA_ROOT"] = str(selected)
             return session.run(cmd, cwd=host, env=env)
-        finally:
-            local.unlink(missing_ok=True)
 
 
 def play(root, argv=None):
@@ -567,6 +610,9 @@ def play(root, argv=None):
             session.verify()
             require(session.env["ERATW_N01_IDENTITY"] == marker, "native.identity mismatch")
             if args.check:
+                if FRAMES in doc["files"]:
+                    with mounted_media(root, runtime, session.game):
+                        session.verify()
                 print(CHECKED, json.dumps(doc["layers"], sort_keys=True))
                 return 0
             return run_host(root, runtime, data, home, session)
