@@ -6,6 +6,25 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
+    private void AssertScrollFit(Vector2I size)
+    {
+        AssertModernTree();
+        var view = _scroll!;
+        var play = _modernSlots.Play;
+        Vector2 design = new(1920, 1080);
+        float scale = Math.Min(size.X / design.X, size.Y / design.Y);
+        Vector2 expected = ((Vector2)size - design * scale) / 2;
+        AssertNative(GetWindow().Size == size && GetViewportRect().Size == (Vector2)size &&
+            play.Size == (Vector2)size && play.GetGlobalTransform().Scale.IsEqualApprox(Vector2.One) &&
+            GetWindow().GetStretchTransform().Scale.IsEqualApprox(Vector2.One),
+            $"Host or viewport was stretched: window={GetWindow().Size} root={GetViewportRect()} play={play.Size}.");
+        var bounds = view.GetGlobalRect();
+        AssertNative(view.Size == design && view.GetGlobalTransform().Scale.IsEqualApprox(Vector2.One * scale) &&
+            bounds.Size.IsEqualApprox(design * scale) && bounds.Position.DistanceTo(expected) <= .72f &&
+            play.GetGlobalRect().Grow(.6f).Encloses(bounds) && bounds.Grow(.6f).Encloses(view.Passage.GetGlobalRect()),
+            $"Scroll transform or centering changed: area={size} design={view.Size} stage={bounds} expected={expected}.");
+    }
+
     private async Task TestFixedCanvasAsync()
     {
         try
@@ -13,54 +32,50 @@ public partial class NextWorkbench
             var frame = await WaitFor(f => f.RequestId >= 0);
             await WaitForPresentationAsync(frame);
             AssertModernTree();
-            // Original ERB's transient branch ends at an ordinary untimed WAIT.
-            // Use it rather than photographing the test launch's action menu.
             frame = await Act(frame, "60", "NEXT_TRANSIENT_DONE");
             await WaitForPresentationAsync(frame);
             AssertNative(frame.InputType == "EnterKey" && _scroll!.IsVisibleInTree(),
-                "Art-first fixture did not reach an ordinary readable wait.");
-            var window = GetWindow();
-            Vector2I canvas = new(1920, 1080);
-            Rect2 stablePassage = default;
-            int stableFont = 0;
-            foreach (var size in new Vector2I[] { canvas, new(1280, 720), new(1280, 800) })
+                "Fixture did not reach an ordinary readable wait.");
+            var view = _scroll!;
+            Rect2? measured = null;
+            int type = view.DrawerSize;
+            foreach (var size in new Vector2I[] { new(1920, 1080), new(1280, 720), new(1280, 800),
+                new(3840, 2160), new(1920, 800), new(1280, 720) })
             {
-                window.Size = size;
-                for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-                AssertNative(window.Size == size && GetViewportRect().Size == (Vector2)canvas,
-                    $"Fixed canvas lost: actual={window.Size} logical={GetViewportRect().Size}");
-                AssertModernTree();
-                var stage = _scroll!.GetGlobalRect();
-                var passage = _scroll.Passage.GetGlobalRect();
-                var font = _scroll.Passage.GetThemeFontSize("normal_font_size");
-                AssertNative(stage.Grow(.5f).Encloses(passage) && passage.HasArea() && stage.Size == canvas,
-                    $"Modern scroll lost its reading room: {stage} {passage}.");
-                if (stableFont == 0) { stablePassage = passage; stableFont = font; }
-                AssertNative(stablePassage == passage && font == stableFont,
-                    "Resize changed the logical type or passage measure.");
-                var scale = Mathf.Min(size.X / 1920f, size.Y / 1080f);
-                var transform = window.GetStretchTransform();
-                AssertNative(transform.Scale.IsEqualApprox(new Vector2(scale, scale)),
-                    $"Non-uniform canvas transform: {transform}");
-                AssertNative(NextBridge.Latest?.RequestId == frame.RequestId,
-                    "Changing the window consumed the native wait.");
-                GD.Print($"ERATW_FIXED_CANVAS:PASS physical={size} logical={canvas} scale={scale} type={font} passage={passage}");
+                await ResizeReadingFixtureAsync(size);
+                AssertScrollFit(size);
+                var passage = view.Passage;
+                var local = view.GetGlobalTransform().AffineInverse() * passage.GetGlobalRect();
+                measured ??= local;
+                AssertNative(passage.IsVisibleInTree() && local.HasArea() && measured.Value.IsEqualApprox(local) &&
+                    passage.GetThemeFontSize("normal_font_size") == type && type > 0 &&
+                    ScrollReady() && _boundScroll?.SameInput(frame) == true,
+                    $"Resize changed the logical passage or pending input: local={local} initial={measured}.");
+                AssertPendingScroll(frame);
+                GD.Print($"ERATW_FIXED_CANVAS:PASS physical={size} logical={view.Size} scale={view.Scale.X} type={type} passage={local}");
             }
-            ToggleSettings();
+
+            PhysicalClick(view.GetNode<Button>("ModeNavigation/ScrollSettings"));
             await WaitForLayout();
-            AssertNative(DrawerOpen, "Settings did not mount above the modern canvas.");
-            ToggleSettings();
+            AssertNative(DrawerOpen && !ScrollReady(), "Physical settings hit missed the scaled scroll.");
+            AssertPendingScroll(frame);
+            TapShortcut(Key.Escape);
             await WaitForLayout();
+            AssertNative(!DrawerOpen && ScrollReady(), "Closing settings did not restore scroll ownership.");
+            AssertPendingScroll(frame);
             AssertModernTree();
-            AssertNative(!DrawerOpen && window.GetVisibleRect().Size == (Vector2)canvas &&
-                NextBridge.Latest?.RequestId == frame.RequestId, "Panel changed the pending wait.");
-            GD.Print("ERATW_FIXED_CANVAS_MODERN:PASS scroll=true sameWait=true");
+            PhysicalClick(view.Passage);
+            var result = await WaitFor(f => f.SessionId == frame.SessionId && f.RequestId != frame.RequestId &&
+                Transcript(f).Contains("NEXT_TRANSIENT_CONTINUED", StringComparison.Ordinal));
+            AssertNative(result.Receipt is { Outcome: "handled" } receipt && receipt.RequestId == frame.RequestId,
+                "Clicking the scaled passage did not consume the original wait.");
+            GD.Print("ERATW_FIXED_CANVAS_MODERN:PASS scroll=true sameWait=true physical=true");
             await CloseAsync(0);
         }
         catch (Exception failure)
         {
             GD.PushError("ERATW_FIXED_CANVAS:FAIL " + failure);
-            GetTree().Quit(1);
+            await CloseAsync(1);
         }
     }
 }

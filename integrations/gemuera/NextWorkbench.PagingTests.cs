@@ -20,192 +20,214 @@ public partial class NextWorkbench
             $"{string.Join(" | ", menu.Choices.Select(c => c.Value + ":" + c.Label))}.");
         AssertNative(menu.Lines.Count(line => line.Length > 0 && fullLabel.Contains(line, StringComparison.Ordinal)) > 1,
             "Fixture did not exercise a real native line split.");
-        await TestWideStoryMeasureAsync(menu);
-        await ResizeReadingFixtureAsync(new Vector2I(720, 420));
-        SetReadingType(LargeType);
-        for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(_choiceLabels[0].Text == fullLabel && _choiceButtons[0].AccessibilityName == fullLabel &&
-            _choiceLabels[0].GetLineCount() > 2 &&
-            _choiceButtons[1].Visible && _choiceButtons[2].Visible && !_choiceButtons[3].Visible,
-            "The modern list lost part of the label or displayed a phantom action.");
-        await TestTallChoiceKeysAsync(menu);
-        await TestStoryKeyboardAsync(menu);
-        await ProbeDoubleSizeReadingAsync(menu, fullLabel);
-        _choiceButtons[0].GrabFocus();
+        var view = _scroll!;
+        int original = view.DrawerSize;
+        foreach (int type in new[] { 23, 36 })
+        {
+            await ResizeReadingFixtureAsync(new Vector2I(1920, 720));
+            view.DrawerSize = type;
+            await WaitForLayout(4);
+            AssertScrollFit(GetWindow().Size);
+            var wide = view.Passage.GetRect();
+            AssertNative(view.Passage.GetThemeFontSize("normal_font_size") == type &&
+                wide.Size.X > 0 && wide.Size.X < view.Size.X, "Reading size or measure was not applied.");
+            await ResizeReadingFixtureAsync(new Vector2I(720, 420));
+            AssertScrollFit(GetWindow().Size);
+            AssertNative(view.Passage.GetRect() == wide, "Short window changed logical passage measure.");
+            var keys = ScrollAnswerButtons(menu);
+            AssertNative(keys[0].AccessibilityName == fullLabel && keys[0].TooltipText == fullLabel &&
+                !keys[0].Disabled && keys[1].Disabled && keys[2].Disabled &&
+                keys[1].AccessibilityName == "东边的小门" && keys[2].AccessibilityName == "西边的小门",
+                "Confirmation lost a long caption or merged ambiguous equal-valued choices.");
+            view.FixtureHeading.GrabFocus();
+            TapShortcut(Key.Tab);
+            await WaitForLayout();
+            var body = view.FixtureBody;
+            AssertNative(keys[0].HasFocus() && keys[0].GetMeta("answer_short").AsBool() &&
+                body.IsVisibleInTree() && body.Text.StartsWith(fullLabel, StringComparison.Ordinal) &&
+                body.GetLineCount() > 2 && body.GetThemeFontSize("normal_font_size") == type - 4,
+                $"The focused abbreviation did not expose the entire native caption at {type} px.");
+            for (int step = 0; step < 5 && !body.HasFocus(); step++) TapShortcut(Key.Tab);
+            await WaitForLayout();
+            var bar = body.GetVScrollBar();
+            AssertNative(body.HasFocus() && bar.Visible && bar.Value <= 1 && bar.Page > 0,
+                $"Full caption is not keyboard accessible: focus={FocusOwner?.GetPath()} bar={bar.Value}/{bar.Page}/{bar.MaxValue}.");
+            TapShortcut(Key.End);
+            await WaitForLayout();
+            AssertNative(body.HasFocus() && bar.Value > 0 && bar.Value + bar.Page >= bar.MaxValue - 1,
+                $"End did not reach the bottom of the caption: {bar.Value}/{bar.Page}/{bar.MaxValue}.");
+            TapShortcut(Key.Home);
+            await WaitForLayout();
+            AssertNative(body.HasFocus() && bar.Value <= 1, "Home did not recover the first line of the caption.");
+            AssertPendingScroll(menu);
+            GD.Print($"ERATW_SCROLL_CAPTION:PASS px={type} tab=true fullText=true scroll=true sameVM=true");
+        }
+        view.DrawerSize = original;
+        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        AssertNative(view.Passage.GetThemeFontSize("normal_font_size") == original, "Restoring text size failed.");
+        AssertPendingScroll(menu);
+        GD.Print("ERATW_WIDE_MEASURE:PASS normal=true large=true restore=true sameVM=true");
+        var target = ScrollAnswerButtons(menu)[0];
+        target.GrabFocus();
+        await WaitForLayout();
         PushEnter();
         var result = await WaitFor(f => f.SessionId == menu.SessionId && f.RequestId != menu.RequestId &&
             Transcript(f).Contains("NEXT_WRAPPED_ACTION_CHOSEN:131", StringComparison.Ordinal));
         AssertNative(!NextBridge.Choose(menu.DecisionId!, "131"), "Consumed long native choice was accepted twice.");
-        SetReadingType(NormalType);
-        await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+        AssertNative(result.Receipt is { Value: "131", Outcome: "handled" } receipt &&
+            receipt.RequestId == menu.RequestId, "Long action lost its original value or request.");
         GD.Print("ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131");
         return result;
     }
 
-    private async Task TestTallChoiceKeysAsync(NativeFrame menu)
+
+    private Button[] ScrollAnswerButtons(NativeFrame frame)
     {
-        var selected = _choiceButtons[0];
-        selected.GrabFocus();
-        async Task Settle()
-        {
-            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-
-        async Task Page(Key code)
-        {
-            using var down = new InputEventKey { Keycode = code, Pressed = true };
-            using var up = new InputEventKey { Keycode = code, Pressed = false };
-            GetWindow().PushInput(down, true);
-            GetWindow().PushInput(up, true);
-            await Settle();
-        }
-
-        await Settle();
-        _choiceScroll.ScrollVertical = 0;
-        await Settle();
-        int before = _choiceScroll.ScrollVertical;
-        await Page(Key.Pagedown);
-        AssertNative(_choiceScroll.ScrollVertical > before && selected.HasFocus(),
-            "Page Down did not scroll inside the tall focused choice.");
-        AssertNative(_actionHeading.Text.Contains("Page Up", StringComparison.Ordinal) &&
-            _actionHeading.Text.Contains("Page Down", StringComparison.Ordinal),
-            "Tall choice keyboard scrolling was not announced in the action heading.");
-        for (int i = 0; i < 10; i++) await Page(Key.Pagedown);
-        var viewport = _choiceScroll.GetGlobalRect().Grow(1);
-        AssertNative(_choiceLabels[0].GetGlobalRect().End.Y <= viewport.End.Y &&
-            _choiceLabels[0].GetGlobalRect().End.Y >= viewport.End.Y - 2,
-            $"Repeated keyboard scrolling passed or failed to reach the end of the tall choice at {_readingType}: " +
-            $"label={_choiceLabels[0].GetGlobalRect()} selected={selected.GetGlobalRect()} view={viewport} " +
-            $"scroll={_choiceScroll.ScrollVertical} visible={_choiceLabels[0].GetVisibleLineCount()} " +
-            $"lines={_choiceLabels[0].GetLineCount()}.");
-        for (int i = 0; i < 10; i++) await Page(Key.Pageup);
-        AssertNative(_choiceScroll.ScrollVertical == 0 && selected.HasFocus() &&
-            NextBridge.Latest?.SessionId == menu.SessionId && NextBridge.Latest?.RequestId == menu.RequestId &&
-            NextBridge.Latest?.Receipt == menu.Receipt,
-            "Keyboard scroll could not return to the opening line without sending a native decision.");
-        _choiceButtons[1].GrabFocus();
-        await Settle();
-        AssertNative(_actionHeading.Text == _actionTitle && !_actionHeading.Text.Contains("Page"),
-            "The keyboard cue remained on a short choice.");
-        selected.GrabFocus();
-        await Settle();
-        GD.Print($"ERATW_TALL_CHOICE_KEYS:PASS px={_readingType} scroll=true focus=true sameVM=true");
-    }
-
-    private async Task ProbeDoubleSizeReadingAsync(NativeFrame menu, string fullLabel)
-    {
-        const int doubleSize = 2 * NormalType;
-        SetReadingType(doubleSize);
-        async Task Settle()
-        {
-            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-
-        await Settle();
-        _choiceButtons[0].GrabFocus();
-        await Settle();
-        var host = _hostArea.GetGlobalRect().Grow(1);
-        AssertNative(_transcript.Size.Y >= 96,
-            $"At double size the short window leaves too little story height: {_transcript.Size.Y:0} < 96.");
-        var stage = _sceneStage.GetGlobalRect().Grow(1);
-        AssertNative(stage.Encloses(_stageCaption.GetGlobalRect()) && _stageTitle.IsVisibleInTree() &&
-            (!_stageStatus.IsVisibleInTree() || (stage.Encloses(_stageStatus.GetGlobalRect()) &&
-                !_stageCaption.GetGlobalRect().Intersects(_stageStatus.GetGlobalRect()))),
-            "Large-type reflow lost or overlapped the scene caption/status.");
-        var scroll = _choiceScroll.GetGlobalRect().Grow(1);
-        var action = _choiceButtons[0].GetGlobalRect();
-        var label = _choiceLabels[0].GetGlobalRect();
-        AssertNative(GetWindow().Size == new Vector2I(720, 420) &&
-            host.Encloses(_transcript.GetGlobalRect()) && _transcript.Size.Y > 0 &&
-            host.Encloses(scroll) && host.Encloses(_input.GetGlobalRect()) &&
-            host.Encloses(_send.GetGlobalRect()) && host.Encloses(_stageCaption.GetGlobalRect()) &&
-            _transcript.GetThemeFontSize("normal_font_size") == doubleSize &&
-            _choiceLabels[0].GetThemeFontSize("font_size") == doubleSize &&
-            _input.GetThemeFontSize("font_size") == doubleSize &&
-            _choiceLabels[0].Text == fullLabel && !_choiceScroll.GetHScrollBar().Visible &&
-            _choiceLabels[0].GetVisibleLineCount() == _choiceLabels[0].GetLineCount() &&
-            action.Grow(1).Encloses(label) &&
-            label.Position.X >= scroll.Position.X && label.End.X <= scroll.End.X,
-            $"Double-size controls failed to fit: host={host} story={_transcript.GetGlobalRect()} " +
-            $"choices={scroll} choice={action} label={label} input={_input.GetGlobalRect()}.");
-
-        // Set scroll position explicitly. This establishes geometric reachability,
-        // not keyboard-only scrolling support or a physical-display reading test.
-        _choiceScroll.ScrollVertical = 0;
-        await Settle();
-        AssertNative(_choiceLabels[0].GetGlobalRect().Position.Y >= scroll.Position.Y,
-            "The opening of the long choice was not reachable.");
-        int needed = Mathf.CeilToInt(Math.Max(0, _choiceLabels[0].GetGlobalRect().End.Y - scroll.End.Y + 1));
-        _choiceScroll.ScrollVertical = needed;
-        await Settle();
-        AssertNative(_choiceLabels[0].GetGlobalRect().End.Y <= scroll.End.Y &&
-            _choiceButtons[0].HasFocus() && NextBridge.Latest?.SessionId == menu.SessionId &&
-            NextBridge.Latest?.RequestId == menu.RequestId && NextBridge.Latest?.Receipt == menu.Receipt,
-            "The end of the long choice was not reachable without losing focus or changing the native wait.");
-        GD.Print($"ERATW_DOUBLE_TYPE_PROBE:PASS px={doubleSize} story={_transcript.Size.Y:0} " +
-            $"viewport={_choiceScroll.Size.Y:0} choice={action.Size.Y:0} " +
-            $"lines={_choiceLabels[0].GetLineCount()} scroll={_choiceScroll.ScrollVertical}");
-        await TestTallChoiceKeysAsync(menu);
-        await TestStoryKeyboardAsync(menu);
-        SetReadingType(LargeType);
-        _choiceScroll.ScrollVertical = 0;
-        await Settle();
-        AssertNative(Math.Abs(_sceneStage.Size.Y - 62) <= 1 && _choiceScroll.Size.Y >= 82,
-            "Returning to 23 px did not restore the regular short layout.");
+        var keys = _scroll!.FixtureAnswers.GetChildren().OfType<Button>()
+            .Where(b => b.HasMeta("native_index") && b.IsVisibleInTree() && !b.IsQueuedForDeletion()).ToArray();
+        AssertNative(keys.Length == frame.Choices.Length &&
+            keys.Select((b, i) => b.GetMeta("native_index").AsInt32() == i &&
+                b.GetMeta("native_value").AsString() == frame.Choices[i].Value).All(match => match),
+            $"Missing, reordered or duplicate answer bindings: expected={frame.Choices.Length} actual={keys.Length}.");
+        return keys;
     }
 
     private async Task<NativeFrame> TestActionPagingAsync(NativeFrame frame)
     {
         var menu = await Act(frame, "84", "NEXT_PAGED_ACTIONS_BEGIN");
         await WaitForPresentationAsync(menu);
-        AssertNative(menu.FunctionName == "NEXT_PAGED_ACTIONS" && menu.Choices.Length == 24 &&
-            menu.Choices[16].Value == "117", $"Original native fixture did not expose both pages: code={menu.FunctionName} " +
-            $"choices={string.Join(",", menu.Choices.Select(c => c.Value))}.");
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
-        SetReadingType(LargeType);
-        var pager = _pager.GetChildren().OfType<Button>().ToArray();
-        var previous = pager[0];
-        var next = pager[1];
-        async Task Press(Button button)
+        var view = _scroll!;
+        AssertNative(menu.FunctionName == "NEXT_PAGED_ACTIONS" && menu.Choices.Length == 24 &&
+            menu.Choices.Select(c => c.Value).SequenceEqual(Enumerable.Range(101, 24).Select(i => i.ToString())) &&
+            ScrollReady() && ReferenceEquals(_boundScroll, _shown), "The paged fixture did not reach its live scroll.");
+        int initialType = view.DrawerSize;
+        view.DrawerSize = 23;
+        await WaitForLayout(4);
+        AssertScrollFit(GetWindow().Size);
+        var keys = ScrollAnswerButtons(menu);
+        var port = view.FixtureAnswers;
+        var heading = view.FixtureHeading;
+        var items = port.GetParent().GetChildren().OfType<Button>().Where(b => b.IsVisibleInTree()).ToArray();
+        var previous = items.Single(b => b.AccessibilityName == "上一组");
+        var next = items.Single(b => b.AccessibilityName == "下一组");
+        int[] Visible() => keys.Where(b => port.GetGlobalRect().Grow(.5f).Encloses(b.GetGlobalRect()))
+            .Select(b => b.GetMeta("native_index").AsInt32()).ToArray();
+        int capacity = Visible().Length;
+        AssertNative(capacity > 0 && capacity < keys.Length && port.ClipContents &&
+            view.FixtureBody.IsVisibleInTree() && view.Passage.IsVisibleInTree(), $"Compact answer layout missing: capacity={capacity} clip={port.ClipContents} input={view.FixtureInput.IsVisibleInTree()} passage={view.Passage.IsVisibleInTree()} body={view.FixtureBody.IsVisibleInTree()} port={port.GetGlobalRect()} key={keys[0].GetGlobalRect()}.");
+        OnScreen(view.FixtureInput, view.FixtureSend, view.Passage, heading, previous, next, view.FixtureBody);
+        void Verify(int offset)
         {
-            button.GrabFocus();
+            var visible = Visible();
+            int count = Math.Min(keys.Length - offset, capacity);
+            AssertNative(visible.SequenceEqual(Enumerable.Range(offset, count)) &&
+                previous.Disabled == (offset == 0) && next.Disabled == (offset + count == keys.Length) &&
+                heading.Text.Contains($"{offset + 1}–{offset + count} 项 / 共 {keys.Length} 项", StringComparison.Ordinal),
+                $"Wrong answer group: expected={offset} heading={heading.Text} indices={string.Join(',', visible)}.");
+            OnScreen(visible.Select(i => keys[i]).ToArray());
+            AssertPendingScroll(menu);
+        }
+        Verify(0);
+        keys[0].GrabFocus();
+        keys[0].EmitSignal(BaseButton.SignalName.ButtonDown);
+        TapShortcut(Key.Pagedown);
+        await WaitForLayout();
+        keys[0].EmitSignal(BaseButton.SignalName.Pressed);
+        await WaitForLayout();
+        Verify(capacity);
+        AssertNative(heading.HasFocus(), "Paging left the focus on a clipped answer.");
+        TapShortcut(Key.Pageup);
+        await WaitForLayout();
+        Verify(0);
+        for (int offset = capacity; offset < keys.Length; offset += capacity)
+        {
+            next.GrabFocus();
             PushEnter();
-            for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await WaitForLayout();
+            Verify(offset);
+            AssertNative(heading.HasFocus(), "Paging forward lost focus.");
         }
-        void SameWait()
+        int final = (keys.Length - 1) / capacity * capacity;
+        TapShortcut(Key.Pagedown);
+        await WaitForLayout();
+        Verify(final);
+        for (int offset = final - capacity; offset >= 0; offset -= capacity)
         {
-            AssertNative(NextBridge.Latest?.SessionId == menu.SessionId &&
-                NextBridge.Latest?.RequestId == menu.RequestId &&
-                NextBridge.Latest?.Receipt == menu.Receipt, "Paging changed the native waiting request.");
+            previous.GrabFocus();
+            PushEnter();
+            await WaitForLayout();
+            Verify(offset);
         }
-        _choiceScroll.ScrollVertical = 300;
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(_choiceScroll.ScrollVertical > 0 && _pager.Visible, "Long options did not exercise scrolling.");
-        _choiceButtons[0].EmitSignal(BaseButton.SignalName.ButtonDown);
-        await Press(next);
-        _choiceButtons[0].EmitSignal(BaseButton.SignalName.Pressed);
-        await ToSignal(GetTree().CreateTimer(.08), SceneTreeTimer.SignalName.Timeout);
-        SameWait();
-        AssertNative(_page.Text == "17–24 / 24" && _choiceScroll.ScrollVertical == 0 && _choiceButtons[0].HasFocus(),
-            $"Paging left the new choices scrolled offscreen or unfocused: page={_page.Text} " +
-            $"scroll={_choiceScroll.ScrollVertical} focus={GetWindow().GuiGetFocusOwner()?.Name}.");
-        AssertNative(next.Disabled && !previous.Disabled && _choiceLabels[0].GetLineCount() > 1,
-            "Page end did not disable forward navigation or wrap the long first action.");
-        await Press(previous);
-        SameWait();
-        AssertNative(_page.Text == "1–16 / 24" && _choiceScroll.ScrollVertical == 0 &&
-            _choiceButtons[0].HasFocus() && previous.Disabled && !next.Disabled, "Previous page did not restore the first visible action.");
-        await Press(next);
-        SameWait();
+        for (int i = 0; i <= 16; i++)
+        {
+            TapShortcut(Key.Tab);
+            AssertNative(keys[i].HasFocus(), $"Tab order changed at choice {i}.");
+        }
+        await WaitForLayout();
+        Verify(16 / capacity * capacity);
+        AssertNative(keys[16].AccessibilityName == menu.Choices[16].Label &&
+            keys[16].AutowrapMode == TextServer.AutowrapMode.WordSmart && !keys[16].Disabled &&
+            keys[16].Size.Y > 44, "Long route lost its source label or wrap room.");
         PushEnter();
         var result = await WaitFor(f => f.SessionId == menu.SessionId && f.RequestId != menu.RequestId &&
             Transcript(f).Contains("NEXT_PAGED_ACTION_CHOSEN:117", StringComparison.Ordinal));
-        AssertNative(!NextBridge.Choose(menu.DecisionId!, "117"), "Consumed native choice was accepted a second time.");
+        AssertNative(result.Receipt is { Outcome: "handled", Value: "117" } receipt && receipt.RequestId == menu.RequestId &&
+            !NextBridge.Choose(menu.DecisionId!, "117"), "Paged input was changed or consumed twice.");
         await WaitForPresentationAsync(result);
-        AssertNative(!_pager.Visible, "Pager leaked into the next short menu.");
-        SetReadingType(NormalType);
+        await WaitForLayout();
+        AssertNative(!IsInstanceValid(next) && !IsInstanceValid(previous) &&
+            ScrollAnswerButtons(result)[0].GetGlobalRect().Intersects(port.GetGlobalRect()),
+            "New decision retained the previous controls or stale page offset.");
+        view.DrawerSize = initialType;
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
         GD.Print("ERATW_ACTION_PAGING:PASS scroll=true focus=true sameWait=true selected=117");
         return result;
+    }
+
+    private async Task<NativeFrame> TestScrollRefreshAsync(NativeFrame source)
+    {
+        var frame = await Act(source, "80", "NEXT_REFRESH");
+        await WaitForPresentationAsync(frame);
+        await UiWait(() => ScrollReady() && _shown!.DecisionId == frame.DecisionId, "Timed choice never became ready.");
+        var original = _shown!;
+        var choice = ScrollAnswerButtons(original).Single();
+        AssertNative(choice.AccessibilityName.EndsWith("再看看对岸的灯。", StringComparison.Ordinal) && !choice.Disabled,
+            "Original refresh choice is unavailable.");
+        // This command sheet owns a semantic intent while the script repeats TINPUT.
+        FindAction();
+        await WaitForLayout();
+        var route = _tools.FindChild("FindAction0", true, false) as Button;
+        AssertNative(route is { Disabled: false } && route.IsVisibleInTree(), "No live action for redisplay.");
+        route!.GrabFocus();
+        foreach (var size in new Vector2I[] { new(720, 600), new(1280, 720) })
+        {
+            await ResizeReadingFixtureAsync(size);
+            AssertScrollFit(size);
+            AssertNative(route.HasFocus() && route.IsVisibleInTree() && GetViewportRect().Grow(1).Encloses(route.GetGlobalRect()) &&
+                NextBridge.Latest?.DecisionId == original.DecisionId, $"Window change lost the live semantic choice: size={size} route={route.GetGlobalRect()} focus={FocusOwner?.GetPath()} visible={route.IsVisibleInTree()} overlay={_overlays.Top} decision={NextBridge.Latest?.DecisionId == original.DecisionId}.");
+        }
+        SendShortcut(Key.Enter, true);
+        await ToSignal(GetTree().CreateTimer(.4), SceneTreeTimer.SignalName.Timeout);
+        var redisplay = await WaitFor(f => f.RequestId != original.RequestId && f.FunctionName == "NEXT_REFRESH_MENU");
+        AssertNative(redisplay.DecisionId == original.DecisionId &&
+            !NextBridge.Submit(original.SessionId, original.RequestId, original.Revision, "81"),
+            "A raw wait survived redisplay or a semantic decision changed.");
+        SendShortcut(Key.Enter, false);
+        var result = await WaitFor(f => f.FunctionName == "NEXT_MENU" && Transcript(f).Contains("NEXT_REFRESH_DONE"));
+        AssertNative(result.Receipt is { Outcome: "handled", Value: "81" } receipt && receipt.RequestId != original.RequestId &&
+            !NextBridge.Choose(original.DecisionId!, "81"), "Fresh semantic dispatch reused a raw or consumed input.");
+        await WaitForPresentationAsync(result);
+        await WaitForLayout();
+        var first = ScrollAnswerButtons(result)[0];
+        first.GrabFocus();
+        SendShortcut(Key.Enter, true);
+        var next = await Act(result, "10", "NEXT_STATE:10:");
+        await WaitForPresentationAsync(next);
+        SendShortcut(Key.Enter, false);
+        await ToSignal(GetTree().CreateTimer(.12), SceneTreeTimer.SignalName.Timeout);
+        AssertPendingScroll(next);
+        GD.Print("ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true");
+        return next;
     }
 }

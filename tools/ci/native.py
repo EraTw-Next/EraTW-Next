@@ -33,7 +33,7 @@ def author(workspace: Path, request: dict, *, write: bool = False) -> dict:
     return parsed['result']
 
 
-def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
+def check_clean_exit(result: subprocess.CompletedProcess[str]) -> None:
     """Require successful execution AND clean shutdown, including late errors."""
     result.check_returncode()
     lines = (result.stdout + "\n" + result.stderr).splitlines()
@@ -43,6 +43,9 @@ def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
                 (line.startswith("ERATW_") and ":FAIL" in line)):
             raise RuntimeError("Native runtime reported an error: " + line)
 
+
+def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
+    check_clean_exit(result)
     records = {}
     for stage in ("JOURNAL", "SMOKE", "SHUTDOWN"):
         prefix = f"ERATW_NATIVE_{stage}:PASS "
@@ -94,6 +97,12 @@ def write_backdrop_probe(root: Path) -> tuple[Path, Path]:
 
 def execute(executable: str, project: Path, game: Path, expected: str,
             appearance: Path, appearance_mode: str) -> dict:
+    # ScrollView writes its own per-player settings on resize/theme changes.
+    # Keep these with the disposable test preferences, including across the two
+    # processes that prove a fresh launch reads the selected theme.
+    settings = appearance.parent / (appearance.stem + "-scroll")
+    settings.mkdir(parents=True, exist_ok=True)
+    environment = dict(os.environ, ERATW_N01_PREFERENCES=str(settings))
     with tempfile.TemporaryDirectory(prefix="eratw-backdrop-probe-") as assets:
         profile, watch = write_backdrop_probe(Path(assets))
         result = subprocess.run([
@@ -101,63 +110,68 @@ def execute(executable: str, project: Path, game: Path, expected: str,
             '--', '--next-self-test', '--game-root=' + str(game), '--expected-welcome=' + expected,
             '--next-watch=' + str(watch), '--next-background-map=' + str(profile),
             '--next-appearance-test-file=' + str(appearance), '--next-appearance-test-mode=' + appearance_mode
-        ], cwd=project, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
+        ], cwd=project, env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
     print(result.stdout)
     print(result.stderr)
     smoke = validate_run(result)
-    marker = f'ERATW_APPEARANCE_DEFAULT:PASS mode={appearance_mode} sameVM=true'
-    if result.stdout.splitlines().count(marker) != 1:
-        raise RuntimeError(f'Missing appearance acceptance evidence for {appearance_mode}.')
-    if result.stdout.splitlines().count(
-            'ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true') != 1:
-        raise RuntimeError('Missing keyboard-only appearance acceptance evidence.')
-    if sum(line.startswith('ERATW_SHORT_WIDE_READING:PASS ') for line in result.stdout.splitlines()) != 1:
-        raise RuntimeError('Missing short-wide reading acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_READING_TOOLBAR:PASS order=true compact=true sameVM=true') != 1:
-        raise RuntimeError('Missing compact reading toolbar acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_SHORT_APPEARANCE:PASS sample=true actions=true theme=true sameVM=true') != 1:
-        raise RuntimeError('Missing short-window appearance preview acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131') != 1:
-        raise RuntimeError('Missing native choice continuation acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_WIDE_MEASURE:PASS normal=true large=true restore=true sameVM=true') != 1:
-        raise RuntimeError('Missing wide reading measure acceptance evidence.')
+    if smoke.get('expectedWelcome') != expected or smoke.get('projectionSampleCount', 0) <= 0:
+        raise RuntimeError('The edited welcome or measured presentation evidence is missing.')
+    markers = [
+        f'ERATW_APPEARANCE_DEFAULT:PASS mode={appearance_mode} sameVM=true',
+        'ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true',
+        'ERATW_READING_TOOLBAR:PASS order=true compact=true sameVM=true',
+        'ERATW_SCROLL_THEME:PASS compact=true type=true theme=true restore=true sameVM=true',
+        'ERATW_ACTION_CONTINUATION:PASS fullLabel=true sameValues=true nativeLines=true selected=131',
+        'ERATW_WIDE_MEASURE:PASS normal=true large=true restore=true sameVM=true',
+        'ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true',
+        'ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true modernOnly=true',
+        'ERATW_COMPACT_HISTORY:PASS fits=true escape=true return=true sameVM=true',
+        'ERATW_CONTROLLER_RETURN:PASS history=true appearance=true sameVM=true',
+        'ERATW_HISTORY_LATEST:PASS recent=true previous=true stable=true sameVM=true',
+        'ERATW_INPUT_DRAFT:PASS freshPromptEmpty=true sameWaitDraft=true',
+        'ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true route=modernBoard',
+        'ERATW_WORKBENCH_NAV:PASS sameVM=true modern=true readOnly=true focus=true sameDestination=true portrait=true actorComposition=true',
+        'ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true sharedExploration=true',
+        'ERATW_SCROLL_FALLBACK:PASS compact=true ordinary=true caption=true sameVM=true',
+        'ERATW_SHARED_BACKDROP:PASS sameFile=true noFallback=true sourceRechecked=true sameWait=true',
+    ]
     for size in (23, 36):
-        marker = f'ERATW_TALL_CHOICE_KEYS:PASS px={size} scroll=true focus=true sameVM=true'
-        if result.stdout.splitlines().count(marker) != 1:
-            raise RuntimeError(f'Missing keyboard reading of a tall choice at {size} px.')
-        story = f'ERATW_STORY_KEYS:PASS px={size} tab=true scroll=true sameVM=true'
-        if result.stdout.splitlines().count(story) != 1:
-            raise RuntimeError(f'Missing current passage keyboard reading at {size} px.')
-    if result.stdout.splitlines().count(
-            'ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true nativeFallback=true') != 1:
-        raise RuntimeError('Missing timed input cue acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_COMPACT_HISTORY:PASS fits=true escape=true return=true sameVM=true') != 1:
-        raise RuntimeError('Missing compact history acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_CONTROLLER_RETURN:PASS history=true appearance=true sameVM=true') != 1:
-        raise RuntimeError('Missing controller return from reading panels.')
-    if result.stdout.splitlines().count(
-            'ERATW_HISTORY_LATEST:PASS recent=true previous=true stable=true sameVM=true') != 1:
-        raise RuntimeError('Missing history latest-page acceptance evidence.')
-    for portrait in ("false", "true"):
-        marker = f'ERATW_BACKDROP_COMPOSITION:PASS portrait={portrait} sameVM=true'
-        if result.stdout.splitlines().count(marker) != 1:
-            raise RuntimeError('Missing backdrop aspect-ratio acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_STAGE_CAPTION:PASS separate=true compact=true sameVM=true') != 1:
-        raise RuntimeError('Missing stage caption layout acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_FALLBACK_ART:PASS compact=true ordinary=true sameVM=true') != 1:
-        raise RuntimeError('Missing responsive fallback art acceptance evidence.')
-    if result.stdout.splitlines().count(
-            'ERATW_BACKDROP_STATUS:PASS short=true detail=true sameVM=true') != 1:
-        raise RuntimeError('Missing concise backdrop status acceptance evidence.')
+        markers.append(f'ERATW_SCROLL_CAPTION:PASS px={size} tab=true fullText=true scroll=true sameVM=true')
+    for portrait in ('false', 'true'):
+        markers.append(f'ERATW_BACKDROP_COMPOSITION:PASS portrait={portrait} sameVM=true')
+    lines = result.stdout.splitlines()
+    for marker in markers:
+        if lines.count(marker) != 1:
+            raise RuntimeError('Expected one exact scroll acceptance marker: ' + marker)
+    journal = json.loads(next(line.removeprefix('ERATW_NATIVE_JOURNAL:PASS ') for line in lines
+                              if line.startswith('ERATW_NATIVE_JOURNAL:PASS ')))
+    if journal.get('burst') != 1024 or journal.get('intermediate') != 2 or journal.get('nativeRestarts') != 2:
+        raise RuntimeError('Native journal ordering or repeated restart evidence is incomplete.')
     return smoke
+
+
+def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> None:
+    """Run the real WAIT on a second disposable game, independent of the edit preview."""
+    with tempfile.TemporaryDirectory(prefix="eratw-scroll-fit-") as directory:
+        root = Path(directory)
+        game = root / "original"
+        shutil.copytree(fixture, game)
+        result = subprocess.run([
+            executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
+            "--", "--next-fixed-canvas-test", "--game-root=" + str(game)
+        ], cwd=project, env=dict(os.environ, ERATW_N01_PREFERENCES=str(root)), capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=80)
+    print(result.stdout)
+    print(result.stderr)
+    check_clean_exit(result)
+    lines = result.stdout.splitlines()
+    markers = [line for line in lines if line.startswith('ERATW_FIXED_CANVAS:PASS ')]
+    for size in ('1920, 1080', '1280, 720', '1280, 800', '3840, 2160', '1920, 800'):
+        count = sum(f'physical=({size}) logical=(1920, 1080)' in line for line in markers)
+        if count != (2 if size == '1280, 720' else 1):
+            raise RuntimeError(f'Missing scroll fit or return geometry at {size}.')
+    if len(markers) != 6 or lines.count('ERATW_FIXED_CANVAS_MODERN:PASS scroll=true sameWait=true physical=true') != 1:
+        raise RuntimeError('Missing physical hit test on the scaled scroll.')
 
 
 def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> None:
@@ -226,6 +240,7 @@ def run(project: Path, *, prepared_host: bool = False) -> None:
         shutil.copytree(fixture, edited)
         appearance = Path(temporary) / 'preferences' / 'appearance.json'
         results = [execute(executable, project, baseline, 'NEXT_READY', appearance, 'write')]
+        exercise_scroll_canvas(executable, project, fixture)
         exercise_startup_recovery(executable, project, fixture)
         relative = 'ERB/MAIN.ERB'
         source = edited / relative

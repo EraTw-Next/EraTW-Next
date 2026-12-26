@@ -150,8 +150,14 @@ public partial class NextWorkbench
             picker.EmitSignal(FileDialog.SignalName.DirSelected, fixture);
             var ready = await WaitFor(frame => frame.RequestId >= 0 && frame.FunctionName == "NEXT_MENU");
             await WaitForPresentationAsync(ready);
-            AssertNative(_startupRecovery is null && _nativeMain is not null && _transcript.Text.Contains("NEXT_READY",
-                StringComparison.Ordinal) && ready.Receipt is null, "The valid selected fixture did not reach its native opening.");
+            AssertModernTree();
+            AssertNative(_startupRecovery is null && _nativeMain is not null && _scroll is { } view &&
+                view.IsVisibleInTree() && _boundScroll?.SameInput(ready) == true && ready.Receipt is null &&
+                Transcript(ready).Contains("NEXT_READY", StringComparison.Ordinal) &&
+                view.FindChildren("*", "Button", true, false).OfType<Button>().Any(b =>
+                    b.IsVisibleInTree() && !b.Disabled && b.HasMeta("native_value") &&
+                    b.GetMeta("native_value").AsString() == "10"),
+                "The selected fixture did not expose its first action in the scroll.");
             GD.Print("ERATW_STARTUP_RECOVERY:PASS invalidStillBlocked=true originalStarted=true");
             await CloseAsync(0);
         }
