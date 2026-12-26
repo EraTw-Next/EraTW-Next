@@ -511,6 +511,22 @@ def asset_root(root, runtime):
     return root / "mount"
 
 
+def soundtrack(assets):
+    from tools.n01 import launch
+
+    folder = launch.sound_directory(assets)
+    if not folder:
+        return None
+    tracks = [p for p in folder.iterdir() if p.name.casefold() == "bad-apple-audio.mp3"]
+    require(len(tracks) <= 1, "ambiguous Bad Apple soundtrack")
+    if not tracks:
+        return None
+    audio = launch._local(tracks[0])
+    info = regular(audio)
+    require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 16 * 1024 * 1024, "invalid Bad Apple audio")
+    return audio
+
+
 @contextmanager
 def mounted_media(root, runtime, game):
     """Expose one private archive to the native background and modern media readers."""
@@ -529,21 +545,28 @@ def mounted_media(root, runtime, game):
         if grids.is_file():
             # Only the disposable copy is extended. Never extract archive member paths.
             track = "sound/bad-apple-audio.mp3"
-            audio = launch._local(assets / track)
+            audio = soundtrack(assets)
             with ZipFile(grids) as frames, ZipFile(local, "a" if local.exists() else "x") as view:
-                names = {item.filename.casefold(): item.filename for item in view.infolist()}
+                original = set(view.namelist())
+                names = {name.casefold() for name in original}
                 for item in frames.infolist():
-                    require(item.filename.casefold() not in names, "duplicate Bad Apple frame in resources.pak")
+                    key = item.filename.casefold()
+                    require(key not in names and "resources/" + key not in names,
+                            "duplicate Bad Apple frame in resources.pak")
                     view.writestr(item.filename, frames.read(item))
-                if audio.is_file() and track.casefold() not in names:
-                    require(0 < audio.stat().st_size <= 16 * 1024 * 1024, "invalid Bad Apple audio size")
+                # BadAppleSource tries both path prefixes and both MP3 suffix spellings.
+                existing = [name for name in (track, "resources/" + track, track[:-3] + "MP3",
+                                               "resources/" + track[:-3] + "MP3") if name in original]
+                require(len(existing) <= 1, "ambiguous Bad Apple soundtrack in resources.pak")
+                if audio and not existing:
                     view.write(audio, track)
             with ZipFile(local) as view:
                 for name in ("bad_apple1.txt", frame_names()[-1]):
                     check_frame(view.read("bad/" + name), name)
-                if audio.is_file():
-                    require(view.read(names.get(track, track))
-                            == audio.read_bytes(), "Bad Apple audio mismatch")
+                if audio:
+                    entry = view.getinfo(existing[0] if existing else track)
+                    require(entry.file_size == audio.stat().st_size and view.read(entry) == audio.read_bytes(),
+                            "Bad Apple audio mismatch")
         if local.is_file():
             with launch._stable_pack(local):
                 yield game

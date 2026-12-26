@@ -608,3 +608,40 @@ def test_offline_frame_mount_ignores_developer_paths_and_restores_game(inputs, t
     assert len(calls) == 1 and not calls[0].exists()
     assert (root / rc.ARCHIVE).read_bytes() == (tmp_path / "shipped.pak").read_bytes()
     assert rc.play(root, ["--check"]) == 0
+
+
+def test_offline_soundtrack_case_and_duplicate_frame_fallback(tmp_path, monkeypatch):
+    """Linux must expose the exact ZIP entry read by the modern .NET frontend."""
+    from tools.n01 import character_art
+    from tools.signoff import package_rc as rc
+
+    monkeypatch.setattr(character_art, "BADAPPLE_FRAMES", 1)
+    root, game = tmp_path / "RC", tmp_path / "isolated"
+    game.mkdir()
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad/bad_apple1.txt").write_bytes(grid(b"A"))
+    frames = root / rc.FRAMES
+    frames.parent.mkdir(parents=True)
+    frames.write_bytes(rc.frame_payload(tmp_path))
+    sound = root / "mount/sound/bad-apple-audio.MP3"
+    sound.parent.mkdir()
+    sound.write_bytes(b"ID3 portable")
+    with ZipFile(root / rc.ARCHIVE, "w") as media:
+        media.writestr("resources/t.gif", b"GIF89a")
+    with rc.mounted_media(root, root, game) as content:
+        with ZipFile(content / "resources.pak") as view:
+            assert view.read("sound/bad-apple-audio.mp3") == sound.read_bytes()
+            assert view.read("bad/bad_apple1.txt") == grid(b"A")
+    assert not list(game.iterdir())
+    with ZipFile(root / rc.ARCHIVE, "a") as media:
+        media.writestr("resources/sound/bad-apple-audio.MP3", b"stale")
+    with pytest.raises(ValueError, match="Bad Apple audio mismatch"):
+        with rc.mounted_media(root, root, game):
+            pytest.fail("foreign soundtrack reached the host")
+    assert not list(game.iterdir())
+    with ZipFile(root / rc.ARCHIVE, "a") as media:
+        media.writestr("resources/bad/bad_apple1.txt", grid(b"B"))
+    with pytest.raises(ValueError, match="duplicate Bad Apple frame"):
+        with rc.mounted_media(root, root, game):
+            pytest.fail("shadowed text frame reached the host")
+    assert not list(game.iterdir())
