@@ -33,6 +33,7 @@ public partial class NextWorkbench
                     $"{panel.Name} over {control.Name}: {panel.GetGlobalRect()} / {control.GetGlobalRect()}");
         }
         CheckWindows();
+        await TestDisplayAsync(dense, true);
         _preferences.Update(prefs with { PrivacyKey = 8, PrivacyCurtain = true });
         bool muted = AudioServer.IsBusMute(0);
         TapShortcut(Key.F10);

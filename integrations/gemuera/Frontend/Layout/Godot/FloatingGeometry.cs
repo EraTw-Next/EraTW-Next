@@ -16,8 +16,11 @@ internal static class FloatingGeometry
 
     public static Rect2 Place(Rect2 area, Vector2 requested, WindowMediaLayout layout)
     {
-        var size = requested.Min(area.Size);
-        return new(area.Position + (area.Size - size) * Anchor(layout), size);
+        // Adjacent panels may share a boundary. Keep offsets on the same
+        // integral grid as the solver, including fractional DPI and wheel zoom.
+        var size = requested.Min(area.Size).Floor();
+        var at = area.Position + (area.Size - size) * Anchor(layout);
+        return new(at.Round().Clamp(area.Position, area.End - size), size);
     }
 
     public static WindowMediaLayout Drag(Rect2 area, Rect2 window, Vector2 delta, WindowMediaLayout layout)

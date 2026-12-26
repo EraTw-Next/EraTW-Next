@@ -2,6 +2,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -55,7 +56,7 @@ public partial class NextWorkbench
             stream.Loop = true;
             if (_sceneMusic is null)
             {
-                _sceneMusic = new AudioStreamPlayer { Name = "SceneBgm" };
+                _sceneMusic = new AudioStreamPlayer { Name = "SceneBgm", Bus = PresentationBuses.Music };
                 AddChild(_sceneMusic);
             }
             _sceneMusic.Stream = stream;
@@ -71,6 +72,15 @@ public partial class NextWorkbench
         if (_sceneMusic?.Stream is null) return;
         _sceneMusic.StreamPaused = _closing || _transitioning || _stagePlaying.ContainsKey(StageTrack.Music);
         _sceneMusic.VolumeDb = Mathf.LinearToDb(Math.Max(.0001f, _stageMix.Music * .55f));
+    }
+
+    private static float LegacyMasterLevel()
+    {
+        if (!OS.GetCmdlineUserArgs().Contains("--next-scroll")) return 1f;
+        using var prefs = new ConfigFile();
+        if (prefs.Load(PlayerSettingPath("next-scroll.cfg")) != Error.Ok || !prefs.HasSectionKey("sound", "volume"))
+            return 1f;
+        return Math.Clamp(prefs.GetValue("sound", "volume").AsInt32(), 0, 100) / 100f;
     }
 
     private Button _gameMute = null!;

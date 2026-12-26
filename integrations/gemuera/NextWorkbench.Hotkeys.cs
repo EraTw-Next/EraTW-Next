@@ -19,6 +19,7 @@ public partial class NextWorkbench
         _shortcuts = new HotkeyLayer();
         _shortcuts.Bind(_hotkeys, _preferences, ShortcutFocus, ShortcutIndex);
         _shortcuts.Privacy += TogglePrivacy;
+        _shortcuts.Settings += ToggleSettings;
         _shortcuts.CancelPreview += CancelShortcut;
         _shortcuts.Preview += PreviewShortcut;
         _shortcuts.HoldStarted += () => _scroll?.PauseForGesture();
@@ -40,7 +41,7 @@ public partial class NextWorkbench
         PlaceFloatingWindows();
     }
 
-    private bool ShortcutBlocked => _nativeMain == null || _closing || _transitioning || BootOwnsInput ||
+    private bool ShortcutBlocked => _nativeMain == null || _closing || _transitioning || BootOwnsInput || DrawerOpen ||
         ReadingHistory || EditingPalette || MediaPanelOpen || _readingDialog.Visible || _checkpointPanel.Visible ||
         _playerInfo.Dialog.Visible || _targetInfo.Dialog.Visible || NativeSurfaceActive || Exploring ||
         _presentationFailure != null;

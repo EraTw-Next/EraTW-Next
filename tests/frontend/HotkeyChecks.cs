@@ -12,6 +12,14 @@ internal static class HotkeyChecks
         HoldToReveal();
         FocusAndGestures();
         Interruptions();
+        IHotkeyFocusRouter router = new HotkeyFocusRouter();
+        foreach (var scope in new[] { Overlay, Editing, Reading, Choices, Curtain })
+        {
+            var action = scope == Curtain ? HotkeyAction.Consume : HotkeyAction.Settings;
+            Check(router.Route(Hotkey.Settings, scope, 0) == action, "drawer focus arbitration");
+            Check(router.Route(Hotkey.Settings, scope, 1, echo: true) == HotkeyAction.Consume, "F2 repeated");
+            Check(router.Route(Hotkey.Settings, scope, 2, pressed: false) == HotkeyAction.Consume, "F2 release leaked");
+        }
     }
 
     private static HotkeyAction Tap(IHotkeyFocusRouter r, Hotkey key, int focusedIndex = -1)

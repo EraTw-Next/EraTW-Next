@@ -17,6 +17,44 @@ public partial class NextWorkbench
         AssertNative(_boot.Phase == BootPhase.TitleOverlay && _boot.FrameIndex >= 1 && frame.AtScriptedTitle,
             $"No title at {frame.FunctionName} phase={_boot.Phase} scripted={frame.AtScriptedTitle} " +
             $"choices={frame.Choices.Length} legacy={NativeSurfaceActive} enabled={_playerCanSubmit} error={_boot.MediaError}");
+        var bgm = EmueraContent.instance.GetChildren().OfType<AudioStreamPlayer>().SingleOrDefault(p => p.Playing);
+        var film = _boot.GetNode<AudioStreamPlayer>("MediaSurface/MediaSound");
+        AssertNative(bgm?.Bus == "NextBgm" && film.Playing && film.Bus == "NextMedia",
+            $"Invalid native audio routes: BGM={bgm?.Bus} media={film.Bus} playing={film.Playing}");
+        int music = AudioServer.GetBusIndex("NextBgm"), media = AudioServer.GetBusIndex("NextMedia");
+        using var low = new AudioEffectCapture { BufferLength = 1 };
+        using var high = new AudioEffectCapture { BufferLength = 1 };
+        int i = AudioServer.GetBusEffectCount(music), j = AudioServer.GetBusEffectCount(media);
+        AudioServer.AddBusEffect(music, low);
+        AudioServer.AddBusEffect(media, high);
+        try
+        {
+            int rate = (int)AudioServer.GetMixRate(), length = rate / 10;
+            clock.Restart();
+            while (Math.Min(low.GetFramesAvailable(), high.GetFramesAvailable()) < length && clock.Elapsed.TotalSeconds < 3)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            double Tone(Vector2[] samples, int hz)
+            {
+                double x = 0, y = 0;
+                for (int k = 0; k < samples.Length; k++)
+                {
+                    double t = Math.Tau * hz * k / rate;
+                    x += samples[k].X * Math.Sin(t);
+                    y += samples[k].X * Math.Cos(t);
+                }
+                return 2 * Math.Sqrt(x*x + y*y) / length;
+            }
+            var a = low.GetBuffer(length);
+            var b = high.GetBuffer(length);
+            GD.Print($"ERATW_HOST_PCM driver={AudioServer.GetDriverName()} bgm={bgm!.Stream.GetType().Name} NextBgm 440/660={Tone(a,440):F5}/{Tone(a,660):F5} NextMedia 440/660={Tone(b,440):F5}/{Tone(b,660):F5}");
+            AssertNative(a.Length == length && b.Length == length && Tone(a,440) > .03 && Tone(a,660) < .01 &&
+                Tone(b,660) > .03 && Tone(b,440) < .01, "Missing or misrouted host PCM.");
+        }
+        finally
+        {
+            AudioServer.RemoveBusEffect(music, i);
+            AudioServer.RemoveBusEffect(media, j);
+        }
         using var process = Process.GetProcessById(_boot.DecoderId!.Value);
         var button = _boot.GetNode<Control>("TitleNavigation").FindChildren("*", "Button", true, false)
             .OfType<Button>().Single(b => b.Text.Contains(label, StringComparison.Ordinal));
@@ -73,6 +111,8 @@ public partial class NextWorkbench
             var reading = await Act(cleared, "1", "FRONTEND_MARKER");
             await WaitForPresentationAsync(reading);
             await TestReadingAsync(reading);
+            await TestDrawerAsync(reading);
+            await TestDisplayAsync(reading, false);
             await TestBacklogAsync();
             await TestShortcutsAsync(reading);
             AssertNative(await RestartAsync(), "Restart did not complete.");

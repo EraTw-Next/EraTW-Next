@@ -14,14 +14,21 @@ internal sealed record PresentationPreferences
     public bool ClipMuted { get; init; }
     public string? BootVideo { get; init; }
     public bool ShowBootHint { get; init; } = true;
+    public float MasterVolume { get; init; } = 1f;
+    public float BackgroundVolume { get; init; } = 1f;
     public float MediaVolume { get; init; } = .7f;
+    public bool MuteInBackground { get; init; }
+    public int ScalePercent { get; init; }
 
     internal PresentationPreferences Normalized() => this with
     {
         MediaLayout = MediaLayout.Normalized(),
         ArtLayout = ArtLayout.Normalized(),
         PrivacyKey = PrivacyKey is >= 6 and <= 10 or 12 ? PrivacyKey : 10,
-        MediaVolume = float.IsFinite(MediaVolume) ? Math.Clamp(MediaVolume, 0, 1) : .7f
+        MasterVolume = float.IsFinite(MasterVolume) ? Math.Clamp(MasterVolume, 0, 1) : 1,
+        BackgroundVolume = float.IsFinite(BackgroundVolume) ? Math.Clamp(BackgroundVolume, 0, 1) : 1,
+        MediaVolume = float.IsFinite(MediaVolume) ? Math.Clamp(MediaVolume, 0, 1) : .7f,
+        ScalePercent = ScalePercent is 100 or 125 or 150 or 175 or 200 ? ScalePercent : 0
     };
 }
 
@@ -29,7 +36,8 @@ internal interface IPresentationSettings
 {
     PresentationPreferences Current { get; }
     event Action<PresentationPreferences>? Changed;
-    void Update(PresentationPreferences value);
+    void Update(PresentationPreferences value, bool persist = true);
+    void Flush();
 }
 
 /// <summary>One local UI profile, independent of game roots, native saves and the journal.</summary>
@@ -40,13 +48,21 @@ internal sealed class PresentationSettings : IPresentationSettings
     public event Action<PresentationPreferences>? Changed;
     public event Action<string>? SaveFailed;
 
-    public PresentationSettings(string path)
+    public PresentationSettings(string path, float legacyMaster = 1)
     {
         _path = Path.GetFullPath(path);
+        Current = (Current with { MasterVolume = legacyMaster }).Normalized();
         try
         {
             if (File.Exists(_path))
-                Current = JsonSerializer.Deserialize<PresentationPreferences>(File.ReadAllText(_path))?.Normalized() ?? new();
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(_path));
+                var value = doc.RootElement.Deserialize<PresentationPreferences>();
+                if (value == null) return;
+                if (!doc.RootElement.TryGetProperty(nameof(value.MasterVolume), out _))
+                    value = value with { MasterVolume = Current.MasterVolume };
+                Current = value.Normalized();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -54,22 +70,32 @@ internal sealed class PresentationSettings : IPresentationSettings
         }
     }
 
-    public void Update(PresentationPreferences value)
+    private bool _pending;
+
+    public void Update(PresentationPreferences value, bool persist = true)
     {
         var next = value.Normalized();
-        if (Current == next) return;
+        bool changed = Current != next;
         Current = next;
+        _pending |= changed;
+        if (persist) Flush();
+        if (changed) Changed?.Invoke(next);
+    }
+
+    public void Flush()
+    {
+        if (!_pending) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             string temp = _path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(next));
+            File.WriteAllText(temp, JsonSerializer.Serialize(Current));
             File.Move(temp, _path, true);
+            _pending = false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             SaveFailed?.Invoke(ex.Message);
         }
-        Changed?.Invoke(next);
     }
 }

@@ -199,6 +199,7 @@ public partial class NextWorkbench
             if (!_stagePlaying.TryGetValue(sample.Track, out var playing))
             {
                 var player = new AudioStreamPlayer { Stream = stream };
+                if (sample.Track is StageTrack.Music or StageTrack.Ambience) player.Bus = PresentationBuses.Music;
                 AddChild(player);
                 _stagePlaying[sample.Track] = playing = (sample.StartMs, sample.Value, player);
                 player.VolumeDb = Mathf.LinearToDb(Math.Max(sample.Gain, .0001f));

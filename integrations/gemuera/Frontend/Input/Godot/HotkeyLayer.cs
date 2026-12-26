@@ -15,6 +15,7 @@ internal sealed partial class HotkeyLayer : Node
     private (Key Key, BaseButton Button)? _accept;
     private Window.ModeEnum _restore = Window.ModeEnum.Windowed;
     public event Action? Privacy;
+    public event Action? Settings;
     public event Action? Preview;
     public event Action? CancelPreview;
     public event Action? HoldStarted;
@@ -119,7 +120,7 @@ internal sealed partial class HotkeyLayer : Node
             Key.Left => Hotkey.Left, Key.Right => Hotkey.Right,
             Key.Backspace => Hotkey.Backspace, Key.Escape => Hotkey.Escape,
             Key.Enter => Hotkey.Enter, Key.KpEnter => Hotkey.KpEnter,
-            Key.Ctrl => Hotkey.Ctrl, Key.F11 => Hotkey.F11,
+            Key.Ctrl => Hotkey.Ctrl, Key.F11 => Hotkey.F11, Key.F2 => Hotkey.Settings,
             _ when mouse?.ButtonIndex == MouseButton.Right => Hotkey.RightMouse,
             _ when mods.CtrlPressed && pressed => Hotkey.Chord,
             _ => null
@@ -141,6 +142,10 @@ internal sealed partial class HotkeyLayer : Node
             case HotkeyAction.Privacy:
                 _accept = null;
                 Privacy?.Invoke();
+                return true;
+            case HotkeyAction.Settings:
+                _accept = null;
+                Settings?.Invoke();
                 return true;
             case HotkeyAction.Fullscreen:
                 var window = GetWindow();

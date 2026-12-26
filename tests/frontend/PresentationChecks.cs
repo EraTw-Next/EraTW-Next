@@ -24,6 +24,14 @@ internal static class PresentationChecks
             both.Current.ArtLayout == art && both.Current.MediaLayout == saved.Current.MediaLayout, "separate windows and remap");
         both.Update(both.Current with { PrivacyKey = 11 });
         Check(both.Current.PrivacyKey == 10, "reserved fullscreen key");
+        both.Update(both.Current with { MediaVolume = .3f }, persist: false);
+        Check(new PresentationSettings(file).Current.MediaVolume == .7f && both.Current.MediaVolume == .3f,
+            "continuous control should update audio without writing every event");
+        both.Flush();
+        Check(new PresentationSettings(file).Current.MediaVolume == .3f, "final live adjustment did not persist");
+        File.WriteAllText(file, "{\"PrivacyKey\":8}");
+        Check(new PresentationSettings(file, .56f).Current is { MasterVolume: .56f, PrivacyKey: 8 },
+            "legacy scroll audio did not migrate");
         File.WriteAllText(file, "broken");
         Check(new PresentationSettings(file).Current == new PresentationPreferences(), "broken preference fallback");
         var gate = new SceneMediaEpoch();

@@ -11,7 +11,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly MediaSurface _film = new();
     private readonly LoadingLandscape _landscape = new();
     private readonly TitleNavigation _menu = new();
-    private readonly Button _status = new(), _skip = new();
+    private readonly Button _status = new(), _skip = new(), _settings = new();
     private readonly ColorRect _pulse = new() { Color = new Color("f2c981"), MouseFilter = MouseFilterEnum.Ignore };
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
     private string? _clip;
@@ -27,6 +27,7 @@ internal sealed partial class BootTitleMediaShell : Control
     public event Action<long, string>? Chosen;
     public event Action<bool>? HintChanged;
     public event Action? Skipped;
+    public event Action? SettingsRequested;
 
     public BootTitleMediaShell()
     {
@@ -66,6 +67,8 @@ internal sealed partial class BootTitleMediaShell : Control
         AddCorner(_status, "隐藏加载提示 · H", ToggleHint);
         AddCorner(_skip, "跳过片头 · Esc", Skip);
         _skip.Text = "跳过   Esc";
+        AddCorner(_settings, "声音与显示 · F2", () => SettingsRequested?.Invoke());
+        _settings.Text = "设置   F2";
         AddChild(_pulse);
         Resized += Arrange;
     }
@@ -106,6 +109,7 @@ internal sealed partial class BootTitleMediaShell : Control
         Modulate = Colors.White;
         _shade.Hide();
         _skip.Visible = _clip != null;
+        _settings.Show();
         _status.TooltipText = "隐藏加载提示 · H";
         Visible = !_hidden;
         MouseFilter = MouseFilterEnum.Stop;
@@ -121,6 +125,7 @@ internal sealed partial class BootTitleMediaShell : Control
     public void DisplayBehindLauncher(bool selecting)
     {
         ZIndex = selecting ? 0 : 80;
+        _settings.Visible = !selecting;
         _skip.Visible = !selecting && _clip != null;
         _status.Visible = _pulse.Visible = !selecting && _hint;
         SetProcessInput(!selecting);
@@ -184,6 +189,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _pulse.Hide();
         _skip.Hide();
         MouseFilter = MouseFilterEnum.Ignore;
+        _settings.Hide();
         _fade = .1f;
         SetProcess(true);
     }
@@ -261,6 +267,9 @@ internal sealed partial class BootTitleMediaShell : Control
         float scale = Math.Clamp(Math.Min(Size.X / 1280, Size.Y / 720), .8f, 3);
         int font = (int)Math.Max(13, scale * 15);
         float margin = 20 * scale, h = Math.Max(32, scale * 37);
+        _settings.AddThemeFontSizeOverride("font_size", font);
+        _settings.Size = new Vector2(105 * scale, h);
+        _settings.Position = new Vector2(Size.X - margin - _settings.Size.X, margin);
         _skip.AddThemeFontSizeOverride("font_size", font);
         _status.AddThemeFontSizeOverride("font_size", font);
         _skip.Size = new Vector2(105 * scale, h);

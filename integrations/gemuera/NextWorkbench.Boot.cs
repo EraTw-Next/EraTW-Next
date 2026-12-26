@@ -24,15 +24,20 @@ public partial class NextWorkbench
         SetProcessInput(false);
         SetProcessUnhandledKeyInput(false);
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var settings = new PresentationSettings(ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json")));
+        var settings = new PresentationSettings(ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json")),
+            LegacyMasterLevel());
         settings.SaveFailed += error => GD.PushWarning("显示偏好仅应用到本次会话 · " + error);
         _preferences = settings;
         _mute = new PresentationMute();
+        var mixer = new PresentationMixer { Name = "PresentationMixer" };
+        AddChild(mixer);
+        mixer.Bind(settings, _mute);
         _boot = new BootTitleMediaShell();
         AddChild(_boot);
         _boot.HintChanged += show => _preferences.Update(_preferences.Current with { ShowBootHint = show });
         _boot.Chosen += ChooseTitle;
         _boot.Skipped += () => { if (_native != null) ApplyNativeInputOwner(); };
+        InstallDisplayControls();
         InstallShortcuts();
         BeginClip();
         if (BehindLauncher)
@@ -59,7 +64,7 @@ public partial class NextWorkbench
         if (clip != null && (clip.StartsWith("res://", StringComparison.Ordinal) ||
             clip.StartsWith("user://", StringComparison.Ordinal))) clip = ProjectSettings.GlobalizePath(clip);
         _boot.Begin(BootMedia.Find(clip, ProjectSettings.GlobalizePath("user://media"),
-            ProjectSettings.GlobalizePath("res://assets/boot")), prefs.MediaVolume, prefs.ShowBootHint);
+            ProjectSettings.GlobalizePath("res://assets/boot")), 1f, prefs.ShowBootHint);
     }
 
     private async Task<bool> LoadingStep(string label)
@@ -166,7 +171,7 @@ public partial class NextWorkbench
 
     private void ChooseTitle(long revision, string value)
     {
-        if (_privacy || _boot.Phase != BootPhase.TitleOverlay || _shown is not { } current ||
+        if (_privacy || DrawerOpen || _boot.Phase != BootPhase.TitleOverlay || _shown is not { } current ||
             _title != (current.SessionId, revision) || current.Revision != revision ||
             !NextBridge.CanSubmitPlayer(current)) return;
         // The background can be the native canvas solely due to decorative art.

@@ -15,6 +15,12 @@ public partial class FrontendProbe : Control
     {
         try
         {
+            if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--focus-dir=")) is string focus)
+            {
+                await ProbeApplicationFocus(focus["--focus-dir=".Length..]);
+                GetTree().Quit();
+                return;
+            }
             var root = OS.GetCmdlineUserArgs().Single(a => a.StartsWith("--media-root="))["--media-root=".Length..];
             if (DisplayServer.GetName() != "headless")
             {
@@ -24,6 +30,12 @@ public partial class FrontendProbe : Control
                     GetTree().Quit();
                     return;
                 }
+            }
+            if (OS.GetCmdlineUserArgs().Contains("--mixer-only"))
+            {
+                await ProbeMixer(root);
+                GetTree().Quit();
+                return;
             }
             if (OS.GetCmdlineUserArgs().Contains("--reading-only"))
             {
@@ -42,6 +54,7 @@ public partial class FrontendProbe : Control
             await ProbeShellAudio(root);
             // Wait for the final generator to retire on the mix thread before engine teardown.
             await ToSignal(GetTree().CreateTimer(.2), SceneTreeTimer.SignalName.Timeout);
+            await ProbeMixer(root);
             GD.Print("ERATW_FRONTEND:PASS");
             GetTree().Quit();
         }
@@ -49,6 +62,20 @@ public partial class FrontendProbe : Control
         {
             GD.PrintErr("ERATW_FRONTEND:FAIL " + ex);
             GetTree().Quit(1);
+        }
+    }
+
+    private async Task StopTones(params AudioStreamPlayer[] players)
+    {
+        foreach (var player in players)
+        {
+            if (!player.Playing) continue;
+            using var playback = player.GetStreamPlayback();
+            player.Stop();
+            var timer = Stopwatch.StartNew();
+            while (playback.GetReferenceCount() > 1 && timer.Elapsed.TotalSeconds < 2)
+                await Frame();
+            Require(playback.GetReferenceCount() == 1, "WAV playback still held after Stop");
         }
     }
 

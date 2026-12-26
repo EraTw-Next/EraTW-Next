@@ -14,6 +14,10 @@ dotnet build tests/frontend-godot
 & $env:GODOT_BIN --audio-driver Dummy --path tests/frontend-godot -- "--media-root=$clips" --slow-boot "--capture-dir=$clips/screens"
 # $hostProject 是已构建并导入的隔离 Gemuera 宿主
 python -B -X utf8 tests/frontend/host_probe.py $hostProject $clips
+# 可选，在真实渲染窗口检查缩放、停靠、鼠标命中，输出原尺寸 PNG
+python -B -X utf8 tests/frontend/host_probe.py $hostProject $clips --capture-dir "$clips/display"
+# 仅 Windows，需 pywin32。单独创建测试桌面，使用 Dummy 驱动
+python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 ```
 
 期望输出 `ERATW_FRONTEND:PASS`。托管分配量按预热后当前线程的 GC 字节增量计算，包含实际纹理更新，不统计引擎内部原生像素拷贝。宿主端另按 `tools/ci/native.py` 在合成后的隔离宿主上复测。测试素材由本机 FFmpeg 生成，不需要游戏资源或联网。
@@ -32,6 +36,13 @@ python -B -X utf8 tests/frontend/host_probe.py $hostProject $clips
 - 普通行动列表支持数字、退格、方向键预览，Esc 清空，Enter 确认。1、10、11 分别匹配完整的原始选项值。原生画布上的选项沿用原控件。F11 或 Alt+Enter 切换全屏。
 - F10 临时隐藏画面与浮窗并静音，再次按键恢复。可在 next-frontend.json 设置 PrivacyKey 为 6–10 或 12，对应功能键，PrivacyCurtain 设为 true 时整窗盖上纯色幕并拦截输入。只控制本游戏的显示和声音。两扇浮窗可分别拖动和停靠，空间不足时优先保留交互区。
 - 宿主探针分别检查 20 个真实 WAIT、含图片的原生菜单、纯文本 30 项跨页选择和重绑 F8 后的纯色幕。纯文本列表不输出图片，测试通过窗口 API 在当前代次播放真实 GIF，并向 CharacterArtPopup 发送中性字符画。图形模式下另检查子窗口遮罩像素与 12 次全屏切换。
+
+## 声音与显示
+
+- 点“设置”或按 F2，左右键调音量，Tab 在抽屉内循环，Esc 或 F2 收起。主音量相对于宿主入场音量生效。背景轨控制舞台、配乐和环境声，媒体轨控制片头和场景浮窗。常规调节有约 120 毫秒过渡，老板键和失焦静音立即生效。旧绘卷的音量会在首次使用时沿用。
+- 界面默认跟随显示器 DPI，也可选 100%、125%、150%、175% 或 200%。窄屏优先保留输入和滚动空间，停靠偏好会在放大后恢复。原生全画布与固定画布保留原坐标系。缩放、音量、失焦静音和老板键写入独立的 `next-frontend.json`。
+- `ERATW_MIXER:PASS` 用两个已知频率测试分轨、淡变、静音和既有总线还原。`ERATW_HOST_PCM` 验证原生 PLAYBGM 加载临时生成的 440 Hz AudioStreamWAV 资源（.tres），与 660 Hz 片头同步采样。没有覆盖宿主不支持的外置裸 WAV。`ERATW_FOCUS:PASS` 通过真实 HWND 切换检查失焦和回焦，不发系统快捷键，不测试物理扬声器。
+- `ERATW_DRAWER:PASS` 检查 5 次打开、焦点循环、草稿、音量落盘和同一等待。`ERATW_DISPLAY:PASS` 使用 1080p、1440p 两档缩放和 4K 共四组帧缓冲，保存原图、字形局部与三种主题的黑白背景对照。每组在指定尺寸与 640×360 之间往返 3 次。手工核对图像时检查笔画、按钮边界、首末行与遮挡。
 
 ## 本地素材
 

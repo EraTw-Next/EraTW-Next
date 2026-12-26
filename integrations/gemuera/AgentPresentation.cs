@@ -73,7 +73,8 @@ public partial class NextWorkbench
                     var stream = AgentTracks().FirstOrDefault(t => t.Id == music.Id).Stream;
                     if (stream is null) return new(AgentCode.UnsupportedByHost);
                     StopAgentMusic();
-                    _agentMusic = new AudioStreamPlayer { Stream = stream, VolumeDb = Mathf.LinearToDb(AgentGain()) };
+                    _agentMusic = new AudioStreamPlayer { Stream = stream, Bus = PresentationBuses.Music,
+                        VolumeDb = Mathf.LinearToDb(AgentGain()) };
                     _agentMusicWait = ticket.Observed;
                     AddChild(_agentMusic);
                     _agentMusic.Play();

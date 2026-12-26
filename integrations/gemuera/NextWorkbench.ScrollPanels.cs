@@ -41,12 +41,6 @@ public partial class NextWorkbench
                 _useRightClick = prefs.GetValue("control", "right_click", true).AsBool();
                 _sansReading = prefs.GetValue("appearance", "sans", false).AsBool();
                 _autoPace = Math.Clamp(prefs.GetValue("appearance", "pace", 30).AsInt32(), 15, 60);
-                int bus = AudioServer.GetBusIndex("Master");
-                if (bus >= 0 && prefs.HasSectionKey("sound", "volume"))
-                {
-                    int level = Math.Clamp(prefs.GetValue("sound", "volume").AsInt32(), 0, 100);
-                    AudioServer.SetBusVolumeDb(bus, level == 0 ? -80f : Mathf.LinearToDb(level / 100f));
-                }
                 if (prefs.HasSectionKey("sound", "mute"))
                 {
                     _rememberedMute = prefs.GetValue("sound", "mute").AsBool();
@@ -71,8 +65,7 @@ public partial class NextWorkbench
             prefs.SetValue("control", "right_click", _useRightClick);
             prefs.SetValue("appearance", "sans", _sansReading);
             prefs.SetValue("appearance", "pace", _autoPace);
-            int bus = AudioServer.GetBusIndex("Master");
-            if (bus >= 0) prefs.SetValue("sound", "volume", MasterLevel(bus));
+            prefs.SetValue("sound", "volume", MasterLevel);
             if (_rememberedMute is bool mute) prefs.SetValue("sound", "mute", mute);
             if (prefs.Save(ScrollPrefs) != Error.Ok) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
         }

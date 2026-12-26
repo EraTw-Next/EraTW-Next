@@ -12,7 +12,7 @@ public partial class NextWorkbench
     private Action? _dismissPage;
 
     private bool FloatingAllowed => !_privacy && !_closing && !_transitioning && !BootOwnsInput &&
-        !ReadingHistory && !EditingPalette && !MediaPanelOpen && !Exploring &&
+        !DrawerOpen && !ReadingHistory && !EditingPalette && !MediaPanelOpen && !Exploring &&
         !_checkpointPanel.Visible && !_readingDialog.Visible && !_playerInfo.Dialog.Visible && !_targetInfo.Dialog.Visible &&
         !(_scroll?.CoversStage ?? false);
 
@@ -84,6 +84,11 @@ public partial class NextWorkbench
         _floating.Protect(_timedInputNotice);
         _floating.Protect(_native);
         _floating.Protect(_tail);
+        if (_surfaceMode == SurfaceMode.Reading)
+        {
+            _floating.Protect(_dialoguePaper);
+            _floating.Protect(_stageCaption);
+        }
         _floating.Protect(_newGame);
         _floating.Protect(_legacyLoad);
         _scroll?.ProtectControls(_floating);

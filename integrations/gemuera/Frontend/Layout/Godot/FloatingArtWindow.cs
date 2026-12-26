@@ -72,7 +72,7 @@ internal sealed partial class FloatingArtWindow : Control
         _scroll.OffsetRight = _scroll.OffsetBottom = -9;
         _scroll.FocusMode = _scroll.GetHScrollBar().FocusMode = _scroll.GetVScrollBar().FocusMode = FocusModeEnum.None;
         Content.AddThemeFontOverride("font", new SystemFont {
-            FontNames = ["Sarasa Mono SC", "Noto Sans Mono CJK SC", "MS Gothic", "Consolas", "monospace"] });
+            FontNames = ["Sarasa Mono SC", "Noto Sans Mono CJK SC", "Consolas", "MS Gothic", "monospace"] });
         Content.AddThemeColorOverride("font_color", new Color("f5e6cc"));
         _scroll.AddChild(Content);
         VisibilityChanged += () => { if (!IsVisibleInTree()) _grab = null; };
@@ -139,8 +139,8 @@ internal sealed partial class FloatingArtWindow : Control
             return;
         }
         var rect = FloatingGeometry.Place(_area, new Vector2(640, 420) * _layout.Scale, _layout);
-        Size = rect.Size;
         Position = rect.Position;
+        Size = rect.Size;
         Modulate = new Color(1, 1, 1, _layout.Opacity);
         _shrink.Position = new Vector2(Size.X - 124, 4);
         _grow.Position = new Vector2(Size.X - 94, 4);

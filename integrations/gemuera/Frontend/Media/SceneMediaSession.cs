@@ -66,7 +66,7 @@ internal sealed class SceneMediaSession : IDisposable
     {
         _player.SetLayout(value.MediaLayout);
         _player.SetMuted(value.ClipMuted);
-        _player.SetVolume(value.MediaVolume);
+        // Global gain belongs to the media bus. The window owns only its local mute and opacity.
     }
 
     public void Observe(MediaBoundary current, string[]? keys)

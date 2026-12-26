@@ -8,11 +8,11 @@ internal enum Hotkey
 {
     D0, D1, D2, D3, D4, D5, D6, D7, D8, D9,
     Left, Right, Up, Down, Backspace, Escape, Enter, KpEnter,
-    Ctrl, RightMouse, Chord, F11, Privacy
+    Ctrl, RightMouse, Chord, F11, Privacy, Settings
 }
 
 internal enum HotkeyFocus { Reading, Choices, Editing, Overlay, Curtain }
-internal enum HotkeyAction { Pass, Consume, Preview, Confirm, Fullscreen, Privacy }
+internal enum HotkeyAction { Pass, Consume, Preview, Confirm, Fullscreen, Privacy, Settings }
 
 internal interface IHotkeyFocusRouter
 {
@@ -92,6 +92,7 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
         if (!modified && (key == Hotkey.F11 && !alt || alt && enter))
             return echo ? HotkeyAction.Consume : HotkeyAction.Fullscreen;
         if (modified || alt || key == Hotkey.Chord) return HotkeyAction.Pass;
+        if (key == Hotkey.Settings) return echo ? HotkeyAction.Consume : HotkeyAction.Settings;
         if (key is Hotkey.Ctrl or Hotkey.RightMouse)
         {
             if (focus != HotkeyFocus.Reading) return HotkeyAction.Pass;

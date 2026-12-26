@@ -166,8 +166,9 @@ public partial class NextWorkbench
             int bus = AudioServer.GetBusIndex("Master");
             void Adjust(int amount)
             {
-                int level = Math.Clamp(MasterLevel(bus) + amount, 0, 100);
-                AudioServer.SetBusVolumeDb(bus, level == 0 ? -80f : Mathf.LinearToDb(level / 100f));
+                int level = Math.Clamp(MasterLevel + amount, 0, 100);
+                var settings = _owner._preferences;
+                settings.Update(settings.Current with { MasterVolume = level / 100f });
                 ApplyScrollPreferences(_themeIndex);
             }
             var quieter = KeyButton(page, "音量 －", 284, 78, 153, 46, () => Adjust(-5));
@@ -182,7 +183,7 @@ public partial class NextWorkbench
             AddLabel(page, "这里保存主声道偏好。正文工具条上的静音开关只影响本次运行。", 0, 202, 850, 46, 19, _mutedLabels);
         }
 
-        private static int MasterLevel(int bus) => Math.Clamp((int)Math.Round(Mathf.DbToLinear(AudioServer.GetBusVolumeDb(bus)) * 100), 0, 100);
+        private int MasterLevel => (int)Math.Round(_owner._preferences.Current.MasterVolume * 100);
 
         private static string SwitchState(bool on) => on ? "已开启" : "已关闭";
 
@@ -249,9 +250,15 @@ public partial class NextWorkbench
             _scrollPace.Text = $"自动滚动 · {_autoPace} 像素 / 秒";
             _typeSample.AddThemeFontOverride("font", _sansReading ? _sans : _song);
             _typeSample.AddThemeFontSizeOverride("font_size", _type);
-            int bus = AudioServer.GetBusIndex("Master");
-            _levelCaption.Text = bus < 0 ? "无主声道" : $"音量  {MasterLevel(bus)}%";
+            RefreshVolumeLabel();
             SyncMuteKey();
+        }
+
+        internal void RefreshVolumeLabel()
+        {
+            if (_levelCaption == null) return;
+            int bus = AudioServer.GetBusIndex("Master");
+            _levelCaption.Text = bus < 0 ? "无主声道" : $"音量  {MasterLevel}%";
         }
     }
 }

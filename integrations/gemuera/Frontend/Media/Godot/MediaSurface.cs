@@ -84,6 +84,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
             if (_player == null)
             {
                 _player = new AudioStreamPlayer { Name = "MediaSound" };
+                if (AudioServer.GetBusIndex(PresentationBuses.Media) >= 0) _player.Bus = PresentationBuses.Media;
                 AddChild(_player);
             }
             _player.Stream = _generator = new AudioStreamGenerator

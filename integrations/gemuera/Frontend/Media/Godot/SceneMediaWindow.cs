@@ -203,8 +203,8 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
         {
             float width = Math.Min(380 * _layout.Scale, area.Size.X);
             var rect = FloatingGeometry.Place(area, new Vector2(width, width * .5625f + 40), _layout);
-            Size = rect.Size;
             Position = rect.Position;
+            Size = rect.Size;
             _surface.Size = Size - new Vector2(10, 41);
             _surface.Modulate = new Color(1, 1, 1, _layout.Opacity);
             _opacity.Position = new Vector2(width - 184, 4);

@@ -85,6 +85,11 @@ public partial class NextWorkbench
         _timedInputNotice.AddThemeFontSizeOverride("font_size", 14);
         _frameTextLabels.Add(_timedInputNotice);
         toolbar.AddChild(_timedInputNotice);
+        _openSettings = new Button { Name = "SettingsOpen", Text = "设置", TooltipText = "声音与显示 · F2" };
+        _openSettings.Pressed += ToggleSettings;
+        toolbar.AddChild(_openSettings);
+        toolbar.MinimumSizeChanged += FitSettingsButton;
+        _toolbarShell.Resized += FitSettingsButton;
         var readingTools = new HBoxContainer { Name = "ReadingTools" };
         readingTools.AddThemeConstantOverride("separation", 6);
         toolbar.AddChild(readingTools);
@@ -126,6 +131,15 @@ public partial class NextWorkbench
         _source = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _frameTextLabels.Add(_source);
         _diagnostics.AddChild(_source);
+    }
+
+    private void FitSettingsButton()
+    {
+        if (!IsInsideTree()) return;
+        float needed = _toolbarShell.GetCombinedMinimumSize().X;
+        if (!_openSettings.Visible)
+            needed += _openSettings.GetCombinedMinimumSize().X + _sceneToolbar.GetThemeConstant("separation");
+        _openSettings.Visible = GetViewportRect().Size.X >= needed;
     }
 
     private void BuildReadingScene(Control area)
@@ -435,11 +449,13 @@ public partial class NextWorkbench
     {
         PlaceReadingSurfaces();
         _inlineToggle.Visible = _surfaceMode == SurfaceMode.InlineNative;
+        FitSettingsButton();
         bool narrow = _modern.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
         SyncInlinePlaceStrip();
         bool shortReading = ShortModernReading;
         bool storyPriority = StoryPriorityLayout;
+        ReflowCompactStage();
         _sceneStage.CustomMinimumSize = narrow
             ? new Vector2(0, _surfaceMode == SurfaceMode.InlineNative
                 ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : storyPriority ? 44 : shortReading ? 62 : 118)
@@ -456,6 +472,14 @@ public partial class NextWorkbench
         int wideChoiceHeight = 152 - (wideTrim - 2 * WideRailInsetTrim(wideTrim));
         _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : wideChoiceHeight);
         PaintStageCaption();
+    }
+
+    private void ReflowCompactStage()
+    {
+        // On a short decision screen, reserve the stage's height for the last
+        // paragraph. Native controls and the fixed preview keep their own geometry.
+        bool collapse = ShortModernReading && _modern.Size.Y < 340 && _choiceScroll.Visible && !ArtFirstReading;
+        _sceneStage.Visible = !collapse;
     }
 
     private void RenderTimedInputNotice()

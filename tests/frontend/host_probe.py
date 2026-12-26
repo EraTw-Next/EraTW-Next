@@ -1,14 +1,17 @@
 """Exercise real gEmuera output/input using an isolated, original, disposable script."""
 from __future__ import annotations
 
+import argparse
+import math
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
-import sys
 import tempfile
 
 SCRIPT = """@SYSTEM_TITLE
+PLAYBGM "tone.tres"
 PRINTL FRONTEND_TITLE
 PRINTBUTTON "Begin", 710
 PRINTBUTTON "Load", 711
@@ -55,12 +58,17 @@ RETURN
 """.replace("{dense}", "\n".join(f'PRINTBUTTON "行動 {i:02d}　手帳を開く", {i}\nPRINTL' for i in range(1, 31)))
 
 
-def main(host: Path, clips: Path) -> None:
+def main(host: Path, clips: Path, captures: Path | None) -> None:
     with tempfile.TemporaryDirectory(prefix="eratw-frontend-") as temp:
         root = Path(temp).resolve()
         game = root / "neutral"
         shutil.copytree(host / "Next" / "fixture", game)
         (game / "ERB" / "MAIN.ERB").write_text(SCRIPT, encoding="utf-8-sig")
+        (game / "sound").mkdir(exist_ok=True)
+        pcm = b"".join(struct.pack("<h", int(6400 * math.sin(math.tau * 440 * i / 44100))) for i in range(4410))
+        (game / "sound" / "tone.tres").write_text(
+            '[gd_resource type="AudioStreamWAV" format=3]\n[resource]\nformat = 1\nmix_rate = 44100\n'
+            'loop_mode = 1\nloop_end = 4410\ndata = PackedByteArray(' + ','.join(map(str, pcm)) + ')\n', encoding="ascii")
         snake = root / "snake"
         snake.mkdir()
         shutil.copyfile(clips / "sample.gif", snake / "NEXT_STATIC.gif")
@@ -69,20 +77,34 @@ def main(host: Path, clips: Path) -> None:
         env = dict(os.environ, ERATW_SCENE_MEDIA=str(snake), ERATW_N01_PREFERENCES=str(prefs),
                    ERATW_BOOT_MEDIA=str(clips / "sample.mp4"), APPDATA=str(root / "appdata"),
                    LOCALAPPDATA=str(root / "localappdata"))
-        for scene, options in ((["res://Next/NextWorkbench.tscn"], []), ([], []), ([], ["--next-probe-selector"])):
-            cmd = [env["GODOT_BIN"], "--headless", "--path", str(host), *scene,
+        entries = [(["res://Next/NextWorkbench.tscn"], []), ([], []), ([], ["--next-probe-selector"])]
+        driver = ["--headless"]
+        if captures:
+            captures = captures.resolve()
+            captures.mkdir(parents=True, exist_ok=True)
+            driver = ["--rendering-method", "gl_compatibility", "--log-file", str(captures / "godot.log")]
+            entries = [(entries[0][0], ["--next-capture-dir=" + str(captures)])]
+        for scene, options in entries:
+            cmd = [env["GODOT_BIN"], *driver, "--audio-driver", "Dummy", "--path", str(host), *scene,
                    "--", "--next-frontend-test", "--next-window-size=1280x720", "--game-root=" + str(game), *options]
             result = subprocess.run(cmd, cwd=host, env=env, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=70)
+                                    encoding="utf-8", errors="replace", timeout=180 if captures else 80)
             print("Entry", scene or options or "default")
             print(result.stdout)
             print(result.stderr)
             result.check_returncode()
-            if options and "ERATW_SELECTOR:PASS" not in result.stdout:
+            if "--next-probe-selector" in options and "ERATW_SELECTOR:PASS" not in result.stdout:
                 raise RuntimeError("Launcher handoff failed.")
-            if "ERATW_FRONTEND_HOST:PASS" not in result.stdout or "ERROR:" in result.stderr:
+            if captures and "ERATW_DISPLAY:PASS" not in result.stdout:
+                raise RuntimeError("Expected real framebuffer and resize checks.")
+            if "ERATW_FRONTEND_HOST:PASS" not in result.stdout or "ERROR:" in result.stdout + result.stderr:
                 raise RuntimeError("The workbench did not complete the real presentation probe.")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path)
+    parser.add_argument("clips", type=Path)
+    parser.add_argument("--capture-dir", type=Path, help="Use a real window and save full-resolution PNGs.")
+    args = parser.parse_args()
+    main(args.host.resolve(), args.clips.resolve(), args.capture_dir)

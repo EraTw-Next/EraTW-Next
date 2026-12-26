@@ -182,6 +182,7 @@ public partial class NextWorkbench : Control
         BuildSceneMedia();
         BuildPrimitiveInput();
         MoveChild(_boot, -1);
+        MoveChild(_drawer, -1);
         MoveChild(_shortcuts, -1);
         if (!await LoadingStep("正在连接原生宿主")) return;
         GetTree().AutoAcceptQuit = false;
@@ -301,6 +302,7 @@ public partial class NextWorkbench : Control
         window.ContentScaleAspect = fixedCanvas ? Window.ContentScaleAspectEnum.Keep : _legacyScaleAspect;
         window.ContentScaleMode = full ? _legacyScaleMode
             : fixedCanvas ? Window.ContentScaleModeEnum.CanvasItems : Window.ContentScaleModeEnum.Disabled;
+        _scaling.UseNativeCoordinates(full || fixedCanvas);
         ReflowHistory();
         ReflowAppearancePreview();
         _modern.Visible = !full && !Exploring;
@@ -326,7 +328,8 @@ public partial class NextWorkbench : Control
 
     private void ApplyNativeInputOwner()
     {
-        bool allowed = NativeSurfaceActive && !BootOwnsInput && !_privacy && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
+        bool allowed = NativeSurfaceActive && !DrawerOpen && !BootOwnsInput && !_privacy &&
+            !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
         _native.InputSuspended = !allowed;
         _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
         _viewport.GuiDisableInput = !allowed;
@@ -669,6 +672,7 @@ public partial class NextWorkbench : Control
         // prose and guidance, not a second disabled copy of its action controls.
         bool showChoices = !NativeSurfaceActive && count > 0;
         _choiceScroll.Visible = showChoices;
+        ReflowCompactStage();
         _actionHeading.Visible = showChoices;
         UpdateChoiceReadHint();
         _pager.Visible = showChoices && count > ChoicePageSize;
@@ -680,7 +684,9 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        if (DrawerOpen || MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory ||
+            NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing ||
+            frame.Revision == _submittedRevision) return false;
         return QueuePlayerChoice(frame, value);
     }
 
@@ -703,7 +709,7 @@ public partial class NextWorkbench : Control
 
     public override void _UnhandledKeyInput(InputEvent @event)
     {
-        if (BootOwnsInput) return;
+        if (BootOwnsInput || DrawerOpen || _shortcuts.Covered) return;
         if (@event is InputEventKey { Pressed: true, Echo: false, AltPressed: false, CtrlPressed: false,
             MetaPressed: false, Keycode: Key.Enter or Key.KpEnter } &&
             GetViewport().GuiGetFocusOwner() is not (BaseButton or LineEdit) && TryContinueReading())
