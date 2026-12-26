@@ -261,7 +261,9 @@ public partial class NextWorkbench
         // The location card never enters a command. Only the movement tab owns this choice.
         private NativeChoice? MovementEntry()
         {
-            if (_owner.ScrollReady() && !_owner.TravelReady(_frame) && Menu && _frame.DecisionId is { } id &&
+            // Binding precedes visibility and input ownership. Selection still requires
+            // ScrollReady in SelectInventoryTab and DispatchScroll on the same frame.
+            if (!AtlasMenu(_frame) && Menu && _frame.DecisionId is { } id &&
                 _frame.Choices.Where(c=>c.Source?.Function=="SHOW_USERCOM" && c.Value=="400").Take(2).ToArray() is [var move] &&
                 ReferenceEquals(UniqueTravelChoice(_frame,"SHOW_USERCOM",move.Label),move) &&
                 NativeDecision.Allows(_frame,id,move.Value) && ScrollOptionAllowed(_frame,move))

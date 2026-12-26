@@ -274,6 +274,14 @@ public partial class NextWorkbench
             ShowOptions(name, group.Length == 0 ? "当前没有可用选项。" : $"当前选项 · {group.Length}", group, popup: true);
         }
 
+        private bool InCategory(Option option, string category) => category switch
+        {
+            "交流" => option.Interaction || _partner is not null && ReferenceEquals(option.Choice, _mindEntry),
+            "日常" => option.Group == "日常" || IsTimeEntry(option.Choice),
+            "休憩" => option.Group == "休憩",
+            _ => false
+        };
+
         private void OpenList(bool suggest, string category = "全部")
         {
             if (BrowsingItems && !suggest)
@@ -283,12 +291,7 @@ public partial class NextWorkbench
             }
             IEnumerable<Option> options = suggest ? _suggestions ?? [] : _options;
             if (_training && !suggest && category is not ("全部" or "行动"))
-                options = options.Where(o => category switch {
-                    "交流" => _partner is not null && (o.Interaction || ReferenceEquals(o.Choice, _mindEntry)),
-                    "日常" => o.Group == "日常" || IsTimeEntry(o.Choice),
-                    "休憩" => o.Group == "休憩",
-                    _ => false
-                });
+                options = options.Where(o => InCategory(o, category));
             var rows = options.ToArray();
             ShowOptions(suggest ? "行动建议" : PaperMenu ? category : "请选择",
                 $"当前选项 · {rows.Length}", rows, locate: suggest);
@@ -305,6 +308,17 @@ public partial class NextWorkbench
             if (PaperMenu)
             {
                 FoldActions(false);
+                // Prefer the actual native card in the current category. Links
+                // still resolve to their destination instead of focusing themselves.
+                if (_directoryView.Visible && (uint)option.Index < (uint)_catalogue.Count &&
+                    _catalogue[option.Index] is { Disabled: false } current && _directoryItems.Contains(current) &&
+                    current.IsVisibleInTree() && current.HasMeta("native_index") &&
+                    current.GetMeta("native_index").AsInt32() == option.Index)
+                {
+                    current.GrabFocus();
+                    _directoryPort.EnsureControlVisible(current);
+                    return;
+                }
                 if (_directoryView.Visible && (OnActionPanel(option) || option.Group == "切换对象"))
                     OpenList(false, "行动");
             }

@@ -22,10 +22,31 @@ public partial class NextWorkbench
 
     private async Task TestW1LocateTargetAsync(NativeFrame menu)
     {
+        var talk = W1Scroll.W1Category("交流");
+        var move = W1Scroll.W1Category("移动");
+        AssertNative(W1Scroll.W1Category("休憩").Disabled && W1Scroll.W1Category("日常").Disabled &&
+            !talk.Disabled && !move.Disabled, $"Unexpected categories: talk={talk.Disabled} move={move.Disabled} {W1Scroll.W1CategoryTrace}");
+        talk.GrabFocus();
+        W1Key(Key.Right);
+        AssertNative(move.HasFocus(), "Right arrow stopped at an empty category.");
+        W1Key(Key.Left);
+        AssertNative(talk.HasFocus(), "Left arrow stopped at an empty category.");
+        PressW1Button(talk);
+        await WaitForLayout();
         TapShortcut(Key.F, ctrl: true);
         await WaitForLayout();
         var query = UiControl<LineEdit>(W1Scroll, "ScrollInput");
         AssertNative(query.HasFocus() && W1InView(query), "Ctrl+F did not focus the scroll lookup.");
+        query.Text = "300";
+        W1Key(Key.Enter);
+        await WaitForLayout();
+        AssertNative(W1Scroll.W1ActiveCategory == "交流" && FocusOwner is Button hit && W1InView(hit) &&
+            hit.HasMeta("native_value") && hit.GetMeta("native_value").AsString() == "300" &&
+            NextBridge.Latest?.SameInput(menu) == true && NextBridge.Latest.Receipt == menu.Receipt,
+            "Exact lookup left the active category or submitted a command.");
+        W1Key(Key.Escape);
+        await WaitForLayout();
+        query.GrabFocus();
         async Task CheckFocusAsync()
         {
             await WaitForLayout();

@@ -603,9 +603,13 @@ public partial class NextWorkbench
             }
             if (_training)
             {
-                var rest = _categories.First(tab => tab.Text == "休憩");
-                rest.Disabled = !_options.Any(o => o.Group == "休憩" && !_catalogue[o.Index].Disabled);
-                rest.TooltipText = rest.Disabled ? "当前没有可用的休憩指令" : "查看休憩指令";
+                // Keep these states while browsing inventory. An empty filter
+                // must never issue the real return command just to show zero rows.
+                foreach (var tab in _categories.Where(t => t.Text is "交流" or "日常" or "休憩"))
+                {
+                    bool available = _options.Any(o => InCategory(o, tab.Text) && !_catalogue[o.Index].Disabled);
+                    UiButtons.Availability(tab, available, $"查看{tab.Text}指令", $"当前没有可用的{tab.Text}指令");
+                }
             }
         }
 
