@@ -32,6 +32,11 @@ public partial class NextWorkbench
         _answerIcons = _answerFocus = [];
         _iconsLoading = false;
         if (NextBridge.SurfaceFor(frame) is not { } live) return entry;
+        if (live.ScrollTargets && !frame.TrialScrollInput && frame.Choices.SequenceEqual(live.Choices))
+        {
+            frame = frame with { TrialScrollInput = true };
+            entry = entry with { State = frame };
+        }
         if (live.Primitive is { } board)
             return entry with { State = frame with { Primitive = board } };
         if (!MountedScroll(frame) || frame.TrialScrollInput || live.ButtonSurface is not { } buttons ||

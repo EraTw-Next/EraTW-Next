@@ -518,7 +518,7 @@ internal sealed partial class EmueraConsole
         bool legacy = InputType == GameProc.InputType.PrimitiveMouseKey;
         bool mounted = GameProc.ErbLoader.N01Selected;
         bool visualTarget = false, nested = false;
-        List<ConsoleButtonString>? targets = mounted ? new() : null;
+        var targets = new List<ConsoleButtonString>();
         // A nested target is not in the flat Choices projection. Only an active
         // generation can own a click; decorative images on older lines cannot.
         bool NestedTarget(ConsoleDivPart box) => box.Children is { } rows && rows.Any(row => row.Buttons.Any(child =>
@@ -533,12 +533,9 @@ internal sealed partial class EmueraConsole
                 if (button.StrArray.Any(p => p is not ConsoleStyledString))
                 {
                     legacy = true;
-                    if (mounted)
-                    {
-                        nested |= button.StrArray.OfType<ConsoleDivPart>().Any(NestedTarget);
-                        visualTarget |= nested || button.IsButton && button.Generation == LastButtonGeneration &&
-                            button.StrArray.Any(p => p is ConsoleImagePart or ConsoleDivPart);
-                    }
+                    nested |= button.StrArray.OfType<ConsoleDivPart>().Any(NestedTarget);
+                    visualTarget |= nested || button.IsButton && button.Generation == LastButtonGeneration &&
+                        button.StrArray.Any(p => p is ConsoleImagePart or ConsoleDivPart);
                 }
                 if (identity.RequestId < 0 || InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey ||
                     !button.IsButton || button.Generation != LastButtonGeneration) continue;
@@ -563,7 +560,7 @@ internal sealed partial class EmueraConsole
                 }
                 if (rgb is int color)
                     settingColors = (settingColors ?? ImmutableDictionary<int, int>.Empty).Add(choices.Count, color);
-                targets?.Add(button);
+                targets.Add(button);
                 choices.Add(new NativeChoice(label, value) { Source = button.NextOrigin });
             }
         }
@@ -574,18 +571,24 @@ internal sealed partial class EmueraConsole
                 choices[piece.Index] = choices[piece.Index] with { Label = piece.Label.ToString() };
         bool graphicalInput;
         lock (cbgLock) graphicalInput = cbgButtonMap is not null || cbgList.Any(layer => layer.isButton);
-        // Layout/history graphics alone are not input. Keep the native surface
-        // for any current graphical target or a choice the reading UI cannot label.
+        // Distinguish decorative output from pointer and sprite-bearing targets.
+        // An incomplete label may never create an inferred command.
         bool textInputComplete = identity.RequestId >= 0 && !graphicalInput &&
             (InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey ||
                 (InputType is GameProc.InputType.IntValue or GameProc.InputType.StrValue) &&
                 choices.Count > 0 && choices.All(choice => !string.IsNullOrWhiteSpace(choice.Label)));
         bool pointer = inputReq is { EnablePointerInputMetadata: true } or { MouseInput: true };
-        var buttons = identity.RequestId >= 0 && !graphicalInput && targets is not null &&
+        var buttons = identity.RequestId >= 0 && !graphicalInput &&
             InputType is (GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue or
                 GameProc.InputType.IntButton or GameProc.InputType.StrButton) &&
             (pointer || visualTarget || choices.Any(c => string.IsNullOrWhiteSpace(c.Label)))
             ? NextButtonSurface(nested ? NextRenderedTargets(lines).ToList() : targets, pointer) : null;
+        bool presentable = identity.RequestId >= 0 && !visualTarget && !graphicalInput &&
+                inputReq is { EnablePointerInputMetadata: false, MouseInput: false } &&
+                (InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey or
+                    GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue ||
+                 (InputType is GameProc.InputType.IntButton or GameProc.InputType.StrButton) && choices.Count > 0) &&
+                choices.All(c => !string.IsNullOrWhiteSpace(c.Label));
         return new NativeFrame(session, revision, identity.RequestId, InputType.ToString(),
             inputReq?.Timelimit ?? -1, identity.State, text.ToImmutable(), choices.ToImmutable(),
             legacy, code?.Position?.Filename ?? "", code?.Position?.LineNo ?? 0,
@@ -606,12 +609,9 @@ internal sealed partial class EmueraConsole
             // Existing non-serialized foreground map, indexed by this generation's choices.
             TalentTextRgb = settingColors,
             TrialTextInputComplete = textInputComplete,
-            TrialScrollInput = mounted && identity.RequestId >= 0 && !visualTarget && !graphicalInput &&
-                inputReq is { EnablePointerInputMetadata: false, MouseInput: false } &&
-                (InputType is GameProc.InputType.EnterKey or GameProc.InputType.AnyKey or
-                    GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue ||
-                 (InputType is GameProc.InputType.IntButton or GameProc.InputType.StrButton) && choices.Count > 0) &&
-                choices.All(c => !string.IsNullOrWhiteSpace(c.Label)),
+            // Retain the serialized trial flag. Plain ERB gets a live-only witness.
+            TrialScrollInput = mounted && presentable,
+            ScrollTargets = presentable,
             AtScriptedTitle = identity.RequestId >= 0 && (GameProc.ErbLoader.BinarySelected
                 ? GlobalStatic.Process?.NextKojo?.AtTitleInput == true
                 : process?.SystemState == GameProc.SystemStateCode.Normal && wait == "SYSTEM_TITLE"),
@@ -620,7 +620,7 @@ internal sealed partial class EmueraConsole
             WaitCallPath = identity.RequestId >= 0 && NativeCallTrace.Enabled ? process?.CaptureNextWaitCallPath() : null,
             // NeedValue also includes button-only and pointer requests. Neither
             // is permission to feed an arbitrary value to this instruction.
-            ValueEntry = mounted && identity.RequestId >= 0 && !graphicalInput &&
+            ValueEntry = identity.RequestId >= 0 && !graphicalInput &&
                 (buttons is not null || !visualTarget && !pointer) && inputReq is {
                     InputType: GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue } entry
                 ? new(entry.OneInput, entry.HasDefValue, emuera == null || emuera.InputMacroEnabled, entry.IsSystemInput) : null,

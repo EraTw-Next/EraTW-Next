@@ -34,6 +34,18 @@ public partial class NextWorkbench
         _modernSlots.Play.Resized += FitScroll;
     }
 
+    private void MountTimedNotice()
+    {
+        _modernSlots.Hud.AddChild(_timedInputNotice);
+        _timedInputNotice.SetAnchorsAndOffsetsPreset(LayoutPreset.CenterTop);
+        _timedInputNotice.GrowHorizontal = GrowDirection.Both;
+        _timedInputNotice.HorizontalAlignment = HorizontalAlignment.Center;
+        _timedInputNotice.OffsetTop = 52;
+        _timedInputNotice.AddThemeFontSizeOverride("font_size", 16);
+        _timedInputNotice.AddThemeColorOverride("font_color", new Color("fff0ce"));
+        _timedInputNotice.AddThemeStyleboxOverride("normal", UiButtons.Box("351818f6", "dcab74", 14, 4, 2));
+    }
+
     private void FitScroll()
     {
         if (_scroll is not { } view) return;

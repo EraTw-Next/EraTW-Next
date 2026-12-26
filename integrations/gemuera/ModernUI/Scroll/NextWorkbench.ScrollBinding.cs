@@ -640,7 +640,12 @@ public partial class NextWorkbench
         // Only the atlas may resolve a verified duplicate map marker and its text shortcut.
         if (frame.FunctionName is "COM400" or "COM604" or "OTHERREGIONS" or "SKIP_MOVE" &&
             frame.Choices.Count(c => c.Value == value) != 1) return false;
-        if (frame.Region is not { } region) return frame.Choices.Count(c => c.Value == value) == 1;
+        if (frame.Region is not { } region) return frame.Choices.Count(c => c.Value == value) switch
+        {
+            1 => true,
+            0 => NextBridge.SurfaceFor(frame)?.ValueEntry != null && !AtlasMenu(frame),
+            _ => false
+        };
         if (frame is { FunctionName: "COM400", InputType: "StrValue" } && region.MapMode == "LOCAL" &&
             long.TryParse(value, out var room) && room > 0 && region.Tiles.Any(t => t.Area == region.Current?.Area &&
                 t.Room == room && RoomDenied(region,t))) return false;

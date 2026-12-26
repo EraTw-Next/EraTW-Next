@@ -9,6 +9,7 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
+        private LoadingLandscape _landscape = null!;
         private NextWorkbench _owner = null!;
         private NativeFrame _frame = null!;
         private Panel _settings = null!;
@@ -47,6 +48,7 @@ public partial class NextWorkbench
             _bold = new FontVariation { BaseFont = _song, VariationEmbolden = .6f };
             LoadScrollPreferences();
             _betaScene = At(this, new Control { Name = "BetaScene", MouseFilter = MouseFilterEnum.Ignore }, 0, 0, 1920, 1080);
+            _betaScene.AddChild(_landscape = new LoadingLandscape { Name = "UnmappedLandscape" });
             _sky = MediaLayer(-8, -8, 1936, 1096, true);
             BuildCast();
             BuildEffects();
@@ -83,6 +85,10 @@ public partial class NextWorkbench
 
         internal void BindMedia(Texture2D? backdrop, Texture2D? target)
         {
+            bool letterbox = backdrop != null && backdrop.GetWidth() < backdrop.GetHeight();
+            _landscape.Visible = backdrop == null || letterbox;
+            _sky.StretchMode = letterbox ? TextureRect.StretchModeEnum.KeepAspectCentered :
+                TextureRect.StretchModeEnum.KeepAspectCovered;
             _sky.Texture = backdrop;
             var previous = Lead.Texture;
             if (previous == target) return;

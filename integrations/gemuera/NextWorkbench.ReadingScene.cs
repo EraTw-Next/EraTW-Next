@@ -81,9 +81,7 @@ public partial class NextWorkbench
         {
             Name = "TimedInputNotice", Text = "限时输入", Visible = false, MouseFilter = MouseFilterEnum.Ignore
         };
-        _timedInputNotice.AddThemeFontSizeOverride("font_size", 14);
-        _frameTextLabels.Add(_timedInputNotice);
-        toolbar.AddChild(_timedInputNotice);
+        MountTimedNotice();
         _openSettings = new Button { Name = "SettingsOpen", Text = "设置", TooltipText = "声音与显示 · F2" };
         _openSettings.Pressed += ToggleSettings;
         toolbar.AddChild(_openSettings);
@@ -552,7 +550,8 @@ public partial class NextWorkbench
         // Use only the in-process flag from the matching currently presented
         // request. TimeoutMs is the configured duration, not a clock.
         var live = NextBridge.Latest;
-        bool visible = !_transitioning && !_closing &&
+        bool visible = !_transitioning && !_closing && !_privacy && !PresentationOwnsInput &&
+            !Exploring && !ReadingHistory && _scroll is { Visible: true } &&
             _presentationFailure is null &&
             live is { Ended: false, RequestId: >= 0, AuthorShowsTimer: true } &&
             live.InputType is not ("Void" or "PrimitiveMouseKey") &&

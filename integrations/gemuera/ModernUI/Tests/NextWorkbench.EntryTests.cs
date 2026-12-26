@@ -25,6 +25,11 @@ public partial class NextWorkbench
                 _nativeMain.GetChildren().All(child => child is not Control) && _shown!.SameInput(frame),
                 "Missing modern stage or changed first wait.");
             AssertNative(_nativeMain.GetNodeOrNull<ModernGameAudio>("GameAudio") != null, "Audio transport absent.");
+            var current = EraTW.Next.GEmuera.NextBridge.Latest;
+            AssertNative(current is { ScrollTargets: true, ValueEntry: not null } &&
+                _shown!.TrialScrollInput && _shown.Choices.SequenceEqual(current.Choices) &&
+                !System.Text.Json.JsonSerializer.Serialize(current).Contains("ScrollTargets", StringComparison.Ordinal),
+                "The live ERB input witness is missing or leaked into the serialized contract.");
             GD.Print($"ERATW_MODERN_ENTRY:PASS root={SceneFilePath} stage={_scroll.Name} vm={frame.InputType} clip={_boot.OriginalPlaying}");
             await CloseAsync(0);
         }
