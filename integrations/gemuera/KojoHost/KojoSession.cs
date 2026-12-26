@@ -114,7 +114,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             int size = (int)args[1].Scalar;
             if (id <= 2 && (grant.Mode != 3 || id != kind)) return denied;
             if ((size > 1000) != (grant.Limit == 2048)) return denied;
-            if (size > 1000 && (size > 2048 || id <= 2 || session.parents != 0 || session.nativeParent != null ||
+            if (size > 1000 && ((id, size) is not ((10, 1200) or (19, 1500)) || kind != 1 || grant.Mode != 2 ||
+                session.parents != 0 || session.nativeParent != null ||
                 session.execution.HasDispatch || session.activeRoute is not { } root || session.routes.Package is not { } mounted ||
                 !mounted.SystemGraph(session.program, root) || !mounted.WideEntry(session.execution.FrameOwner(capability).Entry)))
                 return denied;

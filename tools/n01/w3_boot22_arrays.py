@@ -2,7 +2,7 @@
 from dataclasses import replace
 
 from .compiler import Op, Private, PrivateText
-from .kojo_core import _AxisTest
+from .kojo_core import WIDE_LAYOUTS, _AxisTest
 from .symbols import canonical_key
 from .terms import (Builtin, Choice, CopyArray, Counted, Expr, Index, Literal, SharedTextSlot,
                     Slot, SplitText, Fill, arguments, expression, is_text, stable_index)
@@ -192,7 +192,8 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         if key not in hosted or key not in declarations or head.indices != (0,) or delta != -1 or is_text(start):
             return False
         bank, number, shape = hosted[key]
-        if len(shape) != 1 or not 1 <= shape[0] <= 2048 or fill != (Literal('') if bank.endswith('.s') else 0):
+        if (len(shape) != 1 or not 1 <= shape[0] <= 2048 or fill != (Literal('') if bank.endswith('.s') else 0)
+                or shape[0] > 1000 and (bank != 'frame.d.i' or WIDE_LAYOUTS.get((number, shape[0])) != shape)):
             return False
         # SHIFT faults even for strings at start == length; REMOVE allows that case, so check first.
         checked = _private_selector(Expr('&', (rewrite(start), 0xffffffff)), shape[0])

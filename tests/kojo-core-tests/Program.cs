@@ -115,6 +115,12 @@ internal static class Program
 
     private static void Verification()
     {
+        var wide = new Binding(1, 1, 1, 2, 1, 2, Limit: 2048);
+        var read = new Signature(1, [1, 1, 1], 1);
+        Assert(CompatDispatch.Authorize(wide, "wide.d.i.get", read) &&
+            !CompatDispatch.Authorize(wide with { Mode = 3 }, "wide.s.i.get", read) &&
+            !CompatDispatch.Authorize(wide, "wide.d.s.get", read with { Result = 2 }) &&
+            !CompatDispatch.Authorize(wide with { Limit = 2049 }, "wide.d.i.get", read), "wide layout scope");
         var pure = new Entry(3, 1, []);
         var bad = new Dictionary<NodeRef, Node>
         {

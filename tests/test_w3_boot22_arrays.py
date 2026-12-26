@@ -101,6 +101,11 @@ def test_matrix_varset_and_shift_obey_shape_and_original_boundary():
     _, caps = compile_ops(ops)
     assert 'frame.d.s.remove' in caps and 'SPLIT_ITEM' in caps
     assert not lower_op(sh, sym, {'ARG_FILTER_TARGET':()}, {'ARG_FILTER_TARGET':('frame.d.s',3,(1001,))})[0]
+    numeric = sh._replace(value=(Slot('V', (0,)), -1, 0, Slot('LOCAL', (0,))))
+    assert lower_op(numeric, sym, {'V':()}, {'V':('frame.d.i', 10, (1200,))})[0]
+    for bank, number, size in [('frame.s.i', 10, 1200), ('frame.d.i', 19, 1500),
+                               ('frame.d.i', 3, 1200), ('frame.d.i', 10, 2049)]:
+        assert not lower_op(numeric, sym, {'V':()}, {'V':(bank, number, (size,))})[0]
     shared = syms('SORT_TARGET','FILTER_TARGET','COLUMN_NAME', private={'ARG_COLG':1,'L_RS':1}, private_text={'L_RS':'L_RS'})
     live = syntax('ARRAYSHIFT','FILTER_TARGET,-1,"",FINDELEMENT(SORT_TARGET,COLUMN_NAME:ARG_COLG:TOINT(L_RS))',shared,AT)
     query = const_operand(live.value[3], {}, lambda x: x, None, lambda w: w[4:] in shared.shared)

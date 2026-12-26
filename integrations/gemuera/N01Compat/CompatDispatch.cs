@@ -1729,7 +1729,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             var parts = name.Split('.');
             if (parts.Length != 4 || parts[1] is not ("s" or "d") || parts[2] is not ("s" or "i") ||
                 b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 ||
-                (wide ? b.Limit != 2048 || b.Permission != 2 || parts[3] is "lend" or "bind" or "preinc" or "predec" or "postinc" or "postdec"
+                (wide ? parts[1] != "d" || parts[2] != "i" || b.Limit != 2048 || b.Permission != 2 ||
+                        parts[3] is "lend" or "bind" or "preinc" or "predec" or "postinc" or "postdec"
                       : b.Limit is not (512 or 1000))) return false;
             bool read = wide || b.Permission == 1;
             int kind = parts[2] == "s" ? 2 : 1;

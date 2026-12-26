@@ -17,7 +17,7 @@ from .timed_input import WAIT_SETTINGS, wait_marker
 from .compiler import (BitWrite, Span, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
                        K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
 from .kojo_relink import SENDER, SENDER_SHA
-from .kojo_core import WIDE_SERVICES
+from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _FindSnapshot, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
@@ -1121,6 +1121,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                               and any(type(i) is not int for i in op.value.dest.indices))
         for number, (key, (d, shape, text)) in enumerate(declarations.items(), 3):
             if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,) or key in needs_bank or key in loans):
+                size = shape[0] * (shape[1] if len(shape) == 2 else 1)
+                if size > 1000 and (not d.dynamic or text or key in loans or WIDE_LAYOUTS.get((number, size)) != shape):
+                    raise ValueError(f'CAPABILITY_DENIED: unregistered wide frame layout {key}')
                 hosted[key] = ('frame.' + ('d.' if d.dynamic else 's.') + ('s' if text else 'i'), number, shape)
     dummy = 'CARD_TRIGGER_DUMMY'
     card_loan = dummy in loans and dummy not in declarations

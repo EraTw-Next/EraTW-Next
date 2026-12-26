@@ -477,6 +477,9 @@ class _Body:
         if (self.pure or b is None or (b.parameters, b.result, b.mode, b.permission) != spec.get(wire)
                 or (b.scope, b.owner) != (1, 0) or b.limit not in ((2048,) if large else (512, 1000)) or b.result != result
                 or len(args) < 2 or any(type(a) is not CoreExpr or a.tag != 1 for a in args[:2])
+                or large and (args[0].value, args[1].value) not in WIDE_LAYOUTS
+                or large and wire.endswith('.offset') and (len(args) != 5 or args[0].value != 19
+                                                         or args[2].tag != 1 or args[2].value != 15)
                 or not 1 <= args[0].value <= 512 or not 1 <= args[1].value <= min(
                     b.limit, self.frame_limit if args[0].value > 2 else 1000)
                 or tuple(a.type for a in args) != b.parameters):
@@ -1153,10 +1156,13 @@ def _native_reachable(nodes, block, ops, labels, ref):
     return kept
 
 
-# Host atomic effects use bit 2 even for a result. No wide REF or core bank.
+# Only two dynamic integer banks have a verified declaration. The linker and
+# both loaders independently check the original owner, source and caller chain.
+WIDE_LAYOUTS = {(19, 1500): (100, 15), (10, 1200): (1200,)}
 WIDE_SERVICES = {'wide.' + n[6:]: (args, result, mode, 2)
                  for n, (args, result, mode, _) in FRAME_SERVICES.items()
-                 if not n.endswith(('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec'))}
+                 if n.startswith('frame.d.i.') and not n.endswith(
+                     ('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec'))}
 
 
 def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False):
