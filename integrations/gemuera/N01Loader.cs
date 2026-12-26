@@ -133,6 +133,8 @@ namespace MinorShift.Emuera.GameProc
             private bool creating;
             private sealed record Mob(int Actor, long No, CharacterData Character, CharacterData Master, byte[] Data);
             private Mob mob;
+            private sealed record Rebuild(object Activation, int Actor, CharacterData Before, CharacterData Master);
+            private Rebuild rebuild;
             private bool pendingDrop, restoringCsv;
 
             private static bool PlainMob(int index) => Field("CA_ENTITY_UID", index, 0) == 0 &&
@@ -147,9 +149,49 @@ namespace MinorShift.Emuera.GameProc
                 return actor;
             }
 
+            // DELCHARA would dispose the previous occupant. Stage the exact tail
+            // instead and run E's ADDCHARA only in the same generator activation.
+            private void RebuildMob(bool add, object activation, long argument)
+            {
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                int actor = CurrentMob();
+                if (argument != actor || actor != list.Count - 1 || list[actor].NO != actor ||
+                    Field("CA_ENABLED", 0) != 0 || tail != null || restoringCsv || pendingDrop ||
+                    vm.ExistCsv(actor, false) != 1 || mob != null && RequireMob(false).Actor != actor)
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                var master = list[(int)vm.MASTER];
+                if (!add)
+                {
+                    if (rebuild != null) throw new Core.CoreException("CAPABILITY_DENIED");
+                    rebuild = new(activation, actor, list[actor], master);
+                    return;
+                }
+                if (rebuild is not { } old || !ReferenceEquals(old.Activation, activation) || old.Actor != actor ||
+                    !ReferenceEquals(old.Before, list[actor]) || !ReferenceEquals(old.Master, master))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                rebuild = null;
+                list.RemoveAt(actor);
+                try
+                {
+                    vm.AddCharacter(actor);
+                    if (list.Count != actor + 1 || list[actor].NO != old.Before.NO || CurrentMob() != actor ||
+                        !ReferenceEquals(list[(int)vm.MASTER], master)) throw new Core.CoreException("HOST_FAULT");
+                    // Keep the previous SAVECHARA bytes; only the live identity changes.
+                    if (mob != null) mob = mob with { Character = list[actor] };
+                }
+                catch
+                {
+                    if (list.Count == actor + 1) vm.DelCharacter(actor);
+                    list.Add(old.Before);
+                    throw;
+                }
+                old.Before.Dispose();
+            }
+
             public void SnapshotMob()
             {
-                if (tail != null || pendingDrop || restoringCsv) throw new Core.CoreException("CAPABILITY_DENIED");
+                if (tail != null || pendingDrop || restoringCsv || rebuild != null) throw new Core.CoreException("CAPABILITY_DENIED");
                 mob = null;
                 int actor = CurrentMob();
                 var vm = GlobalStatic.VEvaluator;
@@ -227,13 +269,20 @@ namespace MinorShift.Emuera.GameProc
                 vm.RESULT = 1;
             }
 
+            public void ConsumeLoad(Host.KojoSession session)
+            {
+                if (tail != null || pendingDrop || restoringCsv || !ReferenceEquals(GlobalStatic.Process, process))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                process.NextConsumeLoad(session);
+            }
+
             public void RequireRoot(Host.KojoSession session, Host.PackageSession mounted, Host.PackageKey root, bool dispatch)
             {
                 if (!installed || !ReferenceEquals(mounted, package) || reader?.Identity != mounted.Identity ||
                     !Host.NativeN01CheckpointIdentity.Loaded() || GlobalStatic.Process is not { } live ||
                     !ReferenceEquals(live, process) || !live.NextSystemRoot(session, this, root))
                     throw new Core.CoreException("CAPABILITY_DENIED");
-                if (dispatch && (tail != null || restoringCsv || pendingDrop || !live.NextDispatchAllowed))
+                if (dispatch && (tail != null || restoringCsv || pendingDrop || rebuild != null || !live.NextDispatchAllowed))
                     throw new Core.CoreException("CAPABILITY_DENIED");
                 if (tail != null)
                 {
@@ -297,6 +346,11 @@ namespace MinorShift.Emuera.GameProc
                     mob = null;
                     process.NextEndSystemSave(state == 2);
                 }
+                if (rebuild != null)
+                {
+                    rebuild = null; // No list mutation until the matching ADDCHARA.
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                }
                 if (pendingDrop)
                 {
                     if (state == 1 && waitId == Host.RestoreSite.MobWait) return;
@@ -341,13 +395,25 @@ namespace MinorShift.Emuera.GameProc
                 var evaluator = GlobalStatic.VEvaluator;
                 var data = evaluator.VariableData;
                 var list = data.CharacterList;
-                if (pendingDrop) throw new Core.CoreException("CAPABILITY_DENIED");
+                if (pendingDrop || rebuild != null && name != "system.add-character")
+                    throw new Core.CoreException("CAPABILITY_DENIED");
                 if (name is "system.chkdata" or "system.check-save" or "system.save-live" or "system.save-mark" or "system.save-global")
                 {
                     if (tail != null || restoringCsv) throw new Core.CoreException("CAPABILITY_DENIED");
                     return process.NextSystemSave(name, activation, source, args);
                 }
                 var origin = source == default ? default : package.ExecutedSource(source);
+                if (rebuild != null || origin.Path == Host.RestoreSite.GeneratorPath &&
+                    name is ("system.delete-character" or "system.add-character"))
+                {
+                    bool add = name == "system.add-character";
+                    if (origin.Path != Host.RestoreSite.GeneratorPath || origin.Digest != Host.RestoreSite.GeneratorHash ||
+                        origin.Occurrence != 1 || origin.First != origin.Last ||
+                        (origin.First, origin.Start, origin.Stop) != (add ? (16u, 354UL, 367UL) : (15u, 339UL, 352UL)))
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    RebuildMob(add, activation, args[0].Scalar);
+                    return default;
+                }
                 if (name == "system.delete-character" && origin == (Host.PhaseSite.Snapshot.Path,
                     Host.PhaseSite.Snapshot.Digest, 121u, 121u, 1u, 3210UL, 3236UL))
                 {
@@ -441,6 +507,21 @@ namespace MinorShift.Emuera.GameProc
                     FinishTail(false);
                 else throw new Core.CoreException("CAPABILITY_DENIED");
                 return default;
+            }
+        }
+
+        private sealed class BinaryKeyTriggered : Core.IAtomicHost
+        {
+            public Core.ServiceResult Invoke(uint id, ReadOnlySpan<Core.Value> args, ulong invocation)
+            {
+                if (args is not [{ Kind: 1 }] || !Host.NextBridge.IsOwnerThread ||
+                    !GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue("GETKEYTRIGGERED", out var method))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                // E consumes the key latch. This statement writes RESULT once;
+                // it is neither a foldable query nor an integer-valued service.
+                GlobalStatic.VEvaluator.RESULT = method.GetIntValue(GlobalStatic.EMediator, [new SingleTerm(args[0].Scalar)]);
+                return new(0, default, "OK");
             }
         }
 
@@ -612,6 +693,12 @@ namespace MinorShift.Emuera.GameProc
                 {
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
+                    if (name is "V" or "write.V")
+                    {
+                        var vector = GlobalStatic.IdentifierDictionary.GetVariableToken("V", null, false);
+                        if (!BinaryCell(vector, "V", false, 1) || vector.GetLength(0) != 200)
+                            throw new Host.PackageException("PACK_CAPABILITY", "V extent");
+                    }
                     if (name.StartsWith("system.", StringComparison.Ordinal)) continue; // Scheduler only.
                     if (name.StartsWith("host.ifrand.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryIfRand(int.Parse(name[12..], System.Globalization.CultureInfo.InvariantCulture))));
@@ -633,6 +720,7 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryTranslation(name)));
                     else if (grant.Mode == 4 && name is ("host.menu.pop" or "host.menu.sequence"))
                         reads.Add(new(grant, new BinaryMenu(name)));
+                    else if (grant.Mode == 4 && name == "host.key_triggered") reads.Add(new(grant, new BinaryKeyTriggered()));
                     else if (grant.Mode == 4 && name == "host.clear_memory") reads.Add(new(grant, new BinaryClearMemory()));
                     else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
                         reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));

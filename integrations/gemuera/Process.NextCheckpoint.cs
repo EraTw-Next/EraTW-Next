@@ -180,11 +180,7 @@ internal sealed partial class Process
                     Checking: false, Confirmation: null, Writer: null, Slot: >= 0 and <= 1000 } load ||
                 !OnSavePage(load.Page, load.Slot) || !NextLoadRoot() || vEvaluator.RESULT != 0)
                 throw new Core.CoreException("CAPABILITY_DENIED");
-            NextEndSystemSave();
-            NextRecheckLoad(load.Slot, load.Note);
-            var terminal = owner.RestoreAtWait();
-            NextLoadWorld(owner, load.Slot);
-            return terminal;
+            return NextTransferLoad(owner, load.Slot, load.Note);
         }
         if (step.State == 1 && owner.Waiting?.WaitId == PhaseSite.Wait)
         {
@@ -626,6 +622,67 @@ internal sealed partial class Process
         NextTitleRequest(InputType.IntValue, true);
     }
 
+    // Only the actual yes branch can arm a load. The D1 endpoint has no
+    // operand; it must consume this receipt synchronously on its owning VM.
+    private sealed record LoadReceipt(KojoSession Owner, Core.WaitKey Key, int Slot, string? Note,
+        TitleLoad? Menu, long? Request);
+    private LoadReceipt? pendingLoad;
+
+    private Core.Step NextTransferLoad(KojoSession owner, int slot, string? note, TitleLoad? menu = null, long? request = null)
+    {
+        if (pendingLoad != null || owner.Waiting is not { } wait || !NextBridge.IsOwnerThread)
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        pendingLoad = new(owner, wait.Key, slot, note, menu, request);
+        Core.Step terminal;
+        try
+        {
+            terminal = owner.RestoreAtWait();
+            if (pendingLoad != null || terminal.State != 2 || owner.Depth != 0)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+        }
+        finally
+        {
+            pendingLoad = null;
+            if (menu != null && request is long id)
+            {
+                // Failed admission must not leave a reusable yes or a leased request.
+                menu.Confirm = null;
+                nextTitleLoad = null;
+                if (owner.NativeWaitRequestId == id) owner.FinishNativeWait(id);
+                console.SetRedraw(menu.Redraw);
+            }
+        }
+        NextLoadWorld(owner, slot);
+        return terminal;
+    }
+
+    internal void NextConsumeLoad(KojoSession owner)
+    {
+        if (pendingLoad is not { } receipt || !ReferenceEquals(owner, receipt.Owner) ||
+            !ReferenceEquals(NextKojo, owner) || owner.Waiting?.Key != receipt.Key ||
+            owner.NativeWaitRequestId != receipt.Request || !NextBridge.IsOwnerThread || vEvaluator.RESULT != 0)
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        pendingLoad = null;
+        if (receipt.Menu is { } menu)
+        {
+            if (receipt.Request is not long request || !console.NextAccepts(request) || !NextSaveOwner(menu) ||
+                menu.Mode != 1002 || menu.Notice || menu.FirstYes != null || menu.Confirm != receipt.Slot ||
+                !menu.OnPage(receipt.Slot) || menu.CheckedState != Sub.EraDataState.OK || menu.CheckedNote != receipt.Note ||
+                menu.Site.Route.EventKey is not (TitleLoadSite.Name or TitleLoadSite.Manage))
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            menu.Confirm = null;
+            nextTitleLoad = null;
+        }
+        else
+        {
+            if (receipt.Request != null || !NextLoadRoot() || systemSave is not { Loading: true, Confirmed: true } load ||
+                load.Slot != receipt.Slot || load.Note != receipt.Note)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            NextEndSystemSave();
+        }
+        NextRecheckLoad(receipt.Slot, receipt.Note);
+    }
+
     private void NextRecheckLoad(int slot, string? note)
     {
         if (slot is < 0 or > 1000 || !NextBridge.IsOwnerThread || !NativeN01CheckpointIdentity.Loaded())
@@ -746,15 +803,13 @@ internal sealed partial class Process
                 return;
             }
             if (menu.FirstYes != null) throw new Core.CoreException("CAPABILITY_DENIED");
-            menu.Confirm = null;
-            menu.Notice = true;
             if (!cancel && choice == 0 && menu.CheckedState == Sub.EraDataState.OK)
             {
-                NextRecheckLoad(slot, menu.CheckedNote);
-                owner.RetireTitle(request, menu.Site);
-                NextLoadWorld(owner, slot);
+                NextTransferLoad(owner, slot, menu.CheckedNote, menu, request);
                 return;
             }
+            menu.Confirm = null;
+            menu.Notice = true;
             console.PrintSingleLine("未读取存档");
             NextTitleRequest(InputType.EnterKey);
         }

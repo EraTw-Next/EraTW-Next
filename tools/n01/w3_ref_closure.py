@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from math import prod
 
 from .batch import _candidates, _template, _try_steps
-from .binary_pack import _frame_unit, dispatch_name
+from .binary_pack import _form_values, _frame_unit, dispatch_name
 from .dispatch import may_name
 from .gates import _fold
 from .compiler import (EVENTS, SYSTEM, SYSTEM_NUMBER, BareTextPair, Private, PrivateMatrix,
@@ -20,6 +20,49 @@ class _Loan:
     bank: str
     text: bool
     dimensions: tuple   # () is a reborrow, not a zero-length array
+    shared: str = ''     # exact ERH wire captured by a static specialization
+
+
+def _shared_loan(src, caller, dest, target, args, pos):
+    from .binary_pack import _ERH, _GAME_STATE, _WRITABLE
+    # Only direct, non-forwarding integer references whose entire target body
+    # uses ordinary indexed cells. The actual must still carry lexical evidence.
+    actual = args[pos]
+    if (not src or not dest or caller.method or type(target.params[pos].dest) is not Slot
+            or type(actual) is not BorrowedIntVector and not (type(actual) is Slot and actual.indices == (0,)
+                and (pos == 0 and isinstance(args, BareFirst) or pos in getattr(args, 'bare', ())))):
+        return None
+    wire = 'erh.' + actual.bank
+    field = _ERH.get(wire)
+    if (not field or wire not in _WRITABLE or field.kind != 'int' or field.global_save or field.chara
+            or field.second is not None or field.third is not None or field.const_values is not None
+            or any(key(d.name) == key(actual.bank) for d in caller.private)):
+        return None
+    signature = (target.source_name, target.header.line, bool(target.method), len(target.params), pos,
+                 key(target.params[pos].dest.bank))
+    if signature in (('IFOn', 40, False, 2, 0, 'VALUE'), ('ValSetF', 54, True, 2, 0, 'VALUE')):
+        if (not field.save or field.size != 1 or not caller.name.startswith('getinfo_dlc_')
+                or (src.path, src.digest) != ('ERB/DLC/GETINFODLC.ERB',
+                    '1cacb3b8aa6c2452dacd322de45f39119f7ede7e0a73c40e50a8b589a8a93223')
+                or (dest.path, dest.digest) != ('ERB/DLC/DLCCHIOSEMENU.ERB',
+                    '4c1a447d97635ac1d7a2dbceee210fffcf28325bf576a968d16488b861e6d639')):
+            return None
+    elif signature == ('SET_DATES', 432, False, 4, 1, 'C_IDS'):
+        if (actual.bank != 'Datees' or not field.save or field.size != 300
+                or (dest.path, dest.digest) != ('ERB/fromEN/Addition/Group Dates/MOREDATES_HELPERS.ERB',
+                    '4d344906453c379dfe042f89d4147f6552cc21d41767dd7c9a4d667753cd1ba7')):
+            return None
+    elif signature == ('ADD_GAME_LIST_NAMES', 364, True, 1, 0, 'MEMBERS'):
+        if (actual.bank not in ('ADD_GAME_WINNERS', 'ADD_GAME_LOSERS') or field.save or field.size != 10
+                or (src.path, src.digest) != ('ERB/fromEN/Custom_Commands/Add_CUSTOM_COM0 Game List.ERB',
+                    '066e9e1a00fa14c3dd83c8ee0bbe923c327181e7fa56b6cd6146dc33f6ea6a8e')
+                or (dest.path, dest.digest) != ('ERB/fromEN/Custom_Commands/Add_CUSTOM_COM0 Play Game.ERB',
+                    'c094952a996ea88375c9328b94439aa118ad8292aa9416ac0b45f730774a7039')):
+            return None
+    else:
+        return None
+    return _Loan(actual.bank, False, (field.size,), actual.bank if actual.bank in _GAME_STATE else wire)
+
 
 class _Proof:
     def __init__(self, units):
@@ -30,14 +73,17 @@ class _Proof:
         # Several nested methods can share a source span. Keep the exact
         # expression identity until relocation, never select by span alone.
         self.method_names, self.method_targets = defaultdict(dict), {}
+        self.shared = {}  # Logical entry -> (formal position, ERH wire), never a frame copy.
     def get(self, block): return self.shapes.get(block)
     def frame_for(self, site, *, defaults, symbols=None, closed=None, checked_erh=None):
         _, u, cause = self.units[site[2]-1]
         if cause or u.issues: raise ValueError('SPEC_CONFLICT: rejected REF implementation')
         if closed is None:
             closed = self.closed(self.destinations[site], u, {x.name for _, x, _ in self.units}, True)
+        dest = self.destinations[site]
         frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site],
-                            checked_erh=checked_erh, method_names=self.method_names.get(self.destinations[site]))
+                            checked_erh=checked_erh, method_names=self.method_names.get(dest),
+                            shared_ref=self.shared.get(dest))
         if self.destinations[site] in self.origins:
             # Static banks are keyed by entry, not by declaration. Only clone
             # cells whose previous activation cannot affect this call.
@@ -67,9 +113,8 @@ class _Proof:
                 op = op._replace(routes=envelope)
             if (arms := self.arms.get((origin, op.at))) and op.routes:
                 # Preserve the linker's closed key set, order, CATCH and conversion failures.
-                routes = tuple((n, tuple('pass' if s == 'borrow' and i in arms.get(n, ()) else s
-                                         for i, s in enumerate(row or ('borrow',)*len(op.value.args)))
-                                if row is not None else None) for n, row in op.routes)
+                routes = tuple((n, tuple('pass' if s == 'borrow' else s for s in arms[n])
+                                if n in arms and row is not None else row) for n, row in op.routes)
                 args = tuple(SharedTextSlot(a.bank, (0,)) if type(a) is BorrowedTextVector else
                              Slot(a.bank, (0,)) if type(a) is BorrowedIntVector else a for a in op.value.args)
                 op = op._replace(routes=routes, value=op.value._replace(args=args))
@@ -89,16 +134,22 @@ class _Proof:
             if not self.allows(block, op, child): raise ValueError(f'SPEC_CONFLICT: unproved frame actual at {op.at.line}')
             call = op.value
             name, raw, arguments = self.edges[block, op.at, child]
-            if self.arms.get((self.origins.get(block, block), op.at)):
+            if steps := self.arms.get((self.origins.get(block, block), op.at), {}).get(name):
                 raw = tuple(SharedTextSlot(a.bank, (0,)) if type(a) is BorrowedTextVector else
                             Slot(a.bank, (0,)) if type(a) is BorrowedIntVector else a for a in raw)
+                raw = _form_values(raw, steps)
+                arguments = tuple(arguments[i] if steps[i] == 'borrow' else v for i, v in enumerate(raw))
             elif (type(call.args) is not type(raw) or getattr(call.args, 'bare', ()) != getattr(raw, 'bare', ())
                   or getattr(call.args, 'indexed', ()) != getattr(raw, 'indexed', ())):
                 raise ValueError('SPEC_CONFLICT: changed frame source')
             if call.name.casefold() != name.casefold() or call.args != raw:
                 raise ValueError('SPEC_CONFLICT: changed frame call')
-            result.append(op._replace(value=Call(call.name, tuple(a if isinstance(a, (BorrowedIntVector, BorrowedTextVector))
-                                                       else v for a, v in zip(arguments, call.args)))))
+            if capture := self.shared.get(self.destinations[block, op.at, child]):
+                pos, _ = capture
+                result.append(op._replace(value=Call(call.name, call.args[:pos] + call.args[pos+1:])))
+            else:
+                result.append(op._replace(value=Call(call.name, tuple(a if isinstance(a, (BorrowedIntVector, BorrowedTextVector))
+                                                           else v for a, v in zip(arguments, call.args)))))
         return replace(unit, ops=tuple(result))
 
 def _formals(u):
@@ -245,8 +296,10 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                     continue
                 proof.targets[i, op.at, name] = child
             formals, args = params[child], call.args
-            if (len(args) > len(target.params) or any(p.default is None for p in target.params[len(args):])
-                    or any(pos >= len(args) for pos in formals)):
+            optional = steps is not None and op.kind in ('try-form-args', 'try-catch-form-args', 'try-catch-jump-form-args')
+            if (not optional and len(args) > len(target.params)
+                    or any(pos >= len(args) or args[pos] is None for pos in formals)
+                    or any(p.default is None for p in target.params[len(args):])):
                 continue
             if steps is None and any(pos not in formals and arg is not None and (
                     isinstance(arg, (BorrowedIntVector, BorrowedTextVector)) or is_text(arg) != is_text(param.dest))
@@ -254,6 +307,13 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 continue
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}
+            if (local and scopes[i] == _PUBLIC and books[i] is None and len(formals) == 1
+                    and counts[name] == counts[u.name] == 1 and not units[i-1][2] and not u.issues
+                    and not units[child-1][2] and not target.issues and steps is None
+                    and (method or op.kind == 'call') and i not in events and op in u.ops):
+                pos, ref = next(iter(formals.items()))
+                if not loans[pos] and not ref.text and ref.rank == 1:
+                    loans[pos] = _shared_loan(units[i-1][0], u, units[child-1][0], target, args, pos)
             if name in ('card_trigger', 'card_effect_blank', 'card_effect_trade_winds', 'card_effect_centipede'):
                 # batch.bind authenticates these calls. A blocked DANMAKU_BATTLE
                 # may instead retain its original bare actual in prefix_calls.
@@ -277,14 +337,31 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 elif (src != dest or u.name != 'card_trigger' or op.at.line != 77
                       or loans[1] != _Loan('L_OUT', False, (1,))):
                     continue
-            if steps == ():
-                if len(args) != len(target.params) or any((is_text(v) or type(v) is BorrowedTextVector) != is_text(p.dest) for v, p in zip(args, target.params)):
-                    continue
-                steps = tuple('borrow' if i in formals else 'pass' for i in range(len(args)))
-            if not all(loans.values()) or steps is not None and (
-                    len(steps) < len(args) or any(steps[pos] not in ('borrow', 'pass') for pos in formals)
-                    or any(s in ('drop', 'text') for s in steps[:len(args)])):
+            if not all(loans.values()):
                 continue
+            if steps is not None:
+                # A FORM can mix REF and value positions, including omitted
+                # defaults. Validate every position before lending any bank.
+                converted = []
+                for pos, p in enumerate(target.params):
+                    arg = args[pos] if pos < len(args) else None
+                    if pos in formals:
+                        converted.append('borrow')
+                    elif arg is None:
+                        converted.append('default')
+                    elif (is_text(arg) or type(arg) is BorrowedTextVector) == is_text(p.dest):
+                        converted.append('pass')
+                    elif optional and is_text(p.dest):
+                        converted.append('text')
+                    else:
+                        break
+                if len(converted) != len(target.params):
+                    continue
+                converted.extend(['drop'] * (len(args) - len(target.params)))
+                if steps and (len(steps) != len(converted) or any(
+                        s != converted[j] and not (s == 'pass' and j in formals) for j, s in enumerate(steps))):
+                    continue
+                steps = tuple(converted)
             if method and not (units[i-1][2] or u.issues) and any(
                     type(args[pos]) is not (BorrowedTextVector if ref.text else BorrowedIntVector)
                     for pos, ref in formals.items()):
@@ -324,14 +401,18 @@ def prove_ref_closure(units, defaults, scopes, books, events):
             else:
                 site = caller, span, child
                 group = layouts[child]
-                layout = tuple(sorted(shape.items()))
+                shared = next(((pos, loan.shared) for pos, loan in loans.items() if loan.shared), None)
+                layout = shared, tuple(sorted(shape.items()))
                 if layout not in group:
                     block = child if not group else len(units) + len(proof.origins) + 1
                     if block != child:
                         proof.origins[block] = child
                     group[layout] = block
                     proof.entries[block] = site
-                    queue.append((child, block, shape))
+                    if shared:
+                        proof.shared[block] = shared
+                    else:
+                        queue.append((child, block, shape))
                 proof.destinations[site] = group[layout]
                 proof.variants[site] = shape
                 # Prefixes may anchor layouts and their nested reborrows but
@@ -341,17 +422,17 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                 if isinstance(call, Method):
                     dest = group[layout]
                     name = label = call.name.casefold()
-                    if dest != child:
+                    if dest != child or shared:
                         label = f'{name}\0{dest}'
-                        proof.method_names[caller][id(call)] = label
+                        proof.method_names[caller][id(call)] = label, id(call.args[0]) if shared else None
                     proof.method_targets[caller, label] = name, dest
                     continue
                 proof.edges[site] = call.name, call.args, tuple(args)
                 if steps is not None:
-                    proof.arms[origin, span][call.name] = frozenset(loans)
+                    proof.arms[origin, span][call.name] = steps
     for child, group in layouts.items():
-        if len(group) == 1:
-            proof.shapes[child] = dict(next(iter(group)))
+        if len(group) == 1 and child not in proof.shared:
+            proof.shapes[child] = dict(next(iter(group))[1])
     for site, rows in pending.items():
         if all(n not in wanted or n in proof.arms[site] for n, _ in rows):
             proof.envelopes[site] = tuple((n, sites[(*site, proof.targets[site + (n,)])][2] if n in wanted else r) for n, r in rows)

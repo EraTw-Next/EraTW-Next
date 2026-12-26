@@ -346,10 +346,11 @@ def _erh_layout():
 
 
 _ERH, _ERH_HEADERS = _erh_layout()
-_TABLE_TEXT = frozenset('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME'.split())
+_TABLE_TEXT = frozenset(('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME '
+                         'PALAMNAME MARKNAME EXPNAME EXNAME').split())
 # Only single numeric cells of these engine-owned vectors. Not fills or bulk wires.
-_CELL_LETTERS = frozenset(('A', 'I'))
-_NATIVE_READS = {'A': 1, 'I': 1, 'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
+_CELL_LETTERS = frozenset(('A', 'I', 'V'))
+_NATIVE_READS = {**dict.fromkeys(_CELL_LETTERS, 1), 'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
                  **dict.fromkeys('NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY NEXTCOM'.split(), 1),
                  **dict.fromkeys('DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION'.split(), 2),
                  **{n: 1 + int(v[3]) for n, v in (_GAME_STATE | _GAME_READ_ONLY).items()}}
@@ -381,6 +382,7 @@ _EFFECTS = {**AUDIO_EFFECTS,
             **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
             **dict.fromkeys(_PRINT_EFFECTS, ((2,), 0, 6)),
             'skip-display': ((1,), 0, 4), 'host.pattern': ((2,), 0, 4),
+            'host.key_triggered': ((1,), 0, 4),
             **{f'host.return.{n}': ((1,) * n, 1, 4) for n in range(2, 257)},
             'host.play_sound': ((2,), 0, 4), 'separator-line': ((), 0, 6), 'literal-bar': ((2,), 0, 6),
             'print-rect.i': ((1,), 0, 6), 'print-rect.iiii': ((1, 1, 1, 1), 0, 6),
@@ -607,7 +609,7 @@ def read_requirements(ordered, *, system_requests=None):
                 used.add('sprite-create.si' if len(op.value) == 2 else 'sprite-create.siiiii')
             if op.kind == 'animation-await' and op.value is not None:
                 used.add('animation-await.i')
-            elif op.kind in _EFFECTS:
+            elif op.kind in _EFFECTS and not (unit.author and op.kind == 'host.key_triggered'):
                 used.add(op.kind)
             if op.kind.startswith(_TYPED_NATIVE_PREFIXES) and native_signature(op.kind) is not None:
                 typed.add(op.kind)
@@ -919,7 +921,8 @@ def _ref_layouts(units, defaults, names, scopes, books, events, *, closure=None)
     return closure.shapes
 
 
-def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_erh=None, method_names=None):
+def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_erh=None, method_names=None,
+                shared_ref=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
     if defaults is None and not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
                                                 'split-text', 'remove-array', 'array-shift', 'array-sort') for op in unit.ops):
@@ -927,15 +930,30 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     from .compiler import Op, Private, PrivateMatrix, PrivateRef, PrivateText, RowFill
     from .kojo_core import _FrameBorrow
     from .symbols import canonical_key
-    from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
+    from .terms import (BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
                         Expr, Fill, Index, Method, PostIncrementIndex, RandomIndex, RandomRange, RemoveArray,
                         SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
     declarations, persistent, seen = {}, [], set()
     ref_positions = {}
     loans = set()
+    # A shared specialization closes over the real bank. Its lexical argument
+    # is neither a cell read nor a frame handle and has no runtime payload.
+    captures = {arg for _, arg in (method_names or {}).values() if arg is not None}
+    if shared_ref:
+        position, shared_wire = shared_ref
+        shared_key = canonical_key(unit.params[position].dest.bank)
+        field = _ERH.get('erh.' + shared_wire if shared_wire in _GAME_STATE else shared_wire)
+        refs = [d for d in unit.private if type(d) is PrivateRef]
+        if (not field or not checked_erh or not checked_erh(shared_wire) or defaults is None or unit.author
+                or shared_wire not in _WRITABLE or len(refs) != 1 or canonical_key(refs[0].name) != shared_key
+                or refs[0].text or refs[0].rank != 1 or unit.params[position].default is not None
+                or (ref_shapes or {}).get(shared_key) != (field.size,)):
+            raise ValueError('CAPABILITY_DENIED: unbound shared REF')
+        unit = replace(unit, params=unit.params[:position] + unit.params[position+1:],
+                       private=tuple(d for d in unit.private if type(d) is not PrivateRef))
     if defaults is not None and not unit.author:
         loans = {canonical_key(x.bank) for op in unit.ops for x in _private_terms(op.value)
-                 if isinstance(x, (BorrowedIntVector, BorrowedTextVector))}
+                 if isinstance(x, (BorrowedIntVector, BorrowedTextVector)) and id(x) not in captures}
     photo = unit.name == 'add_custom_message_com101' and any(o.kind == 'host.regex_photo' for o in unit.ops)
     for d in unit.private:
         key = canonical_key(d.name)
@@ -1050,8 +1068,16 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if (defaults is not None and not unit.author and isinstance(v, Slot) and v.bank in ('ARG', 'ARGS')
                 and len(v.indices) == 1 and isinstance(v.indices[0], (str, Index))):
             indexed_args = True
-        if (isinstance(v, BareSlot) and canonical_key(v.bank) in frame_names or
-                isinstance(v, (BorrowedIntVector, BorrowedTextVector)) and canonical_key(v.bank) not in hosted):
+        if isinstance(v, BareSlot) and canonical_key(v.bank) in frame_names:
+            # In mixed signatures the parser marks a bare text REF even in a
+            # comparison or assignment. Only a proved bind owns its cell zero;
+            # calls still require a distinct _FrameBorrow for a REF operand.
+            key = canonical_key(v.bank)
+            if (type(v) is not BareTextSlot or key not in ref_positions or v.indices != (0,)
+                    or hosted[key][0] != 'frame.d.s'):
+                raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
+        if (isinstance(v, (BorrowedIntVector, BorrowedTextVector)) and id(v) not in captures
+                and canonical_key(v.bank) not in hosted):
             raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
         if isinstance(v, Slot) and v.bank in high and v.bank not in hosted:
             if len(v.indices) != 1 or type(v.indices[0]) is not int or v.indices[0] < 0:
@@ -1482,6 +1508,15 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     return Builtin(wire, rewrite((*bulk_axes(head), *bounds, *needle)))
         if isinstance(v, Slot):
             key = canonical_key(v.bank)
+            if shared_ref and key == shared_key:
+                if type(v) is not Slot or len(v.indices) != 1:
+                    raise ValueError('SPEC_CONFLICT: shared REF cell')
+                axis, = v.indices
+                if type(axis) is int and 0 <= axis < ref_shapes[key][0]:
+                    return Slot(shared_wire, (axis,))
+                if (key in ('C_IDS', 'MEMBERS') and (axis == 'LOCAL' or axis == Index(Slot('LOCAL', (0,))))):
+                    return Slot(shared_wire, (Index(rewrite(Slot('LOCAL', (0,)))),))
+                raise ValueError('SPEC_CONFLICT: shared REF axis')
             if (window and type(v) is Slot and v.bank in ('ARG', 'ARGS') and len(v.indices) == 1
                     and isinstance(v.indices[0], (str, Index))):
                 axis, start, stop = window
@@ -1551,7 +1586,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if is_dataclass(v):
             if method_names and isinstance(v, Method) and id(v) in method_names:
                 # Keep the original expression in place (including lazy arms).
-                return replace(v, name=method_names[id(v)], args=rewrite(v.args))
+                name, capture = method_names[id(v)]
+                if capture is not None and (not v.args or id(v.args[0]) != capture):
+                    raise ValueError('SPEC_CONFLICT: changed shared REF argument')
+                return replace(v, name=name, args=rewrite(v.args[1:] if capture is not None else v.args))
             return replace(v, **{f.name: rewrite(getattr(v, f.name)) for f in fields(v) if f.init})
         if isinstance(v, tuple):
             items = tuple(map(rewrite, v))
@@ -2056,6 +2094,17 @@ def _suspending(programs):
     return waits
 
 
+def _form_values(args, steps):
+    # ConvertArg binds by position. An interior omission must survive until
+    # _Body.call selects that target's own default; only extra tail args drop.
+    if (len(steps) < len(args) or any(s != 'default' for s in steps[len(args):])
+            or 'drop' in steps and any(s != 'drop' for s in steps[steps.index('drop'):])
+            or any((v is None) != (s == 'default') for v, s in zip(args, steps) if s != 'drop')):
+        raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
+    return tuple(Builtin('TOSTR', (v,)) if s == 'text' else v
+                 for v, s in zip(args, steps) if s != 'drop')
+
+
 def _closed_unit(unit, targets, ordered):
     # A bound, absent, literal TRY with no argument evaluation falls through.
     # Keep a real control edge and its source even if this is the only statement.
@@ -2082,13 +2131,15 @@ def _closed_unit(unit, targets, ordered):
         if ordered and not unit.author and op.kind == 'local-anchor':
             ops.append(op._replace(kind='local-point'))
             continue
-        optional = op.kind in ('try-form-args', 'try-catch-form-args')
+        # A closed no-argument CATCH with parameter defaults cannot use
+        # dispatch.try: the host dictionary contains only nullary procedures.
+        optional = (op.kind in ('try-form-args', 'try-catch-form-args') or op.kind == 'try-catch-form'
+                    and any(steps for _, steps in op.routes or ()))
         jump = op.kind in ('try-catch-jump-form', 'try-catch-jump-form-args')
         if jump or op.kind in ('try-catch-form', 'try-catch-form-args'):
             catches.append(jump or optional)
-        if ordered and (jump or optional or op.kind == 'call-form-args' and op.routes
-                        or op.kind == 'call-compound-args' and op.routes and isinstance(op.value, FormCall)
-                        and len(op.value.args) == 2 and all(row == ('pass', 'pass') for _, row in op.routes)):
+        if ordered and (jump or optional or op.kind in ('call-form-args', 'call-compound-args')
+                        and op.routes and isinstance(op.value, FormCall)):
             if op.routes is None or unit.author:
                 raise ValueError('SPEC_CONFLICT: unlinked procedure form')
             form, args = op.value if isinstance(op.value, FormCall) else (op.value, ())
@@ -2097,18 +2148,26 @@ def _closed_unit(unit, targets, ordered):
             # SELECT samples the full key before evaluating any actual. Only
             # the selected arm calls a statically re-resolved, typed target.
             ops.append(Op('select', Builtin('TOUPPER', (form,)), op.at, routes=op.routes))
+            # SELECT normally skips sibling arms. A successful TRYCCALLFORM
+            # must run the same success body whichever typed arm matched.
+            join = (optional and op.kind != 'try-form-args' and index + 1 < len(unit.ops)
+                    and unit.ops[index + 1].kind != 'catch' and sum(s is not None for _, s in op.routes) > 1)
+            if join:
+                hit = f':form-hit:{index}'
+                last = next(n for n, s in reversed(op.routes) if s is not None)
             for name, steps in op.routes:
                 if steps is None and (jump or optional):
                     continue  # ConvertArg failed: same edge as a lookup miss
                 if (steps is None or any(step not in ('default', 'drop', 'pass', 'text') for step in steps)
-                        or not (optional or jump) and 'text' in steps):
+                        or not (optional or jump) and ('text' in steps or 'drop' in steps)):
                     raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
-                if (jump or optional) and (len(steps) < len(args) or 'default' in steps[:len(args)]):
-                    raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
-                values = (tuple(Builtin('TOSTR', (a,)) if step == 'text' else a
-                                for a, step in zip(args, steps) if step != 'drop') if jump or optional else args)
+                # A required callback may have the original uniform targets
+                # protocol (empty steps); its exact signature was bound upstream.
+                values = _form_values(args, steps) if jump or optional or steps else args
                 ops.append(Op('case', (Builtin('TOUPPER', (Literal(name),)),), op.at))
                 ops.append(Op('form-jump' if jump else 'call', Call(name, values), op.at))
+                if join:
+                    ops.append(Op('local-point' if name == last else 'local-edge', hit, op.at))
             if optional and op.kind == 'try-form-args':
                 ops.append(Op('end-select', None, op.at))
             elif not jump and not optional:
@@ -2515,6 +2574,18 @@ def _load_caller(src, raw, target, op, call):
     # routine is not authority to reinterpret those as the TEMP_MOB snapshot.
     if call is not op.value or type(call) is not Call or op.routes is not None or raw.method:
         return False
+    if call.name == 'load_mobgirl':
+        # 0/1 selects the caller's mode, NOT a numbered save slot. The
+        # subsequent selection and every I/O site require separate proof.
+        _, owner, path, digest, _ = _NATIVE_SITES['load-character.mob']
+        if (op.kind != 'call' or op.exact_target is not None or op not in raw.ops or raw.params
+                or len(call.args) != 1 or type(call.args[0]) is not int):
+            return False
+        origin = src.path, src.digest, raw.source_name, raw.header, op.at, call.args[0]
+        return origin in ((path, digest, owner, Span(6, 158, 165), Span(97, 2616, 2637), 0),
+                          ('ERB/コマンド関連/COMF/日常系/MOBGIRL_NEWPLAN.ERB',
+                           'a35e86ac9147b4d003b7154b5998c2383af47aec18be6e20c7beba0aeec92704',
+                           'INVITE_NEWPLAN', Span(2, 48, 63), Span(103, 3574, 3595), 1))
     if call.name == 'ca_load_csv_slot':
         _, owner, path, digest, _ = _NATIVE_SITES['load-character.mob']
         return ((src.path, src.digest) == (path, digest) and raw.source_name == owner
@@ -2551,7 +2622,7 @@ def dispatch_name(name):
     # The wire stores the original spelling. Never normalize a lookup key.
     return (0 < len(name) <= 512 and all(c == '_' or c.isalpha() or c.isdecimal() for c in name)
             and not name.upper().startswith(('SYSTEM_', 'EVENT')) and name.upper() not in {
-                'CA_LOAD_CSV_SLOT', 'HANDLE_SAVE_SLOT_ACTION', 'COM444',
+                'CA_LOAD_CSV_SLOT', 'HANDLE_SAVE_SLOT_ACTION', 'COM444', 'LOAD_MOBGIRL',
                 'REAL_TIME_SAVE', 'DELETE_SAVE', 'DELETESAVE', 'DO_TRAIN', 'DOTRAIN', 'GCREATE', 'SAVE', 'LOAD',
                 'INIT_RAND', 'INITRAND', 'RANDOMIZE', 'SAVEGLOBAL', 'LOADGLOBAL', 'SWAPCHARA',
                 'SORTCHARA', 'DELCHARA', 'ADDCHARA', 'RESETDATA', 'SAVEDATA', 'LOADDATA'})
@@ -3299,6 +3370,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         try:
             resolved, redirects = {}, {}
             for op in t.unit.ops:
+                if op.kind == 'host.key_triggered' and (t.block not in host_bound or t.unit.author
+                        or op.routes is not None or op.exact_target is not None or op.value is None
+                        or type(op.value) is tuple or is_text(op.value)):
+                    raise ValueError('CAPABILITY_DENIED: unbound key instruction')
                 if op.kind == 'button-input-int':
                     # IntButton is an Interact, never a generic RESULT write or
                     # an Effect. Only the default may contain a live expression.
@@ -3318,6 +3393,20 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             or names[caller.name] != 1 or op.at in phase_sites[t.block]
                             or op.kind == 'load-character' and not approved_bank('RANDOM_CHARANUM')):
                         raise ValueError('CAPABILITY_DENIED: unbound system load')
+                    if wire == 'load-character.mob':
+                        # The snapshot is only one arm of COM444. Keep both
+                        # real calls and the immediately preceding tail drop.
+                        actor = Slot('RANDOM_CHARANUM', (0,))
+                        if (phase_sites[t.block].get(Span(94, 2512, 2578)) != 'TEMP_MOB'
+                                or not any(o.at == Span(97, 2616, 2637) and o.kind == 'call'
+                                           and o.value == Call('load_mobgirl', (0,)) for o in t.unit.ops)
+                                or not any(o.at == Span(117, 3117, 3172) and o.kind == 'trycall'
+                                           and o.value == Call('ca_load_csv_slot', (actor, Literal('TEMP_MOB')))
+                                           for o in t.unit.ops)
+                                or not any(nxt is op and prev.at == Span(121, 3210, 3236)
+                                           and prev.kind == 'delete-character' and type(prev.value) is Slot
+                                           and prev.value == actor for prev, nxt in zip(t.unit.ops, t.unit.ops[1:]))):
+                            raise ValueError('CAPABILITY_DENIED: incomplete COM444 restore chain')
                     # Mark the entire reverse closure as protected, but never
                     # include a scheduler rendezvous in the Effect grants.
                     system_requests[t.block].add(wire)
@@ -3391,7 +3480,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         name, variant = ref_layouts.method_targets.get((t.block, name), (name, None))
                     if name not in names:
                         raise ValueError(f'SPEC_CONFLICT: missing static target {name}')
-                    if name in ('ca_load_csv_slot', 'handle_save_slot_action'):
+                    if name in ('ca_load_csv_slot', 'handle_save_slot_action', 'load_mobgirl'):
                         src, caller, _ = inventory.units[t.block-1]
                         if (t.block not in system_requests or t.block in origins or names[caller.name] != 1
                                 or names[name] != 1 or not _load_caller(src, caller, t.unit, op, call)):
@@ -3446,6 +3535,26 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         raise ValueError(f'SPEC_CONFLICT: ambiguous or foreign static target {name}')
                     child = candidates[0]
                     declaration = physical[child-1][1]
+                    if name == 'load_mobgirl':
+                        # The two modes lead to the same real menu. DIM.ERH
+                        # pins both MAXMOB and the 20-element place vector.
+                        # Never let a same-name stub replace its numbered loads.
+                        source = physical[child-1][0]
+                        _, _, path, digest, _ = _NATIVE_SITES['load-character.mob']
+                        stem = Builtin('TOSTR', (Slot('LOCAL', (0,)),))
+                        loads = [o for o in declaration.ops if o.kind == 'load-character']
+                        if (child not in system_requests or (source.path, source.digest) != (path, digest)
+                                or declaration.source_name != 'LOAD_MOBGIRL' or declaration.header != Span(241, 6407, 6425)
+                                or declaration.method or len(declaration.params) != 1
+                                or declaration.params[0].dest != Slot('ARG', (0,)) or not approved_bank('MOBGIRL_PLACE')
+                                or _ERH_HEADERS.get('erh.MOBGIRL_PLACE') != ('ERB/DIM.ERH',
+                                    'a172c88a9549e17383bda82737cd95e317bd4851a0c0c51af0141eab1c1de14e')
+                                or not any(o.kind == 'call' and o.at == Span(242, 6427, 6453)
+                                           and o.value == Call('print_saved_girl_list', ()) for o in declaration.ops)
+                                or tuple(o.at for o in loads) != (
+                                    Span(268, 7202, 7228), Span(293, 7831, 7855), Span(308, 8462, 8487))
+                                or any(o.value != (stem,) or o.routes is not None or o.exact_target is not None for o in loads)):
+                            raise ValueError('blocked dependency: load_mobgirl')
                     if name in ('ca_load_csv_slot', 'handle_save_slot_action'):
                         required = 'load-character' if name == 'ca_load_csv_slot' else 'load-live'
                         # A same-name stub cannot satisfy the pinned call. The
@@ -3454,7 +3563,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         if required not in load_permits or not any(row.kind == required for row in declaration.ops):
                             raise ValueError('blocked dependency: ' + name)
                     if variant is not None:
-                        if origins.get(variant) != child or not declaration.method or t.block not in host_bound:
+                        if ((origins.get(variant) != child and not (variant == child and child in ref_layouts.shared))
+                                or not declaration.method or t.block not in host_bound):
                             raise ValueError('SPEC_CONFLICT: unproved REF method specialization')
                         child = variant
                     if not declaration.method and any(p.default is None for p in declaration.params):
@@ -3464,8 +3574,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         child = ref_layouts.destinations[t.block, op.at, child]
                     if child not in targets:
                         raise ValueError(f'blocked dependency: {name}')
+                    if ref_layouts and child in ref_layouts.shared and (
+                            t.block not in system_requests or child not in system_requests):
+                        raise ValueError('CAPABILITY_DENIED: foreign shared REF')
                     callee = targets[child]
-                    if declaration.method and any(p.default is None for p in callee.unit.params) and (
+                    if declaration.method and any(p.default is None for p in declaration.params) and (
                             not ref_layouts or ref_layouts.method_targets.get((t.block, call.name.casefold())) != (name, child)
                             or names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
                             or t.unit.author or child in event_routes or op.routes is not None or
@@ -3475,7 +3588,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             (call is op.value and op.exact_target and op.exact_target != callee.unit.source_name)):
                         raise ValueError(f'SPEC_CONFLICT: static target contract {name}')
                     reverse[child].add(t.block)
-                    if child in origins:
+                    if child in origins or variant is not None:
                         # _compile looks up by spelling. Disambiguate only this
                         # call operand after checking the original exact label.
                         name = f'{name}\0{child}'
@@ -3491,6 +3604,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # physical CALL graph, rejecting the first non-system caller. Its callers
     # are then blocked by normal failure propagation, including re-entry.
     protected = {block for block, ports in system_requests.items() if ports}
+    if ref_layouts:
+        # A specialized ERH alias may be invoked only through its proved
+        # system chain, never by exporting a by-value wrapper to dispatch.
+        protected.update(system_requests.keys() & ref_layouts.shared.keys())
     queue = deque(protected)
     while queue:
         for parent in reverse.get(queue.popleft(), ()):
@@ -3504,7 +3621,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                      if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.', 'w52.', 'W52_', 'audio.', 'host.ifrand.'))
                              or key[1] in ('EXISTSOUND', 'EXISTFUNCTION', 'EXISTFUNCTION.si', 'MOUSEB', 'background', 'host.wait_mouse_options')
                              or key[1] in _FILLS
-                             or key[1] == 'host.clock.ms' or key[1].startswith('host.menu.')
+                             or key[1] in ('host.clock.ms', 'host.key_triggered') or key[1].startswith('host.menu.')
                              or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS)
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
     scoped_grants = {key: b for key, b in trusted.items() if key[1] not in _CELL_LETTERS
@@ -3585,7 +3702,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
             if (eligible and p.block in system_requests and p.block not in protected
                     and p.block not in origins and names[u.name] == 1
-                    and all(param.default is not None for param in u.params) and public_blocks[u.name] == [p.block]
+                    and all(param.default is not None for param in physical[p.block-1][1].params)
+                    and public_blocks[u.name] == [p.block]
                     and u.name not in EVENTS and u.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(u.name)
                     and p.block not in scheduled
                     and dispatch_name(u.source_name)):

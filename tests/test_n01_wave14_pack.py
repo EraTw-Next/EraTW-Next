@@ -3421,3 +3421,128 @@ class Stage15Wave1Tests(unittest.TestCase):
         old, factor = write.args[-1].args
         self.assertEqual((grants[old.value - 1].name, old.args, factor.value), ('CUP', write.args[:2], 3))
         self.assertEqual(write.args[1].value, 1)
+
+
+class Stage15Wave2Tests(unittest.TestCase):
+    units = Stage14Wave1Tests.units
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def test_title_and_shop_park_at_menu_not_script_load(self):
+        from dataclasses import replace
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.kojo_core import _Target, _compile
+        from tools.n01.terms import Call, Parameter, Slot
+        params = tuple(Parameter(Slot('LOCAL', (i,)), 0) for i in range(2))
+        menu = Unit('real_time_save', Span(6, 348, 397), (), (), params, source_name='Real_Time_Save')
+        targets = {menu.name: _Target(menu, 2, 2, (1, 1), 1)}
+        for root, at, args, wait in (('SYSTEM_TITLE', Span(120, 3725, 3757), (1002, -1), 0xffffffff),
+                                     ('USERSHOP', Span(415, 12792, 12812), (), 0xfffffffd)):
+            unit, = self.units(f'@{root}\nRETURN 1\n')
+            op = Op('call', Call(menu.name, args), at)
+            target = _Target(replace(unit, ops=(op, *unit.ops)), 1, 1, (), 1)
+            program = _compile(target, targets, {}, title_load=True)
+            first = program.nodes[0]
+            self.assertEqual((first.tag, first.sources, first.value.wait_id), (4, (at,), wait))
+            self.assertFalse(any(n.tag in (5, 7) for n in program.nodes))
+
+    def test_load_live_requires_relocated_selected_slot(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from tools.n01.binary_pack import _NATIVE_SITES, _load_site
+        from tools.n01.compiler import Op, Private, Span, Unit
+        from tools.n01.terms import Parameter, Slot
+        _, owner, path, digest, _ = _NATIVE_SITES['load-live']
+        header = Span(261, 8301, 8371)
+        names = ('操作模式', '选择的存档位', 'qSave_Mode')
+        raw_params = tuple(Parameter(Slot(n, (0,)), 0) for n in names)
+        params = tuple(Parameter(Slot('LOCAL', (i,)), 0) for i in range(3))
+        op = Op('load-live', (raw_params[1].dest,), Span(295, 9086, 9117))
+        raw = Unit(owner.casefold(), header, (op,), (), raw_params, source_name=owner,
+                   private=tuple(Private(n, 1, True, header) for n in names))
+        src = SimpleNamespace(path=path, digest=digest)
+        relocated = op._replace(value=(params[1].dest,))
+        target = replace(raw, params=params, ops=(relocated,))
+        self.assertEqual(_load_site(src, raw, target, relocated), 'load-live')
+        self.assertIsNone(_load_site(src, raw, target, op._replace(value=(params[0].dest,))))
+        self.assertIsNone(_load_site(src, raw, target, op._replace(value=(Slot('RESULT', (0,)),))))
+
+    def test_restore_is_a_pinned_wait_never_a_core_grant(self):
+        from dataclasses import replace
+        from tools.n01.compiler import Op, Span
+        from tools.n01.kojo_core import Binding, CoreLoweringError, _Target, _bindings, _compile
+        from tools.n01.terms import Literal
+        unit, = self.units('@COM444\nRETURN 1\n')
+        at = Span(122, 3238, 3260)
+        op = Op('load-character', (Literal('TEMP_MOB'),), at)
+        target = _Target(replace(unit, ops=(op, *unit.ops)), 1, 1, (), 1)
+        sites = {at: 'load-character.mob'}
+        with self.assertRaisesRegex(CoreLoweringError, 'unbound system restore'):
+            _compile(target, {}, {})
+        with self.assertRaisesRegex(CoreLoweringError, 'unbound system restore'):
+            _compile(target, {}, _bindings([Binding(1, 'compat', sites[at], (), 0, 5, 4)]), phase_sites=sites)
+        program = _compile(target, {}, {}, phase_sites=sites)
+        wait, = [n.value for n in program.nodes if n.tag == 4]
+        self.assertEqual((wait.wait_id, wait.kind, wait.timing, wait.prompt, wait.options), (0xfffffffa, 1, 0, (), ()))
+        self.assertFalse(any(n.tag == 5 for n in program.nodes))
+
+    def test_load_mobgirl_computed_name_cannot_claim_temp_mob(self):
+        from types import SimpleNamespace
+        from tools.n01.binary_pack import _NATIVE_SITES, _load_site
+        from tools.n01.compiler import Op, Span, Unit
+        from tools.n01.terms import Builtin, Literal, Slot
+        _, owner, path, digest, _ = _NATIVE_SITES['load-character.mob']
+        src = SimpleNamespace(path=path, digest=digest)
+        op = Op('load-character', (Builtin('TOSTR', (Slot('LOCAL', (0,)),)),), Span(122, 3238, 3260))
+        raw = Unit('com444', Span(6, 158, 165), (op,), (), source_name=owner)
+        self.assertIsNone(_load_site(src, raw, raw, op))
+        self.assertIsNone(_load_site(src, raw, raw, op._replace(value=(Literal('TEMP_MOB'),))))
+
+    def test_generator_del_and_add_share_the_actor_parameter(self):
+        from tools.n01.binary_pack import system_port
+        from tools.n01.terms import Slot
+        unit, = self.units('@MAKE_YUKIZURI(ARG, ARGS, ENEMY)\n#DIM ENEMY\nDELCHARA ARG\nADDCHARA ARG\nRETURN 1\n')
+        self.assertFalse(unit.issues, unit.issues)
+        pair = [(system_port(o), o.value) for o in unit.ops if system_port(o)]
+        self.assertEqual(pair, [(name, Slot('ARG', (0,))) for name in
+                                ('system.delete-character', 'system.add-character')])
+
+    def test_k63_case_reads_itemname_at_the_arm(self):
+        from tools.n01.symbols import Shared
+        field = Shared('COM_STR', 'str', 1, False, 0, 1)
+        unit, = self.units('@M_KOJO_MESSAGE_COM_K63_332_1\nSELECTCASE COM_STR\nCASE ITEMNAME:568\n'
+                           'RETURN 1\nENDSELECT\nRETURN 0\n', shared={field.name: field}, reserved={field.name})
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, _ = self.compile_frame(unit)
+        branch, = [n.value for n in program.nodes if n.tag == 2]
+        selector, item = branch.arms[0][0].args
+        self.assertEqual((selector.tag, item.tag, grants[item.value-1].name, item.args[0].value),
+                         (5, 4, 'ITEMNAME', 568))
+
+    def test_find_lover_negative_default_does_not_replace_explicit_zero(self):
+        from tools.n01.kojo_core import _Body, _Target
+        from tools.n01.terms import Method
+        unit, = self.units('@FIND_LOVER(ARG = - 1)\n#LOCALSIZE 1\n#LOCALSSIZE 1\n#FUNCTION\nRETURNF ARG\n',
+                           methods=frozenset({'find_lover'}))
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.params[0].default, -1)
+        body = _Body({unit.name: _Target(unit, 1, 1, (1,), 1)}, {})
+        for args, expected in (((), -1), ((0,), 0)):
+            _, (arg,), _ = body.call(Method(unit.name, args), expression=True)
+            self.assertEqual((arg.tag, arg.value), (1, expected))
+
+    def test_find_lover_keeps_a_method_actual_instead_of_the_default(self):
+        from tools.n01.terms import Method
+        unit, = self.units('@COM604\nRETURN FIND_LOVER(GET_TARGETNUM())\n',
+                           methods=frozenset({'find_lover', 'get_targetnum'}))
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value, Method('find_lover', (Method('get_targetnum', ()),)))
+
+    def test_keytyping_reads_the_latch_as_a_statement(self):
+        unit, = self.units('@KEYTYPING\nGETKEYTRIGGERED 0x01\nRETURN RESULT\n')
+        self.assertFalse(unit.issues, unit.issues)
+        _, _, effects = self.compile_frame(unit)
+        (grant, step), = [(g, e) for g, e in effects if g.name == 'host.key_triggered']
+        self.assertEqual((grant.mode, grant.scope, grant.permission, grant.parameters, grant.result),
+                         (4, 1, 4, (1,), 0))
+        self.assertEqual((step.destination, step.args[0].value), (0, 1))

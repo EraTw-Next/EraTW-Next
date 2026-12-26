@@ -338,6 +338,7 @@ _GAME_SCALARS = {
     'BARSTR': ('iii',), 'CURRENTALIGN': ('',), 'PRINTCLENGTH': ('',),
     'UNICODEBYTE': ('s',), 'GETLINESTR': ('s',),
     'ERDNAME': ('ii', 'iii', 'si', 'sii'),  # source variable identity, not a by-value scalar
+    'EXISTVAR': ('s', 'si'),  # declaration query only; no runtime name parser
 }
 _SIGNATURES = {
     **_GAME_SCALARS,
@@ -386,7 +387,7 @@ def graphics_operands(kind, value):
 # Only by-value, non-writing native handlers. Being parseable (e.g. GETTIME,
 # CHKDATA or a reference query) is not itself permission to run as Expr 7.
 _PURE_SHAPES = {
-    **{k: v for k, v in _GAME_SCALARS.items() if k != 'ERDNAME'},
+    **{k: v for k, v in _GAME_SCALARS.items() if k not in ('ERDNAME', 'EXISTVAR')},
     'VARSIZE': ('s', 'si'),
     **{name: _SIGNATURES[name] for name in (
         'STRFINDU UNICODE SPRITEHEIGHT SPRITEWIDTH EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL '
@@ -545,7 +546,7 @@ _SEARCH_NAMES = frozenset((
 _NAME_READS = _SEARCH_NAMES - STRINGS
 _SEARCH_ARRAYS = _SEARCH_NAMES | (TEXT_BANKS - {'CSTR'}) | {'ABLNAME', 'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET', 'ITEM'}
 _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
-                          'SOURCE EX STAIN CSTR ITEM'.split())
+                          'SOURCE EX STAIN CSTR ITEM TRAINNAME'.split())
 
 
 # The table grammar excludes reference destinations, odd name/value lists and
@@ -994,6 +995,19 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
     if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
+    if name == 'EXISTVAR':
+        # ExistVarMethod mode zero returns declaration flags. Mode one parses
+        # arbitrary expression text, and an unbound name is not proof of absence.
+        if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)
+                or name not in symbols.builtins or kinds not in _GAME_SCALARS[name]
+                or type(args[0]) is not Literal or args[1:] not in ((), (0,))
+                or (decl := symbols.shared_decl(args[0].text)) is None or decl.name != args[0].text
+                or decl.chara or decl.kind not in ('int', 'str') or canonical_key(decl.name) in symbols.macro_names):
+            raise Unsupported('function')
+        kind = 1 if decl.kind == 'int' else 2
+        const = 4 if decl.const_values is not None or decl.const_strings is not None else 0
+        rank = 16 if decl.third is not None else 8 if decl.second is not None else 0
+        return kind | const | rank
     if name == 'ERDNAME':
         if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)
                 or kinds not in ('si', 'sii') or type(args[0]) is not Literal):
@@ -1086,6 +1100,23 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
                         return stable_index(v.args[0].key)
                 return stable_index(v)
             if not all(passive(v) for v in args[1:]):
+                # MapGet/Set check the map before reading the key/value. Only
+                # probe a literal name, and only admit operands that cannot
+                # replace that map. Nested lookups and draws remain lazy.
+                def lookup_term(v):
+                    if (type(v) is Expr and v.op == '+'
+                            or type(v) is Builtin and v.name == 'TOSTR' and len(v.args) == 1):
+                        return all(map(lookup_term, v.args))
+                    if type(v) is Builtin and v.name == 'map.MAP_GET.ss':
+                        return all(map(passive, v.args))
+                    return type(v) is Draw or type(v) is RandomIndex and passive(v.bound) or passive(v)
+                if (name in ('MAP_SET', 'MAP_GET') and not symbols.author_source and type(args[0]) is Literal
+                        and 'MAP_EXIST' in symbols.builtins and not _index_shadowed('MAP_EXIST', symbols)
+                        and all(map(lookup_term, args[1:]))):
+                    exists = Builtin('map.MAP_EXIST.s', (args[0],))
+                    if name == 'MAP_GET':
+                        return TextChoice(exists, Builtin(wire, args), Literal(''))
+                    return Choice(exists, Builtin(wire, args), -1)
                 raise Unsupported('dt-lazy-argument')
             return Builtin(wire, args)
         if name in ('GETMETH', 'GETMETHS'):
@@ -2340,6 +2371,8 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         or pos + 2 >= len(tokens) or (canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]) not in _GETNUM_BANKS or tokens[pos + 2] != ','):
                     raise Unsupported('getnum-bank')
                 table = canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]
+                if table == 'TRAINNAME' and not (ordered and symbols.game and not symbols.author_source):
+                    raise Unsupported('getnum-bank')
                 if (table in symbols.reserved or table in symbols.private
                         or ordered and (_index_shadowed(table, symbols) or _index_shadowed(builtin, symbols))):
                     raise Unsupported('getnum-shadow')
@@ -2829,9 +2862,10 @@ class RemoveArray(NamedTuple):
 
 
 class FormCall(NamedTuple):
-    # Nonempty actuals only. Resolve the name before evaluating these terms.
+    # Resolve the name before evaluating actuals. Only the selected declaration
+    # can supply a default for an omitted position in an ordered source call.
     form: Format
-    args: tuple[Operand, ...]
+    args: tuple[Operand | None, ...]
 
 
 class FormMethod(NamedTuple):

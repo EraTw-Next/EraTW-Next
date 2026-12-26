@@ -169,7 +169,7 @@ class PostGuard(NamedTuple):
     equals: int | None
 
 
-CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method | Expr | Choice | TextChoice | DebugCase
+CaseValue = Operand | Format | Inclusive | CaseTest | DebugCase
 
 
 class RowFill(NamedTuple):
@@ -724,12 +724,15 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
             if re.fullmatch(r'"(?:[^"\\\r\n]|\\[^\r\n])*"', item):
                 values.append(Literal(_unquote(item)))
                 continue
-            if ordered and (not item.startswith('"') or not author and '?' in item):
+            if ordered and (not item.startswith('"') or not author and (symbols.game or '?' in item)):
                 if symbols.game and not author and (literal := symbols.text_constant(item)) is not None:
                     values.append(Literal(literal))
                     continue
+                # Normal text CASE reads its operand only when this arm is tested.
+                # Preserve the live cell/expression, including its method edges.
                 term = expression(item, symbols, actual=True)
-                if type(term) is TextMethod or not author and type(term) is TextChoice:
+                if (type(term) is TextMethod or not author and type(term) is TextChoice
+                        or symbols.game and not author and is_text(term) and not isinstance(term, BareSlot)):
                     values.append(term)
                     continue
             raise Unsupported('case-value')
@@ -1082,6 +1085,13 @@ def _count_term(value, symbols: Symbols, *, stride=False) -> bool:
     # Live operands are evaluated by SpForNextArgment, never by this predicate.
     if type(value) is int:
         return 0 <= value < 2**63
+    if symbols.game and not symbols.author_source and not stride:
+        if (type(value) is Slot and not is_text(value) and value.indices == (0,)
+                and symbols.private.get(canonical_key(value.bank)) == 1 and not symbols.has_shared(value.bank)):
+            return True
+        if type(value) is Builtin and value.name == 'GETCONFIG':
+            return (len(value.args) == 1 and type(value.args[0]) is Literal
+                    and not _index_shadowed(value.name, symbols))
     if type(value) is Slot:
         return (value.bank in COUNT_FIXED_BANKS and not (stride and value.bank in CHAR_ARRAYS)
                 and not _index_shadowed(value.bank, symbols)
@@ -1108,7 +1118,8 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
         if ordered:
             if _index_shadowed('COUNT', symbols):
                 raise Unsupported('repeat-bound')
-            if ((type(count) in (Expr, Slot) or extreme and not all(type(n) is int for n in count.args))
+            if ((type(count) in (Expr, Slot) or type(count) is Builtin and count.name == 'GETCONFIG'
+                    or extreme and not all(type(n) is int for n in count.args))
                     and _count_term(count, symbols)):
                 return Counted(Slot('COUNT', (0,)), 0, count, 1)
         if bare or extreme:
@@ -3479,6 +3490,10 @@ def _native_header(tail: str, author: bool, symbols: Symbols) -> tuple[_NativePa
             raise Invalid('duplicate-parameter')
         slots.add((key, index))
         value = source.strip()
+        if (symbols.engine_ordered and symbols.game and not author
+                and (signed := re.fullmatch(r'([+-])[ \t]+([0-9]+)', value))):
+            # Whitespace separates the unary operator from the same Int64 token.
+            value = ('-' if signed[1] == '-' else '') + signed[2]
         if not sep:
             default = None
         elif integer_literal(value):
@@ -4680,8 +4695,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('method-header')
                 method = at
                 returns = 'str' if key == '#FUNCTIONS' else 'int'
-                # Parentheses bind the scanned method; an uncalled same-name
-                # ERH integer (including a vector) remains a variable.
+                # Parentheses bind a scanned method; a same-name ERH cell
+                # (including an indexed character string) remains a variable.
                 key_name = canonical_key(source_name)
                 shared_method = (name.upper() in symbols.reserved and not author and symbols.native
                                  and symbols.engine_ordered and symbols.game
@@ -4690,9 +4705,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                  and key_name not in PRIVATE_RESERVED and key_name not in SYSTEM_VARIABLES
                                  and key_name not in BUILTINS
                                  and (decl := symbols.shared_decl(source_name)) is not None
-                                 and decl.kind == 'int' and not decl.chara and decl.size > 0
-                                 and (returns == 'str' or decl.size == 1)
-                                 and decl.second is None and decl.third is None and decl.const_values is None)
+                                 and decl.size > 0 and decl.second is None and decl.third is None
+                                 and decl.const_values is None
+                                 and (decl.kind == 'int' and not decl.chara and (returns == 'str' or decl.size == 1)
+                                      or decl.kind == 'str' and decl.chara and returns == 'int'))
                 if ((returns == 'str') != (name in symbols.text_methods)
                         or name not in symbols.methods or name.upper() in symbols.reserved and not shared_method
                         or not symbols.headers_known or (symbols.native and not NAME.fullmatch(source_name))):
@@ -5136,7 +5152,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 and not aliases and symbols.macro_names is not None and '++' in line
                 and (post := re.fullmatch(r'(\w+):\((\w+)\+\+\)[ \t]*=(?!=)[ \t]*(.+)', line))):
             bank, index, source = post.groups()
-            locals_ = {canonical_key(d.name): d for d in private if type(d) is Private and d.dynamic and not d.const}
+            # Both static and dynamic integer frames implement postinc. Their
+            # lifetime is determined by the declarations, not the subscript.
+            locals_ = {canonical_key(d.name): d for d in private if type(d) is Private and not d.const}
             dst, key_index = canonical_key(bank), canonical_key(index)
             if (key_index in locals_ and locals_[key_index].size == 1 and dst != key_index
                     and (dst in locals_ and locals_[dst].size > 1 or dst == 'LOCAL' and not _index_shadowed(dst, symbols))
@@ -5165,6 +5183,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return
         if symbols.native and (not author or key == 'SET'):
             text_set = _text_assignment(arg if author else line, symbols)
+            if (not text_set and symbols.game and symbols.engine_ordered and not author and not aliases
+                    and ',' in line and (lhs := re.match(r'(\w+' + _SUBS + r')[ \t]*,[ \t]*(?==(?!=))', line))
+                    and canonical_key(lhs[1].partition(':')[0]) in symbols.private_text):
+                # SP_SET uses ReduceArguments for the destination too. A single
+                # trailing separator is not an operator; RHS commas are form data.
+                text_set = _text_assignment(lhs[1] + line[lhs.end():], symbols)
             if text_set:
                 bank, indices, operator, rhs = text_set.groups()
                 if symbols.engine_ordered:
@@ -5476,7 +5500,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             kind = 'call-form'
                         value = form
                         if tail:
-                            items = arguments(tail)
+                            source_form = (symbols.game and symbols.engine_ordered and not author
+                                           and key in ('TRYCALLFORM', 'TRYCCALLFORM', 'CALLFORM'))
+                            items = _source_arguments(tail) if source_form else arguments(tail)
                             pair = (symbols.engine_ordered and kind == 'call-compound' and len(items) == 2
                                     and isinstance(parts[0], str) and tail.startswith('('))
                             if not pair and kind in ('call-compound', 'try-catch-jump-form'):
@@ -5496,28 +5522,27 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                     raise Invalid('ref-argument')
                                 else:
                                     value = FormCall(form, tuple(a for a, _ in parsed))
-                            elif (symbols.game and symbols.engine_ordered and not author
-                                  and key in ('TRYCALLFORM', 'TRYCCALLFORM', 'CALLFORM')
-                                  and isinstance(parts[0], str) and parts[0]):
-                                # A closed template may mix REF and value parameters.
-                                # Only lexical bare names carry a possible loan.
-                                parsed = [_bare_ordered_actual(item, symbols, private, call_value) for item in items]
+                            elif source_form:
+                                # Keep source spelling even for a live prefix: ARG, ARG:0
+                                # and an omission are distinct. No target or loan is implied.
+                                parsed = [_bare_ordered_actual(item, symbols, private, call_value)
+                                          if item else (None, False) for item in items]
+                                values = tuple(v for v, _ in parsed)
                                 bare = {i for i, (_, marked) in enumerate(parsed) if marked}
-                                values = tuple(a for a, _ in parsed)
-                                value = FormCall(form, BareActuals(values, bare) if bare else values)
+                                indexed = set()
+                                for i, (item, v) in enumerate(zip(items, values)):
+                                    if type(v) not in (Slot, SharedTextSlot):
+                                        continue
+                                    head, sep, axis = item.partition(':')
+                                    if not NAME.fullmatch(head) or canonical_key(head) != canonical_key(v.bank):
+                                        continue
+                                    if sep and re.fullmatch('[0-9]+', axis):
+                                        indexed.add(i)
+                                    elif not sep and v.bank in ('ARG', 'ARGS') and v.indices == (0,):
+                                        bare.add(i)
+                                value = FormCall(form, BareActuals(values, bare, indexed) if bare or indexed else values)
                             else:
-                                values = tuple(call_value(item, symbols) for item in items)
-                                if (symbols.game and symbols.engine_ordered and not author and key == 'TRYCALLFORM'
-                                        and len(parts) == 1 and type(parts[0]) is SharedTextSlot
-                                        and any(p.dest == parts[0] and type(p.default) is Literal for p in params)):
-                                    # A live callback parameter does not imply a closed domain.
-                                    # Preserve explicit subscripts for the route binder; no loans.
-                                    indexed = {i for i, (item, v) in enumerate(zip(items, values))
-                                               if type(v) is Slot and v.bank in ('ARG', 'ARGS')
-                                               and re.fullmatch(r'ARGS?:[0-9]+', item, re.I | re.ASCII)}
-                                    if indexed:
-                                        values = BareActuals(values, (), indexed)
-                                value = FormCall(form, values)
+                                value = FormCall(form, tuple(call_value(item, symbols) for item in items))
                             kind += '-args'
                         if catching:
                             blocks.append(Block('try-catch', at))
@@ -5773,6 +5798,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or any(c in arg for c in ';\\%{}')):
                 raise Unsupported('bar-pattern')
             op = Op('custom-bar', formatted(arg, symbols), at)
+        elif (symbols.game and symbols.native and symbols.engine_ordered and not author
+              and not aliases and key == 'GETKEYTRIGGERED'):
+            if key not in symbols.builtins or _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):
+                raise Unsupported('builtin-shadow')
+            fields = _source_arguments(',' + arg)
+            if len(fields) != 1 or not fields[0]:
+                raise Invalid('builtin-arguments')
+            code = expression(fields[0], symbols)
+            # The host can return before evaluating the key when unfocused.
+            if type(code) is not int and not direct_int_cell(code, symbols):
+                raise Unsupported('key-argument')
+            op = Op('host.key_triggered', code, at)
         elif (symbols.game and symbols.native and symbols.engine_ordered and not author
               and (key in DT_METHODS or key in MAP_METHODS or key in ('GETMETH', 'GETMETHS'))):
             if key not in symbols.builtins or _index_shadowed(key, symbols):
@@ -7400,7 +7437,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     joined_store = (symbols.native and not data_block and not line.startswith(('CFLAG:', '#'))
                                     and ';' not in line and ASSIGN.fullmatch(line))
                     expression_join = ordered_join and (JOIN_TEXT.match(line) or JOIN_EXPRESSION.match(line)
-                                                        or symbols.game and re.match(r'(?ai:PRINTFORMDL)[ \t]', line))
+                                                        or symbols.game and re.match(r'(?ai:PRINTFORMDL)[ \t]', line)
+                                                        or symbols.game and not author and re.match(r'(?ai:PRINTFORMDW?)[ \t]', line))
                     # METHOD uses the same typed arguments and RESULT write as a physical line.
                     joined_dt = (ordered_join and symbols.game and not author and ';' not in line
                                  and line.split(None, 1) and line.split(None, 1)[0].upper() in DT_METHODS | MAP_METHODS)

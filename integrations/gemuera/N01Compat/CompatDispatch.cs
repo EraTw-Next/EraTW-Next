@@ -1193,10 +1193,10 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
     };
     internal const string PhotoCapture = "add_custom_message_com101::TEMP_INFO";
     internal static bool TextBank(string name) => Layout(name, out var field) ? field.Text :
-        name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME"
+        name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME" or "PALAMNAME" or "MARKNAME" or "EXPNAME" or "EXNAME"
         or "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
-    internal static bool CellWritable(string name) => name is "A" or "I" || Writable(name);
+    internal static bool CellWritable(string name) => name is "A" or "I" or "V" || Writable(name);
     internal static bool Writable(string name) => GameState.ContainsKey(name) || name is
         "TIME" or "DAY" or "MONEY" or "ITEM" or "TARGET" or "NOITEM" or "LOSEBASE" or "ITEMSALES" or "BOUGHT" or "PBAND" or "EJAC" or "EXPLV"
         or "MASTERNAME" or "SELECTCOM" or "COUNT" or "ASSIPLAY" or "NEXTCOM" or "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" or "NOWEX" or "EX"
@@ -1511,7 +1511,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return wire[8..] is "ITEM" or "FLAG" or "EQUIP" or "TALENT" or "CFLAG" or "BASE" or "MAXBASE" or "TCVAR" or "ABL" ? (byte)1 : (byte)0;
         if (args is [2] && wire.StartsWith("getnum.", StringComparison.Ordinal))
             return wire[7..] is "TALENT" or "ABL" or "EXP" or "PALAM" or "MARK" or "BASE" or "EQUIP" or "TEQUIP"
-                or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or "ITEM" ? (byte)1 : (byte)0;
+                or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or "ITEM" or "TRAINNAME" ? (byte)1 : (byte)0;
         if (wire.StartsWith("fp.", StringComparison.Ordinal) || wire.StartsWith("ft.", StringComparison.Ordinal))
         {
             if (wire.Length > 67 || !wire.AsSpan(3).Contains('d')) return 0;
@@ -1809,6 +1809,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 sig.Parameters[axes] == (TextBank(bank) ? 2 : 1);
         }
         if (b.Scope != 1) return false;
+        if (name == "host.key_triggered")
+            return b is { Mode: 4, Permission: 4 } && sig.Parameters is [1] && sig.Result == 0;
         if (b is { Mode: 5, Permission: 4 })
             return PackageSession.IsDispatch(name) ? CoreProgram.DispatchSignature(name, sig)
                 : name is TimedSites.Integer or TimedSites.Text ? TimedSites.Matches(name, sig)

@@ -77,6 +77,8 @@ internal static class RestoreSite
     internal const uint CharacterWait = 0xfffffffb, MobWait = 0xfffffffa, LiveWait = 0xfffffff9;
     internal const string SavePath = "ERB/魔改内容/qol/隨時操作存檔.ERB";
     internal const string SaveHash = "8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92";
+    internal const string GeneratorPath = "ERB/コマンド関連/COMF/日常系/MOBGIRL_GENERATOR.ERB";
+    internal const string GeneratorHash = "43a3055d4055c34a505288ed0fe195dc2db5f8bda46471b77f2be1b8cc0988b2";
     internal const string CsvPath = "ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB";
     internal const string CsvHash = "32575487432ea3f60f1f62b623d0d28059127c457db00066ee908ecdee64a189";
     internal const string CommonHash = "2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c";
@@ -297,6 +299,8 @@ public sealed class PackageSession : IDisposable
         ReferenceEquals(program, systemProgram) && root == systemRoot;
     internal bool CanEnterSystem(uint capability) => systemEffects.Contains(capability);
     internal bool SystemWaitAt(NodeRef cursor) => systemWaits.Contains(cursor);
+    private NodeRef mobGenerator;
+    internal bool MobGeneratorAt(NodeRef target) => mobGenerator != default && mobGenerator == target;
 
     internal (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop)
         WaitSource(NodeRef cursor)
@@ -354,8 +358,8 @@ public sealed class PackageSession : IDisposable
             }
             return;
         }
-        if (!bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal)) &&
-            !nodes.Values.Any(n => n is Interact { WaitId: RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait })) return;
+        if (!bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal) ||
+            b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)) return;
         var unsafeNodes = new HashSet<NodeRef>();
         var queue = new Queue<NodeRef>();
         void Visit(NodeRef key)
@@ -364,7 +368,7 @@ public sealed class PackageSession : IDisposable
         }
         foreach (var (key, node) in nodes)
             if (!node.Sources.All(SystemSource)) Visit(key);
-        void Drain(uint omitCaller = 0, bool confirm = false)
+        void Drain(uint omitCaller = 0, bool confirm = false, bool rootOnly = false)
         {
             while (queue.TryDequeue(out var key))
             {
@@ -388,6 +392,7 @@ public sealed class PackageSession : IDisposable
                             nodes[e.Next] is Interact { WaitId: RestoreSite.MobWait }) break;
                         Visit(e.Next); break;
                     case Call call:
+                        if (rootOnly) { Visit(call.Next); break; }
                         if (confirm || omitCaller is not (RestoreSite.CharacterWait or RestoreSite.LiveWait) ||
                             !RestoreCaller(call, omitCaller)) Visit(call.Target);
                         if (call.Sources.Length == 1 && call.Destination == 0)
@@ -429,6 +434,20 @@ public sealed class PackageSession : IDisposable
         RequireEdge(RestoreSite.MobWait);
         RequireEdge(RestoreSite.LiveWait);
         RequireEdge(RestoreSite.LiveWait, confirm: true);
+
+        // FrameOwner supplies the entry, not the caller. Only a unique direct
+        // CALL from COM444:73 can reach this target at depth two. No nested
+        // use of MAKE_YUKIZURI may inherit the replacement privilege.
+        if (!systemEffects.Any(id => Name(bindings[(int)id - 1]) == "system.delete-character")) return;
+        unsafeNodes.Clear();
+        Visit(entry);
+        Drain(rootOnly: true);
+        var direct = unsafeNodes.Select(k => nodes[k]).OfType<Call>().ToArray();
+        var generators = direct.Where(c => c.Destination == 0 && c.Args.Length == 3 && c.Sources.Length == 1 &&
+            ExecutedSource(c.Sources[0]) == (PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest,
+                73u, 73u, 1u, 1645UL, 1695UL)).ToArray();
+        if (generators is [var generator] && direct.Count(c => c.Target == generator.Target) == 1)
+            mobGenerator = generator.Target;
     }
 
     internal LegacyRoute RouteIdentity(PackageKey key) => new(Symbol(key.Domain, 1), key.ActorNo,
@@ -806,6 +825,7 @@ public sealed class PackageSession : IDisposable
         foreach (var page in staged.held) held.Add(page.Key, page.Value);
         systemProgram = staged.systemProgram;
         systemRoot = staged.systemRoot;
+        mobGenerator = staged.mobGenerator;
         systemEffects.UnionWith(staged.systemEffects);
         systemWaits.UnionWith(staged.systemWaits);
         staged.held.Clear();
@@ -815,6 +835,7 @@ public sealed class PackageSession : IDisposable
     {
         foreach (var lease in held.Values) lease.Dispose();
         held.Clear(); pending.Clear(); paths.Clear(); dispatched.Clear();
+        mobGenerator = default;
         systemProgram = null; systemEffects.Clear(); systemWaits.Clear();
     }
     public void Dispose() { ReleaseGraph(); disposed = true; }

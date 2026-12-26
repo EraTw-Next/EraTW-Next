@@ -1212,7 +1212,7 @@ class LinkedFiles(dict):
         self.ordered_labels = ordered_labels
 
 
-def _procedure_borrows(owner, target, call, refs, symbols=None, *, static_try=False):
+def _procedure_borrows(owner, target, call, refs, symbols=None, *, static_try=False, origins=None):
     # Bare names are cell reads in value positions and array identities at REF positions.
     fixed = {}
     for i, (param, actual) in enumerate(zip(target.params, call.args)):
@@ -1258,6 +1258,11 @@ def _procedure_borrows(owner, target, call, refs, symbols=None, *, static_try=Fa
                 and (not isinstance(call, Method) or actual.bank == 'LOCAL')):
             fixed[i] = (BorrowedTextVector if ref.text else BorrowedIntVector)(actual.bank)
             continue
+        if decl is None and origins and shape == (1, False) and len(refs) == 1 and symbols.has_shared(actual.bank):
+            from .w3_ref_closure import _shared_loan
+            if _shared_loan(origins[0], owner, origins[1], target, call.args, i):
+                fixed[i] = BorrowedIntVector(actual.bank)
+                continue
         if (decl is None and isinstance(call, Method) and shape == (1, False)
                 and _integer_vector_actual(owner, actual, symbols) == actual.bank):
             fixed[i] = BorrowedIntVector(actual.bank)
@@ -1285,6 +1290,11 @@ def _variable_rows(kind, form, actuals):
 def _try_steps(actuals, params, *, borrow=False):
     steps = []
     for i in range(max(len(actuals), len(params))):
+        if i < len(actuals) and actuals[i] is None:
+            if i < len(params) and (borrow or params[i].default is None):
+                return None
+            steps.append('default' if i < len(params) else 'drop')
+            continue
         src = ('str' if is_text(actuals[i]) else 'int') if i < len(actuals) else None
         dst = ('str' if is_text(params[i].dest) else 'int') if i < len(params) else None
         action = TRY_STEPS[src, 'text-ref' if borrow else dst]
@@ -2389,7 +2399,14 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                             or type(call) is not (TextMethod if target.returns == 'str' else Method))):
                                     raise Invalid('ref-argument')
                                 refs = ordered_refs[dest, index]
-                                fixed = _procedure_borrows(unit, target, call, refs, writer_symbols, static_try=try_writer)
+                                origins = None
+                                if (writer_symbols and writer_symbols.game and sources and not unit.author and not unit.method
+                                        and not target.author and not try_writer and len(refs) == 1
+                                        and any(type(a) is Slot and writer_symbols.has_shared(a.bank) for a in call.args)
+                                        and all(x in sources for x in (path, dest))):
+                                    origins = tuple(Source(x, sha256(sources[x]).hexdigest(), 'utf-8') for x in (path, dest))
+                                fixed = _procedure_borrows(unit, target, call, refs, writer_symbols,
+                                                           static_try=try_writer, origins=origins)
                                 if writer_symbols and writer_symbols.game and call.name in (
                                         'card_trigger', 'card_effect_blank', 'card_effect_trade_winds', 'card_effect_centipede'):
                                     # No whole-vector loan, forwarding or untrusted direct entry to a handler.

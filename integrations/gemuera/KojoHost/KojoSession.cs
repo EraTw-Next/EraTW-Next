@@ -378,6 +378,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
 
     // The old scheduler owns the native request, never a second core WaitKey.
     private CompatDispatch.Continuation? nativeParent;
+    private LegacySite? nativeSite;
     internal long? NativeWaitRequestId { get; private set; }
 
     internal void BeginNativeWait(CompatDispatch.Permit permit, LegacyValue payload,
@@ -391,6 +392,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             begin(permit, payload);
             long request = nativeRequest();
             if (request < 0 || request == parent.NativeParentRequest) throw new CoreException(Violation);
+            nativeSite = permit.Site;
             NativeWaitRequestId = request;
         }
         catch
@@ -436,16 +438,25 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     // Not reachable through Start(route) or through a normal answer. Bind the
     // synchronous handoff to this exact wait and consume it before entering E.
     private WaitKey? restoring;
+    // Real_Time_Save is replaced by an E-owned menu. Its live CALL lease,
+    // not an invented HANDLE_SAVE_SLOT_ACTION frame, is the parked caller.
+    private bool AtLoadMenu => graphReady && NativeWaitRequestId != null && nativeParent is { } parent &&
+        parent.ParentRequest == Waiting?.Key && activeRoute is { } root && routes.Package is { } package &&
+        package.SystemGraph(program, root) && package.SystemWaitAt(waitingCursor) &&
+        nativeSite is { } site && (site == TitleLoadSite.Pin ? InTitleService :
+            site.Route.EventKey == TitleLoadSite.Manage && AtManagement(site, true));
+
     internal Step RestoreAtWait()
     {
-        if (!AtSystemWait || restoring != null || Waiting is not { Kind: 1, Timing: 0, NoFocus: false,
+        if (restoring != null || Waiting is not { Kind: 1, Timing: 0, NoFocus: false,
                 Options.IsEmpty: true, Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } wait)
             throw new CoreException("CAPABILITY_DENIED");
         string wire = wait.WaitId switch
         {
-            RestoreSite.CharacterWait when Depth == 2 => RestoreSite.Character,
-            RestoreSite.MobWait when Depth == 1 => RestoreSite.Mob,
-            RestoreSite.LiveWait when Depth == 3 => RestoreSite.Live,
+            RestoreSite.CharacterWait when Depth == 2 && AtSystemWait => RestoreSite.Character,
+            RestoreSite.MobWait when Depth == 1 && AtSystemWait => RestoreSite.Mob,
+            RestoreSite.LiveWait when Depth == 3 && AtSystemWait => RestoreSite.Live,
+            TitleLoadSite.Wait or TitleLoadSite.ManageWait when AtLoadMenu => RestoreSite.Live,
             _ => throw new CoreException("CAPABILITY_DENIED")
         };
         var package = routes.Package!;
@@ -466,14 +477,18 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
 
     internal void AcceptRestore(LegacySite pin)
     {
-        if (!AtSystemWait || restoring == null || restoring != Waiting!.Key || activeRoute is not { } root ||
+        bool live = pin.Route.EventKey == RestoreSite.Live;
+        long? menu = NativeWaitRequestId;
+        if (restoring == null || restoring != Waiting?.Key || activeRoute is not { } root ||
             routes.Gate is not { } guard || routes.Package is not { } package ||
-            !package.PhaseWaitAt(waitingCursor, root, pin))
+            !(menu != null ? live && AtLoadMenu : AtSystemWait && package.PhaseWaitAt(waitingCursor, root, pin)))
             throw new CoreException("CAPABILITY_DENIED");
         restoring = null;
+        if (live) guard.ConsumeLoad(this);
         guard.RequireRoot(this, package, root, dispatch: false);
+        if (menu is long request && !FinishNativeWait(request)) throw new CoreException(Violation);
         using var lease = EnterCompat();
-        if (pin.Route.EventKey == RestoreSite.Live) RetireWorld();
+        if (live) RetireWorld();
         else
         {
             guard.RestoreMob(pin.Route.EventKey == RestoreSite.Character);
@@ -538,13 +553,6 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         routes.Package!.ReleaseGraph();
     }
 
-    internal void RetireTitle(long request, LegacySite site)
-    {
-        if ((site == TitleLoadSite.Pin ? !InTitleService : !AtManagement(site, true)) || !FinishNativeWait(request))
-            throw new CoreException(Violation);
-        RetireWorld();
-    }
-
     private void RetireWorld()
     {
         retired = true;
@@ -577,6 +585,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     {
         if (!IsOwner || NativeWaitRequestId != request || nativeParent is not { } parent) return false;
         NativeWaitRequestId = null;
+        nativeSite = null;
         nativeParent = null;
         parent.Dispose();
         return true;
@@ -676,7 +685,13 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         var owner = execution.FrameOwner(capability);
         guard.RequireRoot(this, package, root, dispatch: false);
         var source = operation is "system.check-save" or "system.delete-character" or
-            "system.copy-character" or "system.character-no" ? execution.EffectSource(capability) : default;
+            "system.copy-character" or "system.character-no" ||
+            operation == "system.add-character" && package.RouteIdentity(root).EventKey == "COM444"
+            ? execution.EffectSource(capability) : default;
+        if (source != default && operation is ("system.delete-character" or "system.add-character") &&
+            package.ExecutedSource(source).Path == RestoreSite.GeneratorPath &&
+            (Depth != 2 || !package.MobGeneratorAt(owner.Entry)))
+            throw new CoreException("CAPABILITY_DENIED");
         return guard.Apply(operation, owner.Activation, source, args);
     }
 

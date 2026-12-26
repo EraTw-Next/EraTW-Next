@@ -24,6 +24,7 @@ internal interface ISystemGate
     Value Apply(string name, object activation, DataRef source, ReadOnlySpan<Value> args);
     void SnapshotMob();
     void RestoreMob(bool csv);
+    void ConsumeLoad(KojoSession session);
     void Boundary(byte state, uint waitId = 0);
 }
 
