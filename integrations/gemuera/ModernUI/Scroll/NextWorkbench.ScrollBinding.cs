@@ -590,6 +590,7 @@ public partial class NextWorkbench
             ui.CancelGesture();
             return;
         }
+        RefreshWorldHud();
         if (ui.Visible == active) return;
         _hostArea.GetParent<Control>().Visible = Exploring;
         ui.Visible = active;

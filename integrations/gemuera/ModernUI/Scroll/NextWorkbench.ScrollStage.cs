@@ -222,6 +222,7 @@ public partial class NextWorkbench
             BindOptions(frame);
             ResetReading(speaker, raw);
             SyncStatusTools(frame);
+            BindWorldHud(frame);
             ObserveAiMemory(frame);
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
@@ -234,7 +235,7 @@ public partial class NextWorkbench
                     _catalogue[selected].IsVisibleInTree()) _catalogue[selected].GrabFocus();
                 return;
             }
-            Refresh();
+            if (!sameWait || !RefreshTimedWorldRows()) Refresh();
             if (!_owner.PresentationOwnsInput && IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {
                 if (_training && !sameWait && !_readingNotice && !_notice.Visible) _categories[0].GrabFocus();

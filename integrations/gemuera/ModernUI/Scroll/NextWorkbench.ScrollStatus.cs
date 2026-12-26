@@ -695,7 +695,7 @@ public partial class NextWorkbench
         // required to own a card. Unattributed choices get a standalone card.
         private static bool DedicatedMenu(NativeFrame f) =>
             f.AtBuiltInTitle || AtlasMenu(f) ||
-            f.FunctionName is "SYSTEM_TITLE" or "SHOW_ALLITEM" or "SHOW_USERCOM" or "SHOW_SHOP" or
+            f.FunctionName is "COM400" or "SKIP_MOVE" or "SYSTEM_TITLE" or "SHOW_ALLITEM" or "SHOW_USERCOM" or "SHOW_SHOP" or
                 "TARGET_CHANGE" or "SCHEDULE" or "OPTION" or "OPTION_画像表示詳細設定" or "OPTION_DLC" or
                 "OPTION_COMMAND_FILTER" or "OPTION_COUNTER_FILTER" or "SETUP_USERCOM_FILTER" or
                 "CUSTOM_MENU" or "CUSTOM_TERMINAL" ||

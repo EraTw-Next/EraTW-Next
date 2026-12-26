@@ -83,12 +83,6 @@ public partial class NextWorkbench
     {
         AdvanceConversationHistory(frame);
         ObserveTargetSelection(frame);
-        _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
-            ? EncounterRouteNotice(frame) ?? "途中 · 请完成当前选择"
-            : IsObservedExitExpired(frame) ? "出发未开始，请重新选择路线。"
-            : IsObservedConversationExpired(frame) ? "对话未开始，可返回人物页。"
-            : TimedNativeMapNotice(frame) ??
-                "请先在场景中完成当前操作。";
         if (_exitIntent is { } old)
         {
             if (old.Session != frame.SessionId || old.Decision != frame.DecisionId ||
@@ -107,11 +101,12 @@ public partial class NextWorkbench
             }
         }
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
-        // A timed successor can also arrive while merely browsing. Relinquish
-        // exploration now; let the journal finish projecting this question
-        // before SyncScrollView binds it. Do not synthesize a travel receipt.
+        // A local map's timed redraw still belongs to the current inspection.
+        // A timed question outside that map must take the player back to the scroll.
         if (Exploring && !_originalWorld && frame is { TimeoutMs: > 0, Ended: false,
             Error: null, RequestId: >= 0 } && MountedScroll(frame) &&
+            frame is not { FunctionName: "COM400", InputType: "IntValue" or "StrValue",
+                Region: { Status: "observed", MapMode: "LOCAL", Current: { Area: not null, Room: not null } } } &&
             (frame.TrialScrollInput || frame.InputType == "Void"))
         {
             _worldSubmission = null;
@@ -150,6 +145,15 @@ public partial class NextWorkbench
         UpdateDepartureControl();
         UpdateTargetAction();
     }
+
+    // Presentation is recomputed from this wait. Never carry a route or an
+    // expired receipt into a newly observed location.
+    private string? ObservedWorldNotice(NativeFrame frame) =>
+        frame.Region?.Movement?.Progress == "in-progress"
+            ? EncounterRouteNotice(frame) ?? "途中 · 请完成当前选择"
+            : IsObservedExitExpired(frame) ? "出发未开始，请重新选择路线。"
+            : IsObservedConversationExpired(frame) ? "对话未开始，可返回人物页。"
+            : TimedNativeMapNotice(frame);
 
     private static string? TimedNativeMapNotice(NativeFrame frame)
     {

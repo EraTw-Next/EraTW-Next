@@ -26,7 +26,7 @@ public partial class NextWorkbench
     private Label _speakerSealText = null!;
     private readonly NextPortraitStage.OriginalAssets _originalPortraitAssets = new();
     private NextPortraitStage? _inlineSpeakingPortrait;
-    private (System.Guid Session, long Request, long Line)? _speakingWait;
+    private (System.Guid Session, long Load, long Content, long Request, long Line)? _speakingWait;
     private long _speakingThrough;
 
     private void BuildDialoguePaper(VBoxContainer column)
@@ -172,18 +172,20 @@ public partial class NextWorkbench
             _speakingWait = null;
             return;
         }
-        if (_speakingWait is { } previous && previous.Session == frame.SessionId && previous.Request == frame.RequestId)
+        if (_speakingWait is { } previous && previous.Session == frame.SessionId &&
+            previous.Load == frame.LoadEpoch && previous.Content == frame.ContentEpoch && previous.Request == frame.RequestId)
             return;
         // Each native WAIT may only adopt a newly printed logical line.
         var line = _screen.Last?.Value.Sequence ?? 0;
         long fresh = line > _speakingThrough ? line : 0;
         _speakingThrough = System.Math.Max(_speakingThrough, line);
-        _speakingWait = (frame.SessionId, frame.RequestId, fresh);
+        _speakingWait = (frame.SessionId, frame.LoadEpoch, frame.ContentEpoch, frame.RequestId, fresh);
     }
 
     private RegionPerson? ObservedLiveSpeaker(NativeFrame frame, ScreenLine line)
     {
         if (_speakingWait is not { Line: > 0 } wait || wait.Session != frame.SessionId ||
+            wait.Load != frame.LoadEpoch || wait.Content != frame.ContentEpoch ||
             wait.Request != frame.RequestId || line.Sequence != wait.Line ||
             line.Voice is not { } voice ||
             frame.Kojo is not { Status: "observed" } kojo || kojo.Epoch != voice.Epoch ||
@@ -206,7 +208,7 @@ public partial class NextWorkbench
     {
         if (_shown is not { } frame || NextBridge.Latest is not { } latest ||
             latest.SessionId != frame.SessionId || latest.RequestId != frame.RequestId ||
-            latest.Revision != frame.Revision)
+            latest.Revision != frame.Revision || latest.LoadEpoch != frame.LoadEpoch || latest.ContentEpoch != frame.ContentEpoch)
             return null;
 
         string? name = ObservedLiveSpeaker(frame, line)?.Name?.Trim();

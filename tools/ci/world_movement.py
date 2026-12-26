@@ -131,8 +131,12 @@ def original_backdrop_profile(root, *, full_size=False):
         print("ERATW_W1_BACKDROP_FIXTURE: " + json.dumps({"mode": "original-full-size",
               "zlibRuntime": zlib.ZLIB_RUNTIME_VERSION, "assets": fixture_assets}), flush=True)
     watch = root / "original-watch.json"
-    watch.write_text(json.dumps([{"Key": "w1_room", "Variable": "FLAG", "Indices": [89]}]),
-                     encoding="utf-8")
+    # The explicit observer list replaces the default list. Preserve the
+    # authoritative player index when testing same-name speaker resolution.
+    watch.write_text(json.dumps([
+        {"Key": "w1_room", "Variable": "FLAG", "Indices": [89]},
+        {"Key": "master", "Variable": "MASTER", "Indices": [0]},
+    ]), encoding="utf-8")
     backdrops = root / "original-backdrops.json"
     backdrops.write_text(json.dumps({"observation": "w1_room", "scenes": scenes}), encoding="utf-8")
     return watch, backdrops

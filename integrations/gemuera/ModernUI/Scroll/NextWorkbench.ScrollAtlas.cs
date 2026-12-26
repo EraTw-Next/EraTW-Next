@@ -30,9 +30,11 @@ public partial class NextWorkbench
             // room in the label is not the input value or a proven map binding.
             : f.FunctionName == "引っ越し初期位置設定" && choice.Value.Length > 0 && choice.Value.All(char.IsAsciiDigit));
 
-    // A map wait owns its input even when there are no usable destinations.
-    private static bool AtlasMenu(NativeFrame f) => HomeMenu(f) || f is {
-        InputType: "IntValue" or "StrValue", FunctionName: "COM400" or "COM604" or "OTHERREGIONS" or "SKIP_MOVE" };
+    // The illustrated atlas only owns the waits it can project. An author's
+    // route menu and mid-journey choices remain usable after closing the map.
+    private static bool AtlasMenu(NativeFrame f) => HomeMenu(f) ||
+        f.InputType is "IntValue" or "StrValue" && (f.FunctionName is "COM604" or "OTHERREGIONS" ||
+            f.FunctionName is "COM400" or "SKIP_MOVE" && f.Region?.ProfileId == "n01-tw-a-4910");
 
     private bool TravelReady(NativeFrame f)
     {
