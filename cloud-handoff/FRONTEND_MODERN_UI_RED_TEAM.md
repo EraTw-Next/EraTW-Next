@@ -1,0 +1,38 @@
+# 现代前端红队复核记录
+
+适用 PR #266，约束见 [ADR 001](../docs/adr/001-modern-ui-only.md)。按玩家误操作、键盘可达性、宿主授权三个角度复核。所有入口必须留在现代壳内。命令只能复用宿主当前 WaitKey，界面不得试写变量或消耗 RNG。
+
+## 可复现的失败与验收条件
+
+| 路径 | 对抗操作 | 判定与证据 |
+| --- | --- | --- |
+| 限时输入 | 让旧帧跨过 80 ms 再发布，或使无符号时钟回绕 | 不得用渲染时刻给过期输入续期。查 TimedInputChecks 和 W1 的 TIMED_FIXTURE，见 0f99ba8、3f8d8f2 |
+| 三级菜单 | 连续同值选择，过滤后回车，输入 1001 查目标再 Esc | 查找只定位，回退恢复入口焦点，当前等待和回执都不变。见 311fb7a、d2cda8b |
+| 浮层 | 按下后切隐私，再恢复并释放，或在文件选择器中切出 | 不穿透提交，不露出文件选择器，保留草稿。见 3c99dcf、29c9343 |
+| 地图 | 密集点拖动后折返，缓冲人物输出后重绘，旧决定跨进程恢复 | 区分导航和提交，拒绝旧决定，保留可见焦点。检查 COLD_RESTORE 的 sameSaveBytes 和 oldDecisionRefused。见 c9a0d03、b5abf34 |
+| 设置 | 复用旧确认，拒写偏好，音频设备或帧率切换失败 | 旧确认无效，按宿主回读显示，拒写后可以重试。见 f6326c7、18b4e8e |
+| 作者 | 首稿损坏、切换失败、取消连接后迟到回复 | 允许另选文件，保留原稿及撤销栈，迟到回复不覆盖新连接。见 b0aa0e5、e44c593 |
+| 启动与媒体 | 替换主循环、翻译重映射、缺片头或解码器 | 配置不可信则在启动前拒绝，媒体不可用则保留现代界面与可操作提示。见 948979a、688f552 |
+
+## Linux 复验范围
+
+7d12a27 的隔离宿主通过原生预览、三种 W1、30 组前端检查、慢启动组件和四入口媒体探针。e44c593 另跑作者组件及临时工程。04c04d5 的启动与脚本联合检查通过 64 项及 133 个子项。后续增量和复验范围按[接力清单](CLOUD_LINUX_CONTINUE_frontend-media-shell.md)逐项记录。
+
+在仓库根执行，先按清单恢复 SDK 和构建依赖。HOST 指向已合成并构建的隔离现代宿主，CLIPS 指向仓外测试片段目录。设置 GODOT_BIN 和 ERATW_FFMPEG_DIR，使用支持动画 WebP 的 FFmpeg。各组串行执行以减少时序干扰。
+
+```bash
+export PYTHONPATH=".:tests"
+python3 -B tools/ci/native.py "$HOST" --prepared-host
+python3 -B tools/ci/world_movement.py "$HOST" --dense-atlas
+python3 -B tools/ci/world_movement.py "$HOST" --buffered-person-output
+python3 -B tools/ci/world_movement.py "$HOST"
+dotnet build tests/frontend-godot/FrontendGodot.csproj -c Debug
+"$GODOT_BIN" --headless --audio-driver Dummy --path tests/frontend-godot -- --media-root="$CLIPS" --slow-boot
+python3 -B tests/frontend/host_probe.py "$HOST" "$CLIPS"
+```
+
+## 尚未覆盖
+
+- Headless 与 Dummy 只能验证事件、布局和播放状态。Windows 仍需验 GPU 截图、DPI、物理音频、JobObject 退出清理和发布包。
+- Linux 缺 Python 监护时，setsid 仅保证主动清理。确认写入时不强杀作者服务，若写入永久阻塞仍可能等待。
+- 私有 PA_SOURCE 和 N01 真工程未签收。不得以合成样本替代原资源验收。
