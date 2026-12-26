@@ -48,6 +48,12 @@ def verify_modern_entries(host: Path) -> None:
             if setting.startswith("autoload/") and (
                     setting not in _SERVICES or value.strip() != f'"*{_SERVICES[setting]}"'):
                 raise ValueError(f"Unexpected startup service in {name}: {setting}")
+            # Translation remaps are resolved by ResourceLoader even for an
+            # explicit scene path. The composed host uses no locale overrides.
+            if re.fullmatch(r"internationalization/locale/translation_remaps(?:\..+)?", setting):
+                raise ValueError(f"Unexpected locale resource remap in {name}.")
+            if re.fullmatch(r"application/run/main_loop_type(?:\..+)?", setting) and value.strip() != '"SceneTree"':
+                raise ValueError(f"Unexpected main loop in {name}.")
             if re.fullmatch(r"application/config/project_settings_override(?:\..+)?", setting):
                 raise ValueError(f"Unexpected external settings in {name}.")
             if re.fullmatch(r"application/run/main_scene(?:\..+)?", setting):

@@ -65,6 +65,11 @@ class ModernEntryTest(unittest.TestCase):
             ("project.godot", '[autoload]\nStartup="*res://addons/visual_bootstrap.tscn"'),
             ("override.cfg", '[application]\n"run/main_scene"="res://other.tscn"'),
             ("override.cfg", '[application]\nconfig/project_settings_override="res://external.cfg"'),
+            ("project.godot", '[internationalization]\nlocale/translation_remaps={\n'
+                              '"res://Next/NextWorkbench.tscn": PackedStringArray("res://other.tscn:zh")\n}'),
+            ("override.cfg", '[internationalization/locale]\n"translation_remaps.windows"={'
+                             '"res://Next/NextWorkbench.cs": PackedStringArray("res://other.cs:en")}'),
+            ("override.cfg", '[application]\nrun/main_loop_type="OtherLoop"'),
             ("project.binary", "unverified"),
             ("Next/NextWorkbench.cs.remap", '[remap]\npath="res://other.cs"'),
             ("Next/NextWorkbench.tscn.remap", '[remap]\npath="res://old.tscn"'),
