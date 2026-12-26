@@ -29,14 +29,16 @@ def _shared_loan(src, caller, dest, target, args, pos):
     # uses ordinary indexed cells. The actual must still carry lexical evidence.
     actual = args[pos]
     if (not src or not dest or caller.method or type(target.params[pos].dest) is not Slot
+            or pos in getattr(args, 'indexed', ())
             or type(actual) is not BorrowedIntVector and not (type(actual) is Slot and actual.indices == (0,)
                 and (pos == 0 and isinstance(args, BareFirst) or pos in getattr(args, 'bare', ())))):
         return None
     wire = 'erh.' + actual.bank
     field = _ERH.get(wire)
     if (not field or wire not in _WRITABLE or field.kind != 'int' or field.global_save or field.chara
+            or type(field.size) is not int or not 1 <= field.size <= 1000 or field.name != actual.bank
             or field.second is not None or field.third is not None or field.const_values is not None
-            or any(key(d.name) == key(actual.bank) for d in caller.private)):
+            or caller.author or target.author or any(key(d.name) == key(actual.bank) for d in caller.private)):
         return None
     signature = (target.source_name, target.header.line, bool(target.method), len(target.params), pos,
                  key(target.params[pos].dest.bank))
@@ -167,9 +169,11 @@ def _formals(u):
 
 def _owner(unit, declarations, actual, args, pos, ref, defaults):
     typ = BorrowedTextVector if ref.text else BorrowedIntVector
+    if pos in getattr(args, 'indexed', ()):
+        return None
     if type(actual) is not typ:
         bare = {0, 1} if isinstance(args, BareTextPair) else {0} if isinstance(args, BareFirst) else getattr(args, 'bare', ())
-        if (pos not in bare or type(actual) is not (SharedTextSlot if ref.text else Slot)
+        if (pos not in bare or type(actual) not in (Slot, SharedTextSlot) or is_text(actual) != ref.text
                 or actual.indices != (0,) * ref.rank):
             return None
     bank = key(actual.bank)
@@ -193,6 +197,36 @@ def _owner(unit, declarations, actual, args, pos, ref, defaults):
     return _Loan(bank, text, axes)
 
 
+def ref_form_steps(owner, target, args, defaults, *, optional=False):
+    """Per-arm ConvertArg proof. Keep the original bare actuals until relocation."""
+    refs = _formals(target)
+    if (not refs or owner.author or target.author or owner.method or target.method
+            or target.name in EVENTS or target.name in SYSTEM or SYSTEM_NUMBER.fullmatch(target.name)
+            or not optional and len(args) > len(target.params)):
+        return None
+    declarations = {key(d.name): d for d in owner.private}
+    if len(declarations) != len(owner.private):
+        return None
+    steps = []
+    for pos, p in enumerate(target.params):
+        arg = args[pos] if pos < len(args) else None
+        if pos in refs:
+            if arg is None or not _owner(owner, declarations, arg, args, pos, refs[pos], defaults):
+                return None
+            steps.append('borrow')
+        elif p.default is None:
+            return None
+        elif arg is None:
+            steps.append('default')
+        elif (is_text(arg) or type(arg) is BorrowedTextVector) == is_text(p.dest):
+            steps.append('pass')
+        elif optional and is_text(p.dest):
+            steps.append('text')
+        else:
+            return None
+    return tuple(steps) + ('drop',) * (len(args) - len(steps))
+
+
 def prove_ref_closure(units, defaults, scopes, books, events):
     """Require complete native inventory; a blocked caller is shape evidence, not executable."""
     proof = _Proof(units)
@@ -210,8 +244,10 @@ def prove_ref_closure(units, defaults, scopes, books, events):
     index = sorted((_fold(n), n) for n in counts)
     pending = {}
     def edges(i, u):
-        for op in (*u.ops, *u.prefix_calls):
-            if methods and op.routes is None:
+        retired = bool(units[i-1][2] or u.issues)
+        # Only a retired caller may contribute non-executable prefix evidence.
+        for op in ((*u.ops, *u.prefix_calls) if retired else u.ops):
+            if methods and (op.routes is None or retired):
                 for method in calls(op.value):
                     if isinstance(method, Method) and method.name.casefold() in methods:
                         yield op, method, None
@@ -222,7 +258,6 @@ def prove_ref_closure(units, defaults, scopes, books, events):
             elif (type(op.value) is FormCall and op.kind in
                   ('call-form-args', 'call-compound-args', 'try-form-args', 'try-catch-form-args', 'try-catch-jump-form-args')):
                 rows = op.routes
-                retired = units[i-1][2] or u.issues
                 if rows is None or retired:
                     form = op.value.form
                     folded = form._replace(fragments=tuple(_fold(v) if isinstance(v, str) else v
@@ -237,9 +272,9 @@ def prove_ref_closure(units, defaults, scopes, books, events):
                             yield op, Call(n, op.value.args), steps
                     continue
                 if rows is None:
-                    # An unlinked compound CALL needs the linker's exact spelling
-                    # and conversion proof. Never infer it from a name prefix.
-                    if op.kind == 'call-compound-args':
+                    # A live compound CALL needs the linker's exact routes.
+                    # Retired sites may witness a tuple, never a callable arm.
+                    if op.kind == 'call-compound-args' and not retired:
                         continue
                     if not form.fragments or not isinstance(form.fragments[0], str) or not form.fragments[0]:
                         continue
@@ -308,9 +343,11 @@ def prove_ref_closure(units, defaults, scopes, books, events):
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}
             if (local and scopes[i] == _PUBLIC and books[i] is None and len(formals) == 1
-                    and counts[name] == counts[u.name] == 1 and not units[i-1][2] and not u.issues
+                    and counts[name] == counts[u.name] == 1
                     and not units[child-1][2] and not target.issues and steps is None
-                    and (method or op.kind == 'call') and i not in events and op in u.ops):
+                    and (method or op.kind == 'call') and i not in events):
+                # A digest-pinned prefix can still identify the exact ERH wire;
+                # the worklist never installs a live edge for a retired caller.
                 pos, ref = next(iter(formals.items()))
                 if not loans[pos] and not ref.text and ref.rank == 1:
                     loans[pos] = _shared_loan(units[i-1][0], u, units[child-1][0], target, args, pos)
@@ -342,26 +379,11 @@ def prove_ref_closure(units, defaults, scopes, books, events):
             if steps is not None:
                 # A FORM can mix REF and value positions, including omitted
                 # defaults. Validate every position before lending any bank.
-                converted = []
-                for pos, p in enumerate(target.params):
-                    arg = args[pos] if pos < len(args) else None
-                    if pos in formals:
-                        converted.append('borrow')
-                    elif arg is None:
-                        converted.append('default')
-                    elif (is_text(arg) or type(arg) is BorrowedTextVector) == is_text(p.dest):
-                        converted.append('pass')
-                    elif optional and is_text(p.dest):
-                        converted.append('text')
-                    else:
-                        break
-                if len(converted) != len(target.params):
-                    continue
-                converted.extend(['drop'] * (len(args) - len(target.params)))
-                if steps and (len(steps) != len(converted) or any(
+                converted = ref_form_steps(u, target, args, defaults, optional=optional)
+                if converted is None or steps and (len(steps) != len(converted) or any(
                         s != converted[j] and not (s == 'pass' and j in formals) for j, s in enumerate(steps))):
                     continue
-                steps = tuple(converted)
+                steps = converted
             if method and not (units[i-1][2] or u.issues) and any(
                     type(args[pos]) is not (BorrowedTextVector if ref.text else BorrowedIntVector)
                     for pos, ref in formals.items()):
@@ -388,8 +410,10 @@ def prove_ref_closure(units, defaults, scopes, books, events):
         for raw_site in outgoing.get(origin, ()):
             _, span, child = raw_site
             call, loans, steps = sites[raw_site]
-            if incoming is None and (steps is not None or child == origin or scopes[origin] != scopes[child]
-                                     or books[origin] != books[child]):
+            # Unrelated incoming REFs do not erase a complete local tuple,
+            # including a verified FORM arm. A single reborrow needs its parent.
+            if incoming is None and (child == origin or scopes[origin] != scopes[child]
+                                     or books[origin] != books[child] or any(not l.dimensions for l in loans.values())):
                 continue
             args, shape = list(call.args), {}
             for pos, loan in loans.items():

@@ -347,9 +347,9 @@ def _erh_layout():
 
 _ERH, _ERH_HEADERS = _erh_layout()
 _TABLE_TEXT = frozenset(('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME '
-                         'PALAMNAME MARKNAME EXPNAME EXNAME').split())
+                         'PALAMNAME MARKNAME EXPNAME EXNAME STAINNAME').split())
 # Only single numeric cells of these engine-owned vectors. Not fills or bulk wires.
-_CELL_LETTERS = frozenset(('A', 'I', 'V'))
+_CELL_LETTERS = frozenset(('A', 'I', 'J', 'V'))
 _NATIVE_READS = {**dict.fromkeys(_CELL_LETTERS, 1), 'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
                  **dict.fromkeys('NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY NEXTCOM'.split(), 1),
                  **dict.fromkeys('DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION'.split(), 2),
@@ -565,7 +565,9 @@ def read_requirements(ordered, *, system_requests=None):
                     extra.add('write.RESULT')
             if op.kind in FRAME_SERVICES or not unit.author and op.kind in _FILLS:
                 extra.add(op.kind)
-            if isinstance(op.value, Counted) and op.value.counter.bank in _WRITABLE:
+            if isinstance(op.value, Counted) and (op.value.counter.bank in _WRITABLE or
+                    not unit.author and op.value.counter.bank in _CELL_LETTERS and op.value.counter.bank not in private):
+                # FOR initializes and advances the same checked scalar cell.
                 extra.add('write.' + op.value.counter.bank)
             if isinstance(op.value, Counted) and op.value.counter.bank + '.set' in FRAME_SERVICES:
                 extra.add(op.value.counter.bank + '.set')
@@ -945,6 +947,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         field = _ERH.get('erh.' + shared_wire if shared_wire in _GAME_STATE else shared_wire)
         refs = [d for d in unit.private if type(d) is PrivateRef]
         if (not field or not checked_erh or not checked_erh(shared_wire) or defaults is None or unit.author
+                or field.kind != 'int' or field.chara or field.global_save or field.const_values is not None
+                or field.second is not None or field.third is not None or not 1 <= field.size <= 1000
                 or shared_wire not in _WRITABLE or len(refs) != 1 or canonical_key(refs[0].name) != shared_key
                 or refs[0].text or refs[0].rank != 1 or unit.params[position].default is not None
                 or (ref_shapes or {}).get(shared_key) != (field.size,)):
@@ -1211,10 +1215,27 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             raise ValueError('SPEC_CONFLICT: numeric frame query')
         start = args[0] if args else 0
         end = args[1] if len(args) > 1 else len(cells)
-        if (len(args) > 2 or type(start) is not int or type(end) is not int
-                or not 0 <= start < end <= len(cells)):
-            raise ValueError('SPEC_CONFLICT: frame query bounds')
-        values = cells[start:end]
+        if (v.name == 'SUMARRAY' and key in ref_positions and len(args) == 2
+                and type(start) is int and start == 0 and isinstance(end, (Slot, Expr)) and not is_text(end)):
+            # GetArraySum checks both endpoints before reading [0,end). Use
+            # the same checked .range token as MATCH. Bind it in the lazy arm
+            # once; a zero-length prefix has sum zero, not a cell-zero read.
+            first = cells[0]
+            checked = Builtin(first.bank + '.range', (*first.indices[:2], 0, rewrite(end), 0, 0))
+            limit = Slot('LOCAL', (high['LOCAL'],))
+            high['LOCAL'] += 1
+            # The frame ABI encodes the exclusive upper endpoint in bits 10..19.
+            values = []
+            for i, cell in enumerate(cells):
+                include = Expr('>', (limit, i << 10))
+                if not i:
+                    include = _AxisTest(checked, limit, include)
+                values.append(Choice(include, cell, 0))
+        else:
+            if (len(args) > 2 or type(start) is not int or type(end) is not int
+                    or not 0 <= start < end <= len(cells)):
+                raise ValueError('SPEC_CONFLICT: frame query bounds')
+            values = cells[start:end]
         if search:
             tests = [Expr('==', (cell, needle)) for cell in values]
             if v.name != 'MATCH':
@@ -1314,6 +1335,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         # REF shapes belong to this specialization only. The mandatory entry
         # .bind verifies both total extent and stride against the live loan.
         shapes = {k: shape for k, (_, shape, _) in declarations.items()}
+        if shared_ref:
+            # The erased formal still denotes the authenticated ERH declaration.
+            shapes[shared_key] = ref_shapes[shared_key]
         shapes.update((k, (n,)) for k, n in extent.items() if n is not None)
         shapes.update((canonical_key(d.name), (d.size,)) for d in persistent)
         for k in ('ARG', 'ARGS'):
@@ -1416,12 +1440,15 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if defaults is not None and isinstance(v, RandomIndex):
             return Builtin('host.random', (rewrite(v.bound),))
         if defaults is not None and not unit.author and isinstance(v, RandomRange):
-            # RandMethod.GetIntValue: GetNextRand(high - low) + low. Only
-            # literal intervals prove ordering and width without a second read
-            # or a new runtime guard. Draw stays inside the original lazy arm.
+            # RandMethod.GetIntValue: GetNextRand(high - low) + low. With a
+            # literal zero origin the existing host.random positive-width gate
+            # checks the live upper bound once, inside the original lazy arm.
             if type(v.low) is int and type(v.high) is int and 0 <= v.low < v.high < 1 << 63:
                 draw = Draw(v.high - v.low)
                 return Expr('+', (draw, v.low)) if v.low else draw
+            if (type(v.low) is int and v.low == 0 and isinstance(v.high, (Slot, Expr))
+                    and not is_text(v.high) and ref_positions):
+                return Builtin('host.random', (rewrite(v.high),))
         if defaults is not None and not unit.author and isinstance(v, (PaddedInteger, PaddedText, PaddedLiteral)):
             from .format_rules import MAX_WIDTH
             raw = Literal(v.text) if isinstance(v, PaddedLiteral) else v.value
@@ -1859,6 +1886,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if defaults is not None and not unit.author:
             if op.kind == 'character-column':
                 head, column, rhs, *tail = v
+                # CVARSET consumes a bank, not an indexed character cell. Only
+                # the native implicit head may disappear. Never slide an end
+                # into an omitted start or evaluate a live RHS before bounds.
+                if (type(head) is not Slot or head.indices != ('TARGET', 0) or len(tail) > 2
+                        or tail and (tail[0] is None or type(rhs) is not int)):
+                    raise ValueError('SPEC_CONFLICT: character column head or bounds')
                 bounds = tuple(x for x in tail if x is not None)
                 if head.bank == 'M_CFLAG' and (bounds or type(rhs) is not int or rhs != 0):
                     raise ValueError('CAPABILITY_DENIED: nonzero or ranged column reset')
@@ -1887,9 +1920,16 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     bulk('msort', v[0], (), v[1])
                 continue
         if isinstance(v, CopyArray) and any(canonical_key(name) in frame_names for name in v):
-            source, dest = vector(v.source), vector(v.dest)
-            if len(source) != len(dest):
-                raise ValueError('SPEC_CONFLICT: frame copy shape')
+            source = vector(v.source)
+            if (canonical_key(v.source) in ref_positions and v.dest == 'RESULTS' and v.dest not in frame_names
+                    and defaults.get(v.dest) == 200 and is_text(source[0])):
+                # VariableEvaluator.CopyArray writes min(src,dst) cells in
+                # ascending order and leaves the remaining result cells alone.
+                dest = (Slot(v.dest, (j,)) for j in range(defaults[v.dest]))
+            else:
+                dest = vector(v.dest)
+                if len(source) != len(dest) and not any(canonical_key(n) in ref_positions for n in v):
+                    raise ValueError('SPEC_CONFLICT: frame copy shape')
             for cell, rhs in zip(dest, source):
                 put(cell, rhs)
             continue
@@ -2131,17 +2171,22 @@ def _closed_unit(unit, targets, ordered):
         if ordered and not unit.author and op.kind == 'local-anchor':
             ops.append(op._replace(kind='local-point'))
             continue
-        # A closed no-argument CATCH with parameter defaults cannot use
-        # dispatch.try: the host dictionary contains only nullary procedures.
-        optional = (op.kind in ('try-form-args', 'try-catch-form-args') or op.kind == 'try-catch-form'
-                    and any(steps for _, steps in op.routes or ()))
+        # () on a nullary site means live host dispatch. A nonempty table
+        # is closed even if every arm is nullary: private book targets and
+        # per-target defaults cannot be looked up in the public dictionary.
+        plain_try = op.kind in ('try-form', 'try-form-args')
+        optional = (op.kind in ('try-form-args', 'try-catch-form-args') or
+                    op.kind in ('try-form', 'try-catch-form') and bool(op.routes))
         jump = op.kind in ('try-catch-jump-form', 'try-catch-jump-form-args')
         if jump or op.kind in ('try-catch-form', 'try-catch-form-args'):
             catches.append(jump or optional)
-        if ordered and (jump or optional or op.kind in ('call-form-args', 'call-compound-args')
-                        and op.routes and isinstance(op.value, FormCall)):
+        if ordered and (jump or optional or op.kind == 'call-form' and op.routes
+                        or op.kind in ('call-form-args', 'call-compound-args') and op.routes and isinstance(op.value, FormCall)):
             if op.routes is None or unit.author:
                 raise ValueError('SPEC_CONFLICT: unlinked procedure form')
+            from .gates import _fold
+            if len({_fold(n) for n, _ in op.routes}) != len(op.routes):
+                raise ValueError('SPEC_CONFLICT: ambiguous procedure form')
             form, args = op.value if isinstance(op.value, FormCall) else (op.value, ())
             if optional and any(isinstance(a, (BorrowedIntVector, BorrowedTextVector)) for a in args):
                 raise ValueError('SPEC_CONFLICT: indirect frame borrow')
@@ -2150,25 +2195,28 @@ def _closed_unit(unit, targets, ordered):
             ops.append(Op('select', Builtin('TOUPPER', (form,)), op.at, routes=op.routes))
             # SELECT normally skips sibling arms. A successful TRYCCALLFORM
             # must run the same success body whichever typed arm matched.
-            join = (optional and op.kind != 'try-form-args' and index + 1 < len(unit.ops)
+            join = (optional and not plain_try and index + 1 < len(unit.ops)
                     and unit.ops[index + 1].kind != 'catch' and sum(s is not None for _, s in op.routes) > 1)
             if join:
                 hit = f':form-hit:{index}'
                 last = next(n for n, s in reversed(op.routes) if s is not None)
+            # Share only immutable operand recipes, not evaluated values. Keep
+            # one CASE record per key even for tables larger than a v1 page.
+            recipes = {}
             for name, steps in op.routes:
                 if steps is None and (jump or optional):
                     continue  # ConvertArg failed: same edge as a lookup miss
-                if (steps is None or any(step not in ('default', 'drop', 'pass', 'text') for step in steps)
-                        or not (optional or jump) and ('text' in steps or 'drop' in steps)):
-                    raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
-                # A required callback may have the original uniform targets
-                # protocol (empty steps); its exact signature was bound upstream.
-                values = _form_values(args, steps) if jump or optional or steps else args
+                if steps not in recipes:
+                    if (steps is None or any(step not in ('default', 'drop', 'pass', 'text') for step in steps)
+                            or not (optional or jump) and ('text' in steps or 'drop' in steps)):
+                        raise ValueError('SPEC_CONFLICT: unsupported procedure conversion')
+                    # Empty steps on required callbacks are the uniform ABI.
+                    recipes[steps] = _form_values(args, steps) if jump or optional or steps else args
                 ops.append(Op('case', (Builtin('TOUPPER', (Literal(name),)),), op.at))
-                ops.append(Op('form-jump' if jump else 'call', Call(name, values), op.at))
+                ops.append(Op('form-jump' if jump else 'call', Call(name, recipes[steps]), op.at))
                 if join:
                     ops.append(Op('local-point' if name == last else 'local-edge', hit, op.at))
-            if optional and op.kind == 'try-form-args':
+            if optional and plain_try:
                 ops.append(Op('end-select', None, op.at))
             elif not jump and not optional:
                 ops.extend((Op('default', None, op.at), Op('host.call_missing', None, op.at),
@@ -3117,9 +3165,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     """Use W2's linker primitives so a failed unit taints its callers, not unrelated books."""
     from collections import Counter, defaultdict, deque
     from .kojo_core import _bindings, _Target, _compile, link_purity, I64, TEXT, VOID
-    from .terms import Method, calls, is_text
+    from .terms import Counted, Method, _index_shadowed, calls, is_text
     from .pack import _anchor_projected_spans
     from .compiler import EVENTS, SYSTEM, SYSTEM_NUMBER
+    from .kojo_delta import BASE, PERSONAL
+    from .symbols import canonical_key
     # Include failed declarations. A blocked target is a dependency, not an
     # absent optional TRY, and must not be replaced by another author's body.
     names, books = Counter(), {}
@@ -3198,14 +3248,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             # Only the encoding view is extended. No extra declarations,
             # symbols, route candidates or public entries are registered.
             inventory = replace(inventory, units=rows)
+    # VariableSize.csv fixes the single-letter banks and RESULTS at 200.
+    # RESULTS is text, so it is not in the numeric sum_sizes table.
+    size_csv = [(s.path, s.digest) for s in inventory.manifest if s.path.casefold() == 'csv/variablesize.csv'] == [
+        ('CSV/VariableSize.csv', 'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787')]
     def approved_bank(bank):
         table = getattr(inventory, 'symbols', None)
         if bank in _CELL_LETTERS:
             return (inventory.linked and getattr(table, 'game', False) and table.native
-                    and table.sum_sizes.get(bank) == 200 and not table.has_shared(bank)
-                    and any(src.path == 'CSV/VariableSize.csv' and src.digest ==
-                            'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787'
-                            for src in inventory.manifest))
+                    and table.sum_sizes.get(bank) == 200 and not table.has_shared(bank) and size_csv)
         # Old writable wires keep their spelling. In a real linked game they
         # must pass the same independent owner and declaration proof as erh.*.
         wire = 'erh.' + bank if bank in _GAME_FIELDS and inventory.linked and getattr(inventory.symbols, 'game', False) else bank
@@ -3286,6 +3337,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     u = replace(u, ops=tuple(bound_ops))
                 u = _anchor_projected_spans(u, src.path)
                 if defaults is not None and ref_layouts is not None:
+                    if (size_csv and block in ref_layouts.entries and any(o.kind == 'copy-array'
+                            and o.value.dest == 'RESULTS' for o in u.ops) and not _index_shadowed('RESULTS', symbols)):
+                        defaults = dict(defaults, RESULTS=200)
                     u = ref_layouts.closed(block, u, names, inventory.linked)
                 else:
                     u = _closed_unit(u, names, inventory.linked)
@@ -3326,9 +3380,31 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     manifest = {s.path: s.digest for s in inventory.manifest if s.kind == 'erb' and s.digest}
     unique_paths = Counter(s.path.casefold() for s in inventory.manifest if s.kind == 'erb')
     system_requests = {}
+    personal_cells = {}
+    personal_root = (BASE / PERSONAL).as_posix() + '/'
     for block in host_bound:
         src, caller, _ = inventory.units[block-1]
         loc = src.path, caller.header.line
+        book, scope = books[block], scope_by_block[block]
+        if (book and type(book[0]) is int and book[1] and not caller.author and not caller.issues
+                and isinstance(scope, tuple) and len(scope) == 3 and scope[:2] == book
+                and src.path.startswith(personal_root) and unique_paths[src.path.casefold()] == 1
+                and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest):
+            # A native ERB in a numbered personal directory is not an author
+            # draft or a system caller. Only restore its own scalar SET/FOR.
+            parts = src.path[len(personal_root):].split('/')
+            old = parts[0].startswith('【')
+            owner = parts[:1] if old else parts[:2]
+            number = parts[0][1:].partition('】')[0] if old else parts[0].split(' ', 1)[0]
+            if (tuple(owner) == scope[2] and len(parts) > len(owner) and number.isdecimal()
+                    and int(number) == book[0] and (parts[0].partition('】')[2] if old else parts[1]) == book[1]
+                    and all(p and p not in ('.', '..') and '\\' not in p for p in parts)):
+                cells = {o.value.dest.bank for o in caller.ops if o.kind == 'store' and type(o.value) is Store}
+                cells.update(o.value.counter.bank for o in caller.ops if o.kind == 'for' and type(o.value) is Counted)
+                cells &= {'A', 'I'}
+                if cells:
+                    cells.difference_update(canonical_key(d.name) for d in caller.private)
+                    personal_cells[block] = {n for n in cells if not _index_shadowed(n, table)}
         if (system_source(src.path) and unique_paths[src.path.casefold()] == 1
                 and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest
                 and not caller.author and not caller.issues and books[block] is None and block not in event_routes
@@ -3369,6 +3445,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     for t in targets.values():
         try:
             resolved, redirects = {}, {}
+            # Projected calls no longer carry routes. Keep the source sites
+            # indexed once, including envelopes closed during REF relocation.
+            form_sites = {o.at for o in inventory.units[t.block-1][1].ops if o.routes is not None}
+            form_sites.update(o.at for o in t.unit.ops if o.kind == 'select' and o.routes is not None)
             for op in t.unit.ops:
                 if op.kind == 'host.key_triggered' and (t.block not in host_bound or t.unit.author
                         or op.routes is not None or op.exact_target is not None or op.value is None
@@ -3526,8 +3606,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                 and name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(name)
                                 and name not in ('tf_player_name', 'tf_text_color', 'tfdp_taste')
                                 and declarations[name] not in event_routes and op.routes is None
-                                and op.kind != 'form-jump' and not any(
-                                    raw.routes is not None and raw.at == op.at for raw in inventory.units[t.block-1][1].ops)):
+                                and op.kind != 'form-jump' and op.at not in form_sites):
                             candidates = (declarations[name],)
                     elif not candidates and (names[name] == 1 or name in winners):
                         candidates = scoped.get((None, name), ())
@@ -3535,6 +3614,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         raise ValueError(f'SPEC_CONFLICT: ambiguous or foreign static target {name}')
                     child = candidates[0]
                     declaration = physical[child-1][1]
+                    if (op.at in form_sites and type(call) is Call and (declaration.author or not (
+                            scope_by_block[child] == caller_scope and books[child] == books[t.block]
+                            or books[child] is None and scope_by_block[child] in (None, ('public', PUBLIC))))):
+                        raise ValueError(f'SPEC_CONFLICT: foreign procedure form {name}')
                     if name == 'load_mobgirl':
                         # The two modes lead to the same real menu. DIM.ERH
                         # pins both MAXMOB and the 20-element place vector.
@@ -3581,8 +3664,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     if declaration.method and any(p.default is None for p in declaration.params) and (
                             not ref_layouts or ref_layouts.method_targets.get((t.block, call.name.casefold())) != (name, child)
                             or names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
-                            or t.unit.author or child in event_routes or op.routes is not None or
-                            any(raw.at == op.at and raw.routes is not None for raw in inventory.units[t.block-1][1].ops)):
+                            or t.unit.author or child in event_routes or op.routes is not None or op.at in form_sites):
                         raise ValueError('SPEC_CONFLICT: foreign or indirect frame borrow')
                     if (isinstance(call, Method) != bool(callee.unit.method) or
                             (call is op.value and op.exact_target and op.exact_target != callee.unit.source_name)):
@@ -3633,6 +3715,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             public_native = (block in host_bound and books[block] is None
                              and scope_by_block[block] in (None, ('public', PUBLIC)))
             allowed = author_grants if t.unit.author else trusted if public_native else scoped_grants
+            if cells := personal_cells.get(block):
+                # trusted has already checked the 200-cell CSV identity and
+                # rejected ERH collisions. No other public or system grants.
+                allowed = allowed | {(access, n): trusted[access, n] for n in cells
+                                     for access in ('read', 'write') if (access, n) in trusted}
             if ports := system_requests.get(block):
                 allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
             compiled[block] = _compile(t, resolved, allowed,

@@ -1747,9 +1747,20 @@ def _name_cell_axis(axis: str | Index, symbols: Symbols) -> Index:
             if _index_shadowed(axis.value.bank, symbols):
                 raise Unsupported('index')
             return axis
-        if type(axis.value) is not Slot or axis.value.indices != (0,) or is_text(axis.value):
+        if type(axis.value) is not Slot or is_text(axis.value):
             raise Unsupported('index')
         name = axis.value.bank
+        if axis.value.indices != (0,):
+            key = canonical_key(name)
+            if (symbols.engine_ordered and symbols.game and not symbols.author_source
+                    and type(symbols.private.get(key)) is int and key not in symbols.private_text
+                    and key not in symbols.const_int and key not in symbols.reserved and not symbols.has_shared(name)
+                    and key not in symbols.macro_names and key not in symbols.constant_keys
+                    and name.casefold() not in symbols.methods and stable_index(axis.value)):
+                # The inner subscript was bound by _resolve_slot. Retain it;
+                # the CSV lookup consumes the live cell, not vector[0].
+                return axis
+            raise Unsupported('index')
     else:
         name = axis
     key = name.upper()
@@ -1839,7 +1850,9 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     table = KEYWORDS.get(bank, bank)
     column_axis = int(character_array)
     if ordered and symbols.game:
-        if shared_decl is not None and shared_decl.second is None:
+        if bank == 'ITEMPRICE' and not symbols.author_source and not _index_shadowed(bank, symbols):
+            table = 'ITEM'  # GetKeywordDictionary shares names, not array extents.
+        elif shared_decl is not None and shared_decl.second is None:
             table = canonical_key(shared_decl.name)
             column_axis = int(shared_decl.chara)
         elif (shared_decl is not None and shared_decl.chara and shared_decl.kind == 'int'
@@ -1863,7 +1876,15 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
                  else ['TARGET'])
     ordinary = STRINGS if string else ARRAYS
     indices: list[int | str | Index | KeywordIndex] = []
+    matrix_columns = (ordered and symbols.game and not symbols.author_source and shared_decl is not None
+                      and shared_decl.kind == 'int' and not shared_decl.chara and shared_decl.second is not None
+                      and shared_decl.third is None and canonical_key(bank) not in symbols.private)
     for i, part in enumerate(parts):
+        if matrix_columns:
+            # VAR2D: each declared dimension has its own exact keyword table.
+            # Never infer a missing column from a similar generated constant.
+            table = f'{canonical_key(shared_decl.name)}@{i + 1}'
+            column_axis = i if table in symbols.seen_tables else -1
         if isinstance(part, Index):
             if is_text(part.value):
                 if i != keyword_axis or not isinstance(part.value, Slot):
@@ -1949,6 +1970,9 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
                 or ordered and symbols.game and not symbols.author_source and isinstance(axis, Index)
                 and type(axis.value) is Method and axis.value.name in symbols.methods
                 and axis.value.name not in symbols.text_methods and symbols.sum_sizes.get(bank, 0) > 0
+                or ordered and symbols.game and not symbols.author_source and isinstance(axis, Index)
+                and type(axis.value) is Expr and _const_vector_axis(axis.value, symbols)
+                and symbols.sum_sizes.get(bank, 0) > 0
                 or isinstance(axis, Index) and _price_cell(axis.value, symbols)
                 or isinstance(axis, int) and 0 <= axis < _HOST_ARRAY_LIMIT
                 or isinstance(axis, str) and axis in ARRAYS and axis not in symbols.reserved):
@@ -2477,6 +2501,18 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                                 raise Invalid('builtin-arguments')
                         elif tokens[pos] == ',' and symbols.native and not pure:
                             actual.append(None)
+                        elif (ordered and symbols.game and not symbols.author_source and not pure
+                              and NAME.fullmatch(tokens[pos]) and tokens[pos + 1] in (',', ')')
+                              and type(symbols.private.get(matrix_key := canonical_key(tokens[pos]))) is tuple
+                              and matrix_key not in symbols.private_text and not symbols.has_shared(matrix_key)
+                              and symbols.macro_names is not None and matrix_key not in symbols.macro_names
+                              and matrix_key not in symbols.constant_keys and matrix_key.casefold() not in symbols.methods):
+                            # Only the unindexed identifier carries rank-two loan
+                            # evidence. Ordinary matrix reads still require axes.
+                            matrix_name = bank_name(tokens[pos], symbols.private_parameters, ordered=True)
+                            bare_positions.add(len(actual))
+                            actual.append(Slot(matrix_name, (0, 0)))
+                            pos += 1
                         elif pure and builtin == 'FINDELEMENT' and not actual and (canonical_key(tokens[pos]) if ordered else tokens[pos]) in _SEARCH_NAMES:
                             table = canonical_key(tokens[pos]) if ordered else tokens[pos]
                             if (not symbols.headers_known or table in symbols.reserved or table in symbols.private
@@ -3794,7 +3830,11 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
             protected = 0
             pos += 2
         elif char == '}':
-            raise Invalid('format-delimiter')
+            # AnalyseFormattedString only consumes '}' inside an open field.
+            if not (dialogue and ordinary and symbols and symbols.native and symbols.engine_ordered
+                    and symbols.game and not symbols.author_source):
+                raise Invalid('format-delimiter')
+            literal.append(char)
         elif char in '%{':
             if symbols and symbols.native:
                 try:
@@ -3847,16 +3887,20 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
                       and symbols.private.get(canonical_key(parameter)) == 1):
                     body = parameter
             if char == '%' and (match := _UNICODE.fullmatch(body)):
-                if (symbols and symbols.engine_ordered and int(match[1], 16) == 0x3000
-                        and (not match[2] or symbols.game)):
-                    # Full-width spaces are interpolated values, not arm padding.
+                point = chr(int(match[1], 16))
+                if (symbols and symbols.engine_ordered and (point == '\u3000' and (not match[2] or symbols.game)
+                        or symbols.native and symbols.game and not symbols.author_source and dialogue and match[2])):
+                    # Keep each substitution separate from the surrounding source.
+                    # A hyphen here is field data, never a literal button prefix.
                     count = int(match[2] or '1')
                     if 'UNICODE' not in symbols.builtins or count > 256 or match[2] and _index_shadowed('UNICODE', symbols):
                         raise Unsupported('format-mode')
+                    if point not in ('\u3000', '-'):
+                        _check_unicode_char(point)
                     if literal:
                         parts.append(''.join(literal))
                         literal.clear()
-                    parts.append(Literal(chr(0x3000) * count))
+                    parts.append(Literal(point * count))
                     protected = 0
                     pos = end + 1
                     continue

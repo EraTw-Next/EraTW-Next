@@ -409,6 +409,7 @@ class Block:
     counter: Slot | None = None
     text_selector: bool | None = None  # None until the selector has parsed successfully.
     debug_case_end: int | None = None
+    advance: Store | None = None  # NEXT of a FOR lowered to a WHILE.
 
 
 @dataclass
@@ -531,12 +532,27 @@ def _private_dimension(left: str, symbols: Symbols) -> re.Match[str] | None:
     scale = 1
     if symbols.engine_ordered and (product := re.fullmatch(r'([1-9][0-9]{0,6})[ \t]*\*[ \t]*(.+)', extent)):
         scale, extent = int(product[1]), product[2]
+    elif (symbols.engine_ordered and symbols.game and not symbols.author_source
+          and (product := re.fullmatch(r'([^\W\d]\w*)[ \t]*\*[ \t]*([^\W\d]\w*)(?:[ \t]*/[ \t]*([1-9][0-9]{0,6}))?', extent))):
+        # Only positive header constants; keep the real extent for the frame
+        # limit check, never truncate the allocation to fit the backend.
+        a, b = symbols.constant(product[1]), symbols.constant(product[2])
+        if a is None or b is None or min(a, b) <= 0 or a * b >= 2**63:
+            return None
+        size = a * b // int(product[3] or '1')
+        return DECL.fullmatch(f'{name},{size}') if 1 <= size <= 1_000_000 else None
     if (symbols.engine_ordered and symbols.game and not symbols.author_source
             and 'VARSIZE' in symbols.builtins and re.fullmatch(
                 r'VARSIZE\([ \t]*"[^"\\\r\n]+"[ \t]*(?:,[ \t]*0[ \t]*)?\)', extent, re.I)):
         # Only an already resolved static dimension is a declaration constant.
         # Never manufacture a length for a REF or an active frame.
         length = expression(extent, symbols)
+        if (type(length) is Builtin and length.name == 'VARSIZE' and length.args[1:] in ((), (0,))
+                and type(length.args[0]) is Literal and 'VARIABLESIZE' in symbols.seen_tables):
+            bank = length.args[0].text
+            if (bank in (ARRAYS | CHAR_ARRAYS) - {'ARG', 'LOCAL'} and not _index_shadowed(bank, symbols)):
+                # The frozen column count excludes the implicit character owner.
+                length = symbols.sum_sizes.get(bank)
         if type(length) is int and 1 <= scale * length <= 1_000_000:
             return DECL.fullmatch(f'{name},{scale * length}')
         return None
@@ -892,8 +908,16 @@ def _bare_ordered_actual(item: str, symbols: Symbols, private, parse) -> tuple[O
     key = canonical_key(text)
     if key not in symbols.private:
         value = parse(item, symbols)
-        if symbols.game and text == 'CARD_TRIGGER_DUMMY' and symbols.shared_decl(text) is not None:
-            return value, type(value) is Slot and value == Slot(text, (0,))
+        if symbols.game and (decl := symbols.shared_decl(text)) is not None:
+            # Keep the lexical head, not a grant. Only the binder can prove
+            # the owner, signature, writable port and actual loan extent.
+            return value, (not symbols.author_source and not decl.chara and decl.second is None
+                           and decl.third is None and decl.const_values is None and decl.const_strings is None
+                           and symbols.headers_known and symbols.macro_names is not None
+                           and key not in symbols.macro_names and key not in symbols.macros
+                           and key not in symbols.constant_keys and key.casefold() not in symbols.methods
+                           and type(value) is (SharedTextSlot if decl.kind == 'str' else Slot)
+                           and value.bank == decl.name and value.indices == (0,))
         return value, (key in LOCAL_BORROWS and not symbols.has_shared(key) and isinstance(value, Slot)
                        and value.bank == key and value.indices == (0,))
     canonical = symbols.private_text[key] if key in symbols.private_text else bank_name(text, symbols.private_parameters, ordered=True)
@@ -2521,7 +2545,17 @@ def _ordered_integer_list(dest, fields, symbols, lengths, private=(), *, game=Fa
                 or dest.bank.casefold() in symbols.methods):
             raise Unsupported('integer-list')
         target = dest, capacity - dest.indices[0]
-    if target is None or not 2 <= len(fields) <= min(target[1], 65536):
+    if target is None:
+        # A REF has no declared capacity. Keep the entire SP_SET until the
+        # packer checks the real owner axes and remaining row before any store.
+        if not (game and symbols.native and symbols.engine_ordered and not symbols.author_source
+                and type(dest) is Slot and not is_text(dest) and dest.bank in symbols.private_parameters
+                and all(type(i) is int and i >= 0 for i in dest.indices)
+                and any(type(d) is PrivateRef and d.name == dest.bank and not d.text
+                        and d.rank == len(dest.indices) for d in private)
+                and 2 <= len(fields) <= 1000 - dest.indices[-1]):
+            raise Unsupported('integer-list')
+    elif not 2 <= len(fields) <= min(target[1], 65536):
         raise Unsupported('integer-list')
     values = tuple(fixed if (fixed := _static_integer(part, symbols)) is not None
                    else expression(part, symbols) for part in fields)
@@ -2531,7 +2565,7 @@ def _ordered_integer_list(dest, fields, symbols, lengths, private=(), *, game=Fa
                 or type(v) is Expr and v.op in LIST_OPERATORS and len(v.args) == 2 and stable_index(v))
            for v in values):
         raise Unsupported('integer-list')
-    return target[0], values
+    return dest, values
 
 
 def _shared_random_update(dest: Slot, rhs: Operand, symbols: Symbols) -> bool:
@@ -2679,7 +2713,12 @@ def _fill_value(arg: str, symbols: Symbols) -> tuple[str, Fill | RowFill]:
             raise Unsupported('fill-target')
         return 'fill', Fill(dest.bank, value)
     if shape.family == 'matrix':
-        # _shared_matrix_clear already owns the only proved explicit zero form.
+        # Frame lowering verifies both owner axes before clearing the entire
+        # matrix. Never drop a computed head or invent a REF extent.
+        if (symbols.engine_ordered and symbols.game and not symbols.author_source
+                and type(symbols.private.get(canonical_key(dest.bank))) is tuple
+                and not symbols.has_shared(dest.bank) and dest.indices == (0, 0) and value == 0):
+            return 'fill-row', RowFill(dest, value, None, None)
         raise Unsupported('fill-target')
     return 'fill-row', RowFill(dest, value, None, None)
 
@@ -3691,8 +3730,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 # Retain lexical loans, not executable bodies. W3 still has to
                 # enumerate the whole FORM envelope and prove each owner's axes.
                 prefix_calls.extend(o for o in ops if o.at.line < at.line and (
-                    type(o.value) is Call or symbols.game and type(o.value) is FormCall
-                    and isinstance(o.value.args, BareActuals) and o.value.args.bare))
+                    type(o.value) is Call or symbols.game and (
+                        type(o.value) is FormCall and isinstance(o.value.args, BareActuals) and o.value.args.bare
+                        or any(isinstance(m, Method) and (isinstance(m.args, BareFirst) or getattr(m.args, 'bare', ()))
+                               for m in calls(o.value)))))
             errors[code] = Issue(code, at, state)
             ops.clear()
 
@@ -3764,7 +3805,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     and all(isinstance(d, (Private, PrivateText, PrivateMatrix))
                             for d in private if not isinstance(d, PrivateRef))
                     and all(bare and default is None for bank, _, default, bare in specs if bank in refs))
-                if not ordered_writer and any(d.rank != 1 for d in all_refs.values()):
+                if (not ordered_writer and not (ordered_ref_method and symbols.game and not author)
+                        and any(d.rank != 1 for d in all_refs.values())):
                     reject('ref-signature', header)
                     return
                 if ordered_writer:
@@ -4719,6 +4761,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             left = left.strip(' \t')
             if symbols.native and symbols.engine_ordered and not author:
                 left = re.sub(r'(?ai:^DYNAMIC[ \t]+(?=REF[ \t]))', '', left)
+                if symbols.game and left.count(',') == 2:
+                    # Each matrix axis is a separate declaration field. Keep
+                    # empty REF axes, but not whitespace before the next comma.
+                    left = ','.join(part.strip(' \t') for part in left.split(','))
             ref = re.fullmatch(r'(?ai:REF)[ \t]+([^\W\d]\w*)(?P<dims>[ \t]*(?:,[ \t]*0?)*)', left)
             rank = ref_rank(ref.group('dims')) if ref is not None else None
             if rank == 1 and not symbols.engine_ordered and ref.group('dims').strip().endswith(','):
@@ -4735,8 +4781,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         or bank in symbols.private or bank in HOST_FUNCTIONS or spelling.casefold().upper() in HOST_FUNCTIONS
                         or bank in symbols.reserved or spelling in symbols.shared or bank in symbols.macros):
                     raise Invalid('ref-declaration')
-                if rank == 2 and not (symbols.engine_ordered and method is None and not text_decl):
+                if rank == 2 and not (symbols.engine_ordered and not text_decl
+                                      and (method is None or symbols.game and not author)):
                     raise Invalid('matrix-size')
+                # Parser index ceilings only; the owner supplies both actual axes.
                 symbols.private[bank] = None if rank == 1 else (1_000_000, 1_000_000)
                 if text_decl:
                     symbols.private_text[bank] = spelling
@@ -4836,6 +4884,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                 and (mask := re.fullmatch(MASK_COUNT, item))
                                 and (bits := symbols.constant(mask[1])) is not None and 0 <= bits <= 62):
                             number = (1 << bits) - 1
+                        elif (number is None and const and symbols.native and symbols.engine_ordered
+                              and symbols.game and not author and item.startswith('GETNUM')
+                              and 'TALENT' in symbols.seen_tables):
+                            lookup = expression(item, symbols)
+                            if (type(lookup) is GetNum and lookup.bank == 'TALENT' and type(lookup.key) is Literal
+                                    and (entry := symbols.names.get((lookup.bank, lookup.key.text))) is not None):
+                                number = entry.number
                     if number is None:
                         raise Unsupported('private-initial')
                     numbers.append(number)
@@ -5147,7 +5202,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 ops.append(Op('string-store', TextStore(dest, Builtin(f'host.xml.{at.line}', ())), at))
             return
         # SET evaluates the complete integer source before the frame address.
-        # Only the counter mutates; never infer a writable vector from a REF.
+        # REF operands still need a proven owner and scalar counter at binding.
         if (symbols.game and symbols.native and symbols.engine_ordered and not author and not single
                 and not aliases and symbols.macro_names is not None and '++' in line
                 and (post := re.fullmatch(r'(\w+):\((\w+)\+\+\)[ \t]*=(?!=)[ \t]*(.+)', line))):
@@ -5156,9 +5211,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # lifetime is determined by the declarations, not the subscript.
             locals_ = {canonical_key(d.name): d for d in private if type(d) is Private and not d.const}
             dst, key_index = canonical_key(bank), canonical_key(index)
-            if (key_index in locals_ and locals_[key_index].size == 1 and dst != key_index
-                    and (dst in locals_ and locals_[dst].size > 1 or dst == 'LOCAL' and not _index_shadowed(dst, symbols))
-                    and not {dst, key_index}.intersection(symbols.macro_names)):
+            refs = {canonical_key(d.name) for d in private if type(d) is PrivateRef and not d.text
+                    and d.rank == 1 and d.name in symbols.private_parameters}
+            if (dst != key_index and not {dst, key_index}.intersection(symbols.macro_names)
+                    and (not method and {dst, key_index} <= refs
+                         or key_index in locals_ and locals_[key_index].size == 1
+                         and (dst in locals_ and locals_[dst].size > 1
+                              or dst == 'LOCAL' and not _index_shadowed(dst, symbols)))):
                 counter = _write_slot(index, symbols)
                 dest = _write_slot(bank, symbols)._replace(indices=(Index(Expr('++', (counter,))),))
                 rhs = expression(source, symbols)
@@ -5337,7 +5396,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                 elif (item.startswith('@"') and item.endswith('"')
                                       and _quoted_end(item, 0) == len(item)):
                                     form = formatted(item[2:-1], symbols)
-                                    if not isinstance(form, Format) or any(calls(form)):
+                                    if isinstance(form, Format):
+                                        if any(calls(form)):
+                                            raise Unsupported('text-list')
+                                    elif not (symbols.native and symbols.engine_ordered and symbols.game and not author):
                                         raise Unsupported('text-list')
                                     values.append(form)
                                 else:
@@ -5718,10 +5780,41 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                         for s in ('VARSIZE', vector))):
                         arg = ', '.join((*fields[:2], str(decl.size), *fields[3:]))
             loop = counted(key, arg, symbols)
-            if any(b.counter == loop.counter for b in blocks):
+            reused = any(b.counter == loop.counter for b in blocks)
+            block = Block(key.lower(), at, counter=loop.counter)
+            if (key == 'FOR' and symbols.native and symbols.engine_ordered and symbols.game and not author
+                    and not method and not errors and any(b.kind == 'for' for b in blocks)
+                    and (reused or type(loop.step) is Slot and symbols.private.get(canonical_key(loop.step.bank)) == 1)):
+                # SP_FOR_NEXT assigns the real counter (even when shared with
+                # an outer loop), then samples end and stride once per entry.
+                # Keep only those snapshots in compiler-owned activation cells.
+                ops.append(Op('store', Store(loop.counter, loop.start), at))
+                def snapshot(part, value):
+                    if type(value) is int:
+                        return value
+                    bank = f'__N01_FOR_{at.line}_{part}'
+                    if _index_shadowed(bank, symbols):
+                        raise Unsupported('for-step')
+                    private.append(Private(bank, 1, True, at))
+                    cell = Slot(bank, (0,))
+                    ops.append(Op('store', Store(cell, value), at))
+                    return cell
+                limit = snapshot('END', loop.limit)
+                step = snapshot('STEP', loop.step)
+                forward = Expr('<', (loop.counter, limit))
+                backward = Expr('>', (loop.counter, limit))
+                if type(step) is int:
+                    test = forward if step > 0 else backward
+                else:
+                    test = Expr('||', (Expr('&&', (Expr('>', (step, 0)), forward)),
+                                       Expr('&&', (Expr('<', (step, 0)), backward))))
+                block.advance = Store(loop.counter, Expr('+', (loop.counter, step)))
+                op = Op('while', test, at)
+            elif reused:
                 raise Invalid('nested-counter')
-            blocks.append(Block(key.lower(), at, counter=loop.counter))
-            op = Op(key.lower(), loop, at)
+            else:
+                op = Op(key.lower(), loop, at)
+            blocks.append(block)
         elif key == 'WHILE' or (key == 'DO' and not arg):
             blocks.append(Block(key.lower(), at))
             op = Op(key.lower(), expression(arg, symbols) if key == 'WHILE' else None, at)
@@ -5729,13 +5822,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not top or top.kind != LOOP_END[key] or (key != 'LOOP' and arg):
                 raise Invalid('loop-boundary')
             blocks.pop()
-            op = Op(key.lower(), expression(arg, symbols) if key == 'LOOP' else None, at)
+            if top.advance is not None and not errors:
+                ops.append(Op('store', top.advance, at))
+                op = Op('wend', None, at)
+            else:
+                op = Op(key.lower(), expression(arg, symbols) if key == 'LOOP' else None, at)
         elif key in ('BREAK', 'CONTINUE') and not arg:
             enclosing = next((b for b in reversed(blocks) if b.kind in LOOPS), None)
             if not enclosing:
                 raise Invalid('outside-loop')
-            # Even BREAK advances a counted loop. Keep the nearest loop kind explicit.
-            op = Op(key.lower(), enclosing.kind, at)
+            # Even BREAK advances a counted loop. GOTO leaves without NEXT.
+            if enclosing.advance is not None and not errors:
+                ops.append(Op('store', enclosing.advance, at))
+            op = Op(key.lower(), 'while' if enclosing.advance is not None else enclosing.kind, at)
         elif key in ('SETCOLOR', 'FONTSTYLE') and arg.removesuffix(':0') in style_slots:
             # Only an exact declaration spelling, optionally followed by literal index zero.
             op = Op('foreground' if key == 'SETCOLOR' else 'font-style', slot(arg, symbols), at)
@@ -6194,6 +6293,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         wait = cell
                     else:
                         raise Invalid('timed-wait')
+                elif (symbols.game and symbols.engine_ordered and not author and type(cell) is Choice
+                      and stable_index(cell.test) and all(type(n) is int and 0 <= n <= 2147483647
+                                                         for n in (cell.yes, cell.no))):
+                    wait = cell
                 elif _timed_wait_random(cell, symbols.engine_ordered) or _timed_wait_expr(cell):
                     wait = cell
                 else:
@@ -6268,6 +6371,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                   and not any(type(d) is PrivateRef and d.name.upper() == gid.bank.upper()
                               for d in private)):
                 value = gid
+            elif (symbols.engine_ordered and symbols.game and not author and type(gid) is Builtin
+                  and gid.name == 'TOINT' and gid.args == (Slot('RESULTS', (0,)),)
+                  and not _index_shadowed('RESULTS', symbols)):
+                value = gid  # Convert the live result once, at disposal.
             else:
                 raise Invalid('gdispose-gid')
             op = Op('gdispose', value, at)
@@ -6977,8 +7084,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     tail = arg[match.end():]
                     items = _source_arguments(tail) if direct else arguments(tail, holes=symbols.native)
                     first_form = symbols.native and key in ('CALL', 'TRYCALL') and exact_target is None
-                    ordered_call = (symbols.native and symbols.engine_ordered
-                                    and key in ('CALL', 'TRYCALL') and exact_target is None)
+                    ordered_call = (symbols.native and symbols.engine_ordered and exact_target is None
+                                    and (key in ('CALL', 'TRYCALL') or key == 'JUMP' and symbols.game and not author))
                     parsed_args = []
                     bare_actuals = set()
                     indexed_actuals = set()
@@ -7098,7 +7205,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 dest, operator, rhs = params[2].dest, '-=', 1
             elif (not method and params and params[0].default is None
                   and symbols.private.get(params[0].dest.bank.upper(), 0) is None
-                  and (step or assign)[1].partition(':')[0] == params[0].dest.bank):
+                  and (step or assign)[1].partition(':')[0] == params[0].dest.bank
+                  and not (symbols.native and symbols.engine_ordered and symbols.game and not author
+                           and assign and assign[2] == '=' and ',' in assign[3]
+                           and len(arguments(',' + assign[3])) > 1)):
                 # No general REF lvalue capability. finish seals the entire writer body.
                 target = (step or assign)[1]
                 vector = params[0].dest.bank
@@ -7408,6 +7518,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             vector = all(_static_integer(v.strip(), symbols) is not None
                                          or re.fullmatch(r'0[xX][0-9a-fA-F]{1,16}', v.strip())
                                          for v in rhs.removesuffix(',').split(','))
+                        if (not vector and symbols.game and not author
+                                and re.match(r'(?ai:#DIM[ \t]+CONST[ \t])', decl[0])):
+                            # A comma within GETNUM is not a vector separator.
+                            # statement() still binds each lookup against its table.
+                            lookup = r'GETNUM[ \t]*\([ \t]*TALENT[ \t]*,[ \t]*' + QUOTED.pattern + r'[ \t]*\)'
+                            vector = bool(re.fullmatch(lookup + r'(?:[ \t\n]*,[ \t\n]*' + lookup + r')*[ \t\n]*,?', rhs))
                         if vector:
                             line = line.rstrip(' \t').removesuffix(',')
                     elif joined and joined[0].lstrip(' \t').startswith('#'):
@@ -7438,7 +7554,10 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                     and ';' not in line and ASSIGN.fullmatch(line))
                     expression_join = ordered_join and (JOIN_TEXT.match(line) or JOIN_EXPRESSION.match(line)
                                                         or symbols.game and re.match(r'(?ai:PRINTFORMDL)[ \t]', line)
-                                                        or symbols.game and not author and re.match(r'(?ai:PRINTFORMDW?)[ \t]', line))
+                                                        or symbols.game and not author and (
+                                                            re.match(r'(?ai:PRINTFORMDW?|SELECTCASE)[ \t]', line)
+                                                            or (text_join := _text_assignment(line, symbols))
+                                                            and text_join[3] == "'=" and ';' not in line))
                     # METHOD uses the same typed arguments and RESULT write as a physical line.
                     joined_dt = (ordered_join and symbols.game and not author and ';' not in line
                                  and line.split(None, 1) and line.split(None, 1)[0].upper() in DT_METHODS | MAP_METHODS)
@@ -7453,11 +7572,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                      and re.fullmatch(r'CFLAG(?::(?:\w+|' + _PAREN + r')){2}', store[1]))):
                         reject('unsupported-join', at)
                         continue
-                    # Only complete parenthesized calls; pass the joined line
-                    # through the same argument parser as a physical statement.
+                    # The ordinary CALL parser checks both forms, including
+                    # quoted commas, nested expressions and omitted arguments.
                     joined_call = line[:4].upper() == 'CALL'
+                    source_call = (ordered_join and symbols.game and not author
+                                   and re.match(r'(?ai:CALL)[ \t]+[^\W\d]\w*[ \t]*[(,]', line))
                     if ((line[:3].upper() == 'SIF' or joined_call) and ';' in line
-                            or joined_call and not (ordered_join and JOIN_FORM_CALL.match(line))
+                            or joined_call and not source_call and not (ordered_join and JOIN_FORM_CALL.match(line))
                             and ('\\' in line and not (ordered_join and symbols.game and not author
                                  and '\\' not in re.sub(r'"(?:[^"\\]|\\n)*"', '', line)) or not re.fullmatch(
                                 r'(?ai:CALLF?)[ \t]+[^\W\d]\w*[ \t]*\(.*\)[ \t]*', line))):
@@ -7628,6 +7749,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     continue
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
+            if (symbols.native and symbols.game and symbols.engine_ordered and not author
+                    and command.endswith(';') and command[:-1] in TEXT):
+                # LogicalLineParser consumes ';' as the first separator, then
+                # skips whitespace. A space *before* ';' keeps the raw payload.
+                payload = line[len(command):].lstrip(' \t')
+                if payload and not payload.startswith((';', '　')):
+                    command = command[:-1]
+                    line = command + ' ' + payload
             text_set = _text_assignment(line, symbols) if symbols.native else None
             if (command not in TEXT and command != 'DRAWLINEFORM'
                     and not (symbols.native and symbols.engine_ordered and command in FORM_COMMANDS)

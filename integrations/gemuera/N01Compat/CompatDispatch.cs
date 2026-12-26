@@ -1193,10 +1193,10 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
     };
     internal const string PhotoCapture = "add_custom_message_com101::TEMP_INFO";
     internal static bool TextBank(string name) => Layout(name, out var field) ? field.Text :
-        name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME" or "PALAMNAME" or "MARKNAME" or "EXPNAME" or "EXNAME"
+        name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME" or "PALAMNAME" or "MARKNAME" or "EXPNAME" or "EXNAME" or "STAINNAME"
         or "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
-    internal static bool CellWritable(string name) => name is "A" or "I" or "V" || Writable(name);
+    internal static bool CellWritable(string name) => name is "A" or "I" or "J" or "V" || Writable(name);
     internal static bool Writable(string name) => GameState.ContainsKey(name) || name is
         "TIME" or "DAY" or "MONEY" or "ITEM" or "TARGET" or "NOITEM" or "LOSEBASE" or "ITEMSALES" or "BOUGHT" or "PBAND" or "EJAC" or "EXPLV"
         or "MASTERNAME" or "SELECTCOM" or "COUNT" or "ASSIPLAY" or "NEXTCOM" or "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" or "NOWEX" or "EX"

@@ -693,11 +693,12 @@ namespace MinorShift.Emuera.GameProc
                 {
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
-                    if (name is "V" or "write.V")
+                    if (name is "J" or "write.J" or "V" or "write.V")
                     {
-                        var vector = GlobalStatic.IdentifierDictionary.GetVariableToken("V", null, false);
-                        if (!BinaryCell(vector, "V", false, 1) || vector.GetLength(0) != 200)
-                            throw new Host.PackageException("PACK_CAPABILITY", "V extent");
+                        string bank = name[^1..];
+                        var vector = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                        if (!BinaryCell(vector, bank, false, 1) || vector.GetLength(0) != 200)
+                            throw new Host.PackageException("PACK_CAPABILITY", bank + " extent");
                     }
                     if (name.StartsWith("system.", StringComparison.Ordinal)) continue; // Scheduler only.
                     if (name.StartsWith("host.ifrand.", StringComparison.Ordinal))

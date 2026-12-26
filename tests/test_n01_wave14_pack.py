@@ -3546,3 +3546,124 @@ class Stage15Wave2Tests(unittest.TestCase):
         self.assertEqual((grant.mode, grant.scope, grant.permission, grant.parameters, grant.result),
                          (4, 1, 4, (1,), 0))
         self.assertEqual((step.destination, step.args[0].value), (0, 1))
+
+
+class Stage15Wave3Tests(unittest.TestCase):
+    root = Path('eraTW4.981-261127-SHISHASOSEI-ref')
+    units = Stage14Wave1Tests.units
+    defaults = Stage4Wave1Tests.defaults
+
+    def excerpt(self, path, keep, **kwargs):
+        # Keep physical line numbers and the original declarations, including REF ranks.
+        lines = (self.root / path).read_text(encoding='utf-8-sig').splitlines()
+        text = '\n'.join(line if n in keep else '' for n, line in enumerate(lines[:max(keep)], 1))
+        units = self.units(text + '\n', source_path=path, **kwargs)
+        for unit in units:
+            self.assertFalse(unit.issues, unit.issues)
+        return units
+
+    def new_game(self, *, backup=False):
+        from tools.n01.symbols import Symbols
+        from tools.n01.w3_ref_closure import prove_ref_closure
+        tables = Symbols(native=True, engine_ordered=True, game=True)
+        tables.table('CSV/Base.csv', (self.root / 'CSV/Base.csv').read_bytes())
+        keep = ({*range(5, 15), 31, 41, *range(47, 57), 63} if backup else
+                {*range(5, 10), 34, 41, *range(264, 269), 337})
+        units = self.excerpt('ERB/NEWGAME/強くてニューゲーム.ERB', keep, names=tables.names)
+        owner, target = units
+        scope = dict.fromkeys((1, 2))
+        proof = prove_ref_closure([(None, u, None) for u in units], self.defaults, scope, scope, {})
+        return owner, target, proof
+
+    def test_new_game_lends_both_vectors_not_cell_zero(self):
+        from tools.n01.binary_pack import _frame_unit
+        owner, target, proof = self.new_game()
+        self.assertTrue(proof.allows(1, owner.ops[0], 2))
+        self.assertEqual(proof.get(2), {'PREV_BASE': (3,), 'PREV_BONUS': (3,)})
+        caller = _frame_unit(proof.bind(1, owner), defaults=self.defaults)
+        callee = _frame_unit(target, defaults=self.defaults, ref_shapes=proof.get(2))
+        loans = [op.value for op in caller.ops if op.kind == 'frame.d.i.lend']
+        self.assertEqual([v[1:] for v in loans], [(3, 0, 0), (3, 0, 0)])
+        call, = [op.value for op in caller.ops if op.kind == 'call']
+        self.assertEqual([a.number for a in call.args], [v[0] for v in loans])
+        self.assertEqual([op.value[1:] for op in callee.ops if op.kind == 'frame.d.i.bind'],
+                         [(3, 0, 1), (3, 0, 2)])
+
+    def test_backup_rejects_entire_tuple_with_300_by_40_matrix(self):
+        owner, target, proof = self.new_game(backup=True)
+        matrix, = [d for d in owner.private if d.name == 'PREV_PANTSU']
+        self.assertEqual((matrix.size, matrix.second), (300, 40))
+        call = owner.ops[0]
+        self.assertEqual((call.value.name, len(call.value.args), call.value.args[4].bank),
+                         (target.name, 7, matrix.name))
+        self.assertIsNone(proof.get(2))
+        self.assertFalse(proof.allows(1, call, 2))
+        with self.assertRaisesRegex(ValueError, 'unproved frame actual at 31'):
+            proof.bind(1, owner)
+
+    def test_maxbase_reads_before_ref_rhs_then_resolves_master_again(self):
+        from tools.n01.binary_pack import _frame_unit, read_requirements
+        from tools.n01.kojo_core import lower_unit
+        _, target, proof = self.new_game()
+        frame = _frame_unit(target, defaults=self.defaults, ref_shapes=proof.get(2))
+        grants = read_requirements([(1, frame)])
+        ids = {g.name: g.id for g in grants}
+        program = lower_unit(frame, bindings=grants)
+        # Follow continuations, not allocation order: split effects append nodes.
+        step = program.node(1).value
+        for pos in (1, 2):
+            self.assertEqual((step.capability, step.args[-1].value), (ids['frame.d.i.bind'], pos))
+            bonus = step.args[0].value
+            step = program.node(step.next.node).value
+        old = step
+        rhs = program.node(old.next.node).value
+        add = program.node(rhs.next.node).value
+        write = program.node(add.next.node).value
+        self.assertEqual((old.capability, old.args[0].tag, old.args[0].value), (0, 4, ids['MAXBASE']))
+        self.assertEqual((rhs.capability, tuple(a.value for a in rhs.args)), (ids['frame.d.i.get'], (bonus, 3, 2)))
+        self.assertEqual((add.capability, add.args[0].tag, add.args[0].value), (0, 6, 1))
+        self.assertEqual([(a.tag, a.value) for a in add.args[0].args], [(5, old.destination), (5, rhs.destination)])
+        self.assertEqual((write.capability, write.args[-1].tag, write.args[-1].value),
+                         (ids['write.MAXBASE'], 5, add.destination))
+        for axes in (old.args[0].args, write.args[:-1]):
+            self.assertEqual([(a.tag, a.value) for a in axes], [(4, ids['MASTER']), (1, 6)])
+
+    def test_k110_unicode_times_one_preserves_all_fields_and_wait(self):
+        from tools.n01.terms import Literal
+        unit, = self.excerpt('ERB/口上・メッセージ関連/個人口上/110 Sagume [サグメ]/サグメ/'
+                             'M_KOJO_K110_日常系コマンド.ERB', {2118, 2447, 2483})
+        line = [op for op in unit.ops if op.at.line == 2447]
+        self.assertEqual([op.kind for op in line], ['format', 'newline', 'wait'])
+        parts = line[0].value.fragments
+        self.assertEqual(sum(isinstance(p, Literal) for p in parts), 13)
+        self.assertEqual(''.join(p.text if isinstance(p, Literal) else p for p in parts),
+                         '「……只有薄薄的呢⁄(⁄ ⁄•⁄-⁄•⁄ ⁄)⁄」')
+
+    def test_k122_joined_fadein_preserves_tabs_and_final_empty_string(self):
+        from tools.n01.terms import Call, Literal
+        unit, = self.excerpt('ERB/口上・メッセージ関連/個人口上/122 Mai Teireida [舞]/賑やかし舞【122】/'
+                             'M_KOJO_K122_イベント.ERB', {1890, *range(2118, 2124), 2246})
+        call, = [op for op in unit.ops if op.kind == 'call']
+        self.assertEqual(call.at.line, 2118)
+        self.assertEqual(call.value, Call('fadein', (20, Literal('\t想着 \t     \t'), Literal(' \t   隐\t想着。'),
+                                                   Literal('      岐奈\t\t\t在那。'), Literal(''))))
+
+    def test_stainname_joins_read_only_text_tables(self):
+        from tools.n01.binary_pack import native_policy
+        names = {'PALAMNAME', 'MARKNAME', 'EXPNAME', 'EXNAME', 'STAINNAME'}
+        grants, _ = native_policy(names)
+        self.assertEqual({g.name: (g.access, g.parameters, g.result) for g in grants},
+                         dict.fromkeys(names, ('read', (1,), 2)))
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy({'write.STAINNAME'})
+
+    def test_j_matches_v_single_integer_cell_not_fill(self):
+        from tools.n01.binary_pack import native_policy
+        banks = {'A', 'I', 'J', 'V'}
+        grants, _ = native_policy(banks | {'write.' + b for b in banks})
+        self.assertEqual({g.name: (g.parameters, g.result) for g in grants if g.access == 'read'},
+                         dict.fromkeys(banks, ((1,), 1)))
+        self.assertEqual({g.name: (g.parameters, g.result) for g in grants if g.access == 'write'},
+                         {'write.' + b: ((1, 1), 0) for b in banks})
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy({'fill.0.J'})

@@ -1520,13 +1520,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                     and path == 'ERB/コマンド関連/COMF/日常系/DANMAKU.ERB' and old.ops):
                 prefix = tuple(o for o in old.ops if o.kind == 'call' and type(o.value) is Call
                                and o.value.name == 'card_trigger' and o.routes is None and o.exact_target is None)
-            if issue.code == 'callee' and engine_order and writer_symbols and writer_symbols.game and not old.author:
-                # Keep only lexical storage evidence. A failed caller never contributes
-                # a runnable edge; the REF closure rechecks each template and owner.
-                prefix += tuple(o for o in old.ops if type(o.value) in (Call, FormCall) and o not in prefix
-                                and (type(o.value) is FormCall and isinstance(o.value.args, BareActuals)
-                                     and o.value.args.bare or any(isinstance(a, (BorrowedTextVector, BorrowedIntVector))
-                                                                 for a in o.value.args)))
+            if engine_order and writer_symbols and writer_symbols.game and not old.author and old.ops:
+                # Retain storage witnesses, never execution. A sibling failure
+                # may retire a caller after its direct and nested loans bound.
+                def loan(args):
+                    return (isinstance(args, BareFirst) or getattr(args, 'bare', ())
+                            or any(isinstance(a, (BorrowedTextVector, BorrowedIntVector)) for a in args))
+                prefix += tuple(o for o in old.ops if (issue.code == 'callee' or o.at.line < issue.at.line)
+                                and (type(o.value) is FormCall and loan(o.value.args)
+                                     or any(loan(c.args) for c in calls(o.value))) and o not in prefix)
             linked[path][slot] = replace(old, ops=(), prefix_calls=prefix, issues=old.issues + (issue,))
             pending.append(loc)
 
@@ -1742,6 +1744,60 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         return runtime_route_location(name, caller, form, routed) or resolved_location(name, caller)
 
     callback_sites = {}
+    bracket_domains = {}
+
+    def bracket_domain(loc, form):
+        # A private callback may receive BOTH ends of a name by value. Keep
+        # each real pair together: the middle is still a live arbitrary string.
+        owner = files[loc[0]][loc[1]]
+        if (owner.author or owner.method or owner.name in SYSTEM or owner.name in EVENTS
+                or SYSTEM_NUMBER.fullmatch(owner.name) or package.labels[owner.name] != 1
+                or len(form.fragments) != 3 or len(owner.params) < 2
+                or any(type(v) is not SharedTextSlot or v.indices != (0,) for v in form.fragments)
+                or tuple(p.dest for p in owner.params[:2]) != form.fragments[::2]):
+            return None
+        if loc in bracket_domains:
+            return bracket_domains[loc]
+        banks = {v.bank for v in form.fragments[::2]}
+        if len(banks) != 2 or not scopes or loc not in scopes:
+            return None
+        def mentions(value):
+            if isinstance(value, tuple):
+                return any(map(mentions, value))
+            if is_dataclass(value):
+                return any(mentions(getattr(value, f.name)) for f in fields(value))
+            return type(value) is str and value in banks
+        for row in owner.ops:
+            value = row.value
+            if row.kind == 'try-catch-form-args' and value.form == form:
+                value = value.args
+            elif row.kind == 'try-catch-form' and value == form:
+                continue
+            if mentions(value):
+                return None  # may reassign or forward one end
+        pairs = set()
+        for path, group in files.items():
+            for idx, caller in enumerate(group):
+                if scopes.get((path, idx)) != scopes[loc]:
+                    continue
+                for row in caller.ops or caller.prefix_calls:
+                    call = row.value
+                    if type(call) is not Call or call.name != owner.name:
+                        continue
+                    if (caller.author or row.kind != 'call' or len(call.args) < 2
+                            or any(type(a) is not Literal for a in call.args[:2])):
+                        return None
+                    left, right = (a.text for a in call.args[:2])
+                    if not NAME.fullmatch(left) or right and not re.fullmatch(r'\w+', right):
+                        return None
+                    pairs.add((left.casefold().upper(), right.casefold().upper()))
+        if not pairs:
+            return None
+        matches = {n for left, right in pairs for n in _candidates((left, '*', right), index_names)}
+        if not matches or len({_fold(n) for n in matches}) != len(matches):
+            return None
+        bracket_domains[loc] = tuple(sorted(matches))
+        return bracket_domains[loc]
 
     def callback_domain(owner, cell, prefix='', ending=''):
         # Authorised names must have a real literal call site. Unknown argument
@@ -1837,7 +1893,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if not package or package.opaque:
             fail(loc, Issue('dynamic-coverage', op.at))
             return
-        if (engine_order and writer_symbols and writer_symbols.game and
+        bracketed = None
+        if engine_order and writer_symbols and writer_symbols.game and op.kind in ('try-catch-form', 'try-catch-form-args'):
+            bracketed = bracket_domain(loc, op.value.form if type(op.value) is FormCall else op.value)
+        if (bracketed is None and engine_order and writer_symbols and writer_symbols.game and
                 op.kind in ('try-form', 'try-catch-form', 'call-form') and isinstance(op.value, Format)):
             # Only a zero-actual procedure can use the closed mode-5 router.
             # Keep the live key; () denotes runtime resolution, never a proved miss.
@@ -1879,6 +1938,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             if not candidates:
                 fail(loc, Issue('dynamic-coverage', op.at))
                 return
+        elif bracketed is not None:
+            candidates = bracketed
+            callback_sites[loc] = op.at
         elif compound or engine_order and op.kind == 'call-form-args' and len(form.fragments) == 3:
             # Procedure names use the host's folded lookup, not the ordinal
             # method namespace. Never substitute a folded name into the IR.
@@ -1992,7 +2054,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         # A closed TRY envelope can mix writers with by-value, drop and miss rows.
         borrow = pair or single_writer or (routed and op.kind in ('try-form-args', 'try-catch-form-args')
                           and any(route_location(key, loc, form, routed) in ordered_refs for key in candidates))
-        if borrow and (not isinstance(actuals, BareActuals) or len(actuals) not in (1, 2)):
+        frame_form = bool(game and actuals and isinstance(actuals, BareActuals) and actuals.bare
+                          and not callback and any(route_location(n, loc, form, routed) in ordered_refs for n in candidates))
+        if borrow and not frame_form and (not isinstance(actuals, BareActuals) or len(actuals) not in (1, 2)):
             fail(loc, Issue('ref-argument', op.at))
             return
         selector = (engine_order and op.kind in ('call-form', 'try-catch-form', 'try-form-args')
@@ -2030,7 +2094,17 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         routes.append((name, ('omitted',)))
                 resolved.append(location)
                 continue
-            if pair or single_writer or borrow and location in ordered_refs:
+            if frame_form and location in ordered_refs:
+                from .w3_ref_closure import ref_form_steps
+                steps = ref_form_steps(files[loc[0]][loc[1]], target, actuals,
+                                       writer_symbols.sum_sizes, optional=routed)
+                if steps is None:
+                    fail(loc, Issue('ref-argument', op.at, via=location))
+                    return
+                routes.append((name, steps))
+                resolved.append(location)
+                continue
+            if not frame_form and (pair or single_writer or borrow and location in ordered_refs):
                 try:
                     if (target.method or location not in ordered_refs or len(target.params) != len(actuals)
                             or len(ordered_refs[location]) != len(actuals) or name in SYSTEM or numeric or name in EVENTS):
@@ -2070,6 +2144,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             elif not target.issues:
                 try:
                     Call(name, actuals).values_for(target.params)
+                    if frame_form:
+                        routes.append((name, ()))
                 except Invalid as exc:
                     fail(loc, Issue(str(exc), op.at, via=(dest, i)))
                     return
@@ -2084,6 +2160,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if callback:
             callback_sites[loc] = op.at
             rewrites[op_index] = op._replace(routes=tuple((name, ()) for name in candidates))
+        elif frame_form:
+            # Do not turn the entire argument list into borrowed text. Each
+            # target's REF positions are relocated only after shape closure.
+            rewrites[op_index] = op._replace(routes=tuple(routes))
         elif borrow:
             if not pair and all(steps == ('borrow',) * len(actuals) for _, steps in routes):
                 routes = [(name, ()) for name, _ in routes]  # uniform writers: original targets protocol
@@ -2356,8 +2436,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                             fail(loc, Issue('dispatch', op.at))
                         elif (op.kind == 'method-display' and call is op.value and (not engine_order or not package
                               or package.opaque or package.labels[call.name] != 1 or type(call) is not TextMethod
-                              or (dest, index) in ref_targets or not isinstance(call.args, FormArgs) and
-                              (len(target.params) != 1 or is_text(target.params[0].dest)))):
+                              or (dest, index) in ref_targets)):
                             fail(loc, Issue('format-method', op.at, via=(dest, index)))
                         elif (op.kind == 'indexed-store' and (not package or package.opaque
                               or package.labels[call.name] != 1 or (dest, index) in ref_targets
@@ -2391,19 +2470,22 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                             fail(loc, Issue('ref-argument', op.at, via=(dest, index)))
                         elif (dest, index) in ordered_refs:
                             try:
+                                direct_jump = (op.kind == 'jump' and writer_symbols and writer_symbols.game
+                                               and not unit.author and not target.author and not target.method
+                                               and package and package.labels[call.name] == 1)
                                 try_writer = static_try and op.kind != 'tryjump' and not target.method
                                 if (not package or package.opaque
                                         or not target.method and (call is not op.value or unit.method
-                                            or not try_writer and (op.kind != 'call' or op.exact_target is not None))
+                                            or not try_writer and (op.kind != 'call' and not direct_jump or op.exact_target is not None))
                                         or target.method and (package.labels.get(call.name) != 1
                                             or type(call) is not (TextMethod if target.returns == 'str' else Method))):
                                     raise Invalid('ref-argument')
                                 refs = ordered_refs[dest, index]
                                 origins = None
                                 if (writer_symbols and writer_symbols.game and sources and not unit.author and not unit.method
-                                        and not target.author and not try_writer and len(refs) == 1
+                                        and not target.author and not try_writer and not direct_jump and len(refs) == 1
                                         and any(type(a) is Slot and writer_symbols.has_shared(a.bank) for a in call.args)
-                                        and all(x in sources for x in (path, dest))):
+                                        and all(sources.get(x) for x in (path, dest))):
                                     origins = tuple(Source(x, sha256(sources[x]).hexdigest(), 'utf-8') for x in (path, dest))
                                 fixed = _procedure_borrows(unit, target, call, refs, writer_symbols,
                                                            static_try=try_writer, origins=origins)
@@ -2586,8 +2668,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     # Run this after linking to include forms and jumps that occur later.
     for owner, at in callback_sites.items():
         for (src, idx), span in callers[owner]:
-            if not any(op.at == span and op.kind == 'call' and op.value.name == files[owner[0]][owner[1]].name
-                       for op in files[src][idx].ops):
+            if ((owner in bracket_domains and scopes.get((src, idx)) != scopes[owner])
+                    or not any(op.at == span and op.kind == 'call' and op.value.name == files[owner[0]][owner[1]].name
+                               for op in files[src][idx].ops)):
                 fail(owner, Issue('dynamic-coverage', at))
                 break
     if ref_guards:
