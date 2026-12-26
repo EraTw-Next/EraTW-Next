@@ -21,8 +21,10 @@ internal static class NextBridge
     private static NativeFrame? _publishingSurface;
     internal static NativeFrame? SurfaceFor(NativeFrame shown)
     {
-        if (Latest is { } live && live.SameInput(shown)) return live;
-        return Volatile.Read(ref _publishingSurface) is { } next && next.SameInput(shown) ? next : null;
+        // Publication installs Latest before clearing the transient slot.
+        // Read in this order so a handoff between the two loads cannot hide both.
+        if (Volatile.Read(ref _publishingSurface) is { } next && next.SameInput(shown)) return next;
+        return Latest is { } live && live.SameInput(shown) ? live : null;
     }
     private static NativeInputReceipt? _lastInput;
     public static NativeInputReceipt? LastInput => Volatile.Read(ref _lastInput);
@@ -177,7 +179,8 @@ internal static class NextBridge
         _lastState = identity.State;
         // Screen mutations already have their own events; do not serialize the
         // entire accumulated screen again at every input boundary.
-        bool surface = frame.Primitive is not null || frame.ButtonSurface is not null;
+        bool surface = frame.ScrollTargets || frame.ValueEntry is not null ||
+            frame.Primitive is not null || frame.ButtonSurface is not null;
         if (surface) Volatile.Write(ref _publishingSurface, frame);
         try
         {

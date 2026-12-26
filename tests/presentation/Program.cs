@@ -457,6 +457,28 @@ try
                 "Missing or duplicated prompt after tail wake-up.");
         }
     });
+    Test("cursor_prefetches_split_prompt_before_ui_drains_text", () =>
+    {
+        using var log = New();
+        using var cursor = new PresentationCursor(log);
+        log.Append("append", "intro");
+        Check(SpinWait.SpinUntil(() => cursor.BufferedCount == 1, 5000), "Text not buffered.");
+        var prompt = ChoiceFrame();
+        log.Append("state", state: prompt);
+        Check(SpinWait.SpinUntil(() => cursor.BufferedCount == 2, 5000), "Prompt waited for UI.");
+        for (int i = 0; i < 130; i++) log.Append("append", i.ToString());
+        Check(SpinWait.SpinUntil(() => cursor.BufferedCount == 128, 5000) && cursor.Position == 0,
+            "Read-ahead exceeded one page or advanced UI.");
+        Check(cursor.TryTake(out var text) && text.Text == "intro" &&
+            cursor.TryTake(out var state) && state.State?.SameInput(prompt) == true,
+            "Split prompt changed identity or order.");
+        for (int i = 0; i < 130; i++)
+        {
+            NativeEvent next = null!;
+            Check(SpinWait.SpinUntil(() => cursor.TryTake(out next), 5000) && next.Text == i.ToString(),
+                "Lost buffered event under back pressure.");
+        }
+    });
     Test("cursor_failure_is_observable_not_an_empty_page", () =>
     {
         var log = New();
