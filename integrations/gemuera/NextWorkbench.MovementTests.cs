@@ -20,6 +20,30 @@ public partial class NextWorkbench
         W1Key(Key.Enter);
     }
 
+    private async Task TestW1LocateTargetAsync(NativeFrame menu)
+    {
+        TapShortcut(Key.F, ctrl: true);
+        await WaitForLayout();
+        var query = UiControl<LineEdit>(W1Scroll, "ScrollInput");
+        AssertNative(query.HasFocus() && W1InView(query), "Ctrl+F did not focus the scroll lookup.");
+        query.Text = "1001";
+        PressW1Button(W1Scroll.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.IsVisibleInTree() && b.AccessibilityName == "定位选项"));
+        await WaitForLayout();
+        AssertNative(FocusOwner is Button card && W1InView(card) && !card.Disabled &&
+            card.HasMeta("native_value") && card.GetMeta("native_value").AsString() == "1001" &&
+            _overlays.Top == UiLayer.Menu && NextBridge.Latest?.SameInput(menu) == true &&
+            NextBridge.Latest.Receipt == menu.Receipt, "Lookup did not focus the live target without submission.");
+        W1Key(Key.Escape);
+        await WaitForLayout();
+        AssertNative(FocusOwner is Button origin && origin.Text == "切换对象" && W1InView(origin) &&
+            NextBridge.Latest?.SameInput(menu) == true && NextBridge.Latest.Receipt == menu.Receipt,
+            "Target group lost focus or changed the pending choice.");
+        PressW1Button(W1Button("BetaAnswerToggle"));
+        await WaitForLayout();
+        GD.Print("ERATW_W1_TARGET_LOOKUP:PASS exact=true sameWait=true returnFocus=true");
+    }
+
     private static string? W1CaptureDirectory()
     {
         const string prefix = "--next-w1-capture-dir=";
@@ -724,6 +748,7 @@ public partial class NextWorkbench
             GetWindow().Size = new Vector2I(1280, 720);
             await WaitForLayout(4);
             EnsureW1Reading();
+            await TestW1LocateTargetAsync(first);
             if (W1Scroll.W1Directory is { } directory) PressW1Button(directory);
             await WaitForLayout(3);
             var menuActions = new[] { "400", "500", "600", "601" }

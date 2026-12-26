@@ -366,6 +366,10 @@ ADDCHARA 0"""
                 else "ERATW_W1_PERSON_OUTPUT:PASS"
             if not any(line.startswith(person_output + " ") for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing original person text evidence from " + flag)
+            if flag == "--next-w1-movement-test" and completed.stdout.splitlines().count(
+                "ERATW_W1_TARGET_LOOKUP:PASS exact=true sameWait=true returnFocus=true"
+            ) != 1:
+                raise RuntimeError("Missing or repeated target lookup evidence.")
             if control and not any(line.startswith("ERATW_W1_MENU_WIRE:PASS ")
                                    for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing private journal/local history boundary evidence.")

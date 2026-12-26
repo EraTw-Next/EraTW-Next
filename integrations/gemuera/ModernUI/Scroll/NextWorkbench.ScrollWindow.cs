@@ -299,7 +299,8 @@ public partial class NextWorkbench
         {
             if (!ReferenceEquals(frame, _frame) || !_owner.ScrollReady() || IsNativeConfirmation(frame) ||
                 (uint)option.Index >= (uint)frame.Choices.Length ||
-                !ReferenceEquals(frame.Choices[option.Index], option.Choice)) return;
+                !ReferenceEquals(frame.Choices[option.Index], option.Choice) ||
+                !ScrollOptionAllowed(frame, option.Choice)) return;
             CloseOverlay();
             if (PaperMenu)
             {
@@ -321,7 +322,10 @@ public partial class NextWorkbench
             {
                 if (option.Group is "工具" or "切换对象")
                 {
-                    (option.Group == "工具" ? _toolsKey : _changeTarget).GrabFocus();
+                    var origin = option.Group == "工具" ? _toolsKey : _changeTarget;
+                    if (!origin.IsVisibleInTree() || origin.Disabled) return;
+                    origin.GrabFocus();
+                    LocateGroupCard(frame, option);
                     return;
                 }
                 OpenList(false);
@@ -340,13 +344,19 @@ public partial class NextWorkbench
                 row.HasMeta("native_index") && row.GetMeta("native_index").AsInt32() == panelIndex);
             if (key is not null) key.GrabFocus();
             else if (PaperMenu) _directory.GrabFocus();
-            else
-            {
-                OpenGroup(option.Group);
-                if ((uint)option.Index < (uint)_catalogue.Count &&
-                    _catalogue[option.Index] is { Disabled: false } item && item.IsVisibleInTree())
-                    item.GrabFocus();
-            }
+            else LocateGroupCard(frame, option);
+        }
+
+        private void LocateGroupCard(NativeFrame frame, Option option)
+        {
+            OpenGroup(option.Group);
+            if (!ReferenceEquals(_frame, frame) || !_windowPanel.IsVisibleInTree() ||
+                (uint)option.Index >= (uint)_catalogue.Count) return;
+            var item = _catalogue[option.Index];
+            if (item.Disabled || !item.IsVisibleInTree() || !_items.Contains(item) ||
+                !item.HasMeta("native_index") || item.GetMeta("native_index").AsInt32() != option.Index) return;
+            item.GrabFocus();
+            _port.EnsureControlVisible(item);
         }
 
         private void ShowOptions(string caption, string note, IEnumerable<Option> options, bool locate = false,
