@@ -47,6 +47,7 @@ internal sealed partial class TitleNavigation : Control
         _word.AddThemeConstantOverride("shadow_offset_y", 3);
         _word.AddThemeColorOverride("font_outline_color", new Color("0c1321ce"));
         _word.AddThemeConstantOverride("outline_size", 2);
+        _edition.Name = "TitleMediaStatus";
         _edition.Text = "N   E   X   T";
         _edition.AddThemeColorOverride("font_color", new Color("efca92"));
         _edition.AddThemeColorOverride("font_outline_color", new Color("070e17"));
@@ -89,6 +90,13 @@ internal sealed partial class TitleNavigation : Control
         _tools.AddChild(button);
     }
 
+    internal void SetClipUnavailable(bool unavailable)
+    {
+        // Reuse the subtitle row so late failures never cover a live choice.
+        _edition.Text = unavailable ? "指定视频未播放 · 请检查媒体设置" : "N   E   X   T";
+        if (Visible) Arrange();
+    }
+
     internal void AllowSkip(bool enabled)
     {
         var skip = _links[^1];
@@ -126,9 +134,9 @@ internal sealed partial class TitleNavigation : Control
             button.AddThemeColorOverride("font_color", new Color("fff4e0"));
             int index = _buttons.Count;
             button.FocusEntered += () => _selected = index;
-            button.FocusExited += () => { if (_held == button) _held = null; };
-            button.ButtonDown += () => _held = !_suspended && ChoiceVisibility.EnsureReadable(_port, button)
-                ? button : null;
+            UiButtons.GuardPress(button,
+                () => _held = !_suspended && ChoiceVisibility.EnsureReadable(_port, button) ? button : null,
+                () => { if (_held == button) _held = null; });
             button.Pressed += () =>
             {
                 if (_held != button || !IsVisibleInTree() || _revision != revision) return;
@@ -136,7 +144,6 @@ internal sealed partial class TitleNavigation : Control
                 if (!_suspended && ChoiceVisibility.EnsureReadable(_port, button))
                     Chosen?.Invoke(revision, option.Value);
             };
-            button.ButtonUp += () => _held = null;
             _buttons.Add(button);
             _list.AddChild(button);
         }

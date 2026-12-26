@@ -69,6 +69,7 @@ internal sealed partial class BootTitleMediaShell : Control
             _landscape.Show();
             _shade.Hide();
             StartOriginal();
+            _menu.SetClipUnavailable(true);
             GD.PushWarning("片头视频不可用，已切换片头背景。");
         };
         _status.Name = "LoadingStatus";
@@ -117,6 +118,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _film.Stop();
         _original.Stop();
         _menu.Reset();
+        _menu.SetClipUnavailable(false);
         _landscape.Show();
         _elapsed = _fade = _opacity = 0;
         Modulate = Colors.White;

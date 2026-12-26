@@ -51,8 +51,24 @@ public partial class FrontendProbe
         await Frame();
         Require(skipped == 1 && submits == 0 && shell.Visible && shell.IsFallback &&
             shell.Phase == BootPhase.TitleOverlay && first.IsVisibleInTree(), "skip lost the live title");
-        first.EmitSignal(BaseButton.SignalName.ButtonDown);
-        first.EmitSignal(BaseButton.SignalName.Pressed);
+        var pos = first.GetGlobalRect().GetCenter();
+        void Press(bool down)
+        {
+            using var click = new InputEventMouseButton { Position = pos, GlobalPosition = pos, Pressed = down,
+                ButtonIndex = MouseButton.Left, ButtonMask = down ? MouseButtonMask.Left : 0 };
+            viewport.PushInput(click, true);
+        }
+        Press(true);
+        foreach (var point in new[] { Vector2.Zero, pos })
+        {
+            using var move = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                ButtonMask = MouseButtonMask.Left };
+            viewport.PushInput(move, true);
+        }
+        Press(false);
+        Require(submits == 0, "Title accepted a returning drag");
+        Press(true);
+        Press(false);
         Require(submits == 1 && chosen == (9L, "710"), "skip changed the current title wait");
         shell.Leave();
         await Wait(() => !shell.Visible, "explicit leave after skip");
@@ -60,6 +76,17 @@ public partial class FrontendProbe
         Require(shell.IsFallback && shell.DecoderId == null, "no asset");
         shell.Begin(Path.Combine(root, "missing.mp4"), .5f, true);
         await Wait(() => shell.IsFallback && shell.MediaError != null, "broken asset");
+        shell.ShowTitle(options, 10);
+        await Frame();
+        var status = (Label)shell.FindChild("TitleMediaStatus", true, false);
+        Require(status.IsVisibleInTree() && status.Text.Contains("指定视频未播放") &&
+            !status.Text.Contains("missing.mp4") && submits == 1, "Missing clip had no safe title notice");
+        shell.SetPrivacy(true);
+        Require(!status.IsVisibleInTree(), "Media notice leaked during privacy");
+        shell.SetPrivacy(false);
+        shell.Begin(null, .5f, true);
+        shell.ShowTitle(options, 11);
+        Require(!status.Text.Contains("未播放") && submits == 1, "Fallback notice survived a fresh title");
         shell.ShowFailure("示例加载错误");
         Require(shell.Phase == BootPhase.Failed && shell.Visible && shell.DecoderId == null, "failure");
         viewport.QueueFree();
