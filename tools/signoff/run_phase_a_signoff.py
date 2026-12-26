@@ -179,8 +179,13 @@ def contract(key, rc, d, pin):
     if key == "budget":
         n, h = d["total_upper_bound_bytes"], d["headroom_bytes"]
         if type(n) is not int or n < 0 or type(h) is not int or h != LIMIT-n: return verdict(U, "inconsistent total/headroom")
+        payload = d.get("script_payload_bytes")
+        if payload is not None:
+            if type(payload) is not int or payload < 0: return verdict(U, "invalid script_payload_bytes")
+            if payload > LIMIT: return verdict(F, {"scriptPayloadBytes": payload, "overBytes": payload - LIMIT})
+            if payload > n: return verdict(U, "script payload exceeds reported upper bound")
         return verdict(P if h >= 0 else F, {"totalBytes":n, "headroomBytes":h,
-                       "scriptPayloadBytes":d.get("script_payload_bytes"), "scriptSidecarBytes":d.get("script_sidecar_bytes"),
+                       "scriptPayloadBytes":payload, "scriptSidecarBytes":d.get("script_sidecar_bytes"),
                        "badAppleBytes":d.get("bad_apple_bytes"), "resources_pak":d.get("resources_pak"),
                        "deployedSidecarBytes":d.get("deployed_sidecar_bytes")})
     if key == "routes":
