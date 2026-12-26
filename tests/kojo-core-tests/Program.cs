@@ -115,6 +115,16 @@ internal static class Program
 
     private static void Verification()
     {
+        var query = new Binding(1, 1, 1, 1, 1, 4);
+        var sum = new Signature(1, [1, 1, 1, 1], 1);
+        Assert(CompatDispatch.Authorize(query, "query.SUMCARRAY.CFLAG.2", sum) &&
+               CompatDispatch.Authorize(query, "query.MAXCARRAY.ABL.2", sum) &&
+               CompatDispatch.Authorize(query, "query.INRANGECARRAY.TALENT.2", sum with { Parameters = [1, 1, 1, 1, 1, 1] }) &&
+               !CompatDispatch.Authorize(query, "query.SUMCARRAY.FLAG.2", sum) &&
+               !CompatDispatch.Authorize(query, "query.SUMCARRAY.CSTR.2", sum) &&
+               !CompatDispatch.Authorize(query, "query.SUMCARRAY.CFLAG.1", sum) &&
+               !CompatDispatch.Authorize(query with { Mode = 3 }, "query.SUMCARRAY.CFLAG.2", sum) &&
+               !CompatDispatch.Authorize(query, "query.SQL_P_EXECUTE_SCALAR_STRING.CFLAG.2", sum), "query authority");
         var wide = new Binding(1, 1, 1, 2, 1, 2, Limit: 2048);
         var read = new Signature(1, [1, 1, 1], 1);
         Assert(CompatDispatch.Authorize(wide, "wide.d.i.get", read) &&

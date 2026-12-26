@@ -983,7 +983,9 @@ internal sealed partial class ErbLoader
                         return new(1, default, "CAPABILITY_DENIED");
                     var query = new IOperandTerm[1 + terms.Length - axes];
                     query[0] = new VariableTerm(token, terms[bounds..(bounds + axes)]);
-                    if (op != "SUMARRAY") query[1] = terms[^1];
+                    // Pure wire order is bounds, axes, values. E expects the
+                    // VariableTerm first and optional start/end arguments last.
+                    Array.Copy(terms, bounds + axes, query, 1, terms.Length - bounds - axes);
                     Array.Copy(terms, 0, query, query.Length - bounds, bounds);
                     if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
                             .TryGetValue(op, out var method) || method.ReturnType != EraType.Integer ||

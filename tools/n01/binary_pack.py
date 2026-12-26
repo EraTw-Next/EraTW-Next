@@ -1739,6 +1739,24 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     and isinstance(head, Slot) and canonical_key(head.bank) in bound_names):
                 return query(v)
             if defaults is not None and not unit.author:
+                if (v.name in ('SUMCARRAY', 'MAXCARRAY', 'INRANGEARRAY', 'INRANGECARRAY')
+                        and type(head) is Slot and canonical_key(head.bank) not in bound_names):
+                    from .terms import _index_shadowed
+                    n = 2 if v.name.startswith('INRANGE') else 0
+                    bounds = v.args[1+n:]
+                    wire = f'query.{v.name}.{head.bank}.{len(bounds)}'
+                    if (not pure_signature(wire) or len(head.indices) != 2 or None in bounds
+                            or symbols and (_index_shadowed(head.bank, symbols) or _index_shadowed(v.name, symbols))):
+                        raise ValueError('CAPABILITY_DENIED: unregistered character query')
+                    # Native range checking precedes min/max evaluation. Do not
+                    # hoist a draw, user call or potentially invalid cell read.
+                    thresholds = v.args[1:1+n]
+                    if len(thresholds) != n or any(type(a) is not int and a != Slot('CHARANUM', ())
+                                                  for a in thresholds):
+                        raise ValueError('SPEC_CONFLICT: effectful range threshold')
+                    axes = tuple(Slot(i, (0,)) if type(i) is str else i.value if type(i) is Index else i
+                                 for i in head.indices)
+                    return Builtin(wire, rewrite((*bounds, *axes, *thresholds)))
                 if (v.name in ('CMATCH', 'FINDCHARA', 'SUMARRAY', 'MATCH', 'FINDELEMENT')
                         and isinstance(head, Slot) and canonical_key(head.bank) not in bound_names):
                     bounds = v.args[1 if v.name == 'SUMARRAY' else 2:]

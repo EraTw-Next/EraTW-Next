@@ -435,6 +435,9 @@ def query_signature(wire):
     bounds = (1,) * int(count)
     if op == 'VARSIZE' and bank in _QUERY_SIZES and not bounds:
         return (), 1
+    if op in ('SUMCARRAY', 'MAXCARRAY', 'INRANGEARRAY', 'INRANGECARRAY') and bank in CHAR_ARRAYS:
+        # E resolves the range first, then the variable head, then any thresholds.
+        return (*bounds, 1, 1, *((1, 1) if op.startswith('INRANGE') else ())), 1
     if op in ('CMATCH', 'FINDCHARA') and bank in CHAR_ARRAYS | NAMES | {'NO', 'CSTR'}:
         axes = (1,) if bank in NAMES or bank == 'NO' else (1, 1)
         return (*bounds, *axes, 2 if bank in NAMES or bank == 'CSTR' else 1), 1

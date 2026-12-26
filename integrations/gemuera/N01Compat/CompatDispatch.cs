@@ -1549,10 +1549,17 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             bool text = bank is "NAME" or "CALLNAME" or "NICKNAME" or "MASTERNAME" or "CSTR";
             bool valid = p[1] switch {
                 "CMATCH" or "FINDCHARA" => column || text || bank == "NO",
+                "SUMCARRAY" or "MAXCARRAY" or "INRANGEARRAY" or "INRANGECARRAY" => column,
                 "SUMARRAY" or "MATCH" or "FINDELEMENT" => vector || column,
                 _ => false
             };
-            int size = p[3][0] - '0' + ReadArity(bank) + (p[1] == "SUMARRAY" ? 0 : 1);
+            int values = p[1] switch
+            {
+                "SUMARRAY" or "SUMCARRAY" or "MAXCARRAY" => 0,
+                "INRANGEARRAY" or "INRANGECARRAY" => 2,
+                _ => 1
+            };
+            int size = p[3][0] - '0' + ReadArity(bank) + values;
             if (!valid || args.Length != size) return 0;
             for (int i = 0; i < size; i++)
                 if (args[i] != (text && i == size - 1 ? 2 : 1)) return 0;

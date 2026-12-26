@@ -2844,6 +2844,40 @@ class Stage13Wave2Tests(unittest.TestCase):
         unit, _ = self.source(b'PRINTFORM %ERDNAME(LOCAL + 1,LOCAL), 10, LEFT%')
         self.assertTrue(unit.issues)
 
+    def test_character_queries_preserve_bank_range_and_column(self):
+        from hashlib import sha256
+        from tools.n01.binary_pack import _frame_unit, encode_programs
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.terms import Builtin, Slot, query_signature
+
+        cases = [
+            ('SUMCARRAY(CFLAG:TARGET:3, 1, CHARANUM)', 'SUMCARRAY.CFLAG.2',
+             (1, Slot('CHARANUM', ()), Slot('TARGET', (0,)), 3)),
+            ('SUMCARRAY(TALENT:0:1)', 'SUMCARRAY.TALENT.0', (0, 1)),
+            ('MAXCARRAY(ABL:TARGET:3, 2)', 'MAXCARRAY.ABL.1', (2, Slot('TARGET', (0,)), 3)),
+            ('INRANGECARRAY(TALENT:1,1,CHARANUM,1,CHARANUM)', 'INRANGECARRAY.TALENT.2',
+             (1, Slot('CHARANUM', ()), Slot('TARGET', (0,)), 1, 1, Slot('CHARANUM', ()))),
+            ('INRANGEARRAY(NOWEX,1,50,0,4)', 'INRANGEARRAY.NOWEX.2',
+             (0, 4, Slot('TARGET', (0,)), 0, 1, 50)),
+        ]
+        for expr, suffix, args in cases:
+            with self.subTest(expr=expr):
+                raw = f'@SYSTEM_TITLE\nRETURN {expr}\n'
+                unit, = self.units(raw)
+                self.assertFalse(unit.issues)
+                wire = 'query.' + suffix
+                self.assertEqual(_frame_unit(unit, defaults=self.defaults).ops[0].value, Builtin(wire, args))
+                program, grants, effects = self.compile_frame(unit)
+                self.assertFalse(effects)
+                query, = [b for b in grants if b.name.startswith('query.')]
+                self.assertEqual((query.name, query.mode, query.permission, query.parameters),
+                                 (wire, 1, 4, (1,) * len(args)))
+                spans = {o.at: [('test.erb', sha256(raw.encode()).hexdigest(), o.at)] for o in unit.ops}
+                verify_package(encode_programs([program], {1: spans}, grants=grants), native=True, tables=())
+        for suffix in ('SUMCARRAY.FLAG.0', 'MAXCARRAY.CSTR.0', 'SUMCARRAY.Custom.1',
+                       'INRANGECARRAY.TALENT.3', 'SQL_P_EXECUTE_SCALAR_STRING.CFLAG.0'):
+            self.assertIsNone(query_signature('query.' + suffix))
+
     def test_timed_modes_and_settings_survive_v1(self):
         from dataclasses import replace
         from hashlib import sha256
