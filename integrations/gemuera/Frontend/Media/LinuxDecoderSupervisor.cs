@@ -3,6 +3,7 @@ using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 
 namespace EraTW.Next.GEmuera;
 
@@ -12,7 +13,13 @@ namespace EraTW.Next.GEmuera;
 internal static class LinuxDecoderSupervisor
 {
     private const string Python = "/usr/bin/python3";
-    internal static bool Supported => OperatingSystem.IsLinux() && File.Exists(Python);
+    internal const string Setsid = "/usr/bin/setsid";
+    internal static bool Supported => CanExecute(Python);
+    internal static bool CanExecute(string path) =>
+        OperatingSystem.IsLinux() && File.Exists(path) && Access(path, 1) == 0; // X_OK, including noexec mounts
+
+    [DllImport("libc", EntryPoint = "access")]
+    private static extern int Access(string path, int mode);
 
     internal static ProcessStartInfo Request(string executable)
     {
@@ -83,7 +90,7 @@ internal static class LinuxDecoderSupervisor
                     os.wait()
             except ChildProcessError:
                 pass
-        rc = os.waitstatus_to_exitcode(status)
-        os._exit(rc if rc >= 0 else 128 - rc)
+        # waitstatus_to_exitcode, like pidfd_open, requires Python 3.9.
+        os._exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
         """;
 }

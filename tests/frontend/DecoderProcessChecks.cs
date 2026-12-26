@@ -104,7 +104,12 @@ internal static class DecoderProcessChecks
                 CheckMissing();
                 CheckPipes();
                 CheckDispose();
-                if (OperatingSystem.IsLinux() && (File.Exists("/usr/bin/setsid") || LinuxDecoderSupervisor.Supported)) CheckLinuxGroup();
+                if (OperatingSystem.IsLinux())
+                {
+                    CheckHelperPermissions();
+                    if (LinuxDecoderSupervisor.Supported || LinuxDecoderSupervisor.CanExecute(LinuxDecoderSupervisor.Setsid))
+                        CheckLinuxGroup();
+                }
                 if (!OperatingSystem.IsWindows()) { Console.WriteLine("ok"); return; }
                 using (var tree = DecoderProcess.Start(Executable, Arguments("tree")))
                 using (var reader = new StreamReader(tree.Output))
@@ -123,6 +128,20 @@ internal static class DecoderProcessChecks
     private static extern int SetProcessOption(int option, nuint value, nuint a, nuint b, nuint c);
     [DllImport("libc", EntryPoint = "waitpid")]
     private static extern int WaitChild(int pid, out int status, int options);
+
+    private static void CheckHelperPermissions()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        string file = Path.GetTempFileName();
+        try
+        {
+            File.SetUnixFileMode(file, UnixFileMode.UserRead);
+            Check(!LinuxDecoderSupervisor.CanExecute(file), "Read-only helper was selected for launch.");
+            Check(LinuxDecoderSupervisor.CanExecute(Executable), "Test host lost execute permission.");
+        }
+        finally { File.Delete(file); }
+        Check(!LinuxDecoderSupervisor.CanExecute(file), "Missing helper was selected for launch.");
+    }
 
     private static void CheckLinuxGroup()
     {

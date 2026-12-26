@@ -22,9 +22,6 @@ internal static class FfmpegTools
 {
     internal static readonly string[] Extensions = [".mp4", ".webm", ".gif", ".webp", ".apng"];
 
-    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "access")]
-    private static extern int Access(string path, int mode);
-
     internal static string Resolve(string tool, string? directory)
     {
         string name = OperatingSystem.IsWindows() ? tool + ".exe" : tool;
@@ -35,7 +32,7 @@ internal static class FfmpegTools
             if (!Path.IsPathFullyQualified(file) || !File.Exists(file)) continue;
             // X_OK checks the current user and noexec mounts without launching
             // untrusted files. Keep looking through PATH for a usable tool.
-            if (!OperatingSystem.IsLinux() || Access(file, 1) == 0) return file;
+            if (!OperatingSystem.IsLinux() || LinuxDecoderSupervisor.CanExecute(file)) return file;
             denied = true;
         }
         if (denied) throw new UnauthorizedAccessException($"{name} 没有执行权限。");

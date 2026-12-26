@@ -48,8 +48,8 @@ internal sealed class DecoderProcess : IDisposable
 
         bool local = Path.IsPathFullyQualified(executable) && File.Exists(executable);
         bool supervise = local && LinuxDecoderSupervisor.Supported;
-        const string setsid = "/usr/bin/setsid";
-        bool isolate = !supervise && local && OperatingSystem.IsLinux() && File.Exists(setsid);
+        const string setsid = LinuxDecoderSupervisor.Setsid;
+        bool isolate = !supervise && local && LinuxDecoderSupervisor.CanExecute(setsid);
         var request = supervise ? LinuxDecoderSupervisor.Request(executable) :
             new ProcessStartInfo(isolate ? setsid : executable);
         request.UseShellExecute = false;
