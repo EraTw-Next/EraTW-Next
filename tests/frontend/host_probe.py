@@ -113,6 +113,8 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
             driver = ["--rendering-method", "gl_compatibility", "--log-file", str(captures / "godot.log")]
             entries = [(entries[0][0], ["--next-capture-dir=" + str(captures)])]
         for scene, options in entries:
+            if "--next-probe-selector" in options:
+                (prefs / "next-frontend.json").write_text('{"ScalePercent": 200}', encoding="utf-8")
             extras = "".join(f'PRINTBUTTON "Chapter {j + 1}", {712 + j}\nPRINTL\n' for j in range(22))
             script = SCRIPT if "--next-check-profile" in options else SCRIPT.replace(
                 "INPUT\nIF RESULT", extras + "INPUT\nIF RESULT", 1)

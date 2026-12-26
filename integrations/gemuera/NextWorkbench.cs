@@ -153,7 +153,6 @@ public partial class NextWorkbench : Control
         };
         _native.AddChild(_viewport);
         BuildReadingScene(_hostArea);
-        _transcript.AddChild(_tail = new TranscriptFollower());
         BindReadingClicks();
         BuildPortrait(_readingColumn);
         if (MediaEnabled) AttachMedia();

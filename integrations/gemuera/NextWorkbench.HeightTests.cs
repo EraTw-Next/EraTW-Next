@@ -30,6 +30,7 @@ public partial class NextWorkbench
             (640, 388, 18, 100), (640, 390, 18, 100), (640, 488, 18, 100), (640, 492, 18, 100),
             (640, 360, 34, 100), (640, 360, 36, 100), (918, 492, 36, 100), (919, 520, 36, 100),
             (919, 360, 36, 100), (920, 360, 36, 100), (920, 360, 18, 100), (936, 390, 30, 100),
+            (936, 360, 36, 100), (960, 360, 36, 100), (1000, 360, 36, 100),
             (960, 492, 18, 100), (1280, 720, 36, 200)
         };
         foreach (var (width, height, points, scale) in cases)
@@ -60,8 +61,25 @@ public partial class NextWorkbench
                 GetViewport().PushInput(wheel, true);
             }
             await WaitForLayout(2);
-            AssertNative(_tail.IsVisibleInTree() && box.Encloses(_tail.GetGlobalRect()),
-                $"Reading badge missing or clipped at {_tail.GetGlobalRect()} " + detail);
+            AssertNative(_tail.IsVisibleInTree(), "Reading badge missing " + detail);
+            OnScreen(_sceneToolbar, _storyHeading, _tail, _dialoguePaper, _choiceScroll, _input, _send);
+            if (points == 36 && height * 100 == 360 * scale && width is 640 or 920 or 936 or 960 or 1000 or 1280)
+            {
+                int previous = last - 1;
+                var offset = _transcript.GetLineOffset(previous);
+                bar.Value = offset;
+                foreach (int count in new[] { 0, 100 })
+                {
+                    for (int i = 0; i < count; ++i) _tail.Appended();
+                    RenderScreen();
+                    await Settle();
+                    AssertNative(_tail.IsVisibleInTree() && _tail.Unread == count &&
+                        System.Math.Abs(bar.Value - offset) <= 1 && box == _transcript.GetGlobalRect() &&
+                        bar.Page >= _transcript.GetLineHeight(previous), "Return button covered an old line " + detail);
+                    OnScreen(_sceneToolbar, _storyHeading, _tail, _dialoguePaper, _choiceScroll, _input, _send);
+                    if (CapturePath is { } path) await CaptureDisplay(path, $"return-{width}-{count}");
+                }
+            }
             if (width == 919 && height == 360)
             {
                 int anchor = _transcript.GetParagraphCount() / 2;
@@ -70,7 +88,8 @@ public partial class NextWorkbench
                 GetWindow().Size = new Vector2I(920, height);
                 await Settle();
                 AssertNative(_tail.IsVisibleInTree() && !_tail.Following &&
-                    _transcript.GetGlobalRect().Encloses(_tail.GetGlobalRect()) &&
+                    GetViewportRect().Encloses(_tail.GetGlobalRect()) &&
+                    !_transcript.GetGlobalRect().Intersects(_tail.GetGlobalRect()) &&
                     System.Math.Abs(bar.Value - _transcript.GetParagraphOffset(anchor) - 3) <= 1,
                     "Resizing across the stage breakpoint lost the reading position " + detail);
             }

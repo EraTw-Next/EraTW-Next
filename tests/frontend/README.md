@@ -24,18 +24,21 @@ python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 
 `--slow-boot` 对缺失、损坏、有效片头各保留 5 秒加载阶段。Dummy 驱动下用 AudioEffectCapture 测 660 Hz 音轨跨标题的连续性。图形模式额外用纯白和纯黑视频量测菜单的实际像素。宿主探针分别从工作台、默认入口、启动器背景进场，向原生自定义标题点击 710 和 711，检查回标题、加载、换代和清理。
 
+- `ERATW_SELECTOR:PASS` 从带 200% 偏好的启动器开始，检查五次布局后点击临时目录项和 Start 按钮。探针使用临时目录，跳过上游最近使用目录的写入。`ERATW_SELECTOR_SCALE:PASS` 核对同一解码进程进入标题且恢复工作台缩放。目录页沿用启动器原有画布，文字下方有单独的暗色背景。
+
 - `ERATW_TITLE_KEYS:PASS` 正反向各走 30 次 Tab，覆盖方向键、设置抽屉和被遮住的后层提交。跨进程的 `ERATW_COLD_PROFILE:PASS` 比较两次启动的完整显示偏好和阅读排版。
 - `ERATW_TIMED_MEDIA:PASS` 在同一条动画的 20 次短等待间检查单一代次、帧号与进程。下一条不同指令要清空旧流。
 - `MediaStreamChecks` 还覆盖声明了音轨却没有可解码音频包的 WebM。首帧交付前视频就绪、PCM 连续缺失 500 毫秒时只允许重试一次纯视频。播放设备暂停消费不会触发重试。
-- `DisplayAspectChecks` 核对 2∶1 非方形像素与四种转角的首尾颜色。`AudioTailChecks` 检查 1 秒图像、18 秒声音的 MP4 与 WebM 跨过视频尾部仍保持白色末帧、音频时钟与原进程，随后进入下一轮。`FrameQueueChecks` 覆盖解码迟到与上传中缓冲区的独占。
+- `DisplayAspectChecks` 核对 2∶1 非方形像素与四种转角的首尾颜色。`AudioTailChecks` 检查 1 秒图像、18 秒声音的 MP4 与 WebM。第 1.5 至 17 秒须保持白色末帧，下一轮按原音频时钟重现黑帧，单帧封面始终为白色。Windows 下仅本组临时将测试进程及其子进程限制在一个逻辑处理器，复现双管道阻塞，结束时还原。`FrameQueueChecks` 覆盖解码迟到与上传中缓冲区的独占。
 - `ERATW_STACK:PASS` 在 244、300、360、400 像素宽的空间放置真实双窗，检查停靠方向、交叠和 12–17 行等宽拉丁字母文本的滚动条。其他字体、宽字符和更高内容允许正常滚动。
 - `ERATW_BOUNDARY:PASS` 校验独立探针 DLL 和运行中模块的版本 ID 一致，在引用表排除游戏程序集和常见 RNG 调用，用真实 GIF 走 40 次别名和显隐，检查设置事件、夹具目录与换代清理。这项检查覆盖独立前端组件，宿主薄挂点另由原生等待与回执测试覆盖。
 - `ERATW_TYPE_DIALOG:PASS` 在 640×360 打开 36 组排版设置并交替点击应用、取消，检查按钮全部可见。搜索结果页也可用 Ctrl+滚轮，保留命中顺序和草稿。
 - 按住 Ctrl 快进、编辑搜索框、打开设置或原生子窗时仍可用老板键隐藏画面。恢复需松开修饰键，再单独按一次老板键。
 - `ERATW_LIVE_REBIND:PASS` 检查按住旧键改绑后的 20 次首次切换，含新旧键同时按下和手动静音。`ERATW_INTERRUPTED:PASS` 覆盖 90 次按住选项跨设置、隐私和待机幕释放，核对焦点、回执、草稿及按压状态。
-- `ERATW_DENSE_HITS:PASS` 在普通窗口和 640×360 的 18、30、36 号字体下正反向预览、按下并拖出取消共 240 次，再用 27 跨页预览。
+- `ERATW_DENSE_HITS:PASS` 在普通窗口和 640×360 的 18、30、36 号字体下正反向预览、按下并拖出取消共 240 次。实渲另外增加两组各 60 次，共 360 次。再用 27 跨页预览。
 - `ERATW_CHOICE_FOCUS:PASS` 覆盖 Tab、Shift+Tab、直接转移焦点与滚动后确认。两种尺寸下各 10 次，选项在屏幕外时先定位，按下和松开之间滚出视口也不得提交。W1 存取、移动和无地图回退测试先等待焦点行进入视口，再确认并核对原生回执。
 - `ERATW_KEY_RELEASE:PASS` 检查数字、方向键、Ctrl 在主窗按下、子窗释放，回到正文后首次操作均有效。`ERATW_DRAWER_PRESS:PASS` 以纯色幕中断 30 次滑块及 20 次开关操作，检查绘制、实际值和重读的偏好。
+- `ERATW_TOGGLE_DRAG:PASS` 按住自动静音和纯色幕开关，向左拖出 120 像素，依次跨过隐私切换或失焦通知。移回松手不能更改磁盘和下一次隐私操作。另有 20 次不中断对照。`ERATW_CHILD_TOGGLE:PASS` 在独立原生子窗内从未聚焦状态直接按下，检查 20 次中断和 10 次正常释放。
 
 - `ERATW_CHOICE_EDGES:PASS` 和 `ERATW_TITLE_CLIP:PASS` 校验仅露 1–6 像素的普通选项、滚出视野的标题项，以及按住后滚走的情形。首次确认只把该项移入可读区，再次确认才提交。超长选项可以翻页，`ERATW_CHOICE_WRAP:PASS` 使用标点、中日文和拉丁字母检查实际排版高度和末行，`ERATW_CHOICE_REFLOW:PASS` 复查字号变化后的焦点。
 - `ERATW_PRIVATE_BOARD:PASS` 在 CBG 原生图像输入板按住键后切换隐私，普通隐藏和纯色幕各 10 次。图形模式还比较图像内的亮度取样。`ERATW_TYPE_DIALOG:PASS` 用应用和取消两个按钮、鼠标和空格键交叉测试 40 次幕内松手。
@@ -45,11 +48,11 @@ python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 - `AnimationTimingChecks` 用透明的五色小图检查 GIF、APNG 和 WebP。源帧分别持续 120、280、320、80、200 ms。在无声媒体的虚拟时钟下逐帧比对 60 轮的颜色、透明度和解码进程，预热后不增加当前线程托管分配。
 - `ERATW_READING_INTERRUPTS:PASS` 覆盖拖选、已有选区、滚动、隐私、失焦与抽屉等 12 种情况。`ERATW_READING_ADVANCE:PASS` 让同一次左键按下和释放跨过主键盘或小键盘 Enter，分别检查 10 次原生回执，另有两次正常点击。鼠标停在正文时，松开也要交给富文本控件结束选择。`ERATW_RELOCK:PASS` 检查窗口放大后继续下滚、End、Page Down、下方向键能恢复跟随。
 - `ERATW_DRAWER_VISIBILITY:PASS` 验证设置控件滚走后首次按键只负责定位，重复事件及松键不写盘。再次明确操作才改变偏好。另检查仅露出 4 像素的控件、三种确认键与待机幕。
-- `ERATW_CHOICE_PAGE_BURST:PASS` 在长项上下两端同帧连按、重复和换向，不移到相邻项。`ERATW_READING_HEIGHT:PASS` 逐组检查 14 种窗口与字号，覆盖 919 到 920 像素切换、末行、回底提示及输入边界。图形模式输出 threshold-*.png 并增加两组各 60 次命中和拖出取消。
+- `ERATW_CHOICE_PAGE_BURST:PASS` 在长项上下两端同帧连按、重复和换向，不移到相邻项。`ERATW_READING_HEIGHT:PASS` 逐组检查 17 种窗口与字号，覆盖 919 到 920 像素切换、末行、回底提示及输入边界。对齐 36 号字的旧行，分别核对普通回底提示和 100 条新消息。图形模式输出 17 张 `threshold-*.png` 和 12 张 `return-*.png`。
 
 ## 阅读与回顾
 
-在可见正文或历史上用 Ctrl+滚轮缩放，排版对话框调整行距、边距和主题。正文向上滚动会暂停跟随，点击右下角的新消息提示或自行滚到底部即可恢复。打开历史后按 Ctrl+F 搜索，Enter 与 Shift+Enter 逐条移动，“复制此行”仅写入该条的可见文字。清空搜索框可回到原页。
+在可见正文或历史上用 Ctrl+滚轮缩放，排版对话框调整行距、边距和主题。正文向上滚动会暂停跟随，点击“叙事记录”标题行右侧的新消息提示或自行滚到底部即可恢复。打开历史后按 Ctrl+F 搜索，Enter 与 Shift+Enter 逐条移动，“复制此行”仅写入该条的可见文字。清空搜索框可回到原页。
 
 `ERATW_READING:PASS` 检查相同文字的不同记录、上滚后追加 100 行、旧行淘汰、重挂阅读栏与胶囊点击。`ERATW_TYPE:PASS` 和 `ERATW_BACKLOG:PASS` 由真实宿主送入 500 行中日文及重复命中，校验排版、文字对比度、输入草稿与等待点。自动化复制只写入内存接收器。`ERATW_AUDIO_RETIRE:PASS` 检查最后一块 PCM 的所有权以及混音结束后的释放。
 

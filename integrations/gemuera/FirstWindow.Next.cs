@@ -35,21 +35,4 @@ public partial class FirstWindow
         launcherMargin.Hide();
         workbench.LaunchSelected(selectedPath, profile ?? SelectedCoreProfileName);
     }
-
-    // Exercise the selector hand-off without persisting test fixtures to launcher.cfg.
-    private async System.Threading.Tasks.Task ProbeSelectorAsync(string game)
-    {
-        var boot = _next!.GetNode<EraTW.Next.GEmuera.BootTitleMediaShell>("BootTitleMediaShell");
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        while (boot.FrameIndex < 2 && timer.Elapsed.TotalSeconds < 6)
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        int? decoder = boot.DecoderId;
-        NextLaunchWorkbench(game, "snake");
-        while (boot.Phase == EraTW.Next.GEmuera.BootPhase.Booting && timer.Elapsed.TotalSeconds < 20)
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if (decoder == null || !boot.IsInsideTree() || boot.DecoderId != decoder ||
-            boot.Phase != EraTW.Next.GEmuera.BootPhase.TitleOverlay || launcherMargin.Visible)
-            GD.PrintErr("ERATW_SELECTOR:FAIL launcher video interrupted");
-        else GD.Print("ERATW_SELECTOR:PASS sameDecoder=true");
-    }
 }

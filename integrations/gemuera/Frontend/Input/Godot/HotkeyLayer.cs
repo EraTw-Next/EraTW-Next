@@ -14,6 +14,8 @@ internal sealed partial class HotkeyLayer : Node
     private Func<Control?, InputEvent, HotkeyFocus> _context = null!;
     private Func<Control?, int> _index = null!;
     private (Key Key, BaseButton Button)? _accept;
+    private readonly FocusedButtonPress _press = new();
+    private event Action? CancelChildPress;
     private readonly HashSet<Key> _privacyDown = [];
     private Window.ModeEnum _restore = Window.ModeEnum.Windowed;
     public event Action<bool>? Privacy;
@@ -34,12 +36,14 @@ internal sealed partial class HotkeyLayer : Node
 
     public override void _EnterTree()
     {
+        _press.Bind(GetViewport());
         GetTree().NodeAdded += OnAdded;
         GetViewport().GuiFocusChanged += OnFocusChanged;
     }
 
     public override void _ExitTree()
     {
+        _press.Unbind();
         GetTree().NodeAdded -= OnAdded;
         GetViewport().GuiFocusChanged -= OnFocusChanged;
     }
@@ -67,10 +71,13 @@ internal sealed partial class HotkeyLayer : Node
     private sealed partial class WindowGuard : CanvasLayer
     {
         internal HotkeyLayer Origin = null!;
+        private readonly FocusedButtonPress _press = new();
         private readonly ColorRect _cover = new() { Color = new Color("152331"), MouseForcePassScrollEvents = false };
 
         public override void _EnterTree()
         {
+            _press.Bind(GetViewport());
+            Origin.CancelChildPress += _press.Cancel;
             Origin.CoverChanged += Cover;
             Cover(Origin.Covered);
         }
@@ -83,10 +90,15 @@ internal sealed partial class HotkeyLayer : Node
 
         private void Cover(bool active)
         {
-            if (active) CancelPress(GetViewport().GuiGetFocusOwner());
+            if (active) _press.Cancel();
             _cover.Visible = active;
         }
-        public override void _ExitTree() => Origin.CoverChanged -= Cover;
+        public override void _ExitTree()
+        {
+            Origin.CoverChanged -= Cover;
+            Origin.CancelChildPress -= _press.Cancel;
+            _press.Unbind();
+        }
 
         public override void _Input(InputEvent input)
         {
@@ -119,21 +131,8 @@ internal sealed partial class HotkeyLayer : Node
     internal void CancelHeldButton()
     {
         _accept = null;
-        CancelPress(GetViewport().GuiGetFocusOwner());
-    }
-
-    private static void CancelPress(Control? owner)
-    {
-        if (owner is not BaseButton { Disabled: false } button) return;
-        // A held toggle displays the inverse of its stored value. Disabling
-        // it clears the attempted press without altering that stored value.
-        bool down = button.GetDrawMode() is BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed;
-        if (button.ToggleMode ? down == button.ButtonPressed : !button.ButtonPressed) return;
-        // Godot cancels a held button when disabled. Returning its focus keeps
-        // the interrupted choice available without synthesizing a release.
-        button.Disabled = true;
-        button.Disabled = false;
-        if (button.IsVisibleInTree() && !button.HasFocus()) button.GrabFocus();
+        _press.Cancel();
+        CancelChildPress?.Invoke();
     }
 
     public override void _Input(InputEvent input)

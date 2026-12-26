@@ -219,6 +219,15 @@ public partial class NextWorkbench
         {
             var title = await WaitFor(f => f.RequestId >= 0 && Transcript(f).Contains("FRONTEND_TITLE"));
             var args = OS.GetCmdlineUserArgs();
+            if (args.Contains("--next-probe-selector"))
+            {
+                await WaitForPresentationAsync(title);
+                AssertNative(_preferences.Current.ScalePercent == 200 && GetWindow().ContentScaleFactor == 2f,
+                    $"Lost selector scale on handoff {GetWindow().Size} x {GetWindow().ContentScaleFactor}");
+                _preferences.Update(new PresentationPreferences());
+                await WaitForLayout(6);
+                GD.Print("ERATW_SELECTOR_SCALE:PASS preference=200 restored=true");
+            }
             if (args.Contains("--next-check-profile"))
             {
                 await WaitForPresentationAsync(title);

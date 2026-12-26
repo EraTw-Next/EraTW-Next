@@ -17,6 +17,9 @@ internal sealed partial class WindowScaling : Node
     public void Bind(IPresentationSettings settings)
     {
         _window = GetWindow();
+        // The initial selector already stretches its authored canvas. Wait
+        // for the workbench to switch to native pixels before applying DPI.
+        _legacy = _window.ContentScaleMode != Window.ContentScaleModeEnum.Disabled;
         _original = _window.ContentScaleFactor;
         _originalSampling = _window.OversamplingOverride;
         _headless = DisplayServer.GetName() == "headless";

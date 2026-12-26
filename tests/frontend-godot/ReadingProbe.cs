@@ -8,9 +8,11 @@ public partial class FrontendProbe
         var port = new SubViewport { Size = new(960, 540), RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
         AddChild(port);
         var label = new RichTextLabel { Size = new(640, 320), Threaded = true, BbcodeEnabled = false };
-        port.AddChild(label);
-        var follow = new TranscriptFollower();
-        label.AddChild(follow);
+        var group = new Control { Size = port.Size, MouseFilter = Control.MouseFilterEnum.Ignore };
+        port.AddChild(group);
+        group.AddChild(label);
+        var follow = new TranscriptFollower { Passage = label, Position = new Vector2(665, 16) };
+        group.AddChild(follow);
         var bar = label.GetVScrollBar();
         ReadingPage Page(int last) => ReadingPage.From(Enumerable.Range(last - 199, 200)
             .Select(i => new ReadingLine(i, $"〔{i:D3}〕山月照衣，かな と カナ。  [１０]　読む / 12")).ToList(), true);
@@ -106,8 +108,8 @@ public partial class FrontendProbe
         port.AddChild(rail);
         for (int cycle = 0; cycle < 3; cycle++)
         {
-            label.Reparent(rail, false);
-            label.Reparent(port, false);
+            group.Reparent(rail, false);
+            group.Reparent(port, false);
             await Settle();
             Require(!follow.Following && follow.Visible, "remount lost reading position");
             Mouse(follow.GetGlobalRect().GetCenter(), MouseButton.Left);

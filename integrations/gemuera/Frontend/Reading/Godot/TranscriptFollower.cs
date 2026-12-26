@@ -8,7 +8,7 @@ namespace EraTW.Next.GEmuera;
 internal sealed partial class TranscriptFollower : Button
 {
     private readonly ReadingFeed _feed = new();
-    private RichTextLabel _body = null!;
+    public RichTextLabel Passage { private get; init; } = null!;
     private VScrollBar _bar = null!;
     private ReadingPage? _page;
     private bool _placing;
@@ -26,13 +26,15 @@ internal sealed partial class TranscriptFollower : Button
         MouseFilter = MouseFilterEnum.Stop;
         MouseDefaultCursorShape = CursorShape.PointingHand;
         TooltipText = "回到最新内容并继续跟随";
-        AddThemeFontSizeOverride("font_size", 15);
+        SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        AddThemeFontSizeOverride("font_size", 14);
+        Text = "回到底部  ↓";
         foreach (string state in new[] { "normal", "hover", "pressed" })
         {
             var skin = new StyleBoxFlat {
                 BgColor = new Color(state switch { "hover" => "33505a", "pressed" => "422820", _ => "132730" }),
                 BorderColor = new Color("dfbd87"), ContentMarginLeft = 13, ContentMarginRight = 13,
-                ContentMarginTop = 5, ContentMarginBottom = 5
+                ContentMarginTop = 1, ContentMarginBottom = 1
             };
             skin.SetCornerRadiusAll(18);
             skin.SetBorderWidthAll(1);
@@ -46,13 +48,12 @@ internal sealed partial class TranscriptFollower : Button
     // The reading rail changes parents when switching between art-first and native layouts.
     public override void _EnterTree()
     {
-        _body = GetParent<RichTextLabel>();
-        _body.ScrollFollowing = false;
-        _bar = _body.GetVScrollBar();
+        Passage.ScrollFollowing = false;
+        _bar = Passage.GetVScrollBar();
         _bar.ValueChanged += OnScroll;
-        _body.Resized += OnResize;
-        _body.VisibilityChanged += ResumeLayout;
-        _body.GuiInput += ObserveNavigation;
+        Passage.Resized += RestoreAfterLayout;
+        Passage.VisibilityChanged += ResumeLayout;
+        Passage.GuiInput += ObserveNavigation;
         _bar.GuiInput += ObserveNavigation;
         Pressed += ReturnToLatest;
         RestoreAfterLayout();
@@ -76,7 +77,7 @@ internal sealed partial class TranscriptFollower : Button
         bool moved = _page != null && !_feed.Following && !_page.Keys.AsSpan().SequenceEqual(page.Keys);
         _page = page;
         if (changed || moved) RestoreAfterLayout();
-        if (changed) _body.Text = page.Text;
+        if (changed) Passage.Text = page.Text;
         UpdateBadge();
     }
 
@@ -88,7 +89,7 @@ internal sealed partial class TranscriptFollower : Button
         ResumeLayout();
     }
 
-    private void ResumeLayout() => SetProcess(Restoring && _body.IsVisibleInTree());
+    private void ResumeLayout() => SetProcess(Restoring && Passage.IsVisibleInTree());
 
     private void ObserveNavigation(InputEvent input)
     {
@@ -118,7 +119,7 @@ internal sealed partial class TranscriptFollower : Button
             return;
         }
         if (movement != 0) _queuedPages += movement;
-        else if (_body.IsFinished())
+        else if (Passage.IsFinished())
         {
             _settle = 0;
             SetProcess(false);
@@ -134,39 +135,33 @@ internal sealed partial class TranscriptFollower : Button
         RestoreAfterLayout();
     }
 
-    private void OnResize()
-    {
-        RestoreAfterLayout();
-        if (Visible) Arrange();
-    }
-
     private void OnScroll(double y)
     {
-        if (_placing || Restoring || _page == null || _page.Keys.Length == 0 || !_body.IsFinished()) return;
+        if (_placing || Restoring || _page == null || _page.Keys.Length == 0 || !Passage.IsFinished()) return;
         if (y + _bar.Page >= _bar.MaxValue - 1) _feed.Follow();
         else
         {
-            int left = 0, right = Math.Min(_page.Keys.Length, _body.GetParagraphCount());
+            int left = 0, right = Math.Min(_page.Keys.Length, Passage.GetParagraphCount());
             while (left + 1 < right)
             {
                 int middle = left + (right - left) / 2;
-                if (_body.GetParagraphOffset(middle) <= y) left = middle;
+                if (Passage.GetParagraphOffset(middle) <= y) left = middle;
                 else right = middle;
             }
-            _feed.MoveTo(_page.Keys[left], y - _body.GetParagraphOffset(left));
+            _feed.MoveTo(_page.Keys[left], y - Passage.GetParagraphOffset(left));
         }
         UpdateBadge();
     }
 
     public override void _Process(double delta)
     {
-        if (_page == null || !_body.IsFinished() || !_body.IsVisibleInTree()) return;
+        if (_page == null || !Passage.IsFinished() || !Passage.IsVisibleInTree()) return;
         _placing = true;
         if (_feed.Following) _bar.Value = _bar.MaxValue;
         else
         {
             var (paragraph, offset) = _feed.Resolve(_page);
-            _bar.Value = paragraph < _body.GetParagraphCount() ? _body.GetParagraphOffset(paragraph) + offset : 0;
+            _bar.Value = paragraph < Passage.GetParagraphCount() ? Passage.GetParagraphOffset(paragraph) + offset : 0;
         }
         _placing = false;
         if (--_settle > 0) return;
@@ -186,19 +181,14 @@ internal sealed partial class TranscriptFollower : Button
         Visible = !_feed.Following;
         if (!Visible) return;
         Text = _feed.Unread == 0 ? "回到底部  ↓" : $"{_feed.Unread} 条新消息  ↓";
-        ResetSize();
-        Arrange();
     }
-
-    private void Arrange() => Position = new Vector2(
-        Math.Max(0, _body.Size.X - Size.X - 25), Math.Max(0, _body.Size.Y - Size.Y - 6));
 
     public override void _ExitTree()
     {
         _bar.ValueChanged -= OnScroll;
-        _body.Resized -= OnResize;
-        _body.VisibilityChanged -= ResumeLayout;
-        _body.GuiInput -= ObserveNavigation;
+        Passage.Resized -= RestoreAfterLayout;
+        Passage.VisibilityChanged -= ResumeLayout;
+        Passage.GuiInput -= ObserveNavigation;
         _bar.GuiInput -= ObserveNavigation;
         Pressed -= ReturnToLatest;
     }

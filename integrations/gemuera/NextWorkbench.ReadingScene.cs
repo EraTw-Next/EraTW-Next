@@ -236,7 +236,8 @@ public partial class NextWorkbench
         _railAccentLabels.Add(title);
         var heading = new HBoxContainer();
         title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        title.ClipText = true;
+        title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         heading.AddChild(title);
         _liveRoleToggle = new Button
         {
@@ -271,6 +272,10 @@ public partial class NextWorkbench
         };
         BuildDialoguePaper(column);
         BuildOfflineReview(heading, column);
+        // Keep the reading surface and its anchor independent of badge width.
+        // Reserve the heading's height even while following the latest output.
+        heading.AddChild(_tail = new TranscriptFollower { Passage = _transcript });
+        heading.CustomMinimumSize = new Vector2(0, _tail.GetCombinedMinimumSize().Y);
         _transcript.AccessibilityName = "叙事记录";
         _transcript.FocusEntered += UpdateStoryKeyCue;
         _transcript.FocusExited += () => SetStoryKeyCue(false);
@@ -477,13 +482,11 @@ public partial class NextWorkbench
             height -= Mathf.CeilToInt(row.GetCombinedMinimumSize().Y);
             ++gaps;
         }
-        // Reserve a line above ReturnToLatest where possible. Its button can
-        // still be empty here, so measure its font and skin before first use.
+        // Keep the short-stage reading allowance when the return button
+        // moves into the heading. Smaller type should show more context.
         int line = Mathf.CeilToInt(_transcript.GetThemeFont("normal_font").GetHeight(_readingType)) + _readingSpacing;
-        int badge = Mathf.CeilToInt(_tail.GetThemeFont("font").GetHeight(_tail.GetThemeFontSize("font_size")) +
-            _tail.GetThemeStylebox("normal").GetMinimumSize().Y);
-        const int badgeBottom = 6, paperInsets = 2 * 4;
-        return (height - line - badge - badgeBottom - paperInsets, gaps);
+        const int paperInsets = 2 * 4, context = 2 * NormalType;
+        return (height - line - context - paperInsets, gaps);
     }
 
     private void ReflowCompactStage()

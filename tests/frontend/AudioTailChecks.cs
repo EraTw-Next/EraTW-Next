@@ -8,6 +8,25 @@ internal static class AudioTailChecks
 {
     public static void Run()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            CheckTails();
+            return;
+        }
+        // Children inherit this test process's mask. One CPU reliably exposes
+        // a late video burst that idle multi-core machines often hide.
+        using var self = Process.GetCurrentProcess();
+        nint original = self.ProcessorAffinity;
+        try
+        {
+            self.ProcessorAffinity = original & -original;
+            CheckTails();
+        }
+        finally { self.ProcessorAffinity = original; }
+    }
+
+    private static void CheckTails()
+    {
         using var fixtures = new MediaFixtures();
         Parallel.ForEach(new[] { (1, "mp4"), (12, "mp4"), (12, "webm") }, format =>
         {
@@ -31,18 +50,21 @@ internal static class AudioTailChecks
                 int? current = stream.DecoderId;
                 pid ??= current;
                 Check(!stream.RecoveredVideoOnly && current == pid, $"Restarted at {format}");
-                if (sink.PlayedFrames is >= 48000 * 13 and <= 48000 * 15)
+                if (sink.PlayedFrames is >= 48000 * 3 / 2 and <= 48000 * 17)
                 {
-                    Check(sink.White, $"{format}: held frame {sink.Index} was not the white final frame");
+                    Check(sink.White, $"{format}: held frame {sink.Index} at {sink.PlayedFrames} was not white");
                     checkedEnd = true;
                 }
                 // Under 1.4x realtime so every case spends > 9 s in the gap.
                 sink.PlayedFrames = Math.Min(sink.Sent, sink.PlayedFrames + 640);
                 Thread.Sleep(10);
             }
-            Check(checkedEnd && sink.Index >= 18 * fps && (fps == 1 || sink.Restarted),
+            Check(checkedEnd && sink.Index >= 18 * fps && (fps == 1 || Math.Abs(sink.RestartTime - 18) < .15),
                 $"{format}: no second loop, frame={sink.Index}");
-            Console.WriteLine($"  {format} held white, next loop={sink.Index}, PCM={sink.PlayedFrames}, one PID");
+            if (fps > 1) Check(sink.FirstWhite >= (fps - 1d) / fps, $"{format}: early white frame");
+            string boundary = fps == 1 ? "cover" : $"black at {sink.RestartTime:F3}s";
+            Console.WriteLine($"  {format} held white from {sink.FirstWhite:F3}s, " +
+                $"next loop={sink.Index} ({boundary}), PCM={sink.PlayedFrames}, one PID");
         });
     }
 
@@ -50,7 +72,8 @@ internal static class AudioTailChecks
     {
         public long PlayedFrames { get; set; }
         internal long Index = -1, Sent;
-        internal bool White, Restarted;
+        internal bool White;
+        internal double FirstWhite = -1, RestartTime = -1;
         public bool PushPcm(ReadOnlySpan<byte> pcm)
         {
             if (Sent - PlayedFrames >= 4800) return false;
@@ -63,7 +86,9 @@ internal static class AudioTailChecks
                 $"Frame out of order or ahead of audio at {index}");
             Index = index;
             White = pixels[0] > 230;
-            Restarted |= PlayedFrames > 48000 * 17 && pixels[0] < 20;
+            if (White && FirstWhite < 0) FirstWhite = (double)PlayedFrames / MediaInfo.SampleRate;
+            if (FirstWhite >= 0 && RestartTime < 0 && pixels[0] < 20)
+                RestartTime = (double)PlayedFrames / MediaInfo.SampleRate;
         }
     }
 }

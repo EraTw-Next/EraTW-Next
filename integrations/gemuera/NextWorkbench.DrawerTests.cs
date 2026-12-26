@@ -5,6 +5,65 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
+    private async Task TestDrawerToggleDragAsync(NativeFrame reading)
+    {
+        var prior = _preferences.Current;
+        var staged = prior with { PrivacyCurtain = true, MuteInBackground = true, PrivacyKey = 10 };
+        string path = ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json"));
+        var port = GetViewport();
+        void Motion(Vector2 point, Vector2 relative, bool down)
+        {
+            using var move = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                Relative = relative, ButtonMask = down ? MouseButtonMask.Left : 0 };
+            port.PushInput(move, true);
+        }
+        foreach (string name in new[] { "Curtain", "AutoMute" })
+        foreach (string cross in new[] { "privacy", "blur", "normal" })
+        for (int i = 0; i < 10; ++i)
+        {
+            _preferences.Update(staged);
+            var toggle = (Button)_drawer.FindChild(name, true, false)!;
+            toggle.GrabFocus();
+            await WaitForLayout(2);
+            var p = toggle.GetGlobalRect().GetCenter();
+            var offset = new Vector2(-120, 0);
+            Motion(p, Vector2.Zero, false);
+            ReadingPointer(p, true);
+            Motion(p + offset, offset, true);
+            await WaitForLayout(1);
+            if (cross == "privacy")
+            {
+                TapShortcut(Key.F10);
+                await WaitForLayout(1);
+                AssertNative(_privacy && _shield.Solid, "Missing curtain while holding toggle");
+                TapShortcut(Key.F10);
+            }
+            if (cross == "blur")
+            {
+                _shortcuts.Notification((int)NotificationApplicationFocusOut);
+                await WaitForLayout(1);
+                _shortcuts.Notification((int)NotificationApplicationFocusIn);
+            }
+            await WaitForLayout(1);
+            Motion(p, -offset, true);
+            ReadingPointer(p, false);
+            await WaitForLayout(1);
+            var expected = cross != "normal" ? staged : name == "Curtain"
+                ? staged with { PrivacyCurtain = false } : staged with { MuteInBackground = false };
+            var saved = new PresentationSettings(path);
+            AssertNative(toggle.ButtonPressed == (cross != "normal") && toggle.HasFocus() &&
+                _preferences.Current == expected && saved.Current == expected &&
+                NextBridge.Latest?.SameInput(reading) == true && NextBridge.Latest.Receipt == reading.Receipt,
+                $"Toggle release after drag-out {name} {cross} {i} saved={saved.Current == expected}");
+            TapShortcut(Key.F10);
+            AssertNative(_shield.Solid == expected.PrivacyCurtain && AudioServer.IsBusMute(0),
+                "Interrupted toggle changed the next privacy action");
+            TapShortcut(Key.F10);
+        }
+        _preferences.Update(prior);
+        GD.Print("ERATW_TOGGLE_DRAG:PASS privacy=20 blur=20 valid=20 stale=0 diskMismatch=0 sameWait=true");
+    }
+
     private async Task TestDrawerInterruptionsAsync(NativeFrame reading)
     {
         var original = _preferences.Current;
@@ -43,6 +102,7 @@ public partial class NextWorkbench
                     $"Stale {name} drag {chosen} -> {slider.Value}");
             }
         }
+        await TestDrawerToggleDragAsync(reading);
         foreach (string name in new[] { "AutoMute", "Curtain" })
         for (int i = 0; i < 10; i++)
         {

@@ -124,6 +124,9 @@ internal sealed partial class BootTitleMediaShell : Control
 
     public void DisplayBehindLauncher(bool selecting)
     {
+        // The selector renders its heading and status directly over the film.
+        // Tint the background only. Restore the original clip on hand-off.
+        Modulate = selecting ? new Color("19202b") : Colors.White;
         ZIndex = selecting ? 0 : 80;
         _settings.Visible = !selecting;
         _skip.Visible = !selecting && _clip != null;
