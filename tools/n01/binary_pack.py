@@ -583,7 +583,7 @@ def read_requirements(ordered, *, system_requests=None):
                         extra.add('write.' + dest.bank)
                     if dest.bank + '.set' in FRAME_SERVICES:
                         extra.add(dest.bank + '.set')
-            if not unit.author and op.kind in _PRINT_EFFECTS:
+            if not unit.author and (op.kind == 'print-values' or op.kind in _PRINT_EFFECTS):
                 extra.add('ISSKIP')
             if not unit.author and op.kind == 'return-values':
                 used.add(f'host.return.{len(op.value)}')
@@ -987,7 +987,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     from .kojo_core import _FrameBorrow
     from .symbols import canonical_key
     from .terms import (BareSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
-                        Expr, Fill, Index, Method, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
+                        Expr, Fill, Index, Method, PostIncrementIndex, RandomIndex, RandomRange, RemoveArray,
+                        SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
     declarations, persistent, seen = {}, [], set()
     ref_positions = {}
     loans = set()
@@ -1002,7 +1003,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             positions = [i for i, p in enumerate(unit.params, 1) if canonical_key(p.dest.bank) == key
                          and p.default is None and p.dest.indices == (0,) and is_text(p.dest) == d.text]
             if (unit.author or defaults is None or not shape or len(shape) != d.rank or len(positions) != 1
-                    or d.rank not in (1, 2) or d.text and d.rank != 1):
+                    or d.rank not in (1, 2) or d.text and d.rank != 1
+                    or any(type(n) is not int or n <= 0 for n in shape)):
                 raise ValueError(f'SPEC_CONFLICT: unproved frame formal {d.name}')
             ref_positions[key] = positions[0]
             loans.add(key)
@@ -1044,6 +1046,13 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                       if (isinstance(v, Expr) and v.op in ('++', '--') or isinstance(v, Builtin)
                           and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))
                       and v.args and isinstance(v.args[0], Slot)} if declarations else set()
+        if declarations and not unit.author:
+            # Even a one-cell array needs a checked live address on SET. Do
+            # not fold it to cell zero or duplicate a side-effecting axis.
+            needs_bank.update(canonical_key(op.value.dest.bank) for op in unit.ops
+                              if isinstance(op.value, (Store, TextStore))
+                              and any(isinstance(i, Index) and isinstance(i.value, Expr) and i.value.op in ('++', '--')
+                                      for i in op.value.dest.indices))
         for number, (key, (d, shape, text)) in enumerate(declarations.items(), 3):
             if not getattr(d, 'const', False) and (not d.dynamic or shape != (1,) or key in needs_bank or key in loans):
                 hosted[key] = ('frame.' + ('d.' if d.dynamic else 's.') + ('s' if text else 'i'), number, shape)
@@ -1597,6 +1606,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             if hasattr(v, '_fields'):
                 return type(v)(*items)
             if type(v) is not tuple and items != v:
+                from .compiler import BareTextPair
+                from .terms import BareActuals, BareFirst, FormArgs
+                if type(v) is BareActuals:
+                    return BareActuals(items, v.bare, v.indexed)
+                if type(v) in (BareFirst, BareTextPair, FormArgs):
+                    return type(v)(items)
                 raise ValueError('SPEC_CONFLICT: unresolved private argument binding')
             return items if type(v) is tuple else v
         return v
@@ -1698,6 +1713,19 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             # Compact DATAFORM rows are individual choices, not one DATALIST.
             op = op._replace(kind='data-groups-line' if op.kind == 'print-data-line' else 'data-groups')
             v = DataGroups(tuple((row,) for row in v), None)
+        if (not unit.author and op.kind in ('text-store', 'string-store') and isinstance(v, TextStore)
+                and len(v.dest.indices) == 1 and isinstance(v.dest.indices[0], PostIncrementIndex)):
+            # REF text SET carries a dedicated lexical axis. Keep the effect in
+            # the address: the existing frame SET splitter captures the RHS first.
+            counter = v.dest.indices[0].counter
+            dst, idx = canonical_key(v.dest.bank), canonical_key(counter.bank)
+            if (dst not in ref_positions or idx not in ref_positions or type(counter) is not Slot
+                    or counter.indices != (0,) or is_text(counter) or hosted[idx][0] != 'frame.d.i'
+                    or hosted[dst][0] != 'frame.d.s' or len(hosted[idx][2]) != 1):
+                raise ValueError('SPEC_CONFLICT: unbound REF postfix destination')
+            cell = host_cell(idx, counter.indices)
+            axis = Index(Builtin(cell.bank + '.postinc', cell.indices))
+            v = v._replace(dest=v.dest._replace(indices=(axis,)))
         if op.kind in GRAPHICS and graphics_operands(op.kind, v)[1].endswith('m'):
             matrix = v[-1]
             key = canonical_key(matrix.bank) if type(matrix) is Slot else None
@@ -1748,6 +1776,21 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             name = v.dest.bank if isinstance(v, RowFill) else v.bank if isinstance(v, Fill) else v
             if isinstance(name, str) and canonical_key(name) in frame_names:
                 bounded = isinstance(v, RowFill) and (v.start is not None or v.end is not None)
+                key = canonical_key(name)
+                if key in hosted and len(hosted[key][2]) == 2 and not unit.author:
+                    # A whole private matrix VARSET covers the complete backing
+                    # store. Do not treat a matrix as a vector in other operations.
+                    if isinstance(v, RowFill) and (bounded or is_text(v.dest) or len(v.dest.indices) != 2
+                                                   or any(type(a) is not int for a in v.dest.indices)):
+                        raise ValueError('SPEC_CONFLICT: frame matrix fill head')
+                    first = host_cell(key, (0, 0))
+                    if isinstance(v, RowFill):
+                        host_cell(key, v.dest.indices)
+                    rhs = rewrite(v.value) if isinstance(v, (Fill, RowFill)) else 0
+                    if op.kind == 'clear-text' or is_text(rhs):
+                        raise ValueError('SPEC_CONFLICT: frame matrix fill type')
+                    ops.append(Op(first.bank + '.fill', (*first.indices, first.indices[1], rhs), op.at))
+                    continue
                 cells = vector(name)
                 if isinstance(v, RowFill):
                     if is_text(v.dest) != is_text(cells[0]):
@@ -2056,7 +2099,9 @@ def _closed_unit(unit, targets, ordered):
         jump = op.kind in ('try-catch-jump-form', 'try-catch-jump-form-args')
         if jump or op.kind in ('try-catch-form', 'try-catch-form-args'):
             catches.append(jump or optional)
-        if ordered and (jump or optional or op.kind == 'call-form-args' and op.routes):
+        if ordered and (jump or optional or op.kind == 'call-form-args' and op.routes
+                        or op.kind == 'call-compound-args' and op.routes and isinstance(op.value, FormCall)
+                        and len(op.value.args) == 2 and all(row == ('pass', 'pass') for _, row in op.routes)):
             if op.routes is None or unit.author:
                 raise ValueError('SPEC_CONFLICT: unlinked procedure form')
             form, args = op.value if isinstance(op.value, FormCall) else (op.value, ())

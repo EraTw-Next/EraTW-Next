@@ -5,6 +5,8 @@ from math import prod
 
 from .batch import _candidates, _template, _try_steps
 from .binary_pack import _frame_unit, dispatch_name
+from .dispatch import may_name
+from .gates import _fold
 from .compiler import (EVENTS, SYSTEM, SYSTEM_NUMBER, BareTextPair, Private, PrivateMatrix,
                        PrivateRef, PrivateText)
 from .symbols import canonical_key as key
@@ -71,7 +73,9 @@ class _Proof:
             ops.append(op)
         return self.bind(block, _closed_unit(replace(unit, ops=tuple(ops)), names, ordered))
     def allows(self, caller, op, callee):
-        return (caller, op.at, callee) in self.edges and op.routes is None and op.kind in _DIRECT
+        _, owner, cause = self.units[self.origins.get(caller, caller)-1]
+        return (not cause and not owner.issues and (caller, op.at, callee) in self.edges
+                and op.routes is None and op.kind in _DIRECT)
     def bind(self, block, unit):
         result = []
         for op in unit.ops:
@@ -85,7 +89,8 @@ class _Proof:
             if self.arms.get((self.origins.get(block, block), op.at)):
                 raw = tuple(SharedTextSlot(a.bank, (0,)) if type(a) is BorrowedTextVector else
                             Slot(a.bank, (0,)) if type(a) is BorrowedIntVector else a for a in raw)
-            elif type(call.args) is not type(raw) or getattr(call.args, 'bare', ()) != getattr(raw, 'bare', ()):
+            elif (type(call.args) is not type(raw) or getattr(call.args, 'bare', ()) != getattr(raw, 'bare', ())
+                  or getattr(call.args, 'indexed', ()) != getattr(raw, 'indexed', ())):
                 raise ValueError('SPEC_CONFLICT: changed frame source')
             if call.name.casefold() != name.casefold() or call.args != raw:
                 raise ValueError('SPEC_CONFLICT: changed frame call')
@@ -147,20 +152,37 @@ def prove_ref_closure(units, defaults, scopes, books, events):
     wanted = {units[i-1][1].name.casefold() for i in params}
     # Complete case table, including known misses; never project by name prefix alone.
     counts = Counter(u.name.casefold() for _, u, _ in units)
-    index = sorted((n.upper(), n) for n in counts)
+    index = sorted((_fold(n), n) for n in counts)
     pending = {}
     def edges(i, u):
         for op in (*u.ops, *u.prefix_calls):
             if op.kind in _DIRECT and op.routes is None and type(op.value) is Call:
                 yield op, op.value, None
             elif (type(op.value) is FormCall and op.kind in
-                  ('call-form-args', 'try-form-args', 'try-catch-form-args', 'try-catch-jump-form-args')):
+                  ('call-form-args', 'call-compound-args', 'try-form-args', 'try-catch-form-args', 'try-catch-jump-form-args')):
                 rows = op.routes
                 if rows is None:
+                    # An unlinked compound CALL needs the linker's exact spelling
+                    # and conversion proof. Never infer it from a name prefix.
+                    if op.kind == 'call-compound-args':
+                        continue
                     form = op.value.form
                     if not form.fragments or not isinstance(form.fragments[0], str) or not form.fragments[0]:
                         continue
-                    candidates = tuple(_candidates(_template(form), index))
+                    folded = form._replace(fragments=tuple(_fold(v) if isinstance(v, str) else v
+                                                           for v in form.fragments))
+                    candidates = tuple(_candidates(_template(folded, exact=True), index))
+                    if len({_fold(n) for n in candidates}) != len(candidates):
+                        continue
+                    if units[i-1][2] or u.issues:
+                        # A retired body contributes storage evidence only. Enumerate
+                        # its actual FORM, not just a prefix. A failed unrelated
+                        # by-value arm cannot erase a different, unique REF owner.
+                        for n in candidates:
+                            if (n in wanted and counts[n] == 1 and dispatch_name(n)
+                                    and may_name(folded, _fold(n))):
+                                yield op, Call(n, op.value.args), ()
+                        continue
                     rows = []
                     if not wanted.intersection(candidates) or any(counts[n] != 1 or not dispatch_name(n) for n in candidates):
                         continue
@@ -199,6 +221,10 @@ def prove_ref_closure(units, defaults, scopes, books, events):
             formals, args = params[child], call.args
             if (len(args) > len(target.params) or any(p.default is None for p in target.params[len(args):])
                     or any(pos >= len(args) for pos in formals)):
+                continue
+            if steps is None and any(pos not in formals and arg is not None and (
+                    isinstance(arg, (BorrowedIntVector, BorrowedTextVector)) or is_text(arg) != is_text(param.dest))
+                    for pos, (arg, param) in enumerate(zip(args, target.params))):
                 continue
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}

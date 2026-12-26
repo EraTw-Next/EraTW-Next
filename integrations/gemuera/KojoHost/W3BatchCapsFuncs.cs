@@ -63,7 +63,7 @@ internal sealed partial class ErbLoader
         "W52_GETSOUNDORBGMINFO" => ("ii", 'i', 1), "W52_GETTEXTBOX" => ("", 's', 1),
         "W52_MOUSEX" or "W52_MOUSEY" => ("", 'i', 1), "W52_HTML_STRINGLINES" => ("si", 'i', 1),
         "W52_XML_GET" => ("ss", 'i', 1), "W52_FINDLAST_CFLAG" => ("iii", 'i', 1),
-        "W52_ERD_TALENT" => ("i", 's', 1),
+        "W52_ERD_TALENT" or "W52_ERD_DLC" => ("i", 's', 1),
         "W52_ERD_SPELL" => ("ii", 's', 1), "qol.w52.HTML_POPPRINTINGSTR" => ("", 's', 6),
         "qol.w52.HTML_SUBSTRING" => ("si", 's', 4), _ when Query(s) is {} q => (q.Args, q.Result == 'r' ? 'i' : q.Result, 4),
         _ => default };
@@ -158,6 +158,16 @@ internal sealed partial class ErbLoader
                     var zero = new SingleTerm(0L);
                     terms = [new VariableTerm(cflag, [zero, terms[0]]), new VariableTerm(cflag, [new VariableTerm(master, [zero]), terms[0]]), terms[1], terms[2]];
                     name = "FINDLASTCHARA";
+                } else if (name == "ERD_DLC") {
+                    var dlc = GlobalStatic.IdentifierDictionary.GetVariableToken("DLC_Toggle", null, false);
+                    if (binaryDlcTable == null || dlc == null || !BinaryGlobals.TryGetValue("DLC_Toggle", out var installed) ||
+                        dlc != installed || dlc.IsLocal || dlc.IsPrivate || dlc.IsReference || dlc.IsForbid || !dlc.IsInteger ||
+                        dlc.IsCharacterData || !dlc.IsSavedata || dlc.Dimension != 2 || dlc.GetLength(0) != 200 ||
+                        dlc.GetLength(1) != 10) return Denied;
+                    // The selector is fixed to the registered first dimension.
+                    // ERDNAME consumes the identifier, never the array element.
+                    terms = [new VariableTerm(dlc, [new SingleTerm(0L), new SingleTerm(0L)]), terms[0], new SingleTerm(1L)];
+                    name = "ERDNAME";
                 } else if (name == "ERD_TALENT") {
                     var talent = GlobalStatic.IdentifierDictionary.GetVariableToken("M_TALENT", null, false);
                     if (talent is null || !BinaryGlobals.TryGetValue("M_TALENT", out var installed) || talent != installed ||

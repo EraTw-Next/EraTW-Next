@@ -63,6 +63,7 @@ BATCH = {
     'W52_FINDLAST_CFLAG': _descriptor('pure', 'iii', 'i', 1),
     'W52_ERD_SPELL': _descriptor('pure', 'ii', 's', 1),
     'W52_ERD_TALENT': _descriptor('pure', 'i', 's', 1),
+    'W52_ERD_DLC': _descriptor('pure', 'i', 's', 1),
     **{'qol.w52.' + name: _descriptor('effect', *spec) for name, spec in EFFECT.items()},
     **{'qol.w52.sql' + str(number): _descriptor('effect', shape, 'i' if typ == 'r' else typ, 4)
        for _, number, shape, typ, *_ in SQL.values()},
@@ -135,6 +136,19 @@ def link_batch(inventory, targets, bindings):
                         and needle.indices[0] in ('MASTER', t.Index(t.Slot('MASTER',(0,)))) and needle.indices[1] == first.indices[1] and not (private & {'CFLAG', 'MASTER'})):
                     n = grant('W52_FINDLAST_CFLAG')
                     args = (first.indices[1], low, high)
+            elif n == 'ERDNAME' and shape == 'sii' and args[0] in (t.Literal('DLC_Toggle'), t.Literal('M_SPELL')):
+                from .binary_pack import _ERH, _ERH_HEADERS
+                name = args[0].text
+                bank = 'erh.' + name
+                d = sym.shared_decl(name)
+                if (bank in _ERH and d and name.upper() not in private and 0 <= d.source < len(inventory.manifest)
+                        and d == replace(_ERH[bank], source=d.source)
+                        and (inventory.manifest[d.source].path, inventory.manifest[d.source].digest) == _ERH_HEADERS[bank]):
+                    if name == 'M_SPELL' and bank in existing:
+                        n, args = grant('W52_ERD_SPELL'), args[1:]
+                    elif name == 'DLC_Toggle' and args[2] == 1 and any(
+                            s.path == 'CSV/DLC_Toggle@1.csv' and s.digest for s in inventory.manifest):
+                        n, args = grant('W52_ERD_DLC'), (args[1],)
             elif n == 'ERDNAME' and len(args) == 3 and isinstance(args[0], t.Slot) and args[0].bank in ('M_SPELL', 'erh.M_SPELL'):
                 d = sym.shared_decl('M_SPELL')
                 if ('erh.M_SPELL' in existing and d and (d.kind, d.size, d.second, d.chara, d.save) == ('int', 100, 3, False, True)

@@ -327,7 +327,7 @@ Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Litera
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
 _TEXT_RESULTS = frozenset({'host.menu.pop', 'host.xml.9', 'host.xml.10', 'host.xml.15', 'host.xml.16', 'GETTIMES', 'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
                            'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'format.integer', 'format.text', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
-                           'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF', 'MOUSEB', 'W52_ERD_TALENT',
+                           'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF', 'MOUSEB', 'W52_ERD_TALENT', 'ERDNAME',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
@@ -337,6 +337,7 @@ _GAME_SCALARS = {
     **dict.fromkeys(('UNCHECKED_ADD', 'UNCHECKED_SUB', 'UNCHECKED_MUL'), ('ii',)),
     'BARSTR': ('iii',), 'CURRENTALIGN': ('',), 'PRINTCLENGTH': ('',),
     'UNICODEBYTE': ('s',), 'GETLINESTR': ('s',),
+    'ERDNAME': ('ii', 'iii', 'si', 'sii'),  # source variable identity, not a by-value scalar
 }
 _SIGNATURES = {
     **_GAME_SCALARS,
@@ -385,7 +386,7 @@ def graphics_operands(kind, value):
 # Only by-value, non-writing native handlers. Being parseable (e.g. GETTIME,
 # CHKDATA or a reference query) is not itself permission to run as Expr 7.
 _PURE_SHAPES = {
-    **_GAME_SCALARS,
+    **{k: v for k, v in _GAME_SCALARS.items() if k != 'ERDNAME'},
     'VARSIZE': ('s', 'si'),
     **{name: _SIGNATURES[name] for name in (
         'STRFINDU UNICODE SPRITEHEIGHT SPRITEWIDTH EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL '
@@ -993,14 +994,20 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
     if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
-    if ordered and symbols.game and name == 'ERDNAME' and kinds == 'ii':
+    if name == 'ERDNAME':
+        if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)
+                or kinds not in ('si', 'sii') or type(args[0]) is not Literal):
+            raise Invalid('builtin-arguments')
+        # The host uses the declared identifier, not the value of cell zero.
+        # Keep an explicit @index, including negative/default semantics.
+        if len(args) == 3 or args[0].text != 'M_TALENT':
+            return Builtin(name, args if len(args) == 3 else (*args, -1))
         # Only a bare, declared character table identifies this ERD. Its
         # implicit TARGET is metadata, not a cell read or a runtime argument.
         table = symbols.shared_decl('M_TALENT')
         if (not table or (table.name, table.kind, table.size, table.chara, table.save) != ('M_TALENT', 'int', 22, True, True)
                 or table.second is not None or table.third is not None or 'M_TALENT' in symbols.private
-                or symbols.macro_names is None or 'M_TALENT' in symbols.macro_names or _index_shadowed(name, symbols)
-                or type(args[0]) is not BareSlot or args[0].bank != 'M_TALENT'):
+                or symbols.macro_names is None or 'M_TALENT' in symbols.macro_names):
             raise Invalid('builtin-arguments')
         return Builtin('W52_ERD_TALENT', (args[1],))
     if ordered and symbols.game and name == 'TOINT' and kinds == 'i':
@@ -1631,7 +1638,8 @@ def stable_index(value) -> bool:
     if isinstance(value, (Expr, Builtin)):
         if isinstance(value, Expr) and value.op in ('++', '--', 'predec', 'preinc'):
             return False
-        if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.')) or value.name in NON_RESTRUCTURABLE_BUILTINS):
+        if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.'))
+                                           or value.name == 'ERDNAME' or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
         return all(map(stable_index, value.args))
     if isinstance(value, Choice):
@@ -1907,6 +1915,9 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             raise Unsupported('symbol')
         axis, = indices
         if not (ordered and isinstance(axis, Index) and type(axis.value) is GetNum and axis.value.bank == 'ITEM'
+                or ordered and symbols.game and not symbols.author_source and isinstance(axis, Index)
+                and type(axis.value) is Method and axis.value.name in symbols.methods
+                and axis.value.name not in symbols.text_methods and symbols.sum_sizes.get(bank, 0) > 0
                 or isinstance(axis, Index) and _price_cell(axis.value, symbols)
                 or isinstance(axis, int) and 0 <= axis < _HOST_ARRAY_LIMIT
                 or isinstance(axis, str) and axis in ARRAYS and axis not in symbols.reserved):
@@ -2444,13 +2455,21 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             if tokens[pos] != ',':
                                 raise Invalid('builtin-arguments')
                             actual.append(SharedTextSlot(table, (0,)))
+                        elif pure and builtin == 'ERDNAME' and not actual:
+                            # VariableTerm.Identifier only: never dereference a matrix
+                            # without axes or accept a caller-supplied string as a bank.
+                            bank = canonical_key(tokens[pos])
+                            table = symbols.shared_decl(tokens[pos])
+                            if (not ordered or not symbols.game or symbols.author_source or table is None
+                                    or not NAME.fullmatch(tokens[pos]) or tokens[pos + 1] != ','
+                                    or bank in symbols.private or symbols.macro_names is None
+                                    or bank in symbols.macro_names or bank in symbols.macros):
+                                raise Invalid('builtin-arguments')
+                            actual.append(Literal(table.name))
+                            pos += 1
                         else:
                             start = pos
                             arg = parse(1)
-                            if (ordered and symbols.game and pure and builtin == 'ERDNAME' and not actual
-                                    and pos == start + 1 and canonical_key(tokens[start]) == 'M_TALENT'
-                                    and type(arg) is Slot and tokens[pos] == ','):
-                                arg = BareSlot(*arg)
                             if (ordered and symbols.game and pure and builtin in ('CHARATU', 'INRANGE')
                                     and tokens[pos] in ('++', '--') and tokens[pos+1] in (',', ')')):
                                 if (type(arg) is not Slot or is_text(arg) or arg.indices != (0,)

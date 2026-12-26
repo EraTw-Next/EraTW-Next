@@ -98,6 +98,7 @@ namespace MinorShift.Emuera.GameProc
         private static Host.PackageReader reader;
         private static Host.PackageSession package;
         private static Host.CompatDispatch binaryServices;
+        private static string binaryDlcTable;
         private static bool installed;
         internal static InstructionLine BinaryFence { get; private set; }
         internal static Host.PackageIdentity BinaryIdentity => reader?.Identity;
@@ -397,6 +398,14 @@ namespace MinorShift.Emuera.GameProc
             BinaryGrantDigest = Host.CompatDispatch.GrantDigest(package);
             if (Host.NativeN01CheckpointIdentity.HostHash(game) != host)
                 throw new Host.PackageException("PACK_CAPABILITY", "host grants or CSV");
+            if (package.Grants.Any(b => package.Name(b) == "W52_ERD_DLC"))
+            {
+                // Fixed member of the CSV set covered by HostHash. No caller path.
+                string table = Path.Combine(game, "CSV", "DLC_Toggle@1.csv");
+                if (!File.Exists(table) || (File.GetAttributes(table) & FileAttributes.ReparsePoint) != 0)
+                    throw new Host.PackageException("PACK_CAPABILITY", "DLC_Toggle@1");
+                binaryDlcTable = table;
+            }
             var key = package.Title;
             var program = package.Enter(key, out _);
             var route = new Host.KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
@@ -478,6 +487,7 @@ namespace MinorShift.Emuera.GameProc
             art?.Dispose(); art = null;
             BinaryQol.Close();
             BinaryGlobals.Clear();
+            binaryDlcTable = null;
             binaryServices = null;
             BinaryGrantDigest = null;
             BinaryFence = null;
@@ -496,6 +506,7 @@ namespace MinorShift.Emuera.GameProc
                 .Select(package.Name).Select(name => name.StartsWith("write.", StringComparison.Ordinal) ? name[6..]
                     : name.StartsWith("fill.", StringComparison.Ordinal) ? name[7..] : name)
                 .ToHashSet(StringComparer.Ordinal);
+            if (binaryDlcTable != null) required.Add("erh.DLC_Toggle");
             foreach (var binding in package.Grants)
             {
                 string endpoint = package.Name(binding);
@@ -573,6 +584,18 @@ namespace MinorShift.Emuera.GameProc
                 ids.AddUseDefinedVariable(token);
                 Require(ids.GetVariableToken(name, null, false) == token, "ERH registration");
                 BinaryGlobals.Add(name, token);
+            }
+            if (binaryDlcTable != null)
+            {
+                // HeaderFileLoader is bypassed by binary mounts. Populate the
+                // native @1 dictionary now, never perform IO inside a query.
+                var dlc = BinaryGlobals["DLC_Toggle"];
+                Require((Config.UseERD || Program.Compatibility.Snake.AllowsUserDefinedVariableResolution) &&
+                    dlc.Dimension == 2 && dlc.GetLength(0) == 200 && dlc.GetLength(1) == 10, "DLC_Toggle metadata");
+                var constants = GlobalStatic.ConstantData;
+                constants.UserDefineLoadData([binaryDlcTable], dlc.Name + "@1", dlc.GetLength(0),
+                    Config.DisplayReport, new ScriptPosition(binaryDlcTable, 1));
+                Require(constants.GetKeywordDictionary(out _, dlc.Code, 0, dlc.Name) is { Count: > 0 }, "DLC_Toggle table");
             }
             // The engine runs SYSTEM_TITLE before the owner mailbox exists. Park it
             // until NextStartKojo binds the actual route; never expose this fence.

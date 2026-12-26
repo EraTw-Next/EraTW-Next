@@ -708,8 +708,13 @@ internal sealed partial class Process
                 }
                 break;
             case 3:
-                if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long number)) return true;
-                value = Core.Value.I64(number);
+                // The mailbox bypasses EmueraConsole's default substitution.
+                // SP_INPUT uses only the first term; it does not opt into mouse metadata.
+                if (string.IsNullOrEmpty(text) && wait.Timing == 0 && wait.DefaultValue.Kind == 1)
+                    value = wait.DefaultValue;
+                else if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long number))
+                    value = Core.Value.I64(number);
+                else return true;
                 break;
             case 4: value = Core.Value.String(text); break;
         }

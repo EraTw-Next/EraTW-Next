@@ -720,7 +720,13 @@ class _Body:
                         projection = (isinstance(expr, Expr) and expr.op == '/' and len(expr.args) == 2
                                       and expr.args[0] == target.unit.params[0].dest
                                       and type(expr.args[1]) is int and expr.args[1] > 0)
-                _check(capture and (once or local_axes or (stable_index(dest) or projection) and _read_only_rhs(rhs)),
+                # A relocated frame GET/offset is a read, not an arbitrary
+                # pending call. Only coalesce if both axes and RHS are reads.
+                frame_axes = (any(isinstance(a, _FrameRead) for a in axes)
+                              and all(_read_only_rhs(a) and a.tag in (1, 5) or
+                                      isinstance(a, _FrameRead) and all(x.tag in (1, 5) for x in a.args)
+                                      for a in axes))
+                _check(capture and (once or local_axes or (stable_index(dest) or projection or frame_axes) and _read_only_rhs(rhs)),
                        'unproven compound write axes')
                 axes = tuple(a if type(i) is int else capture(a) for i, a in zip(dest.indices, axes))
             old = (self.frame_read(dest.bank, axes, kind) if dest.bank.startswith('frame.') else
@@ -1096,7 +1102,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             _check(isinstance(op.value, BitWrite) and op.value.bits and isinstance(op.value.dest, Slot)
                    and not is_text(op.value.dest) and not body.pure, 'invalid bit write')
             count += sum(2 if checked_bit(bit) else 4 for bit in op.value.bits) - 1
-        if not unit.author and op.kind in _PRINT_EFFECTS | {'return-values'}:
+        if not unit.author and op.kind in _PRINT_EFFECTS | {'return-values', 'print-values'}:
             count += 1
         if not unit.author and op.kind == 'replace-result':
             count += 3  # base, pattern, regex validation, then replacement + write
@@ -1168,7 +1174,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         k, v = op.kind, op.value
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
-                k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result') or
+                k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result', 'print-values') or
                 k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
@@ -1409,6 +1415,11 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
         elif k in ('html-buffer', 'html-print', 'html-printc', 'html-printlc', 'plain-text', 'plain-format', 'add-bold', 'add-italic'):
             args = () if v is None else (body.expr(v),)
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
+        elif k == 'print-values' and not unit.author:
+            _check(isinstance(v, tuple) and v, 'empty PRINTV')
+            skip = _condition(body.expr(Builtin('ISSKIP', ())))
+            emit(2, Branch(((skip, ref(i+1)),), NodeRef(block, number+1)))
+            emit(1, Say(body.template(Format(v)), 0, 2, ref(i+1)))
         elif k in _OUTPUT:
             flags = 5 if k in _PAUSE or k in ('line', 'sif-line', 'newline', 'default-line', 'print-string-line') else 2
             style = 0
@@ -1475,8 +1486,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             refresh = ref(intent.refresh) if intent.timing & 2 else None
             deadline = body.expr(intent.refresh_delay if intent.timing == 2 else intent.deadline)
             if k == 'input-int' and v is not None:
-                _check(not unit.author and unit.source_name == 'Real_Time_Save' and op.at.line == 31
-                       and v == (999999, 1) and not intent.timing, 'unsupported INPUT options')
+                _check(not unit.author and not intent.timing and (
+                    unit.source_name == 'Real_Time_Save' and op.at.line == 31 and v == (999999, 1)
+                    or type(v) is tuple and len(v) == 2 and type(v[0]) is int and v[0] < 0 and v[1] == 1),
+                    'unsupported INPUT options')
                 fallback = body.expr(v[0])
             elif k == 'input-text' and v is not None:
                 _check(not unit.author and type(v) is Literal and not intent.timing, 'unsupported INPUTS default')

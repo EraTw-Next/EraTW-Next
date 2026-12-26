@@ -3093,3 +3093,145 @@ class Stage14Wave1Tests(unittest.TestCase):
         self.assertIn(('system.check-save', 4), {(g.name, g.mode) for g in grants})
         self.assertEqual(metrics['unitFailures'], {'CAPABILITY_DENIED: foreign caller of system service': 1})
         self.assertEqual(metrics['dispatchEntries'], 0)
+
+
+class Stage14Wave2Tests(unittest.TestCase):
+    units = Stage14Wave1Tests.units
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+    layout = Stage10Wave1Tests.layout
+
+    def test_printv_skip_bypasses_both_reads_and_single_unterminated_say(self):
+        unit, = self.units('@ShowLevel\nPRINTV "LV",LOCAL:3,"(",LOCAL:3 * 2,")"\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        p, grants, effects = self.compile_frame(unit)
+        guard = p.node(p.entry).value
+        (test, skipped), = guard.arms
+        self.assertEqual(grants[test.args[0].value-1].name, 'ISSKIP')
+        first = p.node(guard.otherwise.node).value
+        second = p.node(first.next.node).value
+        self.assertEqual([e for g, e in effects if g.name == 'frame.s.i.get'], [first, second])
+        self.assertEqual(first.args, second.args)
+        self.assertEqual(first.args[2].value, 3)
+        self.assertNotEqual(first.destination, second.destination)
+        say, = [n.value for n in p.nodes if n.tag == 1]
+        self.assertEqual(p.node(second.next.node).value, say)
+        self.assertEqual((say.style, say.output_flags, say.next), (0, 2, skipped))
+        prefix, level, left, product, right = say.template
+        self.assertEqual((prefix.value, left.value, right.value), ('LV', '(', ')'))
+        self.assertEqual((level.value.tag, level.value.value), (5, first.destination))
+        self.assertEqual((product.value.tag, product.value.value), (6, 3))
+        self.assertEqual([(a.tag, a.value) for a in product.value.args], [(5, second.destination), (1, 2)])
+
+    def test_printv_literal_is_not_format_source(self):
+        unit, = self.units('@ShowLiteral\nPRINTV "{LOCAL:9}%LOCALS%"\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        p, _, effects = self.compile_frame(unit)
+        say, = [n.value for n in p.nodes if n.tag == 1]
+        self.assertEqual([(part.tag, part.value) for part in say.template], [(1, '{LOCAL:9}%LOCALS%')])
+        self.assertFalse(any(b.name.startswith('frame.') for b, _ in effects))
+
+    def test_private_actuals_keep_bare_and_indexed_evidence(self):
+        from tools.n01.binary_pack import _frame_unit
+        from tools.n01.terms import BareActuals, Slot
+        unit, = self.units('@SendRow\n#DIM BUFFER, 7\nTRYCALL ReceiveRow(BUFFER, BUFFER:0)\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        framed = _frame_unit(unit, defaults=self.defaults)
+        call, = [op.value for op in framed.ops if op.kind == 'trycall']
+        self.assertIsInstance(call.args, BareActuals)
+        self.assertEqual((call.args.bare, call.args.indexed), ({0}, {1}))
+        self.assertEqual(tuple(call.args), (Slot('frame.s.i', (3, 7, 0)),) * 2)
+
+    def test_rectangular_ref_keeps_stride_and_last_cell(self):
+        body = ('#DIM GRID, 3, 7\nCALL PaintGrid(GRID)\nRETURN GRID:2:6\n'
+                '@PaintGrid(Cells)\n#DIM REF Cells, 0, 0\nCells:2:6 = 13\nRETURN\n')
+        units = ProcedureBorrowTests.build(self, body).files['test.erb']
+        self.assertFalse([u.issues for u in units if u.issues])
+        (owner, target), grants = self.layout(units)
+        for program, action in ((owner, 'frame.s.i.lend'), (target, 'frame.d.i.bind')):
+            first = program.nodes[0].value
+            self.assertEqual(grants[first.capability-1].name, action)
+            self.assertEqual(tuple(a.value for a in first.args[:3]), (3, 21, 7))
+        write, = [n.value for n in target.nodes if n.tag == 5 and n.value.capability
+                  and grants[n.value.capability-1].name == 'frame.d.i.set']
+        self.assertEqual(tuple(a.value for a in write.args), (3, 21, 20, 13))
+
+    def test_ref_rank_cannot_be_inferred_from_total_capacity(self):
+        from tools.n01.binary_pack import _frame_unit
+        unit, = self.units('@PaintGrid(Cells)\n#DIM REF Cells, 0, 0\nCells:2:6 = 13\nRETURN\n')
+        self.assertFalse(unit.issues, unit.issues)
+        with self.assertRaisesRegex(ValueError, 'unproved frame formal'):
+            _frame_unit(unit, defaults=self.defaults, ref_shapes={'CELLS': (21,)})
+
+    def test_private_matrix_rejects_column_aliasing_next_row(self):
+        from tools.n01.binary_pack import _frame_unit
+        from tools.n01.terms import Slot
+        unit, = self.units('@ReadGrid\n#DIM GRID, 3, 7\nRETURN GRID:0:6\n')
+        self.assertFalse(unit.issues, unit.issues)
+        op, = unit.ops
+        with self.assertRaisesRegex(ValueError, 'frame bounds'):
+            _frame_unit(replace(unit, ops=(op._replace(value=Slot('GRID', (0, 7))),)), defaults=self.defaults)
+
+    def test_compound_character_axes_read_once_in_source_order(self):
+        unit, = self.units('@ChangeCell\nCFLAG:(LOCAL:2):(LOCAL:3) += 1\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        p, grants, effects = self.compile_frame(unit)
+        reads = []
+        cursor = p.entry
+        for _ in p.nodes:
+            node = p.node(cursor)
+            if node.tag != 5:
+                break
+            effect = node.value
+            if effect.capability and grants[effect.capability-1].name == 'frame.s.i.get':
+                reads.append(effect.args[2].value)
+            cursor = effect.next.node
+        self.assertEqual(reads, [2, 3])
+        write, = [e for g, e in effects if g.name == 'write.CFLAG']
+        self.assertEqual([a.tag for a in write.args[:2]], [5, 5])
+        old = write.args[-1].args[0]
+        self.assertEqual((grants[old.value-1].name, old.args), ('CFLAG', write.args[:2]))
+
+    def test_compound_random_axis_not_repeatable(self):
+        unit, = self.units('@ChangeCell\nCFLAG:0:(RAND:10) += LOCAL\nRETURN 0\n', compati_rand=False)
+        self.assertIn('unstable-index', {issue.code for issue in unit.issues})
+
+    def test_column_write_cannot_use_cell_grant(self):
+        from tools.n01.binary_pack import _frame_unit, native_policy
+        from tools.n01.kojo_core import lower_unit
+        unit, = self.units('@ResetRows\nCVARSET TALENT, 2, 0\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        _, grants, effects = self.compile_frame(unit)
+        column, = [e for g, e in effects if g.name == 'bulk.column0.TALENT']
+        self.assertEqual(tuple(a.value for a in column.args), (2, 0))
+        names = [g.name for g in grants if g.name != 'bulk.column0.TALENT']
+        cells, _ = native_policy([*names, 'write.TALENT'])
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+            lower_unit(_frame_unit(unit, defaults=self.defaults), bindings=cells)
+
+    def test_dlc_name_keeps_identifier_and_live_row_not_a_cell(self):
+        from tools.n01.symbols import Shared
+        from tools.n01.terms import Builtin, Literal, Slot
+        field = Shared('DLC_Toggle', 'int', 200, True, 0, 60, second=10)
+        unit, = self.units('@ReadName\nPRINTFORM %ERDNAME(DLC_Toggle,LOCAL,1)%\nRETURN 0\n',
+                           shared={field.name: field})
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual(unit.ops[0].value.fragments, (Builtin('ERDNAME', (Literal(field.name), Slot('LOCAL', (0,)), 1)),))
+
+    def test_dlc_name_rejects_string_bank(self):
+        from tools.n01.symbols import Shared
+        field = Shared('DLC_Toggle', 'int', 200, True, 0, 60, second=10)
+        unit, = self.units('@ReadName\nPRINTFORM %ERDNAME("DLC_Toggle",LOCAL,1)%\nRETURN 0\n',
+                           shared={field.name: field})
+        self.assertTrue(unit.issues)
+
+    def test_integer_input_first_term_is_the_untimed_default(self):
+        unit, = self.units('@PromptRow\nINPUT -1, 1\nRETURN RESULT:1\n')
+        self.assertFalse(unit.issues, unit.issues)
+        p, grants, _ = self.compile_frame(unit)
+        wait, = [n.value for n in p.nodes if n.tag == 4]
+        self.assertEqual((wait.kind, wait.timing, wait.default_value.tag, wait.default_value.value), (3, 0, 1, -1))
+        self.assertEqual(p.node(p.entry).value, wait)
+        self.assertNotIn('host.wait_mouse_options', {b.name for b in grants})
+        self.assertFalse(any(n.tag == 5 and n.value.capability and grants[n.value.capability-1].name == 'write.RESULT'
+                             and unit.ops[0].at in n.sources for n in p.nodes))

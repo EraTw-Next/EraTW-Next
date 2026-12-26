@@ -1026,6 +1026,37 @@ def _form_parts(arg: str, symbols: Symbols) -> tuple[Format, str]:
     return form, arg[pos:]
 
 
+def _case_call_form(form, select_at, ops, private):
+    # A single literal CASE fixes the selected dynamic scalar for this arm.
+    # Keep the TRY, its actuals and all link checks. No labels, calls, aliases
+    # or writes to the selector may intervene, even in an earlier CASE test.
+    if len(form.fragments) != 1 or type(cell := form.fragments[0]) is not SharedTextSlot:
+        return form
+    if cell.indices != (0,) or not any(type(d) is PrivateText and d.dynamic and d.size == 1
+                                       and d.name == cell.bank for d in private):
+        return form
+    end = len(ops)
+    if end >= 3 and ops[-1].kind == 'end' and ops[-3].kind == 'if' and ops[-2].kind == 'store':
+        store = ops[-2].value
+        if (store.dest.bank == 'ARG' and store.operator == '=' and type(store.value) is int
+                and stable_index(store.dest) and stable_index(ops[-3].value)):
+            end -= 3
+    if not end or ops[end-1].kind != 'case' or len(ops[end-1].value) != 1:
+        return form
+    label, = ops[end-1].value
+    if type(label) is not Literal or not NAME.fullmatch(label.text):
+        return form
+    for i in range(end-2, -1, -1):
+        op = ops[i]
+        if op.kind == 'select':
+            if op.at == select_at and op.value == cell:
+                return Format((label.text,))
+            break
+        if op.kind == 'case' and not all(type(x) is Literal for x in op.value):
+            break
+    return form
+
+
 def _form_method(arg: str, symbols: Symbols) -> FormMethod:
     form, tail = _form_parts(arg, symbols)
     args = tuple(call_value(item, symbols) for item in arguments(tail))
@@ -2214,6 +2245,12 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
                         and not _index_shadowed('TALENT', symbols) and _map_number(index.value)
                         and stable_index(Slot(target.bank, target.indices[:1]))):
                     continue
+                # In a plain SET, evaluate the source first, then materialize
+                # each axis once. Do not extend this to repeated compound reads.
+                if (update == '=' and not is_text(index.value) and _exp_axis(index.value)
+                        and any(calls(index.value)) and symbols.private.get(canonical_key(target.bank), 0) is not None
+                        and (canonical_key(target.bank) in symbols.private or symbols.shared_decl(target.bank))):
+                    continue
                 # A declared private scalar is passed by value, not a borrowed
                 # vector. Keep the method in Store for ordered linking/lowering.
                 axis = index.value
@@ -2736,6 +2773,15 @@ def _shared_matrix_clear(arg: str, symbols: Symbols) -> str | Slot | None:
     head = items[0].strip(' \t')
     bank = head.partition(':')[0]
     decl = symbols.shared_decl(bank)
+    if (symbols.engine_ordered and symbols.game and not symbols.author_source and head == bank
+            and symbols.headers_known and symbols.macro_names is not None and canonical_key(bank) not in symbols.macro_names
+            and (decl is None and any(type(d) is PrivateMatrix and canonical_key(d.name) == canonical_key(bank)
+                                      for d in getattr(symbols, 'unit_declarations', ()))
+                 or decl is not None and decl.kind == 'int' and not decl.chara and decl.second is not None
+                 and decl.third is None and decl.const_values is None and canonical_key(bank) not in symbols.private)):
+        # Explicit zero on a bare two-dimensional integer array clears the
+        # whole bank, exactly like the omitted value. Never turn a row into one.
+        return _clear_array_target(bank, symbols)[0]
     if (not symbols.headers_known or decl is None or decl.kind != 'int' or decl.chara
             or decl.second is None or decl.third is not None or decl.const_values is not None or head == bank):
         return None
@@ -3574,7 +3620,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     def reject(code: str, at: Span, state: State = State.BLOCKED) -> None:
         if code not in errors or state > errors[code].state:
             if symbols.native and symbols.engine_ordered and not author and not errors:
-                prefix_calls.extend(o for o in ops if type(o.value) is Call and o.at.line < at.line)
+                # Retain lexical loans, not executable bodies. W3 still has to
+                # enumerate the whole FORM envelope and prove each owner's axes.
+                prefix_calls.extend(o for o in ops if o.at.line < at.line and (
+                    type(o.value) is Call or symbols.game and type(o.value) is FormCall
+                    and isinstance(o.value.args, BareActuals) and o.value.args.bare))
             errors[code] = Issue(code, at, state)
             ops.clear()
 
@@ -5088,7 +5138,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if source and source[1] not in (params[0].dest.bank, params[1].dest.bank):
                         raise Invalid('ref-read')
                 post = re.fullmatch(r':\(\s*(\w+)\s*\+\+\s*\)', indices)
-                if post and symbols.engine_ordered and not method and operator == '=':
+                if (post and symbols.game and symbols.engine_ordered and not author and not aliases
+                        and operator == "'=" and symbols.headers_known and symbols.macro_names is not None):
+                    # Like integer SET: preserve RHS-before-address and increment
+                    # the writable frame counter exactly once, even under SIF.
+                    local = {canonical_key(d.name): d for d in private
+                             if type(d) in (Private, PrivateText) and d.dynamic and not d.const}
+                    dst, idx = canonical_key(bank), canonical_key(post[1])
+                    if (type(local.get(dst)) is not PrivateText or type(local.get(idx)) is not Private
+                            or local[idx].size != 1 or {dst, idx}.intersection(symbols.macro_names)):
+                        raise Invalid('postfix-destination')
+                    counter = _write_slot(post[1], symbols)
+                    target = _text_target(bank, '', symbols)._replace(indices=(Index(Expr('++', (counter,))),))
+                elif post and symbols.engine_ordered and not method and operator == '=':
                     refs = {canonical_key(d.name): d for d in private if isinstance(d, PrivateRef) and d.rank == 1}
                     dest_ref = refs.get(canonical_key(bank))
                     counter = refs.get(canonical_key(post[1]))
@@ -5297,6 +5359,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         if (symbols.game and symbols.engine_ordered and not author and key == 'TRYCCALLFORM'
                                 and re.fullmatch(r'\([ \t]*\)', tail)):
                             tail = ''
+                        if (symbols.game and symbols.engine_ordered and not author and key == 'TRYCALLFORM'
+                                and tail and blocks and blocks[-1].kind == 'select' and not errors):
+                            form = _case_call_form(form, blocks[-1].at, ops, private)
                         parts = form.fragments
                         one_int = (len(parts) == 2 and type(parts[1]) is Slot and not is_text(parts[1])
                                    and len(parts[1].indices) == 1 and stable_index(parts[1]))
@@ -5368,6 +5433,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                     raise Invalid('ref-argument')
                                 else:
                                     value = FormCall(form, tuple(a for a, _ in parsed))
+                            elif (symbols.game and symbols.engine_ordered and not author
+                                  and key in ('TRYCALLFORM', 'TRYCCALLFORM', 'CALLFORM')
+                                  and isinstance(parts[0], str) and parts[0]):
+                                # A closed template may mix REF and value parameters.
+                                # Only lexical bare names carry a possible loan.
+                                parsed = [_bare_ordered_actual(item, symbols, private, call_value) for item in items]
+                                bare = {i for i, (_, marked) in enumerate(parsed) if marked}
+                                values = tuple(a for a, _ in parsed)
+                                value = FormCall(form, BareActuals(values, bare) if bare else values)
                             else:
                                 value = FormCall(form, tuple(call_value(item, symbols) for item in items))
                             kind += '-args'
@@ -5724,6 +5798,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # E SP_INPUT checks both integer terms but installs only the first
             # as the default. Retain the original pair until the wait boundary.
             op = Op('input-int', (999999, 1), at)
+        elif (key == 'INPUT' and symbols.native and symbols.engine_ordered and symbols.game and not author
+              and not method and not aliases and not _index_shadowed(key, symbols)
+              and (options := re.fullmatch(r'(-[0-9]{1,19})[ \t]*,[ \t]*1', arg))
+              and integer_literal(options[1])):
+            # Signed cancel defaults are still INPUT, not a synthetic RESULT write.
+            op = Op('input-int', (int(options[1]), 1), at)
         elif (key == 'INPUTS' and symbols.native and symbols.engine_ordered and symbols.game and not author
               and not method and not _index_shadowed(key, symbols) and re.fullmatch(r'"[\w ]*"[ \t]*,[ \t]*1', arg)
               and re.fullmatch(r'[ \t]*INPUTS[ \t]+' + re.escape(arg), physical_lines[at.line - 1].removesuffix('\r'))):

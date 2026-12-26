@@ -1510,6 +1510,11 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                     and path == 'ERB/コマンド関連/COMF/日常系/DANMAKU.ERB' and old.ops):
                 prefix = tuple(o for o in old.ops if o.kind == 'call' and type(o.value) is Call
                                and o.value.name == 'card_trigger' and o.routes is None and o.exact_target is None)
+            if issue.code == 'callee' and engine_order and writer_symbols and writer_symbols.game and not old.author:
+                # Keep only lexical storage evidence. A failed caller never contributes
+                # a runnable edge; the REF closure rechecks each template and owner.
+                prefix += tuple(o for o in old.ops if type(o.value) is FormCall
+                                and isinstance(o.value.args, BareActuals) and o.value.args.bare)
             linked[path][slot] = replace(old, ops=(), prefix_calls=prefix, issues=old.issues + (issue,))
             pending.append(loc)
 
