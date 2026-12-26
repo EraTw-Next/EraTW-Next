@@ -313,9 +313,14 @@ public partial class NextWorkbench
             caption.OffsetLeft = 14; caption.OffsetRight = -14;
             button.Resized += () => { MeasureChoice(slot); UpdateChoiceReadHint(); };
             button.FocusEntered += UpdateChoiceReadHint;
-            button.FocusExited += () => Callable.From(UpdateChoiceReadHint).CallDeferred();
+            button.FocusEntered += ScheduleChoiceReveal;
+            button.FocusExited += () =>
+            {
+                _pressedChoices[slot] = null;
+                Callable.From(UpdateChoiceReadHint).CallDeferred();
+            };
             button.GuiInput += input => ScrollFocusedChoice(button, input);
-            button.ButtonDown += () => _pressedChoices[slot] = _visibleChoices[slot];
+            button.ButtonDown += () => _pressedChoices[slot] = ChoiceInView(button) ? _visibleChoices[slot] : null;
             button.Pressed += () => ActivateChoice(slot);
             button.ButtonUp += () => _pressedChoices[slot] = null;
         }
@@ -607,12 +612,23 @@ public partial class NextWorkbench
         if (button.CustomMinimumSize != minimum) button.CustomMinimumSize = minimum;
     }
 
+    // Godot can retain focus after a wheel scroll. Check both ends of every
+    // press (keyboard, gamepad or pointer), including a scroll before release.
+    private bool ChoiceInView(Button button)
+    {
+        if (!button.IsVisibleInTree()) return false;
+        if (_choiceScroll.GetGlobalRect().Intersects(button.GetGlobalRect())) return true;
+        _choiceScroll.EnsureControlVisible(button);
+        return false;
+    }
+
     private void ActivateChoice(int slot)
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
         if (intent is null || PresentationOwnsInput || MediaPanelOpen || EditingPalette || ReadingHistory ||
-            NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null) return;
+            NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null ||
+            !ChoiceInView(_choiceButtons[slot])) return;
         var frame = intent.Frame;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {

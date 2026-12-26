@@ -69,6 +69,24 @@ public partial class NextWorkbench
         }
         try
         {
+            AssertNative(!_showHistoryPerformancePreview && _transcript.Text.StartsWith("〔这里只显示最近 200 条〕") &&
+                !_transcript.Text.Contains("FRONTEND_MARKER first"), "The reading page promised missing history");
+            ShowHistory();
+            await Wait(() => ReadingHistory && !_historyLoading, "Player review failed to open");
+            AssertNative(_playerHistory && _paragraphs.Count == 0 && !_historyTechnical.IsVisibleInTree() &&
+                _historyText.Text == "还没有可回顾的内容" && _historyLocation.Text.Contains("当前正文") &&
+                _backlog.Query.PlaceholderText.Contains("仅查找当前正文"), "Unclear player review boundary");
+            Press(Key.F, ctrl: true);
+            foreach (char c in "FRONTEND_MARKER") Press((Key)c, code: c);
+            await Wait(() => _backlog.Count == 2 && _backlog.Result.Text == "FRONTEND_MARKER second",
+                "Expected the two current-page matches only");
+            Press(Key.Enter);
+            AssertNative(_backlog.MatchNumber == 2 && _backlog.Result.Text == "FRONTEND_MARKER second",
+                "Hidden earlier content leaked into page search");
+            Press(Key.Escape);
+            await Wait(() => !ReadingHistory && _input.HasFocus(), "Did not leave page search");
+            CheckDraft();
+            GD.Print("ERATW_PAGE_SEARCH:PASS visible=200 matches=2 review=0 exposedJournal=false sameWait=true");
             await TestDeveloperHistoryAsync(async () =>
             {
                 ShowHistory();
@@ -136,6 +154,43 @@ public partial class NextWorkbench
                 await Wait(() => _backlog.Count == 0 && _backlog.Result.Text == "没有匹配的记录",
                     "No-match query retained an old result.");
                 AssertNative(_backlog.CopyLine.Disabled && copied.Count == 1, "No-match copy was enabled.");
+
+                // A single matching line can wrap for several screens.
+                string longLine = "LONG_HEAD" + string.Concat(System.Linq.Enumerable.Repeat(" A123456789", 600)) + " LONG_TAIL";
+                _backlog.Bind("历史", _ => new[] { longLine });
+                Press(Key.F, ctrl: true);
+                foreach (char c in "LONG_HEAD") Press((Key)c, code: c);
+                var result = _backlog.Result;
+                var bar = result.GetVScrollBar();
+                await Wait(() => _backlog.Count == 1 && result.Text == longLine && bar.MaxValue > bar.Page * 2,
+                    "Expected a scrollable long match");
+                await WaitForLayout(2);
+                Press(Key.Tab);
+                AssertNative(_backlog.CopyLine.HasFocus(), "Tab did not skip disabled match controls");
+                Press(Key.Tab);
+                AssertNative(result.HasFocus(), "Matching text cannot be reached by keyboard");
+                for (int cycle = 0; cycle < 3; ++cycle)
+                {
+                    Press(Key.Pagedown);
+                    AssertNative(bar.Value > 0 && bar.Value <= bar.Page + 1, "Page Down skipped the match");
+                    Press(Key.End);
+                    AssertNative(Math.Abs(bar.Value - (bar.MaxValue - bar.Page)) < 1, "End missed the last line");
+                    double end = bar.Value;
+                    Press(Key.Pageup);
+                    AssertNative(bar.Value < end && bar.Value > 0, "Page Up lost the match");
+                    Press(Key.Home);
+                    Press(Key.Down);
+                    AssertNative(bar.Value > 0 && bar.Value < bar.Page, "Down did not move one line");
+                    Press(Key.Up);
+                    AssertNative(bar.Value == 0 && result.HasFocus() && _backlog.MatchNumber == 1, "Lost match focus");
+                    CheckDraft();
+                }
+                Press(Key.F, ctrl: true);
+                Press(Key.Tab);
+                Press(Key.Enter);
+                AssertNative(copied.Count == 2 && copied[1] == longLine && ReadingHistory,
+                    "Keyboard copy truncated a long match");
+                GD.Print($"ERATW_LONG_MATCH:PASS chars={longLine.Length} range={bar.MaxValue - bar.Page:F0} cycles=3 copy=true");
                 Press(Key.Escape);
                 await Wait(() => !ReadingHistory && _input.HasFocus() && _input.Editable, "Draft focus lost on Escape.");
                 CheckDraft();

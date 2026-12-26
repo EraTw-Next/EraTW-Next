@@ -21,6 +21,18 @@ public partial class NextWorkbench
             line => _writeHistoryLine(line));
     }
 
+    // If the reviewed history is empty, offer a separate, clearly scoped
+    // find-in-page operation. Never fall through to the technical journal.
+    private void BindCurrentReading()
+    {
+        if (_paragraphs.Count > 0 || !ReadingHistory || !_playerHistory ||
+            _historyOpened is not { Choices.Length: 0 } page || !ReferenceEquals(page, _shown) ||
+            !SameHistoryBranch(page, NextBridge.Latest) || NativeSurfaceActive || _scroll is { Visible: true } ||
+            !_transcript.IsVisibleInTree() || _tail.CurrentText is not { Length: > 0 } text) return;
+        _backlog.Bind("仅查找当前正文", _ => new[] { text });
+        _historyLocation.Text = "回顾仅收录已完成的剧情片段。上方可查找当前正文。";
+    }
+
     private void BindPlayerBacklog()
     {
         if (_paragraphs.Count == 0) return;

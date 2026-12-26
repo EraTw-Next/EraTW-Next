@@ -105,6 +105,7 @@ public partial class NextWorkbench
         Array.Clear(_pressedChoices);
         _inlineActivation = null;
         _scroll?.CancelGesture();
+        _drawer.InterruptDrag();
         _shortcuts.CancelHeldButton();
     }
 
@@ -139,29 +140,31 @@ public partial class NextWorkbench
             var button = _choiceButtons[index - _choiceOffset];
             if (button.IsVisibleInTree() && !button.Disabled)
             {
-                // FollowFocus already scrolls this frame. Recycled rows can
-                // still have the previous page's geometry until layout runs.
                 button.GrabFocus();
-                if (!_choiceRevealPending)
-                {
-                    _choiceRevealPending = true;
-                    GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(RevealFocusedChoice),
-                        (uint)ConnectFlags.OneShot);
-                }
+                ScheduleChoiceReveal();
             }
         }
         else _actionHeading.GrabFocus();
         UpdateChoiceReadHint();
     }
 
+    private void ScheduleChoiceReveal()
+    {
+        // FollowFocus already scrolls this frame. Recycled rows can still
+        // have the previous page's geometry until layout runs.
+        if (_choiceRevealPending) return;
+        _choiceRevealPending = true;
+        GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(RevealFocusedChoice),
+            (uint)ConnectFlags.OneShot);
+    }
+
     private void RevealFocusedChoice()
     {
         _choiceRevealPending = false;
-        int slot = _hotkeys.PreviewIndex - _choiceOffset;
-        if (!IsInsideTree() || !ReferenceEquals(_choiceBinding, _shown) ||
-            (uint)slot >= _choiceButtons.Length) return;
-        var button = _choiceButtons[slot];
-        if (!button.HasFocus() || !button.IsVisibleInTree() || button.Disabled) return;
+        if (!IsInsideTree() || GetViewport().GuiGetFocusOwner() is not Button button ||
+            !button.IsVisibleInTree() || button.Disabled) return;
+        int slot = Array.IndexOf(_choiceButtons, button);
+        if (slot < 0 || !ReferenceEquals(_visibleChoices[slot]?.Frame, _shown)) return;
         // Use page-local bounds. A rapid sequence of keys may have changed
         // the scrollbar before Godot moved the container on screen.
         var top = Mathf.RoundToInt(button.Position.Y);

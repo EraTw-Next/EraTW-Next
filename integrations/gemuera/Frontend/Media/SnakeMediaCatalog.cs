@@ -3,11 +3,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace EraTW.Next.GEmuera;
 
 // Resolve the renderer's sprite key only. No script evaluation or command inference.
-internal sealed class SnakeMediaCatalog
+internal sealed class SnakeMediaCatalog : ISceneMediaCatalog
 {
     private readonly Dictionary<string, string> _clips = new(StringComparer.OrdinalIgnoreCase);
 
@@ -15,15 +16,16 @@ internal sealed class SnakeMediaCatalog
 
     public bool IsEmpty => _clips.Count == 0;
 
-    public static SnakeMediaCatalog Load(string mediaRoot)
+    public static SnakeMediaCatalog Load(string mediaRoot, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var catalog = new SnakeMediaCatalog();
         if (string.IsNullOrWhiteSpace(mediaRoot) || !Path.IsPathFullyQualified(mediaRoot)
             || mediaRoot.Replace('\\', '/').StartsWith("//", StringComparison.Ordinal)) return catalog;
         try
         {
             var root = new DirectoryInfo(mediaRoot);
-            if (root.Exists && !HasLink(root)) catalog.Index(root.FullName);
+            if (root.Exists && !HasLink(root)) catalog.Index(root.FullName, token);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -40,7 +42,7 @@ internal sealed class SnakeMediaCatalog
         return false;
     }
 
-    private void Index(string mediaRoot)
+    private void Index(string mediaRoot, CancellationToken token)
     {
         var files = new Dictionary<string, string>(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -52,15 +54,23 @@ internal sealed class SnakeMediaCatalog
             RecurseSubdirectories = true,
             AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Device
         };
-        foreach (string file in Directory.EnumerateFiles(mediaRoot, "*", options).Order(StringComparer.Ordinal))
+        var entries = new List<string>();
+        foreach (string entry in Directory.EnumerateFiles(mediaRoot, "*", options))
         {
+            token.ThrowIfCancellationRequested();
+            entries.Add(entry);
+        }
+        entries.Sort(StringComparer.Ordinal);
+        foreach (string file in entries)
+        {
+            token.ThrowIfCancellationRequested();
             switch (Path.GetExtension(file).ToLowerInvariant())
             {
                 case ".gif" or ".mp4" or ".webm" or ".webp" or ".apng":
                     files.TryAdd(file, file);
                     break;
                 case ".csv":
-                    ReadTable(file, aliases, atlases, sidecars);
+                    ReadTable(file, aliases, atlases, sidecars, token);
                     break;
             }
         }
@@ -68,18 +78,22 @@ internal sealed class SnakeMediaCatalog
         // A multi-rectangle WebP sheet must not play as a whole, even by filename.
         foreach (string sheet in atlases) files.Remove(sheet);
         foreach (var (key, file) in aliases)
+        {
+            token.ThrowIfCancellationRequested();
             if (files.TryGetValue(file, out string? clip)) _clips.TryAdd(key, clip);
+        }
         // Prefer a replacement beside the registering CSV over an unrelated same-named file.
         foreach (string file in files.Values.OrderByDescending(path => sidecars.Contains(Path.ChangeExtension(path, null))))
             _clips.TryAdd(Path.GetFileNameWithoutExtension(file), file);
     }
 
     private static void ReadTable(string csv, List<(string Key, string File)> aliases,
-        HashSet<string> atlases, HashSet<string> sidecars)
+        HashSet<string> atlases, HashSet<string> sidecars, CancellationToken token)
     {
         string directory = Path.GetDirectoryName(csv)!;
         foreach (string line in File.ReadLines(csv))
         {
+            token.ThrowIfCancellationRequested();
             string[] fields = line.Split(',', 3, StringSplitOptions.TrimEntries);
             if (fields.Length < 2 || fields[0].Length == 0 || fields[0][0] is ';' or '#') continue;
             string relative = fields[1].Replace('\\', '/');

@@ -17,6 +17,7 @@ internal sealed partial class TranscriptFollower : Button
     public bool Following => _feed.Following;
     public int Unread => _feed.Unread;
     public bool Restoring => _settle != 0;
+    internal string? CurrentText => _page?.SearchText;
 
     public override void _Ready()
     {

@@ -49,7 +49,7 @@ public partial class NextWorkbench
                     NextBridge.Latest?.DecisionId == original.DecisionId && NextBridge.Latest?.Receipt == original.Receipt,
                     "Returning from missing people projection did not preserve its native wait.");
             }
-            PressW1BoundChoice(original, "602");
+            await PressW1BoundChoiceAsync(original, "602");
             var after = await WaitFor(f => f.SessionId == original.SessionId && f.FunctionName == "MENU" &&
                 f.RequestId != original.RequestId && f.Lines.Any(line => line.Contains("H04_STATE:1:", StringComparison.Ordinal)));
             await WaitForPresentationAsync(after);
@@ -166,7 +166,7 @@ public partial class NextWorkbench
         }
     }
 
-    private void PressW1BoundChoice(NativeFrame encounter, string value)
+    private async Task PressW1BoundChoiceAsync(NativeFrame encounter, string value)
     {
         if (NeedsNativePresentation(encounter))
         {
@@ -174,7 +174,19 @@ public partial class NextWorkbench
                 "Required original encounter input lost ownership.");
             EmueraThread.instance.Input(value, true);
         }
-        else PressW1Button(W1BoundButton(encounter, value));
+        else
+        {
+            // Reach the option as a player would. GrabFocus and Enter in the
+            // same frame can target a row still clipped by the scroll area.
+            var button = W1BoundButton(encounter, value);
+            button.GrabFocus();
+            await WaitForLayout();
+            AssertNative(button.HasFocus() && _choiceScroll.GetGlobalRect().Intersects(button.GetGlobalRect()) &&
+                ReferenceEquals(W1BoundButton(encounter, value), button) &&
+                NextBridge.Latest?.SameInput(encounter) == true,
+                $"Focusing choice {value} failed to reveal it or changed the waiting input.");
+            PressW1Button(button);
+        }
     }
 
     private void LeaveW1WorldForReading()
@@ -651,7 +663,7 @@ public partial class NextWorkbench
             f.Region?.Movement?.Progress == "in-progress");
         await WaitForPresentationAsync(encounter);
         AssertW1Encounter(map, encounter);
-        PressW1BoundChoice(encounter, "2");
+        await PressW1BoundChoiceAsync(encounter, "2");
         var stopped = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.Region?.Movement?.Progress == "interrupted-or-diverted");
         await WaitForPresentationAsync(stopped);

@@ -5,8 +5,77 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
+    private async Task TestDrawerInterruptionsAsync(NativeFrame reading)
+    {
+        var original = _preferences.Current;
+        string draft = _input.Text;
+        _preferences.Update(original with { PrivacyKey = 10, PrivacyCurtain = true });
+        TapShortcut(Key.F2);
+        await WaitForLayout();
+        foreach (string name in new[] { "MasterLevel", "MusicLevel", "MediaLevel" })
+        {
+            var slider = (HSlider)_drawer.FindChild(name, true, false)!;
+            for (int i = 0; i < 10; ++i)
+            {
+                slider.GrabFocus();
+                await WaitForLayout(1);
+                var point = slider.GetGlobalRect().GetCenter();
+                point.X += (i % 2 == 0 ? 0 : -.1f) * slider.Size.X;
+                void Click(bool down)
+                {
+                    using var click = new InputEventMouseButton { Position = point, GlobalPosition = point,
+                        ButtonIndex = MouseButton.Left, Pressed = down, ButtonMask = down ? MouseButtonMask.Left : 0 };
+                    GetViewport().PushInput(click, true);
+                }
+                double old = slider.Value;
+                Click(true);
+                double chosen = slider.Value;
+                AssertNative(chosen != old && slider.HasFocus(), $"No slider press on {name} at {i}");
+                TapShortcut(Key.F10);
+                AssertNative(_shortcuts.Covered, "Curtain did not take input");
+                Click(false);
+                TapShortcut(Key.F10);
+                await WaitForLayout(1);
+                point.X += slider.Size.X * .25f;
+                using var motion = new InputEventMouseMotion { Position = point, GlobalPosition = point };
+                GetViewport().PushInput(motion, true);
+                AssertNative(slider.Value == chosen && slider.HasFocus() && !_privacy,
+                    $"Stale {name} drag {chosen} -> {slider.Value}");
+            }
+        }
+        foreach (string name in new[] { "AutoMute", "Curtain" })
+        for (int i = 0; i < 10; i++)
+        {
+            _preferences.Update(_preferences.Current with { PrivacyCurtain = true });
+            var toggle = (Button)_drawer.FindChild(name, true, false)!;
+            var prior = _preferences.Current;
+            toggle.GrabFocus();
+            bool before = toggle.ButtonPressed;
+            SendShortcut(Key.Enter, true);
+            TapShortcut(Key.F10);
+            AssertNative(_shortcuts.Covered, "Curtain did not interrupt the toggle");
+            SendShortcut(Key.Enter, false);
+            TapShortcut(Key.F10);
+            await WaitForLayout(2);
+            bool depressed = toggle.GetDrawMode() is BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed;
+            AssertNative(depressed == before && toggle.ButtonPressed == before && toggle.HasFocus() &&
+                _preferences.Current == prior, $"Interrupted {name} changed appearance or state");
+            TapShortcut(Key.Enter);
+            AssertNative(toggle.ButtonPressed != before, "Next toggle press was lost");
+        }
+        await ToSignal(GetTree().CreateTimer(.4), SceneTreeTimer.SignalName.Timeout);
+        var disk = new PresentationSettings(ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json")));
+        AssertNative(disk.Current == _preferences.Current && NextBridge.Latest?.SameInput(reading) == true &&
+            NextBridge.Latest.Receipt == reading.Receipt && draft == _input.Text, "Stale preference, draft or receipt");
+        TapShortcut(Key.F2);
+        _preferences.Update(original);
+        await WaitForLayout(2);
+        GD.Print("ERATW_DRAWER_PRESS:PASS slider=30 toggle=20 stale=0 sameWait=true persisted=true");
+    }
+
     private async Task TestDrawerAsync(NativeFrame reading)
     {
+        await TestDrawerInterruptionsAsync(reading);
         var original = _preferences.Current;
         string draft = _input.Text;
         for (int i = 0; i < 5; ++i)

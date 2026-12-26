@@ -74,6 +74,60 @@ public partial class FrontendProbe
         art.QueueFree();
     }
 
+    private async Task ProbeCatalogStartup(Control host, string root, IPresentationSettings settings)
+    {
+        var ui = System.Environment.CurrentManagedThreadId;
+        var wait = new MediaBoundary(Guid.NewGuid(), 1, 1, 0, 1, "fixture", "WAIT", false);
+        foreach (bool closing in new[] { false, true })
+        {
+            var panel = new SceneMediaWindow();
+            host.AddChild(panel);
+            var surface = panel.GetNode<MediaSurface>("MediaSurface");
+            using var started = new ManualResetEventSlim();
+            using var finish = new ManualResetEventSlim();
+            using var finished = new ManualResetEventSlim();
+            bool cancelled = false, offThread = false;
+            using var session = new SceneMediaSession(panel, token =>
+            {
+                offThread = ui != System.Environment.CurrentManagedThreadId;
+                started.Set();
+                try
+                {
+                    if (!finish.Wait(5000, token)) throw new TimeoutException("Synchronous indexing");
+                    return SnakeMediaCatalog.Load(root, token);
+                }
+                finally { cancelled = token.IsCancellationRequested; finished.Set(); }
+            }, settings);
+            var watch = Stopwatch.StartNew();
+            while (!started.IsSet && watch.Elapsed.TotalSeconds < 3) await Frame();
+            Require(offThread && started.IsSet && !finished.IsSet, "Catalog blocked the UI thread");
+            for (int i = 0; i < 12; i++)
+            {
+                Require(!session.Observe(wait, ["visible_0"]) && !panel.Visible && panel.Epoch == -1 &&
+                    surface.DecoderId == null, "Pre-index observation claimed an epoch");
+                await Frame();
+            }
+            if (closing) session.Dispose();
+            else finish.Set();
+            while (!finished.IsSet && watch.Elapsed.TotalSeconds < 4) await Frame();
+            Require(finished.IsSet && cancelled == closing, "Indexing did not stop on scene exit");
+            if (!closing)
+            {
+                var cleared = wait with { Revision = 2, Load = 1 };
+                while (!session.Observe(cleared, null) && watch.Elapsed.TotalSeconds < 4) await Frame();
+                session.Observe(wait, ["visible_0"]);
+                Require(panel.Epoch == 0 && !panel.IsPlaying && !panel.IsProcessing() && surface.Texture == null,
+                    "A completed scan opened a pre-load clip");
+            }
+            else Require(!session.Observe(wait, ["visible_0"]) && surface.DecoderId == null,
+                "A closed scan resurrected playback");
+            session.Dispose();
+            panel.QueueFree();
+            await Frame();
+        }
+        GD.Print("ERATW_INDEX:PASS offThread=true uiFrames=24 cancelled=true stale=false");
+    }
+
     private async Task ProbePresentationBoundary(string root)
     {
         CheckPresentationReferences();
@@ -92,10 +146,12 @@ public partial class FrontendProbe
             var settings = new PresentationSettings(prefs);
             int writes = 0;
             settings.Changed += _ => writes++;
-            using var session = new SceneMediaSession(panel, SnakeMediaCatalog.Load(folder.FullName), settings);
+            string directory = folder.FullName;
+            await ProbeCatalogStartup(host, directory, settings);
+            using var session = new SceneMediaSession(panel, token => SnakeMediaCatalog.Load(directory, token), settings);
             var current = new MediaBoundary(Guid.NewGuid(), 1, 1, 0, 1, "test.erb", "PRINT_IMAGE_ANIMATION", true);
-            session.Observe(current, ["visible_0"]);
             var clock = Stopwatch.StartNew();
+            while (!session.Observe(current, ["visible_0"]) && clock.Elapsed.TotalSeconds < 4) await Frame();
             while (!panel.IsPlaying && clock.Elapsed.TotalSeconds < 5) await Frame();
             var surface = panel.GetNode<MediaSurface>("MediaSurface");
             Require(panel.IsPlaying && panel.Epoch == 0 && surface.DecoderId != null, "Missing real scene animation");

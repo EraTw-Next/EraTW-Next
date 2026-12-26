@@ -14,6 +14,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     private readonly VBoxContainer _body = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
     private IPresentationSettings _settings = null!;
     private Control? _previous;
+    private HSlider? _drag;
     private event Action<PresentationPreferences>? Sync;
     private double _idle;
     public event Action<bool>? OpenChanged;
@@ -154,7 +155,8 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             _idle = 0;
             SetProcess(true);
         };
-        slider.DragEnded += _ => Save();
+        slider.DragStarted += () => _drag = slider;
+        slider.DragEnded += _ => { _drag = null; Save(); };
         Sync += p =>
         {
             int n = Mathf.RoundToInt(get(p) * 100);
@@ -211,6 +213,22 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     private void Refresh(PresentationPreferences next)
     {
         if (Visible) Sync?.Invoke(next);
+    }
+
+    internal void InterruptDrag()
+    {
+        if (_drag is not { } slider) return;
+        _drag = null;
+        // A curtain may consume the mouse release. Slider drops its native
+        // drag on a visibility change without emitting a synthetic click.
+        if (slider.IsVisibleInTree())
+        {
+            bool focused = slider.HasFocus();
+            slider.Hide();
+            slider.Show();
+            if (focused) slider.GrabFocus();
+        }
+        Save();
     }
 
     public void Toggle()

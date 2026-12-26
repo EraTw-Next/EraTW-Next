@@ -23,7 +23,7 @@ internal sealed partial class HotkeyLayer : Node
     public event Action? FocusLost;
     public event Action? HoldStarted;
     public event Action? FullscreenChanged;
-    private bool _covered;
+    private bool _covered, _selectingPreview;
     private event Action<bool>? CoverChanged;
 
     public bool Covered
@@ -32,8 +32,25 @@ internal sealed partial class HotkeyLayer : Node
         set { _covered = value; CoverChanged?.Invoke(value); }
     }
 
-    public override void _EnterTree() => GetTree().NodeAdded += OnAdded;
-    public override void _ExitTree() => GetTree().NodeAdded -= OnAdded;
+    public override void _EnterTree()
+    {
+        GetTree().NodeAdded += OnAdded;
+        GetViewport().GuiFocusChanged += OnFocusChanged;
+    }
+
+    public override void _ExitTree()
+    {
+        GetTree().NodeAdded -= OnAdded;
+        GetViewport().GuiFocusChanged -= OnFocusChanged;
+    }
+
+    private void OnFocusChanged(Control owner)
+    {
+        // Tab, controller navigation and direct focus transfers supersede
+        // numeric input. Moving focus for a new digit must keep its prefix.
+        if (!_selectingPreview && (_router.PreviewIndex >= 0 || _router.Digits.Length > 0))
+            CancelPreview?.Invoke();
+    }
 
     private void OnAdded(Node node)
     {
@@ -98,8 +115,11 @@ internal sealed partial class HotkeyLayer : Node
     internal void CancelHeldButton()
     {
         _accept = null;
-        if (GetViewport().GuiGetFocusOwner() is not BaseButton { Disabled: false, ToggleMode: false } button ||
-            button.GetDrawMode() is not (BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed)) return;
+        if (GetViewport().GuiGetFocusOwner() is not BaseButton { Disabled: false } button) return;
+        // A held toggle displays the inverse of its stored value. Disabling
+        // it clears the attempted press without altering that stored value.
+        bool down = button.GetDrawMode() is BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed;
+        if (button.ToggleMode ? down == button.ButtonPressed : !button.ButtonPressed) return;
         // Godot cancels a held button when disabled. Returning its focus keeps
         // the interrupted choice available without synthesizing a release.
         button.Disabled = true;
@@ -127,7 +147,8 @@ internal sealed partial class HotkeyLayer : Node
         if (privacy && pressed) _privacyDown.Add(code);
         if (!pressed && _privacyDown.Remove(code)) privacy = true;
         if (Covered && !privacy && pressed) return true;
-        if (dialog && !privacy && code is not (Key.F11 or Key.Enter or Key.KpEnter))
+        // Releases can arrive in a child viewport opened while a key was down.
+        if (dialog && pressed && !privacy && code is not (Key.F11 or Key.Enter or Key.KpEnter))
             return Covered;
 
         Hotkey? hotkey = privacy ? Hotkey.Privacy : code switch
@@ -177,7 +198,9 @@ internal sealed partial class HotkeyLayer : Node
                 FullscreenChanged?.Invoke();
                 return true;
             case HotkeyAction.Preview:
-                Preview?.Invoke();
+                _selectingPreview = true;
+                try { Preview?.Invoke(); }
+                finally { _selectingPreview = false; }
                 return true;
             case HotkeyAction.Confirm:
                 if (owner is not BaseButton { Disabled: false } button || _index(owner) != _router.PreviewIndex)

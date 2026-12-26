@@ -11,13 +11,15 @@ internal readonly record struct ParagraphKey(long Sequence, int Part);
 /// <summary>One bounded presentation, with a stable identity for each logical paragraph.</summary>
 internal sealed record ReadingPage(string Text, ParagraphKey[] Keys)
 {
+    internal string SearchText => Keys is [{ Sequence: -1 }, ..] ? Text[(Text.IndexOf('\n') + 1)..] : Text;
+
     internal static ReadingPage From(IReadOnlyList<ReadingLine> lines, bool truncated)
     {
         var text = new StringBuilder();
         var keys = new List<ParagraphKey>(lines.Count + 1);
         if (truncated)
         {
-            text.Append("〔完整内容见“完整历史”〕\n");
+            text.Append("〔这里只显示最近 ").Append(lines.Count).Append(" 条〕\n");
             keys.Add(new(-1, 0));
         }
         for (int i = 0; i < lines.Count; i++)

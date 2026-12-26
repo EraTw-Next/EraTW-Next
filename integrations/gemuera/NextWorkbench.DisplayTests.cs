@@ -55,6 +55,41 @@ public partial class NextWorkbench
         }
     }
 
+    private void ClickReadingFooter(Button target)
+    {
+        Vector2 point = target.GetGlobalRect().GetCenter();
+        Viewport port = _readingDialog;
+        if (_readingDialog.IsEmbedded())
+        {
+            point += _readingDialog.Position;
+            port = GetViewport();
+        }
+        foreach (bool press in new[] { true, false })
+        {
+            using var click = new InputEventMouseButton { Position = point, GlobalPosition = point,
+                ButtonIndex = MouseButton.Left, Pressed = press, ButtonMask = press ? MouseButtonMask.Left : 0 };
+            port.PushInput(click, true);
+        }
+    }
+
+    private async Task ReleaseInDialogAsync(Key code, NativeFrame wait)
+    {
+        SendShortcut(code, true, ctrl: code == Key.Ctrl);
+        PhysicalClick(_themeOpen);
+        await WaitForLayout(2);
+        PhysicalClick(_readingSize);
+        await WaitForLayout(3);
+        AssertNative(EditingPalette && _readingDialog.Visible, $"Did not open dialog for {code}");
+        using var release = new InputEventKey { Keycode = code, Pressed = false };
+        (_readingDialog.IsEmbedded() ? GetViewport() : _readingDialog).PushInput(release, true);
+        ClickReadingFooter(_readingDialog.GetCancelButton());
+        await WaitForLayout(2);
+        TapShortcut(Key.Escape);
+        await WaitForLayout(2);
+        AssertNative(!EditingPalette && !_readingDialog.Visible && NextBridge.Latest is { } current &&
+            current.SameInput(wait) && current.Receipt == wait.Receipt, $"Child key release changed input at {code}");
+    }
+
     private async Task TestLayoutDialogAsync(NativeFrame wait)
     {
         var start = GetWindow().Size;
@@ -77,6 +112,9 @@ public partial class NextWorkbench
         }
         GetWindow().Size = small;
         await WaitForLayout(6);
+        _actionHeading.GrabFocus();
+        SendShortcut(Key.Key1, true);
+        AssertNative(_hotkeys.Digits == "1", "First preview was unavailable");
         PhysicalClick(_themeOpen);
         await WaitForLayout();
         int cases = 0;
@@ -91,6 +129,11 @@ public partial class NextWorkbench
                     PhysicalClick(_readingSize);
                     await WaitForLayout(3);
                     CheckFooter();
+                    if (cases == 0)
+                    {
+                        using var up = new InputEventKey { Keycode = Key.Key1, Pressed = false };
+                        (_readingDialog.IsEmbedded() ? GetViewport() : _readingDialog).PushInput(up, true);
+                    }
                     if (px == 36 && spacing == 8 && gutter == 24)
                     {
                         for (int j = 0; j < 3; ++j)
@@ -105,22 +148,10 @@ public partial class NextWorkbench
                         if (CapturePath is { } dir) await CaptureDisplay(dir, "compact-type");
                     }
                     var target = (++cases & 1) == 0 ? _readingDialog.GetOkButton() : _readingDialog.GetCancelButton();
-                    Vector2 point = target.GetGlobalRect().GetCenter();
-                    Viewport port = _readingDialog;
-                    if (_readingDialog.IsEmbedded())
-                    {
-                        point += _readingDialog.Position;
-                        port = GetViewport();
-                    }
-                    foreach (bool press in new[] { true, false })
-                    {
-                        using var click = new InputEventMouseButton { Position = point, GlobalPosition = point,
-                            ButtonIndex = MouseButton.Left, Pressed = press, ButtonMask = press ? MouseButtonMask.Left : 0 };
-                        port.PushInput(click, true);
-                    }
+                    ClickReadingFooter(target);
                     await WaitForLayout(2);
                     AssertNative(!_readingDialog.Visible && _input.Text == draft && NextBridge.Latest?.SameInput(wait) == true,
-                        $"Reading footer at {px}/{spacing}/{gutter} pos={point} open={_readingDialog.Visible} " +
+                        $"Reading footer at {px}/{spacing}/{gutter} open={_readingDialog.Visible} " +
                         $"draft={_input.Text == draft} wait={NextBridge.Latest?.SameInput(wait)}");
                 }
             }
@@ -132,7 +163,13 @@ public partial class NextWorkbench
         await WaitForLayout(6);
         AssertNative(!EditingPalette && _input.Text == draft && NextBridge.Latest?.SameInput(wait) == true,
             "Settings changed an action or a draft");
-        GD.Print($"ERATW_TYPE_DIALOG:PASS combinations={cases} resize=3 sameWait=true");
+        PhysicalClick(_transcript);
+        await WaitForLayout(2);
+        TapShortcut(Key.Key1);
+        AssertNative(_hotkeys.Digits == "1" && _choiceButtons[0].HasFocus() &&
+            NextBridge.Latest?.SameInput(wait) == true, "Lost first digit after key release in the reading dialog");
+        TapShortcut(Key.Escape);
+        GD.Print($"ERATW_TYPE_DIALOG:PASS combinations={cases} resize=3 sameWait=true firstDigit=true");
     }
 
     private async Task TestDisplayAsync(NativeFrame wait, bool floating)

@@ -7,7 +7,8 @@ internal static class ReadingChecks
     {
         var feed = new ReadingFeed();
         var doc = ReadingPage.From([new(11, "昨日"), new(12, "灯影\n月光"), new(13, "かな　ABC")], true);
-        Check(doc.Text == "〔完整内容见“完整历史”〕\n昨日\n灯影\n月光\nかな　ABC", "raw text or truncation warning");
+        Check(doc.Text == "〔这里只显示最近 3 条〕\n昨日\n灯影\n月光\nかな　ABC" &&
+            doc.SearchText == "昨日\n灯影\n月光\nかな　ABC", "raw text or truncation warning");
         Check(doc.Keys[3] == new ParagraphKey(12, 1), "multi-line entry");
         feed.MoveTo(doc.Keys[3], 7.25);
         feed.Appended(100);

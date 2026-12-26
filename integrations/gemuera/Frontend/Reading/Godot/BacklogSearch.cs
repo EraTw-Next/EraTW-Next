@@ -19,7 +19,8 @@ internal sealed partial class BacklogSearch : HBoxContainer
     private readonly Label _count = new();
     internal readonly RichTextLabel Result = new() { Name = "BacklogResult", BbcodeEnabled = false,
         SizeFlagsVertical = SizeFlags.ExpandFill, AutowrapMode = TextServer.AutowrapMode.WordSmart,
-        AccessibilityName = "匹配的原文", Visible = false };
+        AccessibilityName = "匹配的原文", AccessibilityDescription = "上下键逐行阅读，Page Up 和 Page Down 翻页，Ctrl+F 返回搜索框",
+        FocusMode = FocusModeEnum.All, SelectionEnabled = true, Visible = false };
     private readonly IBacklogViewService _view = new BacklogViewService();
     private RichTextLabel _body = null!;
     private Func<CancellationToken, IEnumerable<string>>? _read;
@@ -28,7 +29,7 @@ internal sealed partial class BacklogSearch : HBoxContainer
     internal int Count => _view.Count;
     internal int MatchNumber => _view.Position;
     internal RichTextLabel VisibleText => Result.Visible ? Result : _body;
-    internal Control[] Tabs => [Query, Previous, _next, CopyLine];
+    internal Control[] Tabs => [Query, Previous, _next, CopyLine, Result];
 
     internal void Attach(RichTextLabel body, Func<bool> valid, Action<string> copy)
     {

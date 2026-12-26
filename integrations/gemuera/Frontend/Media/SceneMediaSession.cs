@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace EraTW.Next.GEmuera;
 
@@ -47,18 +49,27 @@ internal sealed class SceneMediaEpoch
     }
 }
 
+internal interface ISceneMediaCatalog
+{
+    bool IsEmpty { get; }
+    bool TryResolve(string sprite, out string path);
+}
+
 internal sealed class SceneMediaSession : IDisposable
 {
     private readonly IWindowMediaPlayer _player;
-    private readonly SnakeMediaCatalog _catalog;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Task<ISceneMediaCatalog> _scan;
     private readonly IPresentationSettings _settings;
     private readonly SceneMediaEpoch _gate = new();
     private bool _visible = true;
 
-    public SceneMediaSession(IWindowMediaPlayer player, SnakeMediaCatalog catalog, IPresentationSettings settings)
+    public SceneMediaSession(IWindowMediaPlayer player, Func<CancellationToken, ISceneMediaCatalog> scan,
+        IPresentationSettings settings)
     {
         _player = player;
-        _catalog = catalog;
+        var token = _lifetime.Token;
+        _scan = Task.Run(() => scan(token), token);
         _settings = settings;
         player.LayoutChanged += RememberLayout;
         player.MuteChanged += RememberMute;
@@ -75,24 +86,32 @@ internal sealed class SceneMediaSession : IDisposable
         // Global gain belongs to the media bus. The window owns only its local mute and opacity.
     }
 
-    private string? Resolve(string[]? keys)
+    private static string? Resolve(ISceneMediaCatalog catalog, string[]? keys)
     {
         if (keys != null)
             for (int i = keys.Length - 1; i >= 0; i--)
-                if (_catalog.TryResolve(keys[i], out string path)) return path;
+                if (catalog.TryResolve(keys[i], out string path)) return path;
         return null;
     }
 
-    public bool ContinuesAnimation(MediaBoundary current, string[]? keys) =>
-        current.Timed && !_catalog.IsEmpty && _gate.ContinuesAnimation(current, Resolve(keys));
+    private ISceneMediaCatalog? Catalog =>
+        !_lifetime.IsCancellationRequested && _scan.IsCompletedSuccessfully ? _scan.Result : null;
 
-    public void Observe(MediaBoundary current, string[]? keys)
+    public bool ContinuesAnimation(MediaBoundary current, string[]? keys) =>
+        current.Timed && Catalog is { IsEmpty: false } catalog &&
+        _gate.ContinuesAnimation(current, Resolve(catalog, keys));
+
+    // Only the presentation thread can consume the scan. Until it completes,
+    // retry against the next visible boundary without caching any old keys.
+    public bool Observe(MediaBoundary current, string[]? keys)
     {
-        if (_catalog.IsEmpty) return;
-        string? clip = Resolve(keys);
-        if (!_gate.Observe(current, clip)) return;
+        if (Catalog is not { } catalog) return false;
+        if (catalog.IsEmpty) return true;
+        string? clip = Resolve(catalog, keys);
+        if (!_gate.Observe(current, clip)) return true;
         _player.InvalidateEpoch(_gate.Epoch);
         if (clip != null) _player.Play(clip, _gate.Epoch);
+        return true;
     }
 
     public void Invalidate()
@@ -110,6 +129,9 @@ internal sealed class SceneMediaSession : IDisposable
 
     public void Dispose()
     {
+        if (_lifetime.IsCancellationRequested) return;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
         _player.LayoutChanged -= RememberLayout;
         _player.MuteChanged -= RememberMute;
         _settings.Changed -= Apply;

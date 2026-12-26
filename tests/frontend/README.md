@@ -34,12 +34,18 @@ python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 - 按住 Ctrl 快进、编辑搜索框、打开设置或原生子窗时仍可用老板键隐藏画面。恢复需松开修饰键，再单独按一次老板键。
 - `ERATW_LIVE_REBIND:PASS` 检查按住旧键改绑后的 20 次首次切换，含新旧键同时按下和手动静音。`ERATW_INTERRUPTED:PASS` 覆盖 90 次按住选项跨设置、隐私和待机幕释放，核对焦点、回执、草稿及按压状态。
 - `ERATW_DENSE_HITS:PASS` 在普通窗口和 640×360 的 18、30、36 号字体下正反向预览、按下并拖出取消共 240 次，再用 27 跨页预览。
+- `ERATW_CHOICE_FOCUS:PASS` 覆盖 Tab、Shift+Tab、直接转移焦点与滚动后确认。两种尺寸下各 10 次，选项在屏幕外时先定位，按下和松开之间滚出视口也不得提交。W1 存取、移动和无地图回退测试先等待焦点行进入视口，再确认并核对原生回执。
+- `ERATW_KEY_RELEASE:PASS` 检查数字、方向键、Ctrl 在主窗按下、子窗释放，回到正文后首次操作均有效。`ERATW_DRAWER_PRESS:PASS` 以纯色幕中断 30 次滑块及 20 次开关操作，检查绘制、实际值和重读的偏好。
 
 ## 阅读与回顾
 
 在可见正文或历史上用 Ctrl+滚轮缩放，排版对话框调整行距、边距和主题。正文向上滚动会暂停跟随，点击右下角的新消息提示或自行滚到底部即可恢复。打开历史后按 Ctrl+F 搜索，Enter 与 Shift+Enter 逐条移动，“复制此行”仅写入该条的可见文字。清空搜索框可回到原页。
 
 `ERATW_READING:PASS` 检查相同文字的不同记录、上滚后追加 100 行、旧行淘汰、重挂阅读栏与胶囊点击。`ERATW_TYPE:PASS` 和 `ERATW_BACKLOG:PASS` 由真实宿主送入 500 行中日文及重复命中，校验排版、文字对比度、输入草稿与等待点。自动化复制只写入内存接收器。`ERATW_AUDIO_RETIRE:PASS` 检查最后一块 PCM 的所有权以及混音结束后的释放。
+
+玩家回顾只收录同一分支已经完成的剧情。若无此类记录且普通阅读区正在展示可搜索的正文，改为提供明确标注的“仅查找当前正文”，范围与屏幕最近 200 条一致。不会自动切到技术日志。Tab 到匹配正文后，方向键、PageUp、PageDown、Home、End 均可翻读。`ERATW_PAGE_SEARCH:PASS` 和 `ERATW_LONG_MATCH:PASS` 检查空回顾与长结果，另有 W1 的真实玩家回顾及书签往返检查。
+
+原生画布仍按原来的 UTF-16 单元推进。跨两个单元的字符在首格整字绘制，尾格留位，孤立代理项显示替代符。`GridGlyphChecks` 检查字形、缓存碰撞和重复绘制的托管分配。
 
 ## 键鼠与隐私
 
@@ -58,6 +64,8 @@ python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 ## 本地素材
 
 把自备片头放在 `user://media/bad_apple.mp4` 或宿主的 `res://assets/boot/bad_apple.mp4`，也可使用 WebM、GIF、WebP、APNG。独立启动器可能为每次启动分配临时 user://，这时推荐把 `ERATW_BOOT_MEDIA` 设为本地绝对文件名，或在偏好目录的 `next-frontend.json` 填 `BootVideo`。H 切换加载提示，Esc 跳过。默认背景由程序绘制，未附带视频。
+
+启动时在后台构建本地索引。扫描完成时只对当前正在显示的场景重新匹配，退出会取消扫描。`ERATW_INDEX:PASS` 包含人为延迟、24 帧更新、读档和取消后的迟到结果检查。
 
 蛇版窗口素材目录为 `user://media/snake`，可用 `ERATW_SCENE_MEDIA` 指向本地外置目录。按实际呈现的精灵键提供同名文件，例如 `NEXT_STATIC.gif`。测试不写游戏包或存档。
 

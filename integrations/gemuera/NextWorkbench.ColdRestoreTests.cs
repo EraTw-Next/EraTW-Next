@@ -32,7 +32,7 @@ public partial class NextWorkbench
     private async Task<NativeFrame> SaveW1WorldAsync(NativeFrame before)
     {
         LeaveW1WorldForReading();
-        PressW1BoundChoice(before, "600");
+        await PressW1BoundChoiceAsync(before, "600");
         var saved = await WaitFor(f => f.SessionId == before.SessionId && f.RequestId != before.RequestId &&
             f.RequestId >= 0 && f.FunctionName == "MENU" && f.Receipt is { Value: "600", Outcome: "handled" });
         await WaitForPresentationAsync(saved);
@@ -80,7 +80,7 @@ public partial class NextWorkbench
         AssertNative(encounter.Region?.Current?.Room == 22 &&
             encounter.Region?.Movement?.Destination == 53 && !NextBridge.Choose(map.DecisionId!, "53"),
             "Warm-load travel predicted arrival or accepted a repeated departure.");
-        PressW1BoundChoice(encounter, "1");
+        await PressW1BoundChoiceAsync(encounter, "1");
         var away = await WaitFor(f => f.SessionId == saved.SessionId && f.FunctionName == "MENU" &&
             f.Region?.Current?.Room == 53 && f.Region.Movement?.Progress == "arrived");
         await WaitForPresentationAsync(away);
@@ -105,7 +105,7 @@ public partial class NextWorkbench
             "The future person selection was not present before warm load.");
         LeaveW1WorldForReading();
         var existingHost = _nativeMain;
-        PressW1BoundChoice(away, "601");
+        await PressW1BoundChoiceAsync(away, "601");
         var restored = await WaitFor(f => f.SessionId == saved.SessionId && f.RequestId != away.RequestId &&
             f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
         await WaitForPresentationAsync(restored);
@@ -155,7 +155,7 @@ public partial class NextWorkbench
             PressW1Button(_worldOpen);
             LeaveW1WorldForReading();
             AssertNative(!NextBridge.Choose(oldDecision, "300"), "A previous process's decision could be submitted.");
-            PressW1BoundChoice(fresh, "601");
+            await PressW1BoundChoiceAsync(fresh, "601");
             var restored = await WaitFor(f => f.SessionId == fresh.SessionId && f.RequestId >= 0 &&
                 f.RequestId != fresh.RequestId && f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
             await WaitForPresentationAsync(restored);

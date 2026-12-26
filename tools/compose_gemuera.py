@@ -30,6 +30,7 @@ DISPLAY_BOX = "Scripts/Emuera/GameView/ConsoleDivPart.cs"
 HOST = "Scripts/EmueraMain.cs"
 LAUNCHER = "Scripts/FirstWindow.cs"
 SURFACE = "Scripts/EmueraContent.cs"
+CANVAS = "Scripts/EmueraContent.Canvas.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
 SAVE = "Scripts/Emuera/GameData/Variable/VariableEvaluator.cs"
@@ -144,7 +145,20 @@ def patch_thread(text: str) -> str:
     return text
 
 
+def patch_canvas(text: str) -> str:
+    # Keep the pinned renderer's per-cell advance, including the low surrogate.
+    text = replace_once(text, "char value = Text[index];\n\t\t\t\treturn GridGlyphTexts[value] ??= value.ToString();",
+                        "return global::EraTW.Next.GEmuera.GridGlyphs.At(Text, index, GridGlyphTexts);")
+    anchor = "if (TryGetSolidBlockElementRect(value, cellWidth, owner.EffectiveLineHeight,"
+    return replace_once(text, anchor, "if (glyph.Length == 0) return;\n\t\t\t" + anchor)
+
+
 def patch_surface(text: str) -> str:
+    text = replace_once(text, "DrawGridChar(text[i], drawX,", "DrawGridChar(text[i], i, drawX,")
+    text = replace_once(text, "void DrawGridChar(char value, float x,", "void DrawGridChar(char value, int index, float x,")
+    text = replace_once(text, "string glyph = GridGlyphTexts[value] ??= value.ToString();",
+                        "string glyph = global::EraTW.Next.GEmuera.GridGlyphs.At(text, index, GridGlyphTexts);\n"
+                        "\t\t\tif (glyph.Length == 0) return;")
     # The host already caches live streams. A second cache can resurrect a
     # finalizing C# resource between the threaded request and get on restart.
     text = replace_once(text, "ResourceLoader.LoadThreadedRequest(resolved);",
@@ -476,7 +490,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, CONTENT, VARIABLE, UTILS, READER, SURFACE, CANVAS, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -521,6 +535,8 @@ def compose(upstream: Path, own: Path) -> None:
             text = patch_print(text)
         elif path == SURFACE:
             text = patch_surface(text)
+        elif path == CANVAS:
+            text = patch_canvas(text)
         elif path == CONTENT:
             text = patch_content(text)
         elif path == SAVE:

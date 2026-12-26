@@ -893,7 +893,7 @@ public partial class NextWorkbench
             await TestW1EncounterRouteAsync(encounter);
             await CaptureW1SurfaceAsync(capture, "encounter",
                 NeedsNativePresentation(encounter) ? _inlineNativeNotice : _sceneStage);
-            PressW1BoundChoice(encounter, "1");
+            await PressW1BoundChoiceAsync(encounter, "1");
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
             AssertNative(!_inlineNativeNotice.Text.Contains("拟到：Riverside", StringComparison.Ordinal) &&

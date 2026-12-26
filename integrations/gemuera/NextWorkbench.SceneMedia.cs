@@ -19,7 +19,7 @@ public partial class NextWorkbench
         window.SetSafeArea(default);
         AddChild(window);
         window.PlaybackFailed += error => GD.PushWarning("场景媒体不可用 · " + error);
-        _sceneMedia = new SceneMediaSession(window, SnakeMediaCatalog.Load(root), _preferences);
+        _sceneMedia = new SceneMediaSession(window, token => SnakeMediaCatalog.Load(root, token), _preferences);
         TreeExiting += _sceneMedia.Dispose;
     }
 
@@ -45,8 +45,8 @@ public partial class NextWorkbench
                 EndSceneMedia();
             return;
         }
-        _sceneObservation = (frame.SessionId, frame.Revision);
-        _sceneMedia.Observe(boundary, frame.SceneMediaKeys);
+        if (_sceneMedia.Observe(boundary, frame.SceneMediaKeys))
+            _sceneObservation = (frame.SessionId, frame.Revision);
     }
 
     private void EndSceneMedia()

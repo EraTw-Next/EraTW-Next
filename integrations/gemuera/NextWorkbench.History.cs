@@ -251,11 +251,14 @@ public partial class NextWorkbench
             viewport.SetInputAsHandled();
             return;
         }
-        if (_playerHistory && _historyText.HasFocus() && !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed &&
+        var reader = _backlog.VisibleText;
+        if ((_playerHistory || reader == _backlog.Result) && reader.HasFocus() &&
+            !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed &&
             key.Keycode is Key.Up or Key.Down or Key.Pageup or Key.Pagedown or Key.Home or Key.End)
         {
-            var bar = _historyText.GetVScrollBar();
-            if (!_historyLoading && key.Keycode == Key.Home && _historyOffset > 0 && _historyText.GetSelectedText().Length == 0)
+            var bar = reader.GetVScrollBar();
+            if (reader == _historyText && !_historyLoading && key.Keycode == Key.Home &&
+                _historyOffset > 0 && reader.GetSelectedText().Length == 0)
                 ShowParagraphs(0, true);
             bar.Value = key.Keycode switch {
                 Key.Home => 0, Key.End => bar.MaxValue, Key.Up => bar.Value - _readingType,
@@ -1070,7 +1073,8 @@ public partial class NextWorkbench
 
     private async Task ReadPlayerHistoryAsync(long request, long? bookmark)
     {
-        _historyLocation.Text = _historyLocation.TooltipText = "";
+        _historyLocation.Text = "回顾仅收录已完成的剧情片段。";
+        _historyLocation.TooltipText = "";
         _historyPrevious.Disabled = _historyNext.Disabled = _historyLatest.Disabled = true;
         _historyText.Text = "还没有可回顾的内容";
         if (NextBridge.Journal is not { } journal || _historyOpened is not { } branch ||
@@ -1117,7 +1121,11 @@ public partial class NextWorkbench
         _historyViews = null;
         if (_playerHistory)
         {
-            try { await ReadPlayerHistoryAsync(request, firstOverride); }
+            try
+            {
+                await ReadPlayerHistoryAsync(request, firstOverride);
+                if (request == _historyRequest && IsInsideTree()) BindCurrentReading();
+            }
             catch (Exception)
             {
                 if (request != _historyRequest || !IsInsideTree()) return;

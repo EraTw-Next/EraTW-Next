@@ -68,6 +68,113 @@ public partial class NextWorkbench
         GD.Print("ERATW_INTERRUPTED:PASS keyboard=60 mouse=30 stale=0 sameWait=true");
     }
 
+    private async Task TestChoiceFocusChangesAsync(NativeFrame wait)
+    {
+        void ShiftTab()
+        {
+            foreach (bool pressed in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = Key.Tab, ShiftPressed = true, Pressed = pressed };
+                GetViewport().PushInput(key, true);
+            }
+        }
+
+        var original = GetWindow().Size;
+        foreach (var size in new[] { original, new Vector2I(640, 360) })
+        {
+            GetWindow().Size = size;
+            await WaitForLayout(6);
+            for (int cycle = 0; cycle < 10; cycle++)
+            {
+                _actionHeading.GrabFocus();
+                TapShortcut(Key.Key1);
+                if (cycle % 2 != 0) TapShortcut(Key.Key7);
+                await WaitForLayout();
+                AssertNative(_choiceOffset == cycle % 2 * ChoicePageSize, "Unexpected preview page");
+                var point = _choiceScroll.GetGlobalRect().GetCenter();
+                for (int i = 0; i < 21; i++)
+                {
+                    foreach (bool down in new[] { true, false })
+                    {
+                        using var wheel = new InputEventMouseButton { Position = point, GlobalPosition = point,
+                            ButtonIndex = MouseButton.WheelDown, Pressed = down, Factor = 1 };
+                        GetViewport().PushInput(wheel, true);
+                    }
+                    await WaitForLayout(1);
+                }
+                var target = _choiceButtons[0];
+                AssertNative(target.HasFocus() && !target.GetGlobalRect().Intersects(_choiceScroll.GetGlobalRect()),
+                    "Expected a preview outside the viewport");
+                SendShortcut(Key.Enter, true);
+                SendShortcut(Key.Enter, true, echo: true);
+                SendShortcut(Key.Enter, false);
+                await WaitForLayout();
+                AssertNative(target.HasFocus() && _choiceScroll.GetGlobalRect().Grow(1).Encloses(target.GetGlobalRect()) &&
+                    NextBridge.Latest?.SameInput(wait) == true && _submittedRevision != wait.Revision &&
+                    _pressedChoices.All(p => p == null), "Accepted an invisible choice");
+                // Keep the press down while the list moves out from under it.
+                var held = cycle % 2 == 0 ? Key.Enter : Key.KpEnter;
+                SendShortcut(held, true);
+                AssertNative(_pressedChoices[0] != null, "Expected a live press before scrolling");
+                _choiceScroll.ScrollVertical = (int)_choiceScroll.GetVScrollBar().MaxValue;
+                await WaitForLayout();
+                AssertNative(!target.GetGlobalRect().Intersects(_choiceScroll.GetGlobalRect()), "Still in view");
+                SendShortcut(held, false);
+                await WaitForLayout();
+                AssertNative(NextBridge.Latest?.SameInput(wait) == true && _submittedRevision != wait.Revision &&
+                    _pressedChoices.All(p => p == null), "Confirmed a choice that scrolled away during the press");
+                _choiceScroll.ScrollVertical = (int)_choiceScroll.GetVScrollBar().MaxValue;
+                await WaitForLayout();
+                TapShortcut(Key.Space);
+                await WaitForLayout();
+                AssertNative(NextBridge.Latest?.SameInput(wait) == true && _submittedRevision != wait.Revision &&
+                    _pressedChoices.All(p => p == null), "Space accepted an invisible choice");
+                TapShortcut(Key.Escape);
+            }
+        }
+        GetWindow().Size = original;
+        await WaitForLayout(6);
+        foreach (var code in new[] { Key.Key1, Key.Down })
+        for (int cycle = 0; cycle < 10; cycle++)
+        {
+            _actionHeading.GrabFocus();
+            await ReleaseInDialogAsync(code, wait);
+            PhysicalClick(_transcript);
+            await WaitForLayout(2);
+            TapShortcut(code);
+            AssertNative(_choiceButtons[0].HasFocus() && _hotkeys.PreviewIndex == 0 &&
+                NextBridge.Latest?.SameInput(wait) == true, $"Lost first {code} after dialog {cycle}");
+            TapShortcut(Key.Escape);
+        }
+        for (int i = 0; i < 12; ++i)
+        {
+            _actionHeading.GrabFocus();
+            TapShortcut(Key.Key1);
+            AssertNative(_choiceButtons[0].HasFocus(), "Need a fresh preview of choice 1");
+            TapShortcut(Key.Tab);
+            await WaitForLayout(1);
+            AssertNative(_choiceButtons[1].HasFocus() && _hotkeys.Digits.Length == 0 && _hotkeys.PreviewIndex < 0,
+                "Tab left the previous shortcut active");
+            TapShortcut(Key.Key1);
+            AssertNative(_choiceButtons[0].HasFocus() && _hotkeys.Digits == "1", "Stale prefix produced choice 11");
+            TapShortcut(Key.Key0);
+            ShiftTab();
+            AssertNative(_choiceButtons[8].HasFocus() && _hotkeys.Digits.Length == 0, "Reverse Tab retained 10");
+            TapShortcut(Key.Key1);
+            _choiceButtons[1].GrabFocus();
+            SendShortcut(Key.Enter, true);
+            AssertNative(_pressedChoices[1]?.Value == wait.Choices[1].Value &&
+                _pressedChoices[0] == null, "Focus changed but the new button could not accept Enter");
+            TapShortcut(Key.F2);
+            SendShortcut(Key.Enter, false);
+            TapShortcut(Key.F2);
+            await WaitForLayout(2);
+            AssertNative(_pressedChoices.All(p => p == null) && NextBridge.Latest is { } latest &&
+                latest.SameInput(wait) && latest.Receipt == wait.Receipt, "Interrupted confirmation changed wait");
+        }
+        GD.Print("ERATW_CHOICE_FOCUS:PASS tab=12 reverse=12 direct=12 hiddenChecks=20 heldScroll=20 space=20 hiddenSubmit=0 stalePrefixes=0 sameWait=true");
+    }
+
     private async Task TestShortcutsAsync(NativeFrame current)
     {
         void Right(bool down)
@@ -97,7 +204,12 @@ public partial class NextWorkbench
                 AssertNative(!Accelerating, "Ctrl+C accelerated");
                 SendShortcut(Key.Ctrl, false);
             }
-            if (i % 2 == 0) SendShortcut(Key.Ctrl, true, true);
+            if (i % 2 == 0)
+            {
+                await ReleaseInDialogAsync(Key.Ctrl, start);
+                _transcript.GrabFocus();
+                SendShortcut(Key.Ctrl, true, true);
+            }
             else Right(true);
             var clock = Stopwatch.StartNew();
             while (!Accelerating && clock.Elapsed.TotalSeconds < .6) await WaitForLayout(1);
@@ -146,6 +258,8 @@ public partial class NextWorkbench
             $"type={dense.InputType} keys={dense.SceneMediaKeys?.Length}");
         await TestLayoutDialogAsync(dense);
         await TestInterruptedPressAsync(dense);
+        await TestChoiceFocusChangesAsync(dense);
+        GD.Print("ERATW_KEY_RELEASE:PASS digit=10 arrow=10 ctrl=10 sameWait=true");
         await TestFloatingAsync(dense);
         _actionHeading.GrabFocus();
         var before = NextBridge.Latest!;
@@ -164,7 +278,15 @@ public partial class NextWorkbench
         AssertNative(_hotkeys.PreviewIndex == -1 && NextBridge.Latest?.SameInput(before) == true, "invalid prefix submitted");
         TapShortcut(Key.Escape);
         TapShortcut(Key.Key1); TapShortcut(Key.Kp1); Preview(10);
+        TapShortcut(Key.Backspace); TapShortcut(Key.Key0); Preview(9);
+        TapShortcut(Key.Tab);
+        await WaitForLayout();
+        AssertNative(_choiceButtons[10].HasFocus() && _hotkeys.Digits.Length == 0,
+            "Explicit focus should supersede the numeric prefix");
         SendShortcut(Key.Enter, true);
+        AssertNative(_pressedChoices[10]?.Value == "11",
+            $"Tab confirmation failed at {_choiceButtons[10].GetGlobalRect()} view={_choiceScroll.GetGlobalRect()} " +
+            $"focus={GetViewport().GuiGetFocusOwner()?.Name} preview={_hotkeys.PreviewIndex} offset={_choiceOffset}");
         SendShortcut(Key.Enter, true, echo: true);
         SendShortcut(Key.Enter, false);
         var after = await WaitFor(f => f.RequestId >= 0 && f.RequestId != dense.RequestId &&
