@@ -30,6 +30,14 @@ internal static class SettingsBackendChecks
         bindings.Info(4, "Game", "Author", "Author", "", () => "game", BackendTiming.SaveBound);
         IBackendSettingsBridge bridge = bindings;
         var items = bridge.Items.ToArray();
+        Check(bridge.Select(items[0], 0) && fps == 30 && bridge.Select(items[0], 1) && fps == 60,
+            "Direct selection must reach exactly the chosen preset");
+        Check(!bridge.Select(items[0], -1) && !bridge.Select(items[0], 3) && fps == 60 &&
+            !bridge.Select(items[2], 0) && !bridge.Select(items[3], 0) &&
+            !bridge.Select(items[0] with { Id = "unknown" }, 1), "Invalid or protected selection was applied");
+        bindings.Choice(0, "Theme", "Protected", "Test", "", () => fps, n => fps = n, [30, 60], 60,
+            confirmChange: () => "needs confirmation");
+        Check(!bridge.Select(bridge.Items.Last(), 0) && fps == 60, "Direct selection bypassed confirmation");
         Check(bridge.Change(items[0], 1) && fps == 120 && rows == 200, "Engine step leaked across bindings");
         Check(bridge.Change(items[1], -1) && rows == 100 && items[1].Timing == BackendTiming.Restart,
             "Missing restart preference");

@@ -12,6 +12,7 @@ internal sealed record BackendSetting(int Page, string Group, string Id, string 
     BackendTiming Timing, Func<string> Read, Action<int>? Write = null, Func<bool>? Ready = null, bool IsSwitch = false,
     Func<string?>? ConfirmChange = null, Func<string?>? LockedReason = null)
 {
+    internal Func<int, bool>? SelectIndex { get; init; }
     public bool Available => Ready?.Invoke() != false;
     public bool Editable => Available && Write != null && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound)
         && LockedReason?.Invoke() == null;
@@ -23,6 +24,7 @@ internal interface IBackendSettingsBridge
 {
     IReadOnlyList<BackendSetting> Items { get; }
     bool Change(BackendSetting item, int step);
+    bool Select(BackendSetting item, int index);
     bool Reset(int page);
 }
 
@@ -71,7 +73,27 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
                 candidate = ~Array.BinarySearch(choices, current) + (step < 0 ? -1 : 0);
             T next = step == 0 ? initial() : choices[(candidate + choices.Length) % choices.Length];
             if (!EqualityComparer<T>.Default.Equals(current, next)) apply(next);
-        }, ready, ConfirmChange: confirmChange, LockedReason: lockedReason));
+        }, ready, ConfirmChange: confirmChange, LockedReason: lockedReason)
+        {
+            SelectIndex = index =>
+            {
+                T[] choices = options();
+                if ((uint)index >= choices.Length) return false;
+                if (!EqualityComparer<T>.Default.Equals(read(), choices[index])) apply(choices[index]);
+                return true;
+            }
+        });
+    }
+
+    public bool Select(BackendSetting item, int index)
+    {
+        if (!_items.Exists(entry => ReferenceEquals(entry, item)) || !item.Editable ||
+            item.ConfirmChange?.Invoke() != null || item.SelectIndex == null) return false;
+        try { return item.SelectIndex(index); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
     }
 
     public bool Change(BackendSetting item, int step)
