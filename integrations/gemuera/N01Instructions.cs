@@ -994,6 +994,11 @@ internal sealed partial class ErbLoader
                     if (axes != token.Dimension + (token.IsCharacterData ? 1 : 0) ||
                         token.IsString != EraTW.Next.GEmuera.CompatDispatch.TextBank(bank) || token.IsFloat)
                         return new(1, default, "CAPABILITY_DENIED");
+                    // GetFixedVariableTerm alone skips E's static column check.
+                    // A live subscript keeps the original sparse-array semantics.
+                    if (token.IsCharacterData && axes == 2 && origins.IsLiteral(bounds + 1) &&
+                        (ulong)args[bounds + 1].Scalar >= (ulong)token.GetLength(0))
+                        return new(2, default, "HOST_FAULT");
                     var query = new IOperandTerm[1 + terms.Length - axes];
                     query[0] = new VariableTerm(token, terms[bounds..(bounds + axes)]);
                     // Pure wire order is bounds, axes, values. E expects the

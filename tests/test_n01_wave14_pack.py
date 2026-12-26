@@ -2922,6 +2922,24 @@ class Stage13Wave2Tests(unittest.TestCase):
                        'INRANGECARRAY.TALENT.3', 'SQL_P_EXECUTE_SCALAR_STRING.CFLAG.0'):
             self.assertIsNone(query_signature('query.' + suffix))
 
+    def test_character_queries_check_literal_column_against_synchronized_csv_size(self):
+        from tools.n01.symbols import BUILTINS, Symbols
+        from tools.n01.terms import Invalid, Slot, expression
+        for sheet, size in ((None, 1000), (b'CFLAG,1750\nCFLAGNAME,1600\n', 1750),
+                            (b'CFLAG,100\nCFLAGNAME,360\n', 360)):
+            symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+            if sheet:
+                symbols.table('CSV/VariableSize.csv', sheet)
+            for query in ('SUMCARRAY(CFLAG:TARGET:{},,CHARANUM)', 'MAXCARRAY(CFLAG:TARGET:{})',
+                          'CMATCH(CFLAG:TARGET:{},1)', 'INRANGECARRAY(CFLAG:TARGET:{},0,4)'):
+                with self.subTest(sheet=sheet, query=query):
+                    self.assertEqual(expression(query.format(size - 1), symbols).args[0],
+                                     Slot('CFLAG', ('TARGET', size - 1)))
+                    with self.assertRaises(Invalid):
+                        expression(query.format(size), symbols)
+            self.assertEqual(expression('INRANGECARRAY(CFLAG:TARGET:LOCAL,0,4)', symbols).args[0],
+                             Slot('CFLAG', ('TARGET', 'LOCAL')))
+
     def test_range_defaults_do_not_supply_needles_thresholds_or_other_banks(self):
         from tools.n01.symbols import BUILTINS, Symbols
         from tools.n01.terms import Invalid, Method, Unsupported, expression

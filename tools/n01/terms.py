@@ -1041,6 +1041,14 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
     if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
+    if ordered and symbols.game and _native_range(name, args, symbols):
+        # VariableTerm.Restructure checks a constant column even when the
+        # character axis is live or ignored by an across-character query.
+        head = args[0]
+        if head.bank in CHAR_ARRAYS and len(head.indices) == 2 and type(head.indices[1]) is int:
+            size = symbols.sum_sizes.get(head.bank)
+            if size is not None and not 0 <= head.indices[1] < size:
+                raise Invalid('builtin-arguments')
     if name in ('EXISTVAR', 'GETVAR', 'GETVARS'):
         if symbols.qol_sort_line and name in ('EXISTVAR', 'GETVAR'):
             check = name == 'EXISTVAR'
