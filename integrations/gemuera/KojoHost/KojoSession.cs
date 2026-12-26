@@ -2,6 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
+using System.Threading;
 using EraTW.Next.KojoCore;
 
 namespace EraTW.Next.GEmuera;
@@ -78,6 +80,60 @@ internal static class QolPermutation
             if (prefix[i].Kind is not (0 or 1)) return new(1, default, "CAPABILITY_DENIED");
         for (int i = 0; i < prefix.Length; ++i) target[i] = prefix[indices[i].Value];
         return new(0, Value.I64(1), "OK");
+    }
+}
+
+// A selected, zero-depth host call. Never expose a route + Value[] overload
+// to the frontend. The current sender owns the bank reads and the callee.
+internal sealed class W4Sender
+{
+    private static readonly UTF8Encoding Strict = new(false, true);
+    private readonly KojoSession owner;
+    private readonly ulong epoch, start, stop;
+    private readonly NodeRef child;
+    private readonly SenderSite site;
+    private Value[]? snapshot;
+    internal RouteDispatch.Call Route { get; }
+
+    private W4Sender(KojoSession session, ulong epoch, RouteDispatch.Call selected, NodeRef child, SenderSite site,
+        ulong start, ulong stop, Value[] values) =>
+        (owner, this.epoch, Route, this.child, this.site, this.start, this.stop, snapshot) =
+            (session, epoch, selected, child, site, start, stop, values);
+
+    internal static W4Sender? FromSender(KojoSession owner, ulong epoch, RouteDispatch.Call selected, NodeRef child,
+        SenderSite arm, (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop) source,
+        Func<int, long> arg, Func<int, string> args)
+    {
+        if (selected.IsService || selected.Entry == default || child == default || arm.Line is not (106 or 194 or 196) ||
+            source.Path != SenderSite.Sender || source.Digest != SenderSite.Digest || source.Occurrence != 1 ||
+            source.First != arm.Line || source.Last != arm.Line || source.Start >= source.Stop) return null;
+        Value[] inputs;
+        if (arm.Line == 194)
+        {
+            string text = args(2);
+            if (text == null) return null;
+            try { Strict.GetByteCount(text); }
+            catch (EncoderFallbackException) { return null; }
+            inputs = [Value.String(text), Value.I64(arg(3)), Value.I64(arg(4))];
+        }
+        else inputs = [Value.I64(arg(3)), Value.I64(arg(4))];
+        return new(owner, epoch, selected, child, arm, source.Start, source.Stop, inputs);
+    }
+
+    internal bool Current(KojoSession session, ulong generation) =>
+        snapshot != null && ReferenceEquals(owner, session) && epoch == generation;
+
+    internal Value[]? Take(KojoSession session, ulong generation, in SenderRoot root)
+    {
+        var values = Interlocked.Exchange(ref snapshot, null);
+        if (values == null || !ReferenceEquals(owner, session) || epoch != generation ||
+            root.Entry != Route.Entry || root.Key != Route.Key || root.Child != child || root.Site != site ||
+            root.Start != start || root.Stop != stop) return null;
+        var types = root.Site.Types;
+        if (values.Length != types.Length) return null;
+        for (int i = 0; i < values.Length; i++)
+            if (values[i].Kind != types[i]) return null;
+        return values;
     }
 }
 
