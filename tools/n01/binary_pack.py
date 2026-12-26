@@ -3598,6 +3598,8 @@ def _proved_select_falloff(unit, inventory):
 def full_layout(inventory, d1, *, compat=(), grants=()):
     """Use W2's linker primitives so a failed unit taints its callers, not unrelated books."""
     from collections import Counter, defaultdict, deque
+    from .w4c_sender_closure import prepare_sender
+    from .w4_abcd_facade import encode_layout
     from .kojo_core import _bindings, _Target, _compile, link_purity, I64, TEXT, VOID
     from .terms import Counted, Method, _index_shadowed, calls, is_text
     from .pack import _anchor_projected_spans
@@ -3818,6 +3820,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             op = op._replace(value=TextStore(op.value.dest, lookup))
                         bound_ops.append(op)
                     u = replace(u, ops=tuple(bound_ops))
+                # Only a proved public original may relocate the shared MARK cell.
+                # Check the raw operands before REF specialization rewrites slots.
+                sender_wires = ()
+                if defaults is not None and block not in origins and system_unit(block, src, u):
+                    u, sender_wires = prepare_sender(inventory, src, u, public_system=True)
                 u = _anchor_projected_spans(u, src.path)
                 if defaults is not None and ref_layouts is not None:
                     if (size_csv and block in ref_layouts.entries and any(o.kind == 'copy-array'
@@ -3837,6 +3844,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                     method_names=ref_layouts.method_names.get(block) if ref_layouts else None)
                 if defaults is not None and not u.private:
                     host_bound.add(block)
+                    writes.update(sender_wires)
                     if block in boot22_blocks and any(
                             d.size * getattr(d, 'second', 1) > 1000 for d in inventory.units[block-1][1].private
                             if hasattr(d, 'size') and not getattr(d, 'const', False)):
@@ -4517,9 +4525,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     and books[block] is None and scope_by_block[block] == ('public', PUBLIC)
                     and public_actor_nos.get(loc) == PUBLIC and not u.source_name.startswith('@')):
                 function_names.add(u.source_name)
-    data = encode_programs(programs, provenance, routes=routes + dispatch, grants=bindings, compat=compat,
-                           tables=runtime_tables(inventory), inventory=inventory, metrics=metrics,
-                           function_names=function_names)
+    data = encode_layout(programs, provenance, routes=routes + dispatch, grants=bindings, compat=compat,
+                         tables=runtime_tables(inventory), inventory=inventory, metrics=metrics,
+                         function_names=function_names)
     return data if bound else None, metrics, bindings
 
 

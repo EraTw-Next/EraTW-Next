@@ -458,7 +458,7 @@ def _full_gate(root):
 
 def _full_build(root, output, method_source, *, grants=(), compat=()):
     from .binary_pack import LIMIT, full_layout, routing_table
-    from .kojo_candidate import full_inventory
+    from .w4_abcd_facade import prepare_inventory, publish
     from tools.authoring import validation
     root = root.resolve(strict=True)
     output = output.absolute()
@@ -474,9 +474,7 @@ def _full_build(root, output, method_source, *, grants=(), compat=()):
     first = next(iter(report['diagnostics']), None)
     if first:
         print(f'W1 first diagnostic: {first}', file=sys.stderr)
-    inventory = full_inventory(root, build, profile, rows, gaps, events, report)
-    from .kojo_relink import install
-    install(inventory, links)
+    inventory = prepare_inventory(root, build, profile, rows, gaps, events, report, links)
     from .binary_pack import native_sites
     eligible = native_sites(inventory, routes)
     if compat and tuple(compat) != eligible:
@@ -519,7 +517,7 @@ def _full_build(root, output, method_source, *, grants=(), compat=()):
     expected_sources = {s.path: s.digest for s in inventory.manifest}
     if any(expected_sources.get(path) != digest for path, digest in actual.items()):
         raise ValueError('PACK_DIGEST: source manifest drift')
-    _publish(output, data)
+    publish(root, output, data)
     if output.read_bytes() != data:
         raise ValueError('WRITE_CONFLICT: isolated package readback mismatch')
     return 0
