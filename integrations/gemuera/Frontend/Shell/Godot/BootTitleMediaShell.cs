@@ -272,5 +272,12 @@ internal sealed partial class BootTitleMediaShell : Control
         _pulse.Size = new Vector2(scale * 42, 2);
     }
 
+    public System.Threading.Tasks.Task ShutdownAsync()
+    {
+        SetProcess(false);
+        Hide();
+        return _film.ShutdownAsync();
+    }
+
     public override void _ExitTree() => _film.Stop();
 }

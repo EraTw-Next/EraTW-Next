@@ -70,6 +70,10 @@ public partial class NextWorkbench
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(!window.Visible && !window.IsPlaying && surface.Texture == null && process.WaitForExit(1000)
                 && window.Epoch > epoch && cleared.SceneMediaKeys == null, "Stale media after switching prompts.");
+            var reading = await Act(cleared, "1", "FRONTEND_MARKER");
+            await WaitForPresentationAsync(reading);
+            await TestReadingAsync(reading);
+            await TestBacklogAsync();
             AssertNative(await RestartAsync(), "Restart did not complete.");
             var back = await WaitFor(f => f.SessionId != title.SessionId && f.RequestId >= 0 &&
                 Transcript(f).Contains("FRONTEND_TITLE"));

@@ -1282,6 +1282,7 @@ public partial class NextWorkbench
             {
                 AssertNative(!_historyNext.IsVisibleInTree() && !_historyTechnical.IsVisibleInTree() &&
                     !_historySessions.IsVisibleInTree(), "Player review exposed retired technical controls.");
+                await TestPlayerBacklogAsync();
                 long start = _historyOffset;
                 if (!_historyPrevious.Disabled)
                 {

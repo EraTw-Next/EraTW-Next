@@ -47,13 +47,17 @@ public partial class NextWorkbench
     public override void _Notification(int what)
     {
         if (what != NotificationWMCloseRequest) return;
-        if (_nativeMain is null)
-        {
-            _closing = true;
-            _boot?.Leave();
-            if (!_openingBinary) GetTree().Quit(_startupRecovery != null ? 2 : 0);
-        }
+        if (_nativeMain is null) _ = CloseStartupAsync(_startupRecovery != null ? 2 : 0);
         else _ = CloseAsync(0);
+    }
+
+    private async Task CloseStartupAsync(int code)
+    {
+        if (_closing) return;
+        _closing = true;
+        if (_boot != null) await _boot.ShutdownAsync();
+        while (_openingBinary) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        GetTree().Quit(code);
     }
 
     private async Task CloseAsync(int code)
@@ -69,7 +73,8 @@ public partial class NextWorkbench
         {
             // No new preset checks can start while closing. Finish their native
             // image decoding before Godot tears down its runtime.
-            await DrainMediaPresetChecksAsync();
+            await Task.WhenAll(DrainMediaPresetChecksAsync(), _boot.ShutdownAsync(),
+                _mediaWindow?.ShutdownAsync() ?? Task.CompletedTask);
             await _nativeMain.NextStopAsync();
             // Quit is deferred until the iteration ends. Stop the owner before
             // releasing its cursor; _ExitTree may safely run afterward.

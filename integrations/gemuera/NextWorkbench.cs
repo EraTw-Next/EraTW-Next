@@ -153,6 +153,7 @@ public partial class NextWorkbench : Control
         };
         _native.AddChild(_viewport);
         BuildReadingScene(_hostArea);
+        _transcript.AddChild(_tail = new TranscriptFollower());
         _transcript.GuiInput += ContinueOnReadingClick;
         _readingRail.GuiInput += ContinueOnReadingClick;
         _dialoguePaper.GuiInput += ContinueOnReadingClick;
@@ -210,7 +211,7 @@ public partial class NextWorkbench : Control
         catch (Exception failure) when (failure is IOException or ArgumentException or System.Net.Sockets.SocketException)
         {
             GD.PushError("Local control could not start: " + failure.Message);
-            GetTree().Quit(2); return;
+            await CloseStartupAsync(2); return;
         }
         _nativeMain = ResourceLoader.Load<PackedScene>("res://main.tscn").Instantiate<EmueraMain>();
         _viewport.AddChild(_nativeMain);
@@ -422,6 +423,7 @@ public partial class NextWorkbench : Control
                 UpdateExplorationReturn();
                 PresentReadingPlace(null);
                 ObserveBackdrop(null);
+                _tail.Reset();
                 _screen.Clear(); _choiceOffset = 0; _submittedRevision = -1;
                 _speakingWait = null; _speakingThrough = 0;
                 AddHistorySession(journal);
@@ -495,15 +497,19 @@ public partial class NextWorkbench : Control
         {
             case "trace-enter":
             case "trace-return": break;
-            case "begin": _screen.Clear(); _screenRoles.Clear(); break;
+            case "begin":
+            case "clear":
+                _tail.Reset();
+                _screen.Clear(); _screenRoles.Clear();
+                break;
             case "append":
+                _tail.Appended();
                 // Keep the reviewed alternative ready for a display-only toggle.
                 StageVoice? voice = null;
                 var preview = entry.KojoSpans is not null ? RenderVerifiedKojoLine(entry, out voice) : entry.Text;
                 _screen.AddLast(new ScreenLine(entry.Text, ReferenceEquals(preview, entry.Text) ? null : preview,
                     entry.Sequence, voice, ModernMenuText(entry), entry.Source?.Function));
                 break;
-            case "clear": _screen.Clear(); _screenRoles.Clear(); break;
             case "remove":
             case "trim":
                 for (int i = 0; i < entry.Count; i++)
@@ -540,6 +546,7 @@ public partial class NextWorkbench : Control
                 _shown = frame;
                 if (loaded)
                 {
+                    _tail.Reset();
                     // A successful native LOAD changes the observed branch,
                     // even when the same host and character IDs are retained.
                     // Retire only local navigation/inspection, never VM state.
@@ -600,19 +607,22 @@ public partial class NextWorkbench : Control
         return text.Append(entry.Text, start, entry.Text.Length - start).ToString();
     }
 
+    private TranscriptFollower _tail = null!;
+
     private void RenderScreen()
     {
         if (_shown is { Ended: false, Error: null } f && MountedScroll(f))
         {
+            _tail.Reset();
             _transcript.Text = _scrollText;
             SyncInlinePlaceStrip();
             return;
         }
         // Bound visible layout work, not source/history retention.
-        var lines = new List<string>(200);
+        var lines = new List<ReadingLine>(200);
         bool showRoles = _showLiveRoles && LiveRolesAvailable;
         if (showRoles && _screen.Last is { } newest && LiveSpeakerName(newest.Value) is { } speaker)
-            lines.Add($"〔角色发言 · {speaker}〕\n{newest.Value.Raw}");
+            lines.Add(new(newest.Value.Sequence, $"〔角色发言 · {speaker}〕\n{newest.Value.Raw}"));
         for (var node = lines.Count > 0 ? _screen.Last?.Previous : _screen.Last;
             node is not null && lines.Count < 200; node = node.Previous)
         {
@@ -620,11 +630,10 @@ public partial class NextWorkbench : Control
             var text = (showRoles ? line.RolePreview : null) ?? line.MenuPreview ?? line.Raw;
             if (_screenRoles.TryGetValue(line.Sequence, out var role))
                 text = role == StageTextRole.Dialogue ? "〔对话〕" + text : "〔剧情〕" + text;
-            lines.Add(text);
+            lines.Add(new(line.Sequence, text));
         }
         lines.Reverse();
-        _transcript.Text = (_screen.Count > lines.Count ? "〔完整内容见“完整历史”〕\n" : "") +
-            string.Join("\n", lines);
+        _tail.Present(ReadingPage.From(lines, _screen.Count > lines.Count));
         SyncInlinePlaceStrip();
     }
 

@@ -20,6 +20,12 @@ python -B -X utf8 tests/frontend/host_probe.py $hostProject $clips
 
 `--slow-boot` 对缺失、损坏、有效片头各保留 5 秒加载阶段。Dummy 驱动下用 AudioEffectCapture 测 660 Hz 音轨跨标题的连续性。图形模式额外用纯白和纯黑视频量测菜单的实际像素。宿主探针分别从工作台、默认入口、启动器背景进场，向原生自定义标题点击 710 和 711，检查回标题、加载、换代和清理。
 
+## 阅读与回顾
+
+在可见正文或历史上用 Ctrl+滚轮缩放，排版对话框调整行距、边距和主题。正文向上滚动会暂停跟随，点击右下角的新消息提示或自行滚到底部即可恢复。打开历史后按 Ctrl+F 搜索，Enter 与 Shift+Enter 逐条移动，“复制此行”仅写入该条的可见文字。清空搜索框可回到原页。
+
+`ERATW_READING:PASS` 检查相同文字的不同记录、上滚后追加 100 行、旧行淘汰、重挂阅读栏与胶囊点击。`ERATW_TYPE:PASS` 和 `ERATW_BACKLOG:PASS` 由真实宿主送入 500 行中日文及重复命中，校验排版、文字对比度、输入草稿与等待点。自动化复制只写入内存接收器。`ERATW_AUDIO_RETIRE:PASS` 检查最后一块 PCM 的所有权以及混音结束后的释放。
+
 ## 本地素材
 
 把自备片头放在 `user://media/bad_apple.mp4` 或宿主的 `res://assets/boot/bad_apple.mp4`，也可使用 WebM、GIF、WebP、APNG。独立启动器可能为每次启动分配临时 user://，这时推荐把 `ERATW_BOOT_MEDIA` 设为本地绝对文件名，或在偏好目录的 `next-frontend.json` 填 `BootVideo`。H 切换加载提示，Esc 跳过。默认背景由程序绘制，未附带视频。

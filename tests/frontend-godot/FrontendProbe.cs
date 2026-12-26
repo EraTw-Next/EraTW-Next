@@ -16,10 +16,17 @@ public partial class FrontendProbe : Control
         try
         {
             var root = OS.GetCmdlineUserArgs().Single(a => a.StartsWith("--media-root="))["--media-root=".Length..];
+            if (OS.GetCmdlineUserArgs().Contains("--reading-only"))
+            {
+                await ProbeReading();
+                GetTree().Quit();
+                return;
+            }
             if (OS.GetCmdlineUserArgs().Contains("--slow-boot"))
                 await ProbeSlowBoot(root);
             await ProbePlayback(root);
             await ProbeWindow(root);
+            await ProbeReading();
             await ProbeShell(root);
             await ProbeShellAudio(root);
             // Wait for the final generator to retire on the mix thread before engine teardown.
@@ -67,12 +74,30 @@ public partial class FrontendProbe : Control
             if (ext == "mp4") Require(surface.PlayedFrames > 48000, "generator not consuming PCM");
             GD.Print($"ERATW_UPLOAD:PASS {ext} managed={gc} frames={checkedFrames} consumed={surface.PlayedFrames}");
             using var proc = Process.GetProcessById(surface.DecoderId!.Value);
-            surface.Stop();
+            if (ext == "mp4")
+            {
+                var player = surface.GetNode<AudioStreamPlayer>("MediaSound");
+                ulong id = player.Stream.GetInstanceId();
+                var actual = player.GetStreamPlayback();
+                ulong playbackId = actual.GetInstanceId();
+                using (var mixer = Variant.From(actual))
+                {
+                    surface.Stop();
+                    Require(GodotObject.IsInstanceIdValid(id), "generator freed before the mixer dropped its playback");
+                }
+                await surface.ShutdownAsync();
+                Require(!GodotObject.IsInstanceIdValid(playbackId), "stop did not retire the playback");
+                // Confirm that no native owner survives collection of temporary Variant wrappers.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                await Frame();
+                Require(!GodotObject.IsInstanceIdValid(id), "generator survived playback retirement");
+                GD.Print("ERATW_AUDIO_RETIRE:PASS ownedThroughLastMix=true released=true");
+            }
+            else surface.Stop();
             Require(surface.Texture is null && surface.DecoderId is null && proc.WaitForExit(1000), "detach");
         }
         surface.QueueFree();
         await Frame();
-        // AudioServer retires stopped playbacks on subsequent mix callbacks.
-        await ToSignal(GetTree().CreateTimer(.15), SceneTreeTimer.SignalName.Timeout);
     }
 }

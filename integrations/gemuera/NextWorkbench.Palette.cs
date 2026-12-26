@@ -133,7 +133,9 @@ public partial class NextWorkbench
         column.AddChild(actions);
         // Keep the short-screen preview's editor width and row count unchanged.
         var large = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
-        large.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
+        _readingLarge = large;
+        large.Toggled += enlarged => SaveReadingLayout(enlarged ? LargeType : NormalType, _readingSpacing,
+            _readingGutter, _readingLayoutTheme);
         actions.AddChild(large);
         _readingSize = new Button { Name = "PaletteReadingLayout", Text = "排版" };
         _readingSize.Pressed += OpenReadingSize;
@@ -368,6 +370,7 @@ public partial class NextWorkbench
             }
         }
         if (MediaPanelOpen || _readingDialog is { Visible: true }) return;
+        if (RouteReadingZoom(@event)) { GetViewport().SetInputAsHandled(); return; }
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
         if (_scroll?.RouteBetaInput(@event) == true)
         {

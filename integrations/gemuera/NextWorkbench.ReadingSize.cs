@@ -1,12 +1,14 @@
 #nullable enable
 using Godot;
+using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench
 {
-    private static readonly int[] ReadingSizes = [18, 22, 26, 30, 36];
+    private static readonly int[] ReadingSizes = ReadingScale.Sizes;
     private static readonly int[] ReadingSpacings = [0, 4, 8];
     private static readonly int[] ReadingGutters = [4, 12, 24];
-    private static readonly int[] ReadingThemes = [0, 1, 2];
+    private static readonly int[] ReadingThemes = [0, 1, 2, 3];
+    private Button _readingLarge = null!;
     private int _readingLayoutTheme;
     private OptionButton _themePicker = null!;
     private int _readingPoints = 18, _readingSpacing = 4, _readingGutter = 12;
@@ -33,9 +35,10 @@ public partial class NextWorkbench
         _spacingPicker = AddReadingPicker(controls, "行距", ReadingSpacings);
         _gutterPicker = AddReadingPicker(controls, "页边距", ReadingGutters);
         _themePicker = new OptionButton { AccessibilityName = "\u9605\u8bfb\u4e3b\u9898" };
-        _themePicker.AddItem("\u539f\u751f\u9605\u8bfb", 0);
-        _themePicker.AddItem("\u7eb8\u9875", 1);
-        _themePicker.AddItem("\u9ad8\u5bf9\u6bd4", 2);
+        _themePicker.AddItem("跟随界面", 0);
+        _themePicker.AddItem("暖纸", 1);
+        _themePicker.AddItem("高对比度", 2);
+        _themePicker.AddItem("深色", 3);
         controls.AddChild(_themePicker);
         _themePicker.ItemSelected += _ => ShowReadingSizePreview();
         _previewMargins = new MarginContainer();
@@ -48,7 +51,7 @@ public partial class NextWorkbench
         };
         _previewMargins.AddChild(_readingSample);
         string path = PlayerSettingPath("next-reading.cfg");
-        var settings = new ConfigFile();
+        using var settings = new ConfigFile();
         if (settings.Load(path) == Error.Ok)
         {
             _readingPoints = ReadLayoutValue(settings, "points", ReadingSizes, _readingPoints);
@@ -56,19 +59,14 @@ public partial class NextWorkbench
             _readingGutter = ReadLayoutValue(settings, "gutter", ReadingGutters, _readingGutter);
             _readingLayoutTheme = ReadLayoutValue(settings, "theme", ReadingThemes, _readingLayoutTheme);
         }
-        _readingDialog.Confirmed += () =>
-        {
-            ApplyReadingLayout(_readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId(),
-                _gutterPicker.GetSelectedId(), _themePicker.GetSelectedId());
-            WriteReadingValues(settings);
-            if (settings.Save(path) != Error.Ok) GD.PushWarning("Reading settings could not be saved.");
-        };
+        _readingDialog.Confirmed += () => SaveReadingLayout(_readingPicker.GetSelectedId(),
+            _spacingPicker.GetSelectedId(), _gutterPicker.GetSelectedId(), _themePicker.GetSelectedId());
         ApplyReadingLayout(_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme);
         var exchange = new HBoxContainer();
         controls.AddChild(exchange);
         AddReadingFileAction(exchange, "导入预览", FileDialog.FileModeEnum.OpenFile, file =>
         {
-            var imported = new ConfigFile();
+            using var imported = new ConfigFile();
             if (imported.Load(file) != Error.Ok) { GD.PushWarning("Reading layout could not be imported."); return; }
             _readingPicker.Select(System.Array.IndexOf(ReadingSizes,
                 ReadLayoutValue(imported, "points", ReadingSizes, _readingPoints)));
@@ -81,7 +79,7 @@ public partial class NextWorkbench
         });
         AddReadingFileAction(exchange, "导出布局", FileDialog.FileModeEnum.SaveFile, file =>
         {
-            var exported = new ConfigFile();
+            using var exported = new ConfigFile();
             WriteReadingValues(exported);
             if (exported.Save(file) != Error.Ok) GD.PushWarning("Reading layout could not be exported.");
         });
@@ -146,38 +144,72 @@ public partial class NextWorkbench
     private void ShowReadingSizePreview()
     {
         SetReadingText(_readingSample, _readingPicker.GetSelectedId(), _spacingPicker.GetSelectedId());
-        SetReadingTheme(_readingSample, _themePicker.GetSelectedId());
+        ReadingPaper.Apply(_readingSample, _themePicker.GetSelectedId());
         SetReadingMargins(_previewMargins, _gutterPicker.GetSelectedId());
+    }
+
+    private void SaveReadingLayout(int points, int spacing, int gutter, int theme)
+    {
+        ApplyReadingLayout(points, spacing, gutter, theme);
+        using var settings = new ConfigFile();
+        string path = PlayerSettingPath("next-reading.cfg");
+        settings.Load(path);
+        WriteReadingValues(settings);
+        if (settings.Save(path) != Error.Ok) GD.PushWarning("未能保存阅读偏好，本次会话仍然有效。");
     }
 
     private void ApplyReadingLayout(int points, int spacing, int gutter, int theme)
     {
         (_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme) = (points, spacing, gutter, theme);
-        SetReadingTheme(_transcript, theme);
-        SetReadingTheme(_historyText, theme);
-        SetReadingText(_transcript, points, spacing);
-        SetReadingText(_historyText, points, spacing);
+        _tail.RestoreAfterLayout();
+        _readingLarge.SetPressedNoSignal(points >= LargeType);
+        SetReadingType(points);
+        ReadingPaper.Apply(_transcript, theme);
+        _transcript.AddThemeConstantOverride("line_separation", spacing);
         SetReadingMargins(_readingMargins, gutter);
-        foreach (var choice in _choiceButtons)
-            choice.AddThemeFontSizeOverride("font_size", points);
+        if (_scroll != null) StyleScrollPassage(_scroll.Passage);
+        ApplyHistoryTypography();
     }
 
-    private static void SetReadingTheme(RichTextLabel label, int theme)
+    private void ApplyHistoryTypography()
     {
-        if (theme == 0)
+        bool mounted = _playerHistory && _scroll is { Visible: true };
+        SetReadingText(_historyText, mounted ? _scroll!.Passage.GetThemeFontSize("normal_font_size") :
+            _readingType, _readingSpacing);
+        ReadingPaper.Apply(_historyText, _readingLayoutTheme, _readingGutter,
+            mounted ? _scroll!.Passage.GetThemeColor("default_color") : null);
+    }
+
+    private void StyleScrollPassage(RichTextLabel passage)
+    {
+        passage.AddThemeConstantOverride("line_separation", _readingSpacing);
+        ReadingPaper.Apply(passage, _readingLayoutTheme, _readingGutter, _scroll!.ReadingInk);
+    }
+
+    private bool RouteReadingZoom(InputEvent input)
+    {
+        if (input is not InputEventMouseButton { CtrlPressed: true, AltPressed: false, MetaPressed: false,
+            ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } wheel ||
+            EditingPalette || _checkpointPanel.Visible || _playerInfo.Dialog.Visible || _targetInfo.Dialog.Visible)
+            return false;
+        var scroll = _scroll is { Visible: true } ? _scroll : null;
+        Control target = ReadingHistory ? _historyText : scroll != null ? scroll.Passage : _transcript;
+        if (!target.IsVisibleInTree() || !target.GetGlobalRect().HasPoint(wheel.Position)) return false;
+        if (!ReadingHistory && (Exploring || scroll?.BetaBlocked == true ||
+            _mediaWindow is { Visible: true } media && media.GetGlobalRect().HasPoint(wheel.Position))) return false;
+        if (!wheel.Pressed) return true;
+        int direction = wheel.ButtonIndex == MouseButton.WheelUp ? 1 : -1;
+        if (scroll != null)
         {
-            label.RemoveThemeStyleboxOverride("normal");
-            label.RemoveThemeColorOverride("default_color");
-            return;
+            scroll.ZoomReading(direction);
+            if (ReadingHistory) ApplyHistoryTypography();
         }
-        var paper = theme == 1;
-        label.AddThemeStyleboxOverride("normal", new StyleBoxFlat
+        else
         {
-            BgColor = paper ? new Color("F5EAD0") : Colors.Black,
-            ContentMarginLeft = 8, ContentMarginRight = 8,
-            ContentMarginTop = 6, ContentMarginBottom = 6
-        });
-        label.AddThemeColorOverride("default_color", paper ? new Color("261B11") : Colors.White);
+            int next = ReadingScale.Step(_readingType, direction);
+            if (next != _readingType) SaveReadingLayout(next, _readingSpacing, _readingGutter, _readingLayoutTheme);
+        }
+        return true;
     }
 
     private static void SetReadingText(RichTextLabel label, int points, int spacing)

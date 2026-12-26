@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Godot;
 
 namespace EraTW.Next.GEmuera;
@@ -16,6 +17,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     private AudioStreamGeneratorPlayback? _playback;
     private int _capacity, _latency;
     private long _submitted;
+    private Task _retiring = Task.CompletedTask;
     private float _gain = 1;
     private bool _muted;
 
@@ -89,6 +91,10 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
             _player.VolumeLinear = _muted ? 0 : _gain;
             _player.Play();
             _playback = (AudioStreamGeneratorPlayback)_player.GetStreamPlayback();
+            // Godot 4.7's playback keeps a raw generator pointer. Stop schedules
+            // one last mix, so the generator must live as long as the playback.
+            using var owner = Variant.From(_generator);
+            _playback.SetMeta("_next_generator", owner);
             _capacity = _playback.GetFramesAvailable();
             _latency = (int)Math.Round(AudioServer.GetOutputLatency() * MediaInfo.SampleRate);
         }
@@ -126,11 +132,39 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
             _player.Stop();
             _player.Stream = null;
         }
-        _playback?.Dispose();
-        _playback = null;
+        if (_playback != null)
+        {
+            _retiring = RetireAsync(_playback);
+            _playback = null;
+        }
         _generator?.Dispose();
         _generator = null;
         _submitted = 0;
+    }
+
+    private async Task RetireAsync(AudioStreamGeneratorPlayback playback)
+    {
+        using (playback)
+        {
+            // Our wrapper is the last owner once the mixer has retired the playback.
+            // Looking it up again by ID would create another managed reference.
+            ulong limit = Time.GetTicksMsec() + 1000;
+            while (IsInstanceValid(this) && IsInsideTree() && playback.GetReferenceCount() > 1)
+            {
+                if (Time.GetTicksMsec() >= limit)
+                {
+                    GD.PushWarning("媒体音轨仍在等待音频设备释放");
+                    break;
+                }
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+        }
+    }
+
+    public Task ShutdownAsync()
+    {
+        Stop();
+        return _retiring;
     }
 
     public override void _ExitTree() => Stop();

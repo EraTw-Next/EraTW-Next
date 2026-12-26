@@ -329,6 +329,14 @@ public partial class NextWorkbench
             return s;
         }
 
+        internal Color ReadingInk => CurrentLook.Ink;
+
+        internal void ZoomReading(int direction)
+        {
+            PauseDisplay();
+            ChangeSize(direction * 2);
+        }
+
         private void ChangeSize(int change)
         {
             _type = Math.Clamp(_type + change, 16, 42);

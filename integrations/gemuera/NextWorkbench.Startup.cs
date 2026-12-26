@@ -34,7 +34,7 @@ public partial class NextWorkbench
         {
             Console.Error.WriteLine($"Native player could not start: {reason} {detailText}");
             _boot.ShowFailure("游戏包无法启动 · " + reason);
-            if (DisplayServer.GetName() == "headless") GetTree().Quit(1);
+            if (DisplayServer.GetName() == "headless") _ = CloseStartupAsync(1);
             return;
         }
         _boot.Leave();
@@ -47,7 +47,7 @@ public partial class NextWorkbench
         if (headless && probe is null)
         {
             GD.PushError(detailText ?? reason);
-            GetTree().Quit(2);
+            _ = CloseStartupAsync(2);
             return;
         }
 
@@ -110,7 +110,7 @@ public partial class NextWorkbench
             actions.AddChild(pick);
         }
         var quit = new Button { Name = "StartupQuit", Text = "退出" };
-        quit.Pressed += () => GetTree().Quit(2);
+        quit.Pressed += () => _ = CloseStartupAsync(2);
         skin.Apply(quit);
         actions.AddChild(quit);
         (pick ?? quit).GrabFocus();
@@ -139,7 +139,7 @@ public partial class NextWorkbench
                 AssertNative(_startupPicker is null && _startupRecovery!.FindChild("StartupChooseGame", true, false) is null,
                     "The scoped startup retained a directory picker.");
                 GD.Print("ERATW_STARTUP_SCOPED:PASS noReselect=true noHost=true");
-                GetTree().Quit(2);
+                await CloseStartupAsync(2);
                 return;
             }
 
@@ -158,7 +158,7 @@ public partial class NextWorkbench
         catch (Exception error)
         {
             GD.PushError(error.Message);
-            if (_nativeMain is null) GetTree().Quit(3);
+            if (_nativeMain is null) await CloseStartupAsync(3);
             else await CloseAsync(3);
         }
     }

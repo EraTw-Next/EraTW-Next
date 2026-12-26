@@ -172,6 +172,12 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
         _surface.SetGain(_volume, _muted || !shown);
     }
 
+    public System.Threading.Tasks.Task ShutdownAsync()
+    {
+        Stop();
+        return _surface.ShutdownAsync();
+    }
+
     public void SetSafeArea(Rect2 area)
     {
         _safe = area;

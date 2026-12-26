@@ -19,6 +19,7 @@ public partial class NextWorkbench
 
     private void BeginPresentation()
     {
+        GetTree().AutoAcceptQuit = false;
         SetProcess(false);
         SetProcessInput(false);
         SetProcessUnhandledKeyInput(false);
@@ -68,7 +69,6 @@ public partial class NextWorkbench
 
     private async Task PrepareWorkbenchAsync(string path, bool explicitRoot)
     {
-        GetTree().AutoAcceptQuit = false;
         try
         {
             if (!await LoadingStep("正在准备游戏目录") || !await LoadingStep("正在检查启动配置")) return;
@@ -84,7 +84,7 @@ public partial class NextWorkbench
         {
             GD.PushError(error.ToString());
             _boot.ShowFailure("启动失败 · " + error.Message);
-            if (DisplayServer.GetName() == "headless") GetTree().Quit(1);
+            if (DisplayServer.GetName() == "headless") await CloseStartupAsync(1);
         }
     }
 
@@ -111,7 +111,6 @@ public partial class NextWorkbench
         finally
         {
             _openingBinary = false;
-            if (_closing) GetTree().Quit();
         }
     }
 

@@ -349,6 +349,7 @@ public partial class NextWorkbench
             Passage.AddThemeConstantOverride("line_separation", Mathf.RoundToInt(_type * 1.65f - readingFont.GetHeight(_type)));
             foreach (var body in new[] { Passage, _noticeBody, _systemBody, _rolePromptBody, _reportText, _profileText })
                 body.AddThemeColorOverride("default_color", p.Ink);
+            _owner.StyleScrollPassage(Passage);
             _noticeBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             _systemBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             _rolePromptBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));

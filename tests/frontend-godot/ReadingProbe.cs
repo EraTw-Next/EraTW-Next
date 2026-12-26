@@ -1,0 +1,102 @@
+using Godot;
+using EraTW.Next.GEmuera;
+
+public partial class FrontendProbe
+{
+    private async Task ProbeReading()
+    {
+        var port = new SubViewport { Size = new(960, 540), RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
+        AddChild(port);
+        var label = new RichTextLabel { Size = new(640, 320), Threaded = true, BbcodeEnabled = false };
+        port.AddChild(label);
+        var follow = new TranscriptFollower();
+        label.AddChild(follow);
+        var bar = label.GetVScrollBar();
+        ReadingPage Page(int last) => ReadingPage.From(Enumerable.Range(last - 199, 200)
+            .Select(i => new ReadingLine(i, $"〔{i:D3}〕山月照衣，かな と カナ。  [１０]　読む / 12")).ToList(), true);
+        async Task Settle()
+        {
+            for (int i = 0; i < 120; i++)
+            {
+                await Frame();
+                if (label.IsFinished() && !follow.Restoring && i > 3) return;
+            }
+            throw new TimeoutException("text layout did not settle");
+        }
+        follow.Present(Page(500));
+        await Settle();
+        Require(bar.Value > 1000 && Math.Abs(bar.Value - (bar.MaxValue - bar.Page)) <= 1, "initial bottom");
+        bar.Value -= 2 * bar.Page;
+        var offset = bar.Value - label.GetParagraphOffset(175);
+        Require(follow.Visible && !follow.Following, "unlocked");
+        for (int i = 1; i <= 100; i++)
+        {
+            follow.Appended();
+            if (i % 10 == 0) { follow.Present(Page(500 + i)); await Frame(); }
+        }
+        await Settle();
+        double drift = Math.Abs(bar.Value - label.GetParagraphOffset(75) - offset);
+        Require(drift <= 1 && follow.Visible && follow.Unread == 100, $"anchor drift={drift} unread={follow.Unread}");
+        void Mouse(Vector2 point, MouseButton button)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var click = new InputEventMouseButton { Position = point, GlobalPosition = point, Factor = 1,
+                    ButtonIndex = button, Pressed = down, ButtonMask = down && button == MouseButton.Left ? MouseButtonMask.Left : 0 };
+                port.PushInput(click, true);
+            }
+        }
+        Mouse(follow.GetGlobalRect().GetCenter(), MouseButton.Left);
+        await Settle();
+        Require(follow.Following && !follow.Visible && bar.Value + bar.Page >= bar.MaxValue - 1, "capsule");
+        bar.Value = 40;
+        follow.Appended();
+        follow.Present(Page(810));
+        await Settle();
+        Require(bar.Value < 1 && !follow.Following, "evicted anchor");
+        bar.Value = bar.MaxValue;
+        follow.Appended();
+        follow.Present(Page(811));
+        await Settle();
+        Require(follow.Following && follow.Unread == 0 && bar.Value + bar.Page >= bar.MaxValue - 1, "bottom relock");
+        follow.Present(Page(812));
+        await Frame();
+        bool received = false;
+        label.GuiInput += e => { if (e is InputEventMouseButton { Pressed: true }) received = true; };
+        string State() => $"finished={label.IsFinished()} restoring={follow.Restoring} following={follow.Following} pos={bar.Value} max={bar.MaxValue} page={bar.Page}";
+        string before = State();
+        Mouse(new Vector2(165, 100), MouseButton.WheelUp);
+        string after = State();
+        await Settle();
+        Require(received && !follow.Following && follow.Visible && bar.Value + bar.Page < bar.MaxValue - 1,
+            $"wheel lost during layout input={received} before={before} after={after} settled={State()}");
+        var rail = new Control { Size = port.Size };
+        port.AddChild(rail);
+        for (int cycle = 0; cycle < 3; cycle++)
+        {
+            label.Reparent(rail, false);
+            label.Reparent(port, false);
+            await Settle();
+            Require(!follow.Following && follow.Visible, "remount lost reading position");
+            Mouse(follow.GetGlobalRect().GetCenter(), MouseButton.Left);
+            await Settle();
+            Require(follow.Following && !follow.Visible, "remount lost capsule signal");
+            bar.Value -= bar.Page;
+            Require(!follow.Following && follow.Visible, "remount lost scroll signal");
+        }
+        ReadingPage Repeated(int first) => ReadingPage.From(Enumerable.Range(first, 200)
+            .Select(i => new ReadingLine(i, "……")).ToList(), false);
+        follow.Reset();
+        follow.Present(Repeated(1000));
+        await Settle();
+        bar.Value = label.GetParagraphOffset(120) + 3;
+        follow.Appended();
+        follow.Present(Repeated(1001));
+        await Settle();
+        Require(Math.Abs(bar.Value - label.GetParagraphOffset(119) - 3) <= 1,
+            "identical text hid a change in paragraph identity");
+        GD.Print($"ERATW_READING:PASS mixed=500 appended=100 drift={drift:F2} capsule=true eviction=true relock=true wheel=true remount=3 repeated=true");
+        port.QueueFree();
+        await Frame();
+    }
+}
