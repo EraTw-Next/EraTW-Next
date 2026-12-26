@@ -87,6 +87,10 @@ internal sealed partial class MapNavigationOverlay : Control
         _switch = Tool(_paper, "MapView", "列表", () => { _list = !_list; Refresh(); });
         _paper.AddChild(_scroll);
         _scroll.AddChild(_board);
+        // Returning to the original offset cannot revive an earlier press.
+        _scroll.GetVScrollBar().ValueChanged += _ => _armedDestination = null;
+        _scroll.GetHScrollBar().ValueChanged += _ => _armedDestination = null;
+        _scroll.Resized += () => _armedDestination = null;
         _board.Draw += DrawBoard;
         _selected = Caption(_paper, "MapSelection", 18, Jade);
         _detail = Caption(_paper, "MapDetail", 15, Mist);
@@ -230,6 +234,7 @@ internal sealed partial class MapNavigationOverlay : Control
             }
             button.TooltipText = node.CanChoose ? node.Name : node.Name + " · 没有唯一的可用操作";
             _tools.Add(button);
+            TrackPreview(button, node);
         }
         LayoutControls();
         var chosen = _cards.FirstOrDefault(p => p.Value.Id == _preview?.Id);
@@ -257,7 +262,7 @@ internal sealed partial class MapNavigationOverlay : Control
 
     private void ToggleFavorite()
     {
-        if (_preview == null) return;
+        if (_preview == null || _preview.Access == MapAccess.Tool) return;
         Presenter.ToggleFavorite(_preview);
         Refresh();
     }
@@ -295,7 +300,7 @@ internal sealed partial class MapNavigationOverlay : Control
             if (_armedDestination != button) return;
             _armedDestination = null;
             if (button.HasFocus() && ReferenceEquals(data, Data) &&
-                (node.Access == MapAccess.Tool || ReferenceEquals(node, _preview)) &&
+                ReferenceEquals(node, _preview) &&
                 MapReadable(button))
                 Navigate?.Invoke(data, node);
         });
@@ -344,28 +349,37 @@ internal sealed partial class MapNavigationOverlay : Control
         button.TooltipText = node.Name + " · " + status.Text + (people.Visible ? "\n" + People(node) : "");
         button.AccessibilityName = button.TooltipText;
         _cards.Add(button, node);
+        TrackPreview(button, node);
+    }
+
+    private void TrackPreview(Button button, MapNode node)
+    {
+        bool Active(Button b) => _cards.ContainsKey(b) || _tools.Contains(b);
         button.GuiInput += input =>
         {
             // Only real pointer motion changes modality. A layout pass, wheel or
             // keyboard reveal under a stationary pointer cannot retarget Enter.
             if (input is not InputEventMouseMotion motion || motion.Relative.IsZeroApprox() ||
-                !_cards.ContainsKey(button) || !MapReadable(button)) return;
+                !Active(button) || !MapReadable(button)) return;
             if (!button.Disabled && !_search.HasFocus()) button.GrabFocus();
-            else if (GetViewport().GuiGetFocusOwner() is Button prior && _cards.ContainsKey(prior))
+            else if (GetViewport().GuiGetFocusOwner() is Button prior && Active(prior))
                 prior.ReleaseFocus();
             Preview(node);
         };
-        button.FocusEntered += () => { if (_cards.ContainsKey(button)) Preview(node); };
+        button.FocusEntered += () => { if (Active(button)) Preview(node); };
     }
 
     private void Preview(MapNode? node)
     {
         _preview = node;
-        _favorite.Disabled = node == null;
+        _favorite.Disabled = node == null || node.Access == MapAccess.Tool;
         _favorite.Text = node != null && Presenter.IsFavorite(node) ? "取消收藏" : "收藏地点";
         _selected.Text = node == null ? _tools.Count > 0 ? "出行指令" : "没有匹配的地点" :
             node.Name + "   ·   " + node.Status;
-        _detail.Text = node == null ? _tools.Count > 0 ? "请选择当前可用的指令" : "请更换搜索词或筛选条件" :
+        _detail.Text = node?.Access == MapAccess.Tool ?
+            (!node.CanChoose ? "没有唯一的可用操作" : GetViewport().GuiGetFocusOwner() is Button tool &&
+                _tools.Contains(tool) ? "Enter 执行指令" : "点击执行指令") :
+            node == null ? _tools.Count > 0 ? "请选择当前可用的指令" : "请更换搜索词或筛选条件" :
             (node.Access == MapAccess.Current ? "当前位置" : Cost(node)) +
             (node.People is { Length: > 0 } ? "    在场  " + People(node) : "") +
             (node.CanChoose && GetViewport().GuiGetFocusOwner() is Button focus &&

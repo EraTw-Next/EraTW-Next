@@ -15,7 +15,8 @@ public partial class FrontendProbe
         overlay.Navigate += (_, node) => { ++sent; value = node.Value; };
         var map = new MapNavigationData("青岚乡", "林间驿站", MapMode.List,
             [new("river", "渡口", MapAccess.Offered, 0, "022"),
-             new("gate", "山门", MapAccess.Denied), new("tea", "山岚亭", MapAccess.Offered, 1, "65")]);
+             new("gate", "山门", MapAccess.Denied), new("tea", "山岚亭", MapAccess.Offered, 1, "65"),
+             new("back", "返回", MapAccess.Tool, 2, "100")]);
         overlay.Bind(map);
         for (int i = 0; i < 4; ++i) await Frame();
         Button Card(int index) => (Button)overlay.FindChild("MapDestination_" + index, true, false);
@@ -91,6 +92,42 @@ public partial class FrontendProbe
         Enter(true);
         Enter(false);
         Require(sent == 2 && value == "65", "A fresh Enter did not navigate exactly once");
+        void Tap(Key code, bool shift = false)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = code, ShiftPressed = shift, Pressed = down };
+                port.PushInput(key, true);
+            }
+        }
+        Tap(Key.Tab);
+        await Frame();
+        var tool = (Button)overlay.FindChild("MapTool_2", true, false);
+        var selected = (Label)overlay.FindChild("MapSelection", true, false);
+        var detail = (Label)overlay.FindChild("MapDetail", true, false);
+        var favorite = (Button)overlay.FindChild("MapFavorite", true, false);
+        Require(tool.HasFocus() && selected.Text.StartsWith("返回") && favorite.Disabled &&
+            !detail.Text.Contains("前往"), $"Map tool still previewed a place: {selected.Text} {detail.Text}");
+        Tap(Key.F);
+        Require(tool.HasFocus() && sent == 2, "Map tool changed favorites");
+        Tap(Key.Tab, true);
+        Require(Card(1).HasFocus() && selected.Text.StartsWith("山岚亭") && !favorite.Disabled,
+            "Returning from the tool did not restore destination preview");
+        Tap(Key.Tab);
+        Tap(Key.Enter);
+        Require(sent == 3 && value == "100", "Tool Enter did not submit the original command");
+        overlay.Bind(map with { Nodes = Enumerable.Range(0, 48).Select(i =>
+            new MapNode($"id{i}", $"驿站{i}", MapAccess.Offered, i, $"{i}")).ToArray() });
+        for (int i = 0; i < 4; ++i) await Frame();
+        var viewport = (ScrollContainer)overlay.FindChild("MapViewport", true, false);
+        Enter(true);
+        viewport.ScrollVertical = 440;
+        Require(viewport.ScrollVertical > 0, "Map did not scroll");
+        viewport.ScrollVertical = 0;
+        Enter(false);
+        Require(sent == 3, "Scroll round trip retained a held Enter");
+        Tap(Key.Enter);
+        Require(sent == 4 && value == "0", "Fresh Enter after scrolling was lost");
         overlay.Dismiss();
         port.QueueFree();
         await Frame();
