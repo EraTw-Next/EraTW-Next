@@ -77,12 +77,13 @@ public partial class EmueraThread
 
     internal NativeAgentPermit? GrantNextAgent(string context, string role)
     {
+        // NPC source verification can read a whole ERB. Keep it outside the
+        // mailbox and recheck the exact publication and clock afterwards.
+        var frame = NextBridge.Latest;
+        if (frame is null || frame.DecisionId != context || !NativeInputRoles.IsCurrent(frame)) return null;
         lock (inputGate)
-        {
-            var frame = NextBridge.Latest;
-            return NextMailboxBusy || frame is null || !NextWindowOpen(frame) ||
-                !NativeInputRoles.IsCurrent(frame) ? null : _nextAuthority.Grant(frame, context, role);
-        }
+            return NextMailboxBusy || !ReferenceEquals(frame, NextBridge.Latest) || !NextWindowOpen(frame)
+                ? null : _nextAuthority.Grant(frame, context, role);
     }
     internal bool RevokeNextAgent(Guid session, Guid permit)
     {
@@ -160,12 +161,13 @@ public partial class EmueraThread
 
     internal bool TrySubmitNextAgent(string context, string value, Guid permit, long? deadline = null)
     {
+        var frame = NextBridge.Latest;
+        if (frame is null || !NativeDecision.Allows(frame, context, value) ||
+            !NativeInputRoles.IsCurrent(frame)) return false;
         lock (inputGate)
         {
-            var frame = NextBridge.Latest;
-            if (NextMailboxBusy || frame is null || !NativeDecision.Allows(frame, context, value) ||
-                !NextWindowOpen(frame) || (deadline is long due && System.Environment.TickCount64 >= due) ||
-                !NativeInputRoles.IsCurrent(frame)) return false;
+            if (NextMailboxBusy || !ReferenceEquals(frame, NextBridge.Latest) ||
+                !NextWindowOpen(frame) || (deadline is long due && System.Environment.TickCount64 >= due)) return false;
             var permission = _nextAuthority.Submit(frame, permit);
             if (permission is null) return false;
             pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame, "agent-" + permission.Actor.Kind);
@@ -209,6 +211,10 @@ public partial class EmueraThread
 
     private bool NextInputMatches(PendingInput input, EmueraConsole console)
     {
+        // A concurrent revoke or timeout during source verification must
+        // win before BeginConsume. All mutable authority checks follow it.
+        if (input.NextPermit.HasValue && (input.NextFrame is not { } candidate ||
+            !NativeInputRoles.IsCurrent(candidate))) return false;
         lock (inputGate)
         {
             if (!NextBridge.Enabled) return input.NextAccess is null;
@@ -232,8 +238,7 @@ public partial class EmueraThread
                 return true;
             }
             if (input.NextPermit is not { } permit) return _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
-            if (!NativeInputRoles.IsCurrent(frame) ||
-                input.NextDeadline is long deadline && System.Environment.TickCount64 >= deadline)
+            if (input.NextDeadline is long deadline && System.Environment.TickCount64 >= deadline)
             {
                 _nextAuthority.Revoke(frame.SessionId, permit);
                 return false;

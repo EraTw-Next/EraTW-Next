@@ -82,3 +82,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - Linux 宿主在 inputGate 内先绑定已知时钟再发布等待；文本、指针、原生按钮及代理入队前检查到期，未消费许可按 ID 释放。0–160 ms 含回绕、五组专项、呈现 32 项、宿主构建与真实队列过期截止测试通过。
 - native7 曾复发查找不可用，初次探针改取新鲜时窗后五轮及 W1 密集、缓冲热冷恢复通过。进一步在真实 VM 停前端游标强制跨请求，首轮 delayedCursor=true 通过并设为 CI 必验；只读查找校验同决策与选项，原始旧键拒绝，释放按新 WaitKey 验回执。
 - Linux 解码子进程 fork 后绑定 PR_SET_PDEATHSIG 并复查父 PID，八轮真实进程专项通过，含监护者被杀、宿主骤停与组长先退。监护者自身遭 SIGKILL 时此项仅保障直接解码进程，不能保证任意孙进程；Windows JobObject 仍待实机。
+- NPC 的 ERB 来源核验移到 inputGate 外，授权与入队核对同一发布对象，消费前最后验证原生计时、许可和计划截止，避免读文件期间跨过 80 ms 到期点。宿主构建、真实队列撤回与限时预览首轮通过，NPC 来源绑定由呈现专项覆盖。
