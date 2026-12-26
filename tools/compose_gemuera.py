@@ -13,6 +13,11 @@ import subprocess
 import struct
 import zlib
 
+try:
+    from .kojo_regex_overlay import REGEX_PATH, patch_regex
+except ImportError:
+    from kojo_regex_overlay import REGEX_PATH, patch_regex
+
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT_INSTRUCTIONS = "Scripts/Emuera/GameProc/Function/Instraction.Child.cs"
@@ -83,14 +88,14 @@ def patch_thread(text: str) -> str:
     # Mailbox initialization MUST precede the first advertised input request.
     marker = "ClearPendingInput();\n\t\tvar console = MinorShift.Emuera.GlobalStatic.Console;"
     text = replace_once(text, marker, marker +
-        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Startup, \"session\");\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
+        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Startup, \"session\");\n        NextStartKojo();\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
     marker = "while(running)\n\t\t{\n\t\t\tskipflag = false;"
     text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextServiceAgent(console); NextServiceMod(console);\n            NextObserveCheckpointWait(console);")
     text = replace_once(text, "if(console.IsWaitingInput)",
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
     marker = "\t\t\t\t\tint resultMouseButton = originalMouseButton;"
     text = replace_once(text, marker,
-        "\t\t\t\t\tif (NextConsumePrimitive(nextInput, console))\n"
+        "\t\t\t\t\tif (NextConsumePrimitive(nextInput, console) || NextConsumeKojo(nextInput))\n"
         "\t\t\t\t\t{\n\t\t\t\t\t\tconsumed = true;\n\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n" + marker)
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
     text = replace_once(text, marker, marker + "\n                NextObserveCheckpointWait(console);"
@@ -427,6 +432,34 @@ def agent_prompt_source(markdown: Path) -> bytes:
     ).encode("utf-8")
 
 
+def sync_existing_sources(host: Path, own: Path, old: dict, new: dict) -> bool:
+    """Fast path for edits to already validated, verbatim source copies in a private host."""
+    if old.keys() != new.keys():
+        return False
+    marker = host / MANIFEST
+    manifest = json.loads(marker.read_text('utf-8'))
+    changes = {}
+    for source in (name for name in new if new[name] != old[name]):
+        if source.startswith('integrations/gemuera/') and not source.startswith('integrations/gemuera/fixture/'):
+            name = 'Next/' + source.removeprefix('integrations/gemuera/')
+        elif source.startswith('packages/kojo-core/') and source.endswith('.cs'):
+            name = 'Next/kojo-core/' + source.removeprefix('packages/kojo-core/')
+            if (own / 'integrations/gemuera' / name[5:]).exists():
+                return False
+        else:
+            return False  # Includes core csproj: its TFM also changes the upstream project.
+        if not source.endswith(('.cs', '.csproj')) or manifest['files'].get(name) != old[source]:
+            return False
+        changes[name] = (own / source).read_bytes()
+        if digest(changes[name]) != new[source]:
+            raise ValueError(f'Source changed during sync: {source}')
+    for name, data in changes.items():
+        (host / name).write_bytes(data)
+        manifest['files'][name] = digest(data)
+    marker.write_text(json.dumps(manifest, sort_keys=True, indent=2), encoding='utf-8')
+    return True
+
+
 def compose(upstream: Path, own: Path) -> None:
     if __package__:
         from .mod_vm_hooks import EXTRA_PATHS, patch_mod_vm
@@ -438,7 +471,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, *EXTRA_PATHS, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -452,6 +485,8 @@ def compose(upstream: Path, own: Path) -> None:
             text = replace_once(text, 'FileStream file;', 'Stream file;')
         elif path in N01_PATHS:
             text = patch_n01(path, text)
+        elif path == REGEX_PATH:
+            text = patch_regex(text)
         elif path == SCRIPT:
             text = patch_kojo_script(text)
         elif path == BUFFER:
@@ -542,13 +577,34 @@ def compose(upstream: Path, own: Path) -> None:
             fence = "\t\tvoid setWait()\n\t\t{\n\t\t\tconsole.ReadAnyKey();"
             text = replace_once(text, fence, fence + "\n\t\t\tconsole.NextMarkActionEnd();")
         desired[path] = text.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
+    project = 'gemuera-c#.csproj'
+    originals[project] = subprocess.check_output(['git', 'show', f'{PIN}:{project}'], cwd=upstream)
+    host = originals[project].decode('utf-8')
+    core = own / 'packages/kojo-core'
+    core_project = core / 'EraTW.Next.KojoCore.csproj'
+    core_bytes = core_project.read_bytes()
+    if b'<TargetFramework>net9.0</TargetFramework>' in core_bytes:
+        host = replace_once(host, '<TargetFramework>net8.0</TargetFramework>',
+                            '<TargetFramework>net9.0</TargetFramework>')
+    desired[project] = replace_once(host, '</Project>', '''  <ItemGroup>
+    <Compile Remove="Next/kojo-core/**;Next/**/bin/**;Next/**/obj/**" />
+    <ProjectReference Include="Next/kojo-core/EraTW.Next.KojoCore.csproj" />
+  </ItemGroup>
+</Project>''').encode('utf-8')
+    desired['Next/kojo-core/' + core_project.name] = core_bytes
+    for file in sorted(core.rglob('*.cs'), key=lambda p: p.relative_to(core).as_posix()):
+        relative = file.relative_to(core)
+        if file.is_file() and not {'bin', 'obj'}.intersection(relative.parts):
+            desired['Next/kojo-core/' + relative.as_posix()] = file.read_bytes()
     overlay = own / "integrations/gemuera"
-    for file in sorted(overlay.rglob("*")):
-        if not file.is_file():
+    desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(overlay / 'agent.md')
+    for file in sorted(overlay.rglob("*"), key=lambda p: p.relative_to(overlay).as_posix()):
+        rel = file.relative_to(overlay)
+        if not file.is_file() or {'bin', 'obj'}.intersection(rel.parts):
             continue
-        relative = file.relative_to(overlay).as_posix()
-        if relative == "agent.md":
-            desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(file)
+        relative = rel.as_posix()
+        if relative == 'agent.md' or (rel.parts[0] in ('KojoHost', 'N01Compat') and file.suffix != '.cs'):
+            continue
         data = file.read_bytes()
         if relative.startswith("fixture/"):
             data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")

@@ -1,0 +1,376 @@
+using System.Collections.Immutable;
+using EraTW.Next.KojoCore;
+using EraTW.Next.GEmuera;
+
+internal delegate ServiceResult TestService(uint id, ReadOnlySpan<Value> args, ulong invocation);
+internal sealed class TestHost : IAtomicHost, ICorePorts, ICoreDispatch
+{
+    public TestService? Service;
+    public Func<string, (CoreProgram Program, NodeRef Entry)?>? Resolve;
+    public (CoreProgram Program, NodeRef Entry)? ResolveDispatch(string name) =>
+        Resolve is null ? throw new InvalidOperationException("unexpected dispatch") : Resolve(name);
+    public readonly List<Rendered> Output = [];
+    public readonly List<Answer> Accepted = [];
+    public ulong Invocations;
+    public int Draws;
+    public ulong NextInvocationId() => ++Invocations;
+    public ServiceResult Invoke(uint id, ReadOnlySpan<Value> args, ulong invocation) =>
+        Service == null ? throw new InvalidOperationException("Unexpected host invocation") : Service(id, args, invocation);
+    public int Draw(uint site, int count)
+    {
+        if (site != 17 || count != 2) throw new InvalidOperationException("Wrong pool");
+        Draws++;
+        return 1;
+    }
+    public void Say(ReadOnlySpan<Rendered> parts, uint style, byte flags)
+    {
+        foreach (var part in parts) Output.Add(part);
+    }
+    public void Accept(in Answer answer) => Accepted.Add(answer);
+}
+
+internal static class Program
+{
+    private static readonly NodeRef Root = new(1, 1);
+    private static NodeRef At(uint n, uint block = 1) => new(block, n);
+    private static Literal N(long n) => new(Value.I64(n));
+    private static Literal B(bool b) => new(Value.Bool(b));
+    private static Literal T(string s) => new(Value.String(s));
+    private static Operator Op(byte op, params Expr[] args) => new(op, [.. args]);
+    private static void Assert(bool ok, string reason)
+    {
+        if (!ok) throw new InvalidOperationException(reason);
+    }
+    private static void Rejected(Action action, string code)
+    {
+        try { action(); }
+        catch (CoreException e) when (e.Code == code) { return; }
+        throw new InvalidOperationException($"Expected {code}");
+    }
+    private static CoreProgram Image(Dictionary<NodeRef, Node> nodes, Signature[] signatures,
+        Binding[]? grants = null) => new(new("package", "tables", 3),
+        nodes.Select(pair => KeyValuePair.Create(pair.Key, pair.Value with
+            { Sources = [new(10, pair.Key.Node)] })), [Root], signatures, grants ?? [],
+        (binding, _) => grants != null && grants.Contains(binding));
+
+    private static void Operators()
+    {
+        Expr fail = Op(6, Op(4, N(1), N(0)), N(0));
+        (Expr Expr, Value Expected)[] checks =
+        [
+            (Op(1, N(long.MaxValue), N(1)), Value.I64(long.MinValue)), (Op(2, N(2), N(7)), Value.I64(-5)),
+            (Op(3, N(-3), N(7)), Value.I64(-21)), (Op(4, N(-7), N(3)), Value.I64(-2)),
+            (Op(5, N(-7), N(3)), Value.I64(-1)), (Op(6, T("é"), T("e\u0301")), Value.Bool(false)),
+            (Op(7, B(true), B(false)), Value.Bool(true)), (Op(8, N(-1), N(0)), Value.Bool(true)),
+            (Op(9, N(5), N(5)), Value.Bool(true)), (Op(10, N(2), N(4)), Value.Bool(false)),
+            (Op(11, N(5), N(5)), Value.Bool(true)), (Op(12, B(false), fail), Value.Bool(false)),
+            (Op(13, B(true), fail), Value.Bool(true)), (Op(14, B(false)), Value.Bool(true)),
+            (Op(15, N(2)), Value.I64(-2)),
+            (Op(16, Op(6, T("字"), T("字")), Op(23, T(""), T("字\n")), new Pure(1, [])), Value.String("字\n")),
+            (Op(17, N(5), N(3)), Value.I64(1)), (Op(18, N(5), N(3)), Value.I64(7)),
+            (Op(19, N(5), N(3)), Value.I64(6)), (Op(20, N(0)), Value.I64(-1)),
+            (Op(21, N(1), N(65)), Value.I64(2)), (Op(22, N(-9), N(-1)), Value.I64(-1)),
+            (Op(21, N(3), N(64)), Value.I64(3))
+        ];
+        var template = new Template([.. checks.Select(x => new Insert(x.Expr))]);
+        var image = Image(new()
+        {
+            [Root] = new Branch([new(B(true), At(2)), new(fail, At(3))], At(3)),
+            [At(2)] = new Say(template, 0, 5, At(3)),
+            [At(3)] = new Return(0, new Literal(default(Value)))
+        }, [new(1, [], 2)], [new(1, 1, 1, 1, 1, 4)]);
+        var host = new TestHost();
+        var step = new Execution(image, host, host).Advance(1, Root);
+        Assert(step.State == 2 && host.Invocations == 0 && host.Output.Count == checks.Length, "lazy evaluation");
+        for (int i = 0; i < checks.Length; i++) Assert(host.Output[i].Value == checks[i].Expected, $"operator case {i}");
+    }
+
+    private static void DepthLimit()
+    {
+        // One procedure Call, then cross-block recursive expression calls. Only
+        // the successful continuation may emit the callee's result.
+        var recursive = At(1, 2);
+        foreach (int depth in new[] { 64, 65 })
+        {
+            var image = Image(new()
+            {
+                [Root] = new Call(recursive, [N(depth - 2)], 1, At(2)) { Entry = new(1, 1, [1]) },
+                [At(2)] = new Say(new([new Insert(new Local(1))]), 0, 1, At(3)),
+                [At(3)] = new Return(1, new Local(1)),
+                [recursive] = new Return(3, Op(16, Op(6, new Local(1), N(0)), new Read(1, []),
+                    new CoreCall(recursive, [Op(2, new Local(1), N(1))]))) { Entry = new(3, 2, [1]) }
+            }, [new(1, [], 1), new(2, [1], 1)], [new(1, 1, 1, 1, 1, 1)]);
+            var host = new TestHost();
+            var vm = new Execution(image, host, host);
+            uint seen = 0;
+            host.Service = (_, _, _) => { seen = vm.Depth; return new(0, Value.I64(77), "OK"); };
+            var step = vm.Advance(8, Root);
+            Assert(vm.Depth == 0, "depth leaked");
+            if (depth == 64) Assert(step.State == 2 && step.Result.Scalar == 77 && seen == 64 &&
+                host.Output.Single().Value.Scalar == 77, "legal 64th frame");
+            else Assert(step.State == 3 && step.Code == "CORE_STACK_LIMIT" && seen == 0 &&
+                host.Output.Count == 0 && step.Result == default, "65th frame executed or filled caller");
+        }
+    }
+
+    private static void Verification()
+    {
+        var pure = new Entry(3, 1, []);
+        var bad = new Dictionary<NodeRef, Node>
+        {
+            [Root] = new Return(3, new CoreCall(At(1, 2), [])) { Entry = pure },
+            [At(1, 2)] = new Branch([new(B(true), At(2, 2))], At(3, 2)) { Entry = pure },
+            [At(2, 2)] = new Return(3, N(5)),
+            [At(3, 2)] = new Return(3, new Read(1, []))
+        };
+        Rejected(() => Image(bad, [new(1, [], 1)], [new(1, 1, 1, 7, 1, 1)]), "PACK_DECODE");
+        Rejected(() => Image(bad, [new(1, [], 1)]), "CAPABILITY_DENIED");
+        bad[At(3, 2)] = new Return(3, Op(6, T("1"), N(1)));
+        Rejected(() => Image(bad, [new(1, [], 1)]), "PACK_DECODE");
+        bad[At(3, 2)] = new Return(3, N(4));
+        bad[At(1, 2)] = bad[At(1, 2)] with { Entry = new(2, 1, []) };
+        Rejected(() => Image(bad, [new(1, [], 1)]), "PACK_DECODE");
+    }
+
+    private static void WaitAndFrames()
+    {
+        var wait = new Interact(6, 2, 3, Template.Empty, N(100), N(-1),
+            [new(4, N(22), Template.Empty, At(5, 3))], At(5, 3), At(4, 3), At(6, 3), At(4, 3));
+        var nodes = new Dictionary<NodeRef, Node>
+        {
+            [Root] = new Call(At(1, 2), [N(5)], 1, At(2)) { Entry = new(1, 1, [1]) },
+            [At(2)] = new Return(1, new Local(1)),
+            [At(1, 2)] = new Call(At(1, 3), [], 2, At(2, 2)) { Entry = new(1, 2, [1, 1]) },
+            [At(2, 2)] = new Say(new([new Insert(new Local(1)), new Insert(new Local(2))]), 0, 0, At(3, 2)),
+            [At(3, 2)] = new Return(1, new Local(2)),
+            [At(1, 3)] = new Effect(0, [N(9)], 1, At(2, 3)) { Entry = new(1, 1, [1]) },
+            [At(2, 3)] = new Effect(1, [new Local(1)], 0, At(3, 3)),
+            [At(3, 3)] = new Pool(17, [new(900, At(6, 3)), new(2, At(4, 3))]),
+            [At(4, 3)] = wait,
+            [At(5, 3)] = new Return(1, new Local(1)),
+            [At(6, 3)] = new Return(1, N(-1))
+        };
+        CoreProgram Build() => Image(nodes, [new(1, [], 1), new(2, [1], 1), new(3, [1], 0)], [new(1, 1, 3, 4, 1, 4)]);
+        var host = new TestHost { Service = (id, args, token) => id == 1 && args[0].Scalar == 9 && token == 1
+            ? new(0, default, "OK") : throw new InvalidOperationException("effect order") };
+        var vm = new Execution(Build(), host, host);
+        ExerciseOwner(Build(), wait);
+        var held = vm.Advance(3, Root);
+        Assert(held.State == 1 && vm.Depth == 3 && host.Invocations == 1 && host.Draws == 1, "wait depth/effects");
+        var stack = new StackState(3, 0, 0, false, false, false, true);
+        var checkpoint = vm.Capture(stack, [12, 9]);
+        Assert(checkpoint.Frames[2].Committed.Single() == 1 && checkpoint.RandomState[0] == 12, "snapshot");
+        Rejected(() => vm.Capture(stack with { CompatDepth = 1 }, []), "CHECKPOINT_MIXED_STACK");
+        Rejected(() => vm.Capture(stack with { CompatDepth = 1, BridgeDepth = 2, ForeignContinuation = true, PendingInput = true }, []),
+            "CHECKPOINT_MIXED_STACK");
+        Assert(vm.RefreshTarget == wait.Refresh && vm.Waiting!.Key == held.Key && vm.Depth == 3 &&
+            vm.Capture(stack, []).Frames[1].Locals[0].Scalar == 5,
+            "mixed capture changed active VM");
+        var cold = new Execution(Build(), host, host);
+        var damaged = checkpoint with { Frames = checkpoint.Frames.SetItem(2, checkpoint.Frames[2] with { Destination = 1 }) };
+        Assert(cold.Restore(damaged, 3, 2).State == 3 && cold.Depth == 0, "corrupt return target accepted");
+        var loaded = cold.Restore(checkpoint, 3, 2);
+        Assert(loaded.State == 1 && loaded.Key != held.Key && cold.Depth == 3, "fresh wait");
+        var old = new Answer(held.Key, 4, Value.I64(22), 1);
+        Assert(cold.Resume(old).Code == "INPUT_STALE" && host.Accepted.Count == 0, "stale button");
+        var answer = old with { Key = loaded.Key };
+        var done = cold.Resume(answer);
+        Assert(done.State == 2 && done.Result == Value.I64(9) && cold.Depth == 0 &&
+            host.Output.Select(p => p.Value.Scalar).SequenceEqual(new long[] { 5, 9 }), "parent slots");
+        Assert(cold.Resume(answer).Code == "INPUT_STALE" && host.Accepted.Count == 1 &&
+            host.Invocations == 1 && host.Draws == 1, "duplicate or replayed effects");
+        var expired = vm.Resume(new(held.Key, 0, default, 2));
+        Assert(expired.Result == Value.I64(-1) && host.Accepted[^1].Value == Value.I64(-1) &&
+            vm.Resume(old).Code == "INPUT_STALE", "expiry consumed twice");
+    }
+
+    private static void ExerciseOwner(CoreProgram image, Interact node)
+    {
+        var route = new KojoRoute(1, uint.MaxValue, 0, 2, 3, 0);
+        var host = new TestHost { Service = (_, _, _) => new(0, default, "OK") };
+        CompatDispatch.Continuation? parent = null;
+        var grant = new Binding(2, 2, 1, 5, 1, 4);
+        var site = new LegacySite(new("system", uint.MaxValue, "", "compat", "get-millisecond", "clock"),
+            grant.Id, 0, 1, "clock.erb", new string('a', 64), 2, 7, 21);
+        var item = new LegacyItem(89, new(3, 1), new(0), site);
+        // Even an explicitly listed site must match the requested service key.
+        var alias = site with { Route = site.Route with { EventKey = "clock" } };
+        var approve = CompatDispatch.Policy([new(site, 89), new(alias, 89)]);
+        Assert(CompatDispatch.Authorize(grant, "get-millisecond", new(1, [], 0)) &&
+            approve(grant, "get-millisecond", item) &&
+            !approve(grant, "get-millisecond", item with { Site = alias }) &&
+            !approve(grant, "get-millisecond", item with { Site = site with { Line = 3 } }) &&
+            !approve(grant, "get-millisecond", item with { Operation = 56 }) &&
+            !approve(grant, "get-millisecond", item with { Payload = new(1, 9) }), "service widened");
+        var compat = new CompatDispatch([new(grant, (_, lease) => parent = lease)]);
+        KojoSession New(ulong id) => new(id, image, new RouteDispatch([new(route, Root)]), compat,
+            host, [new(new(1, 1, 3, 4, 1, 4), host)], () => 71);
+        var owner = New(21);
+        var held = owner.Start(route);
+        var current = owner.Waiting!;
+        var stack = owner.Stack(0, false, false, true);
+        Assert(stack == new StackState(3, 0, 0, false, false, false, true), "host depth");
+        var clock = new WaitClock();
+        var stamp = new WaitStamp(Guid.NewGuid(), 1, 2, 71, 1);
+        clock.Bind(stamp, 10, null, current);
+        Assert(clock.RefreshRevision(stamp, 4) == 4 && clock.RefreshRevision(stamp, 5) == 5 &&
+            clock.Tick(stamp, 40) == default && owner.Waiting?.Key == held.Key, "paint changed input");
+        stamp = stamp with { Revision = 2 };
+        clock.Bind(stamp, 50, null, current);
+        var saved = owner.Capture(stack, [12, 9]) with { Clock = clock.Capture(held.Key, 50) };
+        Assert(saved.Clock?.Remaining == 60 && clock.Due(stamp, 110) == held.Key, "renewed deadline");
+        var epoch = owner.Epoch;
+        owner.Schedule(grant.Id, []);
+        Assert(parent!.ParentRequest == held.Key && parent.NativeParentRequest == 71, "lost parent");
+        Rejected(() => owner.Capture(stack, []), "CHECKPOINT_MIXED_STACK");
+        Task.Run(() => { Assert(WaitCapture.Check(owner, 1, true, true, true, true, out _).Code ==
+            "CHECKPOINT_MIXED_STACK", "cross-thread parent"); parent.Dispose(); }).GetAwaiter().GetResult();
+        Assert(!owner.CommitIfCurrent(epoch, () => throw new Exception("stale slot write")) &&
+            owner.Waiting!.Key == held.Key, "epoch or session lost");
+        var callback = New(22);
+        callback.Schedule(grant.Id, []);
+        Assert(callback.Start(route).State == 1 && WaitCapture.Check(callback, 1, false, false, false, true, out _).Code ==
+            "CHECKPOINT_MIXED_STACK", "callback lost foreign continuation");
+        parent.Dispose();
+        var cold = New(23);
+        cold.PrepareRestore(saved)();
+        var restored = cold.Waiting!;
+        clock.Clear();
+        clock.Restore(saved.Clock!, 500);
+        clock.Bind(stamp, 500, null, restored);
+        Assert(clock.Tick(stamp, 559) == default && clock.Tick(stamp, 560) == restored.Key &&
+            cold.Resume(new(held.Key, 4, default, 1)).Code == "INPUT_STALE" &&
+            cold.Resume(new(restored.Key, node.Options[0].Id, default, 1)).Result == Value.I64(9) &&
+            host.Draws == 2 && host.Accepted.Count == 1, "restore replay or wrong wait");
+        Console.WriteLine("KojoSession: mixed parents, epoch, restore and dual clock passed");
+    }
+
+    private static void DispatchAndFocus()
+    {
+        var host = new TestHost(); // no atomic services: even a single invocation must fail
+        var policy = new Binding(1, 1, 2, 5, 1, 4);
+        var marker = new Binding(2, 2, 3, 6, 1, 4);
+        CoreProgram Build(Dictionary<NodeRef, Node> nodes, Binding grant, string name) => new(
+            new("package", "tables", 3), nodes.Select(p => KeyValuePair.Create(p.Key,
+                p.Value with { Sources = [new(10, p.Key.Node)] })), [Root],
+            [new(1, [], 1), new(2, [2], 3), new(3, [], 0)], [grant],
+            (b, _) => b == grant, null, _ => name);
+        CoreProgram Caller(string name, string key) => Build(new()
+        {
+            [Root] = new Effect(1, [T(key)], 1, At(2)) { Entry = new(1, 1, [3]) },
+            [At(2)] = new Branch([new(new Local(1), At(3))], At(4)),
+            [At(3)] = new Return(1, N(41)), [At(4)] = new Return(1, N(-1))
+        }, policy, name);
+        Interact Wait(uint n) => new(n, 1, 0, Template.Empty, new Literal(default(Value)),
+            new Literal(default(Value)), [], At(n + 1), default);
+        var child = Build(new()
+        {
+            [Root] = new Effect(2, [], 0, At(2)) { Entry = new(1, 1, []) },
+            [At(2)] = Wait(2), [At(3)] = Wait(3), [At(4)] = new Return(1, N(0))
+        }, marker, "host.wait_no_focus");
+        var caller = Caller("dispatch.try", "Safe");
+        var unmounted = new RouteDispatch(Array.Empty<KeyValuePair<KojoRoute, NodeRef>>());
+        Rejected(() => unmounted.ResolveDispatch("Safe"), "CAPABILITY_DENIED");
+        host.Resolve = name => name switch
+        {
+            "Safe" => (child, Root), "safe" => null,
+            _ => throw new CoreException("CAPABILITY_DENIED")
+        };
+        var vm = new Execution(caller, host, host);
+        var first = vm.Advance(7, Root);
+        Assert(first.State == 1 && vm.Waiting!.NoFocus && vm.Depth == 2 && vm.HasDispatch, "lost child wait");
+        var stack = new StackState(2, 0, 0, false, false, false, true);
+        Rejected(() => vm.Capture(stack, []), "CHECKPOINT_MIXED_STACK");
+        var second = vm.Resume(new(first.Key, 0, default, 1));
+        Assert(second.State == 1 && !vm.Waiting!.NoFocus && vm.HasDispatch, "NF leaked or parent lost");
+        var done = vm.Resume(new(second.Key, 0, default, 1));
+        Assert(done.State == 2 && done.Result == Value.I64(41) && !vm.HasDispatch && vm.Depth == 0,
+            "dispatch success must be true even for RETURN 0");
+        Step Start(CoreProgram image) => new Execution(image, host, host).Advance(8, Root);
+        Assert(Start(Caller("dispatch.try", "safe")).Result == Value.I64(-1), "missing TRY must take CATCH");
+        Assert(Start(Caller("dispatch.call", "safe")).Code == "CAPABILITY_DENIED" &&
+            Start(Caller("dispatch.try", "forbidden")).Code == "CAPABILITY_DENIED", "denied dispatch");
+        Rejected(() => Caller("get-millisecond", "Safe"), "CAPABILITY_DENIED");
+        var method = Image(new() { [Root] = new Return(3, N(1)) { Entry = new(1, 1, []) } }, [new(1, [], 1)]);
+        host.Resolve = _ => (method, Root);
+        Assert(Start(caller).Code == "CAPABILITY_DENIED", "method exposed as procedure");
+        int lookups = 0;
+        host.Resolve = _ => { ++lookups; return (caller, Root); };
+        Assert(Start(caller).Code == "CORE_STACK_LIMIT" && lookups == 64, "recursive dispatch reset depth");
+
+        var plain = new Execution(child, host, host);
+        var held = plain.Advance(9, Root);
+        var saved = plain.Capture(stack with { CoreDepth = 1 }, [1]);
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(saved);
+        saved = System.Text.Json.JsonSerializer.Deserialize<CoreSnapshot>(bytes)!;
+        Assert(saved.Wait.NoFocus, "NF lost on checkpoint serialization");
+        var cold = new Execution(child, host, host);
+        Assert(cold.Restore(saved with { Wait = saved.Wait with { NoFocus = false } }, 9, 2).State == 3,
+            "lost NF bit accepted");
+        var fresh = cold.Restore(saved, 9, 2);
+        Assert(fresh.State == 1 && fresh.Key != held.Key && cold.Waiting!.NoFocus &&
+            cold.Resume(new(fresh.Key, 0, default, 1)).State == 1 && !cold.Waiting!.NoFocus &&
+            host.Invocations == 0, "NF restore, consumption or atomic bypass");
+        Rejected(() => Build(new()
+        {
+            [Root] = new Effect(2, [], 0, At(2)) { Entry = new(1, 1, []) },
+            [At(2)] = new Return(1, N(0))
+        }, marker, "host.wait_no_focus"), "PACK_DECODE");
+        CoreProgram Typed(string name) => new(new("package", "tables", 3),
+            new Dictionary<NodeRef, Node>
+            {
+                [Root] = new Effect(1, [T("Lookup"), T("fallback"), N(12), T("actual")], 1, At(2))
+                    { Entry = new(1, 1, [2]), Sources = [new(10, 1)] },
+                [At(2)] = new Return(2, new Local(1)) { Sources = [new(10, 2)] }
+            }, [Root], [new(1, [], 2), new(2, [2, 2, 1, 2], 2)], [policy],
+            (b, _) => b == policy, null, _ => name);
+        var typed = Typed("dispatch.s.is");
+        var target = new CoreProgram(new("package", "tables", 3), new Dictionary<NodeRef, Node>
+        {
+            [Root] = new Return(3, new Local(2)) { Entry = new(1, 1, [1, 2]), Sources = [new(10, 1)] }
+        }, [], [new(1, [1, 2], 2)], [], null, null, null, [Root]);
+        host.Resolve = _ => (target, Root);
+        Assert(Start(typed).Result == Value.String("actual"), "method actuals or return lost");
+        host.Resolve = _ => (method, Root);
+        Assert(Start(typed).Code == "CAPABILITY_DENIED", "signature mismatch treated as absence");
+        host.Resolve = _ => null;
+        Assert(Start(typed).Result == Value.String("fallback") &&
+            Start(Typed("dispatch.required_s.is")).Code == "CAPABILITY_DENIED", "method miss contract");
+        Rejected(() => Typed("dispatch.s.si"), "CAPABILITY_DENIED");
+
+        var pin = CompatDispatch.TimedPermits().First();
+        var payload = new LegacyValue(4, Values: [new(1, 20000), new(1, 2), new(1), new(2, Text: "开始播放DEMO")]);
+        var item = new LegacyItem(192, new(7, 1), payload, pin.Site);
+        var approve = CompatDispatch.Policy([pin]);
+        Assert(approve(policy, pin.Site.Route.EventKey, item) &&
+            !approve(policy, pin.Site.Route.EventKey, item with { Site = pin.Site with { Stop = 3152 } }) &&
+            !approve(policy, pin.Site.Route.EventKey, item with { Payload = payload with { Values = [] } }),
+            "native timer site or payload drift");
+        long request = 90;
+        var owner = new KojoSession(12, child, unmounted, new CompatDispatch([]), host, [], () => request);
+        owner.BeginNativeWait(pin, payload, (_, _) => ++request);
+        Assert(WaitCapture.Check(owner, 1, false, false, false, true, out _).Code == "CHECKPOINT_MIXED_STACK" &&
+            !owner.FinishNativeWait(90) && owner.FinishNativeWait(91) && !owner.FinishNativeWait(91), "timer lease");
+        Rejected(() => owner.BeginNativeWait(pin, payload, (_, _) => throw new CoreException("INPUT_STALE")), "INPUT_STALE");
+        Assert(WaitCapture.Check(owner, 1, false, false, false, true, out _).Allowed, "failed timer leaked parent");
+        Console.WriteLine("KojoCore: closed dispatch, suspended continuations and NF restore passed");
+    }
+
+    private static int Main(string[] args)
+    {
+        try
+        {
+            if (args is ["--probe"]) { Probe.Run(); return 0; }
+            if (args is ["--wait-probe"]) { Probe.RunWait(); return 0; }
+            Assert(args.Length == 0, "Unknown arguments");
+            Operators();
+            DepthLimit();
+            Verification();
+            WaitAndFrames();
+            DispatchAndFocus();
+            Console.WriteLine("KojoCoreTests: operators, depth, verification, waits and cold frames passed");
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+}

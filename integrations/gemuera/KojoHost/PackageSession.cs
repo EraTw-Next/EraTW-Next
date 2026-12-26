@@ -1,0 +1,1090 @@
+#nullable enable
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using EraTW.Next.KojoCore;
+using static EraTW.Next.GEmuera.PackageReader;
+
+namespace EraTW.Next.GEmuera;
+
+// Values are data only. The host's static schema, not a field spelling or a
+// D1 ordinal, determines which fully validated items may reach the scheduler.
+public sealed record LegacyValue(byte Tag, long Number = 0, string? Text = null,
+    ImmutableArray<LegacyValue> Values = default, ImmutableArray<string> Fields = default);
+public readonly record struct LegacyRoute(string Domain, uint ActorNo, string Author, string EventClass,
+    string EventKey, string Variant);
+public readonly record struct LegacySite(LegacyRoute Route, uint Binding, int Index, int Count,
+    string Path, string Digest, uint Line, ulong Start, ulong Stop);
+public sealed record LegacyItem(ushort Operation, DataRef Source, LegacyValue Payload, LegacySite Site);
+public sealed record LegacyEntry(Binding Binding, ImmutableArray<LegacyItem> Items);
+
+// D1 CALL 16: the native target and both scalar arguments are host-owned.
+internal static class TitleLoadSite
+{
+    internal const string Name = "title.real_time_save", Manage = "shop.real_time_save";
+    internal const string Save = "shop.save";
+    internal const uint ManageWait = uint.MaxValue - 2;
+    internal static LegacySite SaveShop(uint id) => new(new("system", uint.MaxValue, "", "compat", Save, "USERSHOP:412"),
+        id, 0, 1, "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 412, 12736, 12761);
+    internal static LegacySite Shop(uint id) => new(new("system", uint.MaxValue, "", "compat", Manage, "USERSHOP:415"),
+        id, 0, 1, "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 415, 12793, 12812);
+    internal const uint Wait = uint.MaxValue;
+    internal static readonly LegacySite Pin = new(new("system", uint.MaxValue, "", "compat", Name, "SYSTEM_TITLE:120"),
+        1, 0, 1, "ERB/TITLE.ERB", "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 120, 3728, 3757);
+}
+
+// D1 11. Never infer a destination from package arguments or a label suffix.
+internal static class PhaseSite
+{
+    internal const uint Wait = uint.MaxValue - 1, SnapshotWait = uint.MaxValue - 3;
+    internal static readonly LegacySite Snapshot = new(new("system", uint.MaxValue, "", "scene", "COM444", "COM444:94"),
+        0, 0, 1, "ERB/コマンド関連/COMF/日常系/COMF444 女の子を物色.ERB",
+        "bca8869a19eba5bf48e33b3b2ff1118f32b5169790cdad3efaa981a33365531a", 94, 2513, 2578);
+    internal const string First = "begin.first", Shop = "begin.shop", Train = "begin.train";
+    internal const string After = "begin.aftertrain", End204 = "begin.aftertrain.end204",
+        End527 = "begin.aftertrain.end527", Sleep = "begin.aftertrain.sleep";
+    internal static readonly ImmutableArray<string> AfterSites = [After, End204, End527, Sleep];
+    internal static bool IsAfter(string name) => AfterSites.Contains(name);
+    internal static LegacySite Pin(string name, uint id)
+    {
+        LegacySite Site(string owner, string path, string hash, uint line, ulong start, ulong end) =>
+            new(new("system", uint.MaxValue, "", "compat", name, owner + ":" + line.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                id, 0, 1, path, hash, line, start, end);
+        return name switch
+        {
+            After => Site("COM403", "ERB/コマンド関連/COMF/日常系/COMF403 休憩.ERB", "9079a2e03d6b0b592a0394bec9e4913fe1293996dfb8a8e1d4b9f3741bde917d", 35, 897, 913),
+            Sleep => Site("OYASUMI", "ERB/コマンド関連/COMF/日常系/COMF402 就寝.ERB", "f6142b434978cc08d682679bc62fab63c527d4d4fb9867e3b290993073427bb0", 166, 4364, 4380),
+            End204 => Site("EVENTCOMEND", "ERB/イベント関連/EVENTCOMEND.ERB", "c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006", 204, 8239, 8255),
+            End527 => Site("EVENTCOMEND", "ERB/イベント関連/EVENTCOMEND.ERB", "c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006", 527, 21500, 21516),
+            First => Site("SYSTEM_TITLE", TitleLoadSite.Pin.Path, TitleLoadSite.Pin.Digest, 115, 3663, 3674),
+            Shop => Site("EVENTFIRST", "ERB/SYSTEM.ERB", "406566e961eabf2ec4cb566457b97cf44e52068ee43b59029756a35871183825", 30, 599, 609),
+            Train => Site("USERSHOP", "ERB/SHOP関連/SHOP.ERB", "971dc7b519e98e0888824f5c89a64fda4073dfc3a7ac3aaf5708397ad08c1235", 325, 10130, 10141),
+            _ => throw new PackageException("PACK_CAPABILITY")
+        };
+    }
+}
+
+// The D1 item names the stripped instruction. Core provenance still includes
+// the physical indentation; neither record carries a path or slot argument.
+internal static class RestoreSite
+{
+    internal const string Character = "load-character", Mob = "load-character.mob", Live = "load-live";
+    internal const uint CharacterWait = 0xfffffffb, MobWait = 0xfffffffa, LiveWait = 0xfffffff9;
+    internal const string SavePath = "ERB/魔改内容/qol/隨時操作存檔.ERB";
+    internal const string SaveHash = "8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92";
+    internal const string GeneratorPath = "ERB/コマンド関連/COMF/日常系/MOBGIRL_GENERATOR.ERB";
+    internal const string GeneratorHash = "43a3055d4055c34a505288ed0fe195dc2db5f8bda46471b77f2be1b8cc0988b2";
+    internal const string CsvPath = "ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB";
+    internal const string CsvHash = "32575487432ea3f60f1f62b623d0d28059127c457db00066ee908ecdee64a189";
+    internal const string CommonHash = "2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c";
+    internal static LegacySite Pin(string name, uint id)
+    {
+        LegacySite Site(string variant, string path, string hash, uint line, ulong start, ulong stop) =>
+            new(new("system", uint.MaxValue, "", "compat", name, variant), id, 0, 1, path, hash, line, start, stop);
+        return name switch
+        {
+            Character when id is >= 1 and <= 14 => Site("CA_LOAD_CSV_SLOT:28", CsvPath, CsvHash, 28, 797, 811),
+            Mob when id is >= 1 and <= 15 => Site("COM444:122", PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest, 122, 3240, 3260),
+            Live when id is >= 1 and <= 16 => Site("HANDLE_SAVE_SLOT_ACTION:295", SavePath, SaveHash, 295, 9090, 9117),
+            _ => throw new PackageException("PACK_CAPABILITY")
+        };
+    }
+}
+
+// Kept with the decoder so even a permissive host callback cannot widen the
+// two D1 exceptions. Binding numbers are dense among selected legacy grants.
+internal static class TimedSites
+{
+    internal const string Integer = "timed-int-nofocus", Text = "timed-text-nofocus";
+    internal static IEnumerable<(LegacySite Site, ushort Op)> All()
+    {
+        static LegacySite Pin(uint id, string name, string variant, string path, string hash,
+            uint line, ulong start, ulong end) => new(new("system", uint.MaxValue, "", "compat", name, variant),
+                id, 0, 1, path, hash, line, start, end);
+        const string map = "ERB/魔改内容/qol/qol_MAP.ERB";
+        const string digest = "5db8ea36aedf3ddea51ed99e2e48673987531080a1cdcdead9c7089456040777";
+        for (uint id = 1; id <= 17; ++id)
+            yield return (Pin(id, Integer, "SYSTEM_TITLE:88", "ERB/TITLE.ERB",
+                "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 88, 3114, 3151), 192);
+        for (uint id = 1; id <= 18; ++id)
+        {
+            yield return (Pin(id, Text, "QOL_COM400:54", map, digest, 54, 1614, 1645), 194);
+            yield return (Pin(id, Text, "QOL_COM604:417", map, digest, 417, 11795, 11826), 194);
+        }
+    }
+
+    internal static bool Matches(string name, Signature sig) => sig.Result == 0 && (name switch
+    {
+        Integer => sig.Parameters is [1, 1, 1, 2],
+        Text => sig.Parameters is [1, 2, 1, 2],
+        _ => false
+    });
+
+    internal static bool Valid(string name, LegacyItem item)
+    {
+        if (item.Site.Route.EventKey != name || !All().Contains((item.Site, item.Operation)) ||
+            item.Payload.Values.IsDefault || item.Payload.Number != 0 || item.Payload.Text != null ||
+            item.Payload is not { Tag: 4, Values: [var time, var fallback, var display, var caption] } ||
+            display != new LegacyValue(1, 0)) return false;
+        return item.Operation == 192
+            ? time == new LegacyValue(1, 20000) && fallback == new LegacyValue(1, 2) &&
+                caption == new LegacyValue(2, Text: "开始播放DEMO")
+            : time == new LegacyValue(1, 2000) && fallback == new LegacyValue(2, Text: "UPDATE") &&
+                caption == new LegacyValue(2, Text: "");
+    }
+}
+
+// The W2 verifier takes an immutable graph. Build only a routed entry's static
+// closure at run time, and hold its pages until the last frame has returned.
+public sealed class PackageSession : IDisposable
+{
+    private readonly PackageReader reader;
+    private readonly Dictionary<uint, BlockLease> held = new();
+    private readonly Dictionary<uint, (byte Role, string Name)> symbols = new();
+    private readonly Dictionary<uint, Signature> signatures = new();
+    private readonly List<Binding> bindings = new();
+    private readonly Dictionary<string, uint> eventKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<NodeRef, CoreProgram> dispatched = new();
+    // Metadata only. These symbols are not dispatch entries and cannot start a graph.
+    private readonly HashSet<string> functions = new(StringComparer.OrdinalIgnoreCase);
+    internal bool HasFunction(string name, bool ignoreCase) =>
+        functions.TryGetValue(name, out var original) && (ignoreCase || original == name);
+    private readonly uint dispatchClass;
+    internal static bool IsDispatch(string name) => name.StartsWith("dispatch.", StringComparison.Ordinal);
+    internal bool RequiresDispatch => bindings.Any(b => b.Mode == 5 && IsDispatch(Name(b)));
+    private bool LegacyBinding(Binding b) => b.Mode == 5 && !IsDispatch(Name(b));
+    internal bool DispatchRoute(in PackageKey key) => dispatchClass != 0 && key.EventClass == dispatchClass;
+    private readonly Dictionary<string, string> paths = new(StringComparer.Ordinal);
+    private readonly HashSet<uint> formats = new();
+    private readonly Queue<NodeRef> pending = new();
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private string location = "";
+    private bool disposed;
+    public PackageKey Title { get; private set; }
+    public PackageIdentity Identity => reader.Identity;
+    public long FirstEntryTicks { get; private set; }
+    public PackageIndex Index => reader.Index;
+    internal IReadOnlyList<Binding> Grants => bindings;
+    internal string Name(Binding binding) => Symbol(binding.NameId, 6);
+    internal string VerifiedSignature(Binding binding) => Symbol(binding.SignatureId, 8);
+    internal bool IsCompat(NodeRef target) => reader.Kind(target.Block) == 2;
+
+    // Resolve host-owned names once, without walking route leaves or opening
+    // any legacy body. Actual dispatch must still verify the selected record.
+    internal PackageKey BindSite(LegacyRoute route)
+    {
+        uint Id(byte role, string name)
+        {
+            if (name.Length == 0 && role is 2 or 5) return 0;
+            foreach (var pair in symbols)
+                if (pair.Value.Role == role && pair.Value.Name == name) return pair.Key;
+            throw new PackageException("PACK_CAPABILITY", $"missing service symbol {role}:{name}");
+        }
+        return new(Id(1, route.Domain), route.ActorNo, Id(2, route.Author), Id(3, route.EventClass),
+            Id(4, route.EventKey), Id(5, route.Variant));
+    }
+    internal PackageSession(PackageReader reader)
+    {
+        this.reader = reader;
+        byte previous = 0;
+        byte[] last = [];
+        uint domain = 0, scene = 0, title = 0;
+        foreach (uint id in reader.Catalog)
+        {
+            if (reader.Kind(id) == 7) continue;
+            using var page = reader.Acquire(id);
+            for (uint n = 1; n <= page.Count; ++n)
+            {
+                var r = new Cursor(page.Record(n), this);
+                uint code = r.U();
+                if (reader.Kind(id) == 5)
+                {
+                    byte role = r.B();
+                    var name = r.Take(r.Count());
+                    Check(code == symbols.Count + 1 && role is >= 1 and <= 10 &&
+                        (role > previous || role == previous && name.SequenceCompareTo(last) > 0));
+                    previous = role; last = name.ToArray();
+                    string text = String(name);
+                    symbols.Add(code, (role, text));
+                    if (role == 8) signatures.Add(code, ParseSignature(code, text));
+                    if (role == 9) formats.Add(code);
+                    if (role == 1 && text == "system") domain = code;
+                    if (role == 3 && text == "scene") scene = code;
+                    if (role == 3 && text == "dispatch") dispatchClass = code;
+                    if (role == 4 && text.StartsWith('@'))
+                        Check(text.Length is > 1 and <= 513 && functions.Add(text[1..]), "PACK_SYMBOL");
+                    else if (role == 4) eventKeys.Add(text, code);
+                    if (role == 4 && text == "SYSTEM_TITLE") title = code;
+                }
+                else
+                {
+                    var b = new Binding(code, r.U(), r.U(), r.B(), r.B(), r.H(), r.U(), r.I());
+                    Check(code == bindings.Count + 1 && b.Mode is >= 1 and <= 7 && b.Scope is >= 1 and <= 5 &&
+                        b.Permission <= 7 && b.Limit >= 0 && signatures.ContainsKey(b.SignatureId));
+                    string name = Symbol(b.NameId, 6);
+                    if (name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)
+                        Check(b.Mode == 5 && signatures[b.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
+                    Check((b.Mode != 3 || (reader.Caps & 16) != 0) &&
+                        reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) == true, "PACK_CAPABILITY");
+                    if (b.Mode == 5) Check(b is { Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
+                        (reader.Caps & 2) != 0 && (IsDispatch(name)
+                            ? CoreProgram.DispatchSignature(name, signatures[b.SignatureId])
+                            : reader.ApproveItem != null), "PACK_CAPABILITY");
+                    bindings.Add(b);
+                }
+                r.End();
+            }
+        }
+        Check(domain != 0 && scene != 0 && title != 0, "PACK_ROUTE");
+        Title = new(domain, uint.MaxValue, 0, scene, title, 0);
+    }
+
+    private static string String(ReadOnlySpan<byte> bytes)
+    {
+        Check(!bytes.IsEmpty && !bytes.StartsWith("\uFEFF"u8) && !bytes.Contains((byte)0));
+        return Utf8.GetString(bytes);
+    }
+    private string Symbol(uint id, byte role) => symbols.TryGetValue(id, out var s) && s.Role == role ? s.Name :
+        throw new PackageException("PACK_DECODE", $"symbol={id} role={role}");
+    private static Signature ParseSignature(uint id, string name)
+    {
+        static byte TypeOf(string t) => t switch { "Void" => 0, "I64" => 1, "Text" => 2, "Bool" => 3,
+            _ => throw new PackageException("PACK_DECODE", "signature") };
+        int split = name.IndexOf(")->", StringComparison.Ordinal);
+        Check(split >= 1 && name[0] == '(');
+        var args = split == 1 ? ImmutableArray<byte>.Empty : name[1..split].Split(',').Select(TypeOf).ToImmutableArray();
+        Check(!args.Contains((byte)0));
+        return new(id, args, TypeOf(name[(split + 3)..]));
+    }
+    private (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop) Source(ReadOnlySpan<byte> data)
+    {
+        var r = new Cursor(data, this);
+        string path = Symbol(r.U(), 7);
+        var digest = r.Take(32);
+        string hex = Hex(digest);
+        uint first = r.U(), last = r.U(), occurrence = r.U();
+        ulong start = r.L(), end = r.L();
+        r.End();
+        location = $"source={path}:{first}-{last}";
+        Check(!path.Contains('\\') && !path.Contains(':') && path.Split('/').All(p => p is not ("" or "." or "..")) &&
+            digest.ContainsAnyExcept((byte)0) && (paths.TryAdd(path, hex) || paths[path] == hex) &&
+            first != 0 && first <= last && occurrence != 0 && start < end);
+        return (path, hex, first, last, occurrence, start, end);
+    }
+    internal (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop)
+        ExecutedSource(DataRef reference) => Source(Data(reference, 7));
+
+    // Record provenance while decoding the actual graph, not a package-supplied
+    // list of privileged functions. A shared callee reachable through an authored
+    // edge cannot acquire the authority of its other (system) callers.
+    private readonly HashSet<NodeRef> systemWaits = new();
+    private readonly HashSet<uint> systemEffects = new();
+    private CoreProgram? systemProgram;
+    private PackageKey systemRoot;
+    private bool SystemSource(DataRef reference)
+    {
+        var origin = ExecutedSource(reference);
+        return origin.Occurrence == 1 && origin.Path.StartsWith("ERB/", StringComparison.Ordinal) &&
+            origin.Path.EndsWith(".ERB", StringComparison.OrdinalIgnoreCase) &&
+            !origin.Path.Any(char.IsControl) && origin.Path.Split('/').All(p =>
+                p != "個人口上" && p == p.Trim() && !p.EndsWith('.'));
+    }
+
+    internal bool SystemGraph(CoreProgram program, PackageKey root) =>
+        ReferenceEquals(program, systemProgram) && root == systemRoot;
+    internal bool CanEnterSystem(uint capability) => systemEffects.Contains(capability);
+    internal bool SystemWaitAt(NodeRef cursor) => systemWaits.Contains(cursor);
+    private NodeRef mobGenerator;
+    internal bool MobGeneratorAt(NodeRef target) => mobGenerator != default && mobGenerator == target;
+
+    internal (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop)
+        WaitSource(NodeRef cursor)
+    {
+        if (!held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1) return default;
+        var r = new Cursor(page.Record(cursor.Node), this);
+        if (r.B() != 4 || r.B() > 1 || r.H() != 1) return default;
+        return ExecutedSource(new(r.U(), r.U()));
+    }
+
+    // v1 has no IntButton kind. Only these physical SP_INPUT instructions
+    // may narrow an ordinary integer wait to E's current button generation.
+    internal bool ButtonInputAt(NodeRef cursor, long fallback)
+    {
+        var source = WaitSource(cursor);
+        if (source.Path != "ERB/口上・メッセージ関連/個人口上/059 Koakuma [小悪魔]/魅影之花/M_KOJO_K59_2_事件系.ERB" ||
+            source.Digest != "ef0eeb7ec3386787ea3a40a5361e9715ba23877bf4e59d73eee9684f3504c157" ||
+            source.Occurrence != 1 || source.First != source.Last) return false;
+        return (source.First, source.Start, source.Stop, fallback) is (974, 52814, 52832, 1) or
+            (1158, 67202, 67223, 1) or (1324, 79918, 79939, 0) or (2030, 126914, 126931, 1) or
+            (2595, 170879, 170896, 1) or (3030, 208304, 208323, 1) or (4075, 284802, 284819, 1);
+    }
+
+    private bool RestoreCaller(Call call, uint wait)
+    {
+        if (call.Sources.Length != 1 || call.Destination != 0) return false;
+        var source = ExecutedSource(call.Sources[0]);
+        if (wait == RestoreSite.LiveWait)
+            return source == (RestoreSite.SavePath, RestoreSite.SaveHash, 68u, 68u, 1u, 1794UL, 1860UL) && call.Args.Length == 3;
+        return source == (PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest, 117u, 117u, 1u, 3117UL, 3172UL) &&
+            call.Args is [Read { Args: [Literal { Value: { Kind: 1, Scalar: 0 } }] } actor,
+                Literal { Value: { Kind: 2, Text: "TEMP_MOB" } }] &&
+            Name(bindings[checked((int)actor.Binding - 1)]) is "RANDOM_CHARANUM" or "erh.RANDOM_CHARANUM";
+    }
+
+    private void CheckSystemEdges(Dictionary<NodeRef, Node> nodes, bool dispatchedGraph, NodeRef entry = default)
+    {
+        // The dynamic graph contains exactly the resolved target and its entire
+        // static closure (including expression calls). Never merge its authority
+        // into the caller's, even for an already cached nested dispatch.
+        if (dispatchedGraph)
+        {
+            foreach (var node in nodes.Values)
+            {
+                Check(node.Sources.All(SystemSource), "PACK_CAPABILITY");
+                Check(node is not Interact { WaitId: TitleLoadSite.Wait or TitleLoadSite.ManageWait or
+                    PhaseSite.Wait or PhaseSite.SnapshotWait or RestoreSite.CharacterWait or RestoreSite.MobWait or
+                    RestoreSite.LiveWait }, "PACK_CAPABILITY");
+                if (node is not Effect { Capability: > 0 } effect) continue;
+                var binding = bindings[checked((int)effect.Capability - 1)];
+                string name = Name(binding);
+                Check(!LegacyBinding(binding) && !name.StartsWith("system.", StringComparison.Ordinal) &&
+                    !name.StartsWith("qol.", StringComparison.Ordinal) && !name.StartsWith("host.tr_", StringComparison.Ordinal) &&
+                    name is not ("host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
+            }
+            return;
+        }
+        if (!bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal) ||
+            b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)) return;
+        var unsafeNodes = new HashSet<NodeRef>();
+        var queue = new Queue<NodeRef>();
+        void Visit(NodeRef key)
+        {
+            if (key != default && unsafeNodes.Add(key)) queue.Enqueue(key);
+        }
+        foreach (var (key, node) in nodes)
+            if (!node.Sources.All(SystemSource)) Visit(key);
+        void Drain(uint omitCaller = 0, bool confirm = false, bool rootOnly = false)
+        {
+            while (queue.TryDequeue(out var key))
+            {
+                switch (nodes[key])
+                {
+                    case Say say: Visit(say.Next); break;
+                    case Branch branch:
+                        foreach (var arm in branch.Arms) Visit(arm.Target);
+                        Visit(branch.Otherwise); break;
+                    case Pool pool:
+                        foreach (var group in pool.Groups) Visit(group.Target);
+                        break;
+                    case Interact wait:
+                        foreach (var choice in wait.Options) Visit(choice.Target);
+                        Visit(wait.Accepted); Visit(wait.Retry); Visit(wait.Expired); Visit(wait.Refresh); break;
+                    case Effect e:
+                        if (omitCaller == RestoreSite.MobWait && e.Capability > 0 &&
+                            Name(bindings[checked((int)e.Capability - 1)]) == "system.delete-character" &&
+                            e.Sources.Length == 1 && ExecutedSource(e.Sources[0]) == (PhaseSite.Snapshot.Path,
+                                PhaseSite.Snapshot.Digest, 121u, 121u, 1u, 3210UL, 3236UL) &&
+                            nodes[e.Next] is Interact { WaitId: RestoreSite.MobWait }) break;
+                        Visit(e.Next); break;
+                    case Call call:
+                        if (rootOnly) { Visit(call.Next); break; }
+                        if (confirm || omitCaller is not (RestoreSite.CharacterWait or RestoreSite.LiveWait) ||
+                            !RestoreCaller(call, omitCaller)) Visit(call.Target);
+                        if (call.Sources.Length == 1 && call.Destination == 0)
+                        {
+                            if (omitCaller == PhaseSite.SnapshotWait && ExecutedSource(call.Sources[0]) ==
+                                (PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest, 83u, 83u, 1u, 2045UL, 2226UL)) break;
+                            if (confirm && ExecutedSource(call.Sources[0]) ==
+                                (RestoreSite.SavePath, RestoreSite.SaveHash, 292u, 292u, 1u, 9022UL, 9036UL)) break;
+                        }
+                        Visit(call.Next); break;
+                }
+            }
+        }
+        Drain();
+        // FrameOwner proves the currently executing capability, not a cursor.
+        // Require ALL its possible sites in this exact graph to be clean. This
+        // also handles statements carrying additional declaration provenance.
+        var denied = new HashSet<uint>();
+        foreach (var (key, node) in nodes)
+        {
+            if (node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
+            if (node is not Effect { Capability: > 0 } effect ||
+                !Name(bindings[checked((int)effect.Capability - 1)]).StartsWith("system.", StringComparison.Ordinal)) continue;
+            (unsafeNodes.Contains(key) ? denied : systemEffects).Add(effect.Capability);
+        }
+        systemEffects.ExceptWith(denied);
+        // A parked callee exposes no arguments to the scheduler. Cut just the
+        // audited call edge; any remaining path to it denies that transfer.
+        void RequireEdge(uint id, bool confirm = false)
+        {
+            if (!systemWaits.Any(k => ((Interact)nodes[k]).WaitId == id)) return;
+            unsafeNodes.Clear();
+            Visit(entry);
+            Drain(id, confirm);
+            systemWaits.RemoveWhere(k => ((Interact)nodes[k]).WaitId == id && unsafeNodes.Contains(k));
+        }
+        RequireEdge(PhaseSite.SnapshotWait);
+        RequireEdge(RestoreSite.CharacterWait);
+        RequireEdge(RestoreSite.MobWait);
+        RequireEdge(RestoreSite.LiveWait);
+        RequireEdge(RestoreSite.LiveWait, confirm: true);
+
+        // FrameOwner supplies the entry, not the caller. Only a unique direct
+        // CALL from COM444:73 can reach this target at depth two. No nested
+        // use of MAKE_YUKIZURI may inherit the replacement privilege.
+        if (!systemEffects.Any(id => Name(bindings[(int)id - 1]) == "system.delete-character")) return;
+        unsafeNodes.Clear();
+        Visit(entry);
+        Drain(rootOnly: true);
+        var direct = unsafeNodes.Select(k => nodes[k]).OfType<Call>().ToArray();
+        var generators = direct.Where(c => c.Destination == 0 && c.Args.Length == 3 && c.Sources.Length == 1 &&
+            ExecutedSource(c.Sources[0]) == (PhaseSite.Snapshot.Path, PhaseSite.Snapshot.Digest,
+                73u, 73u, 1u, 1645UL, 1695UL)).ToArray();
+        if (generators is [var generator] && direct.Count(c => c.Target == generator.Target) == 1)
+            mobGenerator = generator.Target;
+    }
+
+    internal LegacyRoute RouteIdentity(PackageKey key) => new(Symbol(key.Domain, 1), key.ActorNo,
+        key.Author == 0 ? "" : Symbol(key.Author, 2), Symbol(key.EventClass, 3), Symbol(key.EventKey, 4),
+        key.Variant == 0 ? "" : Symbol(key.Variant, 5));
+
+    // Resolve only a cursor already returned by the live verified title graph.
+    // The CALL pin excludes indentation; core spans include the physical tabs.
+    internal bool TitleWaitAt(NodeRef cursor, bool call)
+    {
+        if (bindings.Count == 0 || bindings[0].Mode != 5 || Name(bindings[0]) != TitleLoadSite.Name ||
+            !held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1) return false;
+        var r = new Cursor(page.Record(cursor.Node), this);
+        if (r.B() != 4 || r.B() != 0 || r.H() != 1) return false;
+        var origin = Source(Data(new DataRef(r.U(), r.U()), 7));
+        var pin = TitleLoadSite.Pin;
+        if (origin.Path != pin.Path || origin.Digest != pin.Digest || origin.First != origin.Last || origin.Occurrence != 1)
+            return false;
+        return call ? (origin.First, origin.Start, origin.Stop) == (pin.Line, pin.Start - 3, pin.Stop) && r.U() == TitleLoadSite.Wait
+            : (origin.First, origin.Start, origin.Stop) is (88, 3112, 3151) or (90, 3160, 3167);
+    }
+
+    internal IEnumerable<(string Name, int Order, bool Priority, bool Later, PackageKey Key)> SceneEntries()
+    {
+        var entries = new List<(string Name, int Order, bool Priority, bool Later, PackageKey Key)>();
+        if (!bindings.Any(b => b.Mode == 5 && (Name(b) is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train || PhaseSite.IsAfter(Name(b)))))
+            return entries;
+        var seen = new HashSet<NodeRef>();
+        Check(reader.Index.Resolve(Title, out var title), "PACK_ROUTE");
+        reader.Index.Walk((key, target) =>
+        {
+            if (key.EventClass != Title.EventClass || key.Domain != Title.Domain || key == Title ||
+                key.ActorNo != uint.MaxValue || key.Author != 0) return;
+            string name = Symbol(key.EventKey, 4);
+            if (name == "SYSTEM_LOADEND") return;
+            Check(reader.Kind(target.Block) == 1 && seen.Add(target) && title != target, "PACK_ROUTE");
+            int order = 0;
+            bool grouped = name is "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" or "EVENTEND";
+            Check(grouped == (key.Variant != 0), "PACK_ROUTE");
+            bool priority = false, later = false;
+            if (grouped)
+            {
+                string variant = Symbol(key.Variant, 5);
+                priority = variant.StartsWith("P", StringComparison.Ordinal);
+                later = variant.StartsWith("L", StringComparison.Ordinal);
+                Check(!later || name is "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" or "EVENTEND", "PACK_ROUTE");
+                Check(int.TryParse(priority || later ? variant[1..] : variant, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out order) && order > 0, "PACK_ROUTE");
+            }
+            entries.Add((name, order, priority, later, key));
+        });
+        return entries.OrderBy(e => e.Order);
+    }
+
+    internal bool PhaseWaitAt(NodeRef cursor, PackageKey root, LegacySite pin)
+    {
+        if (!held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1 ||
+            root.Domain != Title.Domain || root.ActorNo != uint.MaxValue || root.Author != 0 ||
+            root.EventClass != Title.EventClass) return false;
+        string label = Symbol(root.EventKey, 4);
+        bool allowedRoot = pin.Route.EventKey switch
+        {
+            PhaseSite.End204 or PhaseSite.End527 => label == "EVENTCOMEND" && root.Variant != 0,
+            PhaseSite.Sleep => root.Variant == 0 && label is "COM402" or "COM490" or "USERCOM",
+            RestoreSite.Character or RestoreSite.Mob => root.Variant == 0 && label == "COM444",
+            RestoreSite.Live => root.Variant == 0 && label is "SYSTEM_TITLE" or "USERSHOP",
+            _ => root.Variant == 0 && label == pin.Route.Variant.Split(':')[0]
+        };
+        if (!allowedRoot) return false;
+        var r = new Cursor(page.Record(cursor.Node), this);
+        if (r.B() != 4) return false;
+        byte flags = r.B();
+        if (flags > 1 || r.H() != 1) return false;
+        var source = Source(Data(new DataRef(r.U(), r.U()), 7));
+        if (flags == 1)
+        {
+            if (!reader.Index.Resolve(root, out var entry) || entry != cursor) return false;
+            r.U();
+            r.Take(r.Count());
+        }
+        ulong indent = pin.Route.EventKey switch
+        {
+            PhaseSite.First or RestoreSite.Live => 4UL, RestoreSite.Mob => 2UL,
+            PhaseSite.Train or PhaseSite.After or PhaseSite.End204 or PhaseSite.End527 or
+                TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL,
+            _ => 0UL
+        };
+        uint wait = pin.Route.EventKey switch
+        {
+            RestoreSite.Character => RestoreSite.CharacterWait, RestoreSite.Mob => RestoreSite.MobWait,
+            RestoreSite.Live => RestoreSite.LiveWait,
+            TitleLoadSite.Manage or TitleLoadSite.Save => TitleLoadSite.ManageWait,
+            _ => pin == PhaseSite.Snapshot ? PhaseSite.SnapshotWait : PhaseSite.Wait
+        };
+        return source.Path == pin.Path && source.Digest == pin.Digest && source.First == pin.Line &&
+            source.Last == pin.Line && source.Occurrence == 1 && source.Start + indent == pin.Start &&
+            source.Stop == pin.Stop && r.U() == wait;
+    }
+
+    internal static bool ValidDispatchName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > 512) return false;
+        foreach (char c in name) if (c != '_' && !char.IsLetterOrDigit(c)) return false;
+        string key = name.ToUpperInvariant();
+        return !key.StartsWith("SYSTEM_", StringComparison.Ordinal) && !key.StartsWith("EVENT", StringComparison.Ordinal)
+            && key is not ("REAL_TIME_SAVE" or "DELETE_SAVE" or "DELETESAVE" or "DO_TRAIN" or "DOTRAIN" or "GCREATE" or "SAVE" or "LOAD"
+                or "INIT_RAND" or "INITRAND" or "RANDOMIZE" or "SAVEGLOBAL" or "LOADGLOBAL" or "SWAPCHARA"
+                or "ADDVOIDCHARA" or "COPYCHARA" or "DELALLCHARA" or "ADDSPCHARA" or "ADDCOPYCHARA"
+                or "CHKDATA" or "SAVEGAME" or "LOADGAME" or "DELDATA" or "SAVECHARA" or "LOADCHARA" or "EVAL"
+                or "SORTCHARA" or "DELCHARA" or "ADDCHARA" or "RESETDATA" or "SAVEDATA" or "LOADDATA");
+    }
+
+    private void Route(PackageKey key, NodeRef target)
+    {
+        Symbol(key.Domain, 1);
+        string category = Symbol(key.EventClass, 3), name = Symbol(key.EventKey, 4);
+        if (category == "compat") Check(IsCompat(target), "PACK_CAPABILITY");
+        if (DispatchRoute(key))
+            Check(key.Domain == Title.Domain && key.ActorNo == uint.MaxValue && key.Author == 0 &&
+                key.Variant == 0 && reader.Kind(target.Block) == 1 && (reader.Caps & 2) != 0 &&
+                ValidDispatchName(name), "PACK_CAPABILITY");
+        if (key.Author != 0) Symbol(key.Author, 2);
+        if (key.Variant != 0) Symbol(key.Variant, 5);
+        Check(target.Node != 0 && (reader.Kind(target.Block) == 1 || key != Title && IsCompat(target)), "PACK_ROUTE");
+    }
+    private BlockLease Hold(uint id)
+    {
+        if (held.TryGetValue(id, out var existing)) return existing;
+        var first = reader.Acquire(id);
+        held.Add(id, first);
+        var next = new Queue<uint>();
+        reader.EnqueueDependencies(id, next);
+        while (next.TryDequeue(out var dep))
+        {
+            if (held.ContainsKey(dep)) continue;
+            held.Add(dep, reader.Acquire(dep));
+            reader.EnqueueDependencies(dep, next);
+        }
+        return first;
+    }
+    private ReadOnlySpan<byte> Data(DataRef reference, ushort kind)
+    {
+        Check(reference.Record != 0 && reader.Kind(reference.Block) == kind);
+        return Hold(reference.Block).Record(reference.Record);
+    }
+    internal string VerifyAll()
+    {
+        using var manifest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (uint id in reader.Catalog)
+        {
+            if (reader.Kind(id) != 7) continue;
+            using var page = reader.Acquire(id);
+            for (uint n = 1; n <= page.Count; ++n)
+            {
+                var source = page.Record(n);
+                Source(source); manifest.AppendData(source);
+            }
+        }
+        var roots = new HashSet<NodeRef>();
+        var dynamicRoots = new HashSet<NodeRef>();
+        var services = new Dictionary<NodeRef, PackageKey>();
+        var admitted = new HashSet<uint>();
+        var timed = new HashSet<LegacySite>();
+        reader.Index.Walk((key, target) =>
+        {
+            Route(key, target);
+            if (IsCompat(target)) Check(services.TryAdd(target, key), "PACK_CAPABILITY");
+            else
+            {
+                // Never let a harmless spelling alias a scene, book entry or another dispatch key.
+                if (DispatchRoute(key)) Check(!roots.Contains(target) && dynamicRoots.Add(target), "PACK_CAPABILITY");
+                else Check(!dynamicRoots.Contains(target), "PACK_CAPABILITY");
+                roots.Add(target);
+            }
+        });
+        Check(Index.Resolve(Title, out var entry) && reader.Boot.Contains(entry.Block), "PACK_ROUTE");
+        for (uint id = 1; id <= reader.Blocks; ++id)
+        {
+            ushort kind = reader.Kind(id);
+            if (kind == 2)
+            {
+                using var legacy = reader.Acquire(id);
+                for (uint n = 1; n <= legacy.Count; ++n)
+                {
+                    var target = new NodeRef(id, n);
+                    Check(services.TryGetValue(target, out var route), "PACK_CAPABILITY");
+                    var body = DecodeCompat(route, target, legacy.Record(n));
+                    admitted.Add(body.Binding.Id);
+                    foreach (var item in body.Items)
+                        if (item.Operation is 192 or 194) Check(timed.Add(item.Site), "PACK_CAPABILITY");
+                    services.Remove(target);
+                }
+                continue;
+            }
+            if (kind is not (1 or 3)) continue;
+            using var page = reader.Acquire(id);
+            for (uint n = 1; n <= page.Count; ++n)
+                if (kind == 3) String(page.Record(n)); else pending.Enqueue(new(id, n));
+        }
+        Check(services.Count == 0 && bindings.All(b => !LegacyBinding(b) || admitted.Contains(b.Id)), "PACK_CAPABILITY");
+        foreach (var (site, _) in TimedSites.All())
+            if (site.Binding <= bindings.Count && Name(bindings[(int)site.Binding - 1]) == site.Route.EventKey)
+                Check(timed.Contains(site), "PACK_CAPABILITY");
+        roots.ExceptWith(dynamicRoots);
+        _ = Graph(roots, dynamicRoots);
+        return Hex(manifest.GetHashAndReset());
+    }
+    private LegacyEntry DecodeCompat(PackageKey key, NodeRef target, ReadOnlySpan<byte> bytes)
+    {
+        location = "";
+        try
+        {
+            var cursor = new Cursor(bytes, this);
+            var route = RouteIdentity(key);
+            var result = cursor.Legacy(route);
+            cursor.End();
+            return result;
+        }
+        catch (PackageException error)
+        {
+            throw new PackageException(error.Code,
+                $"event={key} block={target.Block} offset={reader.Offset(target.Block)} record={target.Node} {location}", error);
+        }
+    }
+
+    public LegacyEntry EnterCompat(in PackageKey route)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (!Index.Resolve(route, out var target) || !IsCompat(target))
+            throw new PackageException("PACK_ROUTE", $"event={route}");
+        return ReadCompat(route, target);
+    }
+
+    internal LegacyEntry ReadCompat(in PackageKey route, NodeRef target)
+    {
+        Route(route, target);
+        // Isolate leases from a waiting caller. Materialized scalar/text values
+        // survive eviction; waiting core frames retain their own pages.
+        using var body = new PackageSession(this);
+        return body.DecodeCompat(route, target, body.Hold(target.Block).Record(target.Node));
+    }
+
+    private PackageSession(PackageSession source)
+    {
+        reader = source.reader; Title = source.Title;
+        symbols = source.symbols; bindings = source.bindings;
+        dispatchClass = source.dispatchClass; eventKeys = source.eventKeys; functions = source.functions;
+        signatures = source.signatures; formats = source.formats;
+    }
+
+    private CoreProgram Graph(IEnumerable<NodeRef> roots, HashSet<NodeRef>? dynamicRoots = null, bool title = false)
+    {
+        var nodes = new Dictionary<NodeRef, Node>();
+        while (pending.TryDequeue(out var key))
+        {
+            if (nodes.ContainsKey(key)) continue;
+            location = "";
+            try
+            {
+                Check(reader.Kind(key.Block) == 1);
+                var cursor = new Cursor(Hold(key.Block).Record(key.Node), this);
+                nodes.Add(key, cursor.DecodeNode());
+                cursor.End();
+            }
+            catch (PackageException e)
+            {
+                throw new PackageException(e.Code, $"block={key.Block} offset={reader.Offset(key.Block)} record={key.Node} {location}", e);
+            }
+        }
+        if (title && bindings.Any(b => Name(b) == TitleLoadSite.Name))
+        {
+            var calls = nodes.Where(pair => pair.Value is Interact { WaitId: TitleLoadSite.Wait }).ToArray();
+            Check(calls.Length == 1 && calls[0].Value is Interact { Kind: 1, Timing: 0, Options.IsEmpty: true } &&
+                TitleWaitAt(calls[0].Key, true) && nodes.Any(pair => pair.Value is Interact { Kind: 3 } &&
+                TitleWaitAt(pair.Key, false)), "PACK_CAPABILITY");
+        }
+        foreach (var root in roots)
+        {
+            if (!nodes.TryGetValue(root, out var node) || node.Entry is not { } entry ||
+                !signatures.TryGetValue(entry.SignatureId, out var signature) || !signature.Parameters.IsEmpty)
+                throw new PackageException("PACK_ROUTE", $"block={root.Block} record={root.Node} invalid route entry");
+        }
+        try
+        {
+            var program = new CoreProgram(new(Identity.PackageSha256, Identity.HostAbiAndTablesSha256, 0), nodes, roots,
+                signatures.Values, bindings, (b, sig) => b == bindings[(int)b.Id - 1] && sig == signatures[b.SignatureId],
+                formats, Name, dynamicRoots ?? []);
+            // VerifyAll decodes the union of unrelated roots. Only a live
+            // Enter/ResolveDispatch graph represents a single execution domain.
+            if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
+            else if (dynamicRoots == null) CheckSystemEdges(nodes, false, roots.Single());
+            if (dynamicRoots is { Count: > 0 })
+            {
+                var permitted = bindings.Where(b => b.Mode == 5 && IsDispatch(Name(b)))
+                    .Select(b => signatures[b.SignatureId]).ToArray();
+                foreach (var root in dynamicRoots)
+                    Check(permitted.Any(sig => program.MatchesDispatch(root, sig)), "PACK_CAPABILITY");
+            }
+            return program;
+        }
+        catch (CoreException e)
+        {
+            throw new PackageException(e.Code == "CAPABILITY_DENIED" ? "PACK_CAPABILITY" : "PACK_DECODE",
+                "W2 verifier", e);
+        }
+    }
+
+    public CoreProgram Enter(in PackageKey route, out NodeRef entry)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        long started = Stopwatch.GetTimestamp();
+        if (!Index.Resolve(route, out entry)) throw new PackageException("PACK_ROUTE", $"event={route}");
+        return EnterResolved(route, entry, started);
+    }
+
+    internal CoreProgram EnterResolved(in PackageKey route, NodeRef entry, long start)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (held.Count != 0) throw new InvalidOperationException("Release the active graph before switching routes");
+
+        try
+        {
+            Check(!DispatchRoute(route), "PACK_CAPABILITY");
+            Check(!IsCompat(entry), "PACK_ROUTE");
+            Route(route, entry);
+            if (route == Title)
+            {
+                Check(reader.Boot.Contains(entry.Block), "PACK_ROUTE");
+                foreach (uint id in reader.Boot) Hold(id);
+            }
+            pending.Enqueue(entry);
+            var program = Graph([entry], title: route == Title);
+            if (route.Domain == Title.Domain && route.ActorNo == uint.MaxValue && route.Author == 0 &&
+                route.EventClass == Title.EventClass && (systemEffects.Count != 0 ||
+                bindings.Any(b => b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)))
+            {
+                systemRoot = route;
+                systemProgram = program;
+            }
+            if (FirstEntryTicks == 0) FirstEntryTicks = Stopwatch.GetTimestamp() - start;
+            return program;
+        }
+        catch { ReleaseGraph(); throw; }
+    }
+    // Called only by the host scheduler after its name policy. Reuse the active
+    // session's leases: a dynamic child must never replace the caller's graph.
+    internal (CoreProgram Program, NodeRef Entry)? ResolveDispatch(string name)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (!ValidDispatchName(name)) throw new CoreException("CAPABILITY_DENIED");
+        if (!eventKeys.TryGetValue(name, out uint id))
+        {
+            // An exact known name outside the closed table is not a TRY miss.
+            if (HasFunction(name, false)) throw new CoreException("CAPABILITY_DENIED");
+            return null;
+        }
+        var key = new PackageKey(Title.Domain, uint.MaxValue, 0, dispatchClass, id, 0);
+        if (dispatchClass == 0 || !Index.Resolve(key, out var entry)) throw new CoreException("CAPABILITY_DENIED");
+        if (!dispatched.TryGetValue(entry, out var graph))
+        {
+            Route(key, entry);
+            pending.Enqueue(entry);
+            graph = Graph([], [entry]);
+            dispatched.Add(entry, graph);
+        }
+        return (graph, entry);
+    }
+    internal PackageSession Stage() => new(this);
+
+    internal void InstallGraph(PackageSession staged)
+    {
+        if (reader != staged.reader || staged == this || staged.disposed || staged.held.Count == 0)
+            throw new PackageException("PACK_DIGEST", "wrong restore session");
+        ReleaseGraph();
+        foreach (var page in staged.held) held.Add(page.Key, page.Value);
+        systemProgram = staged.systemProgram;
+        systemRoot = staged.systemRoot;
+        mobGenerator = staged.mobGenerator;
+        systemEffects.UnionWith(staged.systemEffects);
+        systemWaits.UnionWith(staged.systemWaits);
+        staged.held.Clear();
+    }
+
+    public void ReleaseGraph()
+    {
+        foreach (var lease in held.Values) lease.Dispose();
+        held.Clear(); pending.Clear(); paths.Clear(); dispatched.Clear();
+        mobGenerator = default;
+        systemProgram = null; systemEffects.Clear(); systemWaits.Clear();
+    }
+    public void Dispose() { ReleaseGraph(); disposed = true; }
+
+    private ref struct Cursor(ReadOnlySpan<byte> bytes, PackageSession session)
+    {
+        private ReadOnlySpan<byte> rest = bytes;
+        private readonly PackageSession owner = session;
+        internal ReadOnlySpan<byte> Take(int n)
+        {
+            Check((uint)n <= (uint)rest.Length, "PACK_BOUNDS");
+            var part = rest[..n]; rest = rest[n..]; return part;
+        }
+        internal void End() => Check(rest.IsEmpty);
+        internal byte B() => Take(1)[0];
+        internal ushort H() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
+        internal uint U() => BinaryPrimitives.ReadUInt32LittleEndian(Take(4));
+        internal ulong L() => BinaryPrimitives.ReadUInt64LittleEndian(Take(8));
+        internal long I() => BinaryPrimitives.ReadInt64LittleEndian(Take(8));
+        internal int Count(int width = 1)
+        {
+            uint n = U(); Check(n <= rest.Length / width, "PACK_BOUNDS"); return (int)n;
+        }
+        private NodeRef Edge()
+        {
+            var key = new NodeRef(U(), U());
+            Check((key.Block == 0) == (key.Node == 0));
+            if (key != default) owner.pending.Enqueue(key);
+            return key;
+        }
+        private string Text()
+        {
+            var data = new DataRef(U(), U());
+            return data == default ? "" : String(owner.Data(data, 3));
+        }
+        private Expr Expression()
+        {
+            var stack = new Stack<(byte Tag, uint Id, NodeRef Target, int Count, ImmutableArray<Expr>.Builder Args)>();
+            Expr value;
+            while (true)
+            {
+                byte tag = B();
+                if (tag is 4 or 6 or 7 or 8)
+                {
+                    uint id = tag switch { 6 => B(), 8 => 0u, _ => U() };
+                    NodeRef target = tag == 8 ? Edge() : default;
+                    int count = Count();
+                    if (count != 0)
+                    {
+                        // Never reserve an untrusted descendant count at each nesting level.
+                        stack.Push((tag, id, target, count, ImmutableArray.CreateBuilder<Expr>(Math.Min(8, count))));
+                        continue;
+                    }
+                    value = Apply(tag, id, target, []);
+                }
+                else value = tag switch
+                {
+                    0 => new Literal(default(Value)), 1 => new Literal(Value.I64(I())), 2 => new Literal(Value.String(Text())),
+                    3 => new Literal(new Value(3, B(), null)), 5 => new Local(U()),
+                    _ => throw new PackageException("PACK_DECODE", "expression tag")
+                };
+                while (true)
+                {
+                    if (!stack.TryPeek(out var frame)) return value;
+                    frame.Args.Add(value);
+                    if (frame.Args.Count != frame.Count) break;
+                    stack.Pop();
+                    value = Apply(frame.Tag, frame.Id, frame.Target, frame.Args.ToImmutable());
+                }
+            }
+        }
+        private static Expr Apply(byte tag, uint id, NodeRef target, ImmutableArray<Expr> args) => tag switch
+        {
+            4 => new Read(id, args), 6 => new Operator((byte)id, args),
+            7 => new Pure(id, args), 8 => new CoreCall(target, args),
+            _ => throw new PackageException("PACK_DECODE")
+        };
+        private ImmutableArray<Expr> Args()
+        {
+            var result = ImmutableArray.CreateBuilder<Expr>(Count());
+            while (result.Count < result.Capacity) result.Add(Expression());
+            return result.MoveToImmutable();
+        }
+        private Template TemplateValue()
+        {
+            var parts = ImmutableArray.CreateBuilder<Segment>(Count(5));
+            while (parts.Count < parts.Capacity)
+                parts.Add(B() switch { 1 => new TextSegment(Text()), 2 => new Insert(Expression(), U()),
+                    3 => new Style(U()), _ => throw new PackageException("PACK_DECODE", "segment") });
+            return new(parts.MoveToImmutable());
+        }
+        internal LegacyEntry Legacy(LegacyRoute route)
+        {
+            Check(B() == 1 && B() == 0);
+            int origins = H();
+            Check(origins > 0 && origins <= rest.Length / 8);
+            var refs = new DataRef[origins];
+            for (int i = 0; i < origins; ++i) refs[i] = new(U(), U());
+            uint id = U();
+            Check(id > 0 && id <= owner.bindings.Count, "PACK_CAPABILITY");
+            var binding = owner.bindings[(int)id - 1];
+            Check(owner.LegacyBinding(binding), "PACK_CAPABILITY");
+            int count = Count(11);
+            Check(count == origins, "PACK_CAPABILITY");
+            var items = ImmutableArray.CreateBuilder<LegacyItem>(count);
+            while (items.Count < count)
+            {
+                ushort op = H();
+                // 192 and 194 require the additional exact site and payload check below.
+                Check(op is 2 or 3 or 6 or 8 or 9 or 11 or 12 or >= 16 and <= 21 or >= 23 and <= 30 or
+                    >= 33 and <= 36 or >= 44 and <= 49 or >= 55 and <= 59 or 63 or >= 65 and <= 69 or 71 or
+                    >= 85 and <= 94 or >= 97 and <= 99 or >= 102 and <= 105 or >= 107 and <= 115 or 118 or 119 or
+                    121 or 122 or 125 or 126 or 130 or >= 138 and <= 144 or 146 or >= 148 and <= 151 or 153 or 154 or
+                    >= 157 and <= 164 or 167 or 169 or >= 172 and <= 179 or >= 182 and <= 186 or 188 or 190 or 192 or 194 or
+                    >= 196 and <= 206 or 209 or 210, "PACK_CAPABILITY");
+                var source = new DataRef(U(), U());
+                Check(source == refs[items.Count], "PACK_CAPABILITY");
+                var site = owner.Source(owner.Data(source, 7));
+                Check(site.First == site.Last && site.Occurrence == 1, "PACK_CAPABILITY");
+                var item = new LegacyItem(op, source, Payload(), new(route, id, items.Count, count,
+                    site.Path, site.Digest, site.First, site.Start, site.Stop));
+                string name = owner.Name(binding);
+                if (op == 11 || PhaseSite.IsAfter(name) || name is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train)
+                    Check(op == 11 && item.Site == PhaseSite.Pin(name, id) && item.Payload.Tag == 0 &&
+                        owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
+                if (op == 16 || name is TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save)
+                    Check(op == 16 && item.Site == (name switch { TitleLoadSite.Name => TitleLoadSite.Pin,
+                        TitleLoadSite.Save => TitleLoadSite.SaveShop(id), TitleLoadSite.Manage => TitleLoadSite.Shop(id),
+                        _ => throw new PackageException("PACK_CAPABILITY", "invalid save site") }) && item.Payload.Tag == 0 &&
+                        owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
+                if (op is 108 or 110 || name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)
+                    Check(op == (name == RestoreSite.Live ? 110 : 108) && item.Site == RestoreSite.Pin(name, id) &&
+                        item.Payload == new LegacyValue(0) &&
+                        owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
+                if (op is 192 or 194 || name is TimedSites.Integer or TimedSites.Text)
+                    Check(TimedSites.Matches(name, owner.signatures[binding.SignatureId]) &&
+                        TimedSites.Valid(name, item), "PACK_CAPABILITY");
+                if (owner.reader.ApproveItem?.Invoke(binding, name, item) != true)
+                    throw new PackageException("PACK_CAPABILITY", $"binding={id} op={op}");
+                items.Add(item);
+            }
+            return new(binding, items.MoveToImmutable());
+        }
+
+        private LegacyValue Payload()
+        {
+            // Decode nested lists and typed records without recursive host calls.
+            var stack = new Stack<(ushort Type, int Count, uint Last, List<string> Names, List<LegacyValue> Values)>();
+            while (true)
+            {
+                if (stack.TryPeek(out var parent) && parent.Type != 0)
+                {
+                    uint field = U();
+                    Check(field > parent.Last);
+                    parent.Names.Add(owner.Symbol(field, 10));
+                    stack.Pop(); parent.Last = field; stack.Push(parent);
+                }
+                byte tag = B();
+                LegacyValue value;
+                switch (tag)
+                {
+                    case 0: value = new(tag); break;
+                    case 1: value = new(tag, I()); break;
+                    case 2: value = new(tag, Text: Text()); break;
+                    case 3: byte flag = B(); Check(flag <= 1); value = new(tag, flag); break;
+                    case 4: case 5:
+                        ushort type = tag == 5 ? H() : (ushort)0;
+                        Check(tag == 4 || type is 1 or 2 or 3 or 6 or 10 or 11 or 14 or 17 or 18 or 19 or 27 or
+                            >= 32 and <= 37 or 40 or 41 or 43 or 47, "PACK_CAPABILITY");
+                        int count = Count(tag == 5 ? 5 : 1);
+                        if (count > 0) { stack.Push((type, count, 0, [], [])); continue; }
+                        value = new(tag, type, Values: [], Fields: []); break;
+                    case 6:
+                        uint target = U();
+                        Check(target > 0 && target <= owner.bindings.Count &&
+                            owner.LegacyBinding(owner.bindings[(int)target - 1]), "PACK_CAPABILITY");
+                        value = new(tag, target); break;
+                    default: throw new PackageException("PACK_DECODE", "LegacyValue tag");
+                }
+                while (true)
+                {
+                    if (!stack.TryPeek(out var frame)) return value;
+                    frame.Values.Add(value);
+                    if (frame.Values.Count != frame.Count) break;
+                    stack.Pop();
+                    value = new((byte)(frame.Type == 0 ? 4 : 5), frame.Type,
+                        Values: [.. frame.Values], Fields: [.. frame.Names]);
+                }
+            }
+        }
+
+        internal Node DecodeNode()
+        {
+            byte tag = B(), flags = B();
+            int count = H();
+            Check(tag is >= 1 and <= 7 && flags is 0 or 1 or 3 && count != 0 && count <= rest.Length / 8);
+            var origins = ImmutableArray.CreateBuilder<DataRef>(count);
+            while (origins.Count < count)
+            {
+                var source = new DataRef(U(), U());
+                owner.Source(owner.Data(source, 7)); origins.Add(source);
+            }
+            Entry? entry = flags == 0 ? null : new(flags, U(), [.. Take(Count())]);
+            Node node;
+            switch (tag)
+            {
+                case 1: node = new Say(TemplateValue(), U(), B(), Edge()); break;
+                case 2:
+                    var arms = ImmutableArray.CreateBuilder<Arm>(Count(9));
+                    while (arms.Count < arms.Capacity) arms.Add(new(Expression(), Edge()));
+                    node = new Branch(arms.MoveToImmutable(), Edge()); break;
+                case 3:
+                    uint site = U();
+                    var groups = ImmutableArray.CreateBuilder<Group>(Count(12));
+                    while (groups.Count < groups.Capacity) groups.Add(new(U(), Edge()));
+                    node = new Pool(site, groups.MoveToImmutable()); break;
+                case 4:
+                    uint wait = U(); byte kind = B(), timing = B();
+                    Check(timing == 0 || (owner.reader.Caps & 8) != 0, "PACK_CAPABILITY");
+                    var prompt = TemplateValue(); var deadline = Expression(); var fallback = Expression();
+                    var options = ImmutableArray.CreateBuilder<Option>(Count(17));
+                    while (options.Count < options.Capacity) options.Add(new(U(), Expression(), TemplateValue(), Edge()));
+                    node = new Interact(wait, kind, timing, prompt, deadline, fallback, options.MoveToImmutable(), Edge(), Edge(), Edge(), Edge());
+                    if (wait is RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait)
+                    {
+                        string wire = wait == RestoreSite.LiveWait ? RestoreSite.Live :
+                            wait == RestoreSite.MobWait ? RestoreSite.Mob : RestoreSite.Character;
+                        var mounted = owner;
+                        var pin = RestoreSite.Pin(wire, 1);
+                        var origin = mounted.ExecutedSource(origins[0]);
+                        ulong indent = wire == RestoreSite.Live ? 4UL : wire == RestoreSite.Mob ? 2UL : 0UL;
+                        Check(flags == 0 && count == 1 && kind == 1 && timing == 0 && prompt.Segments.IsEmpty &&
+                            deadline is Literal { Value.Kind: 0 } && fallback is Literal { Value.Kind: 0 } &&
+                            node is Interact { Options.IsEmpty: true, Retry: { Block: 0, Node: 0 } } &&
+                            origin == (pin.Path, pin.Digest, pin.Line, pin.Line, 1u, pin.Start - indent, pin.Stop) &&
+                            mounted.bindings.Any(b => b.Mode == 5 && mounted.Name(b) == wire), "PACK_CAPABILITY");
+                    }
+                    break;
+                case 5:
+                    uint capability = U();
+                    if (capability != 0 && capability <= owner.bindings.Count)
+                        Check(owner.Name(owner.bindings[(int)capability - 1]) is not
+                            (RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live), "PACK_CAPABILITY");
+                    node = new Effect(capability, Args(), U(), Edge()); break;
+                case 6: node = new Return(B(), Expression(), B()); break;
+                case 7: node = new Call(Edge(), Args(), U(), Edge()); break;
+                default: throw new PackageException("PACK_DECODE");
+            }
+            return node with { Entry = entry, Sources = origins.MoveToImmutable() };
+        }
+    }
+}

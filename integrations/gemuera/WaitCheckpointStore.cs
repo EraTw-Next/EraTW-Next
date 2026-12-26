@@ -14,16 +14,18 @@ internal sealed class WaitCheckpointStore(string folder)
 {
     private CheckpointNode? _lastAutomatic;
 
-    internal bool SaveAutomatic(CheckpointNode node, Func<byte[]> capture)
+    internal bool SaveAutomatic(CheckpointNode node, Func<byte[]> capture, Func<Action, bool>? commit = null)
     {
-        if (_lastAutomatic == node) return false;
-        Write(PathFor(null), node, capture(), keepPrevious: false);
+        if (_lastAutomatic == node || !Write(PathFor(null), node, capture(), false, commit)) return false;
         _lastAutomatic = node;
         return true;
     }
 
     internal void SaveManual(int slot, CheckpointNode node, byte[] payload) =>
-        Write(PathFor(slot), node, payload, keepPrevious: true);
+        Write(PathFor(slot), node, payload, true, null);
+
+    internal bool SaveManual(int slot, CheckpointNode node, byte[] payload, Func<Action, bool> commit) =>
+        Write(PathFor(slot), node, payload, true, commit);
 
     internal WaitCheckpoint Read(int? slot, string contentRevision) =>
         ReadVersion(PathFor(slot), contentRevision);
@@ -58,7 +60,8 @@ internal sealed class WaitCheckpointStore(string folder)
             "manual-" + slot.Value.ToString(CultureInfo.InvariantCulture) + ".checkpoint");
     }
 
-    private static void Write(string target, CheckpointNode node, byte[] payload, bool keepPrevious)
+    private static bool Write(string target, CheckpointNode node, byte[] payload, bool keepPrevious,
+        Func<Action, bool>? commit)
     {
         if (node.Branch == Guid.Empty || node.Ordinal < 0 || string.IsNullOrWhiteSpace(node.ContentRevision) ||
             string.IsNullOrWhiteSpace(node.Continuation) || payload.Length == 0)
@@ -72,10 +75,18 @@ internal sealed class WaitCheckpointStore(string folder)
                 JsonSerializer.Serialize(stream, new WaitCheckpoint(1, node, payload));
                 stream.Flush(flushToDisk: true);
             }
-            if (keepPrevious && File.Exists(target))
-                File.Replace(temporary, target, target + ".previous");
-            else
-                File.Move(temporary, target, overwrite: !keepPrevious);
+            void Install()
+            {
+                if (keepPrevious && File.Exists(target))
+                    File.Replace(temporary, target, target + ".previous");
+                else
+                    File.Move(temporary, target, overwrite: !keepPrevious);
+            }
+            // Recheck under the mailbox/owner lock after the slow flush. A stale
+            // epoch must not rotate the backup or consume automatic deduplication.
+            if (commit is not null) return commit(Install);
+            Install();
+            return true;
         }
         finally { File.Delete(temporary); }
     }

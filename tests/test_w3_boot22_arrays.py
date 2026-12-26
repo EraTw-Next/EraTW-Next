@@ -1,0 +1,141 @@
+from dataclasses import replace
+from itertools import count
+
+import pytest
+
+from tools.n01.binary_pack import _ERH, read_requirements
+from tools.n01.compiler import Op, Private, PrivateText, Span, Unit
+from tools.n01.kojo_core import _AxisTest, lower_unit
+from tools.n01.symbols import BUILTINS, Symbols
+from tools.n01.terms import (Builtin, Choice, CopyArray, Expr, Fill, Index, Literal, Method,
+                             SharedTextSlot, Slot, SplitText, Store, TextStore, _resolve_slot, is_text)
+from tools.n01.w3_boot22_arrays import const_operand, emit, spell_axis, syntax
+
+AT = Span(1, 0, 1)
+
+
+def syms(*fields, **kwargs):
+    return Symbols(native=True, game=True, engine_ordered=True, compati_rand=False, system_no_target=False,
+                   macro_names=set(), builtins=BUILTINS,
+                   shared={n: replace(_ERH['erh.' + n], source=2) for n in fields}, **kwargs)
+
+
+def compile_ops(ops):
+    u = Unit('sample', AT, (*ops, Op('return', 0, AT)), (), author=False)
+    caps = read_requirements([(1, u)])
+    return lower_unit(u, bindings=caps), {b.name for b in caps}
+
+
+def lower_op(op, symbols, vecs=None, hosted=None):
+    vecs = vecs or {}
+    ops, ids = [], count(20)
+    def fresh(bank='LOCAL'):
+        return Slot(bank, (next(ids),))
+    def put(cell, v):
+        ops.append(Op('string-store', TextStore(cell, v), AT) if is_text(cell) else Op('store', Store(cell, v), AT))
+    def save(v):
+        temp = fresh('LOCALS' if is_text(v) else 'LOCAL')
+        put(temp, v)
+        return temp
+    ok = emit(op, sym=symbols, defaults={'RESULTS': 200, 'TARGET': 300}, declarations=vecs, hosted=hosted or {},
+              vector=vecs.__getitem__, checked_erh=lambda w: symbols.shared_decl(w[4:]) == replace(_ERH[w], source=2),
+              rewrite=lambda v: v, save=save, fresh=fresh, put=put, ops=ops)
+    return ok, ops
+
+
+def test_spell_csv_dimensions_keep_row_and_column_names_distinct():
+    # CSV/M_SPELL@1.csv:3 and @2.csv:1–3; SPELL_LEVEL_RESET:134 / SPELL_USE:12.
+    sym = syms('M_SPELL')
+    for stem, rows in [('M_SPELL@1', '1,恢复符咒,;50,lv1\n2,追踪符咒'), ('M_SPELL@2', '0,符咒数量\n1,符咒等级\n2,符咒配方')]:
+        assert spell_axis(sym, 'CSV/' + stem + '.csv', stem, rows.encode())
+    assert _resolve_slot('M_SPELL', ['恢复符咒', '符咒等级'], sym, False) == Slot('M_SPELL', (1, 1))
+    assert _resolve_slot('M_SPELL', ['2', '符咒数量'], sym, False) == Slot('M_SPELL', (2, 0))
+    assert ('M_SPELL@1', '符咒等级') not in sym.names
+    drift = syms('M_SPELL')
+    drift.shared['M_SPELL'] = replace(drift.shared['M_SPELL'], second=4)
+    assert not spell_axis(drift, 'CSV/M_SPELL@2.csv', 'M_SPELL@2', b'0,x')
+
+
+def test_const_arrays_read_once_and_find_the_first_matching_element():
+    samples = (('STAIN_NAME', PrivateText, ('爱液','阴茎','精液','肛门','母乳','黏液','破瓜之血','巧克力')),
+               ('AREAS', Private, (100, 101, 200, 100)), ('SORT_CSV_NO', Private, tuple(range(128, 0, -1))))
+    ds = {k: (d(k, len(items), False, AT, items, True), (len(items),), d is PrivateText) for k,d,items in samples}
+    src = Slot('LOCAL', (1,))
+    def lower(v): return const_operand(v, ds, lambda x: x, lambda: Slot('LOCAL', (7,)))
+    def find(head, needle): return lower(Builtin('FINDELEMENT', (head, needle)))
+    head = SharedTextSlot('STAIN_NAME', (0,))
+    assert find(head, Literal('巧克力')) == 7 and find(head, Literal('乳')) == 4
+    assert find(head, Literal('.*')) is None
+    numeric = Slot('AREAS', (0,))
+    assert find(numeric, 100) == 0 and find(numeric, -5) == -1
+    w = find(numeric, Method('CA_WORK_AREA', (src,)))
+    calls = []
+    def value(x, n):
+        if type(x) is int: return x
+        if type(x) is Choice: return value(x.yes if value(x.test,n) else x.no, n)
+        if type(x) is _AxisTest: calls.append(x.source); return value(x.test,n)
+        if type(x) is Expr:
+            a,b = x.args
+            return n == b if x.op == '==' else n < b
+        raise AssertionError(x)
+    assert [value(w, n) for n in (100, 200, 700)] == [0,2,-1]
+    assert calls == [Method('CA_WORK_AREA', (src,))] * 3
+    v = lower(Slot('SORT_CSV_NO', (Index(src),)))
+    program, caps = compile_ops([Op('store', Store(Slot('LOCAL',(0,)), v), AT)])
+    assert len(program.nodes) and {'TOINT', 'SPLIT_ITEM'} <= caps and v.args[0].args[3] == 128
+
+
+def test_matrix_varset_and_shift_obey_shape_and_original_boundary():
+    sym = syms('COLUMN_NAME', '自设套装', private={'自设套装栏位选择':1, 'CNT':1, 'ARG_FILTER_TARGET':None},
+               private_text={'ARG_FILTER_TARGET':'ARG_FILTER_TARGET'}, private_parameters=('ARG_FILTER_TARGET',))
+    assert syntax('VARSET', 'COLUMN_NAME:0:0', sym, AT).value == Fill('COLUMN_NAME', Literal(''))
+    assert syntax('VARSET', '自设套装:自设套装栏位选择:0', sym, AT).value == Fill('自设套装', 0)
+    assert syntax('VARSET', 'COLUMN_NAME:(RAND:9):0', sym, AT) is None
+    sh = syntax('ARRAYSHIFT', 'ARG_FILTER_TARGET, -1, "", CNT', sym, AT)
+    assert sh and is_text(sh.value[0]) and sh.value[3] == Slot('CNT', (0,))
+    sh = sh._replace(value=(*sh.value[:3], Slot('LOCAL',(0,))))
+    ok, ops = lower_op(sh, sym, {'ARG_FILTER_TARGET':()}, {'ARG_FILTER_TARGET':('frame.d.s',3,(10,))})
+    assert ok and ops[0].kind == 'frame.d.s.remove' and ops[0].value[:2] == (3,10)
+    axis = ops[0].value[2].args[0]
+    assert axis.name == 'SPLIT_ITEM' and axis.args[0].text == '0/1/2/3/4/5/6/7/8/9'
+    _, caps = compile_ops(ops)
+    assert 'frame.d.s.remove' in caps and 'SPLIT_ITEM' in caps
+    assert not lower_op(sh, sym, {'ARG_FILTER_TARGET':()}, {'ARG_FILTER_TARGET':('frame.d.s',3,(1001,))})[0]
+    shared = syms('SORT_TARGET','FILTER_TARGET','COLUMN_NAME', private={'ARG_COLG':1,'L_RS':1}, private_text={'L_RS':'L_RS'})
+    live = syntax('ARRAYSHIFT','FILTER_TARGET,-1,"",FINDELEMENT(SORT_TARGET,COLUMN_NAME:ARG_COLG:TOINT(L_RS))',shared,AT)
+    query = const_operand(live.value[3], {}, lambda x: x, None, lambda w: w[4:] in shared.shared)
+    assert query.name == 'bulk.FINDELEMENT0.SORT_TARGET' and query.args[0] == live.value[3].args[1]
+    assert const_operand(live.value[3], {}, lambda x: x, None, lambda w: False) is None
+
+
+def test_copy_preserves_destination_tail_and_swap_pins_both_addresses():
+    sym = syms('ADD_SEX_MODULE_CHARA','局_庄家道具')
+    dst = tuple(Slot('LOCAL',(n,)) for n in range(8))
+    ok, emitted = lower_op(Op('copy-array', CopyArray('ADD_SEX_MODULE_CHARA','CHARAS'),AT),sym,{'CHARAS':dst})
+    assert ok
+    assert [(o.value.dest, o.value.value) for o in emitted] == [(dst[i], Slot('erh.ADD_SEX_MODULE_CHARA',(i,))) for i in range(5)]
+    ok, _ = lower_op(Op('copy-array', CopyArray('CHARAS','局_庄家道具'),AT), sym, {'CHARAS':dst})
+    assert not ok
+    bank, idx = '局_庄家道具', Slot('LOCAL',(0,))
+    ok, ops = lower_op(Op('swap-int', (Slot(bank,(Index(idx),)), Slot(bank,(Index(Expr('+',(idx,1))),))),AT),sym)
+    assert ok and len(ops) == 6
+    l,r,old_l,old_r,w_l,w_r = [o.value for o in ops]
+    assert l.value == idx and r.value == Expr('+',(idx,1))
+    assert w_l == Store(old_l.value,old_r.dest) and w_r == Store(old_r.value,old_l.dest)
+    assert {'erh.局_庄家道具','write.erh.局_庄家道具'} <= compile_ops(ops)[1]
+
+
+def test_split_results_keeps_full_count_and_writes_only_bounded_prefix():
+    # COOKING_UI.ERB:383, DISHDATA.ERB:1791. Empty interior fields are not dropped.
+    sym = syms()
+    op = Op('split-text', SplitText(Literal('咸＊＊甜'), Literal('＊'), 'RESULTS', None), AT)
+    ok, ops = lower_op(op, sym)
+    assert ok
+    snap, preflight, store, loop, item, end = ops
+    assert preflight.value[:3] == (snap.value.dest, Literal('＊'), 200)
+    assert store.value == Store(Slot('RESULT',(0,)), preflight.value[3])
+    count_cell = preflight.value[3]
+    assert loop.value.limit == Choice(Expr('<',(count_cell,200)), count_cell,200)
+    assert item.value.dest == Slot('RESULTS',(Index(loop.value.counter),)) and end.kind == 'next'
+    assert {'host.split_count','SPLIT_ITEM','write.RESULT','write.RESULTS'} <= compile_ops(ops)[1]
+    assert not lower_op(op._replace(value=op.value._replace(dest='SAVESTR')), sym)[0]

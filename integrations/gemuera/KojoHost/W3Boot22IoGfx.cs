@@ -1,0 +1,178 @@
+using System;
+using System.Text;
+using System.Text.RegularExpressions;
+using EraTW.Next.KojoCore;
+using MinorShift.Emuera.GameData;
+using MinorShift.Emuera.GameData.Expression;
+using MinorShift.Emuera.GameData.Function;
+using MinorShift.Emuera.GameData.Variable;
+using MinorShift.Emuera.GameView;
+using MinorShift.Emuera.Sub;
+using Host = EraTW.Next.GEmuera;
+namespace MinorShift.Emuera.GameProc;
+internal sealed partial class ErbLoader
+{
+    private const string ListWire = "qol.w52.boot22_list.";
+    private const string ListView = "ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERB";
+    private const string ListSave = "ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT_FUNC.ERB";
+    private const string ViewDigest = "34BD0AA95F255AB9694892A8E9003D55F55A89E55F594B242831319A4292915A";
+    private const string SaveDigest = "9EF4A9C1E4E822954CB9FDAFBF8B952ED76DCFBBEDD0F76E75687272F9363F5D";
+    private static bool Boot22Allows(Binding b, string n, Signature s) {
+        if (b.Owner != 0 || b.Limit != 0 || b.Scope != 1 || b.Permission != 4 || s.Role != 8 || s.Id != b.SignatureId) return false;
+        if (n == "GETANIMETIMER") return b.Mode == 1 && s.Result == 1 && s.Parameters.IsEmpty;
+        if (n == "host.boot22.continue_error") return b.Mode == 4 && s.Result == 0 && s.Parameters.IsEmpty;
+        if (n.StartsWith(ListWire, StringComparison.Ordinal)) return b.Mode == 4 && s.Result == 1 && (n switch {
+            ListWire + "get" or ListWire + "getattr" => s.Parameters is [2],
+            ListWire + "add" or ListWire + "column" => s.Parameters is [2, 2],
+            ListWire + "attr" => s.Parameters is [2, 2, 2],
+            ListWire + "cell" => s.Parameters is [2, 1, 1, 1, 1, 2, 2],
+            _ => false });
+        return b.Mode == 6 && (Boot22Pattern(n) != null ? s.Result == 1 && s.Parameters is [2] :
+            n is ("host.boot22.left" or "host.boot22.center" or "host.boot22.right" or "host.boot22.resetbg" or "host.boot22.clearbox") && s.Result == 0 && s.Parameters.IsEmpty);
+    }
+    private static string Boot22Pattern(string n) => n switch {
+        "qol.w52.boot22_sprite.child" => @"\Amob_appearance_-?[0-9]{1,19}_-?[0-9]{1,19}\z",
+        "qol.w52.boot22_sprite.mob" => @"\A(立絵|顔絵)_(服|裸)_(通常|笑顔|憤怒)_-?[0-9]{1,19}\z",
+        "qol.w52.boot22_sprite.shop" => @"\A(顔絵|立絵)_(服|裸)_(通常|笑顔|憤怒)_MOB_-?[0-9]{1,19}\z",
+        "qol.w52.boot22_sprite.cache" => @"\ADAIRICN_((立絵|顔絵)_(服|裸)_[0-5]|(底|前)_(服|裸)|脸_[0-5])\z",
+        _ => null
+    };
+    private static IAtomicHost Boot22Endpoint(string n) => n == "GETANIMETIMER" ? new Boot22Read() :
+        n.StartsWith(ListWire, StringComparison.Ordinal) ||
+        n.StartsWith("host.boot22.", StringComparison.Ordinal) || Boot22Pattern(n) != null ? new Boot22Ui(n) : null;
+    private sealed class Boot22Read : IAtomicHost {
+        public ServiceResult Invoke(uint c, ReadOnlySpan<Value> a, ulong call) => a.IsEmpty ?
+            new(0, Value.I64(GlobalStatic.Console.AnimeTimer), "OK") : new(1, default, "CAPABILITY_DENIED");
+    }
+    // The pinned helper at TEMP_CHARA_LIST_BY_DT_FUNC:305 only reads these
+    // seven character arrays. Keep its lookup *inside* E's DT_CELL_SET try.
+    private sealed class ListValue(VariableTerm actor, string name, FunctionMethodTerm element) : IOperandTerm(EraType.Integer)
+    {
+        public override long GetIntValue(ExpressionMediator exm)
+        {
+            long index = actor.GetIntValue(exm), field = element.GetIntValue(exm);
+            if (name is not ("ABL" or "TALENT" or "CFLAG" or "BASE" or "MAXBASE" or "MARK" or "TCVAR"))
+                throw new CodeEE("ARG_VARNAME未定义为变量名 ARG_VARNAME=" + name);
+            var bank = GlobalStatic.VariableData.GetSystemVariableToken(name);
+            if (!BinaryCell(bank, name, false, 2)) throw new CodeEE("invalid character array");
+            return new VariableTerm(bank, [new SingleTerm(index), new SingleTerm(field)]).GetIntValue(exm);
+        }
+        public override string GetStrValue(ExpressionMediator exm) => new SingleTerm(GetIntValue(exm)).Str;
+        public override double GetFloatValue(ExpressionMediator exm) => new SingleTerm(GetIntValue(exm)).GetFloatValue(exm);
+    }
+
+    private static ServiceResult ListEffect(string wire, ReadOnlySpan<Value> args)
+    {
+        ServiceResult denied = new(1, default, "CAPABILITY_DENIED");
+        if (!Host.NextBridge.IsOwnerThread) return denied;
+        var med = GlobalStatic.EMediator;
+        var methods = FunctionMethodCreator.GetMethodList(Program.Compatibility);
+        var ids = GlobalStatic.IdentifierDictionary;
+        string operation;
+        IOperandTerm[] terms;
+        if (wire == ListWire + "cell") {
+            if (args is not [{Kind: 2, Text: "DATATABLE_FOR_CHARALIST"}, {Kind: 1}, {Kind: 1}, {Kind: 1}, {Kind: 1},
+                             {Kind: 2, Text: not null}, {Kind: 2, Text: not null}] || !Config.DisableBeforeErrorThrow ||
+                !BinaryGlobals.TryGetValue("COLUMN_NAME", out var col) || col != ids.GetVariableToken("COLUMN_NAME", null, false) ||
+                !col.IsString || col.Dimension != 2 || col.GetLength(0) != 10 || col.GetLength(1) != 12 ||
+                !BinaryGlobals.TryGetValue("CHRLIST", out var actors) || actors != ids.GetVariableToken("CHRLIST", null, false) ||
+                !BinaryCell(actors, "CHRLIST", false, 1) || actors.GetLength(0) != 310 ||
+                !methods.TryGetValue("TOINT", out var convert) || convert.ReturnType != EraType.Integer) return denied;
+            var column = new VariableTerm(col, [new SingleTerm(args[2].Scalar), new SingleTerm(args[3].Scalar)]);
+            var actor = new VariableTerm(actors, [new SingleTerm(args[4].Scalar)]);
+            var element = new FunctionMethodTerm(convert, [new SingleTerm(args[6].Text)]);
+            operation = "DT_CELL_SET";
+            terms = [new SingleTerm(args[0].Text), new SingleTerm(args[1].Scalar), column,
+                     new ListValue(actor, args[5].Text, element), new SingleTerm(1L)];
+        } else {
+            if (!BinaryGlobals.TryGetValue("LIST_BY_DT_XML", out var token) ||
+                token != ids.GetVariableToken("LIST_BY_DT_XML", null, false) ||
+                !BinaryCell(token, "LIST_BY_DT_XML", true, 1) || !token.IsSavedata || token.GetLength(0) != 1) return denied;
+            var doc = new VariableTerm(token, [new SingleTerm(0L)]);
+            if (args.IsEmpty || (doc.GetStrValue(med) ?? "").Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase)) return denied;
+            foreach (var a in args)
+                if (a.Kind != 2 || a.Text == null || a.Text.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase)) return denied;
+            string path = args[0].Text;
+            var xpath = new SingleTerm(path);
+            var zero = new SingleTerm(0L);
+            var one = new SingleTerm(1L);
+            const string group = "/ROOT/XML_COLUMN_GROUP[last()]";
+            switch (wire) {
+                case ListWire + "get" or ListWire + "getattr" when args.Length == 1 && path.StartsWith("/ROOT/", StringComparison.Ordinal):
+                    operation = "XML_GET";
+                    // Integer flag one selects E's own RESULTS prefix, including its empty-set behavior.
+                    terms = wire == ListWire + "get" ? [doc, xpath, one] : [doc, xpath, one, one];
+                    break;
+                case ListWire + "add" when args.Length == 2 && path == "/ROOT":
+                    operation = "XML_ADDNODE";
+                    terms = [doc, xpath, new SingleTerm(args[1].Text)];
+                    break;
+                case ListWire + "column" when args.Length == 2 && path == group:
+                    operation = "XML_ADDNODE";
+                    terms = [doc, xpath, new SingleTerm(args[1].Text), zero, one];
+                    break;
+                case ListWire + "attr" when args.Length == 3 && path == group + "/XML_COLUMN_NAME[last()]" &&
+                                               args[1].Text is "VAR" or "LEN" or "TYPE" or "FIX":
+                    operation = "XML_ADDATTRIBUTE";
+                    terms = [doc, xpath, new SingleTerm(args[1].Text), new SingleTerm(args[2].Text), zero, one];
+                    break;
+                default: return denied;
+            }
+        }
+        if (!methods.TryGetValue(operation, out var method) || method.ReturnType != EraType.Integer ||
+            method.CheckArgumentType(operation, terms) != null) return denied;
+        return new(0, Value.I64(method.GetIntValue(med, terms)), "OK");
+    }
+
+    private sealed class Boot22Ui(string n) : IAtomicHost, Host.IPinnedEffect {
+        public bool Allows(DataRef src) {
+            bool pin(string path, string hash, params (uint row, ulong start, ulong stop)[] spans) {
+                foreach (var (r,a,b) in spans)
+                    if (BinarySource(src,r,a,b,hash,Encoding.UTF8.GetBytes(path))) return true;
+                return false;
+            }
+            return n switch {
+                ListWire + "get" => pin(ListView, ViewDigest, (195,8462,8544),(201,8696,8774),(203,8810,8885),(205,8918,8996),
+                    (210,9081,9151),(217,9316,9400),(219,9440,9541),(222,9695,9811)),
+                ListWire + "getattr" => pin(ListView, ViewDigest, (224,9852,9981),(226,10021,10151),(228,10198,10327),(230,10373,10502)),
+                ListWire + "cell" => pin(ListView, ViewDigest, (325,14330,14471),(327,14485,14634)),
+                "host.boot22.continue_error" => pin(ListView, ViewDigest, (931,38975,38985)),
+                ListWire + "add" => pin(ListSave, SaveDigest, (863,27165,27251),(870,27371,27536),(904,29346,29446)),
+                ListWire + "column" => pin(ListSave, SaveDigest, (875,27624,27768)),
+                ListWire + "attr" => pin(ListSave, SaveDigest, (876,27770,27915),(877,27917,28069),(878,28071,28225),(879,28227,28382)),
+                "qol.w52.boot22_sprite.child" => pin("ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB","0B58BA623F9020FE868C964094FB1AEE271ABCD82FDA77C14C50675E5D246B4D",(206,6684,6736)),
+                "host.boot22.center" => pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(741,19339,19357)),
+                "host.boot22.left" => pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(745,19440,19456)) || pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(199,6165,6180)),
+                "host.boot22.clearbox" => pin("ERB/DLC/开锁系统.ERB","C4998D8834EF6EF7554681060A732F2D91ABE468973CE84C3058F4AA0486A722",(230,10803,10817)),
+                "host.boot22.resetbg" => pin("ERB/SHOP関連/TUTORIAL.ERB","347FB282609423AE6AC9C19A55E371741DF3750557A7CAB53E04EFD3161ACDDF",(901,78464,78476)),
+                "host.boot22.right" => pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(183,5608,5625)),
+                "qol.w52.boot22_sprite.mob" => pin("ERB/ステータス表示関連/モブ子表示.ERB","BBEF87154FAEDA98D7FD83615CDC779BA0C7DD4A0A9CC45E3D32E085A720082D",(159,6714,6764),(160,6766,6816),(161,6818,6868),(162,6870,6920),(163,6922,6972),(164,6974,7024),(165,7026,7076),(166,7078,7128),(167,7130,7180),(168,7182,7232),(169,7234,7284),(170,7286,7336)),
+                "qol.w52.boot22_sprite.shop" => pin("ERB/ステータス表示関連/モブ店員関連.ERB","52D7D2912E27802FDFAFBDF38B13931731C1DC61E5277BE3FAA8E9FC6C01DB24",(568,21701,21749),(569,21751,21799),(570,21801,21849),(571,21851,21899),(572,21901,21949),(573,21951,21999)),
+                "qol.w52.boot22_sprite.cache" => pin("ERB/魔改内容/DAIRICN_PLAYER_SPRITE.ERB","91D22A4A21F5061B91EB97F404954DE64B7CD7977381552F1E480B0D36556BB5",(70,3644,3715),(79,3836,3884),(84,3962,4010),(91,4111,4148)),
+                _ => false
+            };
+        }
+        public ServiceResult Invoke(uint c, ReadOnlySpan<Value> a, ulong call) {
+            ServiceResult denied = new(1,default,"CAPABILITY_DENIED");
+            if (n == "host.boot22.continue_error" && a.IsEmpty)
+                throw new CodeEE("REPEAT, FOR, WHILE, DOの中以外でCONTINUE文が使われました");
+            if (n.StartsWith(ListWire, StringComparison.Ordinal)) return ListEffect(n, a);
+            if (Boot22Pattern(n) is {} pattern) {
+                if (a is not [{ Kind: 2 }] || a[0].Text is not {} name || name.Length > 80 || !Regex.IsMatch(name, pattern)) return denied;
+                if (!FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("SPRITEDISPOSE",out var f) ||
+                    f.ReturnType != EraType.Integer) return denied;
+                return new(0, Value.I64(f.GetIntValue(GlobalStatic.EMediator, [new SingleTerm(name)])), "OK");
+            }
+            if (!a.IsEmpty) return denied;
+            switch (n) {
+                case "host.boot22.left": GlobalStatic.Console.Alignment = DisplayLineAlignment.LEFT; break;
+                case "host.boot22.center": GlobalStatic.Console.Alignment = DisplayLineAlignment.CENTER; break;
+                case "host.boot22.right": GlobalStatic.Console.Alignment = DisplayLineAlignment.RIGHT; break;
+                case "host.boot22.clearbox": GlobalStatic.MainWindow.clear_richText(); break;
+                case "host.boot22.resetbg": GlobalStatic.Console.SetBgColor(Config.BackColor); break;
+                default: return denied;
+            }
+            return new(0,default,"OK");
+        }
+    }
+}

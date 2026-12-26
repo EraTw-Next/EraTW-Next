@@ -31,13 +31,13 @@
 [Poboking/kojo-editor](https://github.com/Poboking/kojo-editor/tree/c05f563c640c898f8db07a15d36d52934668fddb) · `c05f563c640c898f8db07a15d36d52934668fddb`
 
 - [包元数据](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/package.json#L2-L6) 和 [上游说明](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/README.md?plain=1#L121-L124) 对应 0.4.3、`GPL-3.0-or-later`；[许可全文](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/LICENSE)。版本选择来自包声明，不是从 GPL 正文标题推定。
-- 🔴 [T03](docs/reports/T03_KOJO_PROBE.md) 的跨进程联动不决定分发许可。若随包提供上游或修改版，先按交付形式核对 [GPL 第 4–6 节](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/LICENSE#L195-L341) 的声明、修改标识和对应源码提供方式。字体另查 [Nordwand Mono Air](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/packages/app/public/fonts/LICENSE-FONT.txt#L1-L6) 与 [OpenMono](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/packages/app/public/fonts/LICENSE-OpenMono.txt#L1-L7) 的 SIL OFL 1.1 声明。
+- 🔴 [T03](https://github.com/Derstedt/EraTW-Next/blob/a96b5c82dd46d52f502f7b3662f1fea35b8b941e/docs/reports/T03_KOJO_PROBE.md) 的跨进程联动不决定分发许可。若随包提供上游或修改版，先按交付形式核对 [GPL 第 4–6 节](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/LICENSE#L195-L341) 的声明、修改标识和对应源码提供方式。字体另查 [Nordwand Mono Air](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/packages/app/public/fonts/LICENSE-FONT.txt#L1-L6) 与 [OpenMono](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/packages/app/public/fonts/LICENSE-OpenMono.txt#L1-L7) 的 SIL OFL 1.1 声明。
 
 ## 不在候选锁内的内容
 
-- 🔴 [材料审计](docs/research/SOURCE_AUDIT.md) 中的 4.910 / CH2024.01 是历史样本；包摘要不能反推出 #1 指定的上游提交。脚本、口上、补丁原文、图像、字体、声音与 EXE 分别核对来源和权限，不随本清单提供。
+- 🔴 [材料审计](https://github.com/Derstedt/EraTW-Next/blob/a96b5c82dd46d52f502f7b3662f1fea35b8b941e/docs/research/SOURCE_AUDIT.md) 中的 4.910 / CH2024.01 是历史样本；包摘要不能反推出 #1 指定的上游提交。脚本、口上、补丁原文、图像、字体、声音与 EXE 分别核对来源和权限，不随本清单提供。
 - 🔴 [#7 后续记录](https://github.com/Derstedt/EraTW-Next/issues/7#issuecomment-7651850543) 显示维护者已拿到同名完整沙盒包（SHA256 前缀 `c44696da`）。早期截断记录只对应旧副本；能读取资源不等于已获作者合作、源码复用或素材再分发许可。
 
 ## 真正引入或发布前
 
-按[上游与授权清单](docs/UPSTREAM_AND_LICENSING.md)逐件对照**实际输出包**：记录路径、来源版本、权利人、是否修改和分发方式，核对随附声明、许可证及所需源码的获取方式。换提交、换字体或更换打包方式后重查。此表不覆盖未审计的传递依赖；未确认的内容不纳入公开包。
+按[上游与授权清单](https://github.com/Derstedt/EraTW-Next/blob/a96b5c82dd46d52f502f7b3662f1fea35b8b941e/docs/UPSTREAM_AND_LICENSING.md)逐件对照**实际输出包**：记录路径、来源版本、权利人、是否修改和分发方式，核对随附声明、许可证及所需源码的获取方式。换提交、换字体或更换打包方式后重查。此表不覆盖未审计的传递依赖；未确认的内容不纳入公开包。

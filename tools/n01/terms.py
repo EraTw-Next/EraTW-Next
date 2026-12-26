@@ -11,7 +11,7 @@ from .expression_rules import BOUND_ARITY, FOLD_MIN, GUARD_MAX
 from .format_rules import (ALIGNMENTS, FIELD_TYPES, INTEGER_CELL, MAX_WIDTH, MISPLACED_PREFIX,
                            OPEN_TEXT_CALL, TEXT_PARAMETER, WRAPPED_CELL)
 from .index_rules import COLUMN_ALIASES, INTEGER_PRIMARIES, LIVE_COLUMNS
-from .symbols import (BUILTINS, EXPRESSION_BUILTINS, INSTRUCTION_METHODS, LETTER_BANKS,
+from .symbols import (BUILTINS, DT_METHODS, MAP_METHODS, EXPRESSION_BUILTINS, GAME_QUERIES, INSTRUCTION_METHODS, LETTER_BANKS,
                       NON_RESTRUCTURABLE_BUILTINS, PURE_BUILTINS, Shared, Symbols, _IDENTIFIER,
                       canonical_key, ordered_renames, rename_arg_defaults)
 
@@ -130,7 +130,8 @@ def _expression_tokens(text: str, symbols: Symbols) -> list[str]:
         elif (word := _IDENTIFIER.match(text, match.start())) and (
                 (tokens and tokens[-1] == ':') or
                 (word.end() > match.end() and (symbols.constant(word[0]) is not None
-                    or symbols.engine_ordered and canonical_key(word[0]) in symbols.private))):
+                    or symbols.engine_ordered and canonical_key(word[0]) in symbols.private
+                    or symbols.game and (symbols.has_shared(word[0]) or word[0].casefold() in symbols.methods)))):
             # Consume a whole CSV subscript or an exact, proven constant. Keep
             # the spelling until parsing; never splice its value into the text.
             tokens.append(word[0])
@@ -324,14 +325,26 @@ class ConditionalText:
 
 Operand = int | Slot | Expr | Draw | RandomIndex | RandomRange | Method | Literal | StyleRead | CsvText | GetNum | Builtin | Choice | TextChoice | ConditionalText
 TEXT_BANKS = frozenset('RESULTS LOCALS ARGS STR SAVESTR TSTR GLOBALS CSTR'.split())
-_TEXT_RESULTS = frozenset({'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
-                           'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF',
+_TEXT_RESULTS = frozenset({'host.menu.pop', 'host.xml.9', 'host.xml.10', 'host.xml.15', 'host.xml.16', 'GETTIMES', 'SUBSTRING', 'SUBSTRINGU', 'TOSTR', 'REPLACE', 'TOUPPER', 'CHARATU', 'GETFONT',
+                           'GETDOINGFUNCTION', 'GETDISPLAYLINE', 'SPLIT_ITEM', 'closed.getvars', 'GETVARS', 'host.dt_ids',
+                           'format.integer', 'format.text', 'BARSTR', 'CURRENTALIGN', 'GETLINESTR', 'CSVCSTR',
+                           'CSVNAME', 'CSVNICKNAME', 'CSVMASTERNAME', 'TOLOWER', 'TOHALF', 'MOUSEB', 'W52_ERD_TALENT', 'ERDNAME',
                            'CSVCALLNAME', 'ESCAPE', 'MONEYSTR', 'TOFULL', 'UNICODE', 'GETCONFIGS'}) | frozenset(
     name for name, (_, result, _) in SCALARS.items() if result == 's')
 # ff3ce7e Creator.Method.cs: fixed signatures have no holes or floats.
+# Additional scalar methods are visible only in the ordered game profile.
+_GAME_SCALARS = {
+    **dict.fromkeys('CBRT LOG EXPONENT SIN COS TAN ASIN ACOS ATAN FLOOR CEIL ROUND UNCHECKED_NEG GETSPCHARA'.split(), ('i',)),
+    **dict.fromkeys(('UNCHECKED_ADD', 'UNCHECKED_SUB', 'UNCHECKED_MUL'), ('ii',)),
+    'BARSTR': ('iii',), 'CURRENTALIGN': ('',), 'PRINTCLENGTH': ('',),
+    'UNICODEBYTE': ('s',), 'GETLINESTR': ('s',),
+    'ERDNAME': ('ii', 'iii', 'si', 'sii'),  # source variable identity, not a by-value scalar
+    'EXISTVAR': ('s', 'si'),  # declaration query only; no runtime name parser
+}
 _SIGNATURES = {
+    **_GAME_SCALARS,
     'STRFINDU': ('ss', 'ssi'), 'UNICODE': ('i',), 'SPRITEHEIGHT': ('s',), 'SPRITEWIDTH': ('s',),
-    'EXISTCSV': ('i',), 'SPRITECREATED': ('s',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
+    'EXISTCSV': ('i', 'ii'), 'SPRITECREATED': ('s',), 'ESCAPE': ('s',), 'MONEYSTR': ('i', 'is'), 'TOFULL': ('s',),
     'SQRT': ('i',), 'SIGN': ('i',), 'POWER': ('ii',), 'CSVABL': ('ii', 'iii'), 'CSVBASE': ('ii', 'iii'),
     'CSVCFLAG': ('ii', 'iii'), 'CSVCALLNAME': ('i', 'ii'), 'GCREATED': ('i',),
     'GETPALAMLV': ('ii',), 'CHKFONT': ('s',), 'CSVEXP': ('ii', 'iii'), 'LINEISEMPTY': ('',),
@@ -346,6 +359,183 @@ _SIGNATURES = {
     'TOINT': ('s',), 'ISNUMERIC': ('s',), 'REPLACE': ('sss',),
     'ABS': ('i',), 'LIMIT': ('iii',), 'INRANGE': ('iii',), 'GETBIT': ('ii',),
 }
+
+# Closed in-memory METHOD statements. 'm' is a checked private 5x5 window,
+# expanded to by-value integers before encoding, never a package reference.
+GRAPHICS = {
+    **dict.fromkeys(('cbgclear', 'cbgclearbutton', 'cbgremovebmap'), ('',)),
+    **dict.fromkeys(('gdispose', 'cbgsetbmapg'), ('i',)),
+    **dict.fromkeys(('cbgremoverange', 'gclear', 'gclearlowalpha', 'gsetbrush'), ('ii',)),
+    **dict.fromkeys(('gcreate', 'gsetpen', 'gdashstyle'), ('iii',)),
+    **dict.fromkeys(('cbgsetg', 'gsetcolor', 'grotate'), ('iiii',)),
+    **dict.fromkeys(('gfillrectangle', 'gdrawline', 'gdrawgwithmask'), ('iiiii',)),
+    **dict.fromkeys(('gdrawstring', 'gdrawtext'), ('is', 'isii')),
+    **dict.fromkeys(('cbgsetsprite', 'cbgsetcimg'), tuple('s' + 'i' * n for n in range(7)) + ('siiiiiim',)),
+    'gsetfont': ('isi', 'isii'), 'cbgsetbuttonsprite': ('issiii', 'issiiis'),
+    'gdrawg': ('i' * 10, 'i' * 10 + 'm'), 'sprite-dispose': ('s',),
+    'gdraw-sprite': ('is', 'isii', 'isiiii', 'isiiiim'),
+}
+
+
+def graphics_operands(kind, value):
+    args = () if value is None else value if type(value) is tuple else (value,)
+    shape = next((s for s in GRAPHICS[kind] if len(s) == len(args)), None)
+    if shape is None:
+        raise ValueError('SPEC_CONFLICT: graphics arity ' + kind)
+    return 'gfx.' + kind + '.' + (shape or '0'), shape, args
+
+
+# Only by-value, non-writing native handlers. Being parseable (e.g. GETTIME,
+# CHKDATA or a reference query) is not itself permission to run as Expr 7.
+_PURE_SHAPES = {
+    **{k: v for k, v in _GAME_SCALARS.items() if k not in ('ERDNAME', 'EXISTVAR')},
+    'VARSIZE': ('s', 'si'),
+    'EXISTVAR': ('s',), 'GETVAR': ('s',), 'GETVARS': ('s',),
+    **{name: _SIGNATURES[name] for name in (
+        'STRFINDU UNICODE SPRITEHEIGHT SPRITEWIDTH EXISTCSV SPRITECREATED ESCAPE MONEYSTR TOFULL '
+        'SQRT SIGN POWER CSVABL CSVBASE CSVCFLAG CSVCALLNAME CHKFONT GETPALAMLV CSVEXP LINEISEMPTY '
+        'CSVMARK CSVRELATION CSVEQUIP CSVJUEL CSVNAME CSVNICKNAME CSVMASTERNAME TOLOWER TOHALF GETEXPLV '
+        'GETBGCOLOR GETDEFBGCOLOR GETFOCUSCOLOR ISSKIP MESSKIP CURRENTREDRAW GETFONT GETDEFCOLOR '
+        'TOUPPER CHARATU STRLENSU STRCOUNT STRLENS STRFIND TOSTR SUBSTRING SUBSTRINGU TOINT ISNUMERIC '
+        'REPLACE ABS LIMIT INRANGE GETBIT').split()},
+    **{name: SCALARS[name][0] for name in (
+        'HTML_STRINGLEN HTML_GETPRINTEDSTR COLOR_FROMNAME HTML_ESCAPE HTML_TOPLAINTEXT CONVERT '
+        'COLOR_FROMRGB PRINTCPERLINE CLIENTWIDTH LOG10 GETCHARA').split()},
+    'ENCODETOUNI': ('s', 'si'), 'CSVTALENT': ('ii', 'iii'), 'CSVCSTR': ('ii', 'iii'),
+    'GETCONFIG': ('s',), 'GETCONFIGS': ('s',),
+    'EXISTSOUND': ('s',), 'EXISTFUNCTION': ('s', 'si'),
+    'MOUSEB': ('',), 'W52_ERD_TALENT': ('i',),
+    'CLIENTHEIGHT': ('',), 'GETPLATFORM': ('',), 'MIN': ('ii',), 'MAX': ('ii',),
+}
+_VARIADIC = {'MIN', 'MAX', 'GROUPMATCH', 'NOSAMES', 'ALLSAMES'}
+
+
+def pure_wire(value):
+    # Keep v1 primary spellings. Overloads must coexist in one grant set.
+    name = value.name
+    shapes = _PURE_SHAPES.get(name)
+    if name not in _VARIADIC and (not shapes or len(shapes) == 1):
+        return name
+    kinds = ''.join('s' if is_text(a) else 'i' for a in value.args)
+    return name if shapes and kinds == shapes[0] else name + '.' + kinds
+
+
+# Query grants bind the method AND the audited system bank. A caller
+# supplies only values, never a variable name or a writable reference.
+_QUERY_ARRAYS = frozenset('ITEM TARGET FLAG TFLAG GLOBAL RESULT UP DOWN'.split())
+_QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | frozenset(
+    'STR TSTR SAVESTR ABLNAME BASENAME TALENTNAME TRAINNAME ITEMNAME EXPNAME EXNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME'.split())
+
+
+def query_signature(wire):
+    parts = wire.split('.')
+    if len(parts) != 4 or parts[0] != 'query' or parts[3] not in ('0', '1', '2'):
+        return None
+    _, op, bank, count = parts
+    bounds = (1,) * int(count)
+    if op == 'VARSIZE' and bank in _QUERY_SIZES and not bounds:
+        return (), 1
+    if op in ('CMATCH', 'FINDCHARA') and bank in CHAR_ARRAYS | NAMES | {'NO', 'CSTR'}:
+        axes = (1,) if bank in NAMES or bank == 'NO' else (1, 1)
+        return (*bounds, *axes, 2 if bank in NAMES or bank == 'CSTR' else 1), 1
+    if op in ('SUMARRAY', 'FINDELEMENT', 'MATCH') and bank in _QUERY_ARRAYS | CHAR_ARRAYS:
+        axes = (1, 1) if bank in CHAR_ARRAYS else (1,)
+        return (*bounds, *axes, *((1,) if op != 'SUMARRAY' else ())), 1
+    return None
+
+
+# A bounded postfix shape, not expression text. Leaves are v1 values;
+# E owns every intermediate operation and the final integer conversion.
+_FP_OPS = {'+': 'a', '-': 's', '*': 'm', '/': 'q', 'POWER': 'p',
+           'ROUND': 'r', 'CEIL': 'c', 'FLOOR': 'f'}
+
+
+def _float_set(tree, *, decimals=0):
+    leaves = []
+
+    def shape(term):
+        if type(term) is Builtin and term.name == 'fp.d':
+            leaves.append(term.args[0])
+            return 'd'
+        if decimals:
+            # Only the decimal-connected arithmetic belongs to the double helper.
+            # Keep each integer subtree intact (division, lazy arms, calls and reads).
+            name = term.op if isinstance(term, Expr) else term.name if isinstance(term, Builtin) else None
+            if name in _FP_OPS:
+                start = len(leaves)
+                children = ''.join(map(shape, term.args))
+                if 'd' in children:
+                    if name in ('+', '-') and len(term.args) == 1:
+                        return children + ('n' if name == '-' else '')
+                    return children + _FP_OPS[name]
+                del leaves[start:]
+            if term is None or is_text(term):
+                raise Unsupported('float-operand')
+            leaves.append(term)
+            return 'i'
+        if isinstance(term, (Expr, Builtin)):
+            if isinstance(term, Expr) and term.op in ('+', '-') and len(term.args) == 1:
+                return shape(term.args[0]) + ('n' if term.op == '-' else '')
+            if isinstance(term, Builtin) and term.name not in _FP_OPS:
+                raise Unsupported('float-operand')
+            op = _FP_OPS.get(term.op if isinstance(term, Expr) else term.name)
+            if not op or len(term.args) != (1 if op in 'rcf' else 2):
+                raise Unsupported('float-operation')
+            return ''.join(map(shape, term.args)) + op
+        # A later actual must not run a method or fault before an earlier POW.
+        if not (type(term) is int or type(term) is Slot and not is_text(term)
+                and term.bank in ('ARG', 'LOCAL') and len(term.indices) == 1 and type(term.indices[0]) is int):
+            raise Unsupported('float-operand')
+        leaves.append(term)
+        return 'i'
+
+    wire = ('ft.' if decimals else 'fp.') + shape(tree)
+    if (decimals and wire.count('d') != decimals) or not pure_signature(wire):
+        raise Unsupported('float-expression')
+    return Builtin(wire, tuple(leaves))
+
+
+def pure_signature(wire):
+    if wire == 'format.text':
+        return (2, 1, 1), 2
+    if wire == 'format.integer':
+        return (1, 1, 1), 2
+    if (wire.startswith('getnum.') and wire[7:] in _GETNUM_TABLES or
+            wire.startswith('keyword.') and wire[8:] in _KEYWORD_AXIS.keys() | LIVE_COLUMNS.keys()):
+        return (2,), 1
+    if wire.startswith(('fp.', 'ft.')):
+        if len(wire) > 67 or 'd' not in wire[3:]:
+            return None
+        params = []
+        depth = 0
+        for op in wire[3:]:
+            if op in 'id':
+                params.append(1 if op == 'i' else 2)
+                depth += 1
+            elif op in 'asmqp' and depth >= 2:
+                depth -= 1
+            elif op not in 'rcfn' or not depth:
+                return None
+        return (tuple(params), 1) if depth == 1 else None
+    if wire.startswith('query.'):
+        return query_signature(wire)
+    name, dot, kinds = wire.partition('.')
+    shapes = _PURE_SHAPES.get(name, ())
+    if not dot:
+        if not shapes:
+            return None
+        kinds = shapes[0]
+    elif name in ('MIN', 'MAX'):
+        if not 1 <= len(kinds) <= 256 or kinds == 'ii' or set(kinds) != {'i'}:
+            return None
+    elif name in _VARIADIC:
+        if not 2 <= len(kinds) <= 256 or set(kinds) not in ({'i'}, {'s'}):
+            return None
+    elif kinds not in shapes[1:]:
+        return None
+    return tuple(2 if c == 's' else 1 for c in kinds), 2 if name in _TEXT_RESULTS else 1
+
+
 # Verified non-character 1D heads only (VariableData and VariableCode).
 # ff3ce7e VariableData: Str1DConstantToken arrays for search heads and literal
 # VARSIZE. Direct read-only cells have separate admission checks.
@@ -358,7 +548,286 @@ _SEARCH_NAMES = frozenset((
 _NAME_READS = _SEARCH_NAMES - STRINGS
 _SEARCH_ARRAYS = _SEARCH_NAMES | (TEXT_BANKS - {'CSTR'}) | {'ABLNAME', 'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET', 'ITEM'}
 _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '
-                          'SOURCE EX STAIN CSTR ITEM'.split())
+                          'SOURCE EX STAIN CSTR ITEM TRAINNAME'.split())
+# ConstantData uses day.csv for DAY and the PALAM dictionary for JUEL.
+# Keep the variable codes distinct and don't add new VARSIZE heads.
+_GETNUM_TABLES = _GETNUM_BANKS | {'DAY', 'JUEL'}
+
+
+# The table grammar excludes reference destinations, odd name/value lists and
+# both Float methods. DT_SELECT consumes DataTable filters, not SQL commands.
+_DT_SHAPES = {
+    **dict.fromkeys(('DT_CREATE', 'DT_EXIST', 'DT_RELEASE', 'DT_CLEAR', 'DT_COLUMN_LENGTH',
+                     'DT_COLUMN_NAMES', 'DT_ROW_LENGTH', 'DT_TOXML'), 's'),
+    'DT_NOCASE': 'si', 'DT_ROW_REMOVE': 'si', 'DT_COLUMN_ADD': 'ss(?:[is]i?)?',
+    'DT_COLUMN_EXIST': 'ss', 'DT_COLUMN_REMOVE': 'ss',
+    'DT_ROW_ADD': 's(?:s[is])*', 'DT_ROW_SET': 'si(?:s[is])*',
+    'DT_CELL_GET': 'sisi?', 'DT_CELL_GETS': 'sisi?', 'DT_CELL_ISNULL': 'sisi?',
+    'DT_CELL_SET': 'sis(?:[is]i?)?', 'DT_SELECT': 's{1,3}', 'DT_FROMXML': 'sss',
+}
+
+
+_MAP_SHAPES = {
+    **dict.fromkeys(('MAP_CREATE', 'MAP_EXIST', 'MAP_RELEASE', 'MAP_CLEAR', 'MAP_SIZE', 'MAP_TOXML'), 's'),
+    **dict.fromkeys(('MAP_GET', 'MAP_HAS', 'MAP_REMOVE', 'MAP_MERGE', 'MAP_FROMXML'), 'ss'),
+    **dict.fromkeys(('MAP_SET', 'MAP_REMOVEIF', 'MAP_FINDKEY'), 'sss'),
+    'MAP_TOSTRING': 's{1,3}', 'MAP_FROMSTRING': 's{2,4}', 'MAP_GETKEYS': 'si?', 'MAP_VALUES': 'si?',
+}
+_MAP_TEXT = {'MAP_GET', 'MAP_GETKEYS', 'MAP_VALUES', 'MAP_TOSTRING', 'MAP_TOXML', 'MAP_FINDKEY'}
+
+
+def map_writes(wire: str):
+    # E's WriteStringResults falls back to RESULTS on a failed destination
+    # write; enumerate both targets before opening the host capability.
+    if wire == 'map.MAP_FINDKEY.sss':
+        return {'write.RESULT'}
+    if wire.startswith(('map.MAP_GETKEYS.si', 'map.MAP_VALUES.si')):
+        parts = wire.split('.')
+        return {'write.RESULT', 'write.RESULTS'} | ({'write.' + parts[3]} if len(parts) == 4 else set())
+    return set()
+
+
+# Closed SQL sites. No database path or SQL text is a service argument.
+QOL_SITES = {
+    'graphquery': ('qol_graph_query', '', 'fee3a3e34b3494c4f51bac47568eb86935c4ef319ad9e79425807e721dea2d1a', (), {}),
+    'csv': ('CSV', 'MOB_TR', '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a', (), {}),
+    'item': ('qol_item', 'QOL_ITEM_INIT', '168f72077251531f332b3a46a6157092bc8ad260f4579a0d0b2cb5595835f6b8', (64, 65, 66), {67: 'LOCALS'}),
+    'pharma': ('qol_PHARMACY', 'QOL_PHARMACY_INIT', 'bfdb0a05f66ede5d2d10b75a5e0667beb194cd63ac6a3fb4da24ae2a9382ddee', (89, 90, 91, 92), {93: 'LOCALS'}),
+    'dish': ('qol_dish', 'QOL_DISH_INIT', 'e02ac34241c629fea0ee6fb788cab900e68346d1602b5baeeda667317de0f00d', (112, 113, 114), {116: 'LOCALS'}),
+    'mushi': ('qol_mushi', 'QOL_MUSHI_INIT', '4943df21c2efb36c8c54f6b962c04eaa67ae113e59f3ed5984475de323fecaf2', (76, 77, 78), {79: 'LOCALS'}),
+    'wood': ('qol_wood', 'QOL_WOOD_INIT', '0f5f267c10c48648cd3f44c9a1d7a9f5b4f7b18da598e6324b89689c7d80282c', (72, 73, 74), {75: 'LOCALS'}),
+    'fish': ('qol_fish', 'QOL_FISH_INIT', '5d383c341fe96f5447d750b3cb213b681d513c1f4964011462f66c7cf3704634', (96, 97, 106), {98: 'L_SCHEMA', 111: 'L_DATA'}),
+    'graph': ('qol_graph_init', 'GRAPH_DB_INIT', 'd4596a29a017f9b68ab4cefa6ee6a4e53782683cadeae351070c52f239130426', (37, 39, 41, 43, 45, 47), {49: 'LOCALS'}),
+    'img': ('qol_tachie', 'IMG_SQL_INIT', '02d22b158f1891f00292226a292bbd2b02c8f3a358ad1339abb4adeda6d2cd10', (35,), {}),
+    'portrait': ('qol_portrait_map', 'PORTRAIT_MAP_INIT', '22cfa27ccca2cfce51be3786833a930d41b5de1a3bf74a6fe6966d86dd7ec4e1', (41, 42), {}),
+    'card': ('qol_card', 'QOL_CARD_INIT', '7376060db4f4306eedcb4d83b2e3ea8ec0a4bb26650c17dd09d99a09c03917a8', (49, 53), {54: 'L_VER'}),
+}
+QOL_INSERTS = {'item': (99, 'isssssiss'), 'mushi': (114, 's'*20), 'wood': (106, 's'*9),
+               'fish': (140, 's'*14), 'dish': (147, 's'*13)}
+_QOL_SIGNATURES = {f'qol.{key}.{line}': ((), 2 if line in queries else 1, 4)
+                   for key, (_, _, _, fixed, queries) in QOL_SITES.items() for line in (*fixed, *queries)}
+_QOL_SIGNATURES.update({f'qol.{key}.{line}': (tuple(2 if c == 's' else 1 for c in types), 1, 4)
+                        for key, (line, types) in QOL_INSERTS.items()})
+
+
+QOL_TABLES = {'qol.img.35': 'd88d33a65a2b1349860bc83649b09d0862ac60da2658746ef6ba82b29c475bca',
+              'qol.portrait.41': '29c4c3591f01421ec4fc6d554a1ee8194982c29b33f64ddfae871020526a3414',
+              'qol.card.49': '198d34202b89c957d2cf42507ef1746ea00da580b4218902048e21fec9bf8f76'}
+QOL_TABLES['qol.card.159'] = QOL_TABLES['qol.card.49']
+
+
+# Original owner, parameter types, result, bound operands (None: explicit @N tail).
+QOL_COMMANDS = {
+    'qol.pharma.385': ('QOL_INGREDIENTS_FOR_RECIPE', 'ii', 2, ('PRODUCT_ID', 'RECIPE_NUM')),
+    'qol.pharma.462': ('QOL_PHARMACY_RANK', 'i', 1, ('ARG:0',)),
+    **{f'qol.pharma.{row}': ('QOL_CraftingDeny', 'i', 2, ('R_ID',)) for row in (492, 495, 497)},
+    **{f'qol.pharma.{row}': ('QOL_RECIPE_DATA', 'ii', 2 if row == 433 else 1, ('PRODUCT_ID', 'RECIPE_NUM'))
+       for row in (433, 443, 445, 447)},
+    'qol.graphquery.42': ('MOVEMENT_DISTANCE', 'sss', 1, ('TOSTR(L_MAPID)', 'TOSTR(START_POSITION % 100)', 'TOSTR(END_POSITION % 100)')),
+    'qol.graphquery.336': ('GRAPH_NODE_EXISTS', 'ss', 1, ('TOSTR(GET_MAPID(PLACE))', 'TOSTR(PLACE % 100)')),
+    **{f'qol.graphquery.{row}': ('GRAPH_DB_DEBUG_DUMP', '', 1, ()) for row in (351, 357, 360)},
+    'qol.graphquery.354': ('GRAPH_DB_DEBUG_DUMP', 's', 1, ('TOSTR(GRAPH_UNREACHABLE)',)),
+    'qol.card.159': ('QOL_CARD_LOAD_DEFS', '', 1, ()),
+    'qol.card.163': ('QOL_CARD_LOAD_DEFS', '', 1, ()),
+    'qol.card.164': ('QOL_CARD_LOAD_DEFS', '', 2, ()),
+    'qol.card.188': ('QOL_CARD_LOAD_DEFS', '', 1, ()),
+    'qol.card.189': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.card.190': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.card.194': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.195': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.196': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.197': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.198': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.199': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.200': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.card.201': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.202': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.203': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.204': ('QOL_CARD_LOAD_DEFS', 'i', 2, ('L_READER',)),
+    'qol.card.205': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.card.206': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.card.207': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.card.208': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.card.219': ('QOL_CARD_LOAD_DEFS', 'i', 1, ('L_READER',)),
+    'qol.csv.247': ('MOB_TR', 's', 2, ('MOB_SEGS:MOB_I',)),
+    'qol.fish.105': ('QOL_FISH_INIT', '', 1, ()),
+    'qol.fish.107': ('QOL_FISH_INIT', 's', 1, ('@"{QOL_FISH_SCHEMA_VERSION}"',)),
+    'qol.fish.152': ('QOL_FISH_DATA_REGISTER', '', 1, ()),
+    'qol.fish.430': ('QOL_FISH_DATA_REGISTER', 's', 1, ('@"{NOW_VERSION}"',)),
+    'qol.fish.431': ('QOL_FISH_DATA_REGISTER', '', 1, ()),
+    'qol.fish.432': ('QOL_FISH_DATA_REGISTER', '', 1, ()),
+    'qol.fish.445': ('QOL_FISH_HAS_DATA', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.458': ('QOL_FISH_GET_NAME', 's', 2, ('TOSTR(F_ID)',)),
+    'qol.fish.477': ('QOL_FISH_GET_SIZE', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.478': ('QOL_FISH_GET_SIZE', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.479': ('QOL_FISH_GET_SIZE', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.499': ('QOL_FISH_GET_TIER', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.512': ('QOL_FISH_GET_SPOTS', 's', 2, ('TOSTR(F_ID)',)),
+    'qol.fish.529': ('QOL_FISH_GET_PRODUCT', 's', 2, ('TOSTR(F_ID)',)),
+    'qol.fish.552': ('QOL_FISH_GET_SEASON', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.553': ('QOL_FISH_GET_SEASON', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.554': ('QOL_FISH_GET_SEASON', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.600': ('QOL_FISH_GET_ITEM_ID', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.615': ('QOL_FISH_GET_DESC', 's', 2, ('TOSTR(F_ID)',)),
+    'qol.fish.629': ('QOL_FISH_GET_DESC_MODE', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.642': ('QOL_FISH_GET_DESC_DIFF', 's', 2, ('TOSTR(F_ID)',)),
+    'qol.fish.787': ('QOL_FISHING_HINT', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.788': ('QOL_FISHING_HINT', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.fish.789': ('QOL_FISHING_HINT', 's', 1, ('TOSTR(F_ID)',)),
+    'qol.item.112': ('QOL_ITEM_DATA_REGISTER', '', 1, ()),
+    'qol.item.119': ('QOL_ITEM_DATA_REGISTER', 's', 1, ('@"{NOW_VERSION}"',)),
+    'qol.item.120': ('QOL_ITEM_DATA_REGISTER', '', 1, ()),
+    'qol.item.121': ('QOL_ITEM_DATA_REGISTER', '', 1, ()),
+    'qol.wood.120': ('QOL_WOOD_DATA_REGISTER', '', 1, ()),
+    'qol.wood.130': ('QOL_WOOD_DATA_REGISTER', 's', 1, ('@"{NOW_VERSION}"',)),
+    'qol.wood.131': ('QOL_WOOD_DATA_REGISTER', '', 1, ()),
+    'qol.wood.132': ('QOL_WOOD_DATA_REGISTER', '', 1, ()),
+    'qol.wood.145': ('QOL_WOOD_HAS_DATA', 's', 1, ('TOSTR(W_ID)',)),
+    'qol.wood.157': ('QOL_WOOD_GET_NAME', 's', 2, ('TOSTR(W_ID)',)),
+    'qol.wood.170': ('QOL_WOOD_GET_VALUE_LOG', 's', 1, ('TOSTR(W_ID)',)),
+    'qol.wood.182': ('QOL_WOOD_GET_VALUE_PLANK', 's', 1, ('TOSTR(W_ID)',)),
+    'qol.wood.194': ('QOL_WOOD_GET_EFFORT', 's', 1, ('TOSTR(W_ID)',)),
+    'qol.wood.206': ('QOL_WOOD_GET_ITEM', 's', 1, ('TOSTR(W_ID)',)),
+    'qol.wood.218': ('QOL_WOOD_GET_INTRO1', 's', 2, ('TOSTR(W_ID)',)),
+    'qol.wood.231': ('QOL_WOOD_GET_INTRO2', 's', 2, ('TOSTR(W_ID)',)),
+    'qol.wood.244': ('QOL_WOOD_GET_TRIBE', 's', 2, ('TOSTR(W_ID)',)),
+    'qol.wood.264': ('QOL_WOOD_LOAD', 's', 1, ('TOSTR(W_ID)',)),
+    **{f'qol.wood.{line}': ('QOL_WOOD_LOAD', 'i', 2 if line in (266, 271, 272, 273) else 1, ('reader',))
+       for line in (*range(265, 274), 275)},
+    'qol.mushi.134': ('QOL_MUSHI_DATA_REGISTER', '', 1, ()),
+    'qol.mushi.146': ('QOL_MUSHI_DATA_REGISTER', '', 1, ()),
+    'qol.mushi.147': ('QOL_MUSHI_DATA_REGISTER', 's', 1, ('@"{NOW_VERSION}"',)),
+    'qol.mushi.148': ('QOL_MUSHI_DATA_REGISTER', '', 1, ()),
+    'qol.mushi.149': ('QOL_MUSHI_DATA_REGISTER', '', 1, ()),
+    'qol.mushi.162': ('QOL_MUSHI_HAS_DATA', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.176': ('QOL_MUSHI_GET_NAME', 's', 2, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.184': ('QOL_MUSHI_GET_RARE', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.191': ('QOL_MUSHI_GET_TRIBE', 's', 2, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.199': ('QOL_MUSHI_GET_TYPE', 's', 2, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.207': ('QOL_MUSHI_GET_FIELD', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.214': ('QOL_MUSHI_GET_AREA', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.221': ('QOL_MUSHI_GET_FAVOS', 's', 2, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.229': ('QOL_MUSHI_GET_SIZE', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.236': ('QOL_MUSHI_GET_HP', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.243': ('QOL_MUSHI_GET_ATK', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.250': ('QOL_MUSHI_GET_SPD', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.257': ('QOL_MUSHI_GET_SKL', 's', 2, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.265': ('QOL_MUSHI_HAS_DYNAMIC', 's', 1, ('TOSTR(MUSHI_ID)',)),
+    'qol.mushi.394': ('QOL_MUSHI_GET_GETABLE', 's', 2, ('TOSTR(MUSHI_ID)',)),
+    'qol.pharma.113': ('QOL_PHARMA_RANK_REGISTER', 'ii', 1, ('PHARMA_ID', 'PHARMA_RANK_VAL')),
+    'qol.pharma.169': ('QOL_CRAFT_COND_SET', 'isii', 1, ('PRODUCT_ID', 'COND_TYPE', 'CHARA_ID', 'REQ_VAL')),
+    'qol.pharma.196': ('QOL_RECIPE_DATA_SET', 'iisiiii', 1, ('PRODUCT_ID', 'RECIPE_NUM', 'INGREDIENTS', 'AMOUNT', 'WATER', 'LOT', 'IS_CUSTOM')),
+    'qol.pharma.208': ('QOL_PHARMA_DATA_REGISTER', '', 1, ()),
+    'qol.pharma.212': ('QOL_PHARMA_DATA_REGISTER', 's', 1, ('@"{NOW_VERSION}"',)),
+    'qol.pharma.213': ('QOL_PHARMA_DATA_REGISTER', '', 1, ()),
+    'qol.pharma.214': ('QOL_PHARMA_DATA_REGISTER', '', 1, ()),
+    'qol.dish.160': ('QOL_DISH_DATA_REGISTER', '', 1, ()),
+    'qol.dish.161': ('QOL_DISH_DATA_REGISTER', '', 1, ()),
+    'qol.dish.181': ('QOL_DISH_DATA_REGISTER', 'iiiiiiiiiiii', 1, ('DISH_可乐饼', 'DISH_鳗鱼饭', 'DISH_酒寿司', 'DISH_年节菜', 'DISH_七草汤', 'DISH_惠方卷', 'DISH_跨年荞麦面', 'DISH_烤鸡', 'DISH_赏月团子', 'DISH_万圣节蛋糕', 'DISH_圣诞蛋糕', 'DISH_七色蓬莱团子')),
+    'qol.dish.182': ('QOL_DISH_DATA_REGISTER', 'i', 1, ('DISH_Tarte_Lune',)),
+    'qol.dish.183': ('QOL_DISH_DATA_REGISTER', 'iiiiii', 1, ('[[千百合]]', '[[诹访子]]', '[[慧音]]', '[[雏]]', '[[屠自古]]', '[[舞]]')),
+    'qol.dish.184': ('QOL_DISH_DATA_REGISTER', 'i', 1, ('[[霊夢]]',)),
+    'qol.dish.185': ('QOL_DISH_DATA_REGISTER', 's', 1, ('@"{NOW_VERSION}/{DISH_DISPLAY_BLOCK}"',)),
+    'qol.dish.186': ('QOL_DISH_DATA_REGISTER', '', 1, ()),
+    'qol.dish.187': ('QOL_DISH_DATA_REGISTER', '', 1, ()),
+    'qol.dish.260': ('QOL_DISH_HAS_DATA', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.272': ('QOL_DISH_GET_NAME', 's', 2, ('TOSTR(DISH_ID)',)),
+    'qol.dish.285': ('QOL_DISH_GET_TASTE', 's', 2, ('TOSTR(DISH_ID)',)),
+    'qol.dish.298': ('QOL_DISH_GET_COMMENT', 's', 2, ('TOSTR(DISH_ID)',)),
+    'qol.dish.311': ('QOL_DISH_GET_TYPE', 's', 2, ('TOSTR(DISH_ID)',)),
+    'qol.dish.324': ('QOL_DISH_GET_TIME', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.336': ('QOL_DISH_GET_MAXLIMIT', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.348': ('QOL_DISH_GET_SKILL_LV', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.360': ('QOL_DISH_HAS_DYNAMIC', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.375': ('QOL_DISH_RESOLVE_ING', 's', 2, ('TOSTR(DISH_ID)',)),
+    'qol.dish.548': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 2, ()),
+    'qol.dish.551': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 1, ()),
+    'qol.dish.552': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 1, ()),
+    'qol.dish.553': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 1, ()),
+    'qol.dish.554': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 1, ()),
+    'qol.dish.555': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 1, ()),
+    'qol.dish.556': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 1, ()),
+    'qol.dish.557': ('QOL_DISH_MIGRATE_SEMANTIC_COLS', '', 1, ()),
+    'qol.dish.569': ('QOL_DISH_IS_SPECIAL', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.576': ('QOL_DISH_OWNER_OF', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.583': ('QOL_DISH_SLOT_OF', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.dish.709': ('QOL_DISH_GET_TEACH_DIFFICULTY', 's', 1, ('TOSTR(DISH_ID)',)),
+    'qol.graph.68': ('GRAPH_DB_REBUILD_ALL', '', 1, ()),
+    'qol.graph.70': ('GRAPH_DB_REBUILD_ALL', '', 1, ()),
+    'qol.graph.71': ('GRAPH_DB_REBUILD_ALL', '', 1, ()),
+    'qol.graph.72': ('GRAPH_DB_REBUILD_ALL', '', 1, ()),
+    'qol.graph.73': ('GRAPH_DB_REBUILD_ALL', '', 1, ()),
+    'qol.graph.85': ('GRAPH_DB_REBUILD_ALL', '', 1, ()),
+    'qol.graph.87': ('GRAPH_DB_REBUILD_ALL', 's', 1, ('@"{NOW_VERSION}"',)),
+    'qol.graph.89': ('GRAPH_DB_REBUILD_ALL', '', 1, ()),
+    'qol.graph.129': ('GRAPH_DB_BUILD_MAP', 'sssss', 1, None),
+    'qol.graph.181': ('GRAPH_DB_BFS_MAP', 's', 1, ('TOSTR(MAPID)',)),
+    'qol.graph.182': ('GRAPH_DB_BFS_MAP', 'i', 1, ('L_READER',)),
+    'qol.graph.183': ('GRAPH_DB_BFS_MAP', 'i', 1, ('L_READER',)),
+    'qol.graph.184': ('GRAPH_DB_BFS_MAP', 'i', 1, ('L_READER',)),
+    'qol.graph.193': ('GRAPH_DB_BFS_MAP', 'i', 1, ('L_READER',)),
+    'qol.graph.229': ('GRAPH_DB_BFS_MAP', 'sssss', 1, None),
+    'qol.graph.276': ('GRAPH_DB_BUILD_CROSS_MAP', 'ssssss', 1, None),
+    'qol.graph.320': ('GRAPH_DB_BUILD_ATTR', 'sssssssssssss', 1, None),
+    'qol.graph.417': ('GRAPH_DB_SELF_CHECK', 's', 1, ('TOSTR(L_MAPID)',)),
+    'qol.graph.421': ('GRAPH_DB_SELF_CHECK', 's', 1, ('TOSTR(L_MAPID)',)),
+    'qol.graph.430': ('GRAPH_DB_SELF_CHECK', 'ss', 1, ('TOSTR(L_MAPID)', 'TOSTR(L_MAPID2)')),
+    'qol.card.80': ('QOL_CARD_LOAD_EFFECTS', '', 1, ()),
+    'qol.card.81': ('QOL_CARD_LOAD_EFFECTS', 'i', 1, ('L_READER',)),
+    'qol.card.82': ('QOL_CARD_LOAD_EFFECTS', 'i', 1, ('L_READER',)),
+    'qol.card.84': ('QOL_CARD_LOAD_EFFECTS', 'i', 2, ('L_READER',)),
+    'qol.card.85': ('QOL_CARD_LOAD_EFFECTS', 'i', 1, ('L_READER',)),
+    'qol.card.86': ('QOL_CARD_LOAD_EFFECTS', 'i', 1, ('L_READER',)),
+    'qol.card.89': ('QOL_CARD_LOAD_EFFECTS', 'i', 1, ('L_READER',)),
+    'qol.card.105': ('QOL_CARD_LOAD_NAME_RANK', '', 1, ()),
+    'qol.card.107': ('QOL_CARD_LOAD_NAME_RANK', 'i', 1, ('L_READER',)),
+    'qol.card.108': ('QOL_CARD_LOAD_NAME_RANK', 'i', 1, ('L_READER',)),
+    'qol.card.114': ('QOL_CARD_LOAD_NAME_RANK', 'i', 1, ('L_READER',)),
+}
+_QOL_SIGNATURES.update({wire: (tuple(2 if c == 's' else 1 for c in types), result, 4)
+                        for wire, (_, types, result, _) in QOL_COMMANDS.items()})
+_QOL_SIGNATURES.update(dict.fromkeys(QOL_TABLES, ((2,), 1, 4)))
+
+
+def native_signature(name: str) -> tuple[tuple[int, ...], int, int] | None:
+    """Describe one canonical wire name (parameters, result, mode), not a grant."""
+    if name.startswith(('W52_', 'qol.w52.')):
+        from .w3_batch_caps_funcs import BATCH
+        spec = BATCH.get(name)
+        return spec[1:4] if spec else None
+    if name.startswith('qol.'):
+        return _QOL_SIGNATURES.get(name)
+    if name in ('tr.csv', 'tr.taste'):
+        return (2,), 2, 1
+    if name == 'debug.enabled':
+        return (), 1, 1
+    if name in ('aa.play', 'aa.show', 'aa.close'):
+        return ((2,) if name in ('aa.play', 'aa.show') else ()), 0, 6
+    prefix, _, tail = name.partition('.')
+    method, _, types = tail.partition('.')
+    if prefix == 'map' and method in _MAP_SHAPES:
+        if method in ('MAP_GETKEYS', 'MAP_VALUES') and types in ('si.RESULTS', 'si.TSTR', 'si.STR', 'si.SAVESTR'):
+            return (2, 1), 2, 4
+        if re.fullmatch(_MAP_SHAPES[method], types):
+            return tuple(1 if c == 'i' else 2 for c in types), 2 if method in _MAP_TEXT else 1, 4
+    if prefix == 'dt' and method in _DT_SHAPES and len(types) <= 256 and re.fullmatch(_DT_SHAPES[method], types):
+        result = 2 if method in ('DT_CELL_GETS', 'DT_TOXML') else 1
+        return tuple(1 if c == 'i' else 2 for c in types), result, 4
+    if (prefix == 'dispatch' and method in ('i', 's', 'required_i', 'required_s')
+            and (types == '0' or re.fullmatch('[is]{1,254}', types))):
+        result = 2 if method.endswith('s') else 1
+        actuals = () if types == '0' else tuple(1 if c == 'i' else 2 for c in types)
+        return (2, result, *actuals), result, 5
+    return None
+
+
+def method_dispatch(key, default, actuals, *, required: bool) -> Builtin:
+    if not is_text(key) or len(actuals) > 254 or any(v is None for v in actuals):
+        raise Invalid('dispatch-arguments')
+    kind = 's' if is_text(default) else 'i'
+    suffix = ''.join('s' if is_text(v) else 'i' for v in actuals) or '0'
+    prefix = 'required_' if required else ''
+    return Builtin(f'dispatch.{prefix}{kind}.{suffix}', (key, default, *actuals))
 
 
 def is_text(value: Operand | Format) -> bool:
@@ -367,7 +836,9 @@ def is_text(value: Operand | Format) -> bool:
             return is_text(value.args[0]) != is_text(value.args[1])
         return value.op == '+' and all(map(is_text, value.args))
     return (isinstance(value, (Literal, CsvText, SharedTextSlot, TextMethod, TextChoice, ConditionalText, Format))
-            or isinstance(value, Builtin) and value.name in _TEXT_RESULTS
+            or isinstance(value, Builtin) and (value.name in _TEXT_RESULTS or
+                value.name.startswith(('tr.', 'dt.', 'map.', 'qol.', 'dispatch.', 'W52_')) and
+                (signature := native_signature(value.name)) is not None and signature[1] == 2)
             or isinstance(value, Slot) and value.bank in STRINGS | _NAME_READS | NAMES | {'CSTR'})
 
 
@@ -388,6 +859,14 @@ _LAYOUT_KEYS = {
                   'NUMBER OF ITEM CHARACTERS FOR PRINTC'},
     'GETCONFIGS': {'フォント名', '描画インターフェース', 'FONT NAME', 'DRAWING INTERFACE'},
 }
+
+
+def _map_number(value: Operand) -> bool:
+    # Ordered MAP_GET is not a stable index. Keep the native call in the
+    # operand tree, with a literal table and an effect-free key only.
+    return (isinstance(value, Builtin) and value.name == 'TOINT' and len(value.args) == 1
+            and isinstance(read := value.args[0], Builtin) and read.name == 'map.MAP_GET.ss'
+            and type(read.args[0]) is Literal and stable_index(read.args[1]))
 
 
 def _talent_lookup(value: Operand, symbols: Symbols) -> bool:
@@ -411,6 +890,10 @@ def _varsize_const_length(args, symbols: Symbols) -> int | None:
             or bank in symbols.constants or bank.casefold() in symbols.methods):
         return None
     shared = symbols.shared_decl(bank) if symbols.engine_ordered else symbols.shared.get(bank)
+    if (symbols.game and symbols.engine_ordered and shared and shared.kind == 'str' and not shared.chara
+            and shared.second is None and shared.third is None and shared.const_strings is not None
+            and len(shared.const_strings) == shared.size and key not in symbols.private and args[1:] in ((), (0,))):
+        return shared.size
     if (shared is not None and shared.kind == 'int' and not shared.chara and shared.second is None
             and shared.third is None and shared.const_values is not None and len(shared.const_values) == shared.size
             and key not in symbols.private):
@@ -420,6 +903,50 @@ def _varsize_const_length(args, symbols: Symbols) -> int | None:
             or key in symbols.const_int) and type(size) is int and size >= 1 and bank not in symbols.shared:
         return size
     return None
+
+
+def _game_varsize(args, symbols: Symbols) -> Operand:
+    if _index_shadowed('VARSIZE', symbols):
+        raise Unsupported('varsize-arguments')
+    if type(args[0]) is not Literal:
+        return Builtin('VARSIZE', args)
+    name = args[0].text
+    if not name:
+        raise Invalid('builtin-arguments')
+    # Resolve each spelling in lexical order before trying a language suffix.
+    # Positive dimensions depend on VarsizeDimConfig; keep them on the host.
+    default_axis = args[1:] in ((), (0,))
+    for bank in (name, name + '_ENG', name + '_JP'):
+        key = canonical_key(bank)
+        if key in symbols.private:
+            spelling = symbols.private_text.get(key) or bank_name(bank, symbols.private_parameters, ordered=True)
+            if default_axis:
+                # REF (including rank two) has no storage declaration of its
+                # own. Never fold lookup bounds or the size of a dynamic frame.
+                for decl in getattr(symbols, 'unit_declarations', ()):
+                    if canonical_key(decl.name) == key and not getattr(decl, 'dynamic', True):
+                        return decl.size
+                if ((key in symbols.const_int or spelling in symbols.const_text)
+                        and type(symbols.private[key]) is int):
+                    return symbols.private[key]
+            return Builtin('VARSIZE', (Literal(spelling), *args[1:]))
+        if key in ('LOCAL', 'LOCALS', 'ARG', 'ARGS'):
+            size = symbols.local_sizes.get('#' + key + 'SIZE')
+            if default_axis and size is not None:
+                return size
+            return Builtin('VARSIZE', (Literal(key), *args[1:]))
+        decl = symbols.shared_decl(bank)
+        if decl is not None:
+            # Shared.size is the declared first dimension, excluding the
+            # implicit character owner, not the product of all dimensions.
+            if default_axis and decl.size > 0:
+                return decl.size
+            return Builtin('VARSIZE', (Literal(decl.name), *args[1:]))
+        if key in symbols.reserved:
+            raise Unsupported('varsize-bank')
+        if key in ARRAYS | CHAR_ARRAYS | STRINGS | _SEARCH_NAMES | {'CSTR', 'ITEMPRICE'}:
+            return Builtin('VARSIZE', (Literal(key), *args[1:]))
+    raise Invalid('builtin-arguments')
 
 
 def _match_cflag(args: tuple[Operand | None, ...], symbols: Symbols) -> bool:
@@ -442,16 +969,222 @@ def _match_cflag(args: tuple[Operand | None, ...], symbols: Symbols) -> bool:
             and 0 <= start < end <= 2147483647)
 
 
-def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Builtin:
+AUDIO_EFFECTS = {
+    'audio.playsound': ((2,), 0, 6), 'audio.playbgm': ((2,), 0, 6),
+    'audio.stopsound': ((), 0, 6), 'audio.stopbgm': ((), 0, 6),
+    'audio.setsoundvolume': ((1,), 0, 6), 'audio.setbgmvolume': ((1,), 0, 6),
+}
+
+
+def audio_operand(value):
+    # A single %text% has no formatting or evaluation beyond the cell read.
+    if isinstance(value, Format) and len(value.fragments) == 1:
+        value = value.fragments[0]
+    if isinstance(value, Literal):
+        clip = value.text
+        if (len(clip) > 512 or '..' in clip or not re.fullmatch(r'[\w .()（）-]+\.(?i:mp3|ogg|wav)', clip)
+                or re.match(r'(?i)^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]) *\.', clip)):
+            raise Invalid('sound-name')
+    elif not isinstance(value, Slot) or not is_text(value) or not stable_index(value):
+        raise Unsupported('sound-name')
+    return value
+
+
+def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> Operand:
     # FindElementMethod resolves an omitted end to the array length, not zero.
     kinds = ''.join('-' if arg is None else 's' if is_text(arg) else 'i' for arg in args)
-    if '-' in kinds and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
+    ordered_search = (symbols.native and symbols.engine_ordered and symbols.game and symbols.headers_known
+                      and name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT') and args
+                      and isinstance(args[0], Slot) and (args[0].bank in ('LOCAL', 'LOCALS')
+                      or type(symbols.private.get(canonical_key(args[0].bank))) is int))
+    if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
     ordered = symbols.native and symbols.engine_ordered and symbols.headers_known
+    if name in ('EXISTVAR', 'GETVAR', 'GETVARS'):
+        # Only mode zero queries declarations. GETVAR/S defaults would need
+        # default-before-name evaluation, not the ordinary operand order.
+        if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)
+                or name not in symbols.builtins or kinds != 's' and not (
+                    name == 'EXISTVAR' and kinds == 'si' and type(args[1]) is int and args[1] == 0)):
+            raise Unsupported('function')
+        if name == 'GETVAR':
+            return Builtin(name, args)
+    if name == 'EXISTVAR':
+        # Keep the existing exact ERH proof; other declarations are live.
+        if (type(args[0]) is not Literal or (decl := symbols.shared_decl(args[0].text)) is None
+                or decl.name != args[0].text or decl.chara or decl.kind not in ('int', 'str')
+                or canonical_key(decl.name) in symbols.macro_names):
+            return Builtin(name, args[:1])
+        kind = 1 if decl.kind == 'int' else 2
+        const = 4 if decl.const_values is not None or decl.const_strings is not None else 0
+        rank = 16 if decl.third is not None else 8 if decl.second is not None else 0
+        return kind | const | rank
+    if name == 'ERDNAME':
+        if (not ordered or not symbols.game or symbols.author_source or _index_shadowed(name, symbols)
+                or kinds not in ('si', 'sii') or type(args[0]) is not Literal):
+            raise Invalid('builtin-arguments')
+        # The host uses the declared identifier, not the value of cell zero.
+        # Keep an explicit @index, including negative/default semantics.
+        if len(args) == 3 or args[0].text != 'M_TALENT':
+            return Builtin(name, args if len(args) == 3 else (*args, -1))
+        # Only a bare, declared character table identifies this ERD. Its
+        # implicit TARGET is metadata, not a cell read or a runtime argument.
+        table = symbols.shared_decl('M_TALENT')
+        if (not table or (table.name, table.kind, table.size, table.chara, table.save) != ('M_TALENT', 'int', 22, True, True)
+                or table.second is not None or table.third is not None or 'M_TALENT' in symbols.private
+                or symbols.macro_names is None or 'M_TALENT' in symbols.macro_names):
+            raise Invalid('builtin-arguments')
+        return Builtin('W52_ERD_TALENT', (args[1],))
+    if ordered and symbols.game and name == 'TOINT' and kinds == 'i':
+        return args[0]
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
-    if name in SCALARS:
+    if (ordered and symbols.game and name in ('MINARRAY', 'MAXARRAY', 'SUMARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+            and args and isinstance(args[0], Slot) and canonical_key(args[0].bank) not in symbols.private):
+        head = args[0]
+        decl = symbols.shared_decl(head.bank)
+        if ((decl and decl.second is None and decl.const_strings is None and decl.const_values is None)
+                or not decl and head.bank in (ARRAYS | CHAR_ARRAYS | TEXT_BANKS) - {'LOCAL', 'LOCALS', 'ARG', 'ARGS'}
+                and not _index_shadowed(head.bank, symbols)):
+            search = name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+            start = 2 if search else 1
+            if (start <= len(args) <= start + 2 and (not search and not is_text(head) or search and kinds[0] == kinds[1])
+                    and set(kinds[start:]) <= {'i'} and stable_index(head)):
+                for bound in args[start:]:
+                    _check_builtin_bound(bound, decl.size if decl else symbols.sum_sizes.get(head.bank, 2147483647))
+                return Builtin(name, args)
+    if ordered and symbols.game and name == 'GETVARS':
+        # Resolve prefix + CONST category + :localIndex without ever passing an
+        # expression or variable name to E's dynamic parser.
+        if kinds == 's' and type(args[0]) is Expr and args[0].op == '+':
+            stem, suffix = args[0].args
+            if (type(stem) is Expr and stem.op == '+' and type(stem.args[0]) is Literal
+                    and type(stem.args[1]) is SharedTextSlot and type(suffix) is Literal
+                    and re.fullmatch(r':[^\W\d]\w*', suffix.text)):
+                category = stem.args[1]
+                table = symbols.shared_decl(category.bank)
+                key = canonical_key(suffix.text[1:])
+                if (table and table.const_strings and not table.chara and table.second is None
+                        and canonical_key(category.bank) not in symbols.private and table.size == len(table.const_strings)
+                        and len(category.indices) == 1 and isinstance(category.indices[0], Index)
+                        and type(category.indices[0].value) is Slot and category.indices[0].value.indices == (0,)
+                        and symbols.private.get(key) == 1 and key not in symbols.private_text
+                        and key not in symbols.const_int and symbols.macro_names is not None and key not in symbols.macro_names):
+                    return Builtin('closed.getvars', (stem.args[0], category, Slot(suffix.text[1:], (0,))))
+        # A raw scratch/result register isn't a declared name parameter. Keep
+        # the closed selector above, literal names and the method's own text inputs.
+        source = args[0]
+        if not (type(source) is Literal or isinstance(source, Slot) and
+                (source.bank == 'ARGS' or canonical_key(source.bank) in symbols.private_text)):
+            raise Unsupported('function')
+        return Builtin(name, args)
+    if ordered and symbols.game and name in GAME_QUERIES:
+        if name == 'MOUSEB':
+            if args or _index_shadowed(name, symbols):
+                raise Invalid('builtin-arguments')
+            return Builtin(name, ())
+        if name in ('EXISTSOUND', 'EXISTFUNCTION'):
+            if kinds not in _PURE_SHAPES[name] or _index_shadowed(name, symbols):
+                raise Invalid('builtin-arguments')
+            if name == 'EXISTSOUND':
+                args = (audio_operand(args[0]),)
+            elif not stable_index(args[0]) or len(args) == 2 and (type(args[1]) is not int or args[1] not in (0, 1)):
+                raise Unsupported('function-lookup')
+            return Builtin(name, args)
+        if name == 'DT_SELECT' and len(args) == 4:
+            dest = args[3]
+            if (symbols.author_source or name not in symbols.builtins or _index_shadowed(name, symbols)
+                    or kinds != 'sssi' or type(dest) is not Slot or dest.indices != (0,)
+                    or dest.bank in READONLY or symbols.readonly_integer(dest.bank)):
+                raise Unsupported('dt-destination')
+            key = canonical_key(dest.bank)
+            decl = symbols.shared_decl(dest.bank)
+            if (key in symbols.private_text or key in symbols.macro_names
+                    or type(symbols.private.get(key)) is tuple
+                    or decl and (decl.kind != 'int' or decl.chara or decl.second is not None or decl.third is not None)
+                    or not decl and key not in symbols.private and (key not in ARRAYS or _index_shadowed(key, symbols))):
+                raise Unsupported('dt-destination')
+            # Keep the identifier intact. Only the backend can prove its bank
+            # and capacity and write the selected IDs; this isn't a pure query.
+            return Builtin('closed.dt_select', args)
+        if name in DT_METHODS or name in MAP_METHODS:
+            wire = ('map.' if name in MAP_METHODS else 'dt.') + name + '.' + kinds
+            if name in ('MAP_GETKEYS', 'MAP_VALUES') and len(args) == 3:
+                dest = args[1]
+                if (kinds != 'ssi' or not isinstance(dest, Slot) or dest.indices != (0,)
+                        or dest.bank not in ('RESULTS', 'STR', 'TSTR', 'SAVESTR') or _index_shadowed(dest.bank, symbols)):
+                    raise Unsupported('map-destination')
+                wire = f'map.{name}.si.{dest.bank}'
+                args = (args[0], args[2])
+            if name in ('DT_CELL_GETF', 'DT_CELL_SETF'):
+                raise Unsupported('dt-float')
+            if native_signature(wire) is None:
+                raise Unsupported('dt-arguments')
+            # Native lookup can fail before it touches later operands. Never
+            # pre-run a conditional side effect just to materialize a value.
+            def passive(v):
+                if isinstance(v, Format):
+                    return all(type(f) is str or passive(f) for f in v.fragments)
+                if name in MAP_METHODS:
+                    if isinstance(v, GetNum):
+                        return stable_index(v.key)
+                    if isinstance(v, Builtin) and v.name == 'TOSTR' and len(v.args) == 1 and isinstance(v.args[0], GetNum):
+                        return stable_index(v.args[0].key)
+                return stable_index(v)
+            if not all(passive(v) for v in args[1:]):
+                # MapGet/Set check the map before reading the key/value. Only
+                # probe a literal name, and only admit operands that cannot
+                # replace that map. Nested lookups and draws remain lazy.
+                def lookup_term(v):
+                    if (type(v) is Expr and v.op == '+'
+                            or type(v) is Builtin and v.name == 'TOSTR' and len(v.args) == 1):
+                        return all(map(lookup_term, v.args))
+                    if type(v) is Builtin and v.name == 'map.MAP_GET.ss':
+                        return all(map(passive, v.args))
+                    return type(v) is Draw or type(v) is RandomIndex and passive(v.bound) or passive(v)
+                if (name in ('MAP_SET', 'MAP_GET') and not symbols.author_source and type(args[0]) is Literal
+                        and 'MAP_EXIST' in symbols.builtins and not _index_shadowed('MAP_EXIST', symbols)
+                        and all(map(lookup_term, args[1:]))):
+                    exists = Builtin('map.MAP_EXIST.s', (args[0],))
+                    if name == 'MAP_GET':
+                        return TextChoice(exists, Builtin(wire, args), Literal(''))
+                    return Choice(exists, Builtin(wire, args), -1)
+                raise Unsupported('dt-lazy-argument')
+            return Builtin(wire, args)
+        if name in ('GETMETH', 'GETMETHS'):
+            if not kinds.startswith('s') or len(args) > 1 and kinds[1] != ('s' if name == 'GETMETHS' else 'i'):
+                raise Invalid('dispatch-arguments')
+            fallback = args[1] if len(args) > 1 else Literal('') if name == 'GETMETHS' else 0
+            return method_dispatch(args[0], fallback, args[2:], required=len(args) == 1)
+        if name == 'REGEXPMATCH':
+            # A two-operand expression returns only the match count. Statement
+            # forms and explicit destinations must never enter a pure expression.
+            if kinds != 'ss':
+                raise Unsupported('regex-expression-write')
+            if 'STRCOUNT' not in symbols.builtins:
+                raise Unsupported('builtin-shadow')
+            return Builtin('STRCOUNT', args)
+        valid = kinds == 'i' if name == 'GETDISPLAYLINE' else not args
+    elif ordered and symbols.game and name == 'HTML_GETPRINTEDSTR' and not args:
+        return Builtin(name, (0,))
+    elif name in SCALARS:
         valid = kinds in SCALARS[name][0]
+        if name in ('GWIDTH', 'GHEIGHT', 'GGETCOLOR'):
+            # E can reject the graphics ID before reading either coordinate.
+            valid = (valid and symbols.game and not symbols.author_source and not _index_shadowed(name, symbols)
+                     and all(type(v) is int or type(v) is Slot and v.indices == (0,)
+                             and type(symbols.private.get(canonical_key(v.bank))) is int for v in args[1:]))
+    elif ordered_search:
+        head = args[0]
+        key = canonical_key(head.bank)
+        size = symbols.private.get(key)
+        text = key == 'LOCALS' or key in symbols.private_text
+        valid = (2 <= len(args) <= (4 if name == 'MATCH' else 5) and len(head.indices) == 1
+                 and is_text(head) == text and kinds[0] == kinds[1] and 's' not in kinds[2:]
+                 and (key in ('LOCAL', 'LOCALS') or size > 0 and (not text or symbols.private_text[key] == head.bank)))
+        if valid and size is not None:
+            for bound in args[2:4]:
+                _check_builtin_bound(bound, size)
     elif name in ARRAY_QUERIES:
         family, lo, hi = ARRAY_QUERIES[name]
         if not (lo <= len(args) - 1 <= hi and type(args[0]) is Slot and 's' not in kinds):
@@ -479,9 +1212,9 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
     elif name in ('MAX', 'MIN'):
         valid = 1 <= len(args) <= 256 and 's' not in kinds
     elif name in ('GETCONFIG', 'GETCONFIGS'):
-        # Only the public layout metrics of the running host, never a computed key.
-        valid = (symbols.headers_known and kinds == 's' and type(args[0]) is Literal
-                 and args[0].text in _LAYOUT_KEYS[name])
+        # Ordered game calls use E's public ERB lookup, including its key/type errors.
+        valid = (symbols.headers_known and kinds == 's' and (ordered and symbols.game
+                 or type(args[0]) is Literal and args[0].text in _LAYOUT_KEYS[name]))
     elif name == 'CSVTALENT':
         # Old template-number form, plus the native direct ARG slot with a
         # fixed non-negative integer column. No unknown head or shadow.
@@ -508,8 +1241,23 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                             and symbols.private.get(canonical_key(args[0].bank)) == 1
                             and args[0].indices == (0,) and type(args[1]) is int
                             and 0 <= args[1] <= 2147483647 and not _index_shadowed(name, symbols))
-        valid = legacy or direct_arg or live_column or private_template
+        # In a linked game CsvDataMethod takes the live template number
+        # (e.g. NO:ARG), not a character reference or a preloaded CSV value.
+        by_value = (ordered and symbols.game and kinds == 'ii' and not _index_shadowed(name, symbols)
+                    and stable_index(args[0]) and (stable_index(args[1]) or not symbols.author_source
+                    and (_talent_lookup(args[1], symbols) or _map_number(args[1]))))
+        valid = legacy or direct_arg or live_column or private_template or by_value
     elif name == 'VARSIZE':
+        if ordered and symbols.game and not symbols.author_source:
+            if kinds not in ('s', 'si'):
+                raise Invalid('builtin-arguments')
+            return _game_varsize(args, symbols)
+        if ordered and symbols.game and kinds in ('s', 'si') and (type(args[0]) is not Literal or
+                len(args) == 2 and args[1] != 0 and canonical_key(args[0].text) not in symbols.private):
+            # Name and dimension are by-value metadata, never an array reference.
+            if _index_shadowed(name, symbols) or len(args) == 2 and not stable_index(args[1]):
+                raise Unsupported('varsize-arguments')
+            return Builtin(name, args)
         # Only exact, permanent 1D tokens and read-only CONST vectors.
         if kinds not in ('s', 'si') or type(args[0]) is not Literal:
             raise Invalid('builtin-arguments')
@@ -531,9 +1279,10 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
         # that self-reservation. Other owners still block the form.
         shared_fixed = (
             known and symbols.native and shared_decl is not None
-            and shared_decl.name == bank and (shared_decl.kind == 'str' or kinds == 'si')
-            and (key not in symbols.reserved or bank in symbols.shared_text_headers)
-            and not shared_decl.chara and shared_decl.second is None
+            and shared_decl.name == bank and shared_decl.second is None and shared_decl.third is None
+            and (ordered and symbols.game and shared_decl.chara and shared_decl.kind == 'int'
+                 or not shared_decl.chara and (shared_decl.kind == 'str' or kinds == 'si')
+                 and (key not in symbols.reserved or bank in symbols.shared_text_headers))
             and shared_decl.const_values is None and shared_decl.size >= 1
             and key not in symbols.private
             and bank not in symbols.macros and key not in symbols.macro_names
@@ -574,6 +1323,12 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
             raise Invalid('builtin-arguments')
         if type(row) is int:
             _check_builtin_bound(row, rows - 1)
+        elif (ordered and symbols.game and bank in CHAR_ARRAYS and type(row) is Index
+              and type(row.value) is Slot and not is_text(row.value) and row.value.indices == (0,)
+              and symbols.private.get(canonical_key(row.value.bank)) == 1):
+            # Preserve the array head and live character axis, not its scalar value.
+            # The host checks the character at use time; size bounds only the columns.
+            pass
         else:
             # Declared matrices render a named index as (BANK:0). No calls or draws.
             if type(row) is Index and type(row.value) is Slot and row.value.indices == (0,):
@@ -653,6 +1408,8 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                  and kinds[0] == kinds[1] and 's' not in kinds[2:])
     elif name in ('GROUPMATCH', 'NOSAMES', 'ALLSAMES'):
         valid = 2 <= len(args) <= 256 and len(set(kinds)) == 1
+    elif name == 'GETTIMES':
+        valid = kinds == '' and symbols.native and symbols.game and symbols.engine_ordered
     elif name == 'GETTIME':
         valid = kinds == '' and symbols.native
     elif name == 'GETKEY':
@@ -757,6 +1514,13 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                     for bound in args[2:4]:
                         _check_builtin_bound(bound, decl.size)
             elif name == 'MATCH' and (decl := symbols.shared_decl(head.bank)) is not None:
+                if (ordered and symbols.game and not symbols.author_source and kinds == 'ii'
+                        and type(head) is Slot and decl.name == head.bank == 'PAIR_COLUMN_TYPE'
+                        and decl.kind == 'int' and decl.const_values is not None
+                        and _varsize_const_length((Literal(head.bank),), symbols) == 2
+                        and not _index_shadowed(name, symbols) and not _index_shadowed('GROUPMATCH', symbols)):
+                    # Keep the declaration identity until the linked ERH is checked.
+                    return Builtin(name, args)
                 # MATCH keeps the live shared array identity; only 1D non-const heads.
                 valid = (symbols.native and symbols.headers_known and decl.name == head.bank
                          and not decl.chara and decl.second is None and decl.third is None
@@ -779,7 +1543,9 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> B
                 or name in (symbols.macro_names or ()) or name in symbols.constant_keys):
             raise Unsupported('builtin-shadow')
         if not (type(gid) is int and 0 <= gid <= 2147483647
-                or isinstance(gid, Slot) and not is_text(gid) and stable_index(gid)):
+                or isinstance(gid, Slot) and not is_text(gid) and stable_index(gid)
+                or ordered and symbols.game and not symbols.author_source and type(gid) is Builtin
+                   and gid.name == 'TOINT' and len(gid.args) == 1 and stable_index(gid.args[0])):
             raise Invalid('gcreated-gid')
     if name == 'UNICODE':
         _check_builtin_bound(args[0], 0xffff)
@@ -829,7 +1595,7 @@ def render(value: Operand | BorrowedIntVector | BorrowedTextVector | Format) -> 
         return value.name + '()'
     if isinstance(value, (Choice, TextChoice)):
         return f'({render(value.test)} ? {render(value.yes)} # {render(value.no)})'
-    if isinstance(value, Builtin) and value.name == 'FINDELEMENT':
+    if isinstance(value, Builtin) and value.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'):
         return value.name + '(' + ', '.join('' if a is None else render(a) for a in value.args) + ')'
     if isinstance(value, (Method, Builtin)):
         name = value.name.upper() if value.name.upper() in INSTRUCTION_METHODS else value.name
@@ -837,6 +1603,10 @@ def render(value: Operand | BorrowedIntVector | BorrowedTextVector | Format) -> 
     if isinstance(value, Slot):
         return value.render()
     if len(value.args) == 1:
+        if value.op in ('++', '--'):
+            return render(value.args[0]) + value.op
+        if value.op in ('preinc', 'predec'):
+            return ('(++' if value.op == 'preinc' else '(--') + render(value.args[0]) + ')'
         return f'({value.op}{render(value.args[0])})'
     left, right = value.args
     return f'({render(left)} {value.op} {render(right)})'
@@ -943,7 +1713,10 @@ def stable_index(value) -> bool:
     if isinstance(value, Slot):
         return all(not isinstance(i, (Index, KeywordIndex)) or stable_index(i.value) for i in value.indices)
     if isinstance(value, (Expr, Builtin)):
-        if isinstance(value, Builtin) and value.name in NON_RESTRUCTURABLE_BUILTINS:
+        if isinstance(value, Expr) and value.op in ('++', '--', 'predec', 'preinc'):
+            return False
+        if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.'))
+                                           or value.name == 'ERDNAME' or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
         return all(map(stable_index, value.args))
     if isinstance(value, Choice):
@@ -1020,9 +1793,20 @@ def _name_cell_axis(axis: str | Index, symbols: Symbols) -> Index:
             if _index_shadowed(axis.value.bank, symbols):
                 raise Unsupported('index')
             return axis
-        if type(axis.value) is not Slot or axis.value.indices != (0,) or is_text(axis.value):
+        if type(axis.value) is not Slot or is_text(axis.value):
             raise Unsupported('index')
         name = axis.value.bank
+        if axis.value.indices != (0,):
+            key = canonical_key(name)
+            if (symbols.engine_ordered and symbols.game and not symbols.author_source
+                    and type(symbols.private.get(key)) is int and key not in symbols.private_text
+                    and key not in symbols.const_int and key not in symbols.reserved and not symbols.has_shared(name)
+                    and key not in symbols.macro_names and key not in symbols.constant_keys
+                    and name.casefold() not in symbols.methods and stable_index(axis.value)):
+                # The inner subscript was bound by _resolve_slot. Retain it;
+                # the CSV lookup consumes the live cell, not vector[0].
+                return axis
+            raise Unsupported('index')
     else:
         name = axis
     key = name.upper()
@@ -1110,6 +1894,21 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             or 'TARGET' in symbols.macro_names or symbols.has_shared('TARGET')):
         raise Unsupported('implicit-target')
     table = KEYWORDS.get(bank, bank)
+    column_axis = int(character_array)
+    if ordered and symbols.game:
+        if bank == 'ITEMPRICE' and not symbols.author_source and not _index_shadowed(bank, symbols):
+            table = 'ITEM'  # GetKeywordDictionary shares names, not array extents.
+        elif shared_decl is not None and shared_decl.second is None:
+            table = canonical_key(shared_decl.name)
+            column_axis = int(shared_decl.chara)
+        elif (shared_decl is not None and shared_decl.chara and shared_decl.kind == 'int'
+              and shared_decl.second is not None and shared_decl.third is None
+              and canonical_key(bank) not in symbols.private):
+            table = canonical_key(shared_decl.name) + '@2'
+            column_axis = 2
+        elif canonical_key(bank) in symbols.private:
+            # A same-named local does not inherit the ERH variable's CSV.
+            column_axis = -1
     keyword_axis = _KEYWORD_AXIS.get(bank) if symbols and symbols.native else None
     if ordered and bank in LIVE_COLUMNS:
         keyword_axis = LIVE_COLUMNS[bank]
@@ -1123,7 +1922,15 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
                  else ['TARGET'])
     ordinary = STRINGS if string else ARRAYS
     indices: list[int | str | Index | KeywordIndex] = []
+    matrix_columns = (ordered and symbols.game and not symbols.author_source and shared_decl is not None
+                      and shared_decl.kind == 'int' and not shared_decl.chara and shared_decl.second is not None
+                      and shared_decl.third is None and canonical_key(bank) not in symbols.private)
     for i, part in enumerate(parts):
+        if matrix_columns:
+            # VAR2D: each declared dimension has its own exact keyword table.
+            # Never infer a missing column from a similar generated constant.
+            table = f'{canonical_key(shared_decl.name)}@{i + 1}'
+            column_axis = i if table in symbols.seen_tables else -1
         if isinstance(part, Index):
             if is_text(part.value):
                 if i != keyword_axis or not isinstance(part.value, Slot):
@@ -1151,7 +1958,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
         elif symbols and symbols.native and not re.fullmatch(r'\w+', part):
             # Punctuated names require exact, unique table evidence, never
             # a macro, variable or declaration with competing ownership.
-            if (not symbols.headers_known or i != int(character_array) or (table, part) not in symbols.names
+            if (not symbols.headers_known or i != column_axis or (table, part) not in symbols.names
                     or key in symbols.reserved or canonical_key(part) in symbols.reserved
                     or key in symbols.private or key in symbols.macros or symbols.has_shared(part)
                     or ordered and _index_shadowed(key, symbols)):
@@ -1182,7 +1989,7 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             if not 0 <= fixed <= 2147483647:
                 raise Invalid('index')
             indices.append(fixed)
-        elif (symbols and symbols.headers_known and i == int(character_array)
+        elif (symbols and symbols.headers_known and i == column_axis
               and key not in symbols.reserved and key not in symbols.private
               and key not in READONLY | CHAR_ARRAYS | STRINGS | NAMES | {'CSTR', 'NO', 'RAND'}
               # Without parentheses GetFunctionMethod checks REF methods only, not ordinary
@@ -1206,6 +2013,12 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             raise Unsupported('symbol')
         axis, = indices
         if not (ordered and isinstance(axis, Index) and type(axis.value) is GetNum and axis.value.bank == 'ITEM'
+                or ordered and symbols.game and not symbols.author_source and isinstance(axis, Index)
+                and type(axis.value) is Method and axis.value.name in symbols.methods
+                and axis.value.name not in symbols.text_methods and symbols.sum_sizes.get(bank, 0) > 0
+                or ordered and symbols.game and not symbols.author_source and isinstance(axis, Index)
+                and type(axis.value) is Expr and _const_vector_axis(axis.value, symbols)
+                and symbols.sum_sizes.get(bank, 0) > 0
                 or isinstance(axis, Index) and _price_cell(axis.value, symbols)
                 or isinstance(axis, int) and 0 <= axis < _HOST_ARRAY_LIMIT
                 or isinstance(axis, str) and axis in ARRAYS and axis not in symbols.reserved):
@@ -1239,6 +2052,10 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
             if not _declared_index(indices, (shared.size, shared.second, shared.third), symbols):
                 raise Invalid('shared-index')
         elif shared.chara or shared.second is not None:
+            if symbols.game and shared.chara and shared.second is not None:
+                if not _declared_index(indices, (2**31, shared.size, shared.second), symbols):
+                    raise Invalid('shared-index')
+                return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
             if len(indices) != 2 or (shared.chara and shared.second is not None):
                 raise Invalid('shared-dimension')
             # Only the column has a declared length. The host resolves the
@@ -1259,7 +2076,10 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
                         and 0 < axis.bound <= shared.size):
                     raise Unsupported('index')
             elif not (type(axis) is int or type(axis) is Slot and axis.indices == (0,) and not is_text(axis)
-                      or symbols.native and symbols.headers_known and _const_vector_axis(axis, symbols)):
+                      or symbols.native and symbols.headers_known and _const_vector_axis(axis, symbols)
+                      or symbols.game and symbols.engine_ordered and symbols.headers_known and type(axis) is Slot
+                      and axis.bank == 'TEQUIP' and len(axis.indices) == 2 and stable_index(axis)
+                      and not _index_shadowed(axis.bank, symbols) and shared.size == len(shared.const_values)):
                 raise Unsupported('index')
         return (SharedTextSlot if string else Slot)(shared.name, tuple(indices))
     if not string and symbols and bank.upper() in symbols.private:
@@ -1297,20 +2117,49 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     return Slot(bank, tuple(indices))
 
 
+def _bounded_ifrand(tokens: list[str], symbols: Symbols) -> bool:
+    # Budget only a complete bound call. Quoted strings/forms are single
+    # tokens. The normal argument parser below still binds each term, keeps
+    # omissions and bare-name evidence, and checks nested call boundaries.
+    if (symbols.author_source or tokens[0].casefold() != 'ifrand' or tokens[1] != '('
+            or tokens[-1] != ')' or 'ifrand' not in symbols.methods or 'ifrand' in symbols.text_methods):
+        return False
+    start, depth, count = 2, 0, 0
+    for i in range(2, len(tokens)):
+        token = tokens[i]
+        if depth == 0 and token in (',', ')'):
+            if token == ')' and i != len(tokens) - 1 or i - start > 128:
+                return False
+            if token == ',' or i > start:
+                count += 1
+            start = i + 1
+        elif token == '(':
+            depth += 1
+        elif token == ')':
+            depth -= 1
+    return start == len(tokens) and 2 <= count <= 40
+
+
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
                author_condition: bool = False, percent_field: bool = False, price_field: bool = False,
-               call_head: bool = False, format_field: bool = False,
-               return_root: bool = False, guard: bool = False) -> Operand | Format:
+               call_head: bool = False, format_field: bool = False, append_args: tuple[Slot, ...] = (),
+               return_root: bool = False, guard: bool = False, float_set: bool = False) -> Operand | Format:
     """Integer result unless parsing a value argument. Preserve operand order."""
     tokens = _expression_tokens(text, symbols) if symbols and symbols.native else TOKEN.findall(text)
+    if symbols and symbols.game_macros:
+        # HeaderFileLoader registers token replacements, not evaluated values.
+        # Do not expand text inside quoted tokens or assume a macro is pure.
+        tokens = [item for t in tokens for item in (TOKEN.findall(symbols.game_macros[canonical_key(t)])
+                  if canonical_key(t) in symbols.game_macros else (t,))]
     # GROUPMATCH may carry 256 arguments; retain the original depth limit.
     ordered = bool(symbols and symbols.native and symbols.engine_ordered)
     # Only bounded, fully parsed logical guards get additional column tokens.
     chain_guard = (guard and ordered and 128 < len(tokens) <= 384
                    and FOLD_MIN - 1 <= tokens.count('&&') + tokens.count('||') < GUARD_MAX)
     canonical_only = False
-    if not chain_guard and len(tokens) > 128 and (not symbols or not symbols.native or 'GROUPMATCH' not in tokens
-                              or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128):
+    if (not chain_guard and len(tokens) > 128 and not (ordered and _bounded_ifrand(tokens, symbols))
+            and (not symbols or not symbols.native or _VARIADIC.isdisjoint(tokens)
+                 or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128)):
         # Drafts parenthesize every operator and spell out implicit indices.
         # Give only canonical native guards a bounded punctuation allowance;
         # the raw source budget and the wire depth limit do not change.
@@ -1342,8 +2191,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             left = Expr('+', (left, part)) if i else part
         return left
 
+    decimals = 0
+
     def parse(minimum: int, *, choice: bool = True, radix: bool = False) -> Operand:
-        nonlocal pos, hex_point
+        nonlocal pos, hex_point, decimals
         token = tokens[pos]
         if not token or token == ')':
             raise Invalid('operand')
@@ -1354,6 +2205,32 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if tokens[pos] != ')':
                 raise Invalid('parentheses')
             pos += 1
+        elif (ordered and symbols.game and not symbols.author_source and token == '++'
+              and symbols.private.get(key := canonical_key(tokens[pos])) == 1
+              and key not in symbols.private_text and key not in symbols.const_int
+              and any(canonical_key(d.name) == key and not d.dynamic
+                      for d in getattr(symbols, 'unit_declarations', ()))):
+            child = parse(8)
+            if type(child) is not Slot or canonical_key(child.bank) != key or child.indices != (0,):
+                raise Unsupported('prefix-destination')
+            left = Expr('preinc', (child,))
+        elif token in ('++', '--') and ordered and symbols.game and canonical_key(tokens[pos]) == 'LOCAL':
+            if _index_shadowed('LOCAL', symbols):
+                raise Unsupported('prefix-destination')
+            child = parse(8)
+            if (type(child) is not Slot or child.bank != 'LOCAL' or len(child.indices) != 1
+                    or type(child.indices[0]) is not int):
+                raise Unsupported('prefix-destination')
+            left = Expr('preinc' if token == '++' else 'predec', (child,))
+        elif token == '--' and ordered and symbols.game and append_args:
+            # Only a fixed, actually bound by-value ARG may be mutated here.
+            if canonical_key(tokens[pos]) != 'ARG' or _index_shadowed('ARG', symbols):
+                raise Unsupported('prefix-destination')
+            child = parse(8)
+            if (type(child) is not Slot or child.bank != 'ARG' or len(child.indices) != 1
+                    or type(child.indices[0]) is not int or child not in append_args):
+                raise Unsupported('prefix-destination')
+            left = Expr('predec', (child,))
         elif token in ('!', '~', '+', '-'):
             child = parse(8)
             if is_text(child):
@@ -1387,6 +2264,14 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     or token.casefold() in symbols.methods):
                 raise Unsupported('operator')
             left = 1 << int(token[2:])
+        elif (ordered and symbols.game and token.isascii() and token.isdigit() and tokens[pos] == '.'
+              and tokens[pos+1].isascii() and tokens[pos+1].isdigit()):
+            literal = token + '.' + tokens[pos+1]
+            if len(literal) > 64 or literal not in text or re.search(r'\d[ \t]+\.|\.[ \t]+\d', text):
+                raise Invalid('float-expression')
+            decimals += 1
+            left = Builtin('fp.d', (Literal(literal),))
+            pos += 2
         elif token.isascii() and token.isdigit():
             # Only the native expression lexer accepts decimal zero padding.
             if symbols and symbols.native and len(token) <= 19:
@@ -1411,9 +2296,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             # it cannot become a label, method, assignment target or prefix.
             left = literal
         elif (NAME.fullmatch(token) or symbols and symbols.native and symbols.engine_ordered
-              and canonical_key(token) in symbols.private):
+              and (canonical_key(token) in symbols.private or symbols.game and
+                   (symbols.has_shared(token) or token.casefold() in symbols.methods))):
             key = canonical_key(token) if ordered else token.upper()
-            builtin = key if symbols and symbols.native else token
+            user_method = ordered and symbols.game and tokens[pos] == '(' and token.casefold() in symbols.methods
+            builtin = None if user_method else key if symbols and symbols.native else token
             if ordered and key in INSTRUCTION_METHODS:
                 token = key
             shared = symbols.shared_decl(token) if symbols else None
@@ -1431,6 +2318,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     if tokens[pos] != ')':
                         raise Invalid('index-expression')
                     subs.append(Index(value))
+                elif (ordered and symbols.game and pos + 1 < len(tokens) and tokens[pos + 1] == '('
+                      and (tokens[pos].casefold() in symbols.methods or canonical_key(tokens[pos]) in symbols.builtins)):
+                    # ReduceVariableArgument consumes exactly one primary. Preserve
+                    # method invocation and argument order for the actual binder.
+                    value = parse(8)
+                    if is_text(value):
+                        raise Invalid('index-type')
+                    subs.append(Index(value))
+                    continue
                 elif (ordered and pos + 1 < len(tokens) and tokens[pos + 1] == '('
                       and ((primary := canonical_key(tokens[pos])) in INTEGER_PRIMARIES
                            or key == 'RAND' and not subs and primary == 'VARSIZE')):
@@ -1488,7 +2384,12 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     if tokens[pos] == ',':
                         new_range = (symbols.headers_known and symbols.macro_names is not None
                                      and 'RAND' not in symbols.macro_names)
-                        if not (type(limit) is int and (limit in (0, 1) or
+                        signed_range = (ordered and symbols.game and not symbols.author_source and new_range
+                                        and not _index_shadowed('RAND', symbols))
+                        if (signed_range and type(limit) is Expr and limit.op == '-' and len(limit.args) == 1
+                                and type(limit.args[0]) is int and 0 <= limit.args[0] <= 1 << 63):
+                            limit = -limit.args[0]
+                        if not (type(limit) is int and (limit in (0, 1) or signed_range and limit < 0 or
                                 new_range and 0 <= limit < 2147483647) or
                                 type(limit) is Slot and not is_text(limit) and stable_index(limit) or
                                 symbols.headers_known and _range_extreme(limit, 'MIN', '-')):
@@ -1538,7 +2439,13 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             and direct_int_cell(limit.args[0], symbols)
                             and type(limit.args[1]) is int and limit.args[1] >= 0)):
                         raise Invalid('random-bound')
-                if is_text(limit) or (type(limit) is int and (limit <= 0 or type(low) is int and limit <= low)) or (
+                if type(low) is int and low < 0 and signed_range:
+                    if type(limit) is Expr and limit.op == '-' and len(limit.args) == 1 and type(limit.args[0]) is int:
+                        limit = -limit.args[0]
+                    if type(limit) is not int or not 0 < limit - low < 1 << 63:
+                        raise Invalid('random-bound')
+                    live_range = True
+                elif is_text(limit) or (type(limit) is int and (limit <= 0 or type(low) is int and limit <= low)) or (
                         isinstance(limit, Expr) and limit.op == '-' and len(limit.args) == 1):
                     raise Invalid('random-bound')
                 if not live_range and type(low) is int and low not in (0, 1) and not (
@@ -1551,9 +2458,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 # Variable identity, not an ordinary evaluated argument. Keep
                 # the key as an operand: missing names yield -1 at runtime.
                 if (not symbols or not symbols.native or not symbols.headers_known or builtin not in symbols.builtins
-                        or pos + 2 >= len(tokens) or (canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]) not in _GETNUM_BANKS or tokens[pos + 2] != ','):
+                        or pos + 2 >= len(tokens) or (canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]) not in _GETNUM_TABLES or tokens[pos + 2] != ','):
                     raise Unsupported('getnum-bank')
                 table = canonical_key(tokens[pos + 1]) if ordered else tokens[pos + 1]
+                if table in ('TRAINNAME', 'DAY', 'JUEL') and not (ordered and symbols.game and not symbols.author_source):
+                    raise Unsupported('getnum-bank')
                 if (table in symbols.reserved or table in symbols.private
                         or ordered and (_index_shadowed(table, symbols) or _index_shadowed(builtin, symbols))):
                     raise Unsupported('getnum-shadow')
@@ -1604,10 +2513,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 pos += 2
                 left = StyleRead(builtin)
             elif not subs and tokens[pos] == '(':
-                if (not symbols or key in symbols.reserved or (symbols.native and key in symbols.private
+                if not user_method and (not symbols or key in symbols.reserved or (symbols.native and key in symbols.private
                         and not (ordered and token.casefold() in symbols.methods and builtin not in BUILTINS))):
                     raise Unsupported('function')
-                pure = symbols.native and (builtin in PURE_BUILTINS or builtin in EXPRESSION_BUILTINS)
+                pure = symbols.native and (builtin in PURE_BUILTINS or builtin in EXPRESSION_BUILTINS
+                                           or ordered and symbols.game and (builtin in GAME_QUERIES or builtin in _GAME_SCALARS))
                 if pure and builtin not in symbols.builtins:
                     raise Unsupported('builtin-shadow')
                 if (symbols.native and token.casefold().upper() in INSTRUCTION_METHODS
@@ -1616,6 +2526,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 if not pure and token.casefold() not in symbols.methods:
                     raise Unsupported('function')
                 pos += 1
+                decimal_start = decimals
                 actual = []
                 bare_first = False
                 bare_positions = set()
@@ -1628,11 +2539,25 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     pos += 1
                 elif tokens[pos] != ')':
                     while True:
-                        if tokens[pos] == ',' and pure and builtin == 'SUMARRAY' and len(actual) == 1:
+                        if (tokens[pos] == ',' and ordered and symbols.game and pure
+                                and builtin in ('GETMETH', 'GETMETHS') and len(actual) >= 2):
+                            actual.append(0)  # explicit holes in the variadic tail
+                        elif (tokens[pos] == ',' and ordered and symbols.game and not symbols.author_source
+                              and pure and builtin == 'DT_SELECT' and len(actual) in (1, 2)):
+                            actual.append(Literal(''))  # absent filter or sort, never the destination
+                        elif tokens[pos] == ',' and ordered and pure and builtin in ('SUBSTRING', 'SUBSTRINGU') and len(actual) == 1:
+                            actual.append(0)
+                        elif tokens[pos] == ',' and pure and builtin == 'SUMARRAY' and len(actual) == 1:
                             # SumArrayMethod: an omitted start is zero. Require an explicit end.
                             if tokens[pos + 1] in (',', ')'):
                                 raise Invalid('builtin-arguments')
                             actual.append(0)
+                        elif (tokens[pos] == ',' and ordered and symbols.game and pure
+                              and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+                              and 2 <= len(actual) < (4 if builtin == 'MATCH' else 5)
+                              and isinstance(actual[0], Slot) and (actual[0].bank in ('LOCAL', 'LOCALS')
+                              or type(symbols.private.get(canonical_key(actual[0].bank))) is int)):
+                            actual.append(None)
                         elif tokens[pos] == ',' and pure and builtin == 'FINDELEMENT':
                             # ff3ce7e FindElementMethod: missing start is exactly zero;
                             # missing end reads the live length. Only accept the pair
@@ -1645,6 +2570,18 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                                 raise Invalid('builtin-arguments')
                         elif tokens[pos] == ',' and symbols.native and not pure:
                             actual.append(None)
+                        elif (ordered and symbols.game and not symbols.author_source and not pure
+                              and NAME.fullmatch(tokens[pos]) and tokens[pos + 1] in (',', ')')
+                              and type(symbols.private.get(matrix_key := canonical_key(tokens[pos]))) is tuple
+                              and matrix_key not in symbols.private_text and not symbols.has_shared(matrix_key)
+                              and symbols.macro_names is not None and matrix_key not in symbols.macro_names
+                              and matrix_key not in symbols.constant_keys and matrix_key.casefold() not in symbols.methods):
+                            # Only the unindexed identifier carries rank-two loan
+                            # evidence. Ordinary matrix reads still require axes.
+                            matrix_name = bank_name(tokens[pos], symbols.private_parameters, ordered=True)
+                            bare_positions.add(len(actual))
+                            actual.append(Slot(matrix_name, (0, 0)))
+                            pos += 1
                         elif pure and builtin == 'FINDELEMENT' and not actual and (canonical_key(tokens[pos]) if ordered else tokens[pos]) in _SEARCH_NAMES:
                             table = canonical_key(tokens[pos]) if ordered else tokens[pos]
                             if (not symbols.headers_known or table in symbols.reserved or table in symbols.private
@@ -1656,12 +2593,32 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             if tokens[pos] != ',':
                                 raise Invalid('builtin-arguments')
                             actual.append(SharedTextSlot(table, (0,)))
+                        elif pure and builtin == 'ERDNAME' and not actual:
+                            # VariableTerm.Identifier only: never dereference a matrix
+                            # without axes or accept a caller-supplied string as a bank.
+                            bank = canonical_key(tokens[pos])
+                            table = symbols.shared_decl(tokens[pos])
+                            if (not ordered or not symbols.game or symbols.author_source or table is None
+                                    or not NAME.fullmatch(tokens[pos]) or tokens[pos + 1] != ','
+                                    or bank in symbols.private or symbols.macro_names is None
+                                    or bank in symbols.macro_names or bank in symbols.macros):
+                                raise Invalid('builtin-arguments')
+                            actual.append(Literal(table.name))
+                            pos += 1
                         else:
                             start = pos
                             arg = parse(1)
+                            if (ordered and symbols.game and pure and builtin in ('CHARATU', 'INRANGE')
+                                    and tokens[pos] in ('++', '--') and tokens[pos+1] in (',', ')')):
+                                if (type(arg) is not Slot or is_text(arg) or arg.indices != (0,)
+                                        or symbols.private.get(canonical_key(arg.bank)) != 1
+                                        or canonical_key(arg.bank) in symbols.const_int):
+                                    raise Invalid('postfix-destination')
+                                arg = Expr(tokens[pos], (arg,))
+                                pos += 1
                             if ordered and builtin == 'FINDELEMENT' and not actual and type(arg) is BareTextSlot:
                                 arg = SharedTextSlot(*arg)
-                            if (ordered and not pure and token.casefold() not in symbols.text_methods
+                            if (ordered and not pure and (symbols.game or token.casefold() not in symbols.text_methods)
                                     and isinstance(arg, Slot) and pos == start + 1 and NAME.fullmatch(tokens[start])):
                                 bare_positions.add(len(actual))
                                 if type(arg) is BareTextSlot:
@@ -1691,10 +2648,17 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         # A single trailing separator is not another omitted value.
                         # A final omitted slot also terminates the outer CALLF list;
                         # keep its None for the linker's arity and default checks.
-                        if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH')
+                        if (ordered and symbols.game and tokens[pos] == ')' and
+                                (user_method and not symbols.author_source or
+                                 pure and builtin == 'DT_SELECT' and not symbols.author_source or
+                                 pure and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'))):
+                            break
+                        if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH' or ordered and builtin in _PURE_SHAPES)
                                 and (actual[-1] is not None or (callf and not pure and pos == len(tokens) - 2))):
                             break
                 if tokens[pos] != ')':
+                    if ordered and symbols.game and tokens[pos] == '.' and tokens[pos+1].isdigit():
+                        raise Invalid('float-expression')
                     raise Invalid('method-arguments')
                 pos += 1
                 method = TextMethod if token.casefold() in symbols.text_methods else Method
@@ -1704,7 +2668,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 args = (BareFirst(actual) if bare_first else BareActuals(actual, bare_positions)
                         if bare_positions else tuple(actual))
                 left = _builtin(builtin, args, symbols) if pure else method(token.casefold(), args)
-                if pure and builtin == 'VARSIZE':
+                if (ordered and not symbols.author_source and type(left) is Method and left.name == 'ifrand'
+                        and getattr(symbols, 'ifrand_verified', False)):
+                    from .kojo_expressions import ordered_ifrand
+                    left = ordered_ifrand(left)
+                if pure and builtin == 'TOINT' and decimals != decimal_start:
+                    left = _float_set(left, decimals=decimals - decimal_start)
+                    decimals = decimal_start
+                if (pure and builtin == 'VARSIZE' and args[1:] in ((), (0,))
+                        and not (ordered and symbols.game and not symbols.author_source)):
                     left = _varsize_const_length(args, symbols) or left
             elif ordered and key in SYSTEM_SCALARS['int'] | SYSTEM_SCALARS['str']:
                 left = _resolve_slot(token, [], symbols, key in SYSTEM_SCALARS['str'])
@@ -1737,6 +2709,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 left = macro.number
             else:
                 left = _resolve_slot(token, [], symbols, string)
+                if (symbols and symbols.game and type(left) is SharedTextSlot and left.indices == (0,)
+                        and canonical_key(left.bank) not in symbols.private and
+                        (literal := symbols.text_constant(left.bank)) is not None):
+                    left = Literal(literal)
         else:
             raise Unsupported('operator')
         while LEVEL.get(tokens[pos], 0) >= minimum:
@@ -1759,7 +2735,17 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         # Integer-only consumers include axes and computed CALLFORM suffixes.
         # A string choice must not enter through an integer wrapper such as STRLENS.
         if '?' in text and not is_text(left) and _contains_node(left, TextChoice):
-            raise Unsupported('choice-context')
+            # A linked integer method can consume a text actual directly. Do
+            # not let an integer builtin, axis or arithmetic hide a text choice.
+            def method_actual(v):
+                if type(v) is Expr and v.op in ('!', '&&'):
+                    return all(map(method_actual, v.args))
+                if type(v) is Method and v.name == 'check_chara' and v.name in symbols.methods:
+                    return (len(v.args) == 2 and not _contains_node(v.args[0], TextChoice)
+                            and type(v.args[1]) is TextChoice)
+                return not _contains_node(v, TextChoice)
+            if not (ordered and symbols.game and not symbols.author_source and method_actual(left)):
+                raise Unsupported('choice-context')
         # ? and # both bind below logical operators. Do not fold either arm:
         # the host evaluates only the selected value, linking checks both.
         if choice and minimum == 1 and tokens[pos] == '?' and symbols and symbols.native:
@@ -1804,6 +2790,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 or not _format_repeat_count(tree.args[1], repeat_parens)):
             raise Unsupported('format-mode')
         _check_unicode_char(chr(hex_point))
+    if decimals:
+        if not float_set:
+            raise Unsupported('float-expression')
+        tree = _float_set(tree)
     if not actual and is_text(tree):
         raise Invalid('expected-integer')
     if chain_guard and not (type(tree) is Expr and tree.op in ('&&', '||') and stable_index(tree)):
@@ -1928,10 +2918,28 @@ class Call(NamedTuple):
         return self.name + '(' + ', '.join(map(render, self.args)) + ')'
 
 
+def _single_integer(value: Operand) -> bool:
+    # SP_SET tests SingleTerm *after* Restructure. Signed literals and
+    # arithmetic on integer constants qualify; a stable slot is still live.
+    return (type(value) is int or type(value) is Expr
+            and (value.op in LEVEL or value.op in ('!', '~'))
+            and all(map(_single_integer, value.args)))
+
+
 class Store(NamedTuple):
     dest: Slot
     value: Operand
     operator: str = '='
+
+    @property
+    def plus_value(self) -> bool:
+        return self.operator in ('+=', '-=') and _single_integer(self.value)
+
+    def ordered_set(self) -> Store:
+        """Expand a bound binary SP_SET in read, RHS, write-address order."""
+        if self.operator not in ('+=', '-=', '*=', '/=', '%=') or self.plus_value:
+            return self
+        return Store(self.dest, Expr(self.operator[:-1], (self.dest, self.value)))
 
     def render(self) -> str:
         return f'{self.dest.render()} {self.operator} {render(self.value)}'
@@ -1970,9 +2978,10 @@ class RemoveArray(NamedTuple):
 
 
 class FormCall(NamedTuple):
-    # Nonempty actuals only. Resolve the name before evaluating these terms.
+    # Resolve the name before evaluating actuals. Only the selected declaration
+    # can supply a default for an omitted position in an ordered source call.
     form: Format
-    args: tuple[Operand, ...]
+    args: tuple[Operand | None, ...]
 
 
 class FormMethod(NamedTuple):
@@ -2131,6 +3140,8 @@ def calls(value):
         yield from calls(value.dest)
     elif isinstance(value, (Fill, TextStore)):
         yield from calls(value.value)
+        if isinstance(value, TextStore):
+            yield from calls(value.dest)
     elif isinstance(value, Format):
         for part in value.fragments:
             yield from calls(part)
@@ -2899,7 +3910,11 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
             protected = 0
             pos += 2
         elif char == '}':
-            raise Invalid('format-delimiter')
+            # AnalyseFormattedString only consumes '}' inside an open field.
+            if not (dialogue and ordinary and symbols and symbols.native and symbols.engine_ordered
+                    and symbols.game and not symbols.author_source):
+                raise Invalid('format-delimiter')
+            literal.append(char)
         elif char in '%{':
             if symbols and symbols.native:
                 try:
@@ -2952,14 +3967,20 @@ def formatted(text: str, symbols: Symbols | None = None, *, trim: bool = False,
                       and symbols.private.get(canonical_key(parameter)) == 1):
                     body = parameter
             if char == '%' and (match := _UNICODE.fullmatch(body)):
-                if symbols and symbols.engine_ordered and int(match[1], 16) == 0x3000 and not match[2]:
-                    # A full-width space is an interpolated value, not arm padding.
-                    if 'UNICODE' not in symbols.builtins:
+                point = chr(int(match[1], 16))
+                if (symbols and symbols.engine_ordered and (point == '\u3000' and (not match[2] or symbols.game)
+                        or symbols.native and symbols.game and not symbols.author_source and dialogue and match[2])):
+                    # Keep each substitution separate from the surrounding source.
+                    # A hyphen here is field data, never a literal button prefix.
+                    count = int(match[2] or '1')
+                    if 'UNICODE' not in symbols.builtins or count > 256 or match[2] and _index_shadowed('UNICODE', symbols):
                         raise Unsupported('format-mode')
+                    if point not in ('\u3000', '-'):
+                        _check_unicode_char(point)
                     if literal:
                         parts.append(''.join(literal))
                         literal.clear()
-                    parts.append(Literal(chr(0x3000)))
+                    parts.append(Literal(point * count))
                     protected = 0
                     pos = end + 1
                     continue

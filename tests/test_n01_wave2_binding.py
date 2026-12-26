@@ -64,6 +64,7 @@ class Wave2BindingTests(unittest.TestCase):
         at = SimpleNamespace(line=1)
         self.assertEqual(_native_instruction_draft(Op('gdispose', Slot('LOCAL', (0,)), at)), '回收图像 LOCAL:0')
         self.assertEqual(_native_instruction_draft(Op('gdispose', 3, at)), '回收图像 3')
+        self.assertEqual(_native_instruction_draft(Op('cbgclear', None, at)), 'CBGCLEAR')
         self.assertEqual(_native_instruction_draft(Op('set-anime-timer', 0, at)), '动画间隔 0')
         self.assertEqual(_native_instruction_draft(Op('set-anime-timer', 50, at)), '动画间隔 50')
         form = Format(('a%b',))
@@ -75,7 +76,7 @@ class Wave2BindingTests(unittest.TestCase):
         from tools.n01.batch import Profile
         symbols = native(compati_rand=False)
         raw = (b'@Marker\n#DIM RATE, 3 = 1, 2, 3\nTWAIT (RATE:(COUNT - 1)), 0\n'
-               b'GDISPOSE 3\nSETANIMETIMER 20\nSTRLENFORM x%LOCALS%\nGETMILLISECOND\nRETURN\n')
+               b'GDISPOSE 3\nCBGCLEAR\nSETANIMETIMER 20\nSTRLENFORM x%LOCALS%\nGETMILLISECOND\nRETURN\n')
         units = lower(raw, author=False, aliases={}, symbols=symbols)
         self.assertFalse(units[0].issues)
         draft = Build((), Profile.native_rules(), {'a.erb': units}, 0, symbols).draft('a.erb')

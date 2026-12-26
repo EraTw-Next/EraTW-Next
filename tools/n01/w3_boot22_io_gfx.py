@@ -1,0 +1,248 @@
+"""Release-native presentation imports. Unhandled instructions stay on the rejecting path."""
+from functools import lru_cache
+from hashlib import sha256
+import re
+
+from .compiler import Op
+from .terms import (Builtin, Choice, Expr, Format, Literal, Slot,
+                    Store, TextStore, _index_shadowed, arguments, expression, formatted)
+
+# The game manifest owns these instructions; neither a basename nor a .story is sufficient.
+SOURCES = {
+    'ERB/CASINO/CASINO.ERB': ('54a7d73c623c6fa07ea5d6becf7725bd91deb98989661e1e863b8eee838ac702', (14,)),
+    'ERB/DLC/魔法DLC/魔法相关函数.ERB': ('b86fe961dcbfd635636df2cc64bafdd88bf2fa9f8c7208852b0472a138dee650',(122,125)),
+    'ERB/BBAS_MOB/MOB_SYSTEM_HELPERS.ERB': ('90929f7a9375189f11ab4fb938a14437624b807ee55b21dc6b5ba208b508b8a5', (527, 553, 554)),
+    'ERB/BODY_INFO/GET_BODY_SETS.ERB': ('c0dd40affd1d7c2fa1413742c3155247b84685e4c849487f2ee905e2cd3b18de', (113,)),
+    'ERB/BODY_INFO/PRINT_STATE_BODYGRAPH.ERB': ('901c158c4ba26ad0d20b2c92f8ad0071c8ad6e4c49f3b88d85a54bd7f48be8ab', (102,)),
+    'ERB/BODY_INFO/SHOW_PANTIES.ERB': ('4ad34bd9e5376903ade294fe7757b5bdc9fb5f968e56394fc00ba8cec9701cc4', (114,)),
+    'ERB/COMMON.ERB': ('2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c', (4050, 4052)),
+    'ERB/COMMON_J.ERB': ('b7636182f81d66c8f5f9daaad6b67ea00336f522ddec69f069db86f3bf3764d8', (87,)),
+    'ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB': ('0b58ba623f9020fe868c964094fb1aee271abcd82fda77c14c50675e5d246b4d', (206,)),
+    'ERB/DLC/MEDICINE/DRUG_MENU.ERB': ('da292f32060e5c5e2dc9587484b3886b771d7de483452cf0420d88d744755574', (290, 292, 293, 318, 321, 322, 323, 340, 341)),
+    'ERB/DLC/MEDICINE/MEDICAL_BILLS.ERB': ('f0a25628c65471bdb771054bcb0c952a5366ba683ff9edd27fd142f8abdb75e3', (85,)),
+    'ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB': ('f8cbd0782e2512f5d752f3ae064a9ee4024af27da8ae671b5634333f333617ef', (741, 745)),
+    'ERB/DLC/开锁系统.ERB': ('c4998d8834ef6ef7554681060a732f2d91abe468973ce84c3058f4aa0486a722', (230,)),
+    'ERB/DLC/音乐补丁/音乐播放.ERB': ('16d13836081293452f19ad9ebc3d6731524991157bcb9d5b4f39fe5e8f1eef8c', (469, 471)),
+    'ERB/SHOP関連/TUTORIAL.ERB': ('347fb282609423ae6ac9c19a55e371741df3750557a7cab53e04efd3161acddf', (901,)),
+    'ERB/fromEN/DEBUG/DEBUG_MENU.ERB': ('1799085e8363d15abe52a9337729814c37b3653ffe3c3843c88d20bc7532f4f5', (1151,)),
+    'ERB/fromEN/MISC.ERB': ('a49ab9a582fc16a9574fd2984f2e5479dc5c7e080eace77ec3c30ec285e47b33', (183, 199)),
+    'ERB/コマンド関連/COMF/依頼/FUNC_IRAI.ERB': ('87bfbea1d8436d0bf846115233ca6ac400dd77c43070de95b1fec83ae07aef81', (1269,)),
+    'ERB/ステータス表示関連/モブ子表示.ERB': ('bbef87154faeda98d7fd83615cdc779ba0c7dd4a0a9cc45e3d32e085a720082d', (159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170)),
+    'ERB/ステータス表示関連/モブ店員関連.ERB': ('52d7d2912e27802fdfafbdf38b13931731c1dc61e5277be3faa8e9fc6c01db24', (568, 569, 570, 571, 572, 573)),
+    'ERB/ステータス計算関連/押し倒され.ERB': ('db65ae0ed4fbe9a48031a92b9ba20a0a21cc835bf0c6d9bb12fbfc962d8b4a42', (217, 229, 232, 255, 262)),
+    'ERB/魔改内容/DAIRICN_PLAYER_SPRITE.ERB': ('91d22a4a21f5061b91eb97f404954de64b7cd7977381552f1e480b0d36556bb5', (70, 79, 84, 91)),
+    'ERB/魔改内容/QOL_IMAGE.ERB': ('19d35a6a071f597626f5fe68cbc74b87cb1f6dd46cd937230c8f36a8f629a53c', (951, 955, 2425)),
+    'ERB/魔改内容/qol/qol_card.ERB': ('7376060db4f4306eedcb4d83b2e3ea8ec0a4bb26650c17dd09d99a09c03917a8', (762, 768, 772, 776, 780, 784, 788, 792, 802, 806, 812, 815, 823, 829, 834, 836)),
+}
+SPRITES = {
+    'ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB': 'child',
+    'ERB/ステータス表示関連/モブ子表示.ERB': 'mob',
+    'ERB/ステータス表示関連/モブ店員関連.ERB': 'shop',
+    'ERB/魔改内容/DAIRICN_PLAYER_SPRITE.ERB': 'cache',
+}
+
+SPRITE = 'qol.w52.boot22_sprite'
+TIMER = 'GETANIMETIMER'
+
+# Mirror Boot22Ui.Allows: multiple source rows may share one zero-argument effect.
+PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row, start, stop in sites)
+        for wire, sites in {
+    'host.boot22.center': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 741, 19339, 19357),),
+    'host.boot22.left': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 745, 19440, 19456),
+                         ('ERB/fromEN/MISC.ERB', 199, 6165, 6180)),
+    'host.boot22.right': (('ERB/fromEN/MISC.ERB', 183, 5608, 5625),),
+    'host.boot22.clearbox': (('ERB/DLC/开锁系统.ERB', 230, 10803, 10817),),
+    'host.boot22.resetbg': (('ERB/SHOP関連/TUTORIAL.ERB', 901, 78464, 78476),),
+    SPRITE + '.child': (('ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB', 206, 6684, 6736),),
+    SPRITE + '.mob': [('ERB/ステータス表示関連/モブ子表示.ERB', 159+i, 6714+52*i, 6764+52*i) for i in range(12)],
+    SPRITE + '.shop': [('ERB/ステータス表示関連/モブ店員関連.ERB', 568+i, 21701+50*i, 21749+50*i) for i in range(6)],
+    SPRITE + '.cache': [('ERB/魔改内容/DAIRICN_PLAYER_SPRITE.ERB', *span) for span in (
+        (70, 3644, 3715), (79, 3836, 3884), (84, 3962, 4010), (91, 4111, 4148))],
+}.items()}
+# The list viewer and its serializer use one declared in-memory XML document.
+# Pin the active rows only (in particular not the disabled sort/filter writer).
+ROSTER = 'ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERB'
+ROSTER_FUNC = 'ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT_FUNC.ERB'
+LIST = 'qol.w52.boot22_list.'
+BAD_CONTINUE = 'host.boot22.continue_error'
+LIST_ARGS = {LIST + 'get': (2,), LIST + 'getattr': (2,), LIST + 'add': (2, 2),
+             LIST + 'column': (2, 2), LIST + 'attr': (2, 2, 2), LIST + 'cell': (2, 1, 1, 1, 1, 2, 2)}
+_LIST_SITES = {
+    LIST + 'get': ((195,8462,8544),(201,8696,8774),(203,8810,8885),(205,8918,8996),
+                   (210,9081,9151),(217,9316,9400),(219,9440,9541),(222,9695,9811)),
+    LIST + 'getattr': ((224,9852,9981),(226,10021,10151),(228,10198,10327),(230,10373,10502)),
+    LIST + 'cell': ((325,14330,14471),(327,14485,14634)),
+    BAD_CONTINUE: ((931,38975,38985),),
+    LIST + 'add': ((863,27165,27251),(870,27371,27536),(904,29346,29446)),
+    LIST + 'column': ((875,27624,27768),),
+    LIST + 'attr': ((876,27770,27915),(877,27917,28069),(878,28071,28225),(879,28227,28382)),
+}
+_LIST_LINES = {}
+for _path, _sha, _kinds in (
+        (ROSTER, '34bd0aa95f255ab9694892a8e9003d55f55a89e55f594b242831319a4292915a',
+         (LIST+'get', LIST+'getattr', LIST+'cell', BAD_CONTINUE)),
+        (ROSTER_FUNC, '9ef4a9c1e4e822954cb9fdafbf8b952ed76dcfbbedd0f76e75687272f9363f5d',
+         (LIST+'add', LIST+'column', LIST+'attr'))):
+    SOURCES[_path] = (_sha, tuple(row for k in _kinds for row, _, _ in _LIST_SITES[k]))
+    for _k in _kinds:
+        PINS[_k] = frozenset((_path, _sha, *span) for span in _LIST_SITES[_k])
+        _LIST_LINES.update({(_path, *span): _k for span in _LIST_SITES[_k]})
+
+
+def roster(path, raw, owner, at, line, s):
+    from .compiler import call_value
+    from .terms import Method, SharedTextSlot, is_text
+    wire = _LIST_LINES.get((path, *at))
+    if (not wire or _digest(raw) != SOURCES[path][0] or raw[at.start:at.stop].decode('utf8').strip() != line.strip()
+            or owner != ('show_chara_list_dt' if path == ROSTER else 'list_by_dt_savexml')
+            or s.author_source or not s.headers_known or s.macro_names is None):
+        return None
+    if wire == BAD_CONTINUE:
+        return Op(wire, None, at)
+    if _index_shadowed('RESULT', s):
+        return None
+    if wire == LIST + 'cell':
+        # Keep the real method as a link dependency until frame specialization.
+        if (any(_index_shadowed(n, s) for n in ('DT_CELL_SET', 'TOINT'))
+                or 'get_int_by_name_elem' not in s.methods or 'GET_INT_BY_NAME_ELEM' in s.macro_names):
+            return None
+        arg = line.split('DT_CELL_SET', 1)[1].strip()
+        parts = arguments(',' + (arg[1:-1] if at.line == 327 else arg))
+        actual = tuple(call_value(x, s) for x in parts)
+        if (len(actual) != 5 or type(actual[3]) is not Method or actual[3].name != 'get_int_by_name_elem'
+                or actual[4] != 1 or s.private.get('L_ELEMENT') != 5 or 'L_ELEMENT' not in s.private_text
+                or any(s.private.get(x) != 1 for x in ('L_DTNAME','L_TEMP','CNT_0','CNT_1','CNT_CHR'))):
+            return None
+        value = Builtin('closed.list_cell', actual)
+        if at.line == 327:
+            return Op('print-values', (value,), at)
+    else:
+        doc = s.shared_decl('LIST_BY_DT_XML')
+        if (not doc or not doc.save or doc.kind != 'str' or doc.size != 1 or doc.chara or doc.second is not None
+                or 'LIST_BY_DT_XML' in s.private or 'LIST_BY_DT_XML' in s.macro_names):
+            return None
+        text = line.strip()
+        conditional = text.startswith('IF XML_GET(')
+        command, arg = ('XML_GET', text[11:-1]) if conditional else text.split(None, 1)
+        if _index_shadowed(command, s):
+            return None
+        fields = arguments(',' + arg)
+        if fields[0] != doc.name:
+            return None
+        if command == 'XML_GET':
+            if (_index_shadowed('RESULTS', s) or tuple(fields[2:]) !=
+                    (('RESULTS', '1') if wire == LIST+'getattr' else ('RESULTS',))):
+                return None
+            args = (call_value(fields[1], s),)
+        else:
+            args = tuple(call_value(f, s) for f in fields[1:1+len(LIST_ARGS[wire])])
+        if not all(map(is_text, args)):
+            return None
+        value = Builtin(wire, args)
+        if conditional:
+            return Op('if', value, at)
+    return Op('store', Store(Slot('RESULT',(0,)), value), at)
+
+
+UI = {'ALIGNMENT': 'align', 'RESETBGCOLOR': 'resetbg', 'CLEARTEXTBOX': 'clearbox'}
+DEBUG = {'DEBUGPRINT', 'DEBUGPRINTL', 'DEBUGPRINTFORM', 'DEBUGPRINTFORML'}
+METHODS = {'SPRITECREATED', 'HTML_POPPRINTINGSTR', 'GETSOUNDORBGMINFO'}
+COMMANDS = set(UI) | DEBUG | METHODS | {'INPUT','SPRITEDISPOSE','SETCOLOR','PRINTFORM','PRINTFORML','PRINTPLAINFORM','LOCALS'}
+
+def descriptors(effects, pure):
+    """Call once when constructing the native registry; grants are still per witnessed use."""
+    from .w3_batch_caps_funcs import BATCH
+    for owner in SPRITES.values(): BATCH[SPRITE+'.'+owner] = ('effect', (2,), 1, 6, 4, 1)
+    for wire, args in LIST_ARGS.items():
+        BATCH[wire] = ('effect', args, 1, 4, 4, 1)
+    effects[BAD_CONTINUE] = ((), 0, 4)
+    pure[TIMER] = ((), 1)
+    effects.update({'host.boot22.'+v: ((), 0, 6) for v in ('left','center','right','resetbg','clearbox')})
+
+@lru_cache(maxsize=4)
+def _digest(raw):
+    return sha256(raw).hexdigest()
+
+def _literal_exponents(value):
+    # These pinned fields contain no quoted terms or nested format strings.
+    atom = r'(?<![\w.])([1-8])e([345])(?![\w.])'
+    def field(m):
+        return '{' + re.sub(atom, lambda n: str(int(n[1])*10**int(n[2])), m[1]) + '}'
+    return re.sub(r'\{([\w()+:/\s-]+)\}', field, value) if not ('"' in value or '\\' in value) else value
+
+def statement(path, raw, at, line, s, *, author, method, release, spell_columns=None):
+    """None falls through to the normal parser. () consumes just this release DEBUG instruction."""
+    token = line.split(None, 1)
+    if not token: return None
+    key = token[0].upper()
+    pin = SOURCES.get(path)
+    if (key not in COMMANDS or author or s.author_source or not (s.native and s.game and s.engine_ordered and s.headers_known)
+            or not pin or at.line not in pin[1] or _digest(raw) != pin[0]
+            or raw[at.start:at.stop].decode('utf-8').strip() != line.strip()
+            or _index_shadowed(key, s) and key != 'LOCALS'):
+        return None
+    arg = token[1] if len(token) == 2 else ''
+    def op(kind, value=None): return (Op(kind, value, at),)
+    if key in DEBUG:
+        return () if release else None
+    if key in UI:
+        if key == 'ALIGNMENT':
+            if arg not in ('LEFT','CENTER','RIGHT'): return None
+            wire = arg.lower()
+        elif arg: return None
+        else: wire = UI[key]
+        return op('host.boot22.' + wire)
+    if key == 'INPUT' and arg == '-1' and not method:
+        # SP_INPUT has exactly one effective default. The existing focused v1 wait carries it.
+        return op('input-int', (-1, 1))
+    if key == 'SETCOLOR' and arg == 'RED, GREEN, BLUE' and 'COLOR_FROMRGB' in s.builtins and all(
+            s.private.get(k) == 1 and k not in s.macro_names and k not in s.private_text for k in ('RED','GREEN','BLUE')):
+        # Three fixed frame reads (no fault or draw). E also rejects channels outside [0,255].
+        return op('foreground', Builtin('COLOR_FROMRGB', tuple(Slot(k,(0,)) for k in ('RED','GREEN','BLUE'))))
+    if key == 'LOCALS' and (m := re.fullmatch(r'= \{ARG, ARG:1 \? 0 # ([56])\}(%LOCALS%)?', arg)):
+        width = Choice(Slot('ARG',(1,)), 0, int(m[1]))
+        field = Builtin('format.integer',(Slot('ARG',(0,)),width,0))
+        dest = Slot('LOCALS',(0,))
+        return op('text-store', TextStore(dest, Format((field,dest)) if m[2] else field))
+    if path == 'ERB/CASINO/CASINO.ERB' and key == 'PRINTFORML':
+        # Leave both declared calls on the normal dependency graph. Do not precompute CM_LIMIT.
+        if 'STRLENS' not in s.builtins or _index_shadowed('STRLENS',s): return None
+        number = expression('三桁区切(CM_LIMIT)',s,actual=True)
+        money = expression('金額表示(MONEY)',s,actual=True)
+        from .terms import TextMethod
+        if not all(type(it) is TextMethod for it in (number,money)): return None
+        width = Expr('+',(39,Builtin('STRLENS',(number,))))
+        parts = (Builtin('format.text',(Literal('你拥有的￥'),width,1)),Builtin('format.text',(money,13,0)))
+        return op('format',Format(parts))+op('newline')
+    if path.endswith('/魔法相关函数.ERB') and key in ('PRINTFORM','PRINTPLAINFORM'):
+        # Only the ordered manifest's real dimension-2 CSV may prove that this name means column 0.
+        d = s.shared_decl('M_SPELL')
+        if (spell_columns != ('CSV/M_SPELL@2.csv','ebc5fcb8f102f2ba7994176a91e45b6f78175499d7e999c0950ae7b35b9ac6f7')
+                or not d or (d.kind,d.size,d.second,d.chara) != ('int',100,3,False)
+                or 'M_SPELL' in s.private or {'M_SPELL','符咒数量'} & (s.macro_names | s.macros.keys())): return None
+        body = formatted(arg.replace('M_SPELL:ARG:符咒数量','M_SPELL:ARG:0'),s,dialogue=True,ordinary=key=='PRINTFORM')
+        return op('format' if key=='PRINTFORM' else 'plain-format',body)
+    if key in ('PRINTFORM','PRINTFORML') and (changed := _literal_exponents(arg)) != arg:
+        body = formatted(changed, s, dialogue=True, ordinary=True)
+        return op('format',body) + (op('newline') if key.endswith('L') else ())
+    if key in METHODS:
+        if key not in s.builtins: return None
+        fields = arguments(',' + arg) if arg else ()
+        if key == 'SPRITECREATED' and fields == ('"bodyGraph_X"',):
+            value = Builtin(key,(Literal('bodyGraph_X'),))
+        elif key == 'GETSOUNDORBGMINFO' and len(fields) == 2:
+            value = expression(key+'('+arg+')', s)
+        elif key == 'HTML_POPPRINTINGSTR' and not fields:
+            return op('string-store', TextStore(Slot('RESULTS',(0,)), Builtin(key,())))
+        else: return None
+        return op('store', Store(Slot('RESULT',(0,)),value))
+    if key == 'SPRITEDISPOSE' and arg.startswith('@"') and arg.endswith('"'):
+        # E evaluates the name BEFORE looking up the sprite. No eager unguarded GID operands.
+        value = formatted(arg[2:-1],s,dialogue=True)
+        from .terms import Index
+        def own(v):
+            return (type(v) in (int,str) or isinstance(v,Index) and own(v.value) or
+                    isinstance(v,Slot) and v.bank.upper() in s.private and all(map(own,v.indices)))
+        if not isinstance(value,Format) or not all(map(own,value.fragments)): return None
+        return op('store',Store(Slot('RESULT',(0,)),Builtin(SPRITE+'.'+SPRITES[path],(value,))))
+    return None

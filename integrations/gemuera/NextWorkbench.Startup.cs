@@ -16,6 +16,21 @@ public partial class NextWorkbench
         try
         {
             string path = Path.GetFullPath(requested);
+            if (MinorShift.Emuera.GameProc.ErbLoader.BinarySelected)
+            {
+                try
+                {
+                    var mount = MinorShift.Emuera.GameProc.ErbLoader.OpenBinary(path, CompatDispatch.NativeSites());
+                    EmueraThread.instance.NextBindKojoProfile(mount);
+                    TreeExited += MinorShift.Emuera.GameProc.ErbLoader.CloseBinary;
+                }
+                catch (Exception e)
+                {
+                    MinorShift.Emuera.GameProc.ErbLoader.CloseBinary();
+                    reason = $"{(e is PackageException ? "" : "PACK_DECODE ")}file={System.Environment.GetEnvironmentVariable("ERATW_N01_PACK")} phase=startup cause={e.Message}";
+                    return false;
+                }
+            }
             if (!FirstWindow.ConfigureLegacyRunnerSession(path, "snake", out reason)) return false;
             _gameRoot = path;
             return true;
@@ -30,6 +45,12 @@ public partial class NextWorkbench
 
     private void ShowStartupRecovery(string reason, string? detailText = null)
     {
+        if (MinorShift.Emuera.GameProc.ErbLoader.BinarySelected)
+        {
+            Console.Error.WriteLine($"Native player could not start: {reason} {detailText}");
+            GetTree().Quit(1);
+            return;
+        }
         const string probePrefix = "--next-startup-recovery-test=";
         string[] args = OS.GetCmdlineUserArgs();
         bool headless = DisplayServer.GetName() == "headless";

@@ -40,7 +40,7 @@ _SIGNATURES = {
 }
 CORE_ACTIONS = {key: (kind, word) for key, (kind, word, _) in _SIGNATURES.items()}
 _WORDS = {kind: word for kind, word in CORE_ACTIONS.values() if kind not in ('store', 'foreground')}
-_NAMED_RGB = {'YELLOW': 0xFFFF00, 'RED': 0xFF0000, 'PINK': 0xFFC0CB, 'GOLD': 0xFFD700}
+_NAMED_RGB = {'YELLOW': 0xFFFF00, 'RED': 0xFF0000, 'PINK': 0xFFC0CB, 'GOLD': 0xFFD700, 'GRAY': 0x808080}
 CORE_KINDS = frozenset(_WORDS)
 FORM_COMMANDS = {'PUTFORM': ('save-description', '追加存档说明'),
                  'STRLENFORMU': ('unicode-form-length', '插值字符数')}

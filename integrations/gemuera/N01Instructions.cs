@@ -10,11 +10,1762 @@ using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.GameProc.Function;
 using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
+using QolSql = MinorShift.Emuera.GameData.Function.SnakeSqlManager;
 
 namespace MinorShift.Emuera.GameProc;
 
 internal sealed partial class ErbLoader
 {
+    // Keep the exact token installed by this loader. A same-named private,
+    // system, replaced or differently shaped variable is not a substitute.
+    private static readonly Dictionary<string, VariableToken> BinaryGlobals = new(StringComparer.Ordinal);
+
+    private sealed class BinaryGlobal(string bank, bool write) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (!EraTW.Next.GEmuera.CompatDispatch.Erh.TryGetValue(bank, out var field) ||
+                !BinaryGlobals.TryGetValue(bank, out var token) || !field.Matches(args.Length, write) ||
+                GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false) != token ||
+                token.IsPrivate || token.IsLocal || token.IsConst || token.IsReference || token.IsCalc || token.IsForbid ||
+                token.IsSavedata != field.Save || token.IsGlobal != field.Global || token.IsCharacterData != field.Character ||
+                token.Dimension != field.Lengths.Length || (field.Text ? !token.IsString : !token.IsInteger) ||
+                write && (args[^1].Kind != (field.Text ? 2 : 1) || field.Text && args[^1].Text == null))
+                return new(1, default, "CAPABILITY_DENIED");
+            long[] indices = new long[field.Axes];
+            for (int i = 0; i < indices.Length; ++i)
+            {
+                int axis = i - (field.Character ? 1 : 0);
+                if (args[i].Kind != 1 || args[i].Scalar < 0 || (axis < 0
+                    ? args[i].Scalar >= GlobalStatic.VEvaluator.CHARANUM
+                    : token.GetLength(axis) != field.Lengths[axis] || args[i].Scalar >= field.Lengths[axis]))
+                    return new(1, default, "CAPABILITY_DENIED");
+                indices[i] = args[i].Scalar;
+            }
+            token.CheckElement(indices);
+            if (!write) return new(0, field.Text
+                ? EraTW.Next.KojoCore.Value.String(token.GetStrValue(GlobalStatic.EMediator, indices) ?? "")
+                : EraTW.Next.KojoCore.Value.I64(token.GetIntValue(GlobalStatic.EMediator, indices)), "OK");
+            if (field.Text) token.SetValue(args[^1].Text, indices); else token.SetValue(args[^1].Scalar, indices);
+            return new(0, default, "OK");
+        }
+    }
+
+    internal static int NextMobIdentity()
+    {
+        const string bank = "RANDOM_CHARANUM";
+        if (!BinaryGlobals.TryGetValue(bank, out var token) || !BinaryCell(token, bank, false, 1) ||
+            token != GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        var vm = GlobalStatic.VEvaluator;
+        long actor = token.GetIntValue(GlobalStatic.EMediator, [0]);
+        var talent = GlobalStatic.VariableData.GetSystemVariableToken("TALENT");
+        if (actor < 0 || actor >= vm.CHARANUM || actor == vm.MASTER || !BinaryCell(talent, "TALENT", false, 2))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        var key = new VariableStrArgTerm(talent.Code, new SingleTerm("路人"), 1, "TALENT");
+        long column = key.GetIntValue(GlobalStatic.EMediator);
+        if (column < 0 || column >= talent.GetLength(0) || talent.GetIntValue(GlobalStatic.EMediator, [actor, column]) == 0)
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        return checked((int)actor);
+    }
+
+    // The only admitted save is Real_Time_Save(1001, 0). Its createSaveInfo(0)
+    // closure is pinned at inventory time; neither SQL nor a variable name is a
+    // script argument. All fields are sampled at confirmation, not on page entry.
+    internal static string NextCreateSaveInfo()
+    {
+        long Number(string bank, long index = 0)
+        {
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (token == null || token.IsReference || token.IsLocal || token.IsPrivate || token.IsCharacterData ||
+                !token.IsInteger || !token.IsArray1D || token.IsForbid ||
+                bank is not ("DAY" or "MASTER") && (!BinaryGlobals.TryGetValue(bank, out var installedToken) || installedToken != token))
+                throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            token.CheckElement([index]);
+            return token.GetIntValue(GlobalStatic.EMediator, [index]);
+        }
+        static string Left(string value, int width) => value.PadRight(Math.Max(value.Length,
+            width + value.Length - MinorShift._Library.LangManager.GetStrlenLang(value)));
+        if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                .TryGetValue("GETTIMES", out var clockText) || clockText.ReturnType != EraType.String ||
+            clockText.CheckArgumentType("GETTIMES", []) != null)
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        string clock = clockText.GetStrValue(GlobalStatic.EMediator, []);
+        long day = Number("DAY"), date = Number("DAY", 3), master = Number("MASTER");
+        string month = Number("DAY", 2) switch
+        {
+            0 => "无之月", 1 => "春之月", 2 => "夏之月", 3 => "秋之月", 4 => "冬之月",
+            _ => throw new EraTW.Next.KojoCore.CoreException("HOST_FAULT")
+        };
+        string place = Number((Number("GENSOKYO_MAP_FIX") & 1) != 0 ? "GMF_HOME_MAP" : "MAIN_MAP") switch
+        {
+            0 => "博丽神社", 1 => "命莲寺", 2 => "人间之里", 3 => "雾之湖～红魔馆", 4 => "迷途竹林",
+            5 => "魔法之森", 6 => "三途之川～冥界", 7 => "妖怪之山·麓", 8 => "妖怪之山·顶",
+            9 => "地底", 10 => "梦之世界～月", 11 => "魔界", _ => "迷之领域"
+        };
+        string translated = QolSql.ExecuteScalarString("TR_DB", "SELECT v FROM CSV_MAP WHERE k = @0", [place]);
+        if (string.IsNullOrEmpty(translated))
+            translated = QolSql.ExecuteScalarString("TR_DB", "SELECT v FROM TASTE_MAP WHERE k = @0", [place]);
+        if (!string.IsNullOrEmpty(translated)) place = translated;
+        if (string.IsNullOrEmpty(clock) || master < 0 || master >= GlobalStatic.VEvaluator.CHARANUM ||
+            EraTW.Next.GEmuera.NativeRegion.ReadValue("NAME", master) is not string player)
+            throw new EraTW.Next.KojoCore.CoreException("HOST_FAULT");
+        return $"{clock} 第{day,3}日({month}{date,2}日) {Left(place, 16)} {Left(player, 14)} Ver 4.981 - 日语交流用画蛇添足版CH20261126 ";
+    }
+
+    // Only the native shop owner consumes this token; no package write binding.
+    internal static VariableToken NextSaveMark(int slot)
+    {
+        const string bank = "NEW_SAVE_MARK";
+        if (slot is < 0 or > 1000 || !BinaryGlobals.TryGetValue(bank, out var token) ||
+            token != GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false) ||
+            token.IsPrivate || token.IsLocal || token.IsConst || token.IsReference || token.IsCalc || token.IsForbid ||
+            !token.IsInteger || !token.IsGlobal || !token.IsSavedata || token.IsCharacterData ||
+            !token.IsArray1D || token.Dimension != 1 || token.GetLength(0) != 1002)
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        token.CheckElement([slot]);
+        return token;
+    }
+
+    private static bool BinaryCell(VariableToken token, string bank, bool text, int axes)
+    {
+        if (token == null || token.IsPrivate || token.IsReference || token.IsLocal || token.IsForbid ||
+            token.IsCalc || token.IsConst || token.Dimension != (bank == "MASTERNAME" ? 0 : 1) ||
+            token.IsCharacterData != (axes == 2 || bank == "MASTERNAME") ||
+            (text ? !token.IsString : !token.IsInteger)) return false;
+        if (bank is "A" or "I" or "V")
+            return !text && axes == 1 && token.Code.ToString() == bank && token.GetLength(0) == 200;
+        if (!EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out var field))
+            return token.Code.ToString() == bank;
+        return token.Name == (Config.ICVariable ? bank.ToUpper() : bank) && !token.IsGlobal && token.GetLength(0) == field.Size &&
+            token.IsSavedata == field.Save && text == field.Text && (axes == 2) == field.Character;
+    }
+
+    // Name-to-endpoint selection happens once on the VM owner. NativeRegion
+    // checks shape, bounds, locality and reference flags on every live read.
+    private sealed class BinaryRead(string bank) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (bank == "DRAWLINESTR" && args.IsEmpty)
+                return new(0, EraTW.Next.KojoCore.Value.String(GlobalStatic.EMediator.Console.getDefStBar()), "OK");
+            if (bank == "LINECOUNT" && args.IsEmpty)
+                return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.EMediator.Console.LineCount), "OK");
+            if (bank == "CHARANUM" && args.IsEmpty)
+                return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.VEvaluator.CHARANUM), "OK");
+            if (args.IsEmpty || args.Length != EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) || args[0].Kind != 1 ||
+                args.Length == 2 && args[1].Kind != 1) return new(1, default, "CAPABILITY_DENIED");
+            if (args[0].Scalar is < 0 or > int.MaxValue || args.Length == 2 &&
+                (args[0].Scalar >= GlobalStatic.VEvaluator.CHARANUM || args[1].Scalar is < 0 or > int.MaxValue))
+                return new(1, default, "CAPABILITY_DENIED");
+            if ((EraTW.Next.GEmuera.CompatDispatch.CellWritable(bank) || EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out _)) &&
+                !BinaryCell(GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false), bank,
+                    EraTW.Next.GEmuera.CompatDispatch.TextBank(bank), args.Length))
+                return new(1, default, "CAPABILITY_DENIED");
+            if ((bank is "A" or "I" or "V") && args[0].Scalar >= 200) return new(1, default, "CAPABILITY_DENIED");
+            var value = args.Length == 2
+                ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
+                : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
+            if (EraTW.Next.GEmuera.CompatDispatch.TextBank(bank))
+                return value is string text ? new(0, EraTW.Next.KojoCore.Value.String(text), "OK") : new(1, default, "CAPABILITY_DENIED");
+            return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
+    private static bool BinarySource(EraTW.Next.KojoCore.DataRef source, uint line, ulong start, ulong stop,
+    string digest, ReadOnlySpan<byte> path)
+    {
+        // Check the actual effect's kind-7 record against host pins, not an IR argument.
+        if (reader.Kind(source.Block) != 7) return false;
+        using var page = reader.Acquire(source.Block);
+        var data = page.Record(source.Record);
+        static uint U(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b);
+        static ulong L(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b);
+        if (data.Length != 64 || U(data[36..]) != line || U(data[40..]) != line || U(data[44..]) != 1 ||
+            L(data[48..]) != start || L(data[56..]) != stop || Convert.ToHexString(data[4..36]) != digest) return false;
+        uint symbol = U(data);
+        foreach (uint id in reader.Catalog)
+        {
+            if (reader.Kind(id) != 5) continue;
+            using var symbols = reader.Acquire(id);
+            if (symbol > symbols.Count) { symbol -= (uint)symbols.Count; continue; }
+            var row = symbols.Record(symbol);
+            return U(row) == U(data) && row[4] == 7 && row[9..].SequenceEqual(path);
+        }
+        return false;
+    }
+
+    // Only the host's pinned BGI index supplies archive entry names.
+    // A script can select a registered sprite ID, never a file name.
+    private sealed class BinaryBackground(EraTW.Next.GEmuera.PackageIdentity identity, string archive)
+        : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) => BinaryIdentity == identity &&
+            BinarySource(source, 150, 4557, 4587, "61E7D37DE13E7CFB3C5E65813CA1B5DC1EED79285B7B8BD07983E3D9DE51EE7E",
+                "ERB/魔改内容/Misc.ERB"u8);
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            static EraTW.Next.KojoCore.ServiceResult Result(bool ok) => new(0, EraTW.Next.KojoCore.Value.I64(ok ? 1 : 0), "OK");
+            if (BinaryIdentity != identity || Config.TextDrawingMode == TextDrawingMode.WINAPI ||
+                args is not [{ Kind: 1, Scalar: >= 0 and <= int.MaxValue }, { Kind: 2, Text: not null }])
+                return new(1, default, "CAPABILITY_DENIED");
+            string key = args[1].Text;
+            const string prefix = "resources/背景图/";
+            try
+            {
+                using var zip = System.IO.Compression.ZipFile.OpenRead(archive);
+                var index = zip.GetEntry(prefix + "BGI.csv");
+                if (index is not { Length: 37674 }) return new(1, default, "CAPABILITY_DENIED");
+                var table = new byte[37674];
+                using (var stream = index.Open()) stream.ReadExactly(table);
+                if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(table)) !=
+                    "F769A3B0F2BB06B4E8B4193FAEDC03ECDF35898DED0280D14980007767FC7936")
+                    return new(1, default, "CAPABILITY_DENIED");
+                string selected = null;
+                foreach (string row in System.Text.Encoding.UTF8.GetString(table).TrimStart('\uFEFF').Split('\n'))
+                {
+                    var fields = row.TrimEnd('\r').Split(',');
+                    if (fields.Length != 2 || fields[0].Length == 0 || fields[0][0] == ';' ||
+                        !fields[1].EndsWith(".webp", StringComparison.Ordinal)) continue;
+                    if (key != fields[0]) continue;
+                    string entry = prefix + fields[1];
+                    if (selected != null && selected != entry) return new(1, default, "CAPABILITY_DENIED");
+                    selected = entry;
+                }
+                if (selected == null) return new(1, default, "CAPABILITY_DENIED");
+                var g = MinorShift.Emuera.Content.AppContents.GetGraphics((int)args[0].Scalar);
+                if (g.IsCreated || zip.GetEntry(selected) is not { Length: > 0 and <= 16777216 } asset) return Result(false);
+                var bytes = new byte[(int)asset.Length];
+                using (var stream = asset.Open()) stream.ReadExactly(bytes);
+                using var image = new Godot.Image();
+                if (image.LoadWebpFromBuffer(bytes) != Godot.Error.Ok) return Result(false);
+                const int max = MinorShift.Emuera.Content.AbstractImage.MAX_IMAGESIZE;
+                int width = image.GetWidth(), height = image.GetHeight();
+                if (width is <= 0 or > max || height is <= 0 or > max) return Result(false);
+                using var bitmap = new uEmuera.Drawing.BitmapRenderTexture(width, height) { image = image };
+                return Result(g.GCreateFromF(bitmap, false) && g.IsCreated);
+            }
+            catch (System.IO.IOException) { return Result(false); }
+            catch (System.IO.InvalidDataException) { return Result(false); }
+        }
+    }
+
+    // The value is a package text record, not a path. Validate its decoded
+    // identity independently of the source stamp before passing it to E.
+    private sealed class BinaryXml(string wire) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        private const string Digest = "39B398C8B653A8739B7AE655A5FC1A9DC40E93C03206B505AB8FF0ACDEC9EF01";
+        private static readonly byte[] Origin = System.Text.Encoding.UTF8.GetBytes("ERB/BODY_INFO/BBAS_DATASET.ERB");
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) => wire switch
+        {
+            "host.xml.9" => BinarySource(source, 9, 145, 185, Digest, Origin),
+            "host.xml.10" => BinarySource(source, 10, 187, 235, Digest, Origin),
+            "host.xml.15" => BinarySource(source, 15, 318, 367, Digest, Origin),
+            "host.xml.16" => BinarySource(source, 16, 369, 413, Digest, Origin),
+            _ => false
+        };
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (BinaryIdentity == null || args is not [{ Kind: 2, Text: not null }])
+                return new(1, default, "CAPABILITY_DENIED");
+            string xml = args[0].Text;
+            string expected = wire switch
+            {
+                "host.xml.9" => "2CD87976183DC4F7CF16954765528C855C74B271D7580DBC140E0A0B7CA2D770",
+                "host.xml.10" => "3D6995752041183648FF7758E5E419665CBA0F0AE60CCC903DBCC048375E2CC8",
+                "host.xml.15" or "host.xml.16" => "",
+                _ => null
+            };
+            if (expected == null || xml.Length > 65536 || (expected.Length == 0) != (xml.Length == 0) ||
+                expected.Length != 0 && Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(xml))) != expected)
+                return new(1, default, "CAPABILITY_DENIED");
+            return new(0, EraTW.Next.KojoCore.Value.String(xml), "OK");
+        }
+    }
+
+    private sealed class BinaryQol(string wire) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) =>
+            EraTW.Next.GEmuera.CompatDispatch.Qol.TryGetValue(wire, out var site) &&
+            BinarySource(source, site.Line, site.Start, site.Stop, site.Digest, System.Text.Encoding.UTF8.GetBytes(site.Path));
+
+        // Engine connection names are mount-owned and never exposed to the program.
+        private static readonly Dictionary<string, long> Readers = new(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> Connections = new(StringComparer.Ordinal);
+        internal static string BatchConnection(string database) =>
+            Connections.TryGetValue(database, out var name) ? name : null;
+        internal static void Close()
+        {
+            foreach (string name in Connections.Values) MinorShift.Emuera.GameData.Function.SnakeSqlManager.Disconnect(name);
+            Readers.Clear();
+            Connections.Clear();
+        }
+
+        // The page contains rows only. Neither DDL nor the database name is
+        // taken from the package. Publish the connection only after COMMIT.
+        private static void Seed(string name, string database, string page)
+        {
+            using var data = JsonDocument.Parse(page);
+            int table = 0;
+            void Import(string ddl, string insert)
+            {
+                QolSql.ExecuteNonQuery(name, ddl);
+                foreach (var row in data.RootElement[table++].EnumerateArray())
+                {
+                    object[] values = new object[row.GetArrayLength()];
+                    for (int i = 0; i < values.Length; ++i)
+                        values[i] = row[i].ValueKind == JsonValueKind.Number ? row[i].GetInt64() : row[i].GetString();
+                    QolSql.ExecuteNonQuery(name, insert, values);
+                }
+            }
+            QolSql.ExecuteNonQuery(name, "BEGIN");
+            if (database != "portrait")
+                Import("CREATE TABLE _meta(key TEXT PRIMARY KEY,value TEXT)", "INSERT INTO _meta VALUES(@0,@1)");
+            switch (database)
+            {
+                case "card":
+                    Import("CREATE TABLE QOL_CARD_DB(card_no INTEGER PRIMARY KEY,card_key TEXT UNIQUE,name_jp TEXT,name TEXT,detail_jp TEXT,detail TEXT,rarity TEXT,type_bits INTEGER DEFAULT 0,stat_bonus TEXT DEFAULT '',battle_bonus TEXT DEFAULT '',skill_bonus TEXT DEFAULT '',uufuu_bonus TEXT DEFAULT '',special_effect INTEGER DEFAULT -1,price_yen INTEGER DEFAULT 0,price_char INTEGER DEFAULT 0,implemented INTEGER DEFAULT 1,origin TEXT DEFAULT 'upstream',source_ref TEXT)",
+                        "INSERT INTO QOL_CARD_DB VALUES(@0,@1,@2,@3,@4,@5,@6,@7,@8,@9,@10,@11,@12,@13,@14,@15,@16,@17)");
+                    Import("CREATE TABLE QOL_CARD_EFFECT_DB(effect_id INTEGER PRIMARY KEY,func_name TEXT NOT NULL,trigger_mask INTEGER DEFAULT 0,priority INTEGER DEFAULT 0,note TEXT DEFAULT '')",
+                        "INSERT INTO QOL_CARD_EFFECT_DB VALUES(@0,@1,@2,@3,@4)");
+                    break;
+                case "portrait":
+                    Import(EraTW.Next.GEmuera.CompatDispatch.Qol["qol.portrait.42"].Sql,
+                        "INSERT INTO PORTRAIT_MAP VALUES(@0,@1,@2,@3,@4,@5)");
+                    break;
+                case "img":
+                    Import("CREATE TABLE chara_img_priority(char_index INTEGER NOT NULL,pos INTEGER NOT NULL,pack_name TEXT DEFAULT '',PRIMARY KEY(char_index,pos))",
+                        "INSERT INTO chara_img_priority VALUES(@0,@1,@2)");
+                    break;
+                default: throw new InvalidOperationException("Unregistered table");
+            }
+            QolSql.ExecuteNonQuery(name, "COMMIT");
+        }
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (!EraTW.Next.GEmuera.CompatDispatch.Qol.TryGetValue(wire, out var site) || args.Length > 20)
+                return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; ++i) kinds[i] = args[i].Kind;
+            if (!site.Accepts(kinds)) return new(1, default, "CAPABILITY_DENIED");
+            for (int i = 0; i < args.Length; ++i)
+                if (kinds[i] == 2 && args[i].Text == null) return new(1, default, "CAPABILITY_DENIED");
+            if (wire == "qol.csv.247")
+            {
+                // MOB_TR splits the already escaped SAFE_NAME. Undo exactly one
+                // SQLite quoting pass for the key; leave the fallback unchanged.
+                string escaped = args[0].Text;
+                string segment = escaped.Replace("''", "'");
+                if (segment.Contains((char)0) || segment.Replace("'", "''") != escaped)
+                    return new(2, default, "HOST_FAULT");
+                const string op = "SQL_P_EXECUTE_SCALAR_STRING";
+                IOperandTerm[] operands = [new SingleTerm(site.Database), new SingleTerm(site.Sql), new SingleTerm(segment)];
+                if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue(op, out var lookup) || lookup.ReturnType != EraType.String || lookup.CheckArgumentType(op, operands) != null)
+                    return new(1, default, "CAPABILITY_DENIED");
+                return new(0, EraTW.Next.KojoCore.Value.String(lookup.GetStrValue(GlobalStatic.EMediator, operands) ?? ""), "OK");
+            }
+            bool opened = Connections.TryGetValue(site.Database, out string name);
+            if (site.Sql.Length == 0 && site.Cursor.Length == 0)
+            {
+                string digest = site.Database switch
+                {
+                    "card" => "198D34202B89C957D2CF42507EF1746EA00DA580B4218902048E21FEC9BF8F76",
+                    "portrait" => "29C4C3591F01421EC4FC6D554A1EE8194982C29B33F64DDFAE871020526A3414",
+                    "img" => "D88D33A65A2B1349860BC83649B09D0862AC60DA2658746EF6BA82B29C475BCA",
+                    "data" => "",
+                    _ => null
+                };
+                if (digest == null || (digest.Length == 0 ? !args.IsEmpty : args.Length != 1 ||
+                    args[0].Text.Length > 131072 || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(args[0].Text))) != digest))
+                    return new(1, default, "CAPABILITY_DENIED");
+                name ??= "N01." + Guid.NewGuid().ToString("N");
+                long status = QolSql.Connect(name, "Data Source=:memory:;Pooling=False", false);
+                if (!opened && status == 1)
+                {
+                    try
+                    {
+                        if (digest.Length != 0) Seed(name, site.Database, args[0].Text);
+                        Connections.Add(site.Database, name);
+                    }
+                    catch { QolSql.Disconnect(name); throw; }
+                }
+                return new(0, EraTW.Next.KojoCore.Value.I64(status), "OK");
+            }
+            if (!opened) return new(1, default, "CAPABILITY_DENIED");
+            if (site.Key.Length != 0)
+            {
+                string result = MinorShift.Emuera.GameData.Function.SnakeSqlManager.ExecuteScalarString(name, site.Sql, [site.Key]);
+                return new(0, EraTW.Next.KojoCore.Value.String(result ?? ""), "OK");
+            }
+            object[] values = new object[args.Length];
+            for (int i = 0; i < values.Length; ++i) values[i] = kinds[i] == 1 ? args[i].Scalar : args[i].Text;
+            // Raw quoted interpolation is not E's explicit SQL_ESCAPE. Never
+            // reinterpret an apostrophe as data or silently double it here.
+            if (wire is "qol.pharma.169" or "qol.pharma.196" or "qol.item.99")
+                foreach (object value in values)
+                    if (value is string text && (text.Contains((char)39) || text.Contains((char)0)))
+                        return new(2, default, "HOST_FAULT");
+            if (site.Cursor.Length != 0)
+            {
+                bool live = Readers.TryGetValue(site.Cursor, out long reader);
+                if (site.Operation == "open")
+                {
+                    if (live) return new(1, default, "CAPABILITY_DENIED");
+                    reader = QolSql.ExecuteReader(name, site.Sql, values);
+                    Readers.Add(site.Cursor, reader);
+                    return new(0, EraTW.Next.KojoCore.Value.I64(reader), "OK");
+                }
+                if (!live || args.Length != 1 || args[0].Scalar != reader)
+                    return new(1, default, "CAPABILITY_DENIED");
+                switch (site.Operation)
+                {
+                    case "next": return new(0, EraTW.Next.KojoCore.Value.I64(QolSql.ReaderRead(reader)), "OK");
+                    case "columnLong": return new(0, EraTW.Next.KojoCore.Value.I64(QolSql.ReaderGetLong(reader, site.Column)), "OK");
+                    case "columnText":
+                        string handler = QolSql.ReaderGetString(reader, site.Column) ?? "";
+                        if (wire == "qol.card.84" && handler is not ("" or "CARD_EFFECT_BLANK" or
+                                "CARD_EFFECT_TRADE_WINDS" or "CARD_EFFECT_CENTIPEDE"))
+                            return new(1, default, "CAPABILITY_DENIED");
+                        return new(0, EraTW.Next.KojoCore.Value.String(handler), "OK");
+                    case "close":
+                        long closed = QolSql.ReaderClose(reader);
+                        Readers.Remove(site.Cursor);
+                        return new(0, EraTW.Next.KojoCore.Value.I64(closed), "OK");
+                    default: return new(1, default, "CAPABILITY_DENIED");
+                }
+            }
+            if (site.Operation == "text")
+                return new(0, EraTW.Next.KojoCore.Value.String(QolSql.ExecuteScalarString(name, site.Sql, values) ?? ""), "OK");
+            if (site.Operation == "long")
+                return new(0, EraTW.Next.KojoCore.Value.I64(QolSql.ExecuteScalarLong(name, site.Sql, values)), "OK");
+            if (site.Operation != "write") return new(1, default, "CAPABILITY_DENIED");
+            long changed = QolSql.ExecuteNonQuery(name, site.Sql, values);
+            return new(0, EraTW.Next.KojoCore.Value.I64(changed), "OK");
+        }
+    }
+
+    private sealed class BinaryMap(string wire) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (args.Length is < 1 or > 4) return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
+            byte result = EraTW.Next.GEmuera.CompatDispatch.MapResult(wire, kinds);
+            if (result == 0) return new(1, default, "CAPABILITY_DENIED");
+            string[] parts = wire.Split('.');
+            string op = parts[1];
+            if (op == "MAP_FROMXML" && args[1].Text.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase))
+                return new(1, default, "CAPABILITY_DENIED");
+            var terms = new IOperandTerm[args.Length];
+            for (int i = 0; i < terms.Length; i++)
+                terms[i] = kinds[i] == 2 ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
+            if (parts.Length == 4)
+            {
+                var token = GlobalStatic.IdentifierDictionary.GetVariableToken(parts[3], null, false);
+                if (!EraTW.Next.GEmuera.CompatDispatch.Writable(parts[3]) || !BinaryCell(token, parts[3], true, 1) ||
+                    !token.IsArray1D || token.GetLength() <= 0)
+                    return new(1, default, "CAPABILITY_DENIED");
+                terms = [terms[0], new VariableTerm(token, [new SingleTerm(0)]), terms[1]];
+            }
+            // Invoke the engine method itself: RuntimeDataStore.Maps, RESULT count and
+            // array clipping are shared with native callers. No package-owned map mirror.
+            if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                    .TryGetValue(op, out var handler) || handler.ReturnType != (result == 2 ? EraType.String : EraType.Integer) ||
+                handler.CheckArgumentType(op, terms) != null) return new(1, default, "CAPABILITY_DENIED");
+            return new(0, result == 2 ? EraTW.Next.KojoCore.Value.String(handler.GetStrValue(GlobalStatic.EMediator, terms) ?? "")
+                : EraTW.Next.KojoCore.Value.I64(handler.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
+        }
+    }
+
+    private sealed class BinaryNativeTable(string wire) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            => ErbLoader.InvokeNativeTable(wire, args);
+    }
+
+    private static void BinaryInstruction(string name, Argument argument)
+    {
+        var line = new InstructionLine(BinaryFence.Position,
+            GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(name), null)
+        {
+            ParentLabelLine = BinaryFence.ParentLabelLine, Argument = argument
+        };
+        GlobalStatic.Process.DoDebugNormalFunction(line, false);
+    }
+
+    private sealed class BinaryBulk(string[] parts) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        private static VariableToken Resolve(string bank, string action = "")
+        {
+            if (!EraTW.Next.GEmuera.CompatDispatch.BulkBank(bank, out bool row, out bool text, action)) return null;
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (token == null || !token.IsArray1D || token.Dimension != 1 || token.IsCharacterData != row ||
+                token.IsLocal || token.IsPrivate || token.IsReference || token.IsCalc || token.IsConst || token.IsForbid ||
+                (text ? !token.IsString : !token.IsInteger) || token.GetLength(0) <= 0) return null;
+            if (EraTW.Next.GEmuera.CompatDispatch.Writable(bank))
+            {
+                if (EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out _) &&
+                    (!BinaryGlobals.TryGetValue(bank, out var declared) || declared != token)) return null;
+                return BinaryCell(token, bank, text, row ? 2 : 1) ? token : null;
+            }
+            var field = EraTW.Next.GEmuera.CompatDispatch.Erh[bank];
+            return BinaryGlobals.TryGetValue(bank, out var original) && original == token &&
+                token.GetLength(0) == field.Lengths[0] && token.IsSavedata == field.Save && token.IsGlobal == field.Global
+                ? token : null;
+        }
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (BinaryFence == null || args.Length > 6) return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; ++i) kinds[i] = args[i].Kind;
+            if (!EraTW.Next.GEmuera.CompatDispatch.BulkShape(parts, kinds, out int result, out _) ||
+                args.Length != 0 && args[^1].Kind == 2 && args[^1].Text == null)
+                return new(1, default, "CAPABILITY_DENIED");
+            string action = parts[1];
+            if (parts[2] == "M_CFLAG" && (action != "column0" || args is not [_, { Kind: 1, Scalar: 0 }]))
+                return new(1, default, "CAPABILITY_DENIED");
+            var token = Resolve(parts[2], action);
+            if (token == null) return new(1, default, "CAPABILITY_DENIED");
+            var vm = GlobalStatic.VEvaluator;
+            bool column = action.StartsWith("column", StringComparison.Ordinal);
+            int axes = token.IsCharacterData && !column ? 2 : 0;
+            if (axes != 0 && (args[0].Scalar < 0 || args[0].Scalar >= vm.CHARANUM ||
+                    args[1].Scalar < 0 || args[1].Scalar >= token.GetLength(0)) ||
+                column && (args[0].Scalar < 0 || args[0].Scalar >= token.GetLength(0)))
+                return new(1, default, "CAPABILITY_DENIED");
+            IOperandTerm[] indices = token.IsCharacterData
+                ? [new SingleTerm(column ? 0 : args[0].Scalar), new SingleTerm(column ? 0 : args[1].Scalar)]
+                : [new SingleTerm(0)];
+            var head = new VariableTerm(token, indices);
+            var a = new IOperandTerm[args.Length - axes];
+            for (int i = 0; i < a.Length; ++i)
+            {
+                var value = args[i + axes];
+                a[i] = value.Kind == 2 ? new SingleTerm(value.Text) : new SingleTerm(value.Scalar);
+            }
+            if (parts.Length == 4 || result != 0)
+            {
+                IOperandTerm[] terms;
+                string op;
+                if (parts.Length == 4)
+                {
+                    var other = Resolve(parts[3]);
+                    if (other == null) return new(1, default, "CAPABILITY_DENIED");
+                    if (action == "copy")
+                    {
+                        vm.CopyArray(other, token);
+                        return new(0, default, "OK");
+                    }
+                    op = "ARRAYMSORT";
+                    terms = [head, new VariableTerm(other, [new SingleTerm(0)])];
+                }
+                else
+                {
+                    op = action[..^1];
+                    int bounds = action[^1] - '0';
+                    terms = new IOperandTerm[1 + a.Length];
+                    terms[0] = head;
+                    if (a.Length > bounds) terms[1] = a[^1];
+                    Array.Copy(a, 0, terms, terms.Length - bounds, bounds);
+                }
+                if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue(op, out var method) || method.ReturnType != EraType.Integer ||
+                    method.CheckArgumentType(op, terms) != null) return new(1, default, "CAPABILITY_DENIED");
+                long n = method.GetIntValue(GlobalStatic.EMediator, terms);
+                if (result != 0) return new(0, EraTW.Next.KojoCore.Value.I64(n), "OK");
+                vm.RESULT = n;
+            }
+            else if (column)
+                BinaryInstruction("CVARSET", new SpCVarSetArgument(head, a[0], a[^1],
+                    a.Length > 2 ? a[1] : null, a.Length > 3 ? a[2] : null));
+            else if (action.StartsWith("set", StringComparison.Ordinal))
+                BinaryInstruction("VARSET", new SpVarSetArgument(head, a[^1],
+                    a.Length > 1 ? a[^2] : null, a.Length > 2 ? a[0] : null));
+            else if (action == "remove")
+                BinaryInstruction("ARRAYREMOVE", new SpArrayControlArgument(head, a[0], a[1]));
+            else if (action.StartsWith("shift", StringComparison.Ordinal))
+                BinaryInstruction("ARRAYSHIFT", new SpArrayShiftArgument(head, a[0], a[^1],
+                    a.Length > 2 ? a[1] : new SingleTerm(0), a.Length > 3 ? a[2] : null));
+            else
+                BinaryInstruction("ARRAYSORT", new SpArraySortArgument(head,
+                    action[0] == 'd' ? SortOrder.DESENDING : SortOrder.ASCENDING, a[0], a.Length > 1 ? a[1] : null));
+            return new(0, default, "OK");
+        }
+    }
+
+    private sealed class BinaryFill(string bank, int bounds) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (bank.StartsWith("erh.", StringComparison.Ordinal))
+            {
+                string name = bank[4..];
+                if (BinaryFence == null || bounds != 0 || args.Length != 1 ||
+                    !EraTW.Next.GEmuera.CompatDispatch.Erh.TryGetValue(name, out var field) ||
+                    field.Character || field.Lengths.Length is not (2 or 3) ||
+                    !BinaryGlobals.TryGetValue(name, out var matrix) ||
+                    GlobalStatic.IdentifierDictionary.GetVariableToken(name, null, false) != matrix ||
+                    matrix is not UserDefinedVariableToken { IsStatic: true } || matrix.IsPrivate || matrix.IsLocal ||
+                    matrix.IsConst || matrix.IsReference || matrix.IsForbid || matrix.IsCalc || matrix.IsCharacterData ||
+                    matrix.IsGlobal != field.Global || matrix.IsSavedata != field.Save || matrix.Dimension != field.Axes ||
+                    (field.Text ? !matrix.IsString || args[0].Kind != 2 || args[0].Text == null
+                                : !matrix.IsInteger || args[0].Kind != 1))
+                    return new(1, default, "CAPABILITY_DENIED");
+                for (int axis = 0; axis < field.Axes; ++axis)
+                    if (matrix.GetLength(axis) != field.Lengths[axis]) return new(1, default, "CAPABILITY_DENIED");
+                var head = new FixedVariableTerm(matrix);
+                // E leaves both bounds at zero for a multidimensional VARSET.
+                if (field.Text) GlobalStatic.VEvaluator.SetValueAll(head, args[0].Text, 0, 0);
+                else GlobalStatic.VEvaluator.SetValueAll(head, args[0].Scalar, 0, 0);
+                return new(0, default, "OK");
+            }
+            bool text = EraTW.Next.GEmuera.CompatDispatch.TextBank(bank);
+            if (!EraTW.Next.GEmuera.CompatDispatch.Writable(bank) || bank == "MASTERNAME" ||
+                EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) != 1 || bounds is < 0 or > 2 ||
+                args.Length != bounds + 1 || args[^1].Kind != (text ? 2 : 1) || text && args[^1].Text == null ||
+                bounds > 0 && args[0].Kind != 1 || bounds == 2 && args[1].Kind != 1)
+                return new(1, default, "CAPABILITY_DENIED");
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (!BinaryCell(token, bank, text, 1) || !token.IsArray1D || BinaryFence == null)
+                return new(1, default, "CAPABILITY_DENIED");
+            // Already evaluated in E order. The instruction owns the live length,
+            // Int32 casts, reversed endpoints, range checks and actual bulk write.
+            var line = new InstructionLine(BinaryFence.Position,
+                GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("VARSET"), null)
+            {
+                ParentLabelLine = BinaryFence.ParentLabelLine,
+                Argument = new SpVarSetArgument(new FixedVariableTerm(token),
+                    text ? new SingleTerm(args[^1].Text) : new SingleTerm(args[^1].Scalar),
+                    bounds > 0 ? new SingleTerm(args[^2].Scalar) : null,
+                    bounds == 2 ? new SingleTerm(args[0].Scalar) : null)
+            };
+            GlobalStatic.Process.DoDebugNormalFunction(line, false);
+            return new(0, default, "OK");
+        }
+    }
+
+    private sealed class BinaryWrite(string bank, byte scope) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            int axes = EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);
+            bool text = EraTW.Next.GEmuera.CompatDispatch.TextBank(bank);
+            if (!EraTW.Next.GEmuera.CompatDispatch.CellWritable(bank) || scope != (axes == 2 || bank == "MASTERNAME" ? 2 : 4) ||
+                args.Length != axes + 1 || args[^1].Kind != (text ? 2 : 1) || text && args[^1].Text == null)
+                return new(1, default, "CAPABILITY_DENIED");
+            long[] indices = new long[axes];
+            for (int i = 0; i < axes; i++)
+            {
+                if (args[i].Kind != 1 || args[i].Scalar is < 0 or > int.MaxValue)
+                    return new(1, default, "CAPABILITY_DENIED");
+                indices[i] = args[i].Scalar;
+            }
+            if ((axes == 2 || bank == "MASTERNAME") && indices[0] >= GlobalStatic.VEvaluator.CHARANUM) return new(1, default, "CAPABILITY_DENIED");
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            if (!BinaryCell(token, bank, text, axes)) return new(1, default, "CAPABILITY_DENIED");
+            try { token.CheckElement(indices); }
+            catch (Exception e) when (e is CodeEE or IndexOutOfRangeException or ArgumentOutOfRangeException)
+            { return new(1, default, "CAPABILITY_DENIED"); }
+            if (text) token.SetValue(args[^1].Text, indices); else token.SetValue(args[^1].Scalar, indices);
+            return new(0, default, "OK");
+        }
+    }
+
+    // All regex evaluation, group extraction and range checks precede the
+    // first write. Only the VM owner can reach the prepared scalar stores.
+    private static EraTW.Next.KojoCore.ServiceResult MatchRegisters(string text, string pattern, bool output, bool explicitResult, VariableToken capture = null)
+    {
+        var vm = GlobalStatic.VEvaluator;
+        var numbers = vm.RESULT_ARRAY;
+        var strings = vm.RESULTS_ARRAY;
+        if (numbers.Length < (output && !explicitResult ? 2 : 1)) return new(1, default, "CAPABILITY_DENIED");
+        if (capture != null && (capture is not UserDefinedVariableToken { IsStatic: true, IsString: true, IsPrivate: true } || capture.IsReference ||
+            capture.IsConst || capture.IsForbid || !capture.IsArray1D || capture.GetLength() != 1))
+            return new(1, default, "CAPABILITY_DENIED");
+        int capacity = capture?.GetLength() ?? strings.Length;
+        var values = new List<string>();
+        int count, groups;
+        try
+        {
+            var re = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(pattern, false);
+            var matches = re.Matches(text);
+            count = matches.Count;
+            var names = re.GetGroupNames();
+            groups = names.Length;
+            if (output)
+                foreach (Match match in matches)
+                {
+                    foreach (string name in names)
+                    {
+                        if (values.Count == capacity) break;
+                        values.Add(match.Groups[name].Value);
+                    }
+                    if (values.Count == capacity) break;
+                }
+        }
+        catch (Exception error) when (error is ArgumentException or RegexMatchTimeoutException)
+        { return new(2, default, "HOST_FAULT"); }
+        // METHOD overwrites the group count when its explicit target is RESULT:0.
+        if (output && !explicitResult) numbers[1] = groups;
+        if (capture != null)
+        {
+            if (values.Count != 0) capture.SetValue(values[0], [0]);
+        }
+        else for (int i = 0; i < values.Count; ++i) strings[i] = values[i];
+        numbers[0] = count;
+        return new(0, default, "OK");
+    }
+
+    // Resolve only a mode-1 scalar from the active engine dialect. Never look
+    // up user functions, reparse ERB or pass variable tokens to an endpoint.
+    // The selected sound directory is a read-only capability, not a search path.
+    // Reject unsafe names before any probe. Never hand a relative path to the player.
+    private static string BinaryAudioPath(string clip)
+    {
+        if (string.IsNullOrWhiteSpace(clip) || clip.Length > 512 || clip.Any(char.IsControl) ||
+            !Regex.IsMatch(clip, @"\A[\p{L}\p{N}_ .()（）-]+\.(?:mp3|ogg|wav)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        if (Regex.IsMatch(clip, @"^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]) *\.",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) || clip.Contains("..", StringComparison.Ordinal))
+            throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ERATW_N01_SOUND_ROOT"))) return null;
+        string path = System.IO.Path.Combine(CandidateSoundRoot(), clip);
+        try
+        {
+            var flags = System.IO.File.GetAttributes(path);
+            if ((flags & (System.IO.FileAttributes.ReparsePoint | System.IO.FileAttributes.Device |
+                          System.IO.FileAttributes.Directory)) != 0)
+                throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            return path;
+        }
+        catch (System.IO.FileNotFoundException) { return null; }
+    }
+
+    private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        private readonly string name = wire.Split('.')[0];
+
+        // Look up the original system declaration or the exact global installed by
+        // InstallBinary. Never ask the identifier dictionary to create a frame slot.
+        private static VariableToken Declaration(string bank, bool read)
+        {
+            string key = Config.ICVariable ? bank.ToUpper() : bank;
+            if (GlobalStatic.VariableData.GetVarTokenDic().TryGetValue(key, out var token))
+            {
+                if (read && (!EraTW.Next.GEmuera.CompatDispatch.Readable(key) || token.Code.ToString() != key ||
+                    token.IsString != EraTW.Next.GEmuera.CompatDispatch.TextBank(key) ||
+                    token.Dimension + (token.IsCharacterData ? 1 : 0) != EraTW.Next.GEmuera.CompatDispatch.ReadArity(key) ||
+                    token.IsCalc && key is not ("CHARANUM" or "LINECOUNT" or "DRAWLINESTR"))) return null;
+            }
+            else
+            {
+                // BinaryGlobals is keyed by source spelling, not E's folded identifier.
+                if (!BinaryGlobals.TryGetValue(bank, out token) && Config.ICVariable)
+                    token = BinaryGlobals.Values.FirstOrDefault(v => v.Name == key);
+                if (token is null || token.Name != key || token.IsCalc) return null;
+            }
+            if (token.IsForbid || token.IsPrivate || token.IsLocal || token.IsReference ||
+                GlobalStatic.IdentifierDictionary.GetVariableToken(key, null, false) != token) return null;
+            return token;
+        }
+
+        private static EraTW.Next.KojoCore.ServiceResult ReadVariable(string wire, string input)
+        {
+            if (input is null || !EraTW.Next.GEmuera.NextBridge.IsOwnerThread) return new(1, default, "CAPABILITY_DENIED");
+            if (wire == "EXISTVAR")
+            {
+                var declaration = Declaration(input, false);
+                long flags = declaration is null ? 0 :
+                    (declaration.IsInteger ? 1 : declaration.IsString ? 2 : declaration.IsFloat ? 32 : 0) |
+                    (declaration.IsConst ? 4 : 0) | (declaration.IsArray2D ? 8 : 0) | (declaration.IsArray3D ? 16 : 0);
+                return new(0, EraTW.Next.KojoCore.Value.I64(flags), "OK");
+            }
+            EraTW.Next.KojoCore.ServiceResult invalid = new(2, default, "HOST_FAULT");
+            string[] parts = input.Split(':', 5, StringSplitOptions.TrimEntries);
+            if (parts.Length > 4 || parts.Any(p => p.Length == 0 || p.Contains('@'))) return invalid;
+            var token = Declaration(parts[0], true);
+            bool text = wire == "GETVARS";
+            if (token is null || (text ? !token.IsString : !token.IsInteger)) return invalid;
+
+            // Only literal indices and dictionary keys. The typed overload supplies
+            // E's implicit TARGET / zero and resolves keywords on the correct axis.
+            IOperandTerm Axis(int i) => i >= parts.Length ? null :
+                long.TryParse(parts[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long n)
+                    ? new SingleTerm(n) : new SingleTerm(parts[i]);
+            var term = VariableParser.ReduceVariable(token, Axis(1), Axis(2), Axis(3));
+            int actor = token.IsCharacterData ? 1 : 0;
+            if (term.ArgumentCount != token.Dimension + actor) return invalid;
+            var exm = GlobalStatic.EMediator;
+            var indices = new long[term.ArgumentCount];
+            for (int i = 0; i < indices.Length; ++i)
+            {
+                long index = term.GetElementInt(i, exm);
+                if (index < 0 || index >= (i < actor ? GlobalStatic.VEvaluator.CHARANUM : token.GetLength(i - actor)))
+                    return invalid;
+                indices[i] = index;
+            }
+            token.CheckElement(indices);
+            return new(0, text ? EraTW.Next.KojoCore.Value.String(token.GetStrValue(exm, indices) ?? "")
+                : EraTW.Next.KojoCore.Value.I64(token.GetIntValue(exm, indices)), "OK");
+        }
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (args.Length > 256) return new(1, default, "CAPABILITY_DENIED");
+            Span<byte> kinds = stackalloc byte[args.Length];
+            for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
+            byte result = EraTW.Next.GEmuera.CompatDispatch.PureResult(wire, kinds);
+            if (result == 0) return new(1, default, "CAPABILITY_DENIED");
+            if (name == "EXISTSOUND")
+                return new(0, EraTW.Next.KojoCore.Value.I64(BinaryAudioPath(args[0].Text) != null ? 1 : 0), "OK");
+            if (name == "EXISTFUNCTION")
+            {
+                // E has one parameter. 4.981 also supplies a no-lazy flag. Neither
+                // variant may resolve a graph, consult the filesystem or call ERB.
+                if (args[0].Text == null || args.Length == 2 && args[1].Scalar is not (0 or 1))
+                    return new(1, default, "CAPABILITY_DENIED");
+                string label = Config.ICFunction ? args[0].Text.ToUpper() : args[0].Text;
+                long found = package.HasFunction(label, Config.ICFunction) ? 1 : 0;
+                if (GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue(label, out var builtin))
+                    found = builtin.ReturnType == EraType.Integer ? 2 : builtin.ReturnType == EraType.String ? 3 :
+                        builtin.ReturnType == EraType.Float ? 4 : 1;
+                return new(0, EraTW.Next.KojoCore.Value.I64(found), "OK");
+            }
+            if (wire is "format.integer" or "format.text")
+            {
+                if (args[1].Scalar is < 0 or > 4096 || args[2].Scalar is not (0 or 1) ||
+                    wire == "format.text" && args[0].Text == null) return new(1, default, "CAPABILITY_DENIED");
+                string field = wire == "format.text" ? args[0].Text : args[0].Scalar.ToString();
+                int width = (int)args[1].Scalar;
+                // StrForm.FormatPercent measures in the configured language, not UTF-16 units.
+                if (wire == "format.text") width -= MinorShift._Library.LangManager.GetStrlenLang(field) - field.Length;
+                return new(0, EraTW.Next.KojoCore.Value.String(width <= field.Length ? field :
+                    args[2].Scalar == 1 ? field.PadRight(width, ' ') : field.PadLeft(width, ' ')), "OK");
+            }
+            if (wire == "debug.enabled")
+                return new(0, EraTW.Next.KojoCore.Value.I64(Program.DebugMode ? 1 : 0), "OK");
+            // GETCONFIG(S) goes through the active dialect below. E checks ERB visibility and type.
+            // UNICODE prints a diagnostic for control characters; never let an
+            // expression write to the console, even for a computed code point.
+            if (name == "UNICODE" && args[0].Scalar is (< 31 and not (10 or 13)) or (>= 127 and <= 159))
+                return new(2, default, "HOST_FAULT");
+            static bool DecimalLeaf(string raw, out double value)
+            {
+                value = 0;
+                return raw is { Length: >= 3 and <= 64 } && raw.IndexOf('.') > 0 && raw[^1] != '.' &&
+                    !raw.Any(c => c != '.' && !char.IsAsciiDigit(c)) &&
+                    double.TryParse(raw, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+            }
+            if (name == "ft")
+            {
+                // PureResult has proved the stack and leaf kinds. Only TOINT truncates;
+                // intermediate values never become v1 values or re-evaluate a source operand.
+                Span<double> stack = stackalloc double[args.Length];
+                int depth = 0, leaf = 0;
+                foreach (char op in wire.AsSpan(3))
+                {
+                    if (op == 'i') { stack[depth++] = args[leaf++].Scalar; continue; }
+                    if (op == 'd')
+                    {
+                        if (!DecimalLeaf(args[leaf++].Text, out stack[depth++])) return new(1, default, "CAPABILITY_DENIED");
+                        continue;
+                    }
+                    double right = stack[--depth];
+                    if (op is 'n' or 'c' or 'f' or 'r')
+                    {
+                        stack[depth++] = op switch { 'n' => -right, 'c' => Math.Ceiling(right),
+                            'f' => Math.Floor(right), _ => Math.Round(right, MidpointRounding.AwayFromZero) };
+                        continue;
+                    }
+                    double left = stack[depth - 1];
+                    stack[depth - 1] = op switch { 'a' => left + right, 's' => left - right,
+                        'm' => left * right, 'q' => left / right, _ => Math.Pow(left, right) };
+                }
+                return new(0, EraTW.Next.KojoCore.Value.I64(unchecked((long)stack[0])), "OK");
+            }
+            var terms = new IOperandTerm[args.Length];
+            for (int i = 0; i < args.Length; i++)
+                terms[i] = args[i].Kind == 2 ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
+            try
+            {
+                if (name == "fp")
+                {
+                    // PureResult proves the postfix stack and leaf types. Rebuild E terms,
+                    // not an expression string; convert only at the integer SET boundary.
+                    var stack = new Stack<IOperandTerm>();
+                    int leaf = 0;
+                    foreach (char op in wire.AsSpan(3))
+                    {
+                        if (op == 'i') { stack.Push(terms[leaf++]); continue; }
+                        if (op == 'd')
+                        {
+                            if (!DecimalLeaf(args[leaf++].Text, out double d))
+                                return new(1, default, "CAPABILITY_DENIED");
+                            stack.Push(new SingleTerm(d));
+                            continue;
+                        }
+                        var right = stack.Pop();
+                        if (op == 'n')
+                        {
+                            stack.Push(OperatorMethodManager.ReduceUnaryTerm(OperatorCode.Minus, right));
+                            continue;
+                        }
+                        if (op is 'a' or 's' or 'm' or 'q')
+                        {
+                            var code = op switch { 'a' => OperatorCode.Plus, 's' => OperatorCode.Minus,
+                                'm' => OperatorCode.Mult, _ => OperatorCode.Div };
+                            stack.Push(OperatorMethodManager.ReduceBinaryTerm(code, stack.Pop(), right));
+                            continue;
+                        }
+                        string fn = op switch { 'p' => "POWER", 'r' => "ROUND", 'c' => "CEIL", 'f' => "FLOOR", _ => null };
+                        IOperandTerm[] operands = op == 'p' ? [stack.Pop(), right] : [right];
+                        if (fn == null || !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(fn, out var numeric) || numeric.CheckArgumentType(fn, operands) != null)
+                            return new(1, default, "CAPABILITY_DENIED");
+                        stack.Push(new MinorShift.Emuera.GameData.Function.FunctionMethodTerm(numeric, operands));
+                    }
+                    var root = stack.Pop();
+                    if (root.GetEraType() != EraType.Float) return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(root.GetIntValue(GlobalStatic.EMediator)), "OK");
+                }
+                if (wire is "EXISTVAR" or "GETVAR" or "GETVARS")
+                    return ReadVariable(wire, args[0].Text);
+                if (name is "keyword" or "getnum")
+                {
+                    string bank = wire[(name.Length + 1)..];
+                    var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                    if (token is not { IsArray1D: true, IsPrivate: false, IsReference: false, IsLocal: false, IsForbid: false }
+                        || token.Code.ToString() != bank) return new(1, default, "CAPABILITY_DENIED");
+                    if (name == "keyword")
+                    {
+                        var index = new VariableStrArgTerm(token.Code, terms[0], token.IsCharacterData ? 1 : 0, bank);
+                        return new(0, EraTW.Next.KojoCore.Value.I64(index.GetIntValue(GlobalStatic.EMediator)), "OK");
+                    }
+                    IOperandTerm[] lookup = [new VariableTerm(token, Array.Empty<IOperandTerm>()), terms[0]];
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue("GETNUM", out var get) || get.ReturnType != EraType.Integer ||
+                        get.CheckArgumentType("GETNUM", lookup) != null) return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(get.GetIntValue(GlobalStatic.EMediator, lookup)), "OK");
+                }
+                if (name == "VARSIZE")
+                {
+                    // The checked service signature already fixes the types. Calling CheckArgumentType
+                    // on a synthetic SingleTerm would misclassify an unknown live name as a parse error.
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(name, out var size) || size.ReturnType != EraType.Integer)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(size.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
+                }
+                if (name == "query")
+                {
+                    // PureResult already checked the closed (operation, bank, bounds) tuple.
+                    string[] parts = wire.Split('.');
+                    string op = parts[1], bank = parts[2];
+                    var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                    if (token == null || token.Code.ToString() != bank || token.IsLocal || token.IsPrivate ||
+                        token.IsReference || token.IsForbid || token.IsCalc) return new(1, default, "CAPABILITY_DENIED");
+                    if (op == "VARSIZE")
+                        return token.Dimension == 1 ? new(0, EraTW.Next.KojoCore.Value.I64(token.GetLength(0)), "OK")
+                            : new(1, default, "CAPABILITY_DENIED");
+                    int bounds = parts[3][0] - '0';
+                    int axes = EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);
+                    if (axes != token.Dimension + (token.IsCharacterData ? 1 : 0) ||
+                        token.IsString != EraTW.Next.GEmuera.CompatDispatch.TextBank(bank) || token.IsFloat)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    var query = new IOperandTerm[1 + terms.Length - axes];
+                    query[0] = new VariableTerm(token, terms[bounds..(bounds + axes)]);
+                    if (op != "SUMARRAY") query[1] = terms[^1];
+                    Array.Copy(terms, 0, query, query.Length - bounds, bounds);
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(op, out var method) || method.ReturnType != EraType.Integer ||
+                        method.CheckArgumentType(op, query) != null) return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(method.GetIntValue(GlobalStatic.EMediator, query)), "OK");
+                }
+                if (wire is "text.mult.si" or "text.mult.is")
+                {
+                    var product = OperatorMethodManager.ReduceBinaryTerm(OperatorCode.Mult, terms[0], terms[1]);
+                    return new(0, EraTW.Next.KojoCore.Value.String(product.GetStrValue(GlobalStatic.EMediator)), "OK");
+                }
+                if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue(name, out var handler) || handler.ReturnType != (result == 2 ? EraType.String : EraType.Integer) ||
+                    handler.CheckArgumentType(name, terms) != null)
+                    return new(1, default, "CAPABILITY_DENIED");
+                if (name is "REPLACE" or "STRCOUNT")
+                {
+                    var re = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[1].Text, false);
+                    return name == "REPLACE"
+                        ? new(0, EraTW.Next.KojoCore.Value.String(re.Replace(args[0].Text, args[2].Text)), "OK")
+                        : new(0, EraTW.Next.KojoCore.Value.I64(re.Matches(args[0].Text).Count), "OK");
+                }
+                var mediator = GlobalStatic.EMediator;
+                return result == 2
+                    ? new(0, EraTW.Next.KojoCore.Value.String(handler.GetStrValue(mediator, terms)), "OK")
+                    : new(0, EraTW.Next.KojoCore.Value.I64(handler.GetIntValue(mediator, terms)), "OK");
+            }
+            catch (Exception e) when (e is CodeEE or ArgumentException or ArithmeticException or FormatException or RegexMatchTimeoutException)
+            { return new(2, default, "HOST_FAULT"); }
+        }
+    }
+
+    // One named, closed service per reviewed effect. Neither a script nor
+    // a package can select a variable, field or CLR method by string.
+    private sealed class BinaryPhoto(VariableToken capture, bool match) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (match && args is [{ Kind: 2 }, { Kind: 2 }])
+                return MatchRegisters(args[0].Text, args[1].Text, true, true, capture);
+            if (!match && args is [{ Kind: 1, Scalar: 0 }])
+                return new(0, EraTW.Next.KojoCore.Value.String(capture.GetStrValue(null, [0]) ?? ""), "OK");
+            return new(1, default, "CAPABILITY_DENIED");
+        }
+    }
+
+    private static EraTW.Next.KojoCore.ServiceResult DrawGraphics(string wire, ReadOnlySpan<EraTW.Next.KojoCore.Value> args)
+    {
+        if (args.Length > 35) return new(1, default, "CAPABILITY_DENIED");
+        Span<byte> types = stackalloc byte[args.Length];
+        for (int i = 0; i < args.Length; i++) types[i] = args[i].Kind;
+        string name = EraTW.Next.GEmuera.CompatDispatch.GraphicsMethod(wire, types);
+        if (name == null || !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                .TryGetValue(name, out var method) || method.ReturnType != EraType.Integer)
+            return new(1, default, "CAPABILITY_DENIED");
+        bool matrix = wire.EndsWith('m');
+        int count = args.Length - (matrix ? 25 : 0);
+        var operands = new IOperandTerm[count + (matrix ? 1 : 0)];
+        for (int i = 0; i < count; i++)
+            operands[i] = args[i].Kind == 2 ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
+        UserDefinedVariableToken copy = null;
+        try
+        {
+            if (matrix)
+            {
+                // A dynamic private token is not registered in the shared or
+                // saved dictionaries. E owns conversion, row order and /256f.
+                copy = GlobalStatic.VEvaluator.VariableData.CreatePrivateVariable(new UserDefinedVariableData {
+                    Name = "N01_COLOR_MATRIX", Private = true, Static = false, Dimension = 2, Lengths = [5, 5]
+                });
+                copy.In();
+                for (int i = 0; i < 25; i++) copy.SetValue(args[count + i].Scalar, [i / 5, i % 5]);
+                operands[count] = new VariableTerm(copy, [new SingleTerm(0), new SingleTerm(0)]);
+            }
+            if (method.CheckArgumentType(name, operands) != null) return new(1, default, "CAPABILITY_DENIED");
+            // METHOD_SAFE | EXTENDED, not IS_PRINT: E still changes the
+            // in-memory image and publishes RESULT during print skipping.
+            GlobalStatic.VEvaluator.RESULT = method.GetIntValue(GlobalStatic.EMediator, operands);
+            return new(0, default, "OK");
+        }
+        finally { copy?.Out(); }
+    }
+
+    private sealed class BinaryMenu(string wire) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source) => wire switch
+        {
+            "host.menu.pop" => BinarySource(source, 113, 2925, 2944,
+                "9883894FB1165D702AC696FF0303FAB2E0F57AFF0387BCFB30895ADBFCEC77C6",
+                "ERB/コマンド関連/USERCOM_コマンド表示処理.ERB"u8) ||
+                BinarySource(source, 91, 2489, 2508,
+                    "FCA6068B8E04321DFBFAB93E1596365C724C397A80301357BF33EA39285A6DDD",
+                    "ERB/SHOP関連/OPTION_COM_FILTER.ERB"u8),
+            "host.menu.sequence" => BinarySource(source, 177, 4504, 4552,
+                "9C64AF812E28C89CD65622D80C6BB776F63A02D19D1791D1A455E7A65E033E83",
+                "ERB/コマンド関連/USERCOM.ERB"u8),
+            _ => false
+        };
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            bool pop = wire == "host.menu.pop";
+            string name = pop ? "HTML_POPPRINTINGSTR" : "SEQUENCEINPUT";
+            if ((pop ? !args.IsEmpty : args is not [{ Kind: 2, Text: not null }]) ||
+                !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                    .TryGetValue(name, out var method) || method.ReturnType != (pop ? EraType.String : EraType.Integer))
+                return new(1, default, "CAPABILITY_DENIED");
+            IOperandTerm[] terms = pop ? [] : [new SingleTerm(args[0].Text)];
+            if (method.CheckArgumentType(name, terms) != null) return new(1, default, "CAPABILITY_DENIED");
+            return new(0, pop ? EraTW.Next.KojoCore.Value.String(method.GetStrValue(GlobalStatic.EMediator, terms))
+                : EraTW.Next.KojoCore.Value.I64(method.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
+        }
+    }
+
+    private sealed class BinaryTranslation(string name) : EraTW.Next.GEmuera.IPinnedEffect
+    {
+        public bool Allows(EraTW.Next.KojoCore.DataRef source)
+        {
+            (uint line, ulong start, ulong stop) = name switch
+            {
+                "host.tr_connect" => (61u, 3014ul, 3033ul),
+                "host.tr_csv" => (62u, 3035ul, 3098ul),
+                "host.tr_taste" => (63u, 3100ul, 3167ul),
+                _ => throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED")
+            };
+            return BinarySource(source, line, start, stop,
+                "432DEAE7307D0F8EF1055D010CEF3E6BC2CF6A72BF4453DAE0D3CCBEEB073E7D", "ERB/魔改内容/qol/qol_db.ERB"u8);
+        }
+
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            => new BinaryEffect(name).Invoke(id, args, invocation);
+    }
+
+    private sealed class BinaryEffect(string service) : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            var vm = GlobalStatic.VEvaluator;
+            switch (service)
+            {
+                case "set-font" or "tooltip-setfont" when args is [{ Kind: 2, Text: not null }] && BinaryFence != null:
+                    BinaryInstruction(service == "set-font" ? "SETFONT" : "TOOLTIP_SETFONT",
+                        new ExpressionArgument(new SingleTerm(args[0].Text)));
+                    return new(0, default, "OK");
+                case "tooltip-setcolor" when args is [{ Kind: 1 }, { Kind: 1 }] && BinaryFence != null:
+                    BinaryInstruction("TOOLTIP_SETCOLOR", new SpSwapCharaArgument(
+                        new SingleTerm(args[0].Scalar), new SingleTerm(args[1].Scalar)));
+                    return new(0, default, "OK");
+                case "tooltip-delay" or "tooltip-setduration" or "tooltip-setfontsize" or "tooltip-custom"
+                    or "tooltip-format" or "tooltip-img" when args is [{ Kind: 1 }] && BinaryFence != null:
+                    // E owns the range checks, Int16 duration clamp and console-only changes.
+                    BinaryInstruction(service == "tooltip-delay" ? "TOOLTIP_SETDELAY" : "TOOLTIP_" + service[8..].ToUpperInvariant(),
+                        new ExpressionArgument(new SingleTerm(args[0].Scalar)));
+                    return new(0, default, "OK");
+                case string gfx when gfx.StartsWith("gfx.", StringComparison.Ordinal):
+                    return DrawGraphics(gfx, args);
+                case "text-bgc-off" when args.IsEmpty:
+                    GlobalStatic.EMediator.Console.TextBackgroundColor = null;
+                    return new(0, default, "OK");
+                case "text-bgc-on" when args is [{ Kind: 1 }, { Kind: 1 }]:
+                {
+                    long color = args[0].Scalar, percent = args[1].Scalar;
+                    if (color is < 0 or > 0xffffff || percent is < 0 or > 100) return new(2, default, "HOST_FAULT");
+                    GlobalStatic.EMediator.Console.TextBackgroundColor = uEmuera.Drawing.Color.FromArgb(
+                        (int)(percent * 255 / 100), (int)(color >> 16) & 255, (int)(color >> 8) & 255, (int)color & 255);
+                    return new(0, default, "OK");
+                }
+                case "host.bitmap_cache" when args is [{ Kind: 1, Scalar: 0 or 1 }]:
+                case "host.gcreated" when args is [{ Kind: 1 }]:
+                {
+                    string method = service == "host.bitmap_cache" ? "BITMAP_CACHE_ENABLE" : "GCREATED";
+                    // GetGraphics can populate the graphics cache, so this is
+                    // an ordered expression service, not a pure read.
+                    IOperandTerm[] terms = [new SingleTerm(args[0].Scalar)];
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(method, out var query) || query.ReturnType != EraType.Integer ||
+                        query.CheckArgumentType(method, terms) != null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(query.GetIntValue(GlobalStatic.EMediator, terms)), "OK");
+                }
+                case "skip-display" when args is [{ Kind: 1 }]:
+                {
+                    // Let E update skipPrint, userDefinedSkip and RESULT together.
+                    if (BinaryFence == null) return new(1, default, "CAPABILITY_DENIED");
+                    var instruction = new InstructionLine(BinaryFence.Position,
+                        GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("SKIPDISP"), null)
+                    {
+                        ParentLabelLine = BinaryFence.ParentLabelLine,
+                        Argument = new ExpressionArgument(new SingleTerm(args[0].Scalar))
+                    };
+                    GlobalStatic.Process.DoDebugNormalFunction(instruction, false);
+                    return new(0, default, "OK");
+                }
+                case "host.pattern" when args is [{ Kind: 2, Text: not null }]:
+                    try { EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[0].Text, false); }
+                    catch (ArgumentException) { return new(2, default, "HOST_FAULT"); }
+                    return new(0, default, "OK");
+                case string key when args.Length is >= 2 and <= 256 &&
+                        key == "host.return." + args.Length.ToString(CultureInfo.InvariantCulture):
+                {
+                    var values = new List<long>(args.Length);
+                    foreach (var item in args)
+                    {
+                        if (item.Kind != 1) return new(1, default, "CAPABILITY_DENIED");
+                        values.Add(item.Scalar);
+                    }
+                    vm.SetResultX(values);
+                    return new(0, EraTW.Next.KojoCore.Value.I64(vm.RESULT), "OK");
+                }
+                case "host.throw" when args is [{ Kind: 2, Text: not null }]:
+                {
+                    // Binary installation parks E at a fence, without the original
+                    // BEFORE_THROW / BEFORE_ERROR labels. Never omit enabled hooks.
+                    if (!Config.DisableBeforeErrorThrow || BinaryFence == null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    var instruction = new InstructionLine(BinaryFence.Position,
+                        GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("THROW"), null)
+                    {
+                        ParentLabelLine = BinaryFence.ParentLabelLine,
+                        Argument = new ExpressionArgument(new SingleTerm(args[0].Text))
+                    };
+                    // E owns pending-throw cleanup and raises CodeEE with the actual
+                    // message. Execution records that exception and the core cursor.
+                    GlobalStatic.Process.DoDebugNormalFunction(instruction, false);
+                    return new(0, default, "OK");
+                }
+                case "host.clock.text" when args.IsEmpty:
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue("GETTIMES", out var clockText) || clockText.ReturnType != EraType.String ||
+                        clockText.CheckArgumentType("GETTIMES", []) != null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.String(clockText.GetStrValue(GlobalStatic.EMediator, [])), "OK");
+                case "host.clock.ms" when args.IsEmpty:
+                case "host.clock" when args.IsEmpty:
+                    string clockName = service == "host.clock.ms" ? "GETMILLISECOND" : "GETTIME";
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(clockName, out var clock) || clock.ReturnType != EraType.Integer ||
+                        clock.CheckArgumentType(clockName, []) != null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    return new(0, EraTW.Next.KojoCore.Value.I64(clock.GetIntValue(GlobalStatic.EMediator, [])), "OK");
+                case "get-time" when args.IsEmpty:
+                {
+                    if (vm.RESULT_ARRAY.Length == 0 || vm.RESULTS_ARRAY.Length == 0)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    var now = DateTime.Now;
+                    long stamp = (((((long)now.Year * 100 + now.Month) * 100 + now.Day) * 100 + now.Hour) * 100 + now.Minute);
+                    string formatted = now.ToString("yyyy/MM/dd HH:mm:ss");
+                    vm.RESULT = (stamp * 100 + now.Second) * 1000 + now.Millisecond;
+                    vm.RESULTS = formatted;
+                    return new(0, default, "OK");
+                }
+                case "animation-await" when args.IsEmpty:
+                    GlobalStatic.Console.Await(-1);
+                    return new(0, default, "OK");
+                case "animation-await.i" when args is [{ Kind: 1 }]:
+                    if (args[0].Scalar is < 0 or > 10000) return new(2, default, "HOST_FAULT");
+                    GlobalStatic.Console.Await((int)args[0].Scalar);
+                    return new(0, default, "OK");
+                case "redraw" when args is [{ Kind: 1 }]:
+                    GlobalStatic.EMediator.Console.SetRedraw(args[0].Scalar);
+                    return new(0, default, "OK");
+                case "host.tr_connect" or "host.tr_csv" or "host.tr_taste" when args.IsEmpty:
+                {
+                    // Use E's own SQL_CONNECT default (:memory:, replaceExisting=false)
+                    // and XML importer. No connection, SQL, filename or table from IR.
+                    string method = "SQL_CONNECT";
+                    IOperandTerm[] operands = [new SingleTerm("TR_DB")];
+                    try
+                    {
+                        if (service != "host.tr_connect")
+                        {
+                            bool csv = service == "host.tr_csv";
+                            string file = System.IO.Path.GetFullPath(System.IO.Path.Combine(Program.WorkingDir,
+                                "plugins", csv ? "tw_csv_chs.xml" : "tw_taste_chs.xml"));
+                            string digest = csv ? "0A31D36E3D43DB83E77B3D7446E167D884A6F878D02C80391A7B6658A4AB721D"
+                                : "31D53C64B9FFB65A382383F9262ABA798BF4DAA17F382AED0A88D675992EEF54";
+                            using var stream = System.IO.File.OpenRead(file);
+                            if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)) != digest)
+                                return new(1, default, "CAPABILITY_DENIED");
+                            method = "SQL_IMPORT_MAP_XML";
+                            operands = [operands[0], new SingleTerm(csv ? "CSV_MAP" : "TASTE_MAP"), new SingleTerm(file)];
+                        }
+                        if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                                .TryGetValue(method, out var sql) || sql.ReturnType != EraType.Integer ||
+                            sql.CheckArgumentType(method, operands) != null)
+                            return new(1, default, "CAPABILITY_DENIED");
+                        vm.RESULT = sql.GetIntValue(GlobalStatic.EMediator, operands);
+                        return new(0, default, "OK");
+                    }
+                    catch (Exception e) when (e is CodeEE or System.IO.IOException or UnauthorizedAccessException or ArgumentException)
+                    { return new(2, default, "HOST_FAULT"); }
+                }
+                case "host.call_missing" when args.IsEmpty:
+                    return new(2, default, "CALLFORM_TARGET_MISSING");
+                case "host.regex" when args is [{ Kind: 2 }, { Kind: 2 }, { Kind: 1 }]:
+                    return MatchRegisters(args[0].Text, args[1].Text, args[2].Scalar != 0, false);
+                case "host.regex_results" when args is [{ Kind: 2 }, { Kind: 2 }]:
+                    return MatchRegisters(args[0].Text, args[1].Text, true, true);
+                case "host.split_count" when args is [{ Kind: 2 }, { Kind: 2, Text: { Length: > 0 } },
+                                                       { Kind: 1, Scalar: > 0 and <= 1000 }]:
+                {
+                    // Native SPLIT reports the full count; only destination writes are clipped.
+                    string input = args[0].Text, delimiter = args[1].Text;
+                    int fields = 1, start = 0;
+                    while (true)
+                    {
+                        int next = input.IndexOf(delimiter, start, StringComparison.Ordinal);
+                        if (next < 0) return new(0, EraTW.Next.KojoCore.Value.I64(fields), "OK");
+                        fields++;
+                        start = next + delimiter.Length;
+                    }
+                }
+                case "SPLIT_ITEM" when args is [{ Kind: 2 }, { Kind: 2, Text: { Length: > 0 } }, { Kind: 1 }, { Kind: 1 }]:
+                {
+                    long index = args[2].Scalar;
+                    if (index < 0 || index >= args[3].Scalar) return new(2, default, "HOST_FAULT");
+                    // Ordinal, non-overlapping delimiters. Preserve empty fields without
+                    // allocating the entire vector on every checked frame lookup.
+                    string input = args[0].Text, delimiter = args[1].Text;
+                    int start = 0;
+                    while (index-- > 0)
+                    {
+                        int next = input.IndexOf(delimiter, start, StringComparison.Ordinal);
+                        if (next < 0) return new(0, EraTW.Next.KojoCore.Value.String(""), "OK");
+                        start = next + delimiter.Length;
+                    }
+                    int end = input.IndexOf(delimiter, start, StringComparison.Ordinal);
+                    return new(0, EraTW.Next.KojoCore.Value.String(end < 0 ? input[start..] : input[start..end]), "OK");
+                }
+                case "button.i" or "button-c.i" or "button-lc.i" when args is [{ Kind: 2 }, { Kind: 1 }]:
+                case "button.s" or "button-c.s" or "button-lc.s" when args is [{ Kind: 2 }, { Kind: 2 }]:
+                {
+                    if (GlobalStatic.Process.SkipPrint) return new(0, default, "OK");
+                    var output = GlobalStatic.Console;
+                    output.UseUserStyle = output.UseSetColorStyle = true;
+                    string caption = args[0].Text.Replace("\n", "");
+                    if (service == "button.i") output.PrintButton(caption, args[1].Scalar);
+                    else if (service == "button.s") output.PrintButton(caption, args[1].Text);
+                    else if (args[1].Kind == 1) output.PrintButtonC(caption, args[1].Scalar, service == "button-c.i");
+                    else output.PrintButtonC(caption, args[1].Text, service == "button-c.s");
+                    return new(0, default, "OK");
+                }
+                case "format-c" or "format-lc" or "format-ck" or "format-lck" or "format-cd" or "format-lcd"
+                        or "reuse-line" or "custom-bar" when args is [{ Kind: 2, Text: not null }]:
+                {
+                    if (GlobalStatic.Process.SkipPrint) return new(0, default, "OK");
+                    var output = GlobalStatic.Console;
+                    string text = args[0].Text;
+                    if (service == "reuse-line") output.PrintTemporaryLine(text);
+                    else if (service == "custom-bar")
+                    {
+                        output.printCustomBar(text);
+                        output.NewLine();
+                    }
+                    else
+                    {
+                        output.UseUserStyle = true;
+                        output.UseSetColorStyle = !service.EndsWith("d", StringComparison.Ordinal);
+                        if (service.EndsWith("k", StringComparison.Ordinal)) text = GlobalStatic.EMediator.ConvertStringType(text);
+                        output.PrintC(text, service.StartsWith("format-c", StringComparison.Ordinal));
+                        output.UseSetColorStyle = true;
+                    }
+                    return new(0, default, "OK");
+                }
+                case "plain-text" or "plain-format" when args is [{ Kind: 2 }]:
+                    if (!GlobalStatic.Process.SkipPrint)
+                    {
+                        GlobalStatic.Console.UseUserStyle = GlobalStatic.Console.UseSetColorStyle = true;
+                        GlobalStatic.Console.PrintPlain(args[0].Text);
+                    }
+                    return new(0, default, "OK");
+                case "print-rect.i" when args is [{ Kind: 1 }]:
+                case "print-rect.iiii" when args is [{ Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }]:
+                {
+                    if (!GlobalStatic.Process.SkipPrint)
+                    {
+                        var lengths = new MinorShift.Emuera.GameView.MixedNum[args.Length];
+                        for (int i = 0; i < args.Length; i++) lengths[i] = (int)args[i].Scalar;
+                        GlobalStatic.EMediator.Console.PrintShape("rect", lengths);
+                    }
+                    return new(0, default, "OK");
+                }
+                case "sprite-create.si" when args is [{ Kind: 2 }, { Kind: 1 }]:
+                case "sprite-create.siiiii" when args is [{ Kind: 2 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }]:
+                {
+                    // Only the in-memory graphics method, never the file variant.
+                    var operands = new IOperandTerm[args.Length];
+                    operands[0] = new SingleTerm(args[0].Text);
+                    for (int i = 1; i < args.Length; i++) operands[i] = new SingleTerm(args[i].Scalar);
+                    if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue("SPRITECREATE", out var create) || create.ReturnType != EraType.Integer ||
+                        create.CheckArgumentType("SPRITECREATE", operands) != null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    vm.RESULT = create.GetIntValue(GlobalStatic.EMediator, operands);
+                    return new(0, default, "OK");
+                }
+                case "html-printc" or "html-printlc" when args is [{ Kind: 2, Text: not null }]:
+                    if (!GlobalStatic.Process.SkipPrint) GlobalStatic.Console.PrintHtmlC(args[0].Text, service == "html-printc", 0);
+                    return new(0, default, "OK");
+                case "html-buffer" or "html-print" when args is [{ Kind: 2 }]:
+                    if (!GlobalStatic.Process.SkipPrint) GlobalStatic.Console.PrintHtml(args[0].Text, service == "html-buffer");
+                    return new(0, default, "OK");
+                case "add-bold" or "add-italic" when args.IsEmpty:
+                    GlobalStatic.Console.SetStringStyle(GlobalStatic.Console.StringStyle.FontStyle |
+                        (service == "add-bold" ? uEmuera.Drawing.FontStyle.Bold : uEmuera.Drawing.FontStyle.Italic));
+                    return new(0, default, "OK");
+                case "literal-bar" when args is [{ Kind: 2, Text: { Length: > 0 } seed }] && seed[0] != ';':
+                    if (!GlobalStatic.Process.SkipPrint)
+                    {
+                        GlobalStatic.Console.printCustomBar(GlobalStatic.Console.getStBar(seed), true);
+                        GlobalStatic.Console.NewLine();
+                    }
+                    return new(0, default, "OK");
+                case "audio.playsound" when args is [{ Kind: 2 }]:
+                case "audio.playbgm" when args is [{ Kind: 2 }]:
+                {
+                    string asset = BinaryAudioPath(args[0].Text);
+                    if (asset == null) return new(2, default, "HOST_FAULT");
+                    if (service == "audio.playbgm") global::GenericUtils.PlayBgmFile(asset);
+                    else global::GenericUtils.PlaySoundFile(asset, 1);
+                    return new(0, default, "OK");
+                }
+                case "audio.stopsound" when args.IsEmpty:
+                    global::GenericUtils.StopSounds();
+                    return new(0, default, "OK");
+                case "audio.stopbgm" when args.IsEmpty:
+                    global::GenericUtils.StopBgm();
+                    return new(0, default, "OK");
+                case "audio.setsoundvolume" when args is [{ Kind: 1 }]:
+                    global::GenericUtils.SetSoundVolume(unchecked((int)args[0].Scalar));
+                    return new(0, default, "OK");
+                case "audio.setbgmvolume" when args is [{ Kind: 1 }]:
+                    global::GenericUtils.SetBgmVolume(unchecked((int)args[0].Scalar));
+                    return new(0, default, "OK");
+                case "separator-line" when args.IsEmpty:
+                    GlobalStatic.Console.PrintBar();
+                    GlobalStatic.Console.NewLine();
+                    return new(0, default, "OK");
+                case "host.play_sound" when args is [{ Kind: 2, Text: "bad-apple-audio.MP3" }]:
+                {
+                    string clip = args[0].Text;
+                    string path = global::GenericUtils.ResolveSoundPath(clip);
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Effect);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Effect, "PLAYSOUND", 1, clip).Cancelled)
+                    {
+                        global::GenericUtils.PlaySoundFile(path, 1);
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Effect, "PLAYSOUND", 1, clip);
+                    }
+                    return new(0, default, "OK");
+                }
+                case "reset-foreground" when args.IsEmpty:
+                    GlobalStatic.Console.SetStringStyle(Config.ForeColor);
+                    return new(0, default, "OK");
+                case "host.debug_line" when args is [{ Kind: 2 }]:
+                    if (Program.DebugMode) { GlobalStatic.Console.DebugPrint(args[0].Text); GlobalStatic.Console.DebugNewLine(); }
+                    return new(0, default, "OK");
+                case "background" when args is [{ Kind: 1 }]:
+                {
+                    long packed = args[0].Scalar;
+                    var color = uEmuera.Drawing.Color.FromArgb((int)((packed >> 16) & 255),
+                        (int)((packed >> 8) & 255), (int)(packed & 255));
+                    const EraTW.Next.GEmuera.ModPoint point = EraTW.Next.GEmuera.ModPoint.Background;
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(point);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(point, "SETBGCOLOR", color.ToArgb(), null).Cancelled)
+                    {
+                        GlobalStatic.Console.SetBgColor(color);
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(point, "SETBGCOLOR", color.ToArgb(), null);
+                    }
+                    return new(0, default, "OK");
+                }
+                case "foreground" when args is [{ Kind: 1 }]:
+                    long rgb = args[0].Scalar;
+                    GlobalStatic.Console.SetStringStyle(uEmuera.Drawing.Color.FromArgb(
+                        (int)((rgb >> 16) & 255), (int)((rgb >> 8) & 255), (int)(rgb & 255)));
+                    return new(0, default, "OK");
+                case "font-style" when args is [{ Kind: 1 }]:
+                    var font = uEmuera.Drawing.FontStyle.Regular;
+                    long bits = args[0].Scalar;
+                    if ((bits & 1) != 0) font |= uEmuera.Drawing.FontStyle.Bold;
+                    if ((bits & 2) != 0) font |= uEmuera.Drawing.FontStyle.Italic;
+                    if ((bits & 4) != 0) font |= uEmuera.Drawing.FontStyle.Underline;
+                    if ((bits & 8) != 0) font |= uEmuera.Drawing.FontStyle.Strikeout;
+                    GlobalStatic.Console.SetStringStyle(font);
+                    return new(0, default, "OK");
+                case "clear-lines" when args is [{ Kind: 1 }]:
+                    GlobalStatic.Console.deleteLine(unchecked((int)args[0].Scalar));
+                    GlobalStatic.Console.RefreshStrings(false);
+                    return new(0, default, "OK");
+                case "host.times" when args is [{ Kind: 1 }, { Kind: 2, Text: { Length: > 0 and <= 32 } }]:
+                {
+                    // TIMES_Instruction, by value: never lend an arbitrary token to the service.
+                    // The caller has separate grants for the original cell read and final store.
+                    string factorText = args[1].Text;
+                    if (!Regex.IsMatch(factorText, @"\A(?:-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,15}|0|[1-9][0-9]{0,14})\z"))
+                        return new(1, default, "CAPABILITY_DENIED");
+                    double scale = double.Parse(factorText, NumberStyles.Float, CultureInfo.InvariantCulture);
+                    long original = args[0].Scalar;
+                    long scaled;
+                    if (Config.TimesNotRigorousCalculation)
+                    {
+                        double product = (double)original * scale;
+                        try { scaled = checked((long)product); }
+                        catch (OverflowException)
+                        {
+                            GlobalStatic.EMediator.Console.PrintWarning($"TIMES整数溢出: {product}", null, 1);
+                            scaled = product > 0 ? long.MaxValue : long.MinValue;
+                        }
+                    }
+                    else
+                    {
+                        decimal product = original * (decimal)scale;
+                        if (product <= long.MaxValue && product >= long.MinValue) scaled = (long)product;
+                        else
+                        {
+                            GlobalStatic.EMediator.Console.PrintWarning($"TIMES整数溢出: {product}", null, 1);
+                            scaled = product > 0 ? long.MaxValue : long.MinValue;
+                        }
+                    }
+                    return new(0, EraTW.Next.KojoCore.Value.I64(scaled), "OK");
+                }
+                case "host.random" when args is [{ Kind: 1, Scalar: > 0 }]:
+                    return new(0, EraTW.Next.KojoCore.Value.I64(vm.GetNextRand(args[0].Scalar)), "OK");
+                case "host.firsttime" or "host.once" when args is [{ Kind: 2, Text: not null }, { Kind: 1 }, { Kind: 1 }]:
+                {
+                    long actor = args[2].Scalar == 0 ? vm.TARGET : args[2].Scalar;
+                    if (actor == -1) actor = vm.MASTER;
+                    var token = GlobalStatic.IdentifierDictionary.GetVariableToken("CSTR", null, false);
+                    if (actor < 0 || actor > int.MaxValue || token == null || token.Code != VariableCode.CSTR ||
+                        !token.IsCharacterData || !token.IsString || token.Dimension != 1 || token.IsConst ||
+                        token.IsPrivate || token.IsReference || token.IsForbid || token.IsLocal || token.IsCalc)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    long[] axes = [actor, service == "host.firsttime" ? 0 : 1];
+                    try
+                    {
+                        token.CheckElement(axes);
+                        string before = token.GetStrValue(null, axes);
+                        if (string.IsNullOrEmpty(before)) before = "/";
+                        // STRCOUNT uses a regular expression, not literal Contains.
+                        bool present = EraTW.Next.GEmuera.RegexRuntime.Cache.IsMatch("/" + args[0].Text + "/", before, false);
+                        if (!present && args[1].Scalar == 0)
+                            token.SetValue(before + args[0].Text + "/", axes);
+                        return new(0, EraTW.Next.KojoCore.Value.I64(present ? 0 : 1), "OK");
+                    }
+                    catch (Exception e) when (e is CodeEE or ArgumentException or IndexOutOfRangeException or RegexMatchTimeoutException)
+                    { return new(2, default, "HOST_FAULT"); }
+                }
+                case "host.sound_volume" when args is [{ Kind: 1 }]:
+                    global::GenericUtils.SetSoundVolume(unchecked((int)args[0].Scalar));
+                    return new(0, default, "OK");
+                case "host.stop_sound" when args.IsEmpty:
+                {
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Effect);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND", 0, null).Cancelled)
+                    {
+                        global::GenericUtils.StopSounds();
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Effect, "STOPSOUND", 0, null);
+                    }
+                    return new(0, default, "OK");
+                }
+                case "host.stop_bgm" when args.IsEmpty:
+                {
+                    bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Bgm);
+                    if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Bgm, "STOPBGM", 0, null).Cancelled)
+                    {
+                        global::GenericUtils.StopBgm();
+                        if (hooks) EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Bgm, "STOPBGM", 0, null);
+                    }
+                    return new(0, default, "OK");
+                }
+                default: return new(1, default, "CAPABILITY_DENIED");
+            }
+        }
+    }
+
+    private sealed class BinaryClearMemory : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            if (!args.IsEmpty) return new(1, default, "CAPABILITY_DENIED");
+            long before = GC.GetTotalMemory(false);
+            GC.Collect();
+            long after = GC.GetTotalMemory(false);
+            GlobalStatic.VEvaluator.RESULT = before - after;
+            return new(0, default, "OK");
+        }
+    }
+
+    // The 4.981 COM decision is one scalar. No caller-supplied index or
+    // token name can reach the underlying variable setter.
+    private sealed class BinaryComResult : EraTW.Next.KojoCore.IAtomicHost
+    {
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        {
+            const int slot = 192;
+            var token = GlobalStatic.IdentifierDictionary?.GetVariableToken("TFLAG", null, false);
+            if (args.Length != 1 || args[0].Kind != 1 || token == null || token.Code != VariableCode.TFLAG ||
+                !token.IsInteger || token.Dimension != 1 || token.IsCalc || token.IsLocal || token.IsPrivate ||
+                token.IsReference || token.IsCharacterData || token.IsConst || token.IsForbid || token.GetLength() <= slot)
+                return new(1, default, "CAPABILITY_DENIED");
+            token.SetValue(args[0].Scalar, [slot]);
+            return new(0, default, "OK");
+        }
+    }
+
+    // Bind the original handlers once. METHOD owns RESULT, and STOPSOUND
+    // owns clone handling, cancellation and effect hooks. No ERB is parsed.
+    private Action BinaryOperation(EraTW.Next.GEmuera.CompatDispatch.Permit permit)
+    {
+        string name = permit.Operation switch
+        {
+            36 => "CURRENTREDRAW", 89 => "GETMILLISECOND", 179 => "STOPSOUND",
+            _ => throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED")
+        };
+        var fn = GlobalStatic.IdentifierDictionary.GetFunctionIdentifier(name);
+        if (fn?.Instruction == null || fn.Name != name || fn.IsFlowContorol() || labelDic.GetNonEventLabel(name) != null)
+            throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+        Argument argument;
+        if (permit.Operation == 179)
+        {
+            if (fn.Code != FunctionCode.STOPSOUND || fn.Method != null)
+                throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+            argument = new VoidArgument();
+        }
+        else
+        {
+            if (fn.Method == null || !MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetLegacyHandlerMethodList()
+                    .TryGetValue(name, out var handler) || !ReferenceEquals(fn.Method, handler) ||
+                handler.CheckArgumentType(name, Array.Empty<IOperandTerm>()) != null)
+                throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+            var term = new MinorShift.Emuera.GameData.Function.FunctionMethodTerm(handler, Array.Empty<IOperandTerm>());
+            if (!term.IsInteger) throw new EraTW.Next.GEmuera.PackageException("PACK_CAPABILITY", name);
+            argument = new MethodArgument(term);
+        }
+        var pos = new ScriptPosition(permit.Site.Path, checked((int)permit.Site.Line));
+        var line = new InstructionLine(pos, fn, null) { Argument = argument };
+        var mediator = exm;
+        var process = parentProcess;
+        return () =>
+        {
+            if (!ReferenceEquals(process, GlobalStatic.Process) || !EraTW.Next.GEmuera.NextBridge.IsOwnerThread)
+                throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            fn.Instruction.DoInstruction(mediator, line, process.State);
+        };
+    }
+
+    private sealed class BinaryPorts(string workspace) : EraTW.Next.KojoCore.ICorePorts, EraTW.Next.GEmuera.IHtmlTags
+    {
+        public string[] SplitTags(string source) => MinorShift.Emuera.GameView.HtmlManager.HtmlTagSplit(source);
+        internal uint DefaultStyle;
+        private (bool Display, string Message, bool Mouse)? settings;
+        private string activeTimeout;
+        private string keyMode;
+        internal sealed class KeyMode(BinaryPorts owner, string mode) : EraTW.Next.KojoCore.IAtomicHost
+        {
+            public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            {
+                if (!args.IsEmpty || owner.keyMode != null) return new(1, default, "CAPABILITY_DENIED");
+                owner.keyMode = mode;
+                return new(0, default, "OK");
+            }
+        }
+        internal sealed class WaitOptions(BinaryPorts owner, bool caption, bool mouse) : EraTW.Next.KojoCore.IAtomicHost
+        {
+            public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+            {
+                if (owner.settings != null || args.Length != (mouse ? 3 : caption ? 2 : 1) || args[0].Kind != 1 ||
+                    caption && args[1].Kind != 2 || mouse && (args[2].Kind != 1 || args[2].Scalar is not (0 or 1)))
+                    return new(1, default, "CAPABILITY_DENIED");
+                owner.settings = (args[0].Scalar != 0, caption ? args[1].Text : Config.TimeupLabel, mouse && args[2].Scalar == 1);
+                return new(0, default, "OK");
+            }
+        }
+        private bool admitted;
+        private ulong invocation;
+        public ulong NextInvocationId() => checked(++invocation);
+        public int Draw(uint site, int count) => checked((int)GlobalStatic.VEvaluator.GetNextRand(count));
+
+        private static string Render(ReadOnlySpan<EraTW.Next.KojoCore.Rendered> parts)
+        {
+            var output = new System.Text.StringBuilder();
+            foreach (var part in parts)
+            {
+                if (part.Symbol != 0 || part.Tag is not (1 or 2))
+                    throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                if (part.Value.Kind == 2) output.Append(part.Value.Text);
+                else output.Append(part.Value.Scalar.ToString(CultureInfo.InvariantCulture));
+            }
+            return output.ToString();
+        }
+
+        public void Say(ReadOnlySpan<EraTW.Next.KojoCore.Rendered> text, uint style, byte flags)
+        {
+            if (style != 0 && style != DefaultStyle) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+            var output = GlobalStatic.Console;
+            bool user = output.UseUserStyle, color = output.UseSetColorStyle;
+            try
+            {
+                if (GlobalStatic.Process.SkipPrint) return;
+                output.UseUserStyle = true;
+                output.UseSetColorStyle = style == 0;
+                output.Print(Render(text));
+                if ((flags & 1) != 0) output.NewLine();
+                else if ((flags & 4) != 0) output.PrintFlush(false);
+            }
+            finally { output.UseSetColorStyle = color; output.UseUserStyle = user; }
+        }
+
+        public void Accept(in EraTW.Next.KojoCore.Answer answer)
+        {
+            if (answer.Cause == 2 && !string.IsNullOrEmpty(activeTimeout))
+            {
+                GlobalStatic.Console.Print(activeTimeout);
+                GlobalStatic.Console.NewLine();
+            }
+            activeTimeout = null;
+            if (answer.Value.Kind == 1) GlobalStatic.VEvaluator.RESULT = answer.Value.Scalar;
+            else if (answer.Value.Kind == 2) GlobalStatic.VEvaluator.RESULTS = answer.Value.Text;
+        }
+
+        internal void Rebind(EraTW.Next.KojoCore.PendingWait wait)
+        {
+            // W2 installs the restored screen and a new native request before this callback.
+            var restored = GlobalStatic.Console.NextCaptureCheckpointWait(0);
+            if (restored == null || restored.NoFocus != wait.NoFocus ||
+                !GlobalStatic.Console.NextAccepts(GlobalStatic.Console.NextIdentity().RequestId))
+                throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
+            settings = null;
+            keyMode = null;
+            activeTimeout = wait.NoFocus ? restored.TimeUpMessage : null;
+        }
+
+        internal void Publish(EraTW.Next.KojoCore.Step step, EraTW.Next.KojoCore.PendingWait wait)
+        {
+            var output = GlobalStatic.Console;
+            if (step.State == 1 && wait != null)
+            {
+                if (keyMode != null && wait.Kind != 1) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                if (!wait.Prompt.IsEmpty) output.Print(Render(wait.Prompt.AsSpan()));
+                foreach (var option in wait.Options) output.PrintButton(Render(option.Label.AsSpan()), (long)option.Id);
+                output.PrintFlush(false);
+                // Only the core clock may expire this request. Never arm an independent native timeout.
+                if (settings != null && !wait.NoFocus) throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                activeTimeout = wait.NoFocus ? settings?.Message ?? Config.TimeupLabel : null;
+                var input = new InputRequest { NoFocus = wait.NoFocus, DisplayTime = wait.NoFocus && (settings?.Display ?? true),
+                    MouseInput = settings?.Mouse ?? false, TimeUpMes = activeTimeout, StopMesskip = keyMode == "force-wait", InputType = wait.Kind switch
+                {
+                    1 => keyMode == "wait-any-key" ? InputType.AnyKey : InputType.EnterKey,
+                    2 or 3 => InputType.IntValue, 4 => InputType.StrValue,
+                    _ => throw new EraTW.Next.KojoCore.CoreException("PACK_DECODE")
+                } };
+                settings = null;
+                keyMode = null;
+                if (wait.Kind == 3 && wait.Timing == 0 && wait.DefaultValue.Kind == 1)
+                {
+                    input.HasDefValue = true;
+                    input.DefIntValue = wait.DefaultValue.Scalar;
+                }
+                if (wait.Kind == 4 && wait.DefaultValue.Kind == 2)
+                {
+                    input.HasDefValue = true;
+                    input.DefStrValue = wait.DefaultValue.Text;
+                }
+                output.NextInstallCheckpointWait(input);
+                if (!output.NextAccepts(input.ID)) throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
+            }
+            else if (step.State != 2) throw new EraTW.Next.KojoCore.CoreException(step.Code);
+            if (!admitted)
+            {
+                using var receipt = new System.IO.FileStream(System.IO.Path.Combine(workspace, "admitted.identity"),
+                    System.IO.FileMode.CreateNew, System.IO.FileAccess.Write, System.IO.FileShare.None);
+                receipt.Write(System.Text.Encoding.ASCII.GetBytes(Wire));
+                receipt.Flush(true);
+                admitted = true;
+            }
+            if (step.State == 2)
+            {
+                output.PrintFlush(false);
+                Godot.Callable.From(NextWorkbench.ReturnBinary).CallDeferred();
+            }
+        }
+    }
+
     private static bool ReferenceMethod(FunctionLabelLine label) => label.Arg.Any(p => p.Identifier.IsReference);
 
     private VariableTerm ProcedureBorrow(J raw, VariableToken formal, bool method = false)
@@ -2256,57 +4007,6 @@ internal sealed partial class ErbLoader
         return new MethodDisplay(source);
     }
 
-    // These timer defaults only erase and repaint the legacy map. The
-    // illustrated map owns presentation, so it leaves the native choice open.
-    private static bool AtlasRepaintWait(J unit, J[] ops, int index, J timer)
-    {
-        (string cell, int repaint, int branchOffset, bool text) = Text(unit.GetProperty("name")) switch
-        {
-            "SET_MAINHOME" => ("FLUSHTIME", 99999, 4, false),
-            "引っ越し初期位置設定" => ("ANIMATERECOLOREDMAPS", 1234, 6, false),
-            "OTHERREGIONS" => ("ANIMATERECOLOREDMAPS", 1234, 23, false),
-            "COM604" => ("ANIMATERECOLOREDMAPS", 1234, 42, false),
-            "COM400" => ("FLUSHTIME", 0, 6, true),
-            _ => ("", 0, 0, false)
-        };
-        if (branchOffset == 0 || index + branchOffset + 4 >= ops.Length ||
-            !Godot.OS.GetCmdlineUserArgs().Contains("--next-scroll")) return false;
-        static bool Cell(J item, string name) => item.ValueKind == JsonValueKind.Object &&
-            item.TryGetProperty("bank", out var bank) && bank.ValueEquals(name) &&
-            item.TryGetProperty("indices", out var axes) && axes.ValueKind == JsonValueKind.Array &&
-            axes.GetArrayLength() == 1 && axes[0].ValueKind == JsonValueKind.Number && axes[0].TryGetInt32(out int axis) && axis == 0;
-        static bool NumberIs(J item, int expected) =>
-            item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out int number) && number == expected;
-        var args = timer.EnumerateArray().ToArray();
-        int branch = index + branchOffset;
-        var test = ops[branch].GetProperty("value");
-        var assignment = ops[branch + 1].GetProperty("value");
-        static bool LiteralIs(J item, string expected) => item.ValueKind == JsonValueKind.Object &&
-            item.TryGetProperty("type", out var type) && type.ValueEquals("Literal") &&
-            item.TryGetProperty("text", out var literal) && literal.ValueEquals(expected);
-        bool refreshCase = text
-            ? test.ValueKind == JsonValueKind.Array && ops[branch].GetProperty("kind").ValueEquals("case") &&
-                test.GetArrayLength() == 1 && LiteralIs(test[0], "UPDATE")
-            : test.ValueKind == JsonValueKind.Object && test.TryGetProperty("op", out var compare) && compare.ValueEquals("==") &&
-                test.TryGetProperty("args", out var condition) && condition.ValueKind == JsonValueKind.Array &&
-                condition.GetArrayLength() == 2 && Cell(condition[0], "RESULT") && NumberIs(condition[1], repaint);
-        return args.Length == 4 && Cell(args[0], cell) && (text ? LiteralIs(args[1], "UPDATE") : NumberIs(args[1], repaint)) &&
-            NumberIs(args[2], 0) &&
-            args[3].ValueKind == JsonValueKind.Object &&
-            args[3].TryGetProperty("text", out var timeout) && timeout.ValueEquals("") &&
-            refreshCase &&
-            ops[branch + 1].GetProperty("kind").ValueEquals("store") && assignment.ValueKind == JsonValueKind.Object &&
-            assignment.TryGetProperty("dest", out var dest) && Cell(dest, "PREV_REDRAW") &&
-            assignment.TryGetProperty("value", out var redraw) && redraw.ValueKind == JsonValueKind.Object &&
-            redraw.TryGetProperty("name", out var method) && method.ValueEquals("CURRENTREDRAW") &&
-            ops[branch + 2].GetProperty("kind").ValueEquals("redraw") && NumberIs(ops[branch + 2].GetProperty("value"), 0) &&
-            ops[branch + 3].GetProperty("kind").ValueEquals("clear-lines") &&
-            (text ? ops[branch + 4].GetProperty("kind").ValueEquals("break") &&
-                ops[branch + 4].GetProperty("value").ValueEquals("do")
-                : ops[branch + 4].GetProperty("kind").ValueEquals("local-edge") &&
-                    ops[branch + 4].GetProperty("value").ValueEquals("MAPANIMATION"));
-    }
-
     private void Assemble(J unit, FunctionLabelLine label, bool engineOrder)
     {
         int src = unit.GetProperty("source").GetInt32();
@@ -2444,6 +4144,22 @@ internal sealed partial class ErbLoader
                 case "current-redraw":
                     Require(engineOrder && Nil(v), "redraw query");
                     Emit("CURRENTREDRAW", MethodInstruction("CURRENTREDRAW", Array.Empty<IOperandTerm>(), EraType.Integer)); break;
+                case "cbgclear":
+                    Require(Nil(v), "cbgclear arguments");
+                    Emit("CBGCLEAR", MethodInstruction("CBGCLEAR", Array.Empty<IOperandTerm>(), EraType.Integer)); break;
+                case "text-bgc-off":
+                    Require(Nil(v), "text background arguments");
+                    Emit("TEXT_BGC_OFF"); break;
+                case "text-bgc-on":
+                {
+                    J[] textBackground = Items(v, 2, 2);
+                    if (textBackground[0].ValueKind == JsonValueKind.Number)
+                        Number(textBackground[0], 0xffffff);
+                    if (textBackground[1].ValueKind == JsonValueKind.Number)
+                        Number(textBackground[1], 100);
+                    Emit("TEXT_BGC_ON", new SpColorAlphaArgument(Integer(textBackground[0]), Integer(textBackground[1])));
+                    break;
+                }
                 case "literal-bar":
                 {
                     Require(engineOrder && v.ValueKind == JsonValueKind.String, "literal line profile");
@@ -2526,7 +4242,13 @@ internal sealed partial class ErbLoader
                         "TRAIN" when engineOrder => "SHOW_STATUS",
                         _ => throw Reject("begin scene")
                     };
-                    Require(!label.IsMethod, "begin method");
+                    Require(!label.IsMethod && (!engineOrder ||
+                        label is { IsSystem: true, IsError: false, Arg.Length: 0, VariadicArgIndex: < 0 } &&
+                        (label.IsEvent
+                            ? (label.LabelName is "EVENTFIRST" or "EVENTCOM" or "EVENTCOMEND" or "EVENTTURNEND" or "EVENTTRAIN" or "EVENTEND") &&
+                              labelDic.GetEventLabels(label.LabelName)?.Any(group => group.Contains(label)) == true
+                            : (label.LabelName is "SYSTEM_TITLE" or "SHOW_SHOP" or "USERSHOP" or "SHOP" or "BEFORETRAIN" or "AFTERTRA") &&
+                              labelDic.GetNonEventLabel(label.LabelName) == label)), "begin owner");
                     if (beginScene is "SHOP" or "TRAIN")
                     {
                         bool shop = beginScene == "SHOP";
@@ -2677,9 +4399,13 @@ internal sealed partial class ErbLoader
                 case "timed-int": case "timed-text": case "timed-one-text":
                 {
                     Require(engineOrder && !label.IsMethod, "timed input profile");
-                    var (inputCommand, inputArgument) = BindTimedInput(kind, v);
-                    if (inputCommand is ("TINPUT" or "TINPUTS") && AtlasRepaintWait(unit, ops, index, v))
-                        Emit(inputCommand == "TINPUT" ? "INPUT" : "INPUTS", new ExpressionArgument(null));
+                    var (inputCommand, inputArgument, cadence) = BindTimedInput(ops, index, kind, v);
+                    if (cadence != null)
+                    {
+                        // Arm on execution, not while linking an untaken conditional.
+                        Emit("SIF", new ExpressionArgument(cadence));
+                        Emit(kind == "timed-int" ? "INPUT" : "INPUTS", new ExpressionArgument(null));
+                    }
                     else Emit(inputCommand, inputArgument);
                     break;
                 }
@@ -3475,7 +5201,8 @@ internal sealed partial class ErbLoader
                             && (hostList || startColumn == 0 && tokenList is UserDefinedVariableToken
                                 && (tokenList.IsArray1D && (tokenList.IsPrivate || sharedNames.Contains(storeBank))
                                     || engineOrder && sharedNames.Contains(storeBank)
-                                        && (tokenList.IsArray2D && axes.Length == 2 || tokenList.IsArray3D && axes.Length == 3))),
+                                        && (tokenList.IsArray2D && axes.Length == 2 || tokenList.IsArray3D && axes.Length == 3)
+                                    || engineOrder && tokenList.IsArray2D && tokenList.IsPrivate && axes.Length == 2)),
                             "integer list destination");
                     var valuesJson = Items(pair[1], 65536, 2);
                     int rowCapacity = tokenList.IsArray1D ? tokenList.GetLength() : tokenList.GetLength(axes.Length - 1);
@@ -3773,7 +5500,9 @@ internal sealed partial class ErbLoader
                     Typed(v, "Fill", "bank", "value");
                     var bank = ArrayHead(Id(v.GetProperty("bank")), true);
                     var fill = Operand(v.GetProperty("value"));
-                    Require(bank.Identifier.IsArray1D && bank.GetEraType() == fill.GetEraType(), "fill target");
+                    Require((bank.Identifier.IsArray1D || engineOrder && bank.Identifier.IsArray2D &&
+                            !bank.Identifier.IsReference && !bank.Identifier.IsPrivate &&
+                            sharedNames.Contains(Id(v.GetProperty("bank")))) && bank.GetEraType() == fill.GetEraType(), "fill target");
                     Emit("VARSET", new SpVarSetArgument(bank, fill, null, null)); break;
                 case "setbit": case "clearbit": case "invertbit":
                     Typed(v, "BitWrite", "dest", "bits");

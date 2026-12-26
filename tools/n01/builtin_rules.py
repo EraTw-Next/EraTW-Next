@@ -19,6 +19,25 @@ SCALARS = {
     'FIND_CHARADATA': (('', 's'), 'i', False),
 }
 
+# Ordered, full-link-only host entry points. Not SCALARS or pure methods.
+# Tuple layout matches binary_pack._EFFECTS: parameters, result, mode.
+SYSTEM_EFFECTS = {
+    'system.chkdata': ((1,), 1, 4),
+    'system.check-save': ((1,), 0, 4),
+    'system.save-live': ((1, 2), 0, 4),
+    'system.save-global': ((), 0, 4),
+    'system.add-character': ((1,), 0, 4),
+    'system.add-void-character': ((), 0, 4),
+    'system.copy-character': ((1, 1), 0, 4),
+    'system.delete-character': ((1,), 0, 4),
+    'system.save-mark': ((1, 1), 0, 4),
+    'system.character-no': ((1, 1), 0, 4),
+}
+IFRAND_EFFECTS = {f'host.ifrand.{n}': ((2,) + (1,) * n, 1, 4) for n in range(1, 31)}
+
+# Native declaration and value queries, never expression parsing or writes.
+VARIABLE_READS = frozenset(('EXISTVAR', 'GETVAR', 'GETVARS'))
+
 # Command spellings with the same RESULT:0 effect as a checked integer call.
 # VARSIZE must stay one-dimensional: higher ranks also write RESULT:1/2.
 RESULT_QUERIES = {'VARSIZE': ('TFLAG',), 'FINDELEMENT': ('text-head', 'text-cell')}
@@ -30,6 +49,9 @@ ARRAY_QUERIES = {
     'INRANGEARRAY': ('row', 2, 4),
     'INRANGECARRAY': ('character', 2, 4),
 }
+from .w3_batch_caps_funcs import SYNTAX
+
+SCALARS = SCALARS | SYNTAX | {'MOUSEB': (('',), 's', False)}
 ORDERED_BUILTINS = frozenset(SCALARS) | ARRAY_QUERIES.keys()
 LIVE_BUILTINS = frozenset(k for k, (_, _, fold) in SCALARS.items() if not fold) | {
     'MINARRAY', 'INRANGEARRAY', 'INRANGECARRAY',
