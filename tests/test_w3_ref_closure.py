@@ -111,6 +111,81 @@ def test_no_shape_from_disagreeing_owners_const_or_unanchored_cycle():
     assert not prove([replace(a, private=(a.private[0]._replace(const=True),)), x]).edges
 
 
+def sort_rule_units(statement, *, prefix='UNSUPPORTED_COMMAND 1\n', declarations=''):
+    from collections import Counter
+    from tools.n01.batch import bind
+    from tools.n01.symbols import BUILTINS, PackageNames
+
+    method = frozenset({'build_sortrule'})
+    sym = Symbols(native=True, game=True, engine_ordered=True, builtins=BUILTINS, macro_names=set(),
+                  methods=method, text_methods=method)
+    raw = ('@Caller\n#DIMS SORT_TARGET, 4\n#DIM SORT_IS_ASC, 7\n' + declarations + prefix + statement +
+           '\nRETURN\n@BUILD_SORTRULE(ARG_SORT_TARGET, ARG_SORT_IS_ASC)\n#FUNCTIONS\n'
+           '#DIMS REF ARG_SORT_TARGET\n#DIM REF ARG_SORT_IS_ASC\n'
+           'ARG_SORT_IS_ASC:6 = 1\nRETURNF ARG_SORT_TARGET:3\n').encode()
+    us = lower(raw, author=False, aliases={}, symbols=sym)
+    package = PackageNames(labels=Counter(u.name for u in us), strings=set(method))
+    return bind({'sort': us}, package=package, writer_symbols=sym, engine_order=('sort',))['sort']
+
+
+SORT_CALL = 'BUILD_SORTRULE(SORT_TARGET,SORT_IS_ASC)'
+
+
+@pytest.mark.parametrize('statement', [
+    f'IF STRLENS({SORT_CALL})\nENDIF', f'LOCALS = %{SORT_CALL}%', f'PRINTFORML %{SORT_CALL}%',
+    f'PRINTBUTTON {SORT_CALL}, 2', f'CALLF {SORT_CALL}',
+])
+def test_retired_mixed_method_supplies_shape_only(statement):
+    caller, method = us = sort_rule_units(statement)
+    assert [i.code for i in caller.issues] == ['unknown'] and not caller.ops and not method.issues
+    witness, = caller.prefix_calls
+    assert witness.at.line == 5 and witness.value.name == 'build_sortrule'
+    p = prove(us)
+    assert p.get(2) == {'ARG_SORT_TARGET': (4,), 'ARG_SORT_IS_ASC': (7,)}
+    assert not p.edges and not p.method_targets and not p.method_names
+    framed = p.frame_for(next(iter(p.variants)), defaults=DEFAULTS)
+    assert [(op.kind, op.value[1:]) for op in framed.ops if op.kind.endswith('.bind')] == [
+        ('frame.d.i.bind', (7, 0, 2)), ('frame.d.s.bind', (4, 0, 1))]
+    assert prove(us, ['first', 'second']).get(2) is None
+
+
+def test_only_typed_active_fields_supply_retired_evidence():
+    for statement in (f'PRINTL %{SORT_CALL}%', f'PRINTFORML {SORT_CALL}', f'RESULTS \'= "{SORT_CALL}"',
+                      f'[IF_DEBUG]\nPRINTFORML %{SORT_CALL}%\n[ENDIF]',
+                      f'PRINTFORML %{SORT_CALL.replace("SORT_TARGET", "SORT_TARGET:0")}%',
+                      f'PRINTFORML %{SORT_CALL.replace("SORT_IS_ASC", "SORT_TARGET")}%'):
+        us = sort_rule_units(statement)
+        assert us[0].issues and not us[0].ops and prove(us).get(2) is None
+    us = sort_rule_units(f'PRINTFORML %{SORT_CALL}%', declarations='#DIM SORT_IS_ASC, 1\n')
+    assert us[0].issues and not us[0].prefix_calls
+
+
+def test_two_fields_on_one_line_retain_distinct_owner_tuples():
+    other = 'BUILD_SORTRULE(TARGET_ALT,ASC_ALT)'
+    us = sort_rule_units(f'PRINTFORML %{SORT_CALL}% %{other}%',
+                         declarations='#DIMS TARGET_ALT, 9\n#DIM ASC_ALT, 10\n')
+    assert len(us[0].prefix_calls) == 2
+    p = prove(us)
+    assert p.get(2) is None and not p.method_targets
+    assert {(v['ARG_SORT_TARGET'], v['ARG_SORT_IS_ASC']) for v in p.variants.values()} == {
+        ((4,), (7,)), ((9,), (10,))}
+
+
+def test_live_mixed_method_still_requires_explicit_borrows():
+    us = sort_rule_units(f'LOCALS = %{SORT_CALL}%', prefix='')
+    assert not any(u.issues or u.prefix_calls for u in us)
+    p = prove(us)
+    assert p.method_targets == {(1, 'build_sortrule'): ('build_sortrule', 2)}
+    a, b = frames(us, p)
+    assert {o.kind for o in a.ops if o.kind.endswith('.lend')} == {'frame.s.i.lend', 'frame.s.s.lend'}
+    write, = (o.value for o in b.ops if o.kind == 'store')
+    assert write.dest.bank == 'frame.d.i' and write.dest.indices[1:] == (7, 6)
+    grants = read_requirements(enumerate((a, b), 1))
+    owner, child = lower_units((a, b), bindings=grants)
+    invocation, = (n.value for n in owner.nodes if n.tag == 7)
+    assert invocation.target.block == child.block and len(invocation.args) == 2
+
+
 
 def test_original_map_family_becomes_checked_calls_only_in_selected_case():
     root = os.getenv('PA_SOURCE')

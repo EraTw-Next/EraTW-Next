@@ -7,8 +7,8 @@ from .compiler import (NAME, Op, _bare_ordered_actual, _form_parts, _source_argu
                        call_value)
 from .gates import _fold
 from .symbols import canonical_key
-from .terms import (BareActuals, Call, FormCall, Invalid, Literal, Method, SharedTextSlot,
-                    Slot, TextMethod, Unsupported, is_text)
+from .terms import (BareActuals, BareFirst, Call, FormCall, Invalid, Literal, Method, SharedTextSlot,
+                    Slot, TextMethod, Unsupported, calls, is_text)
 
 
 # Concrete call spellings in the wave64 cohort, not a grant of storage or authority.
@@ -29,19 +29,42 @@ _ASSIGN = re.compile(r"([^\s:]+(?::[^;]+?)?)\s*('?)=\s*(\w+\s*\(.*\))\Z")
 _IF = re.compile(r'(?:S?IF)\s+(?:RESULT\s*==\s*4\s*&&\s*)?(\w+\s*\(.*\))\Z', re.I)
 
 
+def _witness_site(line, at, symbols, private, errors, author):
+    if (not errors or author or not (symbols.native and symbols.game and symbols.engine_ordered)
+            or symbols.author_source or not symbols.headers_known or symbols.macro_names is None
+            or not _MENTION.search(line)):
+        return False
+    last_decl = max((d.at.line for d in private), default=0)
+    return not any(e.at.line <= last_decl or e.at.line >= at.line or e.code.startswith((
+        'signature', 'private', 'declaration', 'preproc', 'duplicate', 'orphan')) for e in errors.values())
+
+
+def retired_method_operands(line, at, value, symbols, private, *, errors, author):
+    """Keep parsed leaf methods in conditions and FORM fields, never the enclosing operation."""
+    if not _witness_site(line, at, symbols, private, errors, author):
+        return
+    head = canonical_key(line.split(None, 1)[0])
+    if head in symbols.macro_names or head in symbols.macros:
+        return
+    for term in calls(value):
+        if (not isinstance(term, Method) or term.name.upper() not in _NAMES
+                or term.name not in symbols.methods or not (isinstance(term.args, BareFirst)
+                                                            or getattr(term.args, 'bare', ()))
+                or type(term) is not (TextMethod if term.name in symbols.text_methods else Method)
+                or any(calls(term.args))):
+            continue
+        key = canonical_key(term.name)
+        if key not in symbols.macro_names and key not in symbols.macros and key not in symbols.constant_keys:
+            yield Op('call-method', term, at)
+
+
 def retired_ref_witness(line, at, symbols, private, *, errors, author):
     """Pass only to Unit.prefix_calls; never revive an op or clear a diagnostic.
 
     The caller supplies an active, comment-stripped ERB statement after normal directive
     handling. The ordinary closed-world prover checks target, scope, all actuals and axes.
     """
-    if (not errors or author or not (symbols.native and symbols.game and symbols.engine_ordered)
-            or symbols.author_source or not symbols.headers_known or symbols.macro_names is None
-            or not _MENTION.search(line)):
-        return None
-    last_decl = max((d.at.line for d in private), default=0)
-    if any(e.at.line <= last_decl or e.at.line >= at.line or e.code.startswith((
-            'signature', 'private', 'declaration', 'preproc', 'duplicate', 'orphan')) for e in errors.values()):
+    if not _witness_site(line, at, symbols, private, errors, author):
         return None
     line = line.strip()
     head = re.match(r'(\w+)\s+(.+)\Z', line)

@@ -3765,7 +3765,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         boot22 = not aliases and system_source(source_path)
         from .w3_s16_preproc_batch92 import ReleasePP
         from .w3_s16_gfx_expr import K9, PICTURE, k9_layout_line, picture_ops
-        from .w3_s16_ref45_k69 import retired_ref_witness
+        from .w3_s16_ref45_k69 import retired_method_operands, retired_ref_witness
         from .w3_s16_boot_tail14 import private_shape, ordered_store
         release = ReleasePP(symbols.macro_names or ())
         # Native quoted FORM operands use the same live name tokens as PRINTFORM.
@@ -4767,6 +4767,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
 
     def statement(line: str, at: Span, *, debug_statement: bool = False, paired: bool = False) -> None:
         nonlocal single, method, transfer, returns, data_block
+        op = None
+        witness = (bool(errors) and release is not None and not data_block and not debug_statement and not paired
+                   and (not prefix_calls or prefix_calls[-1].at != at))
         parts = re.split(r'[ \t]', line, maxsplit=1)
         token, arg = parts[0], parts[1] if len(parts) == 2 else ''
         if symbols.engine_ordered and not author:
@@ -5307,6 +5310,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             value = call_value(actual, symbols)
             if not errors:
                 ops.append(Op(BUTTONS[key], Button(caption, value), at))
+            elif witness:
+                prefix_calls.extend(retired_method_operands(line, at, (caption, value), symbols, private,
+                                                            errors=errors, author=author))
             return
         if output:
             if 'FORM' in key:
@@ -5337,6 +5343,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     ops.append(Op('newline', None, at))
                 if output == 'pause-line':
                     ops.append(Op('wait', None, at))
+            elif witness and isinstance(value, Format):
+                prefix_calls.extend(retired_method_operands(line, at, value, symbols, private,
+                                                            errors=errors, author=author))
             return
 
         if (at == _record_site and at.line == 236 and source_path == RECORD_SOURCE
@@ -5656,6 +5665,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         kind = 'append-text' if operator == '+=' else 'string-store'
                 if not errors:
                     ops.append(Op(kind, TextStore(target, value), at))
+                elif witness:
+                    prefix_calls.extend(retired_method_operands(line, at, value, symbols, private,
+                                                                errors=errors, author=author))
                 return
 
         # Native form commands consume through EOL, including trailing spaces.
@@ -7593,6 +7605,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op(kind, Store(dest, rhs, operator), at)
         if not errors:
             ops.append(op)
+        elif witness and op is not None:
+            prefix_calls.extend(retired_method_operands(line, at, op.value, symbols, private,
+                                                        errors=errors, author=author))
 
     # EraStreamReader.ReadEnabledLine appends the raw physical line plus
     # one space, even for blank lines and the final line. Strip only the
