@@ -10,6 +10,7 @@ public partial class NextWorkbench
     private SceneMediaWindow? _mediaWindow;
     private (Guid Session, long Revision)? _sceneObservation;
     private bool _privacy;
+    private Guid? _warnedSceneSession;
 
     private void BuildSceneMedia()
     {
@@ -19,7 +20,15 @@ public partial class NextWorkbench
         window.SetSafeArea(default);
         _modernSlots.Media.AddChild(window);
         window.GetNode<Button>("Close").Pressed += FloatingClosed;
-        window.PlaybackFailed += error => GD.PushWarning("场景媒体不可用 · " + error);
+        window.PlaybackFailed += error =>
+        {
+            GD.PushWarning("场景媒体不可用 · " + error);
+            if (!FloatingAllowed || _privacy || _closing || _scroll is not { Visible: true } view ||
+                _shown is not { } shown || NextBridge.Latest?.SameInput(shown) != true ||
+                _warnedSceneSession == shown.SessionId) return;
+            _warnedSceneSession = shown.SessionId;
+            view.ShowBetaMessage("场景媒体未播放，请检查素材和解码设置。");
+        };
         string? archive = _referenceMedia == null ? null : _referenceMedia.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)
             ? _referenceMedia : System.IO.Path.Combine(_referenceMedia, "resources.pak");
         _sceneMedia = new SceneMediaSession((ISceneMediaPlayer)_modernSlots.Movie()!, token => SnakeMediaCatalog.Load(root, archive, token), _preferences);

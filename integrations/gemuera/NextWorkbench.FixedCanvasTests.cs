@@ -64,6 +64,16 @@ public partial class NextWorkbench
             AssertNative(!DrawerOpen && ScrollReady(), "Closing settings did not restore scroll ownership.");
             AssertPendingScroll(frame);
             AssertModernTree();
+            var media = _mediaWindow!;
+            var notice = UiControl<Label>(view, "BetaMessage");
+            string missing = System.IO.Path.Combine(_gameRoot, "missing_scene_probe.mp4");
+            AssertNative(media.Play(missing, media.Epoch + 1), "Cannot start missing-media check.");
+            await UiWait(() => notice.IsVisibleInTree() && notice.Text.Contains("场景媒体未播放"),
+                "Missing scene media failed silently.");
+            AssertNative(!media.Visible && !media.IsPlaying && !notice.Text.Contains(missing) &&
+                notice.MouseFilter == MouseFilterEnum.Ignore && ScrollReady(), "Media failure exposed a path or blocked input.");
+            AssertPendingScroll(frame);
+            GD.Print("ERATW_MISSING_SCENE:PASS notice=true sameWait=true input=true");
             PhysicalClick(view.Passage);
             var result = await WaitFor(f => f.SessionId == frame.SessionId && f.RequestId != frame.RequestId &&
                 Transcript(f).Contains("NEXT_TRANSIENT_CONTINUED", StringComparison.Ordinal));

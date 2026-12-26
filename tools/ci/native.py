@@ -191,6 +191,8 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
         count = sum(f'physical=({size}) logical=(1920, 1080)' in line for line in markers)
         if count != (2 if size == '1280, 720' else 1):
             raise RuntimeError(f'Missing scroll fit or return geometry at {size}.')
+    if lines.count("ERATW_MISSING_SCENE:PASS notice=true sameWait=true input=true") != 1:
+        raise RuntimeError("Missing non-blocking scene failure check.")
     if len(markers) != 6 or lines.count('ERATW_FIXED_CANVAS_MODERN:PASS scroll=true sameWait=true physical=true') != 1:
         raise RuntimeError('Missing physical hit test on the scaled scroll.')
 
