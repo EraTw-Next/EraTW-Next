@@ -114,6 +114,16 @@ public partial class FrontendProbe
         Require(Card(1).HasFocus() && selected.Text.StartsWith("山岚亭") && !favorite.Disabled,
             "Returning from the tool did not restore destination preview");
         Tap(Key.Tab);
+        Enter(true);
+        overlay.Bind(map with { Title = "重绘" }, retainView: true);
+        Enter(false);
+        await Frame();
+        tool = (Button)overlay.FindChild("MapTool_2", true, false);
+        Require(tool.HasFocus() && selected.Text.StartsWith("返回") && sent == 2,
+            "Map redraw lost tool focus or inherited the earlier press");
+        search.GrabFocus();
+        Require(!detail.Text.Contains("Enter 执行"), "Search kept the old execution cue");
+        tool.GrabFocus();
         Tap(Key.Enter);
         Require(sent == 3 && value == "100", "Tool Enter did not submit the original command");
         overlay.Bind(map with { Nodes = Enumerable.Range(0, 48).Select(i =>
@@ -128,6 +138,26 @@ public partial class FrontendProbe
         Require(sent == 3, "Scroll round trip retained a held Enter");
         Tap(Key.Enter);
         Require(sent == 4 && value == "0", "Fresh Enter after scrolling was lost");
+        var plain = map with { Nodes = [
+            new("first", "渡口", MapAccess.Tool, 0, "23"), new("second", "回去", MapAccess.Tool, 1, "100")] };
+        overlay.Bind(plain);
+        await Frame();
+        var summary = (Label)overlay.FindChild("MapSummary", true, false);
+        Require(summary.Text.Contains("2 / 2"), "Plain commands reported no usable choices");
+        search.GrabFocus();
+        Filter("回");
+        await Frame();
+        Require(summary.Text.Contains("1 / 2") && overlay.FindChild("MapTool_0", true, false) == null,
+            "Plain commands ignored the filter");
+        Tap(Key.Enter);
+        await Frame();
+        Require(sent == 4 && ((Button)overlay.FindChild("MapTool_1", true, false)).HasFocus(),
+            "First Enter must only locate the matching command");
+        Tap(Key.Enter);
+        Require(sent == 5 && value == "100", "Fresh Enter lost the filtered command");
+        overlay.Bind(plain with { Nodes = [plain.Nodes[1] with { Value = "101" }] }, retainView: true);
+        Require(((Button)overlay.FindChild("MapClose", true, false)).HasFocus(),
+            "A replacement command inherited focus by index");
         overlay.Dismiss();
         port.QueueFree();
         await Frame();

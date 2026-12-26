@@ -22,7 +22,10 @@ internal sealed partial class MapNavigationOverlay : Control
     private readonly Control _board = new() { Name = "MapBoard", MouseFilter = MouseFilterEnum.Pass };
     private readonly Dictionary<Button, MapNode> _cards = new();
     private readonly List<(Label Label, int Start)> _groups = [];
-    private readonly List<Button> _tools = [];
+    private readonly Dictionary<Button, MapNode> _tools = new();
+    private bool _commandsOnly;
+    private IEnumerable<Button> SearchResults => _commandsOnly ? _tools.Keys : _cards.Keys;
+    private bool ActionFocused => _cards.Keys.Concat(_tools.Keys).Any(b => b.HasFocus());
     private MapNavigationPage _page = new(MapMode.List, [], []);
     private MapNode? _preview;
     private bool _list;
@@ -79,7 +82,7 @@ internal sealed partial class MapNavigationOverlay : Control
         _search.AddThemeStyleboxOverride("focus", Box(new("132e2e"), Jade));
         _search.TextChanged += _ => Refresh();
         _search.FocusExited += () => _searchPress = null;
-        _search.TextSubmitted += _ => _cards.Keys.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
+        _search.TextSubmitted += _ => SearchResults.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
         _people = Tool(_paper, "MapPeople", "有人", Refresh, true);
         _people.TooltipText = "只看已显示人物的地点";
         _pinned = Tool(_paper, "MapPinned", "收藏", Refresh, true);
@@ -154,7 +157,7 @@ internal sealed partial class MapNavigationOverlay : Control
         Refresh();
         if (!retainView)
         {
-            var first = _cards.Keys.Concat(_tools).FirstOrDefault(b => !b.Disabled);
+            var first = _cards.Keys.Concat(_tools.Keys).FirstOrDefault(b => !b.Disabled);
             (first ?? _close).GrabFocus();
         }
     }
@@ -190,8 +193,13 @@ internal sealed partial class MapNavigationOverlay : Control
     {
         if (Data is not { } data) return;
         var focus = GetViewport().GuiGetFocusOwner() as Button;
-        string? previous = focus != null && _cards.TryGetValue(focus, out var item) ? item.Id : null;
+        MapNode? previous = focus != null && (_cards.TryGetValue(focus, out var item) ||
+            _tools.TryGetValue(focus, out item)) ? item : null;
         ClearBoard();
+        _commandsOnly = data.Nodes.Length > 0 && data.Nodes.All(n => n.Access == MapAccess.Tool);
+        _search.PlaceholderText = _commandsOnly ? "搜索出行指令    Ctrl + F" : "搜索地点或人物    Ctrl + F";
+        UiButtons.Availability(_people, !_commandsOnly, "只看已显示人物的地点", "当前只有出行指令");
+        UiButtons.Availability(_pinned, !_commandsOnly, "只看已收藏的地点", "当前只有出行指令");
         _page = Presenter.Present(data, new(_search.Text, _people.ButtonPressed, _pinned.ButtonPressed));
         UiButtons.Availability(_switch, _page.Mode != MapMode.List, "切换空间图与分组列表", "当前资料仅适合分组列表");
         if (_switch.Disabled) _list = false;
@@ -220,9 +228,16 @@ internal sealed partial class MapNavigationOverlay : Control
             }
         }
         else foreach (var node in _page.Nodes) AddCard(data, node);
-        if (_cards.Count == 0) Group(data.Nodes.All(n => n.Access == MapAccess.Tool)
-            ? "可用出行指令" : "未找到地点，请更换关键词或取消筛选");
-        foreach (var node in data.Nodes.Where(n => n.Access == MapAccess.Tool))
+        var tools = data.Nodes.Where(n => n.Access == MapAccess.Tool &&
+            (!_commandsOnly || n.Name.Contains(_search.Text.Trim(), StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (_commandsOnly)
+        {
+            _summary.Text = $"原菜单    ·    可选 {tools.Count(n => n.CanChoose)} / {data.Nodes.Length}";
+            _location.Text = data.Location;
+            Group(tools.Length > 0 ? "可用出行指令" : "未找到指令，请更换关键词");
+        }
+        else if (_cards.Count == 0) Group("未找到地点，请更换关键词或取消筛选");
+        foreach (var node in tools)
         {
             var button = ActionKey("MapTool_" + node.ChoiceIndex, node.Name, data, node);
             button.ClipText = true;
@@ -233,7 +248,7 @@ internal sealed partial class MapNavigationOverlay : Control
                 button.SetMeta("native_value", node.Value!);
             }
             button.TooltipText = node.CanChoose ? node.Name : node.Name + " · 没有唯一的可用操作";
-            _tools.Add(button);
+            _tools.Add(button, node);
             TrackPreview(button, node);
         }
         LayoutControls();
@@ -241,13 +256,20 @@ internal sealed partial class MapNavigationOverlay : Control
         if (chosen.Key == null) chosen = _cards.FirstOrDefault();
         Preview(chosen.Value);
         if (previous != null)
-            (_cards.FirstOrDefault(p => p.Value.Id == previous && !p.Key.Disabled).Key ?? _close).GrabFocus();
-        if (_page.Mode == MapMode.Local && previous == null && !_cards.Keys.Any(b => b.HasFocus()))
+        {
+            // A slot can be reused for a different command on a timed redraw.
+            // Restore only a unique matching action, never the earlier press.
+            var matches = _cards.Concat(_tools).Where(p => !p.Key.Disabled && p.Value.Id == previous.Id &&
+                p.Value.Access == previous.Access && p.Value.Value == previous.Value && p.Value.Name == previous.Name)
+                .Take(2).ToArray();
+            (matches.Length == 1 ? matches[0].Key : _close).GrabFocus();
+        }
+        if (_page.Mode == MapMode.Local && previous == null && !ActionFocused)
         {
             int generation = _generation;
             var here = _cards.FirstOrDefault(p => p.Value.Access == MapAccess.Current).Key;
             if (here != null) Callable.From(() => {
-                if (generation == _generation && IsVisibleInTree() && !_cards.Keys.Any(b => b.HasFocus()))
+                if (generation == _generation && IsVisibleInTree() && !ActionFocused)
                     _scroll.EnsureControlVisible(here);
             }).CallDeferred();
         }
@@ -354,7 +376,7 @@ internal sealed partial class MapNavigationOverlay : Control
 
     private void TrackPreview(Button button, MapNode node)
     {
-        bool Active(Button b) => _cards.ContainsKey(b) || _tools.Contains(b);
+        bool Active(Button b) => _cards.ContainsKey(b) || _tools.ContainsKey(b);
         button.GuiInput += input =>
         {
             // Only real pointer motion changes modality. A layout pass, wheel or
@@ -367,22 +389,25 @@ internal sealed partial class MapNavigationOverlay : Control
             Preview(node);
         };
         button.FocusEntered += () => { if (Active(button)) Preview(node); };
+        button.FocusExited += () => {
+            if (Active(button) && ReferenceEquals(_preview, node)) Preview(node, false);
+        };
     }
 
-    private void Preview(MapNode? node)
+    private void Preview(MapNode? node, bool keyboard = true)
     {
         _preview = node;
         _favorite.Disabled = node == null || node.Access == MapAccess.Tool;
         _favorite.Text = node != null && Presenter.IsFavorite(node) ? "取消收藏" : "收藏地点";
-        _selected.Text = node == null ? _tools.Count > 0 ? "出行指令" : "没有匹配的地点" :
+        _selected.Text = node == null ? _tools.Count > 0 ? "出行指令" : _commandsOnly ? "没有匹配的指令" : "没有匹配的地点" :
             node.Name + "   ·   " + node.Status;
         _detail.Text = node?.Access == MapAccess.Tool ?
-            (!node.CanChoose ? "没有唯一的可用操作" : GetViewport().GuiGetFocusOwner() is Button tool &&
-                _tools.Contains(tool) ? "Enter 执行指令" : "点击执行指令") :
+            (!node.CanChoose ? "没有唯一的可用操作" : keyboard && GetViewport().GuiGetFocusOwner() is Button tool &&
+                _tools.ContainsKey(tool) ? "Enter 执行指令" : "点击执行指令") :
             node == null ? _tools.Count > 0 ? "请选择当前可用的指令" : "请更换搜索词或筛选条件" :
             (node.Access == MapAccess.Current ? "当前位置" : Cost(node)) +
             (node.People is { Length: > 0 } ? "    在场  " + People(node) : "") +
-            (node.CanChoose && GetViewport().GuiGetFocusOwner() is Button focus &&
+            (keyboard && node.CanChoose && GetViewport().GuiGetFocusOwner() is Button focus &&
                 _cards.TryGetValue(focus, out var active) && ReferenceEquals(active, node)
                 ? "    Enter 前往" : node.CanChoose ? "    点击地点前往" : "");
         _detail.TooltipText = _detail.Text;
@@ -404,7 +429,7 @@ internal sealed partial class MapNavigationOverlay : Control
             _searchPress = null;
             if (key.AltPressed || key.MetaPressed || key.CtrlPressed || key.ShiftPressed) return;
             if (key.Pressed) _searchPress = (key.Keycode, _search.Text);
-            else if (held == (key.Keycode, _search.Text)) _cards.Keys.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
+            else if (held == (key.Keycode, _search.Text)) SearchResults.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
             return;
         }
         if (!key.Pressed || key.Echo || key.AltPressed || key.MetaPressed) return;
@@ -419,7 +444,7 @@ internal sealed partial class MapNavigationOverlay : Control
         {
             var order = new List<Control> { _search, _people, _pinned, _switch };
             order.AddRange(_cards.Keys);
-            order.AddRange(_tools);
+            order.AddRange(_tools.Keys);
             order.Add(_favorite);
             order.Add(_close);
             order.RemoveAll(c => c is Button { Disabled: true });

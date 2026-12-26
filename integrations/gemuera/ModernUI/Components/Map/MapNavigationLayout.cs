@@ -107,7 +107,7 @@ internal sealed partial class MapNavigationOverlay
             height = Math.Max(y, height);
         }
         float at = 8, toolY = height + 4;
-        foreach (var tool in _tools)
+        foreach (var tool in _tools.Keys)
         {
             float toolW = Math.Min(width - 16, Math.Clamp(tool.Text.Length * 16 + 32, 92, 188));
             if (at + toolW > width) { at = 8; toolY += 44; }
