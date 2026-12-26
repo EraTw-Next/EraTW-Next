@@ -14,9 +14,20 @@ public partial class NextWorkbench
     private PresentationWaitKey? CurrentCommandWait()
     {
         if (_closing || _transitioning || _privacy || _shown is not { Ended: false, Error: null } frame ||
-            _submittedRevision == frame.Revision || NextBridge.Latest is not { } latest || !latest.SameInput(frame))
-            return null;
-        return KeyOf(frame);
+            _submittedRevision == frame.Revision || NextBridge.Latest is not { Ended: false, Error: null } latest ||
+            _submittedRevision == latest.Revision) return null;
+        var key = KeyOf(latest);
+        return latest.SameInput(frame) || key.SameDecision(KeyOf(frame)) ? key : null;
+    }
+
+    private NativeFrame? ResolveChoice(ChoiceIntent intent)
+    {
+        if (CurrentCommandWait() is not { } wait) return null;
+        var original = KeyOf(intent.Frame);
+        if (wait == original) return intent.Frame;
+        if (!original.SameDecision(wait) || NextBridge.Latest is not { } live || KeyOf(live) != wait ||
+            !NativeDecision.Allows(live, original.Decision!, intent.Value)) return null;
+        return live;
     }
 
     private bool DispatchPresented(NativeFrame frame, string value, Func<string, bool> submit) =>

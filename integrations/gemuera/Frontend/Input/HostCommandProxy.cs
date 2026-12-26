@@ -6,7 +6,14 @@ namespace EraTW.Next.GEmuera;
 // Presentation-only identity. No conversion of text commands to integers,
 // no VM references, and no serialization of the current wait.
 internal readonly record struct PresentationWaitKey(Guid Session, long Request, long Revision,
-    long Load, long Content, long Generation, string? Decision);
+    long Load, long Content, long Generation, string? Decision)
+{
+    // Only a native choice fingerprint can survive a transport-only redisplay.
+    // A typed command, gesture or raw wait must always use the exact key.
+    internal bool SameDecision(PresentationWaitKey other) => Request >= 0 && other.Request >= 0 &&
+        Decision is { Length: > 0 } && Decision == other.Decision && Session == other.Session &&
+        Load == other.Load && Content == other.Content;
+}
 
 internal interface IHostCommandProxy
 {

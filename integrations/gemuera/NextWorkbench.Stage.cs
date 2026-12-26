@@ -111,6 +111,7 @@ public partial class NextWorkbench
             _stageMix = adjust(initial / 100f);
             levels.AddChild(new Label { Text = label });
             var slider = new HSlider { MinValue = 0, MaxValue = 100, Step = 1, Value = initial };
+            _drawerStageLevels[key] = slider;
             bool dragging = false;
             slider.DragStarted += () => dragging = true;
             slider.DragEnded += changed => { dragging = false; if (changed) Save(slider.Value); };

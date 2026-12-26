@@ -700,15 +700,14 @@ public partial class NextWorkbench
 
     private void SubmitIntent(ChoiceIntent intent)
     {
-        var frame = intent.Frame;
-        if (PresentationOwnsInput || CurrentCommandWait() != KeyOf(frame)) return;
+        if (PresentationOwnsInput || ResolveChoice(intent) is not { } frame) return;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {
             var active = _shown;
             if (active is not null && active.SessionId == frame.SessionId && _submittedRevision != active.Revision &&
                 DispatchPresented(frame, intent.Value, original => NextBridge.Choose(frame.DecisionId, original)))
             {
-                _submittedRevision = active.Revision;
+                _submittedRevision = frame.Revision;
                 RenderChoices();
                 RenderInput();
             }

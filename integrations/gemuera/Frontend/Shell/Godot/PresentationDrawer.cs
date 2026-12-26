@@ -1,340 +1,204 @@
 #nullable enable
 using System;
-using System.Collections.Generic;
 using Godot;
 
 namespace EraTW.Next.GEmuera;
 
-/// <summary>A non-pausing palette. It owns input while visible, never a game request.</summary>
+/// <summary>One focus scope, one scroll port and five persistent pages. The host owns Back and focus return.</summary>
 internal sealed partial class PresentationDrawer : CanvasLayer
 {
-    private readonly ColorRect _scrim = new() { Color = new Color("040c16ab"), MouseForcePassScrollEvents = false };
-    private readonly PanelContainer _panel = new() { Name = "SettingsPanel", MouseForcePassScrollEvents = false };
-    private readonly List<Control> _order = [];
-    private readonly HashSet<Key> _revealKeys = new(7);
+    private readonly ColorRect _scrim = new() { Color = new Color("020d13ba"), MouseForcePassScrollEvents = false };
+    private readonly PanelContainer _panel = new() { Name = "SettingsPanel", MouseFilter = Control.MouseFilterEnum.Stop,
+        MouseForcePassScrollEvents = false };
+    private readonly StyleBoxFlat _paper = Box("0b1e27", "517b7c", 1, 12, 24, 20);
     private readonly ScrollContainer _port = new()
     {
-        HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
-        SizeFlagsVertical = Control.SizeFlags.ExpandFill, FollowFocus = true
+        Name = "SettingsPort", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FollowFocus = true
     };
-    private readonly VBoxContainer _body = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+    private readonly VBoxContainer[] _pages = new VBoxContainer[SettingsPages.Titles.Length];
+    private readonly Button[] _tabs = new Button[SettingsPages.Titles.Length];
+    private readonly Label _status = Text("", 15, "a5e6d7");
     private IPresentationSettings _settings = null!;
-    private HSlider? _drag;
-    private event Action<PresentationPreferences>? Sync;
+    private Button _reset = null!;
+    private Control? _resume;
+    private bool _outsidePress;
+    private bool? _compact;
     private double _idle;
+    private event Action<bool>? Fit;
+    private event Action<PresentationPreferences>? Sync;
     public event Action<bool>? OpenChanged;
+    public event Action<string, string, string, Action>? ConfirmRequested;
+    public event Action? BackRequested;
+    public int CurrentPage { get; private set; }
 
     public void Bind(IPresentationSettings settings)
     {
-        Layer = 90;
         Name = "PresentationDrawer";
+        Layer = 90;
         Visible = false;
-        _settings = settings;
         SetProcess(false);
+        _settings = settings;
         AddChild(_scrim);
         _scrim.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _scrim.AddChild(_panel);
-        _scrim.Resized += Arrange;
-        _scrim.GuiInput += input =>
+        _panel.AddThemeStyleboxOverride("panel", _paper);
+        _paper.ShadowColor = new Color("00060ac0");
+        _paper.ShadowSize = 16;
+        _panel.Theme = new Theme { DefaultFont = new SystemFont
         {
-            if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false })
-                Close();
-        };
-        _panel.MouseFilter = Control.MouseFilterEnum.Stop;
-        _panel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.RightWide);
-        _panel.AddThemeStyleboxOverride("panel", Box("101e2c", "608686", 1, 0, 24, 20));
-        Arrange();
-        var stack = new VBoxContainer();
-        stack.AddThemeConstantOverride("separation", 18);
-        _panel.AddChild(stack);
+            FontNames = ["Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC", "sans-serif"],
+            AllowSystemFallback = true
+        }};
+        var stack = Column(_panel);
         var heading = Row(stack);
-        heading.AddChild(Text("声音与显示", 24, "fff2d8"));
-        var close = Button("SettingsClose", "收起    Esc");
-        close.Pressed += Close;
-        heading.AddChild(close);
-        stack.AddChild(_port);
-        _port.Resized += () =>
+        heading.AddChild(new ColorRect { Color = new Color("dfbe83"), CustomMinimumSize = new(3, 24),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter });
+        var title = Text("偏好设置", 28, "fbefd7");
+        title.AddThemeFontOverride("font", new SystemFont
         {
-            if (Visible && GetViewport().GuiGetFocusOwner() is { } owner && _body.IsAncestorOf(owner))
-                ChoiceVisibility.Reveal(_port, owner);
-        };
+            FontNames = ["STZhongsong", "Noto Serif CJK SC", "SimSun", "serif"], AllowSystemFallback = true
+        });
+        heading.AddChild(title);
+        ActionButton(heading, "SettingsClose", "返回   Esc", Back);
+        Rule(stack);
+        var body = Row(stack);
+        body.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+        var nav = Column(body);
+        var rule = new ColorRect { Color = new Color("35505a"), CustomMinimumSize = new(1, 1) };
+        body.AddChild(rule);
+        body.AddChild(_port);
         var inset = new MarginContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        inset.AddThemeConstantOverride("margin_right", 12);
         _port.AddChild(inset);
-        inset.AddChild(_body);
-        _body.AddThemeConstantOverride("separation", 12);
-
-        Section("混音");
-        Slider("Master", "主音量", p => p.MasterVolume, (p, v) => p with { MasterVolume = v });
-        Slider("Music", "背景音乐", p => p.BackgroundVolume, (p, v) => p with { BackgroundVolume = v });
-        Slider("Media", "视频与浮窗", p => p.MediaVolume, (p, v) => p with { MediaVolume = v });
-        Toggle("AutoMute", "切到其他应用时静音", p => p.MuteInBackground, (p, v) => p with { MuteInBackground = v });
-
-        Section("窗口");
-        Selector("Scale", "界面缩放", [0, 100, 125, 150, 175, 200], v => v == 0 ? "自动" : v + "%",
-            p => p.ScalePercent, (p, v) => p with { ScalePercent = v });
-        _body.AddChild(Text("小窗口会自动缩小界面，保留输入区。", 14, "aec3cb"));
-
-        Section("隐私");
-        Selector("Privacy", "老板键", [6, 7, 8, 9, 10, 12], v => "F" + v,
-            p => p.PrivacyKey, (p, v) => p with { PrivacyKey = v });
-        Toggle("Curtain", "隐藏画面时遮住正文", p => p.PrivacyCurtain, (p, v) => p with { PrivacyCurtain = v });
-        _body.AddChild(Text("按一次隐藏媒体并静音，再按一次恢复。", 14, "aec3cb"));
-        stack.AddChild(Text("F2  设置      F11  全屏      Ctrl + 滚轮  字号", 14, "b3dcd2"));
-        _settings.Changed += Refresh;
-    }
-
-    private void Arrange() => _panel.OffsetLeft = -Math.Min(462, _scrim.Size.X);
-
-    private static StyleBoxFlat Box(string fill, string border, int width, int radius, int x, int y)
-    {
-        var box = new StyleBoxFlat { BgColor = new Color(fill), BorderColor = new Color(border),
-            ContentMarginLeft = x, ContentMarginRight = x, ContentMarginTop = y, ContentMarginBottom = y };
-        box.SetBorderWidthAll(width);
-        box.SetCornerRadiusAll(radius);
-        return box;
-    }
-
-    private static HBoxContainer Row(Container parent)
-    {
-        var row = new HBoxContainer();
-        row.AddThemeConstantOverride("separation", 10);
-        parent.AddChild(row);
-        return row;
-    }
-
-    private static Label Text(string title, int size = 17, string ink = "eaf0f4")
-    {
-        var label = new Label { Text = title, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        label.AddThemeFontSizeOverride("font_size", size);
-        label.AddThemeColorOverride("font_color", new Color(ink));
-        return label;
-    }
-
-    private void Section(string caption)
-    {
-        var row = Row(_body);
-        var label = Text(caption, 15, "e6c88d");
-        label.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
-        row.AddChild(label);
-        row.AddChild(new ColorRect { Color = new Color("324959"), CustomMinimumSize = new Vector2(1, 1),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter });
-    }
-
-    private Button Button(string id, string label)
-    {
-        var button = new Button { Name = id, Text = label, MouseDefaultCursorShape = Control.CursorShape.PointingHand };
-        button.AddThemeStyleboxOverride("normal", Box("1c3443", "395463", 1, 6, 12, 7));
-        button.AddThemeStyleboxOverride("hover", Box("28505a", "86c9c4", 1, 6, 12, 7));
-        button.AddThemeStyleboxOverride("pressed", Box("226763", "a4d6c5", 1, 6, 12, 7));
-        button.AddThemeStyleboxOverride("focus", Box("00000000", "edce92", 2, 6, 0, 0));
-        button.AddThemeColorOverride("font_color", new Color("eaf0f4"));
-        _order.Add(button);
-        return button;
-    }
-
-    private void Slider(string id, string title, Func<PresentationPreferences, float> get,
-        Func<PresentationPreferences, float, PresentationPreferences> set)
-    {
-        var row = Row(_body);
-        var label = Text(title);
-        label.CustomMinimumSize = new Vector2(94, 0);
-        label.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
-        row.AddChild(label);
-        var slider = new HSlider { Name = id + "Level", AccessibilityName = title,
-            MinValue = 0, MaxValue = 100, Step = 1, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            CustomMinimumSize = new Vector2(100, 32), Scrollable = false };
-        slider.AddThemeStyleboxOverride("slider", Box("334855", "334855", 0, 3, 0, 3));
-        slider.AddThemeStyleboxOverride("grabber_area", Box("64aaa1", "64aaa1", 0, 3, 0, 3));
-        slider.AddThemeStyleboxOverride("grabber_area_highlight", Box("99e4ce", "99e4ce", 0, 3, 0, 3));
-        _order.Add(slider);
-        row.AddChild(slider);
-        var value = Text("", 16, "a7e9d8");
-        value.HorizontalAlignment = HorizontalAlignment.Right;
-        value.CustomMinimumSize = new Vector2(55, 0);
-        value.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
-        row.AddChild(value);
-        slider.ValueChanged += v =>
+        var pages = Column(inset);
+        for (int i = 0; i < _tabs.Length; ++i)
         {
-            if (!ChoiceVisibility.EnsureReadable(_port, slider))
+            int index = i;
+            string caption = SettingsPages.Titles[i];
+            var tab = _tabs[i] = ActionButton(nav, $"SettingsPage{i}", caption, () => SelectPage(index), toggle: true);
+            tab.AccessibilityName = caption;
+            tab.Alignment = HorizontalAlignment.Left;
+            Fit += small =>
             {
-                slider.SetValueNoSignal(Mathf.RoundToInt(get(_settings.Current) * 100));
-                InterruptDrag();
-                return;
-            }
-            _settings.Update(set(_settings.Current, (float)(v / 100)), persist: false);
-            _idle = 0;
-            SetProcess(true);
-        };
-        slider.DragStarted += () => _drag = slider;
-        slider.DragEnded += _ => { _drag = null; Save(); };
-        Sync += p =>
-        {
-            int n = Mathf.RoundToInt(get(p) * 100);
-            slider.SetValueNoSignal(n);
-            value.Text = n + "%";
-        };
-    }
-
-    private void Toggle(string id, string title, Func<PresentationPreferences, bool> get,
-        Func<PresentationPreferences, bool, PresentationPreferences> set)
-    {
-        var row = Row(_body);
-        row.AddChild(Text(title));
-        var button = Button(id, "");
-        button.ToggleMode = true;
-        button.AccessibilityName = title;
-        button.CustomMinimumSize = new Vector2(82, 36);
-        row.AddChild(button);
-        button.Toggled += enabled =>
-        {
-            if (ChoiceVisibility.EnsureReadable(_port, button)) _settings.Update(set(_settings.Current, enabled));
-            else button.SetPressedNoSignal(get(_settings.Current));
-        };
-        Sync += p =>
-        {
-            bool enabled = get(p);
-            button.SetPressedNoSignal(enabled);
-            button.Text = enabled ? "已开启" : "已关闭";
-        };
-    }
-
-    private void Selector(string id, string title, int[] values, Func<int, string> format,
-        Func<PresentationPreferences, int> get, Func<PresentationPreferences, int, PresentationPreferences> set)
-    {
-        var row = Row(_body);
-        row.AddChild(Text(title));
-        var value = Text("");
-        value.HorizontalAlignment = HorizontalAlignment.Center;
-        value.CustomMinimumSize = new Vector2(64, 0);
-        value.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
-        foreach (int step in new[] { -1, 1 })
-        {
-            var arrow = Button(id + (step < 0 ? "Prev" : "Next"), step < 0 ? "‹" : "›");
-            arrow.CustomMinimumSize = new Vector2(40, 36);
-            arrow.AccessibilityName = title + (step < 0 ? " · 上一档" : " · 下一档");
-            arrow.Pressed += () =>
-            {
-                if (!ChoiceVisibility.EnsureReadable(_port, arrow)) return;
-                var p = _settings.Current;
-                int i = (Array.IndexOf(values, get(p)) + step + values.Length) % values.Length;
-                _settings.Update(set(p, values[i]));
+                tab.Text = small ? caption : $"{index + 1:00}    {caption}";
+                tab.CustomMinimumSize = small ? new(134, 36) : new(206, 56);
             };
-            row.AddChild(arrow);
-            if (step < 0) row.AddChild(value);
+            _pages[i] = Column(pages);
+            _pages[i].Visible = false;
         }
-        Sync += p => value.Text = format(get(p));
-    }
-
-    private void Refresh(PresentationPreferences next)
-    {
-        if (Visible) Sync?.Invoke(next);
-    }
-
-    internal void InterruptDrag()
-    {
-        if (_drag is not { } slider) return;
-        _drag = null;
-        // A curtain may consume the mouse release. Slider drops its native
-        // drag on a visibility change without emitting a synthetic click.
-        if (slider.IsVisibleInTree())
+        BuildPages();
+        Rule(stack);
+        var footer = Row(stack);
+        _reset = ActionButton(footer, "SettingsReset", "恢复本页默认", RequestReset);
+        UiButtons.Style(_reset, danger: true);
+        _reset.TooltipText = "仅恢复当前分类，执行前会再次确认";
+        _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        footer.AddChild(_status);
+        var keys = Text("", 14, "bfd5d8");
+        keys.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+        footer.AddChild(keys);
+        Fit += small =>
         {
-            bool focused = slider.HasFocus();
-            slider.Hide();
-            slider.Show();
-            if (focused) slider.GrabFocus();
+            title.AddThemeFontSizeOverride("font_size", small ? 22 : 29);
+            _paper.ContentMarginLeft = _paper.ContentMarginRight = small ? 12 : 26;
+            _paper.ContentMarginTop = _paper.ContentMarginBottom = small ? 10 : 20;
+            stack.AddThemeConstantOverride("separation", small ? 6 : 14);
+            nav.AddThemeConstantOverride("separation", small ? 5 : 11);
+            body.AddThemeConstantOverride("separation", small ? 9 : 20);
+            inset.AddThemeConstantOverride("margin_right", small ? 5 : 12);
+            _reset.CustomMinimumSize = new(small ? 134 : 206, small ? 34 : 40);
+            keys.Text = small ? "Tab 切换焦点" : "Tab 切换焦点      左右键调节      Esc 返回";
+        };
+        _scrim.Resized += Arrange;
+        _port.Resized += RevealFocus;
+        _scrim.GuiInput += OnBackdrop;
+        _settings.Changed += Refresh;
+        CurrentPage = settings.Current.SettingsPage;
+        Arrange();
+    }
+
+    private void Arrange()
+    {
+        var room = _scrim.Size;
+        bool small = room.X < 930 || room.Y < 580;
+        if (_compact != small) { _compact = small; Fit?.Invoke(small); }
+        float inset = small ? 16 : 48;
+        _panel.Size = new(Mathf.Min(room.X - inset, Mathf.Clamp(room.X * .8f, 940, 1200)),
+            Mathf.Min(room.Y - inset, Mathf.Clamp(room.Y * .84f, 652, 888)));
+        _panel.Position = ((room - _panel.Size) * .5f).Floor();
+        if (Visible && CurrentPage == 4) ReadDisplay();
+    }
+
+    private void Refresh(PresentationPreferences prefs)
+    {
+        if (!Visible) return;
+        _paper.BgColor = new Color("0b1e27", prefs.PanelOpacity / 100f);
+        Sync?.Invoke(prefs);
+    }
+
+    public void SelectPage(int page)
+    {
+        if ((uint)page >= _pages.Length) return;
+        InterruptDrag();
+        CurrentPage = page;
+        for (int i = 0; i < _pages.Length; ++i)
+        {
+            _pages[i].Visible = page == i;
+            _tabs[i].SetPressedNoSignal(page == i);
         }
-        Save();
+        RefreshBackend();
+        _port.ScrollVertical = 0;
+        if (_settings.Current.SettingsPage != page)
+            _settings.Update(_settings.Current with { SettingsPage = page });
+        _status.Text = page < 3 ? "调整后自动保存" : page == 3 ? "输入时保留编辑快捷键" : "全局设置与只读状态";
+        if (!Visible || !_scrim.Visible) return;
+        _tabs[page].GrabFocus();
+        if (page == 0) ShowReading();
+        if (page == 4) CheckDisplay();
     }
 
     public void Toggle()
     {
-        if (Visible) { Close(); return; }
+        if (Visible) { Dismiss(); return; }
+        if (!_scrim.Visible) return;
         Visible = true;
         Refresh(_settings.Current);
         OpenChanged?.Invoke(true);
-        _order[1].GrabFocus();
+        SelectPage(_settings.Current.SettingsPage);
+        FocusPage();
     }
 
-    private void Close()
+    public void Dismiss()
     {
         if (!Visible) return;
+        InterruptDrag();
         Save();
+        _resume = null;
         Visible = false;
         OpenChanged?.Invoke(false);
     }
 
-    public void Dismiss() => Close();
     public void Suspend(bool hidden)
     {
+        if (hidden == !_scrim.Visible) return;
+        if (hidden)
+        {
+            var owner = GetViewport().GuiGetFocusOwner();
+            _resume = owner != null && _panel.IsAncestorOf(owner) ? owner : null;
+            InterruptDrag();
+            Save();
+        }
         _scrim.Visible = !hidden;
-        SetProcessInput(!hidden);
+        if (hidden || !Visible) return;
+        if (_resume is { } target && target.IsVisibleInTree()) target.GrabFocus();
+        else _tabs[CurrentPage].GrabFocus();
+        _resume = null;
     }
 
-    public override void _Input(InputEvent input)
+    private void Back()
     {
-        if (!Visible) return;
-        var viewport = GetViewport();
-        if (input is InputEventMouseButton { ButtonIndex: MouseButton.Right })
-        {
-            viewport.SetInputAsHandled();
-            return;
-        }
-        var owner = viewport.GuiGetFocusOwner();
-        if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } click &&
-            _port.GetGlobalRect().HasPoint(click.Position))
-        {
-            foreach (var target in _order)
-            {
-                if (!target.GetGlobalRect().HasPoint(click.Position) || !target.IsVisibleInTree()) continue;
-                if (!ChoiceVisibility.EnsureReadable(_port, target))
-                {
-                    target.GrabFocus();
-                    viewport.SetInputAsHandled();
-                }
-                return;
-            }
-        }
-        if (input is not InputEventKey key)
-        {
-            if (input is InputEventAction or InputEventJoypadButton && input.IsActionPressed("ui_accept") &&
-                owner != null && _body.IsAncestorOf(owner) &&
-                !ChoiceVisibility.EnsureReadable(_port, owner)) viewport.SetInputAsHandled();
-            return;
-        }
-        // A reveal consumes the entire keystroke, even when the row has
-        // scrolled back into view before the next repeat or release.
-        if ((!key.Pressed || key.Echo) && _revealKeys.Contains(key.Keycode))
-        {
-            if (!key.Pressed) _revealKeys.Remove(key.Keycode);
-            viewport.SetInputAsHandled();
-            return;
-        }
-        if (key.Pressed && !key.Echo) _revealKeys.Remove(key.Keycode);
-        if (key.Keycode == Key.Escape)
-        {
-            viewport.SetInputAsHandled();
-            if (key.Pressed && !key.Echo) Close();
-            return;
-        }
-        if (key.Keycode is Key.Tab or Key.Up or Key.Down || owner is not HSlider && key.Keycode is Key.Left or Key.Right)
-        {
-            viewport.SetInputAsHandled();
-            if (!key.Pressed) return;
-            int step = key.ShiftPressed || key.Keycode is Key.Up or Key.Left ? -1 : 1;
-            _order[(_order.IndexOf(owner!) + step + _order.Count) % _order.Count].GrabFocus();
-            return;
-        }
-        // A button already pressed while visible still needs its native
-        // release. Its signal checks visibility again before applying.
-        if (owner == null || !IsAncestorOf(owner) || key.Echo && owner is BaseButton ||
-            key.Keycode is not (Key.Enter or Key.KpEnter or Key.Space or Key.Left or Key.Right or Key.Home or Key.End))
-            viewport.SetInputAsHandled();
-        else if (key.Pressed && _body.IsAncestorOf(owner) && !ChoiceVisibility.EnsureReadable(_port, owner))
-        {
-            _revealKeys.Add(key.Keycode);
-            viewport.SetInputAsHandled();
-        }
+        if (BackRequested != null) BackRequested.Invoke();
+        else Dismiss();
     }
 
     private void Save()

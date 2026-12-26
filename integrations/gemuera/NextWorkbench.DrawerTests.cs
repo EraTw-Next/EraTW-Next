@@ -21,7 +21,10 @@ public partial class NextWorkbench
         foreach (string cross in new[] { "privacy", "blur", "normal" })
         for (int i = 0; i < 10; ++i)
         {
+            staged = staged with { SettingsPage = name == "Curtain" ? 2 : 1 };
             _preferences.Update(staged);
+            _drawer.SelectPage(staged.SettingsPage);
+            await WaitForLayout(2);
             var toggle = (Button)_drawer.FindChild(name, true, false)!;
             toggle.GrabFocus();
             await WaitForLayout(2);
@@ -68,7 +71,7 @@ public partial class NextWorkbench
     {
         var original = _preferences.Current;
         string draft = _input.Text;
-        _preferences.Update(original with { PrivacyKey = 10, PrivacyCurtain = true });
+        _preferences.Update(original with { PrivacyKey = 10, PrivacyCurtain = true, SettingsPage = 1 });
         TapShortcut(Key.F2);
         TapShortcut(Key.F10);
         AssertNative(!DrawerOpen && !_privacy && _input.HasFocus(), "Editor accepted single-key shortcuts");
@@ -110,9 +113,12 @@ public partial class NextWorkbench
         for (int i = 0; i < 10; i++)
         {
             _preferences.Update(_preferences.Current with { PrivacyCurtain = true });
+            _drawer.SelectPage(name == "Curtain" ? 2 : 1);
+            await WaitForLayout(2);
             var toggle = (Button)_drawer.FindChild(name, true, false)!;
             var prior = _preferences.Current;
             toggle.GrabFocus();
+            await WaitForLayout(2);
             bool before = toggle.ButtonPressed;
             SendShortcut(Key.Enter, true);
             TapShortcut(Key.F10);
@@ -140,6 +146,7 @@ public partial class NextWorkbench
     {
         await TestDrawerInterruptionsAsync(reading);
         var original = _preferences.Current;
+        _preferences.Update(original with { SettingsPage = 1 });
         string draft = _input.Text;
         for (int i = 0; i < 5; ++i)
         {
@@ -183,6 +190,7 @@ public partial class NextWorkbench
             {
                 var slider = (HSlider)_drawer.FindChild("MasterLevel", true, false)!;
                 slider.GrabFocus();
+                await WaitForLayout(2);
                 double level = slider.Value;
                 TapShortcut(Key.Left);
                 await WaitForLayout();

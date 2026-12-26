@@ -419,7 +419,8 @@ public partial class NextWorkbench : Control
             PumpOfflineReview();
             if (!SyncPrimitiveInput()) SyncScrollView();
             UpdateMapNavigation();
-            if (_searchWait != null && !_privacy && !ReferenceEquals(_searchWait, _shown) && _overlays.Top == UiLayer.Search)
+            if (_searchWait != null && !_privacy && !ReferenceEquals(_searchWait, _shown) && _overlays.Top == UiLayer.Search &&
+                (_shown == null || !KeyOf(_searchWait).SameDecision(KeyOf(_shown))))
                 _overlays.Back();
             TickReadingActions(delta);
             TickNpcPlan(_shown);
@@ -588,7 +589,7 @@ public partial class NextWorkbench : Control
             return;
         }
         // Bound visible layout work, not source/history retention.
-        var lines = new List<ReadingLine>(200);
+        var lines = new List<ReadingLine>(DrawerHistoryRows);
         bool showRoles = _showLiveRoles && LiveRolesAvailable;
         int echoed = PresentedEcho();
         var last = _screen.Last;
@@ -596,7 +597,7 @@ public partial class NextWorkbench : Control
         if (showRoles && last is { } newest && LiveSpeakerName(newest.Value) is { } speaker)
             lines.Add(new(newest.Value.Sequence, $"〔角色发言 · {speaker}〕\n{newest.Value.Raw}"));
         for (var node = lines.Count > 0 ? last?.Previous : last;
-            node is not null && lines.Count < 200; node = node.Previous)
+            node is not null && lines.Count < DrawerHistoryRows; node = node.Previous)
         {
             var line = node.Value;
             var text = (showRoles ? line.RolePreview : null) ?? line.MenuPreview ?? line.Raw;

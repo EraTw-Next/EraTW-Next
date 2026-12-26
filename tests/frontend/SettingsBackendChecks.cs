@@ -1,0 +1,67 @@
+using EraTW.Next.GEmuera;
+using static Program;
+
+internal static class SettingsBackendChecks
+{
+    public static void Run()
+    {
+        const string profile = "[logging]\r\n  level = \"warn\" # keep\r\n[logging.categories]\r\ninput = false\r\n";
+        string revised = BackendLogField.Edit(profile, "logging", "level", "\"debug\"");
+        Check(revised == profile.Replace("\"warn\"", "\"debug\""), "Diagnostics update rewrote an unrelated line");
+        string added = BackendLogField.Edit(revised, "logging", "input", "true");
+        Check(added.Contains("input = true\r\n[logging.categories]\r\ninput = false"),
+            "Logging module changed a category with the same key");
+        Check(BackendLogField.Edit("", "logging", "enabled", "true").Contains("[logging]\nenabled = true"),
+            "First preference did not create a section");
+        Check(BackendLogField.Accepts("logging.categories", "input", "false") &&
+            BackendLogField.Accepts("logging", "level", "\"warn\"") &&
+            BackendLogField.Accepts("logging", "max_message_chars", "2048") &&
+            !BackendLogField.Accepts("logging", "level", "\"warn\"\nfile_sink=true") &&
+            !BackendLogField.Accepts("logging", "export_directory", "\"game://\"") &&
+            !BackendLogField.Accepts("logging", "diagnostic_ring_capacity", "999999999") &&
+            !BackendLogField.Accepts("unrelated", "enabled", "true"), "Unsafe persisted diagnostics field");
+        int fps = 60, rows = 200;
+        bool enabled = false, loaded = false;
+        var bindings = new BackendSettingsBridge();
+        bindings.Choice(0, "Display", "Fps", "FPS", "", () => fps, v => fps = v, [30, 60, 120], 60);
+        bindings.Choice(4, "Memory", "Rows", "Rows", "", () => rows, v => rows = v, [100, 200, 500], 200,
+            timing: BackendTiming.Restart);
+        bindings.Switch(3, "Keys", "Tab", "Tab", "", () => enabled, v => enabled = v, false, ready: () => loaded);
+        bindings.Info(4, "Game", "Author", "Author", "", () => "game", BackendTiming.SaveBound);
+        IBackendSettingsBridge bridge = bindings;
+        var items = bridge.Items.ToArray();
+        Check(bridge.Change(items[0], 1) && fps == 120 && rows == 200, "Engine step leaked across bindings");
+        Check(bridge.Change(items[1], -1) && rows == 100 && items[1].Timing == BackendTiming.Restart,
+            "Missing restart preference");
+        Check(!bridge.Change(items[2], 1) && !enabled, "Unmounted controls must be inert");
+        loaded = true;
+        Check(bridge.Change(items[2], 1) && enabled && items[2].Value == "已开启", "Live binding not refreshed");
+        Check(!bridge.Change(items[3], 1) && !items[3].Editable && items[3].Value == "game",
+            "Save-owned values exposed a setter");
+        Check(bridge.Reset(0) && fps == 60 && enabled && rows == 100, "Cross-page engine reset");
+        Check(bridge.Reset(4) && rows == 200 && items[3].Value == "game", "Read-only reset");
+        bool trace = false;
+        bindings.Switch(4, "Log", "Log", "Log", "", () => trace, value => trace = value, true, reset: false);
+        Check(bridge.Reset(4) && !trace && bridge.Change(bridge.Items.Last(), 1) && trace,
+            "A page reset must not re-enable opt-in logging");
+        int level = 73;
+        bindings.Choice(1, "Sound", "Level", "Level", "", () => level, value => level = value, [0, 50, 75, 100], 100);
+        Check(bridge.Change(bridge.Items.Last(), 1) && level == 75, "An existing 73% volume must step upward");
+        level = 73;
+        Check(bridge.Change(bridge.Items.Last(), -1) && level == 50, "An existing 73% volume must step downward");
+        Check(BackendSettingsBridge.WindowHeights([1920, 1080, 900, 720, 540], 1920, 1040, 1280, 720)
+            .SequenceEqual(new[] { 540, 720, 900 }), "Window choices could extend past the desktop");
+        Check(!BackendSettingsBridge.WindowHeights([1920, 1080, 900, 720, 540], 800, 470, 640, 360).Any(),
+            "Small desktops must not offer oversized windows");
+        bool extended = false;
+        int lines = 120;
+        bindings.DynamicChoice(0, "Native", "Visible", "Max", "", () => lines, v => lines = v,
+            () => extended ? [120, 1500] : [120, 360], () => extended ? 1500 : 360);
+        extended = true;
+        Check(bridge.Change(bridge.Items.Last(), 1) && lines == 1500, "Used startup display profile after mounting");
+        extended = false;
+        Check(bridge.Reset(0) && lines == 360, "Used a stale default after the display profile changed");
+        bindings.Switch(1, "Sound", "Muted", "Muted", "", () => false, _ => throw new IOException(), false);
+        Check(!bridge.Change(bridge.Items.Last(), 1), "Failed persistence must not announce success");
+    }
+}

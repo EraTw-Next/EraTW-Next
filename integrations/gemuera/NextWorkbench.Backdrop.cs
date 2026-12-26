@@ -26,7 +26,7 @@ public partial class NextWorkbench
     private (Guid Session, long Request)? _seenBackdropArrival;
     private float _backdropOpacity = 1;
     private const double BackdropRevealSeconds = .22;
-    private readonly BackdropWorkingSet _backdropWorkingSet = new();
+    private BackdropWorkingSet _backdropWorkingSet = null!;
     private readonly BackdropPrediction _backdropPrediction = new();
 
     private sealed record BackdropProfile(string Folder, string Observation, Dictionary<string, string> Scenes);

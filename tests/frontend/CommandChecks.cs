@@ -13,6 +13,13 @@ internal static class CommandChecks
             wait with { Request = 9 }, wait with { Load = 9 }, wait with { Content = 9 },
             wait with { Generation = 9 }, wait with { Decision = null } })
             Check(!proxy.TryDispatch(stale, " ００7 ", Sink), "a stale control submitted");
+        var repaint = wait with { Request = 11, Revision = 13, Generation = 12 };
+        Check(wait.SameDecision(repaint) && !proxy.TryDispatch(repaint, " ００7 ", Sink),
+            "A stable human choice must survive redisplay without reviving a raw request");
+        foreach (var different in new[] { repaint with { Session = Guid.Empty }, repaint with { Load = 9 },
+            repaint with { Content = 9 }, repaint with { Decision = null }, repaint with { Decision = "next" },
+            repaint with { Request = -1 } })
+            Check(!wait.SameDecision(different), "A different decision inherited a pending press");
         Check(calls == 0 && proxy.TryDispatch(wait, " ００7 ", Sink) && calls == 1, "wait identity or value");
         Check(!proxy.TryDispatch(wait, "", Sink) && calls == 2, "receipt not propagated");
         Check(!new HostCommandProxy(() => null).TryDispatch(wait, " ００7 ", Sink), "absent wait");

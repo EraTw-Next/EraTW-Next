@@ -81,7 +81,7 @@ public partial class NextWorkbench
 
     private void ActivatePresented(ChoiceIntent intent)
     {
-        if (CurrentCommandWait() != KeyOf(intent.Frame)) return;
+        if (ResolveChoice(intent) == null) return;
         if (intent.Command.Dangerous)
         {
             ConfirmUi(intent.Command.Caption + "？", "确认后将执行此操作，未保存的内容可能丢失。",

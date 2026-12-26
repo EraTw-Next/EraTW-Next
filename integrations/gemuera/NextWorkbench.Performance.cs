@@ -10,8 +10,7 @@ public partial class NextWorkbench
     private const int W3SampleLimit = 16384;
     private readonly List<double> _w3ProjectionSamples = [];
     private long _w3DroppedSamples;
-    private readonly bool _w3MeasurementEnabled =
-        System.Environment.GetEnvironmentVariable("ERATW_W3_MEASURE") == "1";
+    private bool _w3MeasurementEnabled;
     private readonly string? _w3Data = System.Environment.GetEnvironmentVariable("ERATW_W3_DATA");
     private bool _w3Started;
     private object? _w3Replay;

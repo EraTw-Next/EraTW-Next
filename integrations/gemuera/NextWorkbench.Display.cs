@@ -17,6 +17,9 @@ public partial class NextWorkbench
         _scaling.Bind(_preferences);
         AddChild(_drawer);
         _drawer.Bind(_preferences);
+        BindSettingsPreview();
+        _drawer.BackRequested += () => _overlays.Back();
+        _drawer.ConfirmRequested += ConfirmUi;
         _drawer.OpenChanged += OnDrawerChanged;
         _boot.SettingsRequested += ToggleSettings;
         BuildCommandSheets();

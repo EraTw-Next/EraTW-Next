@@ -1,0 +1,90 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace EraTW.Next.GEmuera;
+
+internal enum BackendTiming { Live, Restart, Session, ReadOnly, SaveBound }
+
+internal sealed record BackendSetting(int Page, string Group, string Id, string Title, string Note,
+    BackendTiming Timing, Func<string> Read, Action<int>? Write = null, Func<bool>? Ready = null, bool IsSwitch = false)
+{
+    public bool Available => Ready?.Invoke() != false;
+    public bool Editable => Available && Write != null && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound);
+    public string Value => Available ? Read() : "未启用";
+}
+
+/// <summary>The drawer can change registered host controls only. Save-owned observations never have a setter.</summary>
+internal interface IBackendSettingsBridge
+{
+    IReadOnlyList<BackendSetting> Items { get; }
+    bool Change(BackendSetting item, int step);
+    bool Reset(int page);
+}
+
+internal sealed class BackendSettingsBridge : IBackendSettingsBridge
+{
+    private readonly List<BackendSetting> _items = [];
+    public IReadOnlyList<BackendSetting> Items => _items;
+
+    public static int[] WindowHeights(int[] candidates, int maxWidth, int maxHeight, int width, int height)
+    {
+        if (width <= 0 || height <= 0) return [];
+        // The native list includes the monitor's longest side. A landscape window that
+        // tall can place its bottom and right edges entirely outside the usable desktop.
+        return candidates.Where(h => h >= 360 && h <= maxHeight &&
+            (long)h * width <= (long)height * maxWidth).Distinct().Order().ToArray();
+    }
+
+    public void Info(int page, string group, string id, string title, string note, Func<string> read,
+        BackendTiming timing = BackendTiming.ReadOnly) => _items.Add(new(page, group, id, title, note, timing, read));
+
+    public void Switch(int page, string group, string id, string title, string note, Func<bool> read, Action<bool> apply,
+        bool initial, BackendTiming timing = BackendTiming.Live, Func<bool>? ready = null, bool reset = true) =>
+        _items.Add(new(page, group, id, title, note, timing, () => read() ? "已开启" : "已关闭",
+            step => { if (step != 0 || reset && initial != read()) apply(step == 0 ? initial : !read()); }, ready, true));
+
+    public void Choice<T>(int page, string group, string id, string title, string note, Func<T> read, Action<T> apply,
+        T[] choices, T initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
+        Func<bool>? ready = null) where T : notnull =>
+        DynamicChoice(page, group, id, title, note, read, apply, () => choices, () => initial, label, timing, ready);
+
+    public void DynamicChoice<T>(int page, string group, string id, string title, string note, Func<T> read, Action<T> apply,
+        Func<T[]> options, Func<T> initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
+        Func<bool>? ready = null) where T : notnull
+    {
+        _items.Add(new(page, group, id, title, note, timing, () => label?.Invoke(read()) ?? read().ToString()!, step =>
+        {
+            T[] choices = options();
+            if (choices.Length == 0) throw new InvalidDataException();
+            T current = read();
+            int i = Array.IndexOf(choices, current);
+            int candidate = i >= 0 ? i + step : step > 0 ? 0 : choices.Length - 1;
+            // Native sliders can leave a valid value between the drawer's presets.
+            if (i < 0 && current is int or float && choices.SequenceEqual(choices.Order()))
+                candidate = ~Array.BinarySearch(choices, current) + (step < 0 ? -1 : 0);
+            T next = step == 0 ? initial() : choices[(candidate + choices.Length) % choices.Length];
+            if (!EqualityComparer<T>.Default.Equals(current, next)) apply(next);
+        }, ready));
+    }
+
+    public bool Change(BackendSetting item, int step)
+    {
+        if (!_items.Contains(item) || !item.Editable) return false;
+        try { item.Write!(Math.Sign(step)); return true; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    public bool Reset(int page)
+    {
+        bool success = true;
+        foreach (var item in _items)
+            if (item.Page == page && item.Editable) success &= Change(item, 0);
+        return success;
+    }
+}

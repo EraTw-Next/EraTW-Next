@@ -33,9 +33,6 @@ public partial class NextWorkbench
         PlaceFloatingWindows();
     }
 
-    private void ConfirmUi(string title, Action commit) =>
-        ConfirmUi(title, "确认后将替换本页的自定义设置。其他页面保持不变。", "恢复默认", commit);
-
     private void ConfirmUi(string title, string details, string label, Action commit)
     {
         if (!OpenPanel(UiLayer.Confirmation, () =>

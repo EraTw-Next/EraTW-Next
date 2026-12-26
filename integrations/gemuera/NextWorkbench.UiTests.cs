@@ -32,6 +32,16 @@ public partial class NextWorkbench
         await UiResize(UiSizes[0]);
         GD.Print($"ERATW_ORIGINAL:PASS frame={_boot.FrameIndex} played={_boot.PlayedFrames} pcm={track.Playing}");
         await TestMenusUiAsync(title);
+        // Sample the actual high-density part of the supplied sequence as
+        // well as the sparse silhouette seen during the first title pass.
+        await UiWait(() => _boot.FrameIndex >= 540, "Title stream stopped before contrast pass", 25);
+        foreach (var size in UiSizes)
+        {
+            await UiResize(size);
+            await UiShot($"title-dense-{size.X}", UiLeaves(_boot));
+        }
+        await UiResize(UiSizes[0]);
+        await TestSettingsScreens(title);
         await TestAuthorUiAsync(UiControl<Button>(_boot, "TitleAuthor"), title, true);
         var enter = UiLeaves(menu).OfType<Button>().Single(b => b.Text.Contains("开始新游戏"));
         PhysicalClick(enter);

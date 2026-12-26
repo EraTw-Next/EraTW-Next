@@ -20,7 +20,7 @@ public partial class NextWorkbench
         _actionHeading.GrabFocus();
         TapShortcut(Key.F2);
         await WaitForLayout();
-        var port = (ScrollContainer)_drawer.FindChildren("*", "ScrollContainer", true, false).Single();
+        var port = UiControl<ScrollContainer>(_drawer, "SettingsPort");
         var view = port.GetGlobalRect();
         bool VisibleRow(Control target) => target.HasFocus() && view.Grow(1).Encloses(target.GetGlobalRect());
         bool Unchanged() => DrawerOpen && _preferences.Current == profile && new PresentationSettings(path).Current == profile &&
@@ -39,7 +39,7 @@ public partial class NextWorkbench
         }
 
         int blocked = 0, held = 0, clicks = 0;
-        foreach (var (name, key, down, expected) in new[]
+        foreach (var (name, key, down, changed) in new[]
         {
             ("MasterLevel", Key.Left, true, profile with { MasterVolume = .99f }),
             ("MasterLevel", Key.Home, true, profile with { MasterVolume = 0 }),
@@ -52,6 +52,13 @@ public partial class NextWorkbench
             ("ScaleNext", Key.Space, false, profile with { ScalePercent = 125 })
         })
         {
+            int page = name switch { "ScaleNext" => 0, "Curtain" or "PrivacyPrev" => 2, _ => 1 };
+            profile = profile with { SettingsPage = page };
+            var expected = changed with { SettingsPage = page };
+            _drawer.SelectPage(page);
+            _preferences.Flush();
+            await WaitForLayout(3);
+            view = port.GetGlobalRect();
             var target = (Control)_drawer.FindChild(name, true, false)!;
             target.GrabFocus();
             await WaitForLayout();

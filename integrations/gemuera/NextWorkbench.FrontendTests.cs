@@ -40,8 +40,8 @@ public partial class NextWorkbench
         }
         TapShortcut(Key.F2);
         await WaitForLayout();
-        var slider = (HSlider)_drawer.FindChild("MasterLevel", true, false)!;
-        AssertNative(slider.HasFocus(), "Title blocked drawer input");
+        AssertNative(FocusOwner is { } active && _drawer.IsAncestorOf(active) && active.IsVisibleInTree(),
+            "Title blocked drawer input");
         TapShortcut(Key.Tab);
         TapShortcut(Key.Escape);
         await WaitForLayout(1);
@@ -136,7 +136,10 @@ public partial class NextWorkbench
             _mute.SetManual(manual);
             TapShortcut(Key.F2, ctrl: FocusOwner is LineEdit or TextEdit);
             await WaitForLayout(2);
+            _drawer.SelectPage(2);
+            await WaitForLayout(2);
             ((Button)_drawer.FindChild("PrivacyPrev", true, false)!).GrabFocus();
+            await WaitForLayout(2);
             if (!hidden) TapShortcut(Key.F10);
             AssertNative(_privacy != hidden && AudioServer.IsBusMute(0) == (manual || !hidden),
                 "Original privacy shortcut failed");
