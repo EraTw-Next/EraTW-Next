@@ -77,10 +77,59 @@ def _htmlcchk(unit, shapes):
     return replace(unit, ops=tuple(ops))
 
 
+def _column_swaps(unit):
+    """Pin both 2-D addresses before reading either cell, as in E's SWAP."""
+    from .binary_pack import _ERH, _WRITABLE
+    from .symbols import canonical_key
+    from .terms import is_text, stable_index
+
+    private = {canonical_key(d.name) for d in unit.private}
+    scratch, ops = {}, []
+    for op in unit.ops:
+        if op.kind not in ('swap-text', 'swap-int'):
+            ops.append(op)
+            continue
+        text = op.kind == 'swap-text'
+        cell = SharedTextSlot if text else Slot
+        left, right = op.value
+        name = left.bank
+        wire = 'erh.' + name
+        field = _ERH.get(wire)
+        if (op.routes is not None or op.exact_target is not None or name != right.bank
+                or name not in ('COLUMN_NAME', 'COLUMN_VAR', 'COLUMN_TYPE', 'COLUMN_LEN')
+                or name in private or name in _WRITABLE or wire not in _WRITABLE or not field
+                or field.chara or field.second is None or field.third is not None
+                or field.kind != ('str' if text else 'int')
+                or any(type(v) is not cell or len(v.indices) != 2 or not stable_index(v)
+                       or any(type(i) is not Index or is_text(i.value) for i in v.indices)
+                       for v in (left, right))):
+            ops.append(op)
+            continue
+        # Internal scalar names cannot be spelled in ERB. Normal frame relocation
+        # owns their storage; the original banks still require approved_bank.
+        axes = []
+        for j, axis in enumerate(left.indices + right.indices):
+            temp = Slot(f'.SWAP.{j}', (0,))
+            scratch.setdefault(temp.bank, Private(temp.bank, 1, True, op.at))
+            ops.append(Op('store', Store(temp, axis.value), op.at))
+            axes.append(Index(temp))
+        a, b = cell(name, tuple(axes[:2])), cell(name, tuple(axes[2:]))
+        old = cell('.SWAP.S' if text else '.SWAP.I', (0,))
+        scratch.setdefault(old.bank, (PrivateText if text else Private)(old.bank, 1, True, op.at, (), False))
+        kind, store = ('string-store', TextStore) if text else ('store', Store)
+        # Read right before committing left. Either bounds fault leaves both untouched.
+        ops.extend(Op(kind, store(dst, src), op.at) for dst, src in ((old, a), (a, b), (b, old)))
+    return replace(unit, ops=tuple(ops), private=unit.private + tuple(scratch.values())) if scratch else unit
+
+
 def prepare_frame(unit, defaults, ref_shapes=None):
     """Run before _frame_unit's normal borrow/owner checks; a missing proof never grants access."""
     if defaults is None or unit.author or unit.issues:
         return unit
+    if (unit.ordered_compounds and not unit.method and not ref_shapes
+            and unit.name in ('list_by_dt_delete_column', 'print_preset_column')
+            and not any(type(d) is PrivateRef for d in unit.private)):
+        return _column_swaps(unit)
     if unit.name == 'split_single':
         return _split_single(unit)
     if unit.name == 'htmlcchk':

@@ -8,7 +8,8 @@ from struct import unpack_from, iter_unpack
 import zlib
 
 from .binary_pack import (HEADER, SECTION, BLOCK, ROUTE, CATALOG, SOURCE, GRANT, STRIDES,
-                          MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest, _DISPATCH, dispatch_name, dispatch_signature)
+                          MAX_BLOCK, MAGIC, LIMIT, TYPES, host_digest, _DISPATCH, dispatch_name, dispatch_signature,
+                          WIDE_OWNERS, system_source, _NATIVE_SITES)
 from .builtin_rules import VARIABLE_READS
 from .terms import pure_signature
 
@@ -192,6 +193,10 @@ class _Graph:
         self.nodes, self.entries, self.counts = {}, {}, {}
         self.sources = sha256()
         self.paths = {}
+        self.wide = any(g.name.startswith('wide.') for g in grants)
+        self.source_classes, self.wide_decls, self.owners = {}, {}, {}
+        self.foreign, self.large, self.parents = set(), set(), {}
+        self.barriers = set()
 
     def symbol(self, n, role):
         _need(n in self.symbols and self.symbols[n][0] == role, detail=f'symbol={n} role={role}')
@@ -267,8 +272,15 @@ class _Graph:
         _need(1 <= tag <= 7 and flags in (0, 1, 3) and count, detail=f'node={key} tag={tag} flags={flags}')
         first_source = r.ref()
         self.data_ref(first_source, 7)
-        for _ in range(count-1):
-            self.data_ref(r.ref(), 7)
+        extra = tuple(r.ref() for _ in range(count-1))
+        for origin in extra:
+            self.data_ref(origin, 7)
+        if self.wide:
+            cls = self.source_classes[first_source[0]][first_source[1]]
+            if not cls or any(not self.source_classes[b][i] for b, i in extra):
+                self.foreign.add(key)
+            elif cls > 1 and all(self.source_classes[b][i] == cls for b, i in extra):
+                self.owners[key] = cls, sum(self.wide_decls.get(ref) == cls for ref in extra)
         if flags:
             sig = r.u()
             _need(sig in self.signatures, detail='entry signature')
@@ -277,6 +289,24 @@ class _Graph:
             _need(slots.startswith(bytes(args)) and all(t in (1, 2, 3) for t in slots)
                   and (flags != 3 or result != 0), detail='entry layout')
             self.entries[key] = (flags, args, result, slots)
+        if tag == 4:
+            from .compiler import DENIED_SITES, SHARP_SITES
+            wait = int.from_bytes(data[r.pos:r.pos+4], 'little')
+            for name, (span, reserved) in (SHARP_SITES | DENIED_SITES).items():
+                if wait != reserved:
+                    continue
+                block, row = first_source
+                path, sha, first, last, occurrence, start, stop = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+                # Untimed Interact: kind, timing, empty prompt, two Void literals, no options.
+                body = _Cursor(data[r.pos+4:])
+                shape = (body.u(1), body.u(1), body.u(), body.u(1), body.u(1), body.u())
+                _need(flags == 0 and count == 1 and first == last and occurrence == 1
+                      and (self.symbol(path, 7), sha.hex(), first, start, stop) == (*_NATIVE_SITES[name][2:4], *span)
+                      and any(b.name == name and b.mode == 5 for b in self.grants)
+                      and shape == (1, 0, 0, 0, 0, 0) and body.ref() != (0, 0)
+                      and all(body.ref() == (0, 0) for _ in range(3)),
+                      'PACK_CAPABILITY', 'sealed refusal rendezvous')
+                body.done()
         if tag == 5:
             cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
             grant = self.bindings.get(cap)
@@ -352,6 +382,8 @@ class _Graph:
 
     def target(self, ref, pure):
         _need(ref in self.entries and (not pure or self.entries[ref][0] == 3), detail=f'call={ref}')
+        if self.wide:
+            self.parents.setdefault(ref, set()).add(self.start)
         return self.entries[ref][1:3]
 
     def slot(self, n):
@@ -498,10 +530,12 @@ class _Graph:
                     _need((ref == (0, 0) if not digest else ref != (0, 0) and
                            sha256(tuple(records(self.view.block(ref[0])))[ref[1]-1]).hexdigest() == digest),
                           'PACK_CAPABILITY', 'resource content')
-                if b.name.startswith('frame.'):
-                    from .kojo_core import FRAME_SERVICES
-                    _need((b.parameters, b.result, b.mode, b.permission) == FRAME_SERVICES.get(b.name)
-                          and (b.scope, b.owner) == (1, 0) and b.limit in (512, 1000), 'PACK_CAPABILITY', 'frame grant')
+                if b.name.startswith(('frame.', 'wide.')):
+                    from .kojo_core import FRAME_SERVICES, WIDE_SERVICES
+                    large = b.name in WIDE_SERVICES
+                    spec = WIDE_SERVICES if large else FRAME_SERVICES
+                    _need((b.parameters, b.result, b.mode, b.permission) == spec.get(b.name)
+                          and (b.scope, b.owner) == (1, 0) and b.limit in ((2048,) if large else (512, 1000)), 'PACK_CAPABILITY', 'frame grant')
                     params, result = b.parameters, b.result
                     raw = r.data[r.pos:]
                     _need(len(raw) >= 23 and raw[4] == raw[13] == 1, 'PACK_CAPABILITY', 'frame literals')
@@ -511,6 +545,15 @@ class _Graph:
                     _need(1 <= number <= 512 and 1 <= size <= b.limit and
                           (number > 2 or b.mode == 3 and number == shape[1]) and
                           self.banks.setdefault(number, shape) == shape, 'PACK_CAPABILITY', 'frame layout')
+                    if large:
+                        cls, declared = self.owners.get(self.start, (0, False))
+                        _need(size > 1000 and declared and self.owners.get(key, (0,))[0] == cls
+                              and (b.mode, element) == (2, 'i') and (cls == 2 and number == 19 and size == 1500
+                              or cls == 3 and number == 10 and size == 1200),
+                              'PACK_CAPABILITY', 'wide frame source')
+                        self.large.add(self.start)
+                    elif self.wide and b.mode == 2:
+                        self.barriers.add(self.start)
                     if action in ('bind', 'lend'):
                         _need(b.limit == 1000 and key == self.declaration and len(raw) >= 40 and raw[22] == raw[31] == 1,
                               'PACK_CAPABILITY', 'frame declaration')
@@ -525,10 +568,11 @@ class _Graph:
                         layout[number] = pos, (element, size, width)
                         self.declaration = None
                     elif action == 'offset':
-                        _need(b.limit == 1000 and len(raw) >= 31 and raw[22] == 1, 'PACK_CAPABILITY', 'matrix width')
+                        _need(b.limit in (1000, 2048) and len(raw) >= 31 and raw[22] == 1, 'PACK_CAPABILITY', 'matrix width')
                         width = unpack_from('<q', raw, 23)[0]
                         layout = self.loans.get(self.start, {})
-                        _need(width > 0 and size % width == 0 and (number not in layout or layout[number][1][2] == width),
+                        _need((not large or number == 19 and width == 15) and width > 0 and size % width == 0
+                              and (number not in layout or layout[number][1][2] == width),
                               'PACK_CAPABILITY', 'matrix shape')
                     elif action in ('match', 'find', 'last'):
                         _need(raw[22] != 1, 'PACK_CAPABILITY', 'unchecked search range')
@@ -665,6 +709,7 @@ class _Graph:
         _need(len(permits) == len(compat) and {p.binding for p in compat} ==
               {g.id for g in self.grants if g.mode == 5 and not dispatch_signature(g.name)} and
               all(g.permission == 4 for g in self.grants if g.mode == 5), 'PACK_CAPABILITY', 'legacy permits')
+        owners = {key: (i, bounds) for i, (key, bounds) in enumerate(WIDE_OWNERS.items(), 2)}
         for n, row in view.blocks.items():
             kind = row[1]
             if kind == 4:
@@ -682,6 +727,20 @@ class _Graph:
                     data.decode('utf-8')
                 else:
                     self.catalog_record(kind, data)
+                    if kind == 7 and self.wide:
+                        if i == 1:
+                            self.source_classes[n] = bytearray([0])
+                        path, sha, first, last, occurrence, start, stop = SOURCE.unpack(data)
+                        path = self.symbol(path, 7)
+                        cls = int(system_source(path) and occurrence == 1 and not any(
+                            ord(c) < 32 or 127 <= ord(c) <= 159 for c in path) and all(
+                            p == p.strip() and p != '口上・メッセージ関連' for p in path.split('/')))
+                        owner = owners.get((path, sha.hex()))
+                        if cls and owner and owner[1][0] <= first == last <= owner[1][1]:
+                            cls, (_, _, pin) = owner
+                            if pin == (first, start, stop):
+                                self.wide_decls[n, i] = cls
+                        self.source_classes[n].append(cls)
             self.counts[n] = i
         _need(len(self.bindings) == len(self.grants), 'PACK_CAPABILITY', 'binding count')
         from .terms import map_writes
@@ -718,6 +777,8 @@ class _Graph:
                 else:
                     _need(ref not in dynamic, 'PACK_CAPABILITY', 'aliased dispatch root')
                 roots.add(ref)
+                if self.wide and not (key[0] == 'system' and row[1] == 0xffffffff and not key[1] and key[2] == 'scene'):
+                    self.foreign.add(ref)
                 if ref in legacy:
                     route = (key[0], row[1], *key[1:])
                     permit = permits.pop(route, None)
@@ -763,6 +824,27 @@ class _Graph:
                     source = self.loans.get(caller, {}).get(selectors[pos-1])
                     _need(source and source[1] == shape, 'PACK_CAPABILITY', 'frame borrow')
         _need(covered.keys() == self.nodes.keys(), detail='unreachable core records')
+        if self.large:
+            _need(self.large <= self.barriers, 'PACK_CAPABILITY', 'wide frame checkpoint barrier')
+            seen = set()
+            for start in self.entries:
+                cls, pins = self.owners.get(start, (0, 0))
+                if pins:
+                    _need(pins == 1 and cls not in seen, 'PACK_CAPABILITY', 'duplicate wide frame declaration')
+                    seen.add(cls)
+            for key, start in covered.items():
+                if start in self.large:
+                    _need(self.owners.get(key, (0,))[0] == self.owners[start][0],
+                          'PACK_CAPABILITY', 'mixed wide entry sources')
+            unsafe = {covered[k] for k in self.foreign if k in covered}
+            pending = list(self.large)
+            while pending:
+                target = pending.pop()
+                _need(target not in unsafe, 'PACK_CAPABILITY', 'foreign wide frame caller')
+                for parent in self.parents.get(target, ()):
+                    if parent not in self.large:
+                        self.large.add(parent)
+                        pending.append(parent)
 
 
 def _legacy_frame_profile(grants):

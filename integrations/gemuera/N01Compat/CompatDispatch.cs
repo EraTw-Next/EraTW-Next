@@ -15,6 +15,8 @@ internal sealed class CompatDispatch
     {
         PhaseSite.First or PhaseSite.Shop or PhaseSite.Train => 11,
         _ when PhaseSite.IsAfter(name) => 11,
+        SharpSite.First or SharpSite.Second => 16,
+        _ when RefusalSite.Known(name) => 16,
         TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save => 16, "current-redraw" => 36, "get-millisecond" => 89, "stop-sound" => 179,
         RestoreSite.Character or RestoreSite.Mob => 108, RestoreSite.Live => 110,
         TimedSites.Integer => 192, TimedSites.Text => 194, _ => 0
@@ -1720,20 +1722,24 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return b.Limit == 0 && BulkShape(name.Split('.'), sig.Parameters.AsSpan(), out int result, out int scope)
                 && b.Scope == scope && sig.Result == result && (result == 0
                     ? b is { Mode: 3, Permission: 2 } : b is { Mode: 4, Permission: 4 });
-        if (name.StartsWith("frame.", StringComparison.Ordinal))
+        bool wide = name.StartsWith("wide.", StringComparison.Ordinal);
+        if (wide || name.StartsWith("frame.", StringComparison.Ordinal))
         {
             // The endpoint never accepts a function name, address or owner.
             var parts = name.Split('.');
             if (parts.Length != 4 || parts[1] is not ("s" or "d") || parts[2] is not ("s" or "i") ||
-                b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 || b.Limit is not (512 or 1000)) return false;
+                b.Mode != (parts[1] == "s" ? 3 : 2) || b.Scope != 1 ||
+                (wide ? b.Limit != 2048 || b.Permission != 2 || parts[3] is "lend" or "bind" or "preinc" or "predec" or "postinc" or "postdec"
+                      : b.Limit is not (512 or 1000))) return false;
+            bool read = wide || b.Permission == 1;
             int kind = parts[2] == "s" ? 2 : 1;
-            if (parts[3] == "get") return b.Permission == 1 && sig.Result == kind && sig.Parameters is [1, 1, 1];
-            if (parts[3] == "offset") return b.Limit == 1000 && kind == 1 && b.Permission == 1 &&
+            if (parts[3] == "get") return read && sig.Result == kind && sig.Parameters is [1, 1, 1];
+            if (parts[3] == "offset") return b.Limit is 1000 or 2048 && kind == 1 && read &&
                 sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1];
             if (parts[3] == "range")
-                return b.Permission == 1 && sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1, 1];
+                return read && sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1, 1];
             if (parts[3] is "match" or "find" or "last")
-                return b.Permission == 1 && sig.Result == 1 && sig.Parameters is [1, 1, 1, var needle] && needle == kind;
+                return read && sig.Result == 1 && sig.Parameters is [1, 1, 1, var needle] && needle == kind;
             if (parts[3] is "preinc" or "predec")
                 return b.Mode == 3 && kind == 1 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 1];
             if (parts[3] is "postinc" or "postdec")
@@ -1937,6 +1943,12 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             if (id <= 15) yield return new(RestoreSite.Pin(RestoreSite.Mob, id), 108);
             yield return new(RestoreSite.Pin(RestoreSite.Live, id), 110);
         }
+        for (uint id = 1; id <= 19; ++id)
+        {
+            yield return new(SharpSite.Pin(SharpSite.First, id), 16);
+            yield return new(SharpSite.Pin(SharpSite.Second, id + 1), 16);
+        }
+        foreach (var pin in RefusalSite.Permits()) yield return new(pin, 16);
     }
 
     // Timed endpoints require explicit opt-in from the native input owner.
@@ -1974,7 +1986,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             string name = session.Name(b);
             // The writer orders compatibility pins by D1 ordinal, then
             // reads, the fixed write, and effects by ordinal ASCII name.
-            bool frame = name.StartsWith("frame.", StringComparison.Ordinal);
+            bool frame = name.StartsWith("frame.", StringComparison.Ordinal) || name.StartsWith("wide.", StringComparison.Ordinal);
             bool bulk = name.StartsWith("bulk.", StringComparison.Ordinal);
             bool fill = name.StartsWith("fill.", StringComparison.Ordinal);
             // native_policy appends the entire W3 batch in one sorted tail.
@@ -1985,6 +1997,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 name.StartsWith("tr.", StringComparison.Ordinal) || name.StartsWith("aa.", StringComparison.Ordinal) ? 215 :
                 b.Mode switch { 5 when PackageSession.IsDispatch(name) => 210,
                     // BEGIN was appended after the four original sites. Keep title binding 1.
+                    5 when name is SharpSite.First or SharpSite.Second => 195,
+                    5 when RefusalSite.Known(name) => 196,
                     5 when name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live => 184,
                     5 when PhaseSite.IsAfter(name) => 183,
                     5 when Operation(name) == 11 => 180,
@@ -2001,6 +2015,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             // Signature was matched against the independent host allow-list above.
             Part(session.VerifiedSignature(b));
             writer.Write(b.Id); writer.Write(b.Mode); writer.Write(b.Scope); writer.Write(b.Permission);
+            if (frame && b.Limit == 2048) writer.Write((uint)b.Limit);
         }
         return System.Security.Cryptography.SHA256.HashData(data.GetBuffer().AsSpan(0, (int)data.Length));
     }
@@ -2018,7 +2033,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             ushort operation = Operation(package.Name(grant));
             bool found = false;
             bool timed = operation is 192 or 194;
-            if (timed && beginTimed == null || operation == 16 && beginTitleLoad == null) throw new CoreException("CAPABILITY_DENIED");
+            if (timed && beginTimed == null || operation == 16 && beginTitleLoad == null &&
+                !RefusalSite.Known(package.Name(grant)) &&
+                package.Name(grant) is not (SharpSite.First or SharpSite.Second)) throw new CoreException("CAPABILITY_DENIED");
             foreach (var permit in timed ? TimedPermits() : NativeSites())
             {
                 if (permit.Site.Binding != grant.Id || permit.Operation != operation ||
@@ -2061,6 +2078,13 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 throw new CoreException("CAPABILITY_DENIED");
             owner.RetirePhase(item.Site);
             return false;
+        }
+        if (RefusalSite.Known(item.Site.Route.EventKey)) throw new CoreException("CAPABILITY_DENIED");
+        if (item.Site.Route.EventKey is SharpSite.First or SharpSite.Second)
+        {
+            if (item.Operation != 16 || caller != item.Site || item.Payload != new LegacyValue(0))
+                throw new CoreException("CAPABILITY_DENIED");
+            throw new CoreException("CALLSHARP_OFFLINE");
         }
         if (item.Operation == 16)
         {

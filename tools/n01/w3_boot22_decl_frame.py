@@ -50,11 +50,11 @@ def declaration(key, arg, symbols, at, *, owner, author):
     dims = []
     for token in parts[1:]:
         dim = c._private_dimension(name + ',' + token, symbols)
-        if not dim or not dim[3] or not 1 <= int(dim[3]) <= 1000:
+        if not dim or not dim[3] or not 1 <= int(dim[3]) <= (1000 if const else 2048):
             raise c.Invalid('private-size')
         dims.append(int(dim[3]))
     if len(dims) == 2:
-        if dims[0] * dims[1] > 1000:
+        if dims[0] * dims[1] > 2048:
             raise c.Invalid('private-size')
         record = TextMatrix(name, dims[0], dynamic, at, dims[1])
         extent = tuple(dims)
@@ -81,7 +81,7 @@ def declaration(key, arg, symbols, at, *, owner, author):
             except (c.Invalid, c.Unsupported):
                 return None  # Existing hex/GETNUM/specialized initializer rules still get their turn.
         extent = dims[0] if dims else len(items)
-        if not 1 <= len(items) <= extent <= 1000 or const and len(items) != extent:
+        if not 1 <= len(items) <= extent <= (1000 if const else 2048) or const and len(items) != extent:
             raise c.Invalid('private-size')
         # Existing frame binder distinguishes static seeds from activation-local seeds.
         record = (c.PrivateText if text else c.Private)(name, extent, dynamic, at, tuple(values), const)
@@ -115,7 +115,7 @@ def bind_frames(unit, src, defaults):
     if not (matrices or sites):
         return unit
     if any(i > 512 or any(type(n) is not int or n <= 0 for n in (d.size, d.second))
-           or d.size * d.second > 1000 or d.initial or type(d.dynamic) is not bool for i, d in matrices.values()):
+           or d.size * d.second > 2048 or d.initial or type(d.dynamic) is not bool for i, d in matrices.values()):
         raise ValueError('SPEC_CONFLICT: text matrix extent')
     if sites:
         bank, count, rows = sites

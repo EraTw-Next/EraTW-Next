@@ -1519,6 +1519,44 @@ def _card_effect_sites(files, sources, names, package, symbols):
     return result
 
 
+def frozen_arms(digests, rows):
+    # Bind the complete effective D6 set, including the original hashes and
+    # directory identities. No inference from an actor, prefix or failure code.
+    pins = []
+    arms = {}
+    for row in rows:
+        if row['分层'] != 'Tier 2' and int(row['共因组']) not in (13, 19, 29, 46, 47):
+            continue
+        path = row['路径相对4.981']
+        pins.append('|'.join((path, row['首行'], row['末行'], row['角色'], row['作者'], row['入口'],
+                              digests.get(path) or '')))
+        arms[path, int(row['首行'])] = (row['入口'], int(row['角色']), row['作者'])
+    if sha256('\n'.join(sorted(pins)).encode()).hexdigest() != (
+            '92ffd3d840c24971801113cc18aac13121ab9145053dca5c0eb3b7d3f8ea30a3'):
+        return None  # missing proof is not an empty candidate envelope
+    return arms
+
+
+def tier_targets(op, frozen):
+    # Match the original unrelocated FORM. Only D6 identities can be denied;
+    # the ordinary resolver remains responsible for all other candidates.
+    if not frozen:
+        return None
+    form = op.value.form if isinstance(op.value, FormCall) else op.value
+    if not isinstance(form, Format):
+        return None
+    folded = Format(tuple(_fold(p) if isinstance(p, str) else p for p in form.fragments))
+    selected = {label.casefold(): loc for loc, (label, _, _) in frozen.items()
+                if may_name(folded, _fold(label))}
+    # The pinned _2 suffix at :1135 has no matching D6 message arm.
+    # Every other registered site has at least one physical frozen key.
+    if not selected and op.at.line != 1135:
+        return None
+    if op.at.line in (1317, 1322) and set(selected) != {'m_kojo_message_palamcng_a_k11_1'}:
+        return None
+    return selected
+
+
 def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = None,
          writer_symbols: Symbols | None = None,
          sources: dict[str, bytes | None] | None = None,
@@ -1557,10 +1595,20 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             pending.append(loc)
 
     from . import w3_s16_boot_tail14 as tail
+    from .compiler import TIER_OWNERS
+    from .kojo_relink import SENDER, SENDER_SHA
+    refused_edges = set()
+    frozen = None
     tail_sources = {}
     inbound = defaultdict(list)
     if (engine_order and writer_symbols and writer_symbols.game and writer_symbols.native
             and package and not package.opaque and sources):
+        if sha256(sources.get(SENDER) or b'').hexdigest() == SENDER_SHA:
+            from .binary_pack import frozen_table
+            rows = frozen_table('04-events-123.csv', 123,
+                                '4f55e788454cac6aa65ca32b176b40e69f90ae5263bd14a0802d5bf1766fe5cf')
+            paths = {r['路径相对4.981'] for r in rows}
+            frozen = frozen_arms({p: sha256(sources.get(p) or b'').hexdigest() for p in paths}, rows)
         for path, digest in tail._DIGEST.items():
             data = sources.get(path)
             if data and sha256(data).hexdigest() == digest:
@@ -2020,6 +2068,29 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         if not package or package.opaque:
             fail(loc, Issue('dynamic-coverage', op.at))
             return
+        denied = {}
+        if (engine_order and writer_symbols and writer_symbols.game and loc[0] == SENDER
+                and (any(pin.line == op.at.line for pin in TIER_OWNERS) or not frozen
+                     and files[loc[0]][loc[1]].source_name in
+                     ('KOJO_MESSAGE_SEND', 'KOJO_MESSAGE_PALAMCNG_CHECK')
+                     and op.kind in ('try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args'))):
+            owner = files[loc[0]][loc[1]]
+            denied = tier_targets(op, frozen)
+            if (denied is None or TIER_OWNERS.get(op.at) != (owner.source_name, owner.header.line)
+                    or owner.author or owner.method or op.kind not in (
+                        'try-form', 'try-catch-form', 'try-form-args', 'try-catch-form-args')):
+                fail(loc, Issue('dynamic-coverage', op.at))
+                return
+            for key, expected in denied.items():
+                if len(names.get(key, ())) != 1 or package.labels[key] != 1:
+                    fail(loc, Issue('dynamic-coverage', op.at))
+                    return
+                path, slot = names[key][0]
+                child = files[path][slot]
+                if ((path, child.header.line) != expected or child.source_name != frozen[expected][0]
+                        or child.author or child.method or (path, slot) in ordered_refs):
+                    fail(loc, Issue('dynamic-coverage', op.at))
+                    return
         arm_source = tail_sources.get(loc[0]) if op.at.line in arm_sites.get(loc[0], ()) else None
         bracketed = None
         if engine_order and writer_symbols and writer_symbols.game and op.kind in ('try-catch-form', 'try-catch-form-args'):
@@ -2212,6 +2283,9 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 fail(loc, Issue('ref-argument', op.at))
                 return
             callback_sites[loc] = op.at
+        if denied and (not routed or not denied.keys() <= set(candidates) or borrow or frame_form):
+            fail(loc, Issue('dynamic-coverage', op.at))
+            return
         for name in candidates:
             location = route_location(name, loc, form, routed)
             if arm_source and _w3_target_locations(name, loc, names, scopes=arm_scopes,
@@ -2306,6 +2380,16 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             # All accepted parameters are fixed by-value and have defaults.
             # Signature/implementation failures travel through the same queue
             # as ordinary calls. Do not turn a blocked match into a TRY miss.
+            if name in denied:
+                if denied[name] != (dest, target.header.line):
+                    fail(loc, Issue('dynamic-coverage', op.at))
+                    return
+                # Keep the resolved dependency and its key, but no executable
+                # body. A hit cannot enter either TRY success or CATCH.
+                routes.append((name, ('deny-tier2',)))
+                refused_edges.add((location, loc, op.at))
+                resolved.append(location)
+                continue
             if routed and not target.issues:
                 params = target.params
                 steps = _try_steps(actuals, params)
@@ -2675,8 +2759,27 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                         and any(type(a) is Slot and writer_symbols.has_shared(a.bank) for a in call.args)
                                         and all(sources.get(x) for x in (path, dest))):
                                     origins = tuple(Source(x, sha256(sources[x]).hexdigest(), 'utf-8') for x in (path, dest))
-                                fixed = _procedure_borrows(unit, target, call, refs, writer_symbols,
-                                                           static_try=try_writer, origins=origins)
+                                if unit.name == 'show_chara_list_dt' and call.name == 'make_chara_list':
+                                    from .w3_ref_closure import _roster_loans
+                                    # The first native bind can precede book metadata. Only the two
+                                    # pinned public originals qualify; never fall back across scopes.
+                                    if (not sources or call is not op.value or any(
+                                            len(names[n]) != 1 or package.labels[n] != 1 for n in (unit.name, call.name))
+                                            or (scopes is not None or public_actor_nos is not None) and any(
+                                                not scopes or scopes.get(p) != ('public', W3_PUBLIC_ACTOR)
+                                                or not public_actor_nos or public_actor_nos.get(p) != W3_PUBLIC_ACTOR
+                                                for p in (loc, (dest, index)))):
+                                        raise Invalid('ref-argument')
+                                    src, dst = (Source(p, sha256(sources.get(p) or b'').hexdigest(), 'utf-8')
+                                                for p in (path, dest))
+                                    loans = _roster_loans(src, unit, op, dst, target, writer_symbols, sources=sources)
+                                    if not loans:
+                                        raise Invalid('ref-argument')
+                                    call.values_for(target.params)
+                                    fixed = {i: BorrowedIntVector(loan.bank) for i, loan in loans.items()}
+                                else:
+                                    fixed = _procedure_borrows(unit, target, call, refs, writer_symbols,
+                                                               static_try=try_writer, origins=origins)
                                 if writer_symbols and writer_symbols.game and call.name in (
                                         'card_trigger', 'card_effect_blank', 'card_effect_trade_winds', 'card_effect_centipede'):
                                     # No whole-vector loan, forwarding or untrusted direct entry to a handler.
@@ -2852,6 +2955,13 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                 if tails:
                     ops = _explicit_methods(ops, tails)
                 linked[path][slot] = replace(unit, ops=ops)
+            elif unit.name == 'show_chara_list_dt' and tails and (retired := linked[path][slot]).issues:
+                # Keep a completed roster bind inspectable after a later failure,
+                # but never reintroduce the call into the retired body.
+                prefix = tuple(_explicit_methods(o, tails) if o.at.line == 254 and type(o.value) is Call
+                               and o.value.name == 'make_chara_list' and id(o.value) in tails else o
+                               for o in retired.prefix_calls)
+                linked[path][slot] = replace(retired, prefix_calls=prefix)
     for dest, caller, at in view_edges:
         if callers[dest] != [(caller, at)]:
             fail(dest, Issue('ref-argument', files[dest[0]][dest[1]].header))
@@ -2881,7 +2991,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
     while pending:
         path, slot = pending.popleft()
         for caller, at in callers.get((path, slot), ()):
-            fail(caller, Issue('callee', at, linked[path][slot].state, (path, slot)))
+            if ((path, slot), caller, at) not in refused_edges:
+                fail(caller, Issue('callee', at, linked[path][slot].state, (path, slot)))
     return LinkedFiles({path: tuple(group) for path, group in linked.items()},
                        ordered_labels=frozenset(ordered_labels))
 

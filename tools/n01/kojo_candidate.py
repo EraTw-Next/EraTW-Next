@@ -1694,6 +1694,7 @@ class FullInventory:
     xml_pages: dict = field(default_factory=dict)
     table_pages: dict = field(default_factory=dict)
     scene_order: tuple = ()
+    frozen_targets: dict = field(default_factory=dict)
 
     def get_owner(self, block):
         src, unit, _ = self.units[block-1]
@@ -1821,8 +1822,16 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         problems[d['path']].setdefault(d['line'], d['code'])
     del diagnostics
     from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL, _PHASE_SITES, _SHOP_MANAGE
+    from .compiler import SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, Op
+    from .compiler import (DENIED_SITES, K49_DENIED, K49_BOOK, K49_SOURCE, K49_DIGEST,
+                           K49_PARENT, K49_PARENT_SHA, TIER_OWNERS)
+    from .kojo_relink import SENDER, SENDER_SHA
+    from .batch import frozen_arms, tier_targets
+    frozen = frozen_arms(digests, events) if build is not None else {}
     pins = defaultdict(list)
     for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
+        if name in SHARP_SITES or name in DENIED_SITES:
+            continue  # Prove both released statements together from the bound unit below.
         token = (_TITLE_CALL if name == _TITLE_LOAD else 'CALL Real_Time_Save' if name == _SHOP_MANAGE else name.replace('.', ' ').upper()
                  if name in _PHASE_SITES else name.replace('-', '').upper())
         if name in _PHASE_SITES and name.startswith('begin.aftertrain'):
@@ -1901,6 +1910,13 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                 cause = 'unassigned author'
             if cause:
                 blocked.append((*loc, cause))
+            elif (src.path == SHARP_SOURCE and src.digest == SHARP_DIGEST and src.path not in inactive
+                  and build is not None and u.source_name == 'CHAT_ACTION' and u.header.line == 19
+                  and not u.author and not u.params and not u.method and scopes[loc] == ('public', PUBLIC_ACTOR)
+                  and public_actor_nos[loc] == PUBLIC_ACTOR
+                  and tuple(o for o in u.ops if o.kind == 'callsharp-offline') ==
+                  tuple(Op('callsharp-offline', None, span) for span, _ in SHARP_SITES.values())):
+                verified_sites.update(SHARP_SITES)
             units.append((src, u, cause))
         # Keep inert literal output of failed or unreachable units. Never insert
         # commands, expressions, labels, or a whole ERB file as a text record.
@@ -1918,6 +1934,48 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                     body.append((n, starts[n-1], starts[n], text))
         if body:
             retained[src.path] = body
+    frozen_targets, confirmed = {}, {}
+    if frozen:
+        for src, u, cause in units:
+            loc = src.path, u.header.line
+            if loc not in frozen or src.path in inactive:
+                continue
+            label, actor, author = frozen[loc]
+            if (cause == 'unresolved source/event' and u.source_name == label and not u.method and not u.author
+                    and owners.get(loc) == (actor, author) and loc in gaps and
+                    any(tag.startswith('D6:') and tier == 'Tier 2' for _, tag, tier in gaps[loc])):
+                confirmed[u.name] = loc
+    if build is not None:
+        identities = {(r['function_id'], r['source_path'], r['source_sha256'], int(r['first_line']), r['entry'])
+                      for r in ledger if r['coverage_kind'] == 'ORIGINAL_AUTHOR' and
+                      r['actor'] == '49' and r['author'] == K49_BOOK[1]}
+        book = (49, K49_BOOK[1], K49_BOOK)
+        k49 = ({('F074.001', K49_SOURCE, K49_DIGEST, 5, 'EVENT_49_1014'),
+                ('F007.022', K49_PARENT, K49_PARENT_SHA, 1952, 'M_KOJO_EVENT_K49_9')} <= identities
+               and all(scopes.get(loc) == book and loc[0] not in inactive and loc not in gaps
+                       for loc in ((K49_SOURCE, 5), (K49_PARENT, 1952))))
+        for src, u, cause in units:
+            if cause or src.path in inactive or u.method or u.author:
+                continue
+            if (k49 and src.path == K49_SOURCE and u.header.line == 5 and not u.params and
+                    tuple(o.at for o in u.ops if o.kind == 'capability-denied') == K49_DENIED):
+                verified_sites.update(n for n, (at, _) in DENIED_SITES.items() if at in K49_DENIED)
+            if ((src.path, src.digest) == (SENDER, SENDER_SHA)
+                    and scopes.get((src.path, u.header.line)) == ('public', PUBLIC_ACTOR)):
+                for op in u.ops:
+                    if TIER_OWNERS.get(op.at) != (u.source_name, u.header.line):
+                        continue
+                    expected = tier_targets(op, frozen)
+                    if expected is None or any(confirmed.get(k) != loc for k, loc in expected.items()):
+                        continue  # missing site evidence is a hard error at layout
+                    if op.kind in ('try-form-args', 'try-catch-form-args'):
+                        if op.routes is None or {n for n, s in op.routes if s == ('deny-tier2',)} != expected.keys():
+                            continue
+                    elif op.kind not in ('try-form', 'try-catch-form') or op.routes != ():
+                        continue
+                    frozen_targets[op.at] = tuple(sorted(expected.items()))
+                    if expected:
+                        verified_sites.add(f'denied.{op.at.line:04}')
     if 'shop.save' in verified_sites:
         # The host implements the qSave=0 path only. Reject a changed dependency,
         # inactive definition or ambiguous helper, even with an unchanged shop.
@@ -1990,7 +2048,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
             finally:
                 db.close()
     return FullInventory(
-        manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys,
+        manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys, frozen_targets=frozen_targets,
         gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
         ordered_winners=winners, verified_sites=frozenset(verified_sites),
         scene_order=tuple(build.engine_order or ()) if build is not None else (),

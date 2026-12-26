@@ -62,7 +62,7 @@ def syntax(key, arg, sym, at):
                 or 'TARGET_LIST' in sym.const_int):
             return None
         return Op('copy-array', CopyArray('TARGET', 'TARGET_LIST'), at)
-    if len(fields) != 4 or fields[1] != '-1' or fields[2] not in ('0', '""'):
+    if len(fields) != 4 or fields[1] != '-1':
         return None
     name = fields[0]
     if not name.isidentifier():
@@ -70,6 +70,16 @@ def syntax(key, arg, sym, at):
     is_str = fields[2] == '""'
     local = canonical_key(name)
     shared = sym.shared_decl(name)
+    if not is_str and fields[2] != '0':
+        # E checks the signed start before reading fill. Only another literal
+        # spelling of zero can take this path, never a computed fill or a REF.
+        from .binary_pack import _ERH_HEADERS, _GAME_STATE
+        from .w3_boot22_io_gfx import _list_decl
+        if (not fields[2].startswith(('0x', '0X')) or name not in _GAME_STATE
+                or _ERH_HEADERS.get('erh.' + name) != _ERH_HEADERS.get('erh.LIST_COLOR')
+                or not _list_decl(sym, name) or shared.save or shared.global_save
+                or expression(fields[2], sym) != 0):
+            return None
     if shared:
         from .binary_pack import _bulk_signature
         if (not _bulk_signature('bulk.shift1.' + name) or shared.kind != ('str' if is_str else 'int')
@@ -182,7 +192,7 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         if key not in hosted or key not in declarations or head.indices != (0,) or delta != -1 or is_text(start):
             return False
         bank, number, shape = hosted[key]
-        if len(shape) != 1 or not 1 <= shape[0] <= 1000 or fill != (Literal('') if bank.endswith('.s') else 0):
+        if len(shape) != 1 or not 1 <= shape[0] <= 2048 or fill != (Literal('') if bank.endswith('.s') else 0):
             return False
         # SHIFT faults even for strings at start == length; REMOVE allows that case, so check first.
         checked = _private_selector(Expr('&', (rewrite(start), 0xffffffff)), shape[0])

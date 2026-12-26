@@ -99,6 +99,31 @@ class Span(NamedTuple):
     stop: int
 
 
+# The two active release sites are terminal, not a grammar for plugin calls.
+# D1 CALL carries only a closed refusal; neither operand list enters the IR.
+K49_BOOK = ('049 Satori [さとり]', '天空录觉')
+_K49_ROOT = 'ERB/口上・メッセージ関連/個人口上/' + '/'.join(K49_BOOK) + '/M_KOJO_K49_イベント'
+K49_PARENT = _K49_ROOT + '.ERB'
+K49_PARENT_SHA = 'f67c9bc0839d8f8b7f079e2c00d7bcd1ee78e9fe7cb86d9a5485f802b60d4439'
+K49_SOURCE = _K49_ROOT + '_1014(偷胖次).erb'
+K49_DIGEST = 'c2ad78e3ef2e2be96edeecc4959596e61fbb4977c14aa7aea28d62183d7fd2c8'
+K49_DENIED = (Span(150, 7547, 7566), Span(177, 8713, 8732))
+# Only these original sender statements can carry a frozen-arm refusal.
+TIER_SEND = (Span(70, 3099, 3152), Span(194, 6974, 7053), Span(196, 7064, 7135),
+             Span(267, 9230, 9302), Span(361, 12081, 12148), Span(565, 17550, 17615),
+             Span(769, 23044, 23129), Span(1135, 33032, 33104), Span(1179, 34088, 34169),
+             Span(1317, 37971, 38052), Span(1322, 38297, 38379))
+TIER_OWNERS = {pin: (('KOJO_MESSAGE_PALAMCNG_CHECK', 1307) if pin.line in (1317, 1322)
+                     else ('KOJO_MESSAGE_SEND', 17)) for pin in TIER_SEND}
+DENIED_SITES = {f'denied.{pin.line:04}': (pin, 0xffffffe0 + i)
+                for i, pin in enumerate(K49_DENIED + TIER_SEND)}
+
+SHARP_SOURCE = 'ERB/DLC/AI对话补丁/对话调用.erb'
+SHARP_DIGEST = 'c2ae5eb54cd3335c27018d2197c378c90a6e50fea8a5277a8a135ca5f2e25206'
+SHARP_SITES = {'callsharp.offline.35': (Span(35, 848, 902), 0xfffffff8),
+               'callsharp.offline.36': (Span(36, 904, 953), 0xfffffff7)}
+
+
 class Issue(NamedTuple):
     code: str
     at: Span
@@ -2663,6 +2688,33 @@ def _list_bound_proven(condition, raw_index, count: int, size: int, symbols: Sym
     return 0 <= bound and bound + count <= size
 
 
+def _case_text_row(target, items, matrix, select_at, ops, private):
+    """Prove one constant row without admitting dynamic TextMatrix writes."""
+    axis, start = target.indices
+    if (type(axis) is not Index or type(axis.value) is not Slot or axis.value.indices != (0,)
+            or not any(type(d) is Private and d.name == axis.value.bank and d.size == 1 for d in private)
+            or type(start) is not int or not 0 <= start <= matrix.second - len(items)
+            or not all(QUOTED.fullmatch(item) for item in items)):
+        raise Unsupported('text-list')
+    # Only literal CASE tests and plain text copies may precede this list.
+    # No calls, labels, computed axes or mutations can change the selector.
+    row = None
+    for op in reversed(ops):
+        if op.kind == 'case' and len(op.value) == 1 and type(op.value[0]) is int:
+            if row is None:
+                row = op.value[0]
+        elif (op.kind in ('text-store', 'string-store') and type(op.value) is TextStore
+              and type(op.value.value) in (str, Literal) and type(op.value.dest) is SharedTextSlot
+              and all(type(i) is int or i == axis for i in op.value.dest.indices)):
+            continue
+        else:
+            if (op.kind == 'select' and op.at == select_at and op.value == axis.value
+                    and row is not None and 0 <= row < matrix.size):
+                return row
+            break
+    raise Unsupported('text-list')
+
+
 def _text_target(bank: str, indices: str, symbols: Symbols) -> Slot:
     if not symbols.headers_known or (not symbols.has_shared(bank) and bank.upper() in symbols.reserved):
         raise Unsupported('text-destination')
@@ -4687,7 +4739,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('qol-parameters')
         return Op('store', Store(Slot('RESULT', (0,)), Builtin(wire, values)), at)
 
-    def ordered_frame_set(bank, index, operator, source, at):
+    def ordered_frame_set(bank, index, operator, source, at, *, shared_guard=None):
         # The ordinary private/REF postinc path already has its own frame opcode.
         text = operator == "'="
         dest = _text_target(bank, '', symbols) if text else _write_slot(bank, symbols, update='=')
@@ -4695,7 +4747,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         axis = _write_slot(index[:-2].strip(), symbols) if post else expression(index, symbols)
         if is_text(axis) or (not post and not isinstance(axis, (RandomIndex, RandomRange))):
             raise Unsupported('unstable-index')
-        rhs = call_value(source, symbols) if text else expression(source, symbols, float_set=True)
+        rhs = call_value(source, symbols) if text else expression(source, symbols, float_set=shared_guard is None)
         scratch = []
         def take(kind):
             # Non-source names, relocated as DYNAMIC scalars, never spare script LOCAL cells.
@@ -4706,7 +4758,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             scratch.append(Private(key, 1, True, at))
             return Slot(key, (0,))
         try:
-            rows = ordered_store(dest, rhs, axis, at, take, private, post=post, operator=operator)
+            rows = ordered_store(dest, rhs, axis, at, take, private, post=post, operator=operator,
+                                 symbols=symbols, guard=shared_guard)
         except ValueError as exc:
             raise Unsupported('unstable-index') from exc
         private.extend(scratch)
@@ -4719,6 +4772,15 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if symbols.engine_ordered and not author:
             token = canonical_key(token)
         key = AUTHOR.get(token, '') if author else token.upper()
+        if token.upper() == 'CALLSHARP':
+            if (not boot22 or debug_statement or paired or method or params or source_name != 'CHAT_ACTION'
+                    or header.line != 19 or source_path != SHARP_SOURCE or at not in (p for p, _ in SHARP_SITES.values())
+                    or sha256(raw).hexdigest() != SHARP_DIGEST or raw[at.start:at.stop] != line.encode('utf-8')):
+                raise Invalid('callsharp-denied')
+            bind_parameter()
+            if not errors:
+                ops.append(Op('callsharp-offline', None, at))
+            return
         if author and symbols.native and key == 'INTEGER_LIST_STORE':
             bind_parameter()
             fields = arguments(',' + arg)
@@ -4860,7 +4922,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 # extension; retain ordinary declarations for the existing REF proof.
                 head, *extents = arguments(',' + left)
                 try:
-                    shape = private_shape(key, extents, symbols)
+                    shape = private_shape(key, extents, symbols, system=bool(not author and not const and
+                                          source_path and source_path.startswith('ERB/') and
+                                          '口上・メッセージ関連' not in source_path.split('/')))
                 except ValueError:
                     pass  # The ordinary parser still checks the original spelling below.
                 else:
@@ -5348,6 +5412,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             bank, axis, operator, source = live_set.groups()
             dst = canonical_key(bank)
             counter = canonical_key(axis.partition(':')[0].removesuffix('++').strip()) if axis.endswith('++') else 'RAND'
+            if (boot22 and single and not (method or paired or debug_statement) and operator == '='
+                    and axis.endswith('++') and ':' not in axis and ops and ops[-1].kind == 'if' and ops[-1].at == single
+                    and not {dst, counter}.intersection(symbols.macro_names)
+                    and symbols.has_shared(dst) and symbols.has_shared(counter)):
+                # Keep all four steps inside this SIF, including the checked final write.
+                ordered_frame_set(bank, axis, operator, source, at, shared_guard=ops[-1].value)
+                return
             if (not {dst, counter}.intersection(symbols.macro_names)
                     and (operator == '=' and (dst == 'LOCAL' or type(symbols.private.get(dst)) is int
                                               and dst not in symbols.private_text)
@@ -5456,6 +5527,19 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     # and a fixed, in-bounds destination (no live indices).
                     if (symbols.engine_ordered and operator == "'=" and ',' in text
                             and len(items := arguments(',' + text)) > 1):
+                        if (boot22 and not (errors or method or single or debug_statement or paired)
+                                and source_path == w3_boot22_io_gfx.ROSTER_FUNC and name == 'print_preset_column'
+                                and top and top.kind == 'select' and top.has_case and not top.fallback
+                                and type(target) is SharedTextSlot and len(target.indices) == 2
+                                and physical_lines[at.line - 1].strip() == '{'
+                                and (matrix := next((d for d in private if type(d) is w3_boot22_decl_frame.TextMatrix
+                                                     and d.name == target.bank), None))):
+                            row = _case_text_row(target, items, matrix, top.at, ops, private)
+                            # SpSetArrayArgument: write only the supplied columns, including empty strings.
+                            for col, item in enumerate(items, target.indices[1]):
+                                cell = SharedTextSlot(target.bank, (row, col))
+                                ops.append(Op('string-store', TextStore(cell, Literal(item[1:-1])), at))
+                            return
                         decl = symbols.shared_decl(target.bank)
                         if (decl and not decl.chara and decl.kind == 'str' and decl.second is not None
                                 and decl.third is None and len(target.indices) == 2 and all(type(i) is int for i in target.indices)):
@@ -6272,9 +6356,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     r'BEGIN[ \t]+' + arg, original)):
                 raise Unsupported('begin-scene')
             aftertrain = symbols.game and arg == 'AFTERTRAIN' and name in AFTERTRAIN_CALLERS and not params
-            if symbols.engine_ordered and (author or name not in SYSTEM_BEGIN_CALLERS and not aftertrain):
+            if (symbols.engine_ordered and symbols.game and not author and not params and arg == 'AFTERTRAIN'
+                    and name == 'event_49_1014' and header.line == 5 and at in K49_DENIED
+                    and source_path == K49_SOURCE and sha256(raw).hexdigest() == K49_DIGEST):
+                op = Op('capability-denied', None, at)
+            elif symbols.engine_ordered and (author or name not in SYSTEM_BEGIN_CALLERS and not aftertrain):
                 raise Unsupported('begin-owner')
-            op = Op('begin', arg, at)
+            else:
+                op = Op('begin', arg, at)
         elif symbols.native and key == 'QUIT' and not arg:
             op = Op('quit', None, at)
         elif symbols.native and symbols.engine_ordered and key in TIMED_INPUTS:
@@ -7311,6 +7400,18 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             assign = ASSIGN.fullmatch(statement_text)
             if not assign and symbols.native and symbols.engine_ordered:
                 assign = _ORDERED_ASSIGN.fullmatch(statement_text)
+            if (not assign and boot22 and not (method or debug_statement or paired) and ':"' in statement_text
+                    and (named := re.fullmatch(r'STAIN:(\w+):"(\w+)"[ \t]*=[ \t]*([0-9]+)', statement_text))):
+                # VariableStrArgTerm restructures a literal on axis 1 only. Use the
+                # exact CSV/ALS winner, never re-lex the string as a variable name.
+                actor = canonical_key(named[1])
+                column = symbols.names.get(('STAIN', named[2]))
+                if (column and 'STAIN' in symbols.seen_tables and not _index_shadowed('STAIN', symbols)
+                        and 0 <= column.number < symbols.sum_sizes.get('STAIN', 0)
+                        and (actor == 'MASTER' and not _index_shadowed(actor, symbols)
+                             or named[1] in tcvar_owners and symbols.private.get(actor) == 1
+                             and actor not in symbols.macro_names)):
+                    assign = ASSIGN.fullmatch(f'STAIN:{named[1]}:{column.number}={named[3]}')
             if not assign and symbols.native:
                 assign = _MASK_UPDATE.fullmatch(statement_text)
                 if not assign and symbols.game and symbols.engine_ordered and not author and '^=' in statement_text:

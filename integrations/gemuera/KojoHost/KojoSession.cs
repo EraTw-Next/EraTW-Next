@@ -81,7 +81,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                     system.Add(grant.Id, name);
                 }
                 if (grant.Mode == 5 && PackageSession.IsDispatch(name)) dispatch.Add(grant.Id);
-                if (name.StartsWith("frame.", StringComparison.Ordinal) &&
+                if ((name.StartsWith("frame.", StringComparison.Ordinal) || name.StartsWith("wide.", StringComparison.Ordinal)) &&
                     !services.TryAdd(grant.Id, (new FrameEndpoint(this, grant, name), false)))
                     throw new CoreException("CAPABILITY_DENIED");
             }
@@ -113,7 +113,14 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             long id = args[0].Scalar;
             int size = (int)args[1].Scalar;
             if (id <= 2 && (grant.Mode != 3 || id != kind)) return denied;
+            if ((size > 1000) != (grant.Limit == 2048)) return denied;
+            if (size > 1000 && (size > 2048 || id <= 2 || session.parents != 0 || session.nativeParent != null ||
+                session.execution.HasDispatch || session.activeRoute is not { } root || session.routes.Package is not { } mounted ||
+                !mounted.SystemGraph(session.program, root) || !mounted.WideEntry(session.execution.FrameOwner(capability).Entry)))
+                return denied;
             long index = args[2].Scalar;
+            int bits = size > 1000 ? 12 : 10; // inclusive upper endpoint can be 2048
+            long mask = (1L << bits) - 1;
             if (action == "offset")
             {
                 if (args is not [_, _, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }] || index <= 0 || size % index != 0)
@@ -123,14 +130,14 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 return new(0, Value.I64(row * index + col), "OK");
             }
             // Endpoints include size; the head itself must denote a real cell.
-            // Carry the two 10-bit endpoints and exact flag in a value, never
+            // Carry both endpoints and exact flag in a value, never
             // in mutable session scratch: evaluating the needle can re-enter.
             if (action == "range")
             {
                 if (args is not [_, _, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }] ||
                     index < 0 || index > size || args[3].Scalar < 0 || args[3].Scalar > size ||
                     args[5].Scalar < 0 || args[5].Scalar >= size) return denied;
-                return new(0, Value.I64(index | (args[3].Scalar << 10) | (args[4].Scalar == 0 ? 0L : 1L << 20)), "OK");
+                return new(0, Value.I64(index | (args[3].Scalar << bits) | (args[4].Scalar == 0 ? 0L : 1L << (2 * bits))), "OK");
             }
             bool search = action is "match" or "find" or "last";
             if (action is "bind" or "lend")
@@ -140,7 +147,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             else if (search)
             {
                 if (args.Length != 4 || args[2].Kind != 1 || args[3].Kind != kind ||
-                    index < 0 || index >= (1L << 21) || (index & 1023) > size || ((index >> 10) & 1023) > size)
+                    index < 0 || index >= (1L << (2 * bits + 1)) || (index & mask) > size || ((index >> bits) & mask) > size)
                     return denied;
             }
             else if (action == "remove")
@@ -227,7 +234,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             if (!banks.TryGetValue(id, out var cells)) banks.Add(id, cells = new Value[size]);
             if (action == "lend" && cells.Length == size) return new(0, default, "OK");
             if (cells.Length != size) return denied;
-            if (search) return Search(cells, index, args[3]);
+            if (search) return Search(cells, index, args[3], bits, mask);
             switch (action)
             {
                 case "get":
@@ -276,10 +283,10 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             return new(0, default, "OK");
         }
 
-        private ServiceResult Search(Value[] cells, long range, Value needle)
+        private ServiceResult Search(Value[] cells, long range, Value needle, int bits, long mask)
         {
-            int start = (int)(range & 1023), end = (int)((range >> 10) & 1023);
-            bool count = action == "match", reverse = action == "last", exact = (range >> 20) != 0;
+            int start = (int)(range & mask), end = (int)((range >> bits) & mask);
+            bool count = action == "match", reverse = action == "last", exact = (range >> (2 * bits)) != 0;
             int hits = 0;
             try
             {
@@ -626,6 +633,39 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 graphReady = true;
             }
             var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
+            if (step.State == 1 && Waiting is { WaitId: >= RefusalSite.First and <= RefusalSite.Last })
+            {
+                // No prompt, UI response, phase transfer or continuation. The
+                // decoder has already authenticated the refusal and grant.
+                step = new(3, step.Cursor, default, default, "CAPABILITY_DENIED");
+                execution = new(program, this, this, epoch);
+                waitingCursor = default;
+                activeRoute = null;
+            }
+            else if (step.State == 1 && Waiting is { WaitId: SharpSite.FirstWait or SharpSite.SecondWait } sharp)
+            {
+                // Resolve only the sealed refusal. Never publish a prompt, resume its
+                // structural successor, or enter the title/save CALL mediator.
+                try
+                {
+                    if (!graphReady || parents != 0 || execution.HasDispatch || routes.Package is not { } mounted ||
+                        activeRoute is not { } root || root.Domain != mounted.Title.Domain || root.Author != 0 ||
+                        root.ActorNo != uint.MaxValue || root.EventClass != mounted.Title.EventClass ||
+                        !mounted.SystemWaitAt(step.Cursor)) throw new CoreException("CAPABILITY_DENIED");
+                    string wire = sharp.WaitId == SharpSite.FirstWait ? SharpSite.First : SharpSite.Second;
+                    foreach (var grant in mounted.Grants)
+                        if (grant.Mode == 5 && mounted.Name(grant) == wire)
+                            RunNativeSite(SharpSite.Pin(wire, grant.Id));
+                    throw new CoreException("CAPABILITY_DENIED");
+                }
+                catch (CoreException fault) { step = new(3, step.Cursor, default, default, fault.Code); }
+                finally
+                {
+                    execution = new(program, this, this, epoch);
+                    waitingCursor = default;
+                    activeRoute = null;
+                }
+            }
             if (step.State != 0) routes.Gate?.Boundary(step.State, Waiting?.WaitId ?? 0);
             if (step.State == 1) waitingCursor = step.Cursor;
             if ((step.State == 2 || step.State == 3 && Depth == 0) && routes.Package is { } finished)
@@ -830,7 +870,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         Step step = staged.Restore(saved.Core, session, next);
         if (step.State != 1) throw new CoreException(step.Code);
         if (stagedPackage != null && (staged.Waiting?.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.ManageWait or
-            RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait ||
+            RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait or SharpSite.FirstWait or SharpSite.SecondWait or
+            >= RefusalSite.First and <= RefusalSite.Last ||
             staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage.TitleWaitAt(step.Cursor, true) ||
             staged.Waiting is { Kind: 3 } button && stagedPackage.ButtonInputAt(step.Cursor, button.DefaultValue.Scalar)))
             throw new CoreException("CHECKPOINT_MIXED_STACK");

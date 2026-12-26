@@ -44,13 +44,60 @@ internal sealed partial class ErbLoader
         public ServiceResult Invoke(uint c, ReadOnlySpan<Value> a, ulong call) => a.IsEmpty ?
             new(0, Value.I64(GlobalStatic.Console.AnimeTimer), "OK") : new(1, default, "CAPABILITY_DENIED");
     }
+    // Only the installed ERH cells, not a system VariableCode or a same-shaped replacement.
+    private static bool ListStorage(string name, out VariableToken token)
+    {
+        if (!BinaryGlobals.TryGetValue(name, out token) || token is not UserDefinedVariableToken {
+                IsStatic: true, IsPrivate: false, IsLocal: false, IsReference: false, IsConst: false,
+                IsCalc: false, IsForbid: false, IsCharacterData: false, IsGlobal: false } || token.Name != name ||
+            !ReferenceEquals(token, GlobalStatic.IdentifierDictionary.GetVariableToken(name, null, false))) return false;
+        return name switch {
+            "CHRLIST" => !token.IsSavedata && token.IsInteger && token.VariableType == typeof(long) &&
+                token.Dimension == 1 && token.GetLength(0) == 310,
+            "COLUMN_NAME" => !token.IsSavedata && token.IsString && token.VariableType == typeof(string) &&
+                token.Dimension == 2 && token.GetLength(0) == 10 && token.GetLength(1) == 12,
+            "LIST_BY_DT_XML" => token.IsSavedata && token.IsString && token.VariableType == typeof(string) &&
+                token.Dimension == 1 && token.GetLength(0) == 1,
+            _ => false
+        };
+    }
+
+    private static bool ListXmlPath(string path, bool attribute)
+    {
+        // CNT+1 comes from XML_GET's node count. A short or empty result is still a valid read.
+        const string index = @"\[(?<i>[1-9][0-9]{0,9})\]";
+        const string group = "XML_COLUMN_GROUP" + index + "/";
+        const string column = "XML_COLUMN_NAME" + index + "/";
+        const string read = @"XML_PER_PAGE/text\(\)|XML_LIST_COLOR" + index + @"/text\(\)|" +
+            "XML_FILTER_(?:TARGET|OPR|NUMBER)" + index + "|" + group + @"(?:text\(\)|@CG_NAME_FIX|" + column + @"text\(\))";
+        const string attr = group + column + "@(?:VAR|TYPE|LEN|FIX)";
+        var match = Regex.Match(path, @"\A/ROOT/(?:" + (attribute ? attr : read) + @")\z");
+        if (!match.Success) return false;
+        foreach (Capture i in match.Groups["i"].Captures)
+            if (!int.TryParse(i.Value, out _)) return false;
+        return true;
+    }
+
+    private static bool ListNumber(string text) => long.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+        System.Globalization.CultureInfo.InvariantCulture, out long n) && n.ToString(System.Globalization.CultureInfo.InvariantCulture) == text;
+
+    private static bool ListXmlNode(string xml)
+    {
+        // Only the three active /ROOT writers. Names are text, never another subtree.
+        var match = Regex.Match(xml, @"\A(?:<(?<tag>XML_PER_PAGE|XML_LIST_COLOR)>(?<n>-?[0-9]{1,19})</\k<tag>>|" +
+            @"<XML_COLUMN_GROUP CG_NAME_FIX='(?<n>-?[0-9]{1,19})'>[^<]*</XML_COLUMN_GROUP>)\z");
+        return match.Success && ListNumber(match.Groups["n"].Value);
+    }
+
     // The pinned helper at TEMP_CHARA_LIST_BY_DT_FUNC:305 only reads these
     // seven character arrays. Keep its lookup *inside* E's DT_CELL_SET try.
     private sealed class ListValue(VariableTerm actor, string name, FunctionMethodTerm element) : IOperandTerm(EraType.Integer)
     {
         public override long GetIntValue(ExpressionMediator exm)
         {
-            long index = actor.GetIntValue(exm), field = element.GetIntValue(exm);
+            // Evaluate the actuals before the helper's SELECTCASE, even for a bad name.
+            long index = actor.GetIntValue(exm);
+            long field = element.GetIntValue(exm);
             if (name is not ("ABL" or "TALENT" or "CFLAG" or "BASE" or "MAXBASE" or "MARK" or "TCVAR"))
                 throw new CodeEE("ARG_VARNAME未定义为变量名 ARG_VARNAME=" + name);
             var bank = GlobalStatic.VariableData.GetSystemVariableToken(name);
@@ -67,17 +114,14 @@ internal sealed partial class ErbLoader
         if (!Host.NextBridge.IsOwnerThread) return denied;
         var med = GlobalStatic.EMediator;
         var methods = FunctionMethodCreator.GetMethodList(Program.Compatibility);
-        var ids = GlobalStatic.IdentifierDictionary;
         string operation;
         IOperandTerm[] terms;
         if (wire == ListWire + "cell") {
             if (args is not [{Kind: 2, Text: "DATATABLE_FOR_CHARALIST"}, {Kind: 1}, {Kind: 1}, {Kind: 1}, {Kind: 1},
                              {Kind: 2, Text: not null}, {Kind: 2, Text: not null}] || !Config.DisableBeforeErrorThrow ||
-                !BinaryGlobals.TryGetValue("COLUMN_NAME", out var col) || col != ids.GetVariableToken("COLUMN_NAME", null, false) ||
-                !col.IsString || col.Dimension != 2 || col.GetLength(0) != 10 || col.GetLength(1) != 12 ||
-                !BinaryGlobals.TryGetValue("CHRLIST", out var actors) || actors != ids.GetVariableToken("CHRLIST", null, false) ||
-                !BinaryCell(actors, "CHRLIST", false, 1) || actors.GetLength(0) != 310 ||
+                !ListStorage("COLUMN_NAME", out var col) || !ListStorage("CHRLIST", out var actors) ||
                 !methods.TryGetValue("TOINT", out var convert) || convert.ReturnType != EraType.Integer) return denied;
+            // No eager axis checks: E reads the column after the table lookup, outside its value catch.
             var column = new VariableTerm(col, [new SingleTerm(args[2].Scalar), new SingleTerm(args[3].Scalar)]);
             var actor = new VariableTerm(actors, [new SingleTerm(args[4].Scalar)]);
             var element = new FunctionMethodTerm(convert, [new SingleTerm(args[6].Text)]);
@@ -85,34 +129,40 @@ internal sealed partial class ErbLoader
             terms = [new SingleTerm(args[0].Text), new SingleTerm(args[1].Scalar), column,
                      new ListValue(actor, args[5].Text, element), new SingleTerm(1L)];
         } else {
-            if (!BinaryGlobals.TryGetValue("LIST_BY_DT_XML", out var token) ||
-                token != ids.GetVariableToken("LIST_BY_DT_XML", null, false) ||
-                !BinaryCell(token, "LIST_BY_DT_XML", true, 1) || !token.IsSavedata || token.GetLength(0) != 1) return denied;
-            var doc = new VariableTerm(token, [new SingleTerm(0L)]);
-            if (args.IsEmpty || (doc.GetStrValue(med) ?? "").Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase)) return denied;
+            // E uses LoadXml on the in-memory string. Reject DTDs before either document can be parsed.
+            static bool DeclaresEntities(string xml) => xml.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
+                xml.Contains("<!ENTITY", StringComparison.OrdinalIgnoreCase);
+            if (args.IsEmpty || !ListStorage("LIST_BY_DT_XML", out var token)) return denied;
             foreach (var a in args)
-                if (a.Kind != 2 || a.Text == null || a.Text.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase)) return denied;
+                if (a.Kind != 2 || a.Text == null || DeclaresEntities(a.Text)) return denied;
             string path = args[0].Text;
             var xpath = new SingleTerm(path);
             var zero = new SingleTerm(0L);
             var one = new SingleTerm(1L);
+            var doc = new VariableTerm(token, [zero]);
+            if (DeclaresEntities(doc.GetStrValue(med))) return denied;
             const string group = "/ROOT/XML_COLUMN_GROUP[last()]";
             switch (wire) {
-                case ListWire + "get" or ListWire + "getattr" when args.Length == 1 && path.StartsWith("/ROOT/", StringComparison.Ordinal):
+                case ListWire + "get" or ListWire + "getattr" when args.Length == 1 && ListXmlPath(path, wire == ListWire + "getattr"):
                     operation = "XML_GET";
-                    // Integer flag one selects E's own RESULTS prefix, including its empty-set behavior.
-                    terms = wire == ListWire + "get" ? [doc, xpath, one] : [doc, xpath, one, one];
+                    // Use the source's actual destination. E writes only the matching prefix (none on an empty set).
+                    var results = GlobalStatic.VariableData.GetSystemVariableToken("RESULTS");
+                    if (!BinaryCell(results, "RESULTS", true, 1) ||
+                        !ReferenceEquals(results, GlobalStatic.IdentifierDictionary.GetVariableToken("RESULTS", null, false))) return denied;
+                    var dest = new VariableTerm(results, [zero]);
+                    terms = wire == ListWire + "get" ? [doc, xpath, dest] : [doc, xpath, dest, one];
                     break;
-                case ListWire + "add" when args.Length == 2 && path == "/ROOT":
+                case ListWire + "add" when args.Length == 2 && path == "/ROOT" && ListXmlNode(args[1].Text):
                     operation = "XML_ADDNODE";
                     terms = [doc, xpath, new SingleTerm(args[1].Text)];
                     break;
-                case ListWire + "column" when args.Length == 2 && path == group:
+                case ListWire + "column" when args.Length == 2 && path == group &&
+                        Regex.IsMatch(args[1].Text, @"\A<XML_COLUMN_NAME>[^<]*</XML_COLUMN_NAME>\z"):
                     operation = "XML_ADDNODE";
                     terms = [doc, xpath, new SingleTerm(args[1].Text), zero, one];
                     break;
                 case ListWire + "attr" when args.Length == 3 && path == group + "/XML_COLUMN_NAME[last()]" &&
-                                               args[1].Text is "VAR" or "LEN" or "TYPE" or "FIX":
+                        (args[1].Text == "VAR" || args[1].Text is ("LEN" or "TYPE" or "FIX") && ListNumber(args[2].Text)):
                     operation = "XML_ADDATTRIBUTE";
                     terms = [doc, xpath, new SingleTerm(args[1].Text), new SingleTerm(args[2].Text), zero, one];
                     break;

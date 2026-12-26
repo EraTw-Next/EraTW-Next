@@ -703,7 +703,7 @@ namespace MinorShift.Emuera.GameProc
                     if (name.StartsWith("system.", StringComparison.Ordinal)) continue; // Scheduler only.
                     if (name.StartsWith("host.ifrand.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryIfRand(int.Parse(name[12..], System.Globalization.CultureInfo.InvariantCulture))));
-                    else if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
+                    else if (name.StartsWith("frame.", StringComparison.Ordinal) || name.StartsWith("wide.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
                     else if (Boot22Endpoint(name) is { } boot22)
                         reads.Add(new(grant, boot22));
                     else if (W3BatchEndpoint(name, BinaryQol.BatchConnection) is { } batch)
@@ -796,6 +796,12 @@ namespace MinorShift.Emuera.GameProc
                 if (endpoint == "system.add-void-character")
                     required.UnionWith(["erh.CA_WORLD_TOKEN", "erh.CA_COUNT", "erh.CA_RECORD", "erh.CA_ENTITY_WORLD", "erh.CA_ENTITY_TOKEN"]);
                 if (binding.Mode == 1 && endpoint == "W52_ERD_TALENT") required.Add("erh.M_TALENT");
+                // The pinned list endpoints access these tokens internally, not via ordinary GETs.
+                if (binding.Mode == 4 && endpoint == ListWire + "cell")
+                    required.UnionWith(["erh.CHRLIST", "erh.COLUMN_NAME"]);
+                if (binding.Mode == 4 && endpoint is ListWire + "get" or ListWire + "getattr" or
+                    ListWire + "add" or ListWire + "column" or ListWire + "attr")
+                    required.Add("LIST_BY_DT_XML");
                 if (binding.Mode == 5 && endpoint is Host.TitleLoadSite.Manage or Host.TitleLoadSite.Name)
                     required.Add("erh.NEW_SAVE_MARK");
                 if (!endpoint.StartsWith("bulk.", StringComparison.Ordinal)) continue;

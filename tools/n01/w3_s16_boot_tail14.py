@@ -11,7 +11,7 @@ from .terms import (BareActuals, Builtin, Call, Choice, Expr, Index, SharedTextS
                     Store, TextStore, RandomIndex, RandomRange, _index_shadowed, is_text, query_signature)
 
 
-def private_shape(directive, extents, symbols):
+def private_shape(directive, extents, symbols, *, system=False):
     """extents are already split by arguments(); fold only authentic native declarations."""
     if (directive not in ('#DIM', '#DIMS') or len(extents) not in (1, 2) or
             directive == '#DIMS' and len(extents) != 1 or not symbols.engine_ordered or
@@ -35,29 +35,48 @@ def private_shape(directive, extents, symbols):
             else:
                 raise ValueError('unresolved private extent')
         shape.append(n)
-    if min(shape) <= 0 or prod(shape) > 1000:
+    if min(shape) <= 0 or prod(shape) > (2048 if system else 1000):
         raise ValueError('private frame extent')
     return tuple(shape)
 
-def ordered_store(dest, rhs, axis, at, take, private, *, post=False, operator='='):
+def ordered_store(dest, rhs, axis, at, take, private, *, post=False, operator='=', symbols=None, guard=None):
     """After ordinary LHS permission/type checking, inside the source guard. take(bank) is a fresh local."""
     ds = {canonical_key(d.name): d for d in private}
     d = ds.get(canonical_key(dest.bank))
     text = is_text(dest)
     if (operator != ("'=" if text else '=') or text != is_text(rhs) or not isinstance(dest, Slot)
-            or dest.indices not in ((), (0,)) or dest.bank in ('CALLNAME', 'NICKNAME', 'MASTERNAME')
-            or (type(d) is not (PrivateText if text else Private) or d.const)
-            and dest.bank not in (('RESULTS', 'LOCALS') if text else ('LOCAL',))):
+            or dest.indices not in ((), (0,)) or dest.bank in ('CALLNAME', 'NICKNAME', 'MASTERNAME')):
         raise ValueError('unproved single assignment')
+    if guard is not None:
+        # Only a guarded append to a registered ERH vector with its own scalar.
+        # The packer still authenticates both header digests and write grants.
+        from .binary_pack import _ERH, _WRITABLE
+        from .terms import stable_index
+        if (not post or text or type(axis) is not Slot or axis.indices != (0,) or not stable_index(rhs)
+                or dest.bank == axis.bank or symbols is None or symbols.author_source):
+            raise ValueError('unproved shared append')
+        vector, counter = symbols.shared_decl(dest.bank), symbols.shared_decl(axis.bank)
+        for field in (vector, counter):
+            if (not field or field.source < 0 or field.kind != 'int' or field.chara or field.second or field.third
+                    or field.const_values is not None or field.name in _WRITABLE or 'erh.' + field.name not in _WRITABLE
+                    or replace(field, source=-1) != _ERH.get('erh.' + field.name)):
+                raise ValueError('unproved shared cell')
+        if (vector.source != counter.source or vector.size <= 1 or counter.size != 1
+                or guard != Expr('<', (axis, vector.size))):
+            raise ValueError('unproved shared guard')
+    elif ((type(d) is not (PrivateText if text else Private) or d.const)
+          and dest.bank not in (('RESULTS', 'LOCALS') if text else ('LOCAL',))):
+        raise ValueError('unproved single assignment')
+    elif post:
+        c = ds.get(canonical_key(axis.bank)) if type(axis) is Slot else None
+        if not (type(axis) is Slot and (type(c) is Private and not c.const and c.size == 1 and axis.indices == (0,)
+                or axis.bank == 'LOCAL' and len(axis.indices) == 1 and type(axis.indices[0]) is int and axis.indices[0] >= 0)):
+            raise ValueError('unproved postfix counter')
     make, kind = (TextStore, 'string-store') if text else (Store, 'store')
     value = take('LOCALS' if text else 'LOCAL')
     index = take('LOCAL')
     ops = [Op(kind, make(value, rhs), at), Op('store', Store(index, axis), at)]
     if post:
-        c = ds.get(canonical_key(axis.bank)) if type(axis) is Slot else None
-        if not (type(axis) is Slot and (type(c) is Private and not c.const and c.size == 1 and axis.indices == (0,)
-                or axis.bank == 'LOCAL' and len(axis.indices) == 1 and type(axis.indices[0]) is int and axis.indices[0] >= 0)):
-            raise ValueError('unproved postfix counter')
         # E: SafeSubtract(PlusValue(1), 1), including saturation at Int64.MaxValue.
         limit = (1 << 63) - 1
         ops.append(Op('store', Store(axis, Choice(Expr('==', (index, limit)), limit, Expr('+', (index, 1)))), at))

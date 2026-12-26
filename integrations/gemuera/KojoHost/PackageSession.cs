@@ -96,6 +96,63 @@ internal static class RestoreSite
     }
 }
 
+// D1 CALL to a closed refusal only. No plugin name or operands cross the wire.
+internal static class RefusalSite
+{
+    // Indexed in the same order as the compiler's reserved wait IDs. No
+    // operand, fallback, or execution endpoint belongs to these CALL pins.
+    internal const uint First = 0xffffffe0, Last = 0xffffffec;
+    private static readonly (string Name, uint Line, ulong Start, ulong Stop)[] Pins =
+    [
+        ("denied.0150", 150, 7547, 7566), ("denied.0177", 177, 8713, 8732),
+        ("denied.0070", 70, 3099, 3152), ("denied.0194", 194, 6974, 7053),
+        ("denied.0196", 196, 7064, 7135), ("denied.0267", 267, 9230, 9302),
+        ("denied.0361", 361, 12081, 12148), ("denied.0565", 565, 17550, 17615),
+        ("denied.0769", 769, 23044, 23129), ("denied.1135", 1135, 33032, 33104),
+        ("denied.1179", 1179, 34088, 34169),
+        ("denied.1317", 1317, 37971, 38052), ("denied.1322", 1322, 38297, 38379)
+    ];
+    internal static string Wire(uint wait) => Pins[wait - First].Name;
+    internal static bool Known(string name) => Pins.Any(p => p.Name == name);
+    internal static LegacySite Pin(string name, uint id)
+    {
+        var p = Pins.Single(x => x.Name == name);
+        bool personal = p.Line is 150 or 177;
+        string owner = personal ? "EVENT_49_1014" :
+            p.Line is 1317 or 1322 ? "KOJO_MESSAGE_PALAMCNG_CHECK" : "KOJO_MESSAGE_SEND";
+        return new(new("system", uint.MaxValue, "", "compat", name, $"{owner}:{p.Line}"), id, 0, 1,
+            personal ? "ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/M_KOJO_K49_イベント_1014(偷胖次).erb"
+                     : "ERB/口上・メッセージ関連/KOJO_MESSAGE.ERB",
+            personal ? "c2ad78e3ef2e2be96edeecc4959596e61fbb4977c14aa7aea28d62183d7fd2c8"
+                     : "a6c1adb407d491797540f31e75492b0e9ef141d61715c1e6087ffde3a18d59c5",
+            p.Line, p.Start, p.Stop);
+    }
+    internal static IEnumerable<LegacySite> Permits()
+    {
+        foreach (var p in Pins)
+            for (uint id = 1; id <= 20 + Pins.Length; ++id) yield return Pin(p.Name, id);
+    }
+}
+
+internal static class SharpSite
+{
+    internal const string First = "callsharp.offline.35", Second = "callsharp.offline.36";
+    internal const uint FirstWait = 0xfffffff8, SecondWait = 0xfffffff7;
+    internal static LegacySite Pin(string name, uint id)
+    {
+        LegacySite Site(string variant, uint line, ulong start, ulong stop) =>
+            new(new("system", uint.MaxValue, "", "compat", name, variant), id, 0, 1,
+                "ERB/DLC/AI对话补丁/对话调用.erb", "c2ae5eb54cd3335c27018d2197c378c90a6e50fea8a5277a8a135ca5f2e25206",
+                line, start, stop);
+        return name switch
+        {
+            First when id is >= 1 and <= 19 => Site("CHAT_ACTION:35", 35, 848, 902),
+            Second when id is >= 2 and <= 20 => Site("CHAT_ACTION:36", 36, 904, 953),
+            _ => throw new PackageException("PACK_CAPABILITY")
+        };
+    }
+}
+
 // Kept with the decoder so even a permissive host callback cannot widen the
 // two D1 exceptions. Binding numbers are dense among selected legacy grants.
 internal static class TimedSites
@@ -227,7 +284,7 @@ public sealed class PackageSession : IDisposable
                     Check(code == bindings.Count + 1 && b.Mode is >= 1 and <= 7 && b.Scope is >= 1 and <= 5 &&
                         b.Permission <= 7 && b.Limit >= 0 && signatures.ContainsKey(b.SignatureId));
                     string name = Symbol(b.NameId, 6);
-                    if (name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)
+                    if (RefusalSite.Known(name) || name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or SharpSite.First or SharpSite.Second)
                         Check(b.Mode == 5 && signatures[b.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
                     Check((b.Mode != 3 || (reader.Caps & 16) != 0) &&
                         reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) == true, "PACK_CAPABILITY");
@@ -240,6 +297,9 @@ public sealed class PackageSession : IDisposable
                 r.End();
             }
         }
+        var sharp = bindings.Where(b => Name(b) is SharpSite.First or SharpSite.Second).ToArray();
+        Check(sharp.Length == 0 || sharp.Length == 2 && Name(sharp[0]) == SharpSite.First &&
+            Name(sharp[1]) == SharpSite.Second && sharp[1].Id == sharp[0].Id + 1, "PACK_CAPABILITY");
         Check(domain != 0 && scene != 0 && title != 0, "PACK_ROUTE");
         Title = new(domain, uint.MaxValue, 0, scene, title, 0);
     }
@@ -284,6 +344,100 @@ public sealed class PackageSession : IDisposable
     // edge cannot acquire the authority of its other (system) callers.
     private readonly HashSet<NodeRef> systemWaits = new();
     private readonly HashSet<uint> systemEffects = new();
+    private readonly HashSet<NodeRef> wideEntries = new();
+    private readonly HashSet<NodeRef> nonSceneRoots = new();
+    internal bool WideEntry(NodeRef entry) => wideEntries.Contains(entry);
+
+    // Unlike core frame.* (always <=1000), wide.* is an atomic host service.
+    // Its only storage is the declaration of the active physical entry.
+    private void CheckWide(Dictionary<NodeRef, Node> nodes, HashSet<NodeRef> unsafeNodes)
+    {
+        var sites = nodes.Where(p => p.Value is Effect { Capability: > 0 } e &&
+            Name(bindings[(int)e.Capability - 1]).StartsWith("wide.", StringComparison.Ordinal))
+            .Select(p => p.Key).ToHashSet();
+        if (sites.Count == 0) return;
+        // A foreign source anywhere in a calling entry taints that entire
+        // entry, not only the suffix reachable from that statement. A pure
+        // expression call cannot reach an Effect (checked by CoreProgram).
+        var parents = new Dictionary<NodeRef, List<NodeRef>>();
+        var foreign = new HashSet<NodeRef>(nonSceneRoots);
+        var seenOwners = new HashSet<string>();
+        foreach (var (entry, start) in nodes)
+        {
+            if (start.Entry == null) continue;
+            var src = ExecutedSource(start.Sources[0]);
+            bool graph = src.Path == "ERB/魔改内容/qol/qol_graph_init.ERB" &&
+                src.Digest == "d4596a29a017f9b68ab4cefa6ee6a4e53782683cadeae351070c52f239130426";
+            bool menu = src.Path == "ERB/fromEN/QOL/QoL_ALCOHOLMENU.ERB" &&
+                src.Digest == "c6dd81fbf84ce48ccef9c783b7b36cfc297d8c85d080f70dbe0ab779af5cc327";
+            var pin = graph ? (172u, 7804UL, 7864UL) : (12u, 399UL, 441UL);
+            int pins = graph || menu ? start.Sources.Skip(1).Count(r => ExecutedSource(r) ==
+                (src.Path, src.Digest, pin.Item1, pin.Item1, 1u, pin.Item2, pin.Item3)) : 0;
+            if (pins != 0) Check(pins == 1 && seenOwners.Add(src.Path), "PACK_CAPABILITY");
+            var todo = new Stack<NodeRef>();
+            var visited = new HashSet<NodeRef>();
+            bool guarded = false, used = false;
+            long bank = graph ? 19 : 10;
+            void Push(NodeRef n) { if (n != default && visited.Add(n)) todo.Push(n); }
+            Push(entry);
+            while (todo.TryPop(out var key))
+            {
+                var node = nodes[key];
+                if (unsafeNodes.Contains(key)) foreign.Add(entry);
+                foreach (var reference in node.Sources)
+                {
+                    var s = ExecutedSource(reference);
+                    if (s.Path.Split('/').Contains("口上・メッセージ関連")) foreign.Add(entry);
+                    if (pins != 0) Check(s.Path == src.Path && s.Digest == src.Digest && s.Occurrence == 1 &&
+                        s.First == s.Last && (graph ? s.First is >= 148 and <= 248 : s.First is >= 2 and <= 89),
+                        "PACK_CAPABILITY");
+                }
+                switch (node)
+                {
+                    case Say s: Push(s.Next); break;
+                    case Branch b: foreach (var a in b.Arms) Push(a.Target); Push(b.Otherwise); break;
+                    case Pool p: foreach (var g in p.Groups) Push(g.Target); break;
+                    case Interact w:
+                        foreach (var o in w.Options) Push(o.Target);
+                        Push(w.Accepted); Push(w.Retry); Push(w.Expired); Push(w.Refresh); break;
+                    case Call c:
+                        if (!parents.TryGetValue(c.Target, out var callers)) parents[c.Target] = callers = [];
+                        callers.Add(entry);
+                        Push(c.Next); break;
+                    case Effect e:
+                        Push(e.Next);
+                        if (pins == 0 || e.Capability == 0) break;
+                        var grant = bindings[(int)e.Capability - 1];
+                        string name = Name(grant);
+                        if (name.StartsWith("frame.", StringComparison.Ordinal))
+                        {
+                            Check(e.Args[0] is Literal cell && cell.Value.Scalar != bank, "PACK_CAPABILITY");
+                            guarded |= grant.Mode == 2; // core dynamic checkpoint barrier on this entry
+                        }
+                        if (!name.StartsWith("wide.", StringComparison.Ordinal)) break;
+                        Check(sites.Remove(key) && name.StartsWith("wide.d.i.", StringComparison.Ordinal) &&
+                            e.Args[0] is Literal id && id.Value.Scalar == bank && e.Args[1] is Literal,
+                            "PACK_CAPABILITY");
+                        long size = ((Literal)e.Args[1]).Value.Scalar;
+                        Check(size == (graph ? 1500 : 1200), "PACK_CAPABILITY");
+                        if (name.EndsWith(".offset", StringComparison.Ordinal))
+                            Check(graph && e.Args[2] is Literal { Value.Scalar: 15 }, "PACK_CAPABILITY");
+                        used = true;
+                        break;
+                }
+            }
+            if (used) { Check(guarded, "PACK_CAPABILITY"); wideEntries.Add(entry); }
+        }
+        Check(sites.Count == 0, "PACK_CAPABILITY");
+        var ancestors = new HashSet<NodeRef>(wideEntries);
+        var pendingParents = new Stack<NodeRef>(ancestors);
+        while (pendingParents.TryPop(out var target))
+        {
+            Check(!foreign.Contains(target), "PACK_CAPABILITY");
+            if (parents.TryGetValue(target, out var callers))
+                foreach (var caller in callers) if (ancestors.Add(caller)) pendingParents.Push(caller);
+        }
+    }
     private CoreProgram? systemProgram;
     private PackageKey systemRoot;
     private bool SystemSource(DataRef reference)
@@ -348,18 +502,21 @@ public sealed class PackageSession : IDisposable
                 Check(node.Sources.All(SystemSource), "PACK_CAPABILITY");
                 Check(node is not Interact { WaitId: TitleLoadSite.Wait or TitleLoadSite.ManageWait or
                     PhaseSite.Wait or PhaseSite.SnapshotWait or RestoreSite.CharacterWait or RestoreSite.MobWait or
-                    RestoreSite.LiveWait }, "PACK_CAPABILITY");
+                    RestoreSite.LiveWait or SharpSite.FirstWait or SharpSite.SecondWait }, "PACK_CAPABILITY");
                 if (node is not Effect { Capability: > 0 } effect) continue;
                 var binding = bindings[checked((int)effect.Capability - 1)];
                 string name = Name(binding);
-                Check(!LegacyBinding(binding) && !name.StartsWith("system.", StringComparison.Ordinal) &&
+                Check(!name.StartsWith("wide.", StringComparison.Ordinal) &&
+                    !LegacyBinding(binding) && !name.StartsWith("system.", StringComparison.Ordinal) &&
                     !name.StartsWith("qol.", StringComparison.Ordinal) && !name.StartsWith("host.tr_", StringComparison.Ordinal) &&
                     name is not ("host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
             }
             return;
         }
-        if (!bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal) ||
-            b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)) return;
+        bool wide = bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal));
+        if (!wide && !bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal) ||
+            b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or
+                SharpSite.First or SharpSite.Second)) return;
         var unsafeNodes = new HashSet<NodeRef>();
         var queue = new Queue<NodeRef>();
         void Visit(NodeRef key)
@@ -407,12 +564,19 @@ public sealed class PackageSession : IDisposable
             }
         }
         Drain();
+        if (wide)
+        {
+            CheckWide(nodes, unsafeNodes);
+            if (entry == default) return; // union verification confers no runtime authority
+        }
         // FrameOwner proves the currently executing capability, not a cursor.
         // Require ALL its possible sites in this exact graph to be clean. This
         // also handles statements carrying additional declaration provenance.
         var denied = new HashSet<uint>();
         foreach (var (key, node) in nodes)
         {
+            if (node is Interact { WaitId: SharpSite.FirstWait or SharpSite.SecondWait })
+                Check(!unsafeNodes.Contains(key), "PACK_CAPABILITY");
             if (node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
             if (node is not Effect { Capability: > 0 } effect ||
                 !Name(bindings[checked((int)effect.Capability - 1)]).StartsWith("system.", StringComparison.Ordinal)) continue;
@@ -608,6 +772,7 @@ public sealed class PackageSession : IDisposable
         }
         var roots = new HashSet<NodeRef>();
         var dynamicRoots = new HashSet<NodeRef>();
+        bool wide = bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal));
         var services = new Dictionary<NodeRef, PackageKey>();
         var admitted = new HashSet<uint>();
         var timed = new HashSet<LegacySite>();
@@ -620,6 +785,8 @@ public sealed class PackageSession : IDisposable
                 // Never let a harmless spelling alias a scene, book entry or another dispatch key.
                 if (DispatchRoute(key)) Check(!roots.Contains(target) && dynamicRoots.Add(target), "PACK_CAPABILITY");
                 else Check(!dynamicRoots.Contains(target), "PACK_CAPABILITY");
+                if (wide && (key.Domain != Title.Domain || key.ActorNo != uint.MaxValue ||
+                    key.Author != 0 || key.EventClass != Title.EventClass)) nonSceneRoots.Add(target);
                 roots.Add(target);
             }
         });
@@ -739,6 +906,8 @@ public sealed class PackageSession : IDisposable
             // Enter/ResolveDispatch graph represents a single execution domain.
             if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
             else if (dynamicRoots == null) CheckSystemEdges(nodes, false, roots.Single());
+            else if (bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal)))
+                CheckSystemEdges(nodes, false);
             if (dynamicRoots is { Count: > 0 })
             {
                 var permitted = bindings.Where(b => b.Mode == 5 && IsDispatch(Name(b)))
@@ -781,12 +950,13 @@ public sealed class PackageSession : IDisposable
             pending.Enqueue(entry);
             var program = Graph([entry], title: route == Title);
             if (route.Domain == Title.Domain && route.ActorNo == uint.MaxValue && route.Author == 0 &&
-                route.EventClass == Title.EventClass && (systemEffects.Count != 0 ||
+                route.EventClass == Title.EventClass && (wideEntries.Count != 0 || systemEffects.Count != 0 ||
                 bindings.Any(b => b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)))
             {
                 systemRoot = route;
                 systemProgram = program;
             }
+            Check(wideEntries.Count == 0 || SystemGraph(program, route), "PACK_CAPABILITY");
             if (FirstEntryTicks == 0) FirstEntryTicks = Stopwatch.GetTimestamp() - start;
             return program;
         }
@@ -826,6 +996,7 @@ public sealed class PackageSession : IDisposable
         systemProgram = staged.systemProgram;
         systemRoot = staged.systemRoot;
         mobGenerator = staged.mobGenerator;
+        wideEntries.UnionWith(staged.wideEntries);
         systemEffects.UnionWith(staged.systemEffects);
         systemWaits.UnionWith(staged.systemWaits);
         staged.held.Clear();
@@ -836,7 +1007,7 @@ public sealed class PackageSession : IDisposable
         foreach (var lease in held.Values) lease.Dispose();
         held.Clear(); pending.Clear(); paths.Clear(); dispatched.Clear();
         mobGenerator = default;
-        systemProgram = null; systemEffects.Clear(); systemWaits.Clear();
+        systemProgram = null; wideEntries.Clear(); systemEffects.Clear(); systemWaits.Clear();
     }
     public void Dispose() { ReleaseGraph(); disposed = true; }
 
@@ -961,7 +1132,13 @@ public sealed class PackageSession : IDisposable
                 if (op == 11 || PhaseSite.IsAfter(name) || name is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train)
                     Check(op == 11 && item.Site == PhaseSite.Pin(name, id) && item.Payload.Tag == 0 &&
                         owner.signatures[binding.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
-                if (op == 16 || name is TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save)
+                if (RefusalSite.Known(name))
+                    Check(op == 16 && item.Site == RefusalSite.Pin(name, id) && item.Payload == new LegacyValue(0),
+                        "PACK_CAPABILITY");
+                else if (name is SharpSite.First or SharpSite.Second)
+                    Check(op == 16 && item.Site == SharpSite.Pin(name, id) && item.Payload == new LegacyValue(0),
+                        "PACK_CAPABILITY");
+                else if (op == 16 || name is TitleLoadSite.Name or TitleLoadSite.Manage or TitleLoadSite.Save)
                     Check(op == 16 && item.Site == (name switch { TitleLoadSite.Name => TitleLoadSite.Pin,
                         TitleLoadSite.Save => TitleLoadSite.SaveShop(id), TitleLoadSite.Manage => TitleLoadSite.Shop(id),
                         _ => throw new PackageException("PACK_CAPABILITY", "invalid save site") }) && item.Payload.Tag == 0 &&
@@ -1059,6 +1236,22 @@ public sealed class PackageSession : IDisposable
                     var options = ImmutableArray.CreateBuilder<Option>(Count(17));
                     while (options.Count < options.Capacity) options.Add(new(U(), Expression(), TemplateValue(), Edge()));
                     node = new Interact(wait, kind, timing, prompt, deadline, fallback, options.MoveToImmutable(), Edge(), Edge(), Edge(), Edge());
+                    if (wait is SharpSite.FirstWait or SharpSite.SecondWait or >= RefusalSite.First and <= RefusalSite.Last)
+                    {
+                        string wire = wait == SharpSite.FirstWait ? SharpSite.First : wait == SharpSite.SecondWait
+                            ? SharpSite.Second : RefusalSite.Wire(wait);
+                        var mounted = owner;
+                        int index = mounted.bindings.FindIndex(b => b.Mode == 5 && mounted.Name(b) == wire);
+                        Check(index >= 0, "PACK_CAPABILITY");
+                        var pin = RefusalSite.Known(wire) ? RefusalSite.Pin(wire, mounted.bindings[index].Id)
+                            : SharpSite.Pin(wire, mounted.bindings[index].Id);
+                        Check(flags == 0 && count == 1 && kind == 1 && timing == 0 && prompt.Segments.IsEmpty &&
+                            deadline is Literal { Value.Kind: 0 } && fallback is Literal { Value.Kind: 0 } &&
+                            node is Interact { Options.IsEmpty: true, Retry: { Block: 0, Node: 0 },
+                                Expired: { Block: 0, Node: 0 }, Refresh: { Block: 0, Node: 0 } } &&
+                            mounted.ExecutedSource(origins[0]) == (pin.Path, pin.Digest, pin.Line, pin.Line, 1u, pin.Start, pin.Stop),
+                            "PACK_CAPABILITY");
+                    }
                     if (wait is RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait)
                     {
                         string wire = wait == RestoreSite.LiveWait ? RestoreSite.Live :
@@ -1077,8 +1270,9 @@ public sealed class PackageSession : IDisposable
                 case 5:
                     uint capability = U();
                     if (capability != 0 && capability <= owner.bindings.Count)
-                        Check(owner.Name(owner.bindings[(int)capability - 1]) is not
-                            (RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live), "PACK_CAPABILITY");
+                        Check(!RefusalSite.Known(owner.Name(owner.bindings[(int)capability - 1])) &&
+                            owner.Name(owner.bindings[(int)capability - 1]) is not
+                            (RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or SharpSite.First or SharpSite.Second), "PACK_CAPABILITY");
                     node = new Effect(capability, Args(), U(), Edge()); break;
                 case 6: node = new Return(B(), Expression(), B()); break;
                 case 7: node = new Call(Edge(), Args(), U(), Edge()); break;

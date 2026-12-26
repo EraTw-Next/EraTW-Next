@@ -3667,3 +3667,165 @@ class Stage15Wave3Tests(unittest.TestCase):
                          {'write.' + b: ((1, 1), 0) for b in banks})
         with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
             native_policy({'fill.0.J'})
+
+
+class Stage17SharpTests(unittest.TestCase):
+    def test_original_release_has_exactly_two_operand_free_sites(self):
+        from hashlib import sha256
+        from os import environ
+        from tools.n01 import batch as b
+        from tools.n01.compiler import SHARP_SOURCE, SHARP_DIGEST, Op, Span, lower
+        root = Path(environ.get('PA_SOURCE', 'eraTW4.981-261127-SHISHASOSEI-ref'))
+        profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
+        snapshot = {}
+        for path in b.game_inputs(root):
+            key = path.relative_to(root).as_posix()
+            if path.suffix.lower() == '.erb' and key != SHARP_SOURCE:
+                continue
+            data = path.read_bytes()
+            encoding = 'utf-8-sig' if data.startswith(b.BOM_UTF8) else 'utf-8'
+            snapshot[b.Source(key, sha256(data).hexdigest(), encoding)] = data
+        symbols, _ = b.scan_game_symbols(snapshot, snapshot.__getitem__, profile)
+        raw, = (v for src, v in snapshot.items() if src.path == SHARP_SOURCE)
+        self.assertEqual(sha256(raw).hexdigest(), SHARP_DIGEST)
+        units = lower(raw, author=False, aliases={}, symbols=symbols, source_path=SHARP_SOURCE)
+        unit, = (u for u in units if u.source_name == 'CHAT_ACTION' and u.header.line == 19)
+        self.assertFalse(unit.issues, [(i.code, i.at.line) for i in unit.issues])
+        self.assertEqual([o for o in unit.ops if o.kind == 'callsharp-offline'], [
+            Op('callsharp-offline', None, Span(35, 848, 902)), Op('callsharp-offline', None, Span(36, 904, 953))])
+        self.assertFalse(any(o.at.line == 53 for o in unit.ops))
+
+    def test_paired_closed_call_grants_never_take_a_payload(self):
+        from tools.n01.binary_pack import _native_descriptors, _legacy_op, native_policy, routing_table
+        from tools.n01.kojo_core import Binding
+        names = ('callsharp.offline.35', 'callsharp.offline.36')
+        grants, sites = _native_descriptors(names)
+        self.assertEqual(grants, tuple(Binding(i, 'compat', n, (), 0, 5, 4, 1, 0, 0)
+                                       for i, n in enumerate(names, 1)))
+        self.assertEqual([(s.binding, s.route[4:], _legacy_op(s.route[4], routing_table()), s.items) for s in sites], [
+            (1, (names[0], 'CHAT_ACTION:35'), 16, (((35, 848, 902), names[0], (0, None)),)),
+            (2, (names[1], 'CHAT_ACTION:36'), 16, (((36, 904, 953), names[1], (0, None)),))])
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(names)
+
+    def test_author_cannot_request_or_inject_the_offline_call(self):
+        from tools.n01.compiler import Op, Span, State, lower
+        from tools.n01.kojo_core import CoreLoweringError, _compile, _Target
+        unit, = lower('场景 CHAT_ACTION\nCALLSHARP\n'.encode(), author=True, aliases={})
+        self.assertIn(('callsharp-denied', State.BLOCKED), [(i.code, i.state) for i in unit.issues])
+        pin = Span(35, 848, 902)
+        forged = replace(unit, author=True, header=Span(19, 0, 12), issues=(),
+                         ops=(Op('callsharp-offline', None, pin),))
+        with self.assertRaisesRegex(CoreLoweringError, 'unbound offline CALLSHARP'):
+            _compile(_Target(forged, 1, 1, (), 0), {}, {}, phase_sites={pin: 'callsharp.offline.35'})
+
+
+class Stage17Ruling(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from hashlib import sha256
+        from os import environ
+        from tools.n01 import batch as b
+        from tools.n01.compiler import K49_SOURCE, lower
+        root = Path(environ.get('PA_SOURCE', 'eraTW4.981-261127-SHISHASOSEI-ref'))
+        graph = 'ERB/魔改内容/qol/qol_graph_init.ERB'
+        # Statement 7 resolves this real #FUNCTION at parse time; no body link here.
+        method = 'ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/さとり/M_KOJO_K49_コマンド自動喘ぎ.ERB'
+        profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
+        snapshot = {}
+        for path in b.game_inputs(root):
+            key = path.relative_to(root).as_posix()
+            if path.suffix.lower() == '.erb' and key not in (graph, K49_SOURCE, method):
+                continue
+            data = path.read_bytes()
+            snapshot[b.Source(key, sha256(data).hexdigest(), 'utf-8-sig' if data.startswith(b.BOM_UTF8) else 'utf-8')] = data
+        cls.sym, _ = b.scan_game_symbols(snapshot, snapshot.__getitem__, profile)
+        def source(path, line):
+            units = lower((root / path).read_bytes(), author=False, aliases={}, symbols=cls.sym, source_path=path)
+            return next(u for u in units if u.header.line == line)
+        cls.graph = source(graph, 148)
+        cls.k49 = source(K49_SOURCE, 5)
+
+    def test_graph_real_matrix(self):
+        from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes, _private_terms
+        from tools.n01.terms import Slot
+        u = self.graph
+        self.assertEqual(u.source_name, 'GRAPH_DB_BFS_MAP')
+        d, = (d for d in u.private if d.name == 'L_NEIGHBORS')
+        self.assertEqual((d.size, d.second, d.at), (100, 15, (172, 7804, 7864)))
+        bound = _frame_unit(u, defaults=_SystemFrameSizes(self.sym.sum_sizes, {}), symbols=self.sym)
+        self.assertEqual({o.at.line for o in bound.ops for v in _private_terms(o.value)
+                          if isinstance(v, Slot) and v.bank == 'frame.d.i' and v.indices[:2] == (19, 1500)}, {189, 215})
+        from tools.n01.binary_pack import _native_descriptors
+        from tools.n01.kojo_core import (CoreExpr, CoreNode, Effect, I64, NodeRef, _bindings,
+                                         _FrameRead, _split_calls)
+        grants, _ = _native_descriptors(('wide.d.i.offset', 'wide.d.i.set'))
+        offset, write = grants
+        bank, size, width, zero = (CoreExpr(1, i, (), I64) for i in (19, 1500, 15, 0))
+        axis = _FrameRead(offset.id, (bank, size, width, zero, zero), I64)
+        rhs = CoreExpr(5, 1, (), I64)
+        nodes = [CoreNode(5, (d.at,), None, Effect(write.id, (bank, size, axis, rhs), 0, NodeRef(1, 1)))]
+        _split_calls(nodes, 1, [I64], _bindings(grants), {1})
+        self.assertEqual([n.value.capability for n in nodes], [0, offset.id, write.id])
+        self.assertEqual(nodes[0].value.args, (rhs,))
+        self.assertEqual(nodes[-1].value.args[-1].value, nodes[0].value.destination)
+
+    def test_mixed_author_cannot_use_wide_service(self):
+        from tools.n01.binary_pack import _native_descriptors
+        from tools.n01.kojo_core import _Body, _bindings, CoreLoweringError, I64
+        grants, _ = _native_descriptors(('frame.d.i.get', 'wide.d.i.get'))
+        self.assertEqual([g.limit for g in grants], [1000, 2048])
+        from tools.n01.compiler import lower
+        author, = lower('场景 GRAPH_DB_BFS_MAP\n'.encode(), author=True, aliases={})
+        body = _Body({}, _bindings(grants), author)
+        with self.assertRaisesRegex(CoreLoweringError, 'CAPABILITY_DENIED'):
+            body.frame_service('frame.d.i.get', tuple(map(body.expr, (19, 1500, 0))), I64)
+
+    def test_oversized_matrix_stays_blocked(self):
+        from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes
+        u = self.graph
+        private = tuple(d._replace(size=300, second=40) if d.name == 'L_NEIGHBORS' else d for d in u.private)
+        with self.assertRaisesRegex(ValueError, 'frame extent or rank'):
+            _frame_unit(replace(u, private=private), defaults=_SystemFrameSizes(self.sym.sum_sizes, {}), symbols=self.sym)
+
+    def test_k49_conditional_terminal_sites(self):
+        from tools.n01.compiler import K49_DENIED, Op
+        from tools.n01.binary_pack import _native_descriptors, native_policy
+        self.assertFalse(self.k49.issues, [(e.code, e.at.line) for e in self.k49.issues])
+        self.assertEqual(tuple(o for o in self.k49.ops if o.kind == 'capability-denied'),
+                         tuple(Op('capability-denied', None, pin) for pin in K49_DENIED))
+        names = ('denied.0150', 'denied.0177')
+        grants, sites = _native_descriptors(names)
+        self.assertEqual([(g.mode, g.parameters, g.result) for g in grants], [(5, (), 0)] * 2)
+        self.assertEqual([s.items for s in sites], [((at, n, (0, None)),) for at, n in zip(K49_DENIED, names)])
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy(names)
+
+    def test_frozen_arm_is_not_a_try_miss(self):
+        from tools.n01.binary_pack import _closed_unit
+        from tools.n01.compiler import Op, TIER_SEND
+        from tools.n01.terms import Format, FormCall
+        at = TIER_SEND[0]
+        target = 'm_kojo_nk_message_com_k49_300'
+        op = Op('try-form-args', FormCall(Format((target,)), ()), at, routes=((target, ('deny-tier2',)),))
+        closed = _closed_unit(replace(self.k49, ops=(op,)), {target: 1}, True)
+        self.assertEqual([o.kind for o in closed.ops], ['select', 'case', 'capability-denied', 'end-select'])
+        self.assertEqual(closed.ops[2], Op('capability-denied', target, at))
+        from tools.n01.batch import tier_targets
+        from tools.n01.terms import Call, Slot
+        at = next(pin for pin in TIER_SEND if pin.line == 1322)
+        normal, refused = 'm_kojo_message_palamcng_a_k11_0', 'm_kojo_message_palamcng_a_k11_1'
+        arg = Slot('ARG', (0,))
+        form = Format(('M_KOJO', Slot('ARGS', (0,)), '_MESSAGE_PALAMCNG_', Slot('ARGS', (1,)),
+                       '_K', Slot('NO', ('TARGET',)), '_', Slot('ARGS', (2,))))
+        op = Op('try-catch-form-args', FormCall(form, (arg,)), at,
+                routes=((normal, ('pass',)), (refused, ('deny-tier2',))))
+        loc = ('M_KOJO_K11_絶頂.ERB', 1152)
+        self.assertIsNone(tier_targets(op, None))
+        self.assertEqual(tier_targets(op, {loc: (refused.upper(), 11, 'eraTW用霧雨魔理沙口上ver,0.03')}),
+                         {refused: loc})
+        ops = (op, Op('return', 1, at), Op('catch', None, at), Op('end-catch', None, at))
+        rows = _closed_unit(replace(self.k49, ops=ops), {normal: 1, refused: 1}, True).ops
+        self.assertEqual(rows[2], Op('capability-denied', refused, at))
+        self.assertEqual(rows[4:6], (Op('call', Call(normal, (arg,)), at), ops[1]))
+

@@ -23,6 +23,70 @@ class _Loan:
     shared: str = ''     # exact ERH wire captured by a static specialization
 
 
+def _roster_loans(src, owner, op, dest, target, symbols, *, sources=None, inventory=None):
+    """One pinned CALL, checked first on bare syntax and again on linked identities."""
+    from hashlib import sha256
+    from .binary_pack import _ERH, _ERH_HEADERS, _WRITABLE
+    from .symbols import Shared
+    from .terms import BareActuals, Builtin, TextChoice
+    from .w3_boot22_io_gfx import ROSTER, SOURCES
+
+    wire = 'erh.CHRLIST'
+    header = ('ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERH',
+              '901d6e5e17b23117b6406a526361c046eb17f3c2d3a778d97f44b719045e2eef')
+    if (not src or not dest or (src.path, src.digest) != (ROSTER, SOURCES[ROSTER][0])
+            or (dest.path, dest.digest) != ('ERB/CHARA_LIST.ERB',
+                '2266472faeaf88cecc85611ef57e08ac655e800135aa377136e3c2e6b8dd51f7')
+            or (owner.source_name, owner.header.line) != ('SHOW_CHARA_LIST_DT', 51)
+            or (target.source_name, target.header.line) != ('MAKE_CHARA_LIST', 4)
+            or owner.name != 'show_chara_list_dt' or target.name != 'make_chara_list'
+            or any(u.author or u.method or u.issues or not u.ops for u in (owner, target))
+            or op.kind != 'call' or op.at != (254, 11277, 11390) or op.routes is not None
+            or op.exact_target is not None or type(op.value) is not Call or op.value.name != target.name
+            or [o for o in owner.ops if o.at == op.at] != [op]
+            or not symbols or not (symbols.game and symbols.native and symbols.engine_ordered and symbols.headers_known)
+            or symbols.macro_names is None or 'CHRLIST' in symbols.macro_names or symbols.readonly_integer('CHRLIST')):
+        return None
+    field = symbols.shared_decl('CHRLIST')
+    if (not field or field.source < 0 or field != Shared('CHRLIST', 'int', 310, False, field.source, 25)
+            or replace(field, source=-1) != _ERH.get(wire) or wire not in _WRITABLE or _ERH_HEADERS.get(wire) != header):
+        return None
+    args = op.value.args
+    banks = ('L_LIST_CLASS', 'CHRLIST', 'L_CHRLIST_NUM')
+    if inventory is None:
+        if (not sources or sha256(sources.get(header[0]) or b'').hexdigest() != header[1]
+                or type(args) is not BareActuals or args.bare != {1, 2, 3} or args.indexed
+                or any(type(a) is not Slot for a in args[1:]) or args[1:] != tuple(Slot(n, (0,)) for n in banks)):
+            return None
+    else:
+        manifest = inventory.manifest
+        locs = ((src.path, owner.header.line), (dest.path, target.header.line))
+        if (not inventory.linked or src not in manifest or dest not in manifest or field.source >= len(manifest)
+                or (manifest[field.source].path, manifest[field.source].digest) != header
+                or not inventory.scopes or not inventory.public_actor_nos
+                or any(inventory.scopes.get(p) != _PUBLIC or inventory.public_actor_nos.get(p) != _PUBLIC[1] for p in locs)
+                or type(args) is not tuple or args[1:] != tuple(BorrowedIntVector(n) for n in banks)):
+            return None
+    text = SharedTextSlot('L_LIST_TYPE', (0,))
+    refs = _formals(target)
+    if (args[0] != TextChoice(Builtin('STRLENS', (text,)), text, SharedTextSlot('ARG_LIST_TYPE', (0,)))
+            or not refs or set(refs) != {1, 2, 3} or len(target.params) != 4
+            or len({key(d.name) for d in target.private}) != len(target.private)
+            or tuple(p.dest.bank for p in target.params) != ('LIST_TYPE', 'L_ID', 'CHARA_LIST', 'CHARA_CNT')
+            or type(target.params[0].dest) is not SharedTextSlot or target.params[0].default is None
+            or any(d.text or d.rank != 1 or type(target.params[i].dest) is not Slot for i, d in refs.items())):
+        return None
+    private = {key(d.name): d for d in owner.private}
+    if (len(private) != len(owner.private) or 'CHRLIST' in private or any(type(d) is PrivateRef for d in owner.private)):
+        return None
+    for name, line in (('L_LIST_CLASS', 91), ('L_CHRLIST_NUM', 88)):
+        d = private.get(name)
+        if type(d) is not Private or d.at.line != line or d != Private(name, 1, False, d.at):
+            return None
+    return {1: _Loan(banks[0], False, (1,)), 2: _Loan(field.name, False, (field.size,), wire),
+            3: _Loan(banks[2], False, (1,))}
+
+
 def _shared_loan(src, caller, dest, target, args, pos):
     from .binary_pack import _ERH, _GAME_STATE, _WRITABLE
     # Only direct, non-forwarding integer references whose entire target body
@@ -83,6 +147,8 @@ class _Proof:
         if closed is None:
             closed = self.closed(self.destinations[site], u, {x.name for _, x, _ in self.units}, True)
         dest = self.destinations[site]
+        if self.shared.get(dest) == (2, 'erh.CHRLIST') and site not in self.edges:
+            raise ValueError('SPEC_CONFLICT: inactive roster borrow')
         frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site],
                             checked_erh=checked_erh, method_names=self.method_names.get(dest),
                             shared_ref=self.shared.get(dest))
@@ -106,6 +172,37 @@ class _Proof:
                         static[cell] = u
             _prove_static_cells(frame.params, frame.ops, static)
         return frame
+    def roster_lifetime(self, dest, graph, targets, compiled, phase_sites):
+        """Prove the actual borrow interval, not the caller's later menu loop."""
+        from .binary_pack import _private_terms, system_port
+        from .terms import Builtin
+        site = self.entries[dest]
+        owner, _, origin = site
+        if (site not in self.edges or owner not in compiled
+                or not any(t.block == dest for t in graph[owner].values())):
+            return False
+        pending, seen = [dest], set()
+        while pending:
+            block = pending.pop()
+            if block in seen:
+                continue
+            seen.add(block)
+            if block not in compiled or phase_sites.get(block):
+                return False
+            # Check the resolved methods as well as every emitted procedure edge.
+            children = {t.block for t in graph[block].values()}
+            if any(n.tag == 4 or n.tag == 7 and n.value.target.block not in children for n in compiled[block].nodes):
+                return False
+            if any(self.origins.get(child, child) in (owner, origin) for child in children):
+                return False
+            # An open dispatch or checkpoint port cannot prove a closed interval.
+            if any(system_port(o) or o.kind in ('try-form', 'try-catch-form', 'call-form')
+                   or any(isinstance(v, Builtin) and v.name.startswith('dispatch.') for v in _private_terms(o.value))
+                   for o in targets[block].unit.ops):
+                return False
+            pending.extend(children - seen)
+        return True
+
     def closed(self, block, unit, names, ordered):
         from .binary_pack import _closed_unit
         origin = self.origins.get(block, block)
@@ -124,8 +221,11 @@ class _Proof:
         return self.bind(block, _closed_unit(replace(unit, ops=tuple(ops)), names, ordered))
     def allows(self, caller, op, callee):
         _, owner, cause = self.units[self.origins.get(caller, caller)-1]
-        return (not cause and not owner.issues and (caller, op.at, callee) in self.edges
-                and op.routes is None and op.kind in _DIRECT)
+        site = caller, op.at, callee
+        if self.shared.get(self.destinations.get(site)) == (2, 'erh.CHRLIST'):
+            if op.kind != 'call' or op.exact_target is not None or type(op.value) is not Call or op.value.name != 'make_chara_list':
+                return False
+        return not cause and not owner.issues and site in self.edges and op.routes is None and op.kind in _DIRECT
     def bind(self, block, unit):
         result = []
         for op in unit.ops:
@@ -146,12 +246,12 @@ class _Proof:
                 raise ValueError('SPEC_CONFLICT: changed frame source')
             if call.name.casefold() != name.casefold() or call.args != raw:
                 raise ValueError('SPEC_CONFLICT: changed frame call')
-            if capture := self.shared.get(self.destinations[block, op.at, child]):
-                pos, _ = capture
-                result.append(op._replace(value=Call(call.name, call.args[:pos] + call.args[pos+1:])))
-            else:
-                result.append(op._replace(value=Call(call.name, tuple(a if isinstance(a, (BorrowedIntVector, BorrowedTextVector))
-                                                           else v for a, v in zip(arguments, call.args)))))
+            capture = self.shared.get(self.destinations[block, op.at, child])
+            # Drop only the captured ERH position; surviving REF positions still
+            # carry the proved vector identities, in the new parameter order.
+            values = tuple(a if isinstance(a, (BorrowedIntVector, BorrowedTextVector)) else v
+                           for i, (a, v) in enumerate(zip(arguments, call.args)) if not capture or i != capture[0])
+            result.append(op._replace(value=Call(call.name, values)))
         return replace(unit, ops=tuple(result))
 
 def _formals(u):
@@ -308,6 +408,7 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                     if steps is not None:
                         yield op, Call(n, op.value.args), steps
     sites, outgoing = {}, defaultdict(list)
+    roster_site = None
     for i, (_, u, _) in enumerate(units, 1):
         if u.author or isinstance(scopes[i], tuple) and scopes[i][0] in ('unscoped', 'unassigned'):
             continue
@@ -342,7 +443,21 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                 continue
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}
-            if (local and scopes[i] == _PUBLIC and books[i] is None and len(formals) == 1
+            if u.name == 'show_chara_list_dt' and name == 'make_chara_list':
+                # Unlike plain frame layouts, this capture must never be installed
+                # from a retired prefix, an unlinked inventory or a public fallback.
+                if (not local or scopes[i] != _PUBLIC or books[i] is not None or inventory is None
+                        or counts[name] != 1 or counts[u.name] != 1 or i in events or steps is not None
+                        or units[i-1][2] or u.issues or units[child-1][2] or target.issues):
+                    continue
+                src, dest = units[i-1][0], units[child-1][0]
+                loans = _roster_loans(src, u, op, dest, target, inventory.symbols, inventory=inventory)
+                if not loans:
+                    continue
+                # No incoming REF or forwarding. Allocate this variant last so
+                # private callers retain their original static entry, not a clone.
+                roster_site = i, op.at, child
+            elif (local and scopes[i] == _PUBLIC and books[i] is None and len(formals) == 1
                     and counts[name] == counts[u.name] == 1
                     and not units[child-1][2] and not target.issues and steps is None
                     and (method or op.kind == 'call') and i not in events):
@@ -402,7 +517,8 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                 continue  # Live method borrows require the linker's explicit operand.
             site = i, (op.at, id(call)) if method else op.at, child
             sites[site] = call, loans, steps
-            outgoing[i].append(site)
+            if site != roster_site:
+                outgoing[i].append(site)
     # Propagate whole tuples, not independent unions of dimensions. Re-enter
     # a cycle only for a newly witnessed shape, never for an unanchored REF.
     layouts = defaultdict(dict)
@@ -411,14 +527,19 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
     # still supply a separate, fully declared tuple to a same-book child. Walk
     # the child's reborrows, but never grant the owner an executable edge.
     independent = deque(i for i in outgoing if i in params)
-    while queue or independent:
+    while queue or independent or roster_site:
         if queue:
             origin, caller, incoming = queue.popleft()
-        else:
+        elif independent:
             caller = origin = independent.popleft()
             if origin in layouts:
                 continue
             incoming = None
+        else:
+            caller = origin = roster_site[0]
+            incoming = {}
+            outgoing[origin] = (roster_site,)
+            roster_site = None
         for raw_site in outgoing.get(origin, ()):
             _, span, child = raw_site
             call, loans, steps = sites[raw_site]

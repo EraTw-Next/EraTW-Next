@@ -13,7 +13,10 @@ import zlib
 from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .builtin_rules import IFRAND_EFFECTS, SYSTEM_EFFECTS, VARIABLE_READS
-from .compiler import BitWrite, Span
+from .compiler import (BitWrite, Span, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
+                       K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
+from .kojo_relink import SENDER, SENDER_SHA
+from .kojo_core import WIDE_SERVICES
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _FindSnapshot, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
@@ -481,6 +484,16 @@ def dispatch_signature(name):
     return shape[:2]
 
 
+# Independent host pins for 4.981 physical owners. The declaration must be
+# part of the actual entry, not just a claimed public path on a single effect.
+WIDE_OWNERS = {
+    ('ERB/魔改内容/qol/qol_graph_init.ERB', 'd4596a29a017f9b68ab4cefa6ee6a4e53782683cadeae351070c52f239130426'):
+        (148, 248, Span(172, 7804, 7864)),
+    ('ERB/fromEN/QOL/QoL_ALCOHOLMENU.ERB', 'c6dd81fbf84ce48ccef9c783b7b36cfc297d8c85d080f70dbe0ab779af5cc327'):
+        (2, 89, Span(12, 399, 441)),
+}
+
+
 def system_source(path):
     # Accept only canonical relative manifest keys, not Windows path aliases.
     return (path.startswith('ERB/') and path.lower().endswith('.erb')
@@ -557,6 +570,8 @@ def read_requirements(ordered, *, system_requests=None):
             if op.kind in ('try-form', 'try-catch-form', 'call-form'):
                 # Ordinary closed dispatch grants no authority over the target.
                 extra.add('dispatch.call' if op.kind == 'call-form' else 'dispatch.try')
+                if op.at in TIER_OWNERS and TIER_OWNERS[op.at] == (unit.source_name, unit.header.line):
+                    extra.add('TOUPPER')
             elif op.kind in ('timed-int-nofocus', 'timed-text-nofocus'):
                 used.add('host.wait_no_focus')
                 if len(op.value) > 2:
@@ -985,6 +1000,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     boot22 = isinstance(defaults, _SystemFrameSizes) and not unit.author and w3_boot22_arrays.native(symbols)
     if boot22:
         defaults, array_sizes = defaults.frame, defaults.arrays
+    private_limit = 2048 if boot22 else 1000
     unit = prepare_frame(unit, defaults, ref_shapes)
     declarations, persistent, seen = {}, [], set()
     ref_positions = {}
@@ -992,20 +1008,35 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     # A shared specialization closes over the real bank. Its lexical argument
     # is neither a cell read nor a frame handle and has no runtime payload.
     captures = {arg for _, arg in (method_names or {}).values() if arg is not None}
+    roster = shared_ref == (2, 'erh.CHRLIST')
     if shared_ref:
         position, shared_wire = shared_ref
+        if not 0 <= position < len(unit.params):
+            raise ValueError('CAPABILITY_DENIED: missing shared REF')
         shared_key = canonical_key(unit.params[position].dest.bank)
         field = _ERH.get('erh.' + shared_wire if shared_wire in _GAME_STATE else shared_wire)
         refs = [d for d in unit.private if type(d) is PrivateRef]
         if (not field or not checked_erh or not checked_erh(shared_wire) or defaults is None or unit.author
                 or field.kind != 'int' or field.chara or field.global_save or field.const_values is not None
                 or field.second is not None or field.third is not None or not 1 <= field.size <= 1000
-                or shared_wire not in _WRITABLE or len(refs) != 1 or canonical_key(refs[0].name) != shared_key
-                or refs[0].text or refs[0].rank != 1 or unit.params[position].default is not None
+                or shared_wire not in _WRITABLE or len(refs) != (3 if roster else 1)
+                or sum(canonical_key(d.name) == shared_key for d in refs) != 1
+                or any(d.text or d.rank != 1 for d in refs) or unit.params[position].default is not None
                 or (ref_shapes or {}).get(shared_key) != (field.size,)):
             raise ValueError('CAPABILITY_DENIED: unbound shared REF')
+        if roster and (unit.method or (unit.source_name, unit.header.line) != ('MAKE_CHARA_LIST', 4)
+                or (field.name, field.line, field.size, field.save) != ('CHRLIST', 25, 310, False)
+                or _bulk_bank(field.name) != shared_wire
+                or ref_shapes != {'L_ID': (1,), 'CHARA_LIST': (310,), 'CHARA_CNT': (1,)}
+                or tuple(d.name for d in refs) != ('L_ID', 'CHARA_LIST', 'CHARA_CNT')
+                or len(unit.params) != 4 or type(unit.params[0].dest) is not SharedTextSlot
+                or unit.params[0].dest != SharedTextSlot('LIST_TYPE', (0,))
+                or unit.params[0].default is None or any(p.default is not None or type(p.dest) is not Slot
+                    or p.dest != Slot(d.name, (0,)) for p, d in zip(unit.params[1:], refs))):
+            raise ValueError('CAPABILITY_DENIED: unproved roster capture')
         unit = replace(unit, params=unit.params[:position] + unit.params[position+1:],
-                       private=tuple(d for d in unit.private if type(d) is not PrivateRef))
+                       private=tuple(d for d in unit.private if type(d) is not PrivateRef
+                                     or canonical_key(d.name) != shared_key))
     if defaults is not None and not unit.author:
         loans = {canonical_key(x.bank) for op in unit.ops for x in _private_terms(op.value)
                  if isinstance(x, (BorrowedIntVector, BorrowedTextVector)) and id(x) not in captures}
@@ -1044,6 +1075,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 or type(d) is PrivateMatrix and d.initial
                 or any(type(x) is not (str if text else int) for x in d.initial)):
             raise ValueError(f'SPEC_CONFLICT: private extent or initializer {d.name}')
+        if (defaults is not None and not getattr(d, 'const', False)
+                and shape[0] * (shape[1] if len(shape) == 2 else 1) > private_limit):
+            raise ValueError(f'SPEC_CONFLICT: frame extent or rank {key}')
         declarations[key] = (d, shape, text)
 
     # Reserve the whole original LOCAL/LOCALS range used anywhere, including
@@ -1099,7 +1133,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     def host_cell(key, indices):
         bank, number, shape = hosted[key]
         size = shape[0] if len(shape) == 1 else shape[0] * shape[1]
-        if type(size) is not int or not 1 <= size <= 1000 or number > 512 or len(indices) != len(shape):
+        if type(size) is not int or not 1 <= size <= (private_limit if number > 2 else 1000) or number > 512 or len(indices) != len(shape):
             raise ValueError(f'SPEC_CONFLICT: frame extent or rank {key}')
         if len(shape) == 2 and any(type(axis) is not int for axis in indices):
             axes = []
@@ -1190,7 +1224,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 or len(value.indices) != 3 or not all(type(i) is int for i in value.indices)):
             return False
         number, size, index = value.indices
-        return 0 <= index < size <= 1000 and (value.bank, number, (size,)) in hosted.values()
+        return 0 <= index < size <= (private_limit if number > 2 else 1000) and (value.bank, number, (size,)) in hosted.values()
 
     def frame_axis(value):
         return (type(value) is int or isinstance(value, Slot) and value.bank in ('LOCAL', 'ARG')
@@ -1539,6 +1573,24 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         high[bank] += 1
         return temp
 
+    if roster:
+        # The pinned body overwrites LIST_TYPE on entry, LOCAL at each FOR,
+        # and C_ID on both sides of each sorting branch before any use. Do not
+        # clone static storage. The linker also excludes reentry and suspension.
+        typed, current = unit.private[:2]
+        if (len(unit.private) != 4 or type(typed) is not PrivateText or type(current) is not Private
+                or typed != PrivateText('LIST_TYPE', 1, False, typed.at, (), False)
+                or current != Private('C_ID', 1, False, current.at)
+                or unit.local_size != 1 or unit.locals_size != 1
+                or [(o.at.line, o.value.counter, o.value.start) for o in unit.ops if o.kind == 'for']
+                    != [(n, Slot('LOCAL', (0,)), 0) for n in (18, 34)]
+                or [o.at.line for o in unit.ops if o.kind == 'store' and type(o.value) is Store
+                    and o.value.dest == Slot('C_ID', (0,)) and o.value.operator == '='] != [20, 24, 36, 40]
+                or [(o.at.line, o.value) for o in unit.ops if o.kind == 'clear-array']
+                    != [(12, 'CHARA_LIST'), (13, 'CHARA_CNT')]):
+            raise ValueError('SPEC_CONFLICT: roster static lifetime')
+        roster_cells = {'LIST_TYPE': take('LOCALS'), 'C_ID': take('LOCAL'), 'LOCAL': take('LOCAL')}
+
     pair_columns = None
     if boot22 and unit.name == 'define_column_pair' and 'PAIR_COLUMN_TYPE' not in bound_names:
         table = symbols.shared_decl('PAIR_COLUMN_TYPE')
@@ -1712,10 +1764,20 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     return Builtin(wire, rewrite((*bulk_axes(head), *bounds, *needle)))
         if isinstance(v, Slot):
             key = canonical_key(v.bank)
+            if roster and key in roster_cells:
+                if v.indices != (0,) or is_text(v) != (key == 'LIST_TYPE'):
+                    raise ValueError('SPEC_CONFLICT: roster scratch cell')
+                return roster_cells[key]
             if shared_ref and key == shared_key:
                 if type(v) is not Slot or len(v.indices) != 1:
                     raise ValueError('SPEC_CONFLICT: shared REF cell')
                 axis, = v.indices
+                if roster:
+                    # Read the live counter alias before the next statement increments it.
+                    # The registered ERH writer bounds-checks this single axis against 310.
+                    if axis not in ('CHARA_CNT', Index(Slot('CHARA_CNT', (0,)))):
+                        raise ValueError('SPEC_CONFLICT: roster counter axis')
+                    return Slot(shared_wire, (Index(host_cell('CHARA_CNT', (0,))),))
                 if type(axis) is int and 0 <= axis < ref_shapes[key][0]:
                     return Slot(shared_wire, (axis,))
                 if (key in ('C_IDS', 'MEMBERS') and (axis == 'LOCAL' or axis == Index(Slot('LOCAL', (0,))))):
@@ -2007,6 +2069,11 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         # retain their identities and still require their own lowering/grant.
         if op.kind in ('clear-array', 'clear-text', 'fill', 'fill-row'):
             name = v.dest.bank if isinstance(v, RowFill) else v.bank if isinstance(v, Fill) else v
+            if roster and name == shared_key:
+                if op.kind != 'clear-array' or op.at.line != 12:
+                    raise ValueError('SPEC_CONFLICT: roster whole-bank clear')
+                bulk('set0', 'CHRLIST', (0,))
+                continue
             if isinstance(name, str) and canonical_key(name) in frame_names:
                 bounded = isinstance(v, RowFill) and (v.start is not None or v.end is not None)
                 key = canonical_key(name)
@@ -2391,16 +2458,24 @@ def _closed_unit(unit, targets, ordered):
             # SELECT normally skips sibling arms. A successful TRYCCALLFORM
             # must run the same success body whichever typed arm matched.
             join = (optional and not plain_try and index + 1 < len(unit.ops)
-                    and unit.ops[index + 1].kind != 'catch' and sum(s is not None for _, s in op.routes) > 1)
+                    and unit.ops[index + 1].kind != 'catch' and sum(s not in (None, ('deny-tier2',)) for _, s in op.routes) > 1)
             if join:
                 hit = f':form-hit:{index}'
-                last = next(n for n, s in reversed(op.routes) if s is not None)
+                last = next(n for n, s in reversed(op.routes) if s not in (None, ('deny-tier2',)))
             # Share only immutable operand recipes, not evaluated values. Keep
             # one CASE record per key even for tables larger than a v1 page.
             recipes = {}
-            for name, steps in op.routes:
+            # A trailing refusal must not capture the shared TRYCCALLFORM success body.
+            rows = op.routes
+            if optional and not plain_try and op.at in TIER_OWNERS:
+                rows = sorted(rows, key=lambda row: row[1] != ('deny-tier2',))
+            for name, steps in rows:
                 if steps is None and (jump or optional):
                     continue  # ConvertArg failed: same edge as a lookup miss
+                if steps == ('deny-tier2',) and optional and op.at in TIER_SEND:
+                    ops.append(Op('case', (Builtin('TOUPPER', (Literal(name),)),), op.at))
+                    ops.append(Op('capability-denied', name, op.at))
+                    continue
                 if steps not in recipes:
                     if (steps is None or any(step not in ('default', 'drop', 'pass', 'text') for step in steps)
                             or not (optional or jump) and ('text' in steps or 'drop' in steps)):
@@ -2489,6 +2564,8 @@ def grant_digest(grants):
             raw = part.encode('utf-8')
             trusted += _u(len(raw)) + raw
         trusted += pack('<IBBH', b.id, b.mode, b.scope, b.permission)
+        if b.name in WIDE_SERVICES:
+            trusted += _u(b.limit)  # Keep both older ABI digests byte-identical.
     return sha256(trusted).digest()
 
 
@@ -2772,6 +2849,11 @@ _NATIVE_SITES.update({
     'load-live': (110, 'HANDLE_SAVE_SLOT_ACTION', 'ERB/魔改内容/qol/隨時操作存檔.ERB',
         '8ed1a3ec8946ece6ce2461f2927cfe7109b5e0f2fcf8d3cb41739d09e4c20d92', Span(295, 9090, 9117)),
 })
+_NATIVE_SITES.update({name: (16, 'CHAT_ACTION', SHARP_SOURCE, SHARP_DIGEST, pin)
+                      for name, (pin, _) in SHARP_SITES.items()})
+_NATIVE_SITES.update({name: ((16, 'EVENT_49_1014', K49_SOURCE, K49_DIGEST, pin) if pin in K49_DENIED else
+                             (16, TIER_OWNERS[pin][0], SENDER, SENDER_SHA, pin))
+                      for name, (pin, _) in DENIED_SITES.items()})
 
 
 def _load_site(src, raw, target, op):
@@ -2854,7 +2936,7 @@ def _legacy_op(name, d1=None):
         return 11
     nf = name in _NF_SITES
     op = (_NF_SITES if nf else _NATIVE_SITES)[name][0]
-    operation = ('call' if name in (_TITLE_LOAD, _SHOP_MANAGE, 'shop.save') else
+    operation = ('call' if name in (_TITLE_LOAD, _SHOP_MANAGE, 'shop.save') or name in SHARP_SITES or name in DENIED_SITES else
                  'load-character' if name == 'load-character.mob' else name.removesuffix('-nofocus'))
     if d1 is not None and d1['op'].get(operation) != (op, not nf):
         raise ValueError('PACK_CAPABILITY: D1 drift: ' + name)
@@ -2890,6 +2972,10 @@ def _scope_declaration_ok(book, name, block, names, scoped, events, event_routes
 
 def native_policy(names):
     names = set(names)
+    if names.intersection(DENIED_SITES) or names.intersection(WIDE_SERVICES):
+        raise ValueError('PACK_CAPABILITY: unverified refusal')
+    if names.intersection(SHARP_SITES):
+        raise ValueError('PACK_CAPABILITY: offline CALLSHARP requires verified sites')
     if names.intersection(('load-character', 'load-character.mob', 'load-live')):
         raise ValueError('PACK_CAPABILITY: restore requires verified compatibility sites')
     return _native_descriptors(names)
@@ -2900,15 +2986,20 @@ def _native_descriptors(names):
     _boot22_registry()
     from .w3_batch_caps_funcs import BATCH
     names = set(names)
+    if names.intersection(SHARP_SITES) and not names.issuperset(SHARP_SITES):
+        raise ValueError('PACK_CAPABILITY: incomplete offline CALLSHARP sites')
     batch = names.intersection(BATCH)
     names -= batch
     grants, sites = [], []
-    for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
-        if name in names:
-            n = len(grants)+1
-            grants.append(Binding(n, 'compat', name, (), 0, 5, 4))
-            route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
-            sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
+    def closed_call(name):
+        _, owner, path, digest, span = _NATIVE_SITES[name]
+        n = len(grants)+1
+        grants.append(Binding(n, 'compat', name, (), 0, 5, 4))
+        route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
+        sites.append(LegacyService(route, n, path, digest, ((span, name, (0, None)),)))
+    for name in _NATIVE_SITES:
+        if name in names and name not in SHARP_SITES and name not in DENIED_SITES:
+            closed_call(name)
     for name, (_, path, digest, pins, _, operands) in _NF_SITES.items():
         if name not in names:
             continue
@@ -2917,6 +3008,12 @@ def _native_descriptors(names):
         for owner, span in pins:
             route = ('system', PUBLIC, '', 'compat', name, f'{owner}:{span.line}')
             sites.append(LegacyService(route, n, path, digest, ((span, name, (4, operands)),)))
+    # Keep existing timed-site binding numbers stable in mixed packages.
+    for name in SHARP_SITES:
+        if name in names:
+            closed_call(name)
+    for name in sorted(names.intersection(DENIED_SITES)):
+        closed_call(name)
     for name in sorted(n for n in names if n.startswith('dispatch.')):
         params, result = dispatch_signature(name)
         grants.append(Binding(len(grants)+1, 'compat', name, params, result, 5, 4))
@@ -2964,6 +3061,8 @@ def _native_descriptors(names):
         grants.append(Binding(len(grants)+1, 'effect', name, *shape))
     for name in sorted(names & FRAME_SERVICES.keys()):
         grants.append(Binding(len(grants)+1, 'effect', name, *FRAME_SERVICES[name], limit=1000))
+    for name in sorted(names & WIDE_SERVICES.keys()):
+        grants.append(Binding(len(grants)+1, 'effect', name, *WIDE_SERVICES[name], limit=2048))
     if len(names) != len(grants):
         raise ValueError('PACK_CAPABILITY: unavailable native endpoint')
     for name in sorted(batch):
@@ -3071,9 +3170,19 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
     compat = tuple(compat)
     services = {g.id for g in grants if g.mode == 5 and g.permission == 4 and not dispatch_signature(g.name)}
     system_ports = any(g.name.startswith(('system.', 'dispatch.')) for g in grants)
+    if any(g.name in DENIED_SITES and (not inventory or not inventory.linked or g.name not in inventory.verified_sites)
+           for g in grants):
+        raise ValueError('PACK_CAPABILITY: unverified refusal')
+    if any(g.name in SHARP_SITES for g in grants) and (inventory is None or not inventory.linked
+            or not inventory.verified_sites.issuperset(SHARP_SITES)):
+        raise ValueError('PACK_CAPABILITY: unverified offline CALLSHARP')
     if system_ports and (inventory is None or not inventory.linked):
         raise ValueError('PACK_CAPABILITY: system ports require a linked source inventory')
-    if (compat or system_ports or any(g.mode == 5 for g in grants)) and _native_descriptors(b.name for b in grants) != (grants, compat):
+    wide = any(g.name in WIDE_SERVICES for g in grants)
+    if wide and (inventory is None or not inventory.linked):
+        raise ValueError('PACK_CAPABILITY: wide private frame outside linked inventory')
+    if (compat or system_ports or wide or any(g.mode == 5 for g in grants)) and _native_descriptors(
+            b.name for b in grants) != (grants, compat):
         raise ValueError('PACK_CAPABILITY: unapproved service descriptor or site')
     if services != {entry.binding for entry in compat} or any(g.mode == 5 and g.permission != 4 for g in grants):
         raise ValueError('PACK_CAPABILITY: missing exact service permit')
@@ -3443,6 +3552,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
 
     physical = inventory.units
     boot22_blocks = set()
+    wide_blocks = set()
     ref_layouts = None
     origins, linked_layouts = {}, {}
     if inventory.linked and getattr(table, 'game', False) and table.native:
@@ -3598,6 +3708,19 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                     method_names=ref_layouts.method_names.get(block) if ref_layouts else None)
                 if defaults is not None and not u.private:
                     host_bound.add(block)
+                    if block in boot22_blocks and any(
+                            d.size * getattr(d, 'second', 1) > 1000 for d in inventory.units[block-1][1].private
+                            if hasattr(d, 'size') and not getattr(d, 'const', False)):
+                        owner = WIDE_OWNERS.get((src.path, src.digest))
+                        original = inventory.units[block-1][1]
+                        large = [(d.at, d.size, getattr(d, 'second', 1)) for d in original.private
+                                 if hasattr(d, 'size') and not getattr(d, 'const', False)
+                                 and d.size * getattr(d, 'second', 1) > 1000]
+                        if (not owner or original.header.line != owner[0] or names[original.name] != 1
+                                or large != [(owner[2], 100, 15) if owner[0] == 148 else (owner[2], 1200, 1)]
+                                or owner[0] == 2 and not size_csv):
+                            raise ValueError('CAPABILITY_DENIED: unregistered wide frame owner')
+                        wide_blocks.add(block)
             except (ValueError, RecursionError) as exc:
                 cause = str(exc)
         if cause:
@@ -3672,7 +3795,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             origin, method, _ = physical[child-1]
                             if (origin.path != boot22.ROSTER_FUNC or origin.digest != boot22.SOURCES[origin.path][0]
                                     or method.header.line != 305 or method.returns != 'int' or not method.method
-                                    or len(method.params) != 3 or not size_csv):
+                                    or targets[child].parameters != (I64, TEXT, I64) or not size_csv
+                                    or any(p.default is None for p in method.params)
+                                    or not all(approved_bank(n) for n in ('erh.CHRLIST', 'erh.COLUMN_NAME'))):
                                 continue
                             reverse[child].add(block)
                         elif wire in boot22.LIST_ARGS and not approved_bank('LIST_BY_DT_XML'):
@@ -3697,25 +3822,51 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             banks = [grant.name.split('.', 2)[2] if grant.name in _FILLS else grant.name.removeprefix('write.')]
         if all(map(approved_bank, banks)):
             approved.append(grant.name)
+    if wide_blocks:
+        requests = read_requirements(((b, targets[b].unit) for b in wide_blocks if b in targets),
+                                     system_requests=system_requests)
+        approved.extend('wide.' + g.name[6:] for g in requests if g.name in FRAME_SERVICES
+                        and 'wide.' + g.name[6:] in WIDE_SERVICES)
     bindings, permits = _native_descriptors(approved + [s.items[0][1] for s in compat] + sorted(writes))
     from .w3_batch_caps_funcs import link_batch
     bindings = link_batch(inventory, targets, bindings)
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
     restricted = {b.name: b for b in bindings
-                  if b.name in SYSTEM_EFFECTS or b.name in boot22.PINS or b.name == boot22.TIMER}
+                  if b.name in SYSTEM_EFFECTS or b.name in boot22.PINS or b.name == boot22.TIMER or b.name in WIDE_SERVICES}
     trusted = _bindings(b for b in bindings if b.name not in restricted and (b.mode != 5 or dispatch_signature(b.name)))
     compiled, graph = {}, {}
     phase_sites, scene_roots = defaultdict(dict), defaultdict(list)
     emitted_scenes = set()
     load_permits = {s.route[4] for s in permits if bindings[s.binding-1] ==
                     Binding(s.binding, 'compat', s.route[4], (), 0, 5, 4)}
+    frozen_sites = getattr(inventory, 'frozen_targets', {})
     for t in targets.values():
         try:
             resolved, redirects = {}, {}
             # Projected calls no longer carry routes. Keep the source sites
             # indexed once, including envelopes closed during REF relocation.
-            form_sites = {o.at for o in inventory.units[t.block-1][1].ops if o.routes is not None}
+            owner_src, original, _ = inventory.units[t.block-1]
+            if owner_src.path == SENDER and (original.source_name, original.header.line) in TIER_OWNERS.values():
+                for site in original.ops:
+                    if site.at not in TIER_OWNERS:
+                        continue
+                    expected = frozen_sites.get(site.at)
+                    if (expected is None or not expected and site.at.line != 1135
+                            or owner_src.digest != SENDER_SHA or t.block not in system_requests):
+                        raise ValueError('CAPABILITY_DENIED: missing frozen site evidence')
+                    for name, loc in expected:
+                        if names[name] != 1 or name not in declarations:
+                            raise ValueError('CAPABILITY_DENIED: ambiguous frozen identity')
+                        item, child, cause = physical[declarations[name]-1]
+                        if ((item.path, child.header.line) != loc or child.name != name or child.method or child.author
+                                or cause != 'unresolved source/event' or manifest.get(item.path) != item.digest
+                                or unique_paths[item.path.casefold()] != 1):
+                            raise ValueError('CAPABILITY_DENIED: lost frozen identity')
+                    if site.kind in ('try-form-args', 'try-catch-form-args') and {name for name, _ in expected} != {
+                            o.value for o in t.unit.ops if o.at == site.at and o.kind == 'capability-denied'}:
+                        raise ValueError('CAPABILITY_DENIED: missing frozen arm')
+            form_sites = {o.at for o in original.ops if o.routes is not None}
             form_sites.update(o.at for o in t.unit.ops if o.kind == 'select' and o.routes is not None)
             for op in t.unit.ops:
                 if op.kind == 'host.key_triggered' and (t.block not in host_bound or t.unit.author
@@ -3734,6 +3885,51 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             or len(op.value) > 4 or op.value and (op.value[0] is None or is_text(op.value[0]))
                             or any(type(x) is not int for x in op.value[1:])):
                         raise ValueError('CAPABILITY_DENIED: unbound button input')
+                if op.kind == 'capability-denied' or (op.kind in ('try-form', 'try-catch-form')
+                        and op.at in TIER_SEND and owner_src.path == SENDER and frozen_sites.get(op.at) != ()):
+                    frozen = dict(frozen_sites.get(op.at, ()))
+                    src, caller, _ = inventory.units[t.block-1]
+                    wire = f'denied.{op.at.line:04}'
+                    if (wire not in load_permits or wire not in DENIED_SITES or t.block in origins
+                            or not inventory.linked or caller.author or caller.method or names[caller.name] != 1
+                            or (caller.source_name, src.path, src.digest, op.at) != _NATIVE_SITES[wire][1:]):
+                        raise ValueError('CAPABILITY_DENIED: unauthenticated refusal')
+                    if op.at in K49_DENIED:
+                        if (op not in caller.ops or op.value is not None or caller.params or caller.header.line != 5
+                                or scope_by_block[t.block] != (49, K49_BOOK[1], K49_BOOK)):
+                            raise ValueError('CAPABILITY_DENIED: K49 owner')
+                    elif (not frozen or t.block not in system_requests or
+                          TIER_OWNERS.get(op.at) != (caller.source_name, caller.header.line)):
+                        raise ValueError('CAPABILITY_DENIED: sender owner')
+                    elif op.kind == 'capability-denied':
+                        if op.value not in frozen or not any(o.at == op.at and (op.value, ('deny-tier2',)) in
+                                                             (o.routes or ()) for o in caller.ops):
+                            raise ValueError('CAPABILITY_DENIED: unproved frozen target')
+                    else:
+                        # Open nullary forms still delegate every other key to
+                        # the original dispatcher, with the exact sampled key.
+                        if op.routes != ():
+                            raise ValueError('CAPABILITY_DENIED: unexpected frozen dispatch')
+                        phase_sites[t.block][op.at] = (wire, tuple(physical[declarations[n]-1][1].source_name
+                                                                  for n in sorted(frozen)))
+                        continue
+                    phase_sites[t.block][op.at] = wire
+                    continue
+                if op.kind == 'callsharp-offline':
+                    src, caller, _ = inventory.units[t.block-1]
+                    pins = {span: wire for wire, (span, _) in SHARP_SITES.items()}
+                    if (t.block not in system_requests or t.block in origins or not inventory.linked
+                            or (src.path, src.digest) != (SHARP_SOURCE, SHARP_DIGEST)
+                            or caller.source_name != 'CHAT_ACTION' or caller.header.line != 19
+                            or caller.params or caller.method or names[caller.name] != 1
+                            or not load_permits.issuperset(SHARP_SITES) or op not in caller.ops
+                            or op.value is not None or op.routes is not None or op.exact_target is not None
+                            or tuple(o.at for o in t.unit.ops if o.kind == op.kind) != tuple(pins)):
+                        raise ValueError('CAPABILITY_DENIED: unbound offline CALLSHARP')
+                    # Protect the entire reverse closure, never add an Effect.
+                    system_requests[t.block].add(pins[op.at])
+                    phase_sites[t.block][op.at] = pins[op.at]
+                    continue
                 if op.kind in ('load-character', 'load-live'):
                     src, caller, _ = inventory.units[t.block-1]
                     wire = _load_site(src, caller, t.unit, op)
@@ -3956,7 +4152,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # A public helper is not a privilege bridge. Walk the already resolved
     # physical CALL graph, rejecting the first non-system caller. Its callers
     # are then blocked by normal failure propagation, including re-entry.
-    protected = {block for block, ports in system_requests.items() if ports}
+    # The general system gate admits public message helpers; wide frames do not.
+    wide_chain = set(wide_blocks)
+    queue = deque(wide_chain)
+    while queue:
+        for parent in reverse.get(queue.popleft(), ()):
+            if parent not in system_requests or '口上・メッセージ関連' in inventory.units[parent-1][0].path.split('/'):
+                failed.setdefault(parent, 'CAPABILITY_DENIED: foreign caller of wide frame')
+            elif parent not in wide_chain:
+                wide_chain.add(parent)
+                queue.append(parent)
+    protected = wide_chain | {block for block, ports in system_requests.items() if ports}
     if ref_layouts:
         # A specialized ERH alias may be invoked only through its proved
         # system chain, never by exporting a by-value wrapper to dispatch.
@@ -3990,6 +4196,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             public_native = (block in host_bound and books[block] is None
                              and scope_by_block[block] in (None, ('public', PUBLIC)))
             allowed = author_grants if t.unit.author else trusted if public_native else scoped_grants
+            if block in wide_blocks and public_native:
+                allowed = allowed | _bindings(b for n, b in restricted.items() if n in WIDE_SERVICES)
             if cells := personal_cells.get(block):
                 # trusted has already checked the 200-cell CSV identity and
                 # rejected ERH collisions. No other public or system grants.
@@ -3997,11 +4205,21 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                      for access in ('read', 'write') if (access, n) in trusted}
             if ports := system_requests.get(block):
                 allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
-            compiled[block] = _compile(t, resolved, allowed,
+            compiled[block] = _compile(t, resolved, allowed, wide_frame=block in wide_blocks,
                                        title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block))
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             denied_blocks.add(block)
+    roster_owners = {}
+    if ref_layouts:
+        for dest, capture in ref_layouts.shared.items():
+            if capture != (2, 'erh.CHRLIST'):
+                continue
+            owner = ref_layouts.entries[dest][0]
+            roster_owners[dest] = owner
+            if (reverse.get(dest) != {owner} or not ref_layouts.roster_lifetime(
+                    dest, graph, targets, compiled, phase_sites)):
+                failed.setdefault(dest, 'SPEC_CONFLICT: unproved roster loan lifetime')
     for block in _suspending(compiled.values()):
         # Hosted banks survive suspension; capture/restore must still reject
         # unsupported state. Keep the legacy guard for non-hosted declarations.
@@ -4017,6 +4235,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             if parent not in failed:
                 failed[parent] = f'blocked dependency: {inventory.units[child-1][1].name}'
                 queue.append(parent)
+    # This implementation has one proved borrower. Never emit it as an
+    # orphan when another dependency retired that borrower during propagation.
+    for dest, owner in roster_owners.items():
+        if owner in failed:
+            failed.setdefault(dest, 'SPEC_CONFLICT: inactive roster borrower')
     # Reject only callers of the failed layout. A physical declaration is
     # excluded once, and only when none of its implementations survived.
     surviving = {origins.get(b, b) for b in compiled if b not in failed}
@@ -4118,6 +4341,12 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                    unknownIncrement='unbound behavior, remaining text and changes to shared pages',
                    totalUpperBound=None, sizeAccepted=False)
     metrics['dispatchEntries'] = len(dispatch)
+    metrics['stage17Ruling'] = [dict(path=src.path, line=u.header.line, name=u.source_name,
+                                    cause=failed.get(b), wide=b in wide_blocks,
+                                    refusals=[at.line for at in phase_sites.get(b, {}) if at in K49_DENIED + TIER_SEND])
+                                for b, (src, u, _) in enumerate(physical, 1) if u.name in (
+                                    'graph_db_bfs_map', 'kojo_message_send', 'event_49_1014', 'm_kojo_event_k49_9',
+                                    'm_kojo_nk_message_com_k49_300')]
     function_names = set()
     if inventory.linked and any(b.name in ('EXISTFUNCTION', 'EXISTFUNCTION.si') for b in bindings):
         for block in surviving:

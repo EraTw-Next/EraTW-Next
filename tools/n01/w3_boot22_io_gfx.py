@@ -89,58 +89,81 @@ for _path, _sha, _kinds in (
         _LIST_LINES.update({(_path, *span): _k for span in _LIST_SITES[_k]})
 
 
+def _list_decl(s, name):
+    # Reuse the loader's registered spelling, row, axes, flags and initializers.
+    # Only approved_bank at link time can authenticate the manifest entry itself.
+    from dataclasses import replace
+    from .binary_pack import _ERH
+    decl = s.shared_decl(name)
+    registered = _ERH.get('erh.' + name)
+    if (registered and decl and decl.source >= 0 and name not in s.macro_names and name not in s.macros
+            and decl == replace(registered, source=decl.source)):
+        return decl
+
+
 def roster(path, raw, owner, at, line, s):
     from .compiler import call_value
     from .terms import Method, SharedTextSlot, is_text
     wire = _LIST_LINES.get((path, *at))
     if (not wire or _digest(raw) != SOURCES[path][0] or raw[at.start:at.stop].decode('utf8').strip() != line.strip()
             or owner != ('show_chara_list_dt' if path == ROSTER else 'list_by_dt_savexml')
-            or s.author_source or not s.headers_known or s.macro_names is None):
+            or s.author_source or not (s.native and s.game and s.engine_ordered and s.headers_known) or s.macro_names is None):
         return None
     if wire == BAD_CONTINUE:
         return Op(wire, None, at)
-    if _index_shadowed('RESULT', s):
-        return None
     if wire == LIST + 'cell':
         # Keep the real method as a link dependency until frame specialization.
-        if (any(_index_shadowed(n, s) for n in ('DT_CELL_SET', 'TOINT'))
-                or 'get_int_by_name_elem' not in s.methods or 'GET_INT_BY_NAME_ELEM' in s.macro_names):
+        actors, column = _list_decl(s, 'CHRLIST'), _list_decl(s, 'COLUMN_NAME')
+        if (not actors or not column or actors.source != column.source
+                or s.text_constant('DEF_LIST_BY_DTNAME') != 'DATATABLE_FOR_CHARALIST'
+                or s.shared_decl('DEF_LIST_BY_DTNAME').source != actors.source
+                or any(_index_shadowed(n, s) for n in ('DT_CELL_SET', 'TOINT'))
+                or 'get_int_by_name_elem' not in s.methods or 'get_int_by_name_elem' in s.text_methods
+                or {'DEF_LIST_BY_DTNAME', 'GET_INT_BY_NAME_ELEM'} & s.macro_names
+                or any(s.private.get(x) != 1 or x in s.private_text for x in ('L_TEMP', 'CNT_0', 'CNT_1', 'CNT_CHR'))
+                or any(s.private.get(x) != size or s.private_text.get(x) != x for x, size in (('L_DTNAME', 1), ('L_ELEMENT', 5)))):
             return None
         arg = line.split('DT_CELL_SET', 1)[1].strip()
         parts = arguments(',' + (arg[1:-1] if at.line == 327 else arg))
         actual = tuple(call_value(x, s) for x in parts)
-        if (len(actual) != 5 or type(actual[3]) is not Method or actual[3].name != 'get_int_by_name_elem'
-                or actual[4] != 1 or s.private.get('L_ELEMENT') != 5 or 'L_ELEMENT' not in s.private_text
-                or any(s.private.get(x) != 1 for x in ('L_DTNAME','L_TEMP','CNT_0','CNT_1','CNT_CHR'))):
+        if (len(actual) != 5 or actual[:2] != (SharedTextSlot('L_DTNAME', (0,)), Slot('L_TEMP', (0,)))
+                or type(actual[3]) is not Method or actual[3].name != 'get_int_by_name_elem' or actual[4] != 1):
             return None
         value = Builtin('closed.list_cell', actual)
         if at.line == 327:
             return Op('print-values', (value,), at)
     else:
-        doc = s.shared_decl('LIST_BY_DT_XML')
-        if (not doc or not doc.save or doc.kind != 'str' or doc.size != 1 or doc.chara or doc.second is not None
-                or 'LIST_BY_DT_XML' in s.private or 'LIST_BY_DT_XML' in s.macro_names):
-            return None
+        doc = _list_decl(s, 'LIST_BY_DT_XML')
         text = line.strip()
         conditional = text.startswith('IF XML_GET(')
         command, arg = ('XML_GET', text[11:-1]) if conditional else text.split(None, 1)
-        if _index_shadowed(command, s):
+        if not doc or _index_shadowed(command, s):
             return None
+        # The pinned XML_* constants name literal nodes/attributes, not arbitrary XPath fragments.
+        for key in set(re.findall(r'\bXML_\w+', arg)):
+            if (key in s.macro_names or s.text_constant(key) != key.removeprefix('XML_ATTR_')
+                    or s.shared_decl(key).source != doc.source):
+                return None
         fields = arguments(',' + arg)
         if fields[0] != doc.name:
             return None
         if command == 'XML_GET':
-            if (_index_shadowed('RESULTS', s) or tuple(fields[2:]) !=
+            if (_index_shadowed('RESULTS', s) or fields[2:] !=
                     (('RESULTS', '1') if wire == LIST+'getattr' else ('RESULTS',))):
                 return None
             args = (call_value(fields[1], s),)
         else:
-            args = tuple(call_value(f, s) for f in fields[1:1+len(LIST_ARGS[wire])])
+            end = 1 + len(LIST_ARGS[wire])
+            if fields[end:] != (() if wire == LIST+'add' else ('0', '1')):
+                return None
+            args = tuple(call_value(f, s) for f in fields[1:end])
         if not all(map(is_text, args)):
             return None
         value = Builtin(wire, args)
         if conditional:
             return Op('if', value, at)
+    if _index_shadowed('RESULT', s):
+        return None
     return Op('store', Store(Slot('RESULT',(0,)), value), at)
 
 

@@ -423,6 +423,7 @@ class _Body:
         self.targets = targets
         self.grants = grants
         self.author = unit is not None and unit.author
+        self.frame_limit = 1000
         self.pure = False
         self.split = False
         self.slots = {}
@@ -468,9 +469,15 @@ class _Body:
         return b.id
 
     def frame_service(self, name, args, result=VOID):
-        b = self.grants.get(('effect', name))
-        if (self.pure or b is None or (b.parameters, b.result, b.mode, b.permission) != FRAME_SERVICES.get(name)
-                or (b.scope, b.owner) != (1, 0) or b.limit not in (512, 1000) or b.result != result
+        large = len(args) >= 2 and args[1].tag == 1 and args[1].value > 1000
+        wire = 'wide.' + name[6:] if large else name
+        b = self.grants.get(('effect', wire))
+        spec = WIDE_SERVICES if large else FRAME_SERVICES
+        if (self.pure or b is None or (b.parameters, b.result, b.mode, b.permission) != spec.get(wire)
+                or (b.scope, b.owner) != (1, 0) or b.limit not in ((2048,) if large else (512, 1000)) or b.result != result
+                or len(args) < 2 or any(type(a) is not CoreExpr or a.tag != 1 for a in args[:2])
+                or not 1 <= args[0].value <= 512 or not 1 <= args[1].value <= min(
+                    b.limit, self.frame_limit if args[0].value > 2 else 1000)
                 or tuple(a.type for a in args) != b.parameters):
             raise CoreLoweringError(name, 'CAPABILITY_DENIED')
         return b.id
@@ -584,6 +591,7 @@ class _Body:
         if isinstance(value, _DtWrite):
             _check(not self.author and value.ids.name == 'host.dt_ids' and is_text(value.ids)
                    and type(value.capacity) is int and (1 <= value.capacity <= 1000 or
+                       value.write.dest.bank in ('frame.d.i', 'frame.s.i') and 1 <= value.capacity <= self.frame_limit or
                        (value.write.dest.bank, value.capacity) in (('TEMP_LOG_ROWS', 10000), ('TEMP_MLOG_ROWS', 5000))),
                    'table ID destination')
             args = tuple(map(self.expr, value.ids.args))
@@ -1045,7 +1053,8 @@ def _split_calls(nodes, block, types, grants, mutable_args):
         return tuple(p if p.tag != 2 else p._replace(value=capture(next(terms)) if save else next(terms))
                      for p in parts)
 
-    frame_writes = {b.id for b in grants.values() if b.name in FRAME_SERVICES and b.name.endswith('.set')}
+    frame_writes = {b.id for b in grants.values() if b.name.endswith('.set')
+                    and (b.name in FRAME_SERVICES or b.name in WIDE_SERVICES)}
     writes = frame_writes | {b.id for b in grants.values() if b.access == 'write'}
     for index in range(len(nodes)):
         node = nodes[index]
@@ -1143,14 +1152,23 @@ def _native_reachable(nodes, block, ops, labels, ref):
     return kept
 
 
-def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
+# Host atomic effects use bit 2 even for a result. No wide REF or core bank.
+WIDE_SERVICES = {'wide.' + n[6:]: (args, result, mode, 2)
+                 for n, (args, result, mode, _) in FRAME_SERVICES.items()
+                 if not n.endswith(('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec'))}
+
+
+def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False):
     from .binary_pack import system_port
     from .wait_intent import identify_waits
+    from .compiler import DENIED_SITES, TIER_OWNERS, K49_DENIED
 
     unit, block = target.unit, target.block
     signature, params, result = target.signature, target.parameters, target.result
     body = _Body(targets, grants, unit)
     body.pure = target.pure
+    if wide_frame and not unit.author:
+        body.frame_limit = 2048
     for n, p in enumerate(unit.params, 1):
         if p.default is None:
             _check(not unit.author and not body.pure and any(o.kind in ('frame.d.i.bind', 'frame.d.s.bind')
@@ -1195,6 +1213,8 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
                 continue
         numbers[i] = count + 1
         count += 1
+        if op.kind in _DISPATCH and phase_sites and isinstance(phase_sites.get(op.at), tuple):
+            count += 3  # capture the actual key once, guard, sealed refusal
         if op.kind in _BIT_WRITES:
             _check(isinstance(op.value, BitWrite) and op.value.bits and isinstance(op.value.dest, Slot)
                    and not is_text(op.value.dest) and not body.pure, 'invalid bit write')
@@ -1443,6 +1463,21 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             _check(isinstance(v, Format) and v.fragments, 'parameterized dispatch')
             key = body.expr(v.fragments[0] if len(v.fragments) == 1 and is_text(v.fragments[0]) else v)
             _check(key.type == TEXT, 'dispatch key')
+            guard = phase_sites.get(op.at) if phase_sites else None
+            if isinstance(guard, tuple):
+                wire, frozen = guard
+                _check(not unit.author and not unit.method and not body.pure and frozen and
+                       k in ('try-form', 'try-catch-form') and unit.source_name == 'KOJO_MESSAGE_SEND'
+                       and TIER_OWNERS.get(op.at) == (unit.source_name, unit.header.line) and wire in DENIED_SITES
+                       and DENIED_SITES[wire][0] == op.at, 'unbound frozen dispatch')
+                key = capture(key)
+                refused, invoke = NodeRef(block, number+2), NodeRef(block, number+3)
+                # Match the closed SELECT arms; keep the original sampled key for ordinary dispatch.
+                upper = CoreExpr(7, body.host('pure', 'TOUPPER', (key,), TEXT), (key,), TEXT)
+                emit(2, Branch(tuple((_operator('==', (upper, body.expr(Builtin('TOUPPER', (Literal(label),))))),
+                                      refused) for label in frozen), invoke))
+                emit(4, Interact(DENIED_SITES[wire][1], 1, 0, (), _VOID, _VOID, (), invoke, None, None, None))
+                number += 3
             name = 'dispatch.call' if k == 'call-form' else 'dispatch.try'
             cap = body.service(name, 5, (key,), BOOL)
             body.types.append(BOOL)
@@ -1451,6 +1486,24 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             # A plain TRY has no handler; dispatch.call must fault on a miss.
             miss = false_edge(i) if k == 'try-catch-form' else ref(i+1)
             emit(2, Branch(((hit, ref(i+1)),), miss))
+        elif k == 'capability-denied':
+            wire = phase_sites.get(op.at) if phase_sites else None
+            _check(not unit.author and not unit.method and not body.pure and wire in DENIED_SITES
+                   and DENIED_SITES[wire][0] == op.at and ('compat', wire) not in grants
+                   and (op.at in K49_DENIED and v is None and not params and unit.source_name == 'EVENT_49_1014'
+                        and unit.header.line == 5 or type(v) is str
+                        and TIER_OWNERS.get(op.at) == (unit.source_name, unit.header.line)),
+                   'unbound capability refusal')
+            emit(4, Interact(DENIED_SITES[wire][1], 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
+        elif k == 'callsharp-offline':
+            from .compiler import SHARP_SITES
+            wire = phase_sites.get(op.at) if phase_sites else None
+            _check(not unit.author and not unit.method and not params and not body.pure and v is None
+                   and unit.source_name == 'CHAT_ACTION' and unit.header.line == 19
+                   and wire in SHARP_SITES and SHARP_SITES[wire][0] == op.at and ('compat', wire) not in grants,
+                   'unbound offline CALLSHARP')
+            # A sealed rendezvous, never an Effect or an answerable prompt.
+            emit(4, Interact(SHARP_SITES[wire][1], 1, 0, (), _VOID, _VOID, (), ref(i+1), None, None, None))
         elif k in ('load-character', 'load-live'):
             # The host consumes a verified parked cursor. No filename, slot,
             # legacy capability or succeeding UI answer is passed by the core.
