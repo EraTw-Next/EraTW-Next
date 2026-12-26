@@ -77,19 +77,36 @@ internal sealed partial class Process
     }
 
     private InstructionLine? nextSceneLine;
+    private PackageKey nextSceneRoute;
+
+    internal bool NextSystemRoot(KojoSession session, ISystemGate gate, PackageKey root) =>
+        ErbLoader.BinarySelected && NextBridge.IsOwnerThread && ReferenceEquals(this, GlobalStatic.Process) &&
+        ReferenceEquals(state, originalState) && ReferenceEquals(NextKojo, session) && !HasSequenceInput &&
+        nextTitleLoad == null && nextMount?.Routes is { Package: { } package } routes && ReferenceEquals(routes.Gate, gate) &&
+        (nextSceneLine is { } line ? root == nextSceneRoute && state.NextSceneRoot(line) && !state.isBegun &&
+            package.RouteIdentity(root).EventKey == line.ParentLabelLine.LabelName : root == package.Title && state.NextBinaryRoot());
+
+    internal bool NextDispatchAllowed => systemSave == null;
+    internal bool NextCharacterRoot() => nextSceneLine != null && systemSave == null;
+
 
     internal void NextEnterScene(ProcessState caller, InstructionLine line, KojoRoute route)
     {
         if (!NextBridge.IsOwnerThread || !ReferenceEquals(caller, originalState) || !ReferenceEquals(state, caller) ||
             nextSceneLine != null || NextKojo is not { Depth: 0 } || !caller.NextSceneRoot(line))
             throw new Core.CoreException("CAPABILITY_DENIED");
+        nextSceneRoute = RouteDispatch.Key(route);
         nextSceneLine = line;
+        // shopWaitInput delivers systemResult before the first USERSHOP node.
+        systemSave = NextShopRoot() && systemResult is 200 or 300 && vEvaluator.RESULT == systemResult
+            ? new(systemResult == 200) : null;
         NextRunKojo(route);
     }
 
     private void NextReturnScene(long result)
     {
         nextSceneLine = null;
+        NextEndSystemSave();
         bool begin = state.isBegun;
         state.Return(result);
         if (begin) console.ResetStyle();
@@ -194,6 +211,15 @@ internal sealed partial class Process
                 throw new Core.CoreException("CHECKPOINT_NOT_STABLE");
             return service;
         }
+        if (step.State == 1 && systemSave is { Checking: true } save)
+        {
+            if (!NextShopRoot() || !owner.AtSystemWait || owner.Waiting is not { Kind: 3, Timing: 0,
+                    DefaultValue.Kind: 0, Prompt.IsEmpty: true, Options.IsEmpty: true } confirm)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            save.Checking = false;
+            save.Confirmation = confirm.Key;
+            console.PrintSingleLine($"确认写入存档 {save.Slot}？[0] 是  [1] 否");
+        }
         nextMount!.Publish(step, owner.Waiting);
         if (step.State == 1)
         {
@@ -216,9 +242,11 @@ internal sealed partial class Process
         if (!NextBridge.IsOwnerThread || request < 0 || request != nextCoreRequest ||
             !console.NextAccepts(request) || NextOwnedWait(request)?.Key != answer.Key)
             return new(3, default, default, default, "INPUT_STALE");
+        if (answer.Cause != 1) NextEndSystemSave();
         if (answer.Cause != 2 && NextBridge.Expired(answer.Key))
         {
             nextTitleSelected = false;
+            NextEndSystemSave();
             NextDispatchKojo(NextKojo!.Resume(new(answer.Key, 0, default, 2)));
             return new(3, default, default, default, "INPUT_STALE");
         }
@@ -235,6 +263,132 @@ internal sealed partial class Process
         !state.isBegun && state.SystemState == SystemStateCode.Shop_CallEventBuy &&
         nextSceneLine is { ParentLabelLine.LabelName: "USERSHOP" } line && state.NextSceneRoot(line);
 
+    // A script-driven save never borrows the native menu's lease. Arm the
+    // page only from a mailbox selection, not from RESULT or an Effect argument.
+    private sealed class SystemSave(bool writing)
+    {
+        internal readonly bool Writing = writing;
+        internal int Page = 1, Slot = -1;
+        internal bool Checking, Confirmed, Marked;
+        internal Core.WaitKey? Confirmation;
+        internal Sub.EraDataState State;
+        internal string? Note;
+        internal object? Writer;
+        internal long PreviousMark;
+    }
+    private SystemSave? systemSave;
+    internal void NextEndSystemSave(bool completed = false)
+    {
+        var save = systemSave;
+        systemSave = null;
+        if (save?.Writer == null) return;
+        if (save.Marked) ErbLoader.NextSaveMark(save.Slot).SetValue(save.PreviousMark, [save.Slot]);
+        if (completed) throw new Core.CoreException("HOST_FAULT");
+    }
+
+    private void NextSaveInput(Core.PendingWait wait, Core.Value value, int mouseButton)
+    {
+        if (NextKojo?.AtSystemWait != true || mouseButton == 2 || !console.NextAccepts(nextCoreRequest))
+        {
+            NextEndSystemSave();
+            return;
+        }
+        if (systemSave is { Writer: not null, Marked: false } && wait is { Kind: 1, Timing: 0 }) return;
+        if (systemSave?.Writer != null) throw new Core.CoreException("CAPABILITY_DENIED");
+        if (value.Kind != 1 || wait.Kind != 3 || wait.Timing != 0 && !NextKojo.AtTitleInput)
+        {
+            systemSave = null;
+            return;
+        }
+        long choice = value.Scalar;
+        if (systemSave == null)
+        {
+            if (NextKojo.AtTitleInput && choice == 1) systemSave = new(false);
+            return;
+        }
+        var save = systemSave;
+        if (save.Confirmation is { } key)
+        {
+            save.Confirmation = null;
+            save.Confirmed = key == wait.Key && choice == 0 && NextShopRoot();
+            if (!save.Confirmed) save.Slot = -1;
+            return;
+        }
+        if (choice == 10000 || save.Writer != null || save.Confirmed) { systemSave = null; return; }
+        save.Page = NextSavePage(save.Page, choice);
+        save.Slot = choice is >= 0 and <= 1000 && OnSavePage(save.Page, (int)choice) ? (int)choice : -1;
+    }
+
+    private static bool OnSavePage(int page, int slot) => slot == 1000 || slot >= (page - 1) * 40 && slot < page * 40;
+    private static int NextSavePage(int page, long choice) => choice switch
+    {
+        9994 => 1, 9995 => Math.Max(1, page - 10), 9996 => Math.Max(1, page - 1),
+        9997 => Math.Min(25, page + 1), 9998 => Math.Min(25, page + 10), 9999 => 25, _ => page
+    };
+
+    internal Core.Value NextSystemSave(string name, object activation, ReadOnlySpan<Core.Value> args)
+    {
+        if (systemSave is not { } save || !(NextShopRoot() || !save.Writing && state.NextBinaryRoot()))
+            throw new Core.CoreException("CAPABILITY_DENIED");
+        long index = args.IsEmpty ? save.Slot : args[0].Scalar;
+        if (index is < 0 or > 1000 || !OnSavePage(save.Page, (int)index)) throw new Core.CoreException("CAPABILITY_DENIED");
+        int slot = (int)index;
+        if (name == "system.chkdata" && save.Writer == null && !save.Checking && !save.Confirmed)
+            return Core.Value.I64((long)NextCheckData(slot, false));
+        if (slot != save.Slot) throw new Core.CoreException("CAPABILITY_DENIED");
+        if (name == "system.check-save" && save.Writer == null && !save.Checking && !save.Confirmed && save.Confirmation == null)
+        {
+            save.State = NextCheckData(slot, true);
+            save.Note = vEvaluator.RESULTS;
+            save.Checking = save.Writing && save.State is Sub.EraDataState.OK or Sub.EraDataState.FILENOTFOUND;
+            return default;
+        }
+        if (!save.Writing || !NextShopRoot()) throw new Core.CoreException("CAPABILITY_DENIED");
+        if (name == "system.save-live" && save.Confirmed && save.Writer == null && args[1].Text is { } note)
+        {
+            save.Confirmed = false;
+            if (note.Length == 0 || note.Contains('\r') || note.Contains('\n')) throw new Core.CoreException("CAPABILITY_DENIED");
+            bool mark = !note.Contains("⭐即时存档⭐", StringComparison.Ordinal);
+            if (mark)
+            {
+                if (nextMount?.Routes.Package is not { } mounted ||
+                    !mounted.Grants.Any(b => mounted.Name(b) == "system.save-mark") ||
+                    !mounted.Grants.Any(b => mounted.Name(b) == "system.save-global"))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                _ = ErbLoader.NextSaveMark(slot);
+            }
+            var before = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+            if (before.State != save.State || before.State == Sub.EraDataState.OK && before.DataMes != save.Note ||
+                !vEvaluator.SaveTo(slot, note)) throw new Core.CoreException("HOST_FAULT");
+            InvalidateSaveSlotHeaderCache(slot);
+            var after = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+            if (!NextShopRoot() || after.State != Sub.EraDataState.OK || after.DataMes != note)
+                throw new Core.CoreException("HOST_FAULT");
+            if (mark) { save.Writer = activation; save.Note = note; }
+            else save.Slot = -1;
+            return default;
+        }
+        if (!ReferenceEquals(activation, save.Writer)) throw new Core.CoreException("CAPABILITY_DENIED");
+        if (name == "system.save-mark" && !save.Marked && args[1].Scalar == 1)
+        {
+            var saved = vEvaluator.CheckData(slot, Sub.EraSaveFileType.Normal);
+            if (saved.State != Sub.EraDataState.OK || saved.DataMes != save.Note) throw new Core.CoreException("HOST_FAULT");
+            var mark = ErbLoader.NextSaveMark(slot);
+            save.PreviousMark = mark.GetIntValue(GlobalStatic.EMediator, [slot]);
+            mark.SetValue(1L, [slot]);
+            save.Marked = true;
+        }
+        else if (name == "system.save-global" && save.Marked)
+        {
+            if (!vEvaluator.SaveGlobal()) throw new Core.CoreException("HOST_FAULT");
+            save.Writer = null;
+            save.Marked = false;
+            save.Slot = -1;
+        }
+        else throw new Core.CoreException("CAPABILITY_DENIED");
+        return default;
+    }
+
     private sealed class TitleLoad(long baseline, long redraw, LegacySite site)
     {
         internal readonly long Baseline = baseline, Redraw = redraw;
@@ -246,7 +400,7 @@ internal sealed partial class Process
         internal Sub.EraDataState CheckedState;
         internal string? CheckedNote;
         internal bool DeleteMode => Management && Mode == 1003;
-        internal bool OnPage(int slot) => slot == 1000 || slot >= (Page - 1) * 40 && slot < Page * 40;
+        internal bool OnPage(int slot) => OnSavePage(Page, slot);
         internal int? FirstYes;
         internal int Page = 1;
         internal int? Confirm;
@@ -265,6 +419,7 @@ internal sealed partial class Process
             throw new Core.CoreException("CAPABILITY_DENIED");
         nextTitleSelected = false;
         var menu = new TitleLoad(console.LineCount, console.Redraw == GameView.ConsoleRedraw.None ? 0 : 1, permit.Site);
+        systemSave = null;
         nextTitleLoad = menu;
         try
         {
@@ -289,13 +444,19 @@ internal sealed partial class Process
     private Sub.EraDataState NextTitleCheck(int slot, bool instruction)
     {
         if (!NextBridge.IsOwnerThread || nextTitleLoad is not { } menu || !NextSaveOwner(menu) || !menu.OnPage(slot) ||
-            slot is < 0 or > 1000 || instruction && !menu.Saving && menu.Mode is not (1002 or 1003) ||
-            !FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("CHKDATA", out var check))
+            slot is < 0 or > 1000 || instruction && !menu.Saving && menu.Mode is not (1002 or 1003))
             throw new Core.CoreException("CAPABILITY_DENIED");
         // Both original callers clear RESULT and RESULTS before invoking E. CHKDATA
         // itself sets RESULTS, and only the statement stores its return in RESULT.
         vEvaluator.RESULT_ARRAY.Clear();
         vEvaluator.RESULTS = "";
+        return NextCheckData(slot, instruction);
+    }
+
+    private Sub.EraDataState NextCheckData(int slot, bool instruction)
+    {
+        if (!FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("CHKDATA", out var check))
+            throw new Core.CoreException("CAPABILITY_DENIED");
         long status = check.GetIntValue(GlobalStatic.EMediator, [new GameData.Expression.SingleTerm(slot)]);
         if (instruction) vEvaluator.RESULT = status;
         return (Sub.EraDataState)status;
@@ -519,9 +680,7 @@ internal sealed partial class Process
         else
         {
             // Real_Time_Save(1002, -1): 1001..1004 never switch modes.
-            menu.Page = choice switch { 9994 => 1, 9995 => Math.Max(1, menu.Page - 10),
-                9996 => Math.Max(1, menu.Page - 1), 9997 => Math.Min(25, menu.Page + 1),
-                9998 => Math.Min(25, menu.Page + 10), 9999 => 25, _ => menu.Page };
+            menu.Page = NextSavePage(menu.Page, choice);
             NextTitlePage(menu);
         }
         owner.RenewTitleWait(request);
@@ -554,6 +713,8 @@ internal sealed partial class Process
                 break;
             case 4: value = Core.Value.String(text); break;
         }
+        if (!NextBridge.IsOwnerThread) throw new Core.CoreException("INPUT_STALE");
+        NextSaveInput(wait, value, mouseButton);
         nextTitleSelected = mouseButton != 2 && value is { Kind: 1, Scalar: 1 } && NextKojo!.AtTitleInput;
         try { NextResumeKojo(request, new(wait.Key, option, value, 1)); }
         finally { nextTitleSelected = false; }
@@ -572,7 +733,7 @@ internal sealed partial class Process
     private Core.CaptureDecision NextCheckpointDecision(bool pending, out Core.StackState stack)
     {
         var (depth, unknown, dynamic) = state?.NextFrameState() ?? (0u, true, false);
-        unknown |= !ReferenceEquals(state, originalState);
+        unknown |= !ReferenceEquals(state, originalState) || systemSave != null;
         bool core = NextKojo is { Depth: > 0 };
         bool atWait = console.IsWaitingInput;
         // Do not lose a native caller merely because it has no CalledFunction.

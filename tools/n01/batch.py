@@ -2781,6 +2781,9 @@ def scan_game_symbols(manifest, read, profile, *, inert=()):
         elif src.kind == 'erb':
             if src.path == 'ERB/TITLE.ERB':
                 symbols.game_title = sha256(raw).hexdigest() == TITLE_DIGEST
+            elif src.path == 'ERB/fromEN/lib/IFRAND.ERB':
+                from .kojo_expressions import bind_ifrand
+                bind_ifrand(symbols, src.path, raw)
             builtin_conflicts(raw, package, erb=True, numeric_renames=symbols.numeric_renames)
             if package.opaque:
                 raise ValueError(f'{src.path}:1: opaque declaration scan')

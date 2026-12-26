@@ -2921,3 +2921,175 @@ class Stage13Wave3Tests(unittest.TestCase):
         self.assertEqual([o.value for o in unit.ops if o.kind == 'fill-row'], [
             RowFill(Slot('SEMEN_POISON_PLUS', (Index(Slot('LOCAL', (0,))),)), 0, None, None),
             RowFill(SharedTextSlot(bank.name, (Index(Slot('TARGET', (0,))), 0)), Literal(''), None, None)])
+
+
+class Stage14Wave1Tests(unittest.TestCase):
+    def units(self, text, *, source_path='ERB/test.ERB', **kwargs):
+        from tools.n01.compiler import lower
+        from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), system_no_target=False,
+                          builtins=BUILTINS | GAME_QUERIES, **kwargs)
+        return lower(text.encode(), author=False, aliases={}, symbols=symbols, source_path=source_path)
+
+    defaults = Stage4Wave1Tests.defaults
+    compile_frame = Stage4Wave1Tests.compile_frame
+
+    def test_setcolor_draw_only_on_selected_arm(self):
+        unit, = self.units('@Paint\nSETCOLOR LOCAL == 2 ? RAND:10 # 7\nRETURN 0\n', compati_rand=False)
+        self.assertFalse(unit.issues, unit.issues)
+        program, _, effects = self.compile_frame(unit)
+        branch, = [n.value for n in program.nodes if n.tag == 2]
+        draw, = [e for b, e in effects if b.name == 'host.random']
+        self.assertEqual(program.node(branch.arms[0][1].node).value, draw)
+        self.assertEqual(program.node(branch.otherwise.node).value.args[0].value, 7)
+        self.assertEqual([b.mode for b, _ in effects if b.name == 'foreground'], [6])
+
+    def test_ifrand_long_bound_call_keeps_repeated_deletions(self):
+        from tools.n01.terms import Method
+        parts = ['0TO13', 'D0', 'D4', 'D5', 'D5', 'D6', 'D7', 'D8', 'D9', 'D10', 'D11']
+        actuals = ', '.join(f'"{part}", (LOCAL:{i} == 1 && LOCAL:12 != 0)' for i, part in enumerate(parts))
+        unit, = self.units(f'@SelectLine\nSELECTCASE IFRAND({actuals})\nCASE 1\nRETURN 1\nENDSELECT\nRETURN 0\n',
+                           methods=frozenset({'ifrand'}), compati_rand=False)
+        self.assertFalse(unit.issues, unit.issues)
+        call = unit.ops[0].value
+        self.assertIsInstance(call, Method)  # spelling alone is not a verified binding
+        self.assertEqual([a.text for a in call.args[::2]], parts)
+        self.assertEqual(len(call.args), 22)
+
+    def test_ifrand_template_and_effect_order(self):
+        from tools.n01.kojo_expressions import ordered_ifrand
+        from tools.n01.terms import Literal, Method, Slot
+        a, b = Slot('LOCAL', (1,)), Slot('LOCAL', (2,))
+        expr = ordered_ifrand(Method('ifrand', (Literal('3TO1, 2'), a, Literal('D2'), b, Literal('D2'), 1)))
+        self.assertEqual(expr.args, (Literal('3TO1, 2|D2|D2'), a, b, 1))
+        unit, = self.units('@PickLine\nRETURN 1\n')
+        unit = replace(unit, ops=(unit.ops[0]._replace(value=expr), *unit.ops[1:]))
+        _, _, effects = self.compile_frame(unit)
+        self.assertEqual([(g.name, g.mode, g.parameters, g.result) for g, _ in effects if g.name.startswith('host.ifrand.')],
+                         [('host.ifrand.3', 4, (2, 1, 1, 1), 1)])
+
+    def test_ifrand_rejects_unrepresentable_literal(self):
+        from tools.n01.kojo_expressions import ordered_ifrand
+        from tools.n01.terms import Literal, Method
+        call = Method('ifrand', (Literal('1|D2'), 1))
+        self.assertIs(ordered_ifrand(call), call)
+
+    def test_varsize_first_axis_excludes_character_owner(self):
+        from tools.n01.symbols import Shared
+        fields = [Shared('DLC_Toggle', 'int', 200, True, 0, 60, second=10),
+                  Shared('UPDATE_CHARA_NEW_DIALOGUE_RESET', 'int', 300, False, 1, 14),
+                  Shared('CHILDNAME', 'str', 101, True, 2, 587, chara=True)]
+        declarations = {field.name: field for field in fields}
+        body = ''.join(f'LOCAL:{i} = VARSIZE("{field.name}")\n' for i, field in enumerate(fields))
+        unit, = self.units('@Lengths\n' + body + 'RETURN 0\n', shared=declarations, reserved=set(declarations))
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual([op.value.value for op in unit.ops[:3]], [200, 300, 101])
+
+    def test_system_source_excludes_personal_and_relative_aliases(self):
+        from tools.n01.binary_pack import system_source
+        self.assertTrue(system_source('ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_RUNTIME.ERB'))
+        self.assertFalse(system_source('ERB/口上・メッセージ関連/個人口上/sample.ERB'))
+        self.assertFalse(system_source('ERB/../sample.ERB'))
+
+    def test_save_requests_need_approved_block(self):
+        from tools.n01.binary_pack import read_requirements
+        unit, = self.units('@SlotInfo\nLOCAL = CHKDATA(3)\nCHKDATA 3\nSAVEDATA 3, "note"\nSAVEGLOBAL\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertFalse(any(g.name.startswith('system.') for g in read_requirements([(1, unit)])))
+        grants = read_requirements([(1, unit)], system_requests={1: set()})
+        self.assertEqual([(g.name, g.parameters, g.result) for g in grants if g.name.startswith('system.')], [
+            ('system.check-save', (1,), 0), ('system.chkdata', (1,), 1),
+            ('system.save-global', (), 0), ('system.save-live', (1, 2), 0)])
+
+    def test_character_tail_and_void_operands(self):
+        from tools.n01.binary_pack import system_port
+        from tools.n01.terms import Slot
+        unit, = self.units('@ResetSlot\nADDCHARA LOCAL\nCOPYCHARA LOCAL:1, LOCAL:2\nDELCHARA LOCAL:1\nADDVOIDCHARA\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual([system_port(o) for o in unit.ops[:4]], ['system.add-character', 'system.copy-character',
+                                                               'system.delete-character', 'system.add-void-character'])
+        self.assertEqual(unit.ops[1].value, (Slot('LOCAL', (1,)), Slot('LOCAL', (2,))))
+        self.assertIsNone(unit.ops[3].value)
+
+    def test_personal_source_cannot_create_character(self):
+        unit, = self.units('@AddEntity\nADDVOIDCHARA\nRETURN 0\n', source_path='ERB/個人口上/test.ERB')
+        self.assertIn('system-character', {issue.code for issue in unit.issues})
+
+    def test_author_does_not_inherit_system_requests(self):
+        from tools.n01.binary_pack import read_requirements
+        unit, = self.units('@InspectSlot\nCHKDATA 1\nRETURN 0\n')
+        self.assertFalse(unit.issues, unit.issues)
+        requests = {1: set()}
+        grants = read_requirements([(1, replace(unit, author=True))], system_requests=requests)
+        self.assertFalse(requests[1])
+        self.assertFalse(any(g.name.startswith('system.') for g in grants))
+
+    def test_dispatch_rejects_privileged_target_even_on_try(self):
+        from tools.n01.binary_pack import dispatch_name
+        self.assertTrue(dispatch_name('CA_RECONCILE'))
+        self.assertFalse(dispatch_name('Real_Time_Save'))
+        self.assertFalse(dispatch_name('SYSTEM_TITLE'))
+
+    def test_dispatch_and_arrivals_use_distinct_modes(self):
+        from tools.n01.binary_pack import native_policy
+        grants, sites = native_policy({'system.save-mark', 'dispatch.try', 'dispatch.call', 'system.character-no', 'host.ifrand.1'})
+        self.assertFalse(sites)
+        self.assertEqual([(g.name, g.mode, g.permission, g.scope) for g in grants], [
+            ('dispatch.call', 5, 4, 1), ('dispatch.try', 5, 4, 1), ('host.ifrand.1', 4, 4, 1),
+            ('system.character-no', 4, 4, 1), ('system.save-mark', 4, 4, 1)])
+
+    def test_no_raw_character_identity_write(self):
+        from tools.n01.binary_pack import native_policy
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            native_policy({'write.NO'})
+
+    def test_unlinked_title_cannot_self_grant(self):
+        from tools.n01.binary_pack import encode_programs, native_policy
+        from tools.n01.kojo_core import lower_unit
+        title, = self.units('@SYSTEM_TITLE\nRETURN 0\n')
+        grants, _ = native_policy({'system.chkdata'})
+        with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+            encode_programs([lower_unit(title)], {}, grants=grants)
+
+    def _dispatch_layout(self, leaf):
+        from hashlib import sha256
+        from tools.n01.batch import Source
+        from tools.n01.binary_pack import PUBLIC, full_layout
+        from tools.n01.kojo_candidate import FullInventory
+        from tools.n01.symbols import Symbols
+
+        rows, scopes, actors = [], {}, {}
+        for path, text in (
+                ('ERB/Title.ERB', '@SYSTEM_TITLE\nRETURN\n'),
+                ('ERB/Relay.ERB', '@Relay\nTRYCCALL OptionalHook\nCATCH\nPRINTFORML missing\nENDCATCH\nCALL CheckLeaf\nRETURN\n'),
+                ('ERB/Leaf.ERB', '@CheckLeaf\n' + leaf + 'RETURN\n'),
+                ('ERB/個人口上/Book.ERB', '@BookCaller\nCALL Relay\nRETURN\n')):
+            src = Source(path, sha256(text.encode()).hexdigest(), 'utf-8')
+            unit, = self.units(text, source_path=path)
+            self.assertFalse(unit.issues, unit.issues)
+            rows.append((src, unit, None))
+            loc = path, unit.header.line
+            if '個人口上' in path:
+                scopes[loc] = (1, 'book', ('owner',))
+            else:
+                scopes[loc] = ('public', PUBLIC)
+                actors[loc] = PUBLIC
+        symbols = Symbols(native=True, game=True, engine_ordered=True, macro_names=set())
+        inventory = FullInventory(tuple(s for s, _, _ in rows), rows, [], {}, {}, {}, {}, {}, True,
+                                  symbols=symbols, scopes=scopes, public_actor_nos=actors)
+        _, metrics, grants = full_layout(inventory, {'op': {}})
+        self.assertTrue(metrics['titleBound'], metrics['unitFailures'])
+        self.assertIn(('dispatch.try', 5), {(g.name, g.mode) for g in grants})
+        return metrics, grants
+
+    def test_dispatch_repair_personal_caller_retains_safe_public_relay(self):
+        metrics, grants = self._dispatch_layout('PRINTFORML safe\n')
+        self.assertEqual(metrics['compiledUnits'], 4, metrics['unitFailures'])
+        self.assertEqual(metrics['dispatchEntries'], 2)
+        self.assertFalse(any(g.name.startswith('system.') for g in grants))
+
+    def test_dispatch_repair_protected_leaf_blocks_relay_and_foreign_edge(self):
+        metrics, grants = self._dispatch_layout('CHKDATA 1\n')
+        self.assertIn(('system.check-save', 4), {(g.name, g.mode) for g in grants})
+        self.assertEqual(metrics['unitFailures'], {'CAPABILITY_DENIED: foreign caller of system service': 1})
+        self.assertEqual(metrics['dispatchEntries'], 0)

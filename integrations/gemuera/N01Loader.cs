@@ -11,6 +11,7 @@ using MinorShift.Emuera.GameProc.Function;
 using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
 using Host = EraTW.Next.GEmuera;
+using Core = EraTW.Next.KojoCore;
 
 public partial class NextWorkbench
 {
@@ -109,6 +110,212 @@ namespace MinorShift.Emuera.GameProc
             b is { Mode: 6, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } && b.SignatureId == sig.Id &&
             sig is { Role: 8, Result: 0 } && (name == "aa.show" && sig.Parameters is [2] ||
             name == "aa.close" && sig.Parameters.IsEmpty);
+
+        // The authority is the live mount + native root, never a grant or a
+        // package argument. Only a fresh tail can be renamed, copied or removed.
+        private sealed class BinarySystem : Host.ISystemGate
+        {
+            private Process process;
+            private CharacterData tail, backup, destination;
+            private object owner;
+            private long number;
+            private int slot;
+            private bool creating;
+
+            public void RequireRoot(Host.KojoSession session, Host.PackageSession mounted, Host.PackageKey root, bool dispatch)
+            {
+                if (!installed || !ReferenceEquals(mounted, package) || reader?.Identity != mounted.Identity ||
+                    !Host.NativeN01CheckpointIdentity.Loaded() || GlobalStatic.Process is not { } live ||
+                    !live.NextSystemRoot(session, this, root) || process != null && process != live ||
+                    dispatch && (tail != null || !live.NextDispatchAllowed))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                process = live;
+            }
+
+            private static long Field(string name, params long[] indices)
+            {
+                if (!BinaryGlobals.TryGetValue(name, out var token) ||
+                    token != GlobalStatic.IdentifierDictionary.GetVariableToken(name, null, false))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                token.CheckElement(indices);
+                return token.GetIntValue(GlobalStatic.EMediator, indices);
+            }
+
+            private bool CompletedEntity()
+            {
+                long uid = Field("CA_ENTITY_UID", slot, 0);
+                if (number <= 0 || tail.NO != number || uid is <= 0 or > 20000 || uid > Field("CA_COUNT", 0) ||
+                    Field("CA_RECORD", uid, 12) == 0 || Field("CA_RECORD", uid, 0) != 4 ||
+                    Field("CA_ENTITY_WORLD", slot, 0) != Field("CA_WORLD_TOKEN", 0) ||
+                    Field("CA_ENTITY_TOKEN", slot, 0) != Field("CA_RECORD", uid, 16)) return false;
+                for (int i = 0; i < slot; ++i) if (Field("CA_ENTITY_UID", i, 0) == uid) return false;
+                return true;
+            }
+
+            private void RequireTail()
+            {
+                var list = GlobalStatic.VEvaluator.VariableData.CharacterList;
+                if (tail == null || list.Count != slot + 1 || !ReferenceEquals(list[slot], tail))
+                    throw new Core.CoreException("HOST_FAULT");
+            }
+
+            private void FinishTail(bool rollback)
+            {
+                RequireTail();
+                var evaluator = GlobalStatic.VEvaluator;
+                if (rollback && backup != null) backup.CopyTo(destination, evaluator.VariableData);
+                if (rollback || !creating) evaluator.DelCharacter(slot);
+                backup?.Dispose();
+                backup = destination = tail = null;
+                owner = null;
+                if (evaluator.CHARANUM != slot + (creating && !rollback ? 1 : 0))
+                    throw new Core.CoreException("HOST_FAULT");
+            }
+
+            public void Boundary(byte state)
+            {
+                if (state != 1) process?.NextEndSystemSave(state == 2);
+                if (tail == null) return;
+                RequireTail();
+                if (state != 3 && creating && CompletedEntity()) FinishTail(false);
+                else
+                {
+                    FinishTail(true);
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+            }
+
+            public Core.Value Apply(string name, object activation, ReadOnlySpan<Core.Value> args)
+            {
+                var evaluator = GlobalStatic.VEvaluator;
+                var data = evaluator.VariableData;
+                var list = data.CharacterList;
+                if (tail != null)
+                {
+                    RequireTail();
+                    if (creating && number > 0 && CompletedEntity()) FinishTail(false);
+                }
+                if (name is "system.chkdata" or "system.check-save" or "system.save-live" or "system.save-mark" or "system.save-global")
+                {
+                    if (tail != null) throw new Core.CoreException("CAPABILITY_DENIED");
+                    return process.NextSystemSave(name, activation, args);
+                }
+                if (!process.NextCharacterRoot() || Field("CA_ENABLED", 0) == 0 || list.Count is < 1 or > 300 ||
+                    evaluator.MASTER < 0 || evaluator.MASTER >= list.Count)
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (name is "system.add-character" or "system.add-void-character")
+                {
+                    if (tail != null) throw new Core.CoreException("CAPABILITY_DENIED");
+                    creating = name == "system.add-void-character";
+                    slot = list.Count;
+                    number = creating ? -1 : args[0].Scalar;
+                    if (slot >= (creating ? 296 : 300) || evaluator.TARGET == slot || evaluator.ASSI == slot ||
+                        !creating && (number < 0 || evaluator.ExistCsv(number, false) != 1))
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    if (creating) evaluator.AddPseudoCharacter(); else evaluator.AddCharacter(number);
+                    tail = list[slot];
+                    owner = activation;
+                    RequireTail();
+                    if (!creating && tail.NO != number) throw new Core.CoreException("HOST_FAULT");
+                    return default;
+                }
+                if (tail == null || !ReferenceEquals(owner, activation) || args[0].Scalar != slot ||
+                    evaluator.MASTER == slot || evaluator.TARGET == slot || evaluator.ASSI == slot)
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (name == "system.character-no" && creating && number == -1)
+                {
+                    long no = args[1].Scalar;
+                    var ids = GlobalStatic.IdentifierDictionary;
+                    var token = ids.GetVariableToken("NO", null, false);
+                    if (no is < 1 or > 300 || no >= ids.GetVariableToken("RELATION", null, false).GetLength(0) ||
+                        evaluator.GetChara(no) >= 0 || evaluator.ExistCsv(no, false) != 0 ||
+                        token is not { Code: VariableCode.NO, IsCharacterData: true, IsInteger: true,
+                            IsReference: false, IsConst: false, IsPrivate: false, IsForbid: false, Dimension: 0 })
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    token.CheckElement([slot]);
+                    token.SetValue(no, [slot]);
+                    if (tail.NO != no) throw new Core.CoreException("HOST_FAULT");
+                    number = no;
+                }
+                else if (name == "system.copy-character" && !creating && backup == null)
+                {
+                    long dest = args[1].Scalar;
+                    if (dest < 1 || dest >= slot || dest == evaluator.MASTER || tail.NO != number ||
+                        Field("CA_ENTITY_UID", dest, 0) != 0 || Field("CA_ENTITY_UID", slot, 0) != 0)
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    destination = list[(int)dest];
+                    var old = new CharacterData(GlobalStatic.ConstantData, data);
+                    try { destination.CopyTo(old, data); }
+                    catch { old.Dispose(); throw; }
+                    backup = old;
+                    evaluator.CopyChara(slot, dest);
+                    if (!ReferenceEquals(list[(int)dest], destination) || destination.NO != number)
+                        throw new Core.CoreException("HOST_FAULT");
+                }
+                else if (name == "system.delete-character" && !creating && backup != null && destination.NO == number)
+                    FinishTail(false);
+                else throw new Core.CoreException("CAPABILITY_DENIED");
+                return default;
+            }
+        }
+
+        private sealed class BinaryIfRand(int count) : Core.IAtomicHost
+        {
+            public Core.ServiceResult Invoke(uint id, ReadOnlySpan<Core.Value> args, ulong invocation)
+            {
+                if (count is < 1 or > 20 || args.Length != count + 1 || args[0] is not { Kind: 2, Text: { } template })
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                var fields = template.Split('|');
+                if (fields.Length != count) throw new Core.CoreException("CAPABILITY_DENIED");
+                var bag = new List<long>();
+                var remove = new HashSet<long>();
+                int deletions = 0;
+                static long Number(string text)
+                {
+                    if (!long.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+                            System.Globalization.CultureInfo.InvariantCulture, out long value))
+                        throw new Core.CoreException("HOST_FAULT");
+                    return value;
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    if (args[i + 1].Kind != 1) throw new Core.CoreException("CAPABILITY_DENIED");
+                    if (args[i + 1].Scalar == 0) continue;
+                    var parts = fields[i].Split(',');
+                    if (parts.Length > 1000) throw new Core.CoreException("HOST_FAULT");
+                    foreach (var part in parts)
+                    {
+                        string item = part.Replace("　", "").Replace(" ", "");
+                        if (item.Length == 0) continue;
+                        bool delete = item[0] == 'D';
+                        if (delete) item = item[1..];
+                        int separator = item.IndexOf("TO", StringComparison.Ordinal);
+                        long first = Number(separator < 0 ? item : item[..separator]);
+                        long last = separator < 0 ? first : Number(item[(separator + 2)..]);
+                        if (first > last) (first, last) = (last, first);
+                        for (long n = first; ; n++)
+                        {
+                            if (delete)
+                            {
+                                if (++deletions > 10000) throw new Core.CoreException("HOST_FAULT");
+                                remove.Add(n);
+                            }
+                            else
+                            {
+                                if (bag.Count == 10000) throw new Core.CoreException("HOST_FAULT");
+                                bag.Add(n);
+                            }
+                            if (n == last) break;
+                        }
+                    }
+                }
+                // SPLIT is local here: RESULT never needs a scratch write or a grant.
+                bag.RemoveAll(remove.Contains);
+                if (bag.Count == 0) throw new Core.CoreException("HOST_FAULT");
+                int draw = checked((int)GlobalStatic.VEvaluator.GetNextRand(bag.Count));
+                return new(0, Core.Value.I64(bag[draw]), "OK");
+            }
+        }
 
         private sealed class BinaryArt(bool show) : Host.IArtEffect
         {
@@ -212,7 +419,10 @@ namespace MinorShift.Emuera.GameProc
                 {
                     string name = package.Name(grant);
                     if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
-                    if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
+                    if (name.StartsWith("system.", StringComparison.Ordinal)) continue; // Scheduler only.
+                    if (name.StartsWith("host.ifrand.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryIfRand(int.Parse(name[12..], System.Globalization.CultureInfo.InvariantCulture))));
+                    else if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
                     else if (W3BatchEndpoint(name, BinaryQol.BatchConnection) is { } batch)
                         reads.Add(new(grant, batch));
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
@@ -258,7 +468,7 @@ namespace MinorShift.Emuera.GameProc
                     else if (grant.Mode == 3 && name == "kojo.com-result") reads.Add(new(grant, new BinaryComResult()));
                     else throw new Host.PackageException("PACK_CAPABILITY", name);
                 }
-                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package, Host.CompatDispatch.DispatchAllowed),
+                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package, Host.CompatDispatch.DispatchAllowed) { Gate = new BinarySystem() },
                     binaryServices, ports, reads, route, ports.Publish, ports.Rebind);
             };
         }
@@ -289,6 +499,14 @@ namespace MinorShift.Emuera.GameProc
             foreach (var binding in package.Grants)
             {
                 string endpoint = package.Name(binding);
+                if (endpoint == "system.save-mark") required.Add("erh.NEW_SAVE_MARK");
+                if (endpoint is "system.add-void-character" or "system.add-character")
+                {
+                    required.Add("erh.CA_ENABLED");
+                    required.Add("erh.CA_ENTITY_UID");
+                }
+                if (endpoint == "system.add-void-character")
+                    required.UnionWith(["erh.CA_WORLD_TOKEN", "erh.CA_COUNT", "erh.CA_RECORD", "erh.CA_ENTITY_WORLD", "erh.CA_ENTITY_TOKEN"]);
                 if (binding.Mode == 1 && endpoint == "W52_ERD_TALENT") required.Add("erh.M_TALENT");
                 if (binding.Mode == 5 && endpoint is Host.TitleLoadSite.Manage or Host.TitleLoadSite.Name)
                     required.Add("erh.NEW_SAVE_MARK");

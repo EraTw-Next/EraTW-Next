@@ -7,11 +7,10 @@ from . import kojo_calls as kc, kojo_text as text
 from .compiler import lower
 from .kojo_indices import _read
 from .kojo_state import _available
-from .terms import Invalid, Literal, Method, calls, is_text
+from .terms import Builtin, Invalid, Literal, Method, calls, is_text
 
 
 KISS = 'is_firstkiss_turn'
-PICK = 'P98_INTERVAL_PICK'
 SPEC = {
     'HE_SHE_CHILD_CN': ('ERB/魔改内容/TRANSLATION/GRAMMAR_CN.ERB','0d0b428f8af44e83d5dcb4781509e6f8e3f70cb18156896125b52aee21d5e5b9'),
     'DATE_PLACEID': ('ERB/イベント関連/DATE_CMN.ERB','01afc937de1e3aa915d83baee0d79483bd7a8f72bbc80a8522d9baa12a3867dc'),
@@ -40,8 +39,9 @@ def prepare(new,scope,package,unique,leaves):
     if package.opaque or not scope.engine_ordered or not scope.native or scope.kojo_base:
         return scope
     for name,(path,_) in SPEC.items():
-        label = PICK if name=='IFRAND' else name
-        if not _available(label,scope,package,unique):
+        # kojo_text already verified the exact IFRAND body before granting
+        # its method and private picker. No second synthetic leaf is needed.
+        if name == 'IFRAND' or not _available(name,scope,package,unique):
             continue
         body = source(new,name)
         if name=='HE_SHE_CHILD_CN':
@@ -59,53 +59,64 @@ def prepare(new,scope,package,unique,leaves):
             body = body.replace('CHK_DATENOW(CFLAG:MASTER:约会中) == 0','CFLAG:MASTER:12 == MAIN_MAP')
             body = body.replace('TFLAG:妄想中','TFLAG:117').replace('CFLAG:MASTER:约会中','CFLAG:MASTER:12')
             body = body.replace('DATE_PID妄想','-1').replace('DATE_PID空','-2')
-        else:
-            if text._PICK.casefold() not in leaves or 'ifrand' not in scope.methods:
-                continue
-            # Conditional-only lists can be empty. The old interval picker
-            # requires a literal enabled arm. Keep the release's THROW before RAND.
-            fail, = re.findall(r'(?m)^\s*(THROW IFRAND[^\n]+)',body)
-            body = text._picker().decode().replace(text._PICK,PICK).replace(
-                'LOCAL:1 = RAND:', 'SIF LOCAL:2 == 0\n    '+fail+'\nLOCAL:1 = RAND:')
         raw = body.encode()
-        key = label.casefold()
+        key = name.casefold()
         view = kc.helper_symbols(scope,[(key,raw)])
         u, = lower(raw,author=False,aliases={},symbols=view)
         if (key not in view.methods or u.name!=key or not u.method or not kc.auxiliary_frame(u)
                 or any(any(calls(op.value)) for op in u.ops) or key in leaves):
-            raise Invalid('expression-body:'+label+str(u.issues[:2]))
-        leaves[key] = path+'#'+label,raw,u
-        if label!=PICK:
-            scope = view
+            raise Invalid('expression-body:'+name+str(u.issues[:2]))
+        leaves[key] = path+'#'+name,raw,u
+        scope = view
     return scope
+
+
+def bind_ifrand(symbols, path, raw):
+    """Full game scan: call on the effective fromEN source, before lower()."""
+    expected, digest = SPEC['IFRAND']
+    hits = re.findall(rb'(?ims)^[ \t]*@IFRAND\b.*?(?=^[ \t]*@|\Z)', raw)
+    symbols.ifrand_verified = (symbols.game and symbols.compati_rand is False and path == expected
+                               and len(hits) == 1 and sha256(hits[0]).hexdigest() == digest)
 
 
 def _pick(op):
     call = op.value
     if op.kind!='select' or type(call) is not Method or call.name!='ifrand':
         return op
+    value = ordered_ifrand(call)
+    return op if value is call else op._replace(value=value)
+
+
+def ordered_ifrand(call):
+    """Only after binding to the reviewed fromEN method, never by name alone."""
+    if type(call) is not Method or call.name != 'ifrand':
+        return call
     args = call.args
-    if not 2<=len(args)<=40:
-        return op
-    if len(args)%2:
-        args += (0,)  # trailing condition has a zero default
-    packed = []
-    total = 0
-    for val,test in zip(args[::2],args[1::2]):
-        if type(val) is not Literal or test is None or is_text(test):
-            return op
-        hit = re.fullmatch(r'([0-9]{1,9})(?:TO([0-9]{1,9}))?',val.text.replace(' ','').replace('　',''))
-        if not hit:
-            return op
-        lo,hi = sorted((int(hit[1]),int(hit[2] or hit[1])))
-        width = hi-lo+1
-        total += width
-        packed.extend((test,width,lo))
-    return op._replace(value=Method(PICK.casefold(),tuple(packed))) if total<=10000 else op
+    if not 2 <= len(args) <= 40 or args[0] is None or args[1] is None:
+        return call
+    if len(args) % 2:
+        args = (*args, 0)  # trailing CONDITION defaults to zero
+    template, conditions = [], []
+    for val, test in zip(args[::2], args[1::2]):
+        if val is None:
+            val = Literal('')  # optional VALSTR default
+        if test is None:
+            test = 0
+        if type(val) is not Literal or is_text(test):
+            return call
+        # Keep both separators distinct: comma is inside one VALSTR. Leave
+        # all expansion, deletion, capacity checks and the one draw to the
+        # ordered host call, after every condition has been evaluated once.
+        for part in val.text.replace(' ', '').replace('　', '').split(','):
+            if part and not re.fullmatch(r'D?-?[0-9]+(?:TO-?[0-9]+)?', part):
+                return call
+        template.append(val.text)
+        conditions.append(test)
+    return Builtin(f'host.ifrand.{len(conditions)}', (Literal('|'.join(template)), *conditions))
 
 
 def project(group, leaves):
-    if PICK.casefold() not in leaves:
+    if text._PICK.casefold() not in leaves:
         return group
-    return tuple(replace(u,ops=tuple(map(_pick,u.ops))) if any(
+    return tuple(replace(u,ops=tuple(map(_pick,u.ops))) if not u.author and any(
         o.kind=='select' and type(o.value) is Method and o.value.name=='ifrand' for o in u.ops) else u for u in group)

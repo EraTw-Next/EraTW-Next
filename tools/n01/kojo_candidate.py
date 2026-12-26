@@ -1808,7 +1808,16 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         groups = build.files
         diagnostics = report['diagnostics']
     problems = defaultdict(dict)
+    # The original ERB keeps the diagnostic and the ordered IF chain. This
+    # exemption belongs to full inventory only, never to editor validation.
+    historical = set()
+    if (build is not None and profile.baseline == 'phase-a-game-4981' and
+            Path(root).resolve() == Path(__file__).resolve().parents[2] / 'eraTW4.981-261127-SHISHASOSEI-ref'):
+        historical = {s.path for s in manifest if s.kind == 'erb' and s.path.startswith('ERB/')
+                      and s.path.lower().endswith('.erb')}
     for d in diagnostics:
+        if d['code'] == 'branch-shadowed' and d['path'] in historical:
+            continue
         problems[d['path']].setdefault(d['line'], d['code'])
     del diagnostics
     from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL, _PHASE_SITES, _SHOP_MANAGE

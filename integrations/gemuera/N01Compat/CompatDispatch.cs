@@ -1749,7 +1749,28 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             };
         }
         if (b.Limit != 0) return false;
-        if (name == "write.erh.NEW_SAVE_MARK") return false;
+        if (name is "write.erh.NEW_SAVE_MARK" or "write.NO") return false;
+        if (name.StartsWith("system.", StringComparison.Ordinal))
+            return b is { Mode: 4, Scope: 1, Permission: 4 } && (name switch
+            {
+                "system.chkdata" => sig.Result == 1 && sig.Parameters is [1],
+                "system.check-save" or "system.add-character" or "system.delete-character" =>
+                    sig.Result == 0 && sig.Parameters is [1],
+                "system.save-live" => sig.Result == 0 && sig.Parameters is [1, 2],
+                "system.save-global" or "system.add-void-character" => sig.Result == 0 && sig.Parameters.IsEmpty,
+                "system.copy-character" or "system.save-mark" or "system.character-no" =>
+                    sig.Result == 0 && sig.Parameters is [1, 1],
+                _ => false
+            });
+        if (name.StartsWith("host.ifrand.", StringComparison.Ordinal))
+        {
+            int count = sig.Parameters.Length - 1;
+            // Wire capacity is 30. The mounted 4.981 implementation rejects
+            // more than the 20 declared CONDITION slots before drawing.
+            return b is { Mode: 4, Scope: 1, Permission: 4 } && count is >= 1 and <= 30 &&
+                name == "host.ifrand." + count.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+                sig.Result == 1 && sig.Parameters[0] == 2 && !sig.Parameters.AsSpan()[1..].ContainsAnyExcept((byte)1);
+        }
         bool erhWrite = name.StartsWith("write.erh.", StringComparison.Ordinal);
         if (erhWrite || name.StartsWith("erh.", StringComparison.Ordinal))
         {

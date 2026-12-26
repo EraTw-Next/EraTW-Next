@@ -16,6 +16,15 @@ internal sealed record KojoMount(ulong Session, CoreProgram Program, RouteDispat
     CompatDispatch Compat, ICorePorts Ports, IEnumerable<KeyValuePair<Binding, IAtomicHost>> Services,
     KojoRoute? Entry, Action<Step, PendingWait?> Publish, Action<PendingWait> Rebind);
 
+// Mounted only by the verified native loader. Not an IAtomicHost: callers cannot
+// supply a binding number or invoke these operations through the service map.
+internal interface ISystemGate
+{
+    void RequireRoot(KojoSession owner, PackageSession package, PackageKey root, bool dispatch);
+    Value Apply(string name, object activation, ReadOnlySpan<Value> args);
+    void Boundary(byte state);
+}
+
 internal sealed class RouteDispatch
 {
     private readonly Dictionary<KojoRoute, NodeRef> entries = new();
@@ -34,6 +43,7 @@ internal sealed class RouteDispatch
     internal PackageSession? Package { get; }
     private readonly Func<string, bool>? dispatchAllowed;
     // Inject CompatDispatch.DispatchAllowed from the trusted mount, never from the package.
+    internal ISystemGate? Gate { get; init; }
     internal RouteDispatch(PackageSession package, Func<string, bool>? dispatchAllowed = null)
     {
         if (dispatchAllowed == null && package.RequiresDispatch)
@@ -51,7 +61,11 @@ internal sealed class RouteDispatch
     {
         if (Package == null || dispatchAllowed?.Invoke(name) != true)
             throw new CoreException("CAPABILITY_DENIED");
-        return Package.ResolveDispatch(name);
+        try { return Package.ResolveDispatch(name); }
+        catch (PackageException error) when (error.Code == "PACK_CAPABILITY")
+        {
+            throw new CoreException("CAPABILITY_DENIED");
+        }
     }
 
     internal bool Prepare(in KojoRoute key, out Call call)

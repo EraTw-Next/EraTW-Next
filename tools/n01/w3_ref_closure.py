@@ -26,12 +26,13 @@ class _Proof:
         self.variants = {}  # (logical caller, span, physical child) -> complete shape
         self.destinations, self.entries, self.origins = {}, {}, {}
     def get(self, block): return self.shapes.get(block)
-    def frame_for(self, site, *, defaults, symbols=None, closed=None):
+    def frame_for(self, site, *, defaults, symbols=None, closed=None, checked_erh=None):
         _, u, cause = self.units[site[2]-1]
         if cause or u.issues: raise ValueError('SPEC_CONFLICT: rejected REF implementation')
         if closed is None:
             closed = self.closed(self.destinations[site], u, {x.name for _, x, _ in self.units}, True)
-        frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site])
+        frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site],
+                            checked_erh=checked_erh)
         if self.destinations[site] in self.origins:
             # Static banks are keyed by entry, not by declaration. Only clone
             # cells whose previous activation cannot affect this call.

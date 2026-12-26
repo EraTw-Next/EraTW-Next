@@ -29,7 +29,7 @@ from .symbols import BUILTINS, DT_METHODS, MAP_METHODS, FALLEN_DEFAULTS, HOST_FU
 from .terms import (AUDIO_EFFECTS, audio_operand, ARRAYS, CHAR_ARRAYS, GRAPHICS, NAMES, READONLY, STRINGS, Builtin, Call, Counted, Fill, Format, Invalid, Method, StyleRead,
                     Button, Choice, CopyArray, DataGroups, Draw, Expr, FormCall, FormMethod, GetNum, Index, KeywordIndex, Literal, NAME, NUMBER, Operand, Parameter,
                     BareActuals, PostIncrementIndex, BareFirst, BareSlot, BareTextSlot, PaddedInteger, QUOTED, RandomIndex, RandomRange, RemoveArray, SharedTextSlot, Slot, SplitText, Store,
-                    TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _map_number, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
+                    TextChoice, TextMethod, _builtin, _conditional_parts, _const_vector_axis, _index_shadowed, _map_number, _quoted_end, _unquote, PaddedText, price_read, direct_int_cell,
                     TEXT_BANKS, TOKEN, TextStore, Unsupported, stable_index, tcvar_text_destination,
                     arguments, bank_name, calls, dynamic_name, expression, formatted, integer_literal, ordered_bound,
                     has_unresolved_rename, interpolation_end, is_text, method_dispatch, parameters, render, resolve_conditional_renames, slot, strip_comment)
@@ -167,7 +167,7 @@ class PostGuard(NamedTuple):
     equals: int | None
 
 
-CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method | Expr | Choice | DebugCase
+CaseValue = int | Inclusive | CaseTest | Literal | GetNum | Slot | Method | Expr | Choice | TextChoice | DebugCase
 
 
 class RowFill(NamedTuple):
@@ -707,20 +707,19 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
         arg = arg.removesuffix(',')
     for item in arguments(',' + arg):
         if text:
-            if ordered and not item.startswith('"'):
+            # Exact equality only. Native string escapes are decoded once.
+            if re.fullmatch(r'"(?:[^"\\\r\n]|\\[^\r\n])*"', item):
+                values.append(Literal(_unquote(item)))
+                continue
+            if ordered and (not item.startswith('"') or not author and '?' in item):
                 if symbols.game and not author and (literal := symbols.text_constant(item)) is not None:
                     values.append(Literal(literal))
                     continue
                 term = expression(item, symbols, actual=True)
-                if type(term) is not TextMethod:
-                    raise Unsupported('case-value')
-                values.append(term)
-                continue
-            # Exact equality only. Native string escapes are decoded once.
-            if not re.fullmatch(r'"(?:[^"\\\r\n]|\\[^\r\n])*"', item):
-                raise Unsupported('case-value')
-            values.append(Literal(_unquote(item)))
-            continue
+                if type(term) is TextMethod or not author and type(term) is TextChoice:
+                    values.append(term)
+                    continue
+            raise Unsupported('case-value')
         if (text is False and symbols.native and not author
                 and (logical := re.fullmatch(r'(0|[1-9][0-9]{0,18})[ \t]*\|\|[ \t]*(0|[1-9][0-9]{0,18})', item))):
             left, right = map(int, logical.groups())
@@ -752,7 +751,8 @@ def case_values(arg: str, text: bool | None, symbols: Symbols, *, author: bool =
                     and stable_index(expression_value)):
                 values.append(expression_value)
                 continue
-            if ordered and type(expression_value) is Choice and _case_choice(expression_value, ordered=True):
+            if (ordered and type(expression_value) is Choice
+                    and (not author or _case_choice(expression_value, ordered=True))):
                 values.append(expression_value)
                 continue
             if (isinstance(expression_value, Expr) and _case_condition(expression_value, ordered=ordered)
@@ -3535,11 +3535,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         return (Unit('', pos, (), (Issue('encoding', pos),)),)
 
     # Scope is file-local during compilation, and cleared at every header.
+    ifrand_verified = not author and getattr(symbols, 'ifrand_verified', False)
     symbols = replace(symbols, private={}, private_text={}, const_text=set(), const_int=set(),
                       private_parameters=(), local_sizes={}, author_source=author) if symbols is not None else Symbols()
+    symbols.ifrand_verified = ifrand_verified
     title_source = (symbols.game and symbols.game_title and not author and not aliases
                     and symbols.native and symbols.engine_ordered and sha256(raw).hexdigest() == TITLE_DIGEST)
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
+    # The same list is cleared (not rebound) at each unit boundary. VARSIZE
+    # needs the storage class, not just the bounds used for checking indices.
+    symbols.unit_declarations = private
     pure_body = True
     style_slots: set[str] = set()
     # Unit-local IR name -> declaration spelling. Symbols.private alone
@@ -5570,12 +5575,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if value is not None:
                 value = color(str(value), native=True)
             elif symbols.native and ('(' in arg or re.fullmatch(r'[^\W\d]\w*(?::\w+)*', arg)
-                                     or key == 'SETCOLOR' and '?' in arg):
+                                     or '?' in arg and (key == 'SETCOLOR' or symbols.engine_ordered and not author)):
+                # A packed operand requires one integer. expression() checks
+                # the test and both branches without evaluating either arm.
                 value = expression(arg, symbols)
                 if not (isinstance(value, (Builtin, StyleRead, Method, Slot)) or
                         symbols.engine_ordered and key == 'SETCOLOR' and type(value) is Expr and not is_text(value) or
-                        key == 'SETCOLOR' and not method and type(value) is Choice
-                        and _foreground_choice(value, symbols)):
+                        type(value) is Choice and (symbols.engine_ordered and not author or
+                            key == 'SETCOLOR' and not method and _foreground_choice(value, symbols))):
                     raise Unsupported('color-value')
             else:
                 value = color(arg, native=symbols.native, background=key == 'SETBGCOLOR')
@@ -5583,6 +5590,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif symbols.native and symbols.engine_ordered and key == 'FONTSTYLE' and arg and not NUMBER.fullmatch(arg):
             mask = _output_integers(arg, symbols, False)
             if not (isinstance(mask, Builtin) and mask.name == 'TOINT'
+                    or not author and type(mask) is Choice
                     or symbols.game and not author and type(mask) is Slot and mask.indices == (0,)
                     and symbols.private.get(canonical_key(mask.bank)) == 1):
                 raise Unsupported('font-style')
@@ -6091,6 +6099,25 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         raise Unsupported('array-shift-count')
                     count = (n,)
                 op = Op('array-shift', (dest, shift, fill, start, *count), at)
+        elif symbols.native and key in ('ADDVOIDCHARA', 'COPYCHARA'):
+            # Parse only canonical system ERB sources. The linker and host
+            # still check the actual owner and live slots before mutation.
+            if (author or not symbols.game or not symbols.engine_ordered or _index_shadowed(key, symbols)
+                    or not source_path.startswith('ERB/') or not source_path.lower().endswith('.erb')
+                    or any(c in source_path for c in ('\\', ':', '\0'))
+                    or any(not part or part == '個人口上' or part.endswith(('.', ' '))
+                           for part in source_path.split('/'))):
+                raise Unsupported('system-character')
+            if key == 'ADDVOIDCHARA':
+                if arg:
+                    raise Invalid('arity')
+                op = Op('add-void-character', None, at)
+            else:
+                fields = arguments(',' + arg)
+                if len(fields) != 2:
+                    raise Invalid('arity')
+                src, dst = (expression(field, symbols) for field in fields)
+                op = Op('copy-character', (src, dst), at)
         elif symbols.native and key == 'ADDCHARA':
             if (not symbols.headers_known or symbols.macro_names is None
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private

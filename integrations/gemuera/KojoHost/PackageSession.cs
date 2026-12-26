@@ -191,7 +191,7 @@ public sealed class PackageSession : IDisposable
                     if (role == 3 && text == "dispatch") dispatchClass = code;
                     if (role == 4 && text.StartsWith('@'))
                         Check(text.Length is > 1 and <= 513 && functions.Add(text[1..]), "PACK_SYMBOL");
-                    else if (role == 4 && dispatchClass != 0) eventKeys.Add(text, code);
+                    else if (role == 4) eventKeys.Add(text, code);
                     if (role == 4 && text == "SYSTEM_TITLE") title = code;
                 }
                 else
@@ -249,6 +249,90 @@ public sealed class PackageSession : IDisposable
     }
     internal (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop)
         ExecutedSource(DataRef reference) => Source(Data(reference, 7));
+
+    // Record provenance while decoding the actual graph, not a package-supplied
+    // list of privileged functions. A shared callee reachable through an authored
+    // edge cannot acquire the authority of its other (system) callers.
+    private readonly HashSet<NodeRef> systemWaits = new();
+    private readonly HashSet<uint> systemEffects = new();
+    private CoreProgram? systemProgram;
+    private PackageKey systemRoot;
+    private bool SystemSource(DataRef reference)
+    {
+        var origin = ExecutedSource(reference);
+        return origin.Occurrence == 1 && origin.Path.StartsWith("ERB/", StringComparison.Ordinal) &&
+            origin.Path.EndsWith(".ERB", StringComparison.OrdinalIgnoreCase) &&
+            !origin.Path.Any(char.IsControl) && origin.Path.Split('/').All(p =>
+                p != "個人口上" && p == p.Trim() && !p.EndsWith('.'));
+    }
+
+    internal bool SystemGraph(CoreProgram program, PackageKey root) =>
+        ReferenceEquals(program, systemProgram) && root == systemRoot;
+    internal bool CanEnterSystem(uint capability) => systemEffects.Contains(capability);
+    internal bool SystemWaitAt(NodeRef cursor) => systemWaits.Contains(cursor);
+
+    private void CheckSystemEdges(Dictionary<NodeRef, Node> nodes, bool dispatchedGraph)
+    {
+        // The dynamic graph contains exactly the resolved target and its entire
+        // static closure (including expression calls). Never merge its authority
+        // into the caller's, even for an already cached nested dispatch.
+        if (dispatchedGraph)
+        {
+            foreach (var node in nodes.Values)
+            {
+                Check(node.Sources.All(SystemSource), "PACK_CAPABILITY");
+                Check(node is not Interact { WaitId: TitleLoadSite.Wait or TitleLoadSite.ManageWait or
+                    PhaseSite.Wait or PhaseSite.SnapshotWait }, "PACK_CAPABILITY");
+                if (node is not Effect { Capability: > 0 } effect) continue;
+                var binding = bindings[checked((int)effect.Capability - 1)];
+                string name = Name(binding);
+                Check(!LegacyBinding(binding) && !name.StartsWith("system.", StringComparison.Ordinal) &&
+                    !name.StartsWith("qol.", StringComparison.Ordinal) && !name.StartsWith("host.tr_", StringComparison.Ordinal) &&
+                    name is not ("host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
+            }
+            return;
+        }
+        if (!bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal))) return;
+        var unsafeNodes = new HashSet<NodeRef>();
+        var queue = new Queue<NodeRef>();
+        void Visit(NodeRef key)
+        {
+            if (key != default && unsafeNodes.Add(key)) queue.Enqueue(key);
+        }
+        foreach (var (key, node) in nodes)
+            if (!node.Sources.All(SystemSource)) Visit(key);
+        while (queue.TryDequeue(out var key))
+        {
+            var node = nodes[key];
+            switch (node)
+            {
+                case Say say: Visit(say.Next); break;
+                case Branch branch:
+                    foreach (var arm in branch.Arms) Visit(arm.Target);
+                    Visit(branch.Otherwise); break;
+                case Pool pool:
+                    foreach (var group in pool.Groups) Visit(group.Target);
+                    break;
+                case Interact wait:
+                    foreach (var choice in wait.Options) Visit(choice.Target);
+                    Visit(wait.Accepted); Visit(wait.Retry); Visit(wait.Expired); Visit(wait.Refresh); break;
+                case Effect e: Visit(e.Next); break;
+                case Call call: Visit(call.Target); Visit(call.Next); break;
+            }
+        }
+        // FrameOwner proves the currently executing capability, not a cursor.
+        // Require ALL its possible sites in this exact graph to be clean. This
+        // also handles statements carrying additional declaration provenance.
+        var denied = new HashSet<uint>();
+        foreach (var (key, node) in nodes)
+        {
+            if (node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
+            if (node is not Effect { Capability: > 0 } effect ||
+                !Name(bindings[checked((int)effect.Capability - 1)]).StartsWith("system.", StringComparison.Ordinal)) continue;
+            (unsafeNodes.Contains(key) ? denied : systemEffects).Add(effect.Capability);
+        }
+        systemEffects.ExceptWith(denied);
+    }
 
     internal LegacyRoute RouteIdentity(PackageKey key) => new(Symbol(key.Domain, 1), key.ActorNo,
         key.Author == 0 ? "" : Symbol(key.Author, 2), Symbol(key.EventClass, 3), Symbol(key.EventKey, 4),
@@ -342,6 +426,8 @@ public sealed class PackageSession : IDisposable
         return !key.StartsWith("SYSTEM_", StringComparison.Ordinal) && !key.StartsWith("EVENT", StringComparison.Ordinal)
             && key is not ("REAL_TIME_SAVE" or "DELETE_SAVE" or "DELETESAVE" or "DO_TRAIN" or "DOTRAIN" or "GCREATE" or "SAVE" or "LOAD"
                 or "INIT_RAND" or "INITRAND" or "RANDOMIZE" or "SAVEGLOBAL" or "LOADGLOBAL" or "SWAPCHARA"
+                or "ADDVOIDCHARA" or "COPYCHARA" or "DELALLCHARA" or "ADDSPCHARA" or "ADDCOPYCHARA"
+                or "CHKDATA" or "SAVEGAME" or "LOADGAME" or "DELDATA" or "SAVECHARA" or "LOADCHARA" or "EVAL"
                 or "SORTCHARA" or "DELCHARA" or "ADDCHARA" or "RESETDATA" or "SAVEDATA" or "LOADDATA");
     }
 
@@ -520,6 +606,10 @@ public sealed class PackageSession : IDisposable
             var program = new CoreProgram(new(Identity.PackageSha256, Identity.HostAbiAndTablesSha256, 0), nodes, roots,
                 signatures.Values, bindings, (b, sig) => b == bindings[(int)b.Id - 1] && sig == signatures[b.SignatureId],
                 formats, Name, dynamicRoots ?? []);
+            // VerifyAll decodes the union of unrelated roots. Only a live
+            // Enter/ResolveDispatch graph represents a single execution domain.
+            if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
+            else if (dynamicRoots == null) CheckSystemEdges(nodes, false);
             if (dynamicRoots is { Count: > 0 })
             {
                 var permitted = bindings.Where(b => b.Mode == 5 && IsDispatch(Name(b)))
@@ -561,6 +651,12 @@ public sealed class PackageSession : IDisposable
             }
             pending.Enqueue(entry);
             var program = Graph([entry], title: route == Title);
+            if (route.Domain == Title.Domain && route.ActorNo == uint.MaxValue && route.Author == 0 &&
+                route.EventClass == Title.EventClass && systemEffects.Count != 0)
+            {
+                systemRoot = route;
+                systemProgram = program;
+            }
             if (FirstEntryTicks == 0) FirstEntryTicks = Stopwatch.GetTimestamp() - start;
             return program;
         }
@@ -571,9 +667,15 @@ public sealed class PackageSession : IDisposable
     internal (CoreProgram Program, NodeRef Entry)? ResolveDispatch(string name)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (!eventKeys.TryGetValue(name, out uint id)) return null;
+        if (!ValidDispatchName(name)) throw new CoreException("CAPABILITY_DENIED");
+        if (!eventKeys.TryGetValue(name, out uint id))
+        {
+            // An exact known name outside the closed table is not a TRY miss.
+            if (HasFunction(name, false)) throw new CoreException("CAPABILITY_DENIED");
+            return null;
+        }
         var key = new PackageKey(Title.Domain, uint.MaxValue, 0, dispatchClass, id, 0);
-        if (!Index.Resolve(key, out var entry)) return null;
+        if (dispatchClass == 0 || !Index.Resolve(key, out var entry)) throw new CoreException("CAPABILITY_DENIED");
         if (!dispatched.TryGetValue(entry, out var graph))
         {
             Route(key, entry);
@@ -591,6 +693,10 @@ public sealed class PackageSession : IDisposable
             throw new PackageException("PACK_DIGEST", "wrong restore session");
         ReleaseGraph();
         foreach (var page in staged.held) held.Add(page.Key, page.Value);
+        systemProgram = staged.systemProgram;
+        systemRoot = staged.systemRoot;
+        systemEffects.UnionWith(staged.systemEffects);
+        systemWaits.UnionWith(staged.systemWaits);
         staged.held.Clear();
     }
 
@@ -598,6 +704,7 @@ public sealed class PackageSession : IDisposable
     {
         foreach (var lease in held.Values) lease.Dispose();
         held.Clear(); pending.Clear(); paths.Clear(); dispatched.Clear();
+        systemProgram = null; systemEffects.Clear(); systemWaits.Clear();
     }
     public void Dispose() { ReleaseGraph(); disposed = true; }
 

@@ -12,6 +12,7 @@ import zlib
 
 from dataclasses import dataclass, fields, is_dataclass, replace
 
+from .builtin_rules import IFRAND_EFFECTS, SYSTEM_EFFECTS
 from .compiler import BitWrite, Span
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
@@ -477,12 +478,37 @@ def dispatch_signature(name):
     return shape[:2]
 
 
-def read_requirements(ordered):
+def system_source(path):
+    # Accept only canonical relative manifest keys, not Windows path aliases.
+    return (path.startswith('ERB/') and path.lower().endswith('.erb')
+            and not any(c in path for c in ('\\', ':', '\0'))
+            and all(part and part != '個人口上' and not part.endswith(('.', ' '))
+                    for part in path.split('/')))
+
+
+_SYSTEM_STORES = {'NO': 'system.character-no', 'erh.NEW_SAVE_MARK': 'system.save-mark'}
+_SYSTEM_ACTIONS = {wire[7:]: wire for wire in SYSTEM_EFFECTS
+                   if wire not in _SYSTEM_STORES.values() and wire != 'system.chkdata'}
+
+
+def system_port(op):
+    """Wire for a relocated statement; no grant or argument evaluation here."""
+    if op.kind == 'save':  # Literal SAVEDATA uses (int, str), not (Operand, Operand).
+        return 'system.save-live'
+    if op.kind in ('store', 'character-update') and type(op.value) is Store:
+        v = op.value
+        if v.operator == '=' and type(v.dest) is Slot and len(v.dest.indices) == 1:
+            return _SYSTEM_STORES.get(v.dest.bank)
+    return _SYSTEM_ACTIONS.get(op.kind)
+
+
+def read_requirements(ordered, *, system_requests=None):
     from .symbols import canonical_key
     from .terms import Counted, SplitText
     used, extra, typed = set(), set(), set()
     buffered_buttons, adjacent_buttons = set(), set()
-    for _, unit in ordered:
+    for block, unit in ordered:
+        ports = system_requests.get(block) if system_requests is not None and not unit.author else None
         # Drafts collect requirements before relocation; full builds do so after it.
         private = {canonical_key(d.name) for d in unit.private}
         if not unit.author:
@@ -514,7 +540,10 @@ def read_requirements(ordered):
                     # implicit RESULT:0 operand absent from the draft tree.
                     used.add(count.bank)
                     extra.add('write.' + count.bank)
+            if ports is not None and (wire := system_port(op)):
+                ports.add(wire)
             if op.kind in ('try-form', 'try-catch-form', 'call-form'):
+                # Ordinary closed dispatch grants no authority over the target.
                 extra.add('dispatch.call' if op.kind == 'call-form' else 'dispatch.try')
             elif op.kind in ('timed-int-nofocus', 'timed-text-nofocus'):
                 used.add('host.wait_no_focus')
@@ -589,7 +618,7 @@ def read_requirements(ordered):
         todo = []
         for op in unit.ops:
             v = op.value
-            if type(v) is Store and v.dest.bank in _CELL_LETTERS and v.operator == '=':
+            if type(v) is Store and v.operator == '=' and (v.dest.bank in _CELL_LETTERS or system_port(op)):
                 todo.extend(Slot(i, (0,)) if type(i) is str else i for i in v.dest.indices)
                 todo.append(v.value)
             else:
@@ -607,12 +636,7 @@ def read_requirements(ordered):
             if isinstance(v, Builtin):
                 if v.name in FRAME_SERVICES or not unit.author and v.name.startswith('bulk.'):
                     extra.add(v.name)
-                if not unit.author and v.name == 'VARSIZE' and v.args and type(v.args[0]) is Literal:
-                    # Even a size-only reference needs the audited host declaration.
-                    field = _ERH.get('erh.' + v.args[0].text)
-                    bank = _bulk_bank(v.args[0].text, 'column0')
-                    if bank and field and field.chara and _READS[bank] == 2:
-                        used.add(bank)
+                # VARSIZE is declaration metadata, never a cell read grant.
                 if v.name == 'GCREATED':
                     used.add('host.gcreated')
                 if not unit.author and (v.name.startswith(('host.xml.', 'host.menu.')) or v.name in ('host.bgi', 'host.bitmap_cache')):
@@ -636,7 +660,11 @@ def read_requirements(ordered):
                     if v.name.startswith('map.'):
                         from .terms import map_writes
                         extra.update(map_writes(v.name))
+                if ports is not None and v.name == 'CHKDATA':
+                    ports.add('system.chkdata')
                 if v.name.startswith('dispatch.'):
+                    extra.add(v.name)
+                if not unit.author and v.name in IFRAND_EFFECTS:
                     extra.add(v.name)
             elif isinstance(v, Draw):
                 used.add('host.random')
@@ -658,6 +686,8 @@ def read_requirements(ordered):
                 todo.extend(getattr(v, field.name) for field in fields(v))
             elif isinstance(v, tuple):
                 todo.extend(v)
+        if ports:
+            extra.update(ports)
     if buffered_buttons:
         used.update(buffered_buttons | adjacent_buttons)
     return native_policy(extra | typed | (used & (_READS.keys() | _PURE.keys() | _EFFECTS.keys())))[0]
@@ -948,7 +978,7 @@ def _ref_layouts(units, defaults, names, scopes, books, events):
     return result
 
 
-def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
+def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_erh=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
     if defaults is None and not unit.private and not any(op.kind in ('fill', 'fill-row', 'clear-text', 'clear-array', 'copy-array',
                                                 'split-text', 'remove-array', 'array-shift', 'array-sort') for op in unit.ops):
@@ -1291,6 +1321,91 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
                         for o in unit.ops[1:] for x in _private_terms(o.value))):
         split_view = canonical_key(split.dest)
 
+    def varsize(args):
+        from .compiler import SYSTEM_VARIABLES
+        if len(args) not in (1, 2) or not is_text(args[0]) or len(args) == 2 and is_text(args[1]):
+            raise ValueError('SPEC_CONFLICT: VARSIZE arguments')
+        name, *tail = args
+        dim = rewrite(tail[0]) if tail else 0
+        # REF shapes belong to this specialization only. The mandatory entry
+        # .bind verifies both total extent and stride against the live loan.
+        shapes = {k: shape for k, (_, shape, _) in declarations.items()}
+        shapes.update((k, (n,)) for k, n in extent.items() if n is not None)
+        shapes.update((canonical_key(d.name), (d.size,)) for d in persistent)
+        for k in ('ARG', 'ARGS'):
+            if k in defaults:
+                shapes[k] = (defaults[k],)
+
+        def frame_length(shape):
+            if any(type(n) is not int or n <= 0 for n in shape):
+                raise ValueError('SPEC_CONFLICT: VARSIZE frame extent')
+            if dim == 0:
+                return shape[0]
+            # The v1 frame ABI stores no dimension-base flag. A verified,
+            # non-square global matrix distinguishes E's two live conventions
+            # via metadata alone. Never use its lengths as the frame's shape.
+            witness = next((d for wire, d in _ERH.items() if d.second is not None and not d.chara
+                            and d.size != d.second and canonical_key(d.name) not in shapes
+                            and checked_erh and checked_erh(wire)), None)
+            if witness is None:
+                raise ValueError('SPEC_CONFLICT: VARSIZE dimension convention unavailable')
+            one_based = Expr('==', (Builtin('VARSIZE', (Literal(witness.name), 1)), witness.size))
+            index = Slot('LOCAL', (high['LOCAL'],))
+            high['LOCAL'] += 1
+            # Narrow to Int32 once; negative dimensions are out of range in
+            # either convention. SPLIT_ITEM rejects rather than clips an axis.
+            positive = _AxisTest(Expr('&', (dim, 0xffffffff)), index, Expr('>', (index, 0)))
+            axis = Choice(positive, Choice(one_based, Expr('-', (index, 1)), index), index)
+            lengths = Literal('/'.join(map(str, shape)))
+            return Builtin('TOINT', (Builtin('SPLIT_ITEM', (lengths, Literal('/'), axis, len(shape))),))
+
+        def global_name(key):
+            return key in SYSTEM_VARIABLES or key in defaults or key in _TABLE_TEXT
+
+        if type(name) is Literal:
+            dimensions = (dim,) if tail else ()
+            for suffix in (('', '_ENG', '_JP') if name.text else ()):
+                key = canonical_key(name.text + suffix)
+                if key in shapes:
+                    return frame_length(shapes[key])
+                decl = symbols.shared_decl(key) if symbols else None
+                if decl:
+                    wire = 'erh.' + decl.name
+                    if wire in _ERH and checked_erh and not checked_erh(wire):
+                        raise ValueError('SPEC_CONFLICT: VARSIZE declaration drift ' + decl.name)
+                    if dim == 0 and decl.size > 0:
+                        return decl.size
+                    return Builtin('VARSIZE', (Literal(decl.name), *dimensions))
+                if global_name(key):
+                    wire = 'query.VARSIZE.' + key + '.0'
+                    if dim == 0 and pure_signature(wire):
+                        return Builtin(wire, ())
+                    return Builtin('VARSIZE', (Literal(key), *dimensions))
+            raise ValueError('SPEC_CONFLICT: unknown VARSIZE declaration ' + name.text)
+
+        # Resolve dynamic lexical names before the host lookup. Sample the
+        # source once inside the lazy arm, not in a preceding statement.
+        aliases = dict(shapes)
+        for suffix in ('_ENG', '_JP'):
+            for key, shape in shapes.items():
+                short = key.removesuffix(suffix)
+                if short and short != key and short not in aliases and not global_name(short) and not (
+                        symbols and (symbols.has_shared(short) or suffix == '_JP' and symbols.has_shared(short + '_ENG'))):
+                    aliases[short] = shape
+        source = rewrite(name)
+        if not aliases:
+            return Builtin('VARSIZE', (source, dim) if tail else (source,))
+        temp = Slot('LOCALS', (high['LOCALS'],))
+        high['LOCALS'] += 1
+        result = Builtin('VARSIZE', (temp, dim) if tail else (temp,))
+        first = next(iter(aliases))
+        for key, shape in reversed(aliases.items()):
+            match = Expr('==', (Builtin('TOUPPER', (temp,)), Literal(key)))
+            if key == first:
+                match = _AxisTest(source, temp, match)
+            result = Choice(match, frame_length(shape), result)
+        return result
+
     def rewrite(v):
         if isinstance(v, (BorrowedIntVector, BorrowedTextVector)):
             key = canonical_key(v.bank)
@@ -1363,17 +1478,15 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None):
                 if first is None:
                     raise ValueError('SPEC_CONFLICT: GETVARS no authorized arrays')
                 return select_text(Expr('-', (selector.indices[0].value, first)), cells)
-            if (v.name == 'VARSIZE' and type(head) is Literal and canonical_key(head.text) in bound_names
-                    and v.args[1:] in ((), (0,))):
-                return len(vector(head.text))
+            if v.name == 'VARSIZE':
+                if defaults is not None and not unit.author:
+                    return varsize(v.args)
+                if type(head) is Literal and canonical_key(head.text) in bound_names and v.args[1:] in ((), (0,)):
+                    return len(vector(head.text))
             if (v.name in ('SUMARRAY', 'MINARRAY', 'MAXARRAY', 'MATCH', 'FINDELEMENT', 'FINDLAST', 'FINDLASTELEMENT')
                     and isinstance(head, Slot) and canonical_key(head.bank) in bound_names):
                 return query(v)
             if defaults is not None and not unit.author:
-                if v.name == 'VARSIZE' and type(head) is Literal and v.args[1:] in ((), (0,)):
-                    wire = 'query.VARSIZE.' + head.text + '.0'
-                    if pure_signature(wire):
-                        return Builtin(wire, ())
                 if (v.name in ('CMATCH', 'FINDCHARA', 'SUMARRAY', 'MATCH', 'FINDELEMENT')
                         and isinstance(head, Slot) and canonical_key(head.bank) not in bound_names):
                     bounds = v.args[1 if v.name == 'SUMARRAY' else 2:]
@@ -2401,8 +2514,8 @@ def native_policy(names):
             args = (1,)*axes + (2 if bank in _TEXT_READS else 1,)
             actor = _ERH[bank].chara if bank in _ERH else axes == 2 or bank == 'MASTERNAME'
             grants.append(Binding(len(grants)+1, 'write', name, args, 0, 3, 2, 2 if actor else 4))
-    for name in sorted(names & _EFFECTS.keys()):
-        args, result, mode = _EFFECTS[name]
+    for name in sorted(names & (_EFFECTS.keys() | SYSTEM_EFFECTS.keys() | IFRAND_EFFECTS.keys())):
+        args, result, mode = _EFFECTS.get(name) or SYSTEM_EFFECTS.get(name) or IFRAND_EFFECTS[name]
         grants.append(Binding(len(grants)+1, 'effect', name, args, result, mode, 4))
     for name in sorted(names):
         signature = native_signature(name) if name.startswith(_TYPED_NATIVE_PREFIXES) else None
@@ -2528,7 +2641,10 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
     symbols.update((4, '@' + name) for name in function_names)
     compat = tuple(compat)
     services = {g.id for g in grants if g.mode == 5 and g.permission == 4 and not dispatch_signature(g.name)}
-    if (compat or any(g.mode == 5 for g in grants)) and native_policy(b.name for b in grants) != (grants, compat):
+    system_ports = any(g.name.startswith(('system.', 'dispatch.')) for g in grants)
+    if system_ports and (inventory is None or not inventory.linked):
+        raise ValueError('PACK_CAPABILITY: system ports require a linked source inventory')
+    if (compat or system_ports or any(g.mode == 5 for g in grants)) and native_policy(b.name for b in grants) != (grants, compat):
         raise ValueError('PACK_CAPABILITY: unapproved service descriptor or site')
     if services != {entry.binding for entry in compat} or any(g.mode == 5 and g.permission != 4 for g in grants):
         raise ValueError('PACK_CAPABILITY: missing exact service permit')
@@ -2896,6 +3012,36 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             # Only the encoding view is extended. No extra declarations,
             # symbols, route candidates or public entries are registered.
             inventory = replace(inventory, units=rows)
+    def approved_bank(bank):
+        table = getattr(inventory, 'symbols', None)
+        if bank in _CELL_LETTERS:
+            return (inventory.linked and getattr(table, 'game', False) and table.native
+                    and table.sum_sizes.get(bank) == 200 and not table.has_shared(bank)
+                    and any(src.path == 'CSV/VariableSize.csv' and src.digest ==
+                            'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787'
+                            for src in inventory.manifest))
+        # Old writable wires keep their spelling. In a real linked game they
+        # must pass the same independent owner and declaration proof as erh.*.
+        wire = 'erh.' + bank if bank in _GAME_FIELDS and inventory.linked and getattr(inventory.symbols, 'game', False) else bank
+        if wire in _ERH:
+            field = _ERH[wire]
+            table = inventory.symbols
+            decl = table.shared_decl(field.name) if inventory.linked and getattr(table, 'game', False) else None
+            if (not decl or not 0 <= decl.source < len(inventory.manifest)
+                    or decl != replace(field, source=decl.source)):
+                return False
+            header = inventory.manifest[decl.source]
+            if header.kind != 'erh' or (header.path, header.digest) != _ERH_HEADERS[wire]:
+                return False
+        if bank in _GAME_FIELDS:
+            table = getattr(inventory, 'symbols', None)
+            decl = table.shared_decl(bank) if table is not None else None
+            if not decl or decl.name != bank or (decl.kind, decl.size, decl.save, decl.chara) != _GAME_FIELDS[bank] or (
+                    decl.global_save or any(v is not None for v in (decl.second, decl.third, decl.initial,
+                                                                   decl.initial_strings, decl.const_values, decl.const_strings))):
+                return False  # No binding: callers get a normal CAPABILITY_DENIED.
+        return True
+
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         book = books[block]
@@ -2958,12 +3104,13 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 else:
                     u = _closed_unit(u, names, inventory.linked)
                 if ref_layouts is not None and block in ref_layouts.entries:
-                    u = ref_layouts.frame_for(ref_layouts.entries[block], defaults=defaults, symbols=symbols, closed=u)
+                    u = ref_layouts.frame_for(ref_layouts.entries[block], defaults=defaults, symbols=symbols,
+                                              closed=u, checked_erh=approved_bank)
                 else:
                     shape = linked_layouts.get(block)
                     if shape and not u.method and shape != ref_layouts.get(block):
                         shape = None
-                    u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=shape)
+                    u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=shape, checked_erh=approved_bank)
                 if defaults is not None and not u.private:
                     host_bound.add(block)
             except (ValueError, RecursionError) as exc:
@@ -2988,39 +3135,28 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 ops.append(op)
             u = replace(u, ops=tuple(ops))
         targets[block] = _Target(u, block, signature, params, result)
-    reads = read_requirements((t.block, t.unit) for t in targets.values())
+    # Only a linked public physical declaration in the original ERB manifest
+    # can request a system port. A scope override or an owner-less draft is
+    # insufficient. The host still authenticates the active stack and state.
+    manifest = {s.path: s.digest for s in inventory.manifest if s.kind == 'erb' and s.digest}
+    unique_paths = Counter(s.path.casefold() for s in inventory.manifest if s.kind == 'erb')
+    system_requests = {}
+    for block in host_bound:
+        src, caller, _ = inventory.units[block-1]
+        loc = src.path, caller.header.line
+        if (system_source(src.path) and unique_paths[src.path.casefold()] == 1
+                and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest
+                and not caller.author and not caller.issues and books[block] is None and block not in event_routes
+                and scope_by_loc is not None and scope_by_loc.get(loc) == ('public', PUBLIC)
+                and public_actor_nos.get(loc) == PUBLIC):
+            system_requests[block] = set()
+    reads = read_requirements(((t.block, t.unit) for t in targets.values()), system_requests=system_requests)
     approved = []
-    def approved_bank(bank):
-        table = getattr(inventory, 'symbols', None)
-        if bank in _CELL_LETTERS:
-            return (inventory.linked and getattr(table, 'game', False) and table.native
-                    and table.sum_sizes.get(bank) == 200 and not table.has_shared(bank)
-                    and any(src.path == 'CSV/VariableSize.csv' and src.digest ==
-                            'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787'
-                            for src in inventory.manifest))
-        # Old writable wires keep their spelling. In a real linked game they
-        # must pass the same independent owner and declaration proof as erh.*.
-        wire = 'erh.' + bank if bank in _GAME_FIELDS and inventory.linked and getattr(inventory.symbols, 'game', False) else bank
-        if wire in _ERH:
-            field = _ERH[wire]
-            table = inventory.symbols
-            decl = table.shared_decl(field.name) if inventory.linked and getattr(table, 'game', False) else None
-            if (not decl or not 0 <= decl.source < len(inventory.manifest)
-                    or decl != replace(field, source=decl.source)):
-                return False
-            header = inventory.manifest[decl.source]
-            if header.kind != 'erh' or (header.path, header.digest) != _ERH_HEADERS[wire]:
-                return False
-        if bank in _GAME_FIELDS:
-            table = getattr(inventory, 'symbols', None)
-            decl = table.shared_decl(bank) if table is not None else None
-            if not decl or decl.name != bank or (decl.kind, decl.size, decl.save, decl.chara) != _GAME_FIELDS[bank] or (
-                    decl.global_save or any(v is not None for v in (decl.second, decl.third, decl.initial,
-                                                                   decl.initial_strings, decl.const_values, decl.const_strings))):
-                return False  # No binding: callers get a normal CAPABILITY_DENIED.
-        return True
-
     for grant in reads:
+        if grant.name == 'system.save-mark':
+            if 'erh.NEW_SAVE_MARK' in _ERH and approved_bank('erh.NEW_SAVE_MARK'):
+                approved.append(grant.name)
+            continue
         if grant.name == 'W52_ERD_TALENT':
             # ERDNAME needs the installed table identity, not a cell value.
             if 'erh.M_TALENT' in _ERH and approved_bank('erh.M_TALENT'):
@@ -3038,7 +3174,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     bindings = link_batch(inventory, targets, bindings)
     if (grants and tuple(grants) != bindings) or tuple(compat) != permits:
         raise ValueError('PACK_CAPABILITY: unexpected native grants or sites')
-    trusted = _bindings(b for b in bindings if b.mode != 5 or dispatch_signature(b.name))
+    restricted = {b.name: b for b in bindings if b.name in SYSTEM_EFFECTS}
+    trusted = _bindings(b for b in bindings if b.name not in restricted and (b.mode != 5 or dispatch_signature(b.name)))
     compiled, graph = {}, {}
     phase_sites, scene_roots = defaultdict(dict), defaultdict(list)
     emitted_scenes = set()
@@ -3189,9 +3326,21 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             graph[t.block] = resolved
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
+    # A public helper is not a privilege bridge. Walk the already resolved
+    # physical CALL graph, rejecting the first non-system caller. Its callers
+    # are then blocked by normal failure propagation, including re-entry.
+    protected = {block for block, ports in system_requests.items() if ports}
+    queue = deque(protected)
+    while queue:
+        for parent in reverse.get(queue.popleft(), ()):
+            if parent not in system_requests:
+                failed.setdefault(parent, 'CAPABILITY_DENIED: foreign caller of system service')
+            elif parent not in protected:
+                protected.add(parent)
+                queue.append(parent)
     # Native game state is not an extension of the author dialect.
     author_grants = {key: b for key, b in trusted.items()
-                     if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.', 'w52.', 'W52_', 'audio.'))
+                     if not (key[1].startswith(('keyword.', 'getnum.', 'map.', 'qol.', 'bulk.', 'w52.', 'W52_', 'audio.', 'host.ifrand.'))
                              or key[1] in ('EXISTSOUND', 'EXISTFUNCTION', 'EXISTFUNCTION.si', 'MOUSEB', 'background', 'host.wait_mouse_options')
                              or key[1] in _FILLS
                              or key[1] == 'host.clock.ms' or key[1].startswith('host.menu.')
@@ -3206,6 +3355,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             public_native = (block in host_bound and books[block] is None
                              and scope_by_block[block] in (None, ('public', PUBLIC)))
             allowed = author_grants if t.unit.author else trusted if public_native else scoped_grants
+            if ports := system_requests.get(block):
+                allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
             compiled[block] = _compile(t, resolved, allowed,
                                        title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block))
         except (ValueError, RecursionError) as exc:
@@ -3271,10 +3422,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         for p in programs:
             u = targets[p.block].unit
             eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
-            loc = inventory.units[p.block-1][0].path, u.header.line
-            if (eligible and all(p.default is not None for p in u.params) and len(public_blocks[u.name]) == 1 and books[p.block] is None
-                    and public_actor_nos.get(loc) == PUBLIC
-                    and u.name not in EVENTS and u.name not in ('system_title', 'system_loadend') and p.block not in scheduled
+            if (eligible and p.block in system_requests and p.block not in protected
+                    and p.block not in origins and names[u.name] == 1
+                    and all(param.default is not None for param in u.params) and public_blocks[u.name] == [p.block]
+                    and u.name not in EVENTS and u.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(u.name)
+                    and p.block not in scheduled
                     and dispatch_name(u.source_name)):
                 dispatch.append((('system', PUBLIC, '', 'dispatch', u.source_name, ''), p.block))
     title = next((p for p in programs if p.source_name.casefold() == 'system_title'), None)

@@ -257,6 +257,19 @@ class _Graph:
         if tag == 5:
             cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
             grant = self.bindings.get(cap)
+            if grant and grant.name.startswith(('system.', 'host.ifrand.')):
+                from .builtin_rules import SYSTEM_EFFECTS, IFRAND_EFFECTS
+                from .binary_pack import system_source
+                shape = SYSTEM_EFFECTS.get(grant.name) or IFRAND_EFFECTS.get(grant.name)
+                _need(shape == (grant.parameters, grant.result, grant.mode) and grant.access == 'effect'
+                      and (grant.scope, grant.permission, grant.owner, grant.limit) == (1, 4, 0, 0),
+                      'PACK_CAPABILITY', 'ordered service')
+                if grant.name in SYSTEM_EFFECTS:
+                    block, row = first_source
+                    origin = tuple(records(self.view.block(block)))[row-1]
+                    path, _, first, last, occurrence, start, stop = SOURCE.unpack(origin)
+                    _need(count == 1 and occurrence == 1 and first <= last and start < stop and
+                          system_source(self.symbol(path, 7)), 'PACK_CAPABILITY', 'system source')
             if grant and grant.name == 'host.bgi':
                 block, row = first_source
                 path, sha, first, last, occurrence, start, stop = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])

@@ -898,6 +898,50 @@ def _varsize_const_length(args, symbols: Symbols) -> int | None:
     return None
 
 
+def _game_varsize(args, symbols: Symbols) -> Operand:
+    if _index_shadowed('VARSIZE', symbols):
+        raise Unsupported('varsize-arguments')
+    if type(args[0]) is not Literal:
+        return Builtin('VARSIZE', args)
+    name = args[0].text
+    if not name:
+        raise Invalid('builtin-arguments')
+    # Resolve each spelling in lexical order before trying a language suffix.
+    # Positive dimensions depend on VarsizeDimConfig; keep them on the host.
+    default_axis = args[1:] in ((), (0,))
+    for bank in (name, name + '_ENG', name + '_JP'):
+        key = canonical_key(bank)
+        if key in symbols.private:
+            spelling = symbols.private_text.get(key) or bank_name(bank, symbols.private_parameters, ordered=True)
+            if default_axis:
+                # REF (including rank two) has no storage declaration of its
+                # own. Never fold lookup bounds or the size of a dynamic frame.
+                for decl in getattr(symbols, 'unit_declarations', ()):
+                    if canonical_key(decl.name) == key and not getattr(decl, 'dynamic', True):
+                        return decl.size
+                if ((key in symbols.const_int or spelling in symbols.const_text)
+                        and type(symbols.private[key]) is int):
+                    return symbols.private[key]
+            return Builtin('VARSIZE', (Literal(spelling), *args[1:]))
+        if key in ('LOCAL', 'LOCALS', 'ARG', 'ARGS'):
+            size = symbols.local_sizes.get('#' + key + 'SIZE')
+            if default_axis and size is not None:
+                return size
+            return Builtin('VARSIZE', (Literal(key), *args[1:]))
+        decl = symbols.shared_decl(bank)
+        if decl is not None:
+            # Shared.size is the declared first dimension, excluding the
+            # implicit character owner, not the product of all dimensions.
+            if default_axis and decl.size > 0:
+                return decl.size
+            return Builtin('VARSIZE', (Literal(decl.name), *args[1:]))
+        if key in symbols.reserved:
+            raise Unsupported('varsize-bank')
+        if key in ARRAYS | CHAR_ARRAYS | STRINGS | _SEARCH_NAMES | {'CSTR', 'ITEMPRICE'}:
+            return Builtin('VARSIZE', (Literal(key), *args[1:]))
+    raise Invalid('builtin-arguments')
+
+
 def _match_cflag(args: tuple[Operand | None, ...], symbols: Symbols) -> bool:
     """Fixed CFLAG character table match with stable integer and fixed bounds."""
     if (len(args) != 4 or not symbols.native or not symbols.headers_known
@@ -1129,6 +1173,10 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
                     and (_talent_lookup(args[1], symbols) or _map_number(args[1]))))
         valid = legacy or direct_arg or live_column or private_template or by_value
     elif name == 'VARSIZE':
+        if ordered and symbols.game and not symbols.author_source:
+            if kinds not in ('s', 'si'):
+                raise Invalid('builtin-arguments')
+            return _game_varsize(args, symbols)
         if ordered and symbols.game and kinds in ('s', 'si') and (type(args[0]) is not Literal or
                 len(args) == 2 and args[1] != 0 and canonical_key(args[0].text) not in symbols.private):
             # Name and dimension are by-value metadata, never an array reference.
@@ -1957,6 +2005,29 @@ def _resolve_slot(token: str, parts: list[str | Index], symbols: Symbols | None,
     return Slot(bank, tuple(indices))
 
 
+def _bounded_ifrand(tokens: list[str], symbols: Symbols) -> bool:
+    # Budget only a complete bound call. Quoted strings/forms are single
+    # tokens. The normal argument parser below still binds each term, keeps
+    # omissions and bare-name evidence, and checks nested call boundaries.
+    if (symbols.author_source or tokens[0].casefold() != 'ifrand' or tokens[1] != '('
+            or tokens[-1] != ')' or 'ifrand' not in symbols.methods or 'ifrand' in symbols.text_methods):
+        return False
+    start, depth, count = 2, 0, 0
+    for i in range(2, len(tokens)):
+        token = tokens[i]
+        if depth == 0 and token in (',', ')'):
+            if token == ')' and i != len(tokens) - 1 or i - start > 128:
+                return False
+            if token == ',' or i > start:
+                count += 1
+            start = i + 1
+        elif token == '(':
+            depth += 1
+        elif token == ')':
+            depth -= 1
+    return start == len(tokens) and 2 <= count <= 40
+
+
 def expression(text: str, symbols: Symbols | None = None, *, actual: bool = False, callf: bool = False,
                author_condition: bool = False, percent_field: bool = False, price_field: bool = False,
                call_head: bool = False, format_field: bool = False, append_args: tuple[Slot, ...] = (),
@@ -1974,8 +2045,9 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
     chain_guard = (guard and ordered and 128 < len(tokens) <= 384
                    and FOLD_MIN - 1 <= tokens.count('&&') + tokens.count('||') < GUARD_MAX)
     canonical_only = False
-    if not chain_guard and len(tokens) > 128 and (not symbols or not symbols.native or _VARIADIC.isdisjoint(tokens)
-                              or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128):
+    if (not chain_guard and len(tokens) > 128 and not (ordered and _bounded_ifrand(tokens, symbols))
+            and (not symbols or not symbols.native or _VARIADIC.isdisjoint(tokens)
+                 or len(tokens) > 640 or len(tokens) - 2 * tokens.count(',') > 128)):
         # Drafts parenthesize every operator and spell out implicit indices.
         # Give only canonical native guards a bounded punctuation allowance;
         # the raw source budget and the wire depth limit do not change.
@@ -2438,12 +2510,16 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                 args = (BareFirst(actual) if bare_first else BareActuals(actual, bare_positions)
                         if bare_positions else tuple(actual))
                 left = _builtin(builtin, args, symbols) if pure else method(token.casefold(), args)
+                if (ordered and not symbols.author_source and type(left) is Method and left.name == 'ifrand'
+                        and getattr(symbols, 'ifrand_verified', False)):
+                    from .kojo_expressions import ordered_ifrand
+                    left = ordered_ifrand(left)
                 if pure and builtin == 'TOINT' and decimals != decimal_start:
                     left = _float_set(left, decimals=decimals - decimal_start)
                     decimals = decimal_start
-                if pure and builtin == 'VARSIZE':
-                    if args[1:] in ((), (0,)):
-                        left = _varsize_const_length(args, symbols) or left
+                if (pure and builtin == 'VARSIZE' and args[1:] in ((), (0,))
+                        and not (ordered and symbols.game and not symbols.author_source)):
+                    left = _varsize_const_length(args, symbols) or left
             elif ordered and key in SYSTEM_SCALARS['int'] | SYSTEM_SCALARS['str']:
                 left = _resolve_slot(token, [], symbols, key in SYSTEM_SCALARS['str'])
             elif key in READONLY:

@@ -551,7 +551,7 @@ class _Body:
             axis = self.expr(value.source)
             temp = self.local(value.temp)
             test = self.expr(value.test)
-            _check(axis.type == temp.type == I64 and test.type == BOOL, 'private axis binding')
+            _check(axis.type == temp.type and temp.type in (I64, TEXT) and test.type == BOOL, 'private axis binding')
             self.split = True
             return _PendingAxis(temp.value, (axis, test))
         if isinstance(value, (Choice, TextChoice, ConditionalText)):
@@ -606,6 +606,11 @@ class _Body:
         if isinstance(value, StyleRead) and value.name in ('GETCOLOR', 'GETSTYLE'):
             return CoreExpr(7, self.host('pure', value.name, (), I64), (), I64)
         if isinstance(value, Builtin):
+            if value.name.startswith('host.ifrand.') or (value.name == 'CHKDATA' and ('effect', 'system.chkdata') in self.grants):
+                name = 'system.chkdata' if value.name == 'CHKDATA' else value.name
+                args = tuple(_integer(self.expr(arg)) for arg in value.args)
+                self.split = True
+                return _PendingCall(self.service(name, 4, args, I64), args, I64)
             if value.name in FRAME_SERVICES and value.name.endswith((
                     '.postinc', '.postdec', '.preinc', '.predec', '.range', '.match', '.find', '.last', '.offset')):
                 args = tuple(_integer(self.expr(a)) for a in value.args)
@@ -1043,6 +1048,7 @@ def _native_reachable(nodes, block, ops, labels, ref):
 
 
 def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
+    from .binary_pack import system_port
     from .wait_intent import identify_waits
 
     unit, block = target.unit, target.block
@@ -1288,6 +1294,16 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
                     emit(5, body.host_store(v.dest, body.axes(v.dest), rhs, after))
         elif k == 'strlen-form' and not unit.author and isinstance(v, Format):
             emit(5, body.store(Store(Slot('RESULT', (0,)), Builtin('STRLENS', (v,))), ref(i+1)))
+        elif not unit.author and (port := system_port(op)) and ('effect', port) in grants:
+            if type(v) is Store:
+                args = (*body.axes(v.dest), _integer(body.expr(v.value)))
+            else:
+                if k == 'save':
+                    values = (v[0], Literal(v[1]))
+                else:
+                    values = () if v is None else v if type(v) is tuple else (v,)
+                args = tuple(_integer(body.expr(arg)) for arg in values)
+            emit(5, Effect(body.service(port, 4, args), args, 0, ref(i+1)))
         elif k in ('store', 'string-store', 'text-store', 'character-update'):
             emit(5, body.store(v, ref(i+1), capture=capture, single_cell=k == 'character-update'))
         elif k == 'return-values' and not unit.author:

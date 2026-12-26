@@ -30,6 +30,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     private readonly int ownerThread = Environment.CurrentManagedThreadId;
     private CoreProgram program;
     private readonly IArtEffect? art;
+    private readonly Dictionary<uint, string> system = new();
+    private readonly List<uint> dispatch = new();
     private bool graphReady = true;
     private PackageKey? activeRoute;
     internal PackageSession? StagePackage() => routes.Package?.Stage();
@@ -73,6 +75,12 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             foreach (var grant in mounted.Grants)
             {
                 string name = mounted.Name(grant);
+                if (name.StartsWith("system.", StringComparison.Ordinal))
+                {
+                    if (routes.Gate == null || services.ContainsKey(grant.Id)) throw new CoreException("CAPABILITY_DENIED");
+                    system.Add(grant.Id, name);
+                }
+                if (grant.Mode == 5 && PackageSession.IsDispatch(name)) dispatch.Add(grant.Id);
                 if (name.StartsWith("frame.", StringComparison.Ordinal) &&
                     !services.TryAdd(grant.Id, (new FrameEndpoint(this, grant, name), false)))
                     throw new CoreException("CAPABILITY_DENIED");
@@ -313,6 +321,10 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     private bool AtTitleRoot => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
         Depth == 1 && !execution.HasDispatch && routes.Package is { } package && activeRoute == package.Title;
     internal bool AtTitleInput => AtTitleRoot && Waiting is { Kind: 3 } && routes.Package!.TitleWaitAt(waitingCursor, false);
+    internal bool AtSystemWait => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
+        !execution.HasDispatch && Waiting != null && system.Count != 0 && routes.Gate != null &&
+        graphReady && activeRoute is { } root && routes.Package is { } package &&
+        package.SystemGraph(program, root) && package.SystemWaitAt(waitingCursor);
     internal bool AtTitleCall => AtTitleRoot && Waiting is { WaitId: TitleLoadSite.Wait, Kind: 1, Timing: 0,
         NoFocus: false, Options.IsEmpty: true, Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
         routes.Package!.TitleWaitAt(waitingCursor, true);
@@ -522,6 +534,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 graphReady = true;
             }
             var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
+            if (step.State != 0) routes.Gate?.Boundary(step.State);
             if (step.State == 1) waitingCursor = step.Cursor;
             if ((step.State == 2 || step.State == 3 && Depth == 0) && routes.Package is { } finished)
             {
@@ -530,6 +543,11 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 graphReady = false;
             }
             return step;
+        }
+        catch
+        {
+            routes.Gate?.Boundary(3);
+            throw;
         }
         finally { lock (gate) running = false; }
     }
@@ -545,11 +563,41 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     (CoreProgram Program, NodeRef Entry)? ICoreDispatch.ResolveDispatch(string name)
     {
         if (!IsOwner || !running || atomicDepth != 0) throw new CoreException(Violation);
-        return routes.ResolveDispatch(name);
+        if (!graphReady || activeRoute is not { } root || routes.Package is not { } package ||
+            Waiting != null || nativeParent != null) throw new CoreException("CAPABILITY_DENIED");
+        // A scheduler opcode is not a grant. Verify the parked instruction
+        // without imposing EffectSource's one-origin rule on ordinary calls.
+        foreach (uint id in dispatch)
+        {
+            try { execution.FrameOwner(id); }
+            catch (CoreException e) when (e.Code == "CAPABILITY_DENIED") { continue; }
+            // A real system session must not switch targets in a save or tail
+            // transaction. Ordinary roots never borrow this gate.
+            if (parents == 0 && !execution.HasDispatch && package.SystemGraph(program, root))
+            {
+                if (routes.Gate is not { } guard) throw new CoreException("CAPABILITY_DENIED");
+                guard.RequireRoot(this, package, root, dispatch: true);
+            }
+            return routes.ResolveDispatch(name);
+        }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
+
+    private Value ApplySystem(uint capability, string operation, ReadOnlySpan<Value> args)
+    {
+        if (!IsOwner || !running || !graphReady || parents != 0 || nativeParent != null ||
+            execution.HasDispatch || Waiting != null || routes.Gate is not { } guard ||
+            routes.Package is not { } package || activeRoute is not { } root ||
+            !package.SystemGraph(program, root) || !package.CanEnterSystem(capability))
+            throw new CoreException("CAPABILITY_DENIED");
+        var owner = execution.FrameOwner(capability);
+        guard.RequireRoot(this, package, root, dispatch: false);
+        return guard.Apply(operation, owner.Activation, args);
     }
 
     public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
     {
+        string? operation;
         (IAtomicHost Endpoint, bool CrossesBridge) service;
         lock (gate)
         {
@@ -558,10 +606,11 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 violated = true;
                 return new(2, default, Violation);
             }
-            if (!services.TryGetValue(capability, out service)) return new(1, default, "CAPABILITY_DENIED");
+            if (system.TryGetValue(capability, out operation)) service = (this, true);
+            else if (!services.TryGetValue(capability, out service)) return new(1, default, "CAPABILITY_DENIED");
             if (!IsOwner || invocationId == 0 || invocationId != lastInvocation) return new(2, default, Violation);
             if (invocationId == completed)
-                return lastCapability == capability ? lastResult : new(2, default, Violation);
+                return operation == null && lastCapability == capability ? lastResult : new(2, default, Violation);
             if (!running || invocationId < completed) return new(2, default, Violation);
             ++atomicDepth;
             if (service.CrossesBridge) ++bridgeDepth;
@@ -572,7 +621,9 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         {
             long before = nativeRequest();
             RouteCounters.RecordParameterPreparation();
-            result = service.Endpoint is IArtEffect display && activeRoute is { } key
+            result = operation != null
+                ? new(0, ApplySystem(capability, operation, args), "OK")
+                : service.Endpoint is IArtEffect display && activeRoute is { } key
                 ? display.Present(key, execution.EffectSource(capability), execution.FrameOwner(capability).Activation, args)
                 : service.Endpoint is IPinnedEffect pin && !pin.Allows(execution.EffectSource(capability))
                 ? new(1, default, "CAPABILITY_DENIED")
@@ -685,6 +736,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         {
             if (!CommitIfCurrent(expected, () =>
             {
+                routes.Gate?.Boundary(3);
                 if (routes.Package is { } live) live.InstallGraph(stagedPackage!);
                 art?.Clear();
                 activeRoute = saved.Route;
