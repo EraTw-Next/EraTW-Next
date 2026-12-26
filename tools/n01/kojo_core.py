@@ -353,6 +353,14 @@ class _PendingAxis(NamedTuple):
     tag = None
 
 
+class _FindSnapshot(NamedTuple):
+    # Compiler-only. Populate private search scratch inside this operand's arm.
+    writes: tuple
+    search: object
+    type = I64
+    tag = None
+
+
 class _DtWrite(NamedTuple):
     # Relocated four-argument DT_SELECT. Only the present-table arm owns this loop.
     ids: Builtin
@@ -400,7 +408,7 @@ class _FrameRead(_PendingCall):
 
 
 def _read_only_rhs(expr):
-    if isinstance(expr, (_PendingCall, _PendingIds, _GroupMatch, _PreDecrement)) and not isinstance(expr, _FrameRead):
+    if isinstance(expr, (_PendingCall, _PendingIds, _FindSnapshot, _GroupMatch, _PreDecrement)) and not isinstance(expr, _FrameRead):
         return False
     return all(map(_read_only_rhs, expr.args))
 
@@ -569,6 +577,10 @@ class _Body:
                 name = 'text.mult.si' if args[0].type == TEXT else 'text.mult.is'
                 return CoreExpr(7, self.host('pure', name, args, TEXT), args, TEXT)
             return _operator(value.op, args)
+        if isinstance(value, _FindSnapshot):
+            _check(not self.author and value.search.name == 'frame.d.s.find' and
+                   all(w.dest.bank == 'frame.d.s' for w in value.writes), 'list search scratch')
+            return _FindSnapshot(tuple(self.store(w, None) for w in value.writes), self.expr(value.search))
         if isinstance(value, _DtWrite):
             _check(not self.author and value.ids.name == 'host.dt_ids' and is_text(value.ids)
                    and type(value.capacity) is int and (1 <= value.capacity <= 1000 or
@@ -664,7 +676,7 @@ class _Body:
                 self.split = True
                 return _PendingCall(self.service(value.name, 4, args, I64), args, I64)
             if value.name.startswith(('dt.', 'map.', 'qol.', 'dispatch.')):
-                if self.author and value.name.startswith('qol.w52.boot22_sprite.'):
+                if self.author and value.name.startswith(('qol.w52.boot22_sprite.', 'qol.w52.boot22_list.')):
                     raise CoreLoweringError(value.name, 'CAPABILITY_DENIED')
                 signature = native_signature(value.name)
                 _check(signature and len(value.args) == len(signature[0]), 'invalid typed service')
@@ -900,7 +912,7 @@ def _flow(ops):
 
 
 def _pending(expr):
-    return isinstance(expr, (_PendingCall, _PendingAxis, _PendingIds, _GroupMatch, _PreDecrement)) or any(map(_pending, expr.args))
+    return isinstance(expr, (_PendingCall, _PendingAxis, _PendingIds, _FindSnapshot, _GroupMatch, _PreDecrement)) or any(map(_pending, expr.args))
 
 
 def _split_calls(nodes, block, types, grants, mutable_args):
@@ -960,6 +972,14 @@ def _split_calls(nodes, block, types, grants, mutable_args):
             put(5, Effect(0, (axis,), expr.destination, after))
             here = after
             return split(expr.args[1])
+        if isinstance(expr, _FindSnapshot):
+            # Only literal offsets and authenticated reads. Don't move these
+            # across an ELSEIF, a lazy arm, or the RHS of a store.
+            for write in expr.writes:
+                after = reserve()
+                put(5, write._replace(next=after))
+                here = after
+            return split(expr.search)
         if isinstance(expr, _PendingIds):
             # We enter only after DT_EXIST. Finish filter then sort before the
             # single host call; the returned text and loop state are frame-local.
@@ -1748,9 +1768,9 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None):
             args = (body.expr(v),)
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k.startswith('host.boot22.'):
-            from .w3_boot22_io_gfx import PINS
+            from .w3_boot22_io_gfx import PINS, BAD_CONTINUE
             _check(not unit.author and k in PINS and v is None, 'invalid boot22 presentation')
-            emit(5, Effect(body.service(k, 6, ()), (), 0, ref(i+1)))
+            emit(5, Effect(body.service(k, 4 if k == BAD_CONTINUE else 6, ()), (), 0, ref(i+1)))
         elif k in ('stop-sound', 'reset-foreground', 'separator-line'):
             _check(v is None, 'unexpected service payload')
             name, mode = ('host.stop_sound', 4) if k == 'stop-sound' else (k, 6)

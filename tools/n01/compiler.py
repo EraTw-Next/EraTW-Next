@@ -2322,6 +2322,17 @@ def _write_slot(text: str, symbols: Symbols, *, string: bool = False, update: st
         if isinstance(index, (Index, KeywordIndex)) and not stable_index(index.value):
             if (symbols.native and symbols.game and symbols.engine_ordered and not symbols.author_source
                     and not string and type(index) is Index and symbols.headers_known):
+                # Preserve separate FINDs on the RHS and the SET address. The
+                # omitted upper bound is the authenticated vector's live length.
+                find = index.value
+                if (update == '=' and target.bank == 'SORT_IS_ASC' and len(target.indices) == 1
+                        and all(symbols.has_shared(n) and n not in symbols.private for n in ('SORT_IS_ASC', 'SORT_TARGET'))
+                        and type(find) is Builtin and find.name == 'FINDELEMENT' and len(find.args) == 5
+                        and find.args[0] == SharedTextSlot('SORT_TARGET', (0,)) and find.args[2:] == (0, None, 1)
+                        and isinstance(needle := find.args[1], SharedTextSlot) and needle.indices == (0,)
+                        and symbols.private.get(canonical_key(needle.bank)) == 1
+                        and canonical_key(needle.bank) in symbols.private_text):
+                    continue
                 # SET evaluates the RHS first. Preserve a separate native MAP
                 # lookup for the column, never merge it with the CSV argument.
                 if (update == '=' and target.bank == 'TALENT' and position == 1
@@ -4978,6 +4989,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if single and key in FLOW:
             raise Invalid('partial-sif')
         if boot22 and not errors and not debug_statement and not paired:
+            if (not method and source_path in (w3_boot22_io_gfx.ROSTER, w3_boot22_io_gfx.ROSTER_FUNC)
+                    and (key != 'CONTINUE' or single and not any(b.kind in LOOPS for b in blocks))):
+                item = w3_boot22_io_gfx.roster(source_path, raw, name, at, line, symbols)
+                if item is not None:
+                    if item.kind == 'if':
+                        blocks.append(Block('if', at))
+                    ops.append(item)
+                    return
             if source_path in w3_boot22_io_gfx.SOURCES and key in w3_boot22_io_gfx.COMMANDS:
                 extra = w3_boot22_io_gfx.statement(source_path, raw, at, line, symbols, author=author,
                     method=method is not None, release=release is not None, spell_columns=spell_columns)

@@ -59,6 +59,91 @@ PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row
     SPRITE + '.cache': [('ERB/魔改内容/DAIRICN_PLAYER_SPRITE.ERB', *span) for span in (
         (70, 3644, 3715), (79, 3836, 3884), (84, 3962, 4010), (91, 4111, 4148))],
 }.items()}
+# The list viewer and its serializer use one declared in-memory XML document.
+# Pin the active rows only (in particular not the disabled sort/filter writer).
+ROSTER = 'ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERB'
+ROSTER_FUNC = 'ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT_FUNC.ERB'
+LIST = 'qol.w52.boot22_list.'
+BAD_CONTINUE = 'host.boot22.continue_error'
+LIST_ARGS = {LIST + 'get': (2,), LIST + 'getattr': (2,), LIST + 'add': (2, 2),
+             LIST + 'column': (2, 2), LIST + 'attr': (2, 2, 2), LIST + 'cell': (2, 1, 1, 1, 1, 2, 2)}
+_LIST_SITES = {
+    LIST + 'get': ((195,8462,8544),(201,8696,8774),(203,8810,8885),(205,8918,8996),
+                   (210,9081,9151),(217,9316,9400),(219,9440,9541),(222,9695,9811)),
+    LIST + 'getattr': ((224,9852,9981),(226,10021,10151),(228,10198,10327),(230,10373,10502)),
+    LIST + 'cell': ((325,14330,14471),(327,14485,14634)),
+    BAD_CONTINUE: ((931,38975,38985),),
+    LIST + 'add': ((863,27165,27251),(870,27371,27536),(904,29346,29446)),
+    LIST + 'column': ((875,27624,27768),),
+    LIST + 'attr': ((876,27770,27915),(877,27917,28069),(878,28071,28225),(879,28227,28382)),
+}
+_LIST_LINES = {}
+for _path, _sha, _kinds in (
+        (ROSTER, '34bd0aa95f255ab9694892a8e9003d55f55a89e55f594b242831319a4292915a',
+         (LIST+'get', LIST+'getattr', LIST+'cell', BAD_CONTINUE)),
+        (ROSTER_FUNC, '9ef4a9c1e4e822954cb9fdafbf8b952ed76dcfbbedd0f76e75687272f9363f5d',
+         (LIST+'add', LIST+'column', LIST+'attr'))):
+    SOURCES[_path] = (_sha, tuple(row for k in _kinds for row, _, _ in _LIST_SITES[k]))
+    for _k in _kinds:
+        PINS[_k] = frozenset((_path, _sha, *span) for span in _LIST_SITES[_k])
+        _LIST_LINES.update({(_path, *span): _k for span in _LIST_SITES[_k]})
+
+
+def roster(path, raw, owner, at, line, s):
+    from .compiler import call_value
+    from .terms import Method, SharedTextSlot, is_text
+    wire = _LIST_LINES.get((path, *at))
+    if (not wire or _digest(raw) != SOURCES[path][0] or raw[at.start:at.stop].decode('utf8').strip() != line.strip()
+            or owner != ('show_chara_list_dt' if path == ROSTER else 'list_by_dt_savexml')
+            or s.author_source or not s.headers_known or s.macro_names is None):
+        return None
+    if wire == BAD_CONTINUE:
+        return Op(wire, None, at)
+    if _index_shadowed('RESULT', s):
+        return None
+    if wire == LIST + 'cell':
+        # Keep the real method as a link dependency until frame specialization.
+        if (any(_index_shadowed(n, s) for n in ('DT_CELL_SET', 'TOINT'))
+                or 'get_int_by_name_elem' not in s.methods or 'GET_INT_BY_NAME_ELEM' in s.macro_names):
+            return None
+        arg = line.split('DT_CELL_SET', 1)[1].strip()
+        parts = arguments(',' + (arg[1:-1] if at.line == 327 else arg))
+        actual = tuple(call_value(x, s) for x in parts)
+        if (len(actual) != 5 or type(actual[3]) is not Method or actual[3].name != 'get_int_by_name_elem'
+                or actual[4] != 1 or s.private.get('L_ELEMENT') != 5 or 'L_ELEMENT' not in s.private_text
+                or any(s.private.get(x) != 1 for x in ('L_DTNAME','L_TEMP','CNT_0','CNT_1','CNT_CHR'))):
+            return None
+        value = Builtin('closed.list_cell', actual)
+        if at.line == 327:
+            return Op('print-values', (value,), at)
+    else:
+        doc = s.shared_decl('LIST_BY_DT_XML')
+        if (not doc or not doc.save or doc.kind != 'str' or doc.size != 1 or doc.chara or doc.second is not None
+                or 'LIST_BY_DT_XML' in s.private or 'LIST_BY_DT_XML' in s.macro_names):
+            return None
+        text = line.strip()
+        conditional = text.startswith('IF XML_GET(')
+        command, arg = ('XML_GET', text[11:-1]) if conditional else text.split(None, 1)
+        if _index_shadowed(command, s):
+            return None
+        fields = arguments(',' + arg)
+        if fields[0] != doc.name:
+            return None
+        if command == 'XML_GET':
+            if (_index_shadowed('RESULTS', s) or tuple(fields[2:]) !=
+                    (('RESULTS', '1') if wire == LIST+'getattr' else ('RESULTS',))):
+                return None
+            args = (call_value(fields[1], s),)
+        else:
+            args = tuple(call_value(f, s) for f in fields[1:1+len(LIST_ARGS[wire])])
+        if not all(map(is_text, args)):
+            return None
+        value = Builtin(wire, args)
+        if conditional:
+            return Op('if', value, at)
+    return Op('store', Store(Slot('RESULT',(0,)), value), at)
+
+
 UI = {'ALIGNMENT': 'align', 'RESETBGCOLOR': 'resetbg', 'CLEARTEXTBOX': 'clearbox'}
 DEBUG = {'DEBUGPRINT', 'DEBUGPRINTL', 'DEBUGPRINTFORM', 'DEBUGPRINTFORML'}
 METHODS = {'SPRITECREATED', 'HTML_POPPRINTINGSTR', 'GETSOUNDORBGMINFO'}
@@ -68,6 +153,9 @@ def descriptors(effects, pure):
     """Call once when constructing the native registry; grants are still per witnessed use."""
     from .w3_batch_caps_funcs import BATCH
     for owner in SPRITES.values(): BATCH[SPRITE+'.'+owner] = ('effect', (2,), 1, 6, 4, 1)
+    for wire, args in LIST_ARGS.items():
+        BATCH[wire] = ('effect', args, 1, 4, 4, 1)
+    effects[BAD_CONTINUE] = ((), 0, 4)
     pure[TIMER] = ((), 1)
     effects.update({'host.boot22.'+v: ((), 0, 6) for v in ('left','center','right','resetbg','clearbox')})
 

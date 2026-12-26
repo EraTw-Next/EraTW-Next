@@ -84,6 +84,38 @@ def syntax(key, arg, sym, at):
     return Op('array-shift', (head, -1, Literal('') if is_str else 0, start), at)
 
 
+def list_find(value, declarations, rewrite, checked_erh):
+    """Use the frame regex engine: E checks the length of the *first* match."""
+    from .binary_pack import _ERH
+    from .kojo_core import _FindSnapshot
+    from .terms import TextStore
+    head, needle, *bounds = value.args
+    banks = ('SORT_TARGET', 'FILTER_TARGET', 'C_FILTEROPR_PRESET')
+    if (type(head) is not SharedTextSlot or head.bank not in banks or head.indices != (0,)
+            or not is_text(needle) or not stable_index(needle)):
+        return None
+    if head.bank == 'C_FILTEROPR_PRESET':
+        d, shape, _ = declarations.get(head.bank, (None, (), False))
+        if bounds or type(d) is not PrivateText or not d.const or shape != (len(d.initial),):
+            return None
+        cells = tuple(map(Literal, d.initial))
+    else:
+        wire = 'erh.' + head.bank
+        if (bounds != [0, None, 1] or head.bank in declarations or not checked_erh
+                or wire not in _ERH or not checked_erh(wire)):
+            return None
+        cells = tuple(SharedTextSlot(wire, (i,)) for i in range(_ERH[wire].size))
+    # After all declared frame IDs, below the reserved card loan. Each
+    # expression repopulates its own activation, including both axes of SET.
+    number, size = len(declarations) + 3 + banks.index(head.bank), len(cells)
+    if number >= 512 or not 1 <= size <= 1000:
+        return None
+    writes = tuple(TextStore(SharedTextSlot('frame.d.s', (number, size, i)), cell)
+                   for i, cell in enumerate(cells))
+    span = Builtin('frame.d.s.range', (number, size, 0, size, int(bool(bounds)), 0))
+    return _FindSnapshot(writes, Builtin('frame.d.s.find', (number, size, span, rewrite(needle))))
+
+
 def const_operand(value, declarations, rewrite, fresh, checked_erh=None):
     """In _frame_unit.rewrite, before generic slot/builtin handling. No access to write grants."""
     find = type(value) is Builtin and value.name == 'FINDELEMENT' and len(value.args) == 2
@@ -140,6 +172,7 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
     if not native(sym) or defaults is None:
         return False
     from .binary_pack import _ERH, _WRITABLE, _private_selector
+    from .terms import _index_shadowed
     v = op.value
     def private(name):
         return canonical_key(name) in declarations
@@ -159,6 +192,16 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         name = v[0].bank
         wire = 'erh.' + name
         d = _ERH.get(wire)
+        if (v[1] == Slot('RESULT', (0,)) and v[0].indices == (0,) and name in hosted
+                and name in declarations and type(declarations[name][0]) is Private
+                and hosted[name][0] == 'frame.s.i' and hosted[name][2] == (1,)
+                and not private('RESULT') and not _index_shadowed('RESULT', sym)):
+            # Both addresses are fixed. Read the old scalar before restoring RESULT:0.
+            left, right = rewrite(v[0]), v[1]
+            a, b = save(left), save(right)
+            put(left, b)
+            put(right, a)
+            return True
         if (v[1].bank != name or private(name) or not d or d.chara or d.second is not None or d.kind != 'int'
                 or wire not in _WRITABLE or not checked_erh or not checked_erh(wire)
                 or not all(stable_index(x) for x in v)):
@@ -181,6 +224,19 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         put(right, a)
         return True
     if isinstance(v, CopyArray):
+        if v == CopyArray('LIST_COLOR_DEFAULT', 'LIST_COLOR'):
+            src = sym.shared_decl(v.source)
+            dst = sym.shared_decl(v.dest)
+            if (private(v.source) or private(v.dest) or not src or not dst or src.source != dst.source
+                    or src.kind != 'int' or src.chara or src.second is not None or src.third is not None
+                    or src.size != 2 or not src.const_values or len(src.const_values) != src.size
+                    or not checked_erh or v.dest not in _WRITABLE or not checked_erh(v.dest)):
+                return False
+            # Same authenticated ERH as the destination. CopyArray replaces only
+            # the common prefix; clearing the tail belongs to the preceding VARSET.
+            for i, item in enumerate(src.const_values):
+                put(Slot(v.dest, (i,)), item)
+            return True
         if not private(v.dest) and not (v.dest == 'RESULTS' and defaults.get('RESULTS') == 200
                                         and not sym.has_shared('RESULTS') and v.source == 'RESULTS_TASTE'):
             return False  # Scalar write rights are not whole-array rights.

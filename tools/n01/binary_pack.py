@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .builtin_rules import IFRAND_EFFECTS, SYSTEM_EFFECTS, VARIABLE_READS
 from .compiler import BitWrite, Span
-from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _POOLS, button_layout, button_wire, checked_bit, lower_units
+from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _FindSnapshot, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
@@ -640,6 +640,11 @@ def read_requirements(ordered, *, system_requests=None):
                 todo.append(v)
         while todo:
             v = todo.pop()
+            if isinstance(v, _FindSnapshot):
+                extra.add('frame.d.s.set')
+                todo.extend(w.value for w in v.writes)
+                todo.append(v.search)
+                continue
             if isinstance(v, _DtWrite):
                 # This is an output vector, not a read of its first cell.
                 bank = v.write.dest.bank
@@ -1534,7 +1539,36 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         high[bank] += 1
         return temp
 
+    pair_columns = None
+    if boot22 and unit.name == 'define_column_pair' and 'PAIR_COLUMN_TYPE' not in bound_names:
+        table = symbols.shared_decl('PAIR_COLUMN_TYPE')
+        owner = symbols.shared_decl('LIST_COLOR')  # authenticated mutable declaration in the same ERH
+        if (table and owner and table.source == owner.source and table.kind == 'int' and not table.chara
+                and table.second is None and table.third is None and table.const_values
+                and table.size == len(table.const_values) == 2 and checked_erh and checked_erh('LIST_COLOR')):
+            pair_columns = table.const_values
+
     def rewrite(v):
+        if (pair_columns and type(v) is Builtin and v.name == 'MATCH' and len(v.args) == 2
+                and v.args[0] == Slot('PAIR_COLUMN_TYPE', (0,))):
+            # Full-range MATCH counts duplicates; GROUPMATCH samples its needle once.
+            return Builtin('GROUPMATCH', (rewrite(v.args[1]), *pair_columns))
+        if isinstance(v, Builtin) and v.name == 'closed.list_cell':
+            from .w3_boot22_io_gfx import LIST
+            # Only fixed private cells are read now. E must evaluate the shared
+            # column and the character lookup inside its DT_CELL_SET handler.
+            if (not boot22 or unit.name != 'show_chara_list_dt' or not checked_erh
+                    or not all(checked_erh(n) for n in ('erh.CHRLIST', 'erh.COLUMN_NAME'))
+                    or any(n in bound_names for n in ('CHRLIST', 'COLUMN_NAME'))):
+                raise ValueError('CAPABILITY_DENIED: roster cell owner')
+            table, row, col, method, as_id = v.args
+            if (type(method) is not Method or method.name != 'get_int_by_name_elem' or as_id != 1
+                    or col != SharedTextSlot('COLUMN_NAME', (Index(Slot('CNT_0',(0,))), Index(Slot('CNT_1',(0,)))))
+                    or method.args != (Slot('CHRLIST', (Index(Slot('CNT_CHR',(0,))),)), SharedTextSlot('L_ELEMENT',(0,)),
+                                      Builtin('TOINT', (SharedTextSlot('L_ELEMENT',(1,)),)))):
+                raise ValueError('SPEC_CONFLICT: roster value method')
+            return Builtin(LIST+'cell', rewrite((table, row, col.indices[0].value, col.indices[1].value,
+                           method.args[0].indices[0].value, method.args[1], method.args[2].args[0])))
         if isinstance(v, Builtin) and v.name == 'closed.dt_select':
             return dt_select(v.args)
         if defaults is not None and not unit.author and isinstance(v, Builtin) and v.name in (
@@ -1555,13 +1589,19 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 raise ValueError('SPEC_CONFLICT: unbound prefix destination')
             dest = host_cell('LOCAL', cell.indices)
             return Builtin(dest.bank + '.' + v.op, dest.indices)
-        if isinstance(v, Expr) and v.op in ('++', '--'):
+        if isinstance(v, Expr) and v.op in ('++', '--', 'preinc'):
             cell, = v.args
             key = canonical_key(cell.bank)
             if (key not in hosted or key not in declarations or hosted[key][2] != (1,)
                     or is_text(cell) or cell.indices != (0,) or not hosted[key][0].endswith('.i')):
                 raise ValueError('SPEC_CONFLICT: unbound postfix destination')
             dest = host_cell(key, cell.indices)
+            if v.op == 'preinc':
+                if not boot22 or dest.bank != 'frame.s.i' or type(cell) is not Slot:
+                    raise ValueError('SPEC_CONFLICT: unbound prefix destination')
+                # The prefix service is LOCAL-only. Private postinc stores the
+                # saturated PlusValue first and returns that result minus one.
+                return Expr('+', (Builtin(dest.bank + '.postinc', dest.indices), 1))
             return Builtin(dest.bank + ('.postinc' if v.op == '++' else '.postdec'), dest.indices)
         if defaults is not None and isinstance(v, RandomIndex):
             return Builtin('host.random', (rewrite(v.bound),))
@@ -1592,6 +1632,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 return Builtin('format.integer' if numeric else 'format.text',
                                (rewrite(raw), rewrite(v.width), int(v.align == 'LEFT')))
         if boot22 and (isinstance(v, Slot) or type(v) is Builtin and v.name == 'FINDELEMENT'):
+            if unit.name == 'show_chara_list_dt' and type(v) is Builtin:
+                found = w3_boot22_arrays.list_find(v, declarations, rewrite, checked_erh)
+                if found is not None:
+                    return found
             operand = w3_boot22_arrays.const_operand(v, declarations, rewrite, lambda: take('LOCAL'), checked_erh)
             if operand is not None:
                 return operand
@@ -1723,6 +1767,13 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and (canonical_key(i) in bound_names
                          or defaults is not None and not unit.author and 'erh.' + i in _ERH)
                          else rewrite(i) for i in v.indices)
+            if pair_columns and type(v) is Slot and v.bank == 'PAIR_COLUMN_TYPE' and len(axes) == 1:
+                # The export loop reads exactly the same CONST vector as MATCH.
+                if isinstance(axes[0], Index):
+                    return _private_read(axes[0].value, pair_columns, take('LOCAL'))
+                if type(axes[0]) is int and 0 <= axes[0] < len(pair_columns):
+                    return pair_columns[axes[0]]
+                raise ValueError('SPEC_CONFLICT: unsupported pair column selector')
             if (symbols and defaults is not None and not unit.author and isinstance(v, SharedTextSlot)
                     and (table := symbols.shared_decl(v.bank)) and table.const_strings and not table.chara
                     and table.second is None and len(v.indices) == 1 and table.size == len(table.const_strings)):
@@ -3606,7 +3657,26 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     if (wire == 'store' and type(op.value) is Store and op.value.dest == Slot('RESULT', (0,))
                             and op.value.operator == '=' and type(op.value.value) is Builtin):
                         wire = op.value.value.name
+                    elif wire == 'if' and type(op.value) is Builtin:
+                        wire = op.value.name
+                    elif wire == 'print-values' and len(op.value) == 1 and type(op.value[0]) is Builtin:
+                        wire = op.value[0].name
+                    if wire == 'closed.list_cell':
+                        wire = boot22.LIST + 'cell'
                     if (src.path, src.digest, op.at.line, op.at.start, op.at.stop) in boot22.PINS.get(wire, ()):
+                        if wire == boot22.LIST + 'cell':
+                            helper = 'get_int_by_name_elem'
+                            child = declarations.get(helper)
+                            if names[helper] != 1 or child not in targets or child not in boot22_blocks:
+                                continue
+                            origin, method, _ = physical[child-1]
+                            if (origin.path != boot22.ROSTER_FUNC or origin.digest != boot22.SOURCES[origin.path][0]
+                                    or method.header.line != 305 or method.returns != 'int' or not method.method
+                                    or len(method.params) != 3 or not size_csv):
+                                continue
+                            reverse[child].add(block)
+                        elif wire in boot22.LIST_ARGS and not approved_bank('LIST_BY_DT_XML'):
+                            continue
                         ports.add(wire)
     reads = read_requirements(((t.block, t.unit) for t in targets.values()), system_requests=system_requests)
     approved = []

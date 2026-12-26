@@ -1514,6 +1514,13 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
                     for bound in args[2:4]:
                         _check_builtin_bound(bound, decl.size)
             elif name == 'MATCH' and (decl := symbols.shared_decl(head.bank)) is not None:
+                if (ordered and symbols.game and not symbols.author_source and kinds == 'ii'
+                        and type(head) is Slot and decl.name == head.bank == 'PAIR_COLUMN_TYPE'
+                        and decl.kind == 'int' and decl.const_values is not None
+                        and _varsize_const_length((Literal(head.bank),), symbols) == 2
+                        and not _index_shadowed(name, symbols) and not _index_shadowed('GROUPMATCH', symbols)):
+                    # Keep the declaration identity until the linked ERH is checked.
+                    return Builtin(name, args)
                 # MATCH keeps the live shared array identity; only 1D non-const heads.
                 valid = (symbols.native and symbols.headers_known and decl.name == head.bank
                          and not decl.chara and decl.second is None and decl.third is None
@@ -2198,6 +2205,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if tokens[pos] != ')':
                 raise Invalid('parentheses')
             pos += 1
+        elif (ordered and symbols.game and not symbols.author_source and token == '++'
+              and symbols.private.get(key := canonical_key(tokens[pos])) == 1
+              and key not in symbols.private_text and key not in symbols.const_int
+              and any(canonical_key(d.name) == key and not d.dynamic
+                      for d in getattr(symbols, 'unit_declarations', ()))):
+            child = parse(8)
+            if type(child) is not Slot or canonical_key(child.bank) != key or child.indices != (0,):
+                raise Unsupported('prefix-destination')
+            left = Expr('preinc', (child,))
         elif token in ('++', '--') and ordered and symbols.game and canonical_key(tokens[pos]) == 'LOCAL':
             if _index_shadowed('LOCAL', symbols):
                 raise Unsupported('prefix-destination')
@@ -2719,7 +2735,17 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
         # Integer-only consumers include axes and computed CALLFORM suffixes.
         # A string choice must not enter through an integer wrapper such as STRLENS.
         if '?' in text and not is_text(left) and _contains_node(left, TextChoice):
-            raise Unsupported('choice-context')
+            # A linked integer method can consume a text actual directly. Do
+            # not let an integer builtin, axis or arithmetic hide a text choice.
+            def method_actual(v):
+                if type(v) is Expr and v.op in ('!', '&&'):
+                    return all(map(method_actual, v.args))
+                if type(v) is Method and v.name == 'check_chara' and v.name in symbols.methods:
+                    return (len(v.args) == 2 and not _contains_node(v.args[0], TextChoice)
+                            and type(v.args[1]) is TextChoice)
+                return not _contains_node(v, TextChoice)
+            if not (ordered and symbols.game and not symbols.author_source and method_actual(left)):
+                raise Unsupported('choice-context')
         # ? and # both bind below logical operators. Do not fold either arm:
         # the host evaluates only the selected value, linking checks both.
         if choice and minimum == 1 and tokens[pos] == '?' and symbols and symbols.native:
