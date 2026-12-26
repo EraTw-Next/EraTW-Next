@@ -140,15 +140,52 @@ def diff(a, b, path):
             return
     raise Difference(f"{path}: REF={a!r} NEXT={b!r}")
 
-def story_roundtrip(path, offset, encoding):
-    need(path and path.is_file() and offset is not None, "U70728: provide --story and its source-anchored --offset (ASCII A)")
-    raw = path.read_bytes()
-    doc = SourceDocument.load(raw, encoding)
-    edited = doc.edit(doc.revision, [Edit(offset, offset + 1, "A", "B")])
-    changed = SourceDocument.load(edited, encoding)
-    diff(raw, doc.edit(doc.revision, []), "U70728/empty-save")
-    diff(raw[:offset] + b"B" + raw[offset+1:], edited, "U70728/one-byte")
-    diff(raw, changed.edit(changed.revision, [Edit(offset, offset+1, "B", "A")]), "U70728/restore")
+def _refused_edit(doc, revision, edit, expected):
+    try:
+        doc.propose(revision, [edit])
+    except AuthoringError as exc:
+        diff(expected, exc.code, "U70728/rejection")
+        return exc.code
+    raise Difference(f"U70728: accepted edit requiring {expected}")
+
+
+def _byte_roundtrip(doc, offset):
+    """Exercise the same preview and apply paths without writing the author's file."""
+    raw = doc.data
+    edit = Edit(offset, offset + 1, "A", "B")
+    preview = doc.propose(doc.revision, [edit])
+    edited = doc.edit(doc.revision, [edit])
+    changed = SourceDocument.load(edited, doc.encoding)
+    diff(doc.revision, preview.before_revision, "U70728/preview-before")
+    diff(changed.revision, preview.after_revision, "U70728/preview-after")
+    diff(True, preview.data == edited, "U70728/preview-apply")
+    # Report only byte coordinates and hashes, never the surrounding manuscript.
+    diff(True, doc.edit(doc.revision, []) == raw, "U70728/empty-save")
+    diff(len(raw), len(edited), "U70728/length")
+    diff(b"A", raw[offset:offset+1], "U70728/anchor")
+    diff(b"B", edited[offset:offset+1], "U70728/replacement")
+    changes = [i for i, (before, after) in enumerate(zip(raw, edited)) if before != after]
+    diff([offset], changes, "U70728/one-byte")
+    restored = changed.edit(changed.revision, [Edit(offset, offset+1, "B", "A")])
+    diff(True, restored == raw, "U70728/restore")
+    # Insert a line after the anchor so a stale patch still matches the old text.
+    external = SourceDocument.load(raw + "\r\n; external\r\n".encode(doc.encoding), doc.encoding)
+    refused = [_refused_edit(external, doc.revision, edit, "conflict")]
+    if doc.encoding == "cp932":
+        refused.append(_refused_edit(doc, doc.revision, Edit(offset, offset+1, "A", "\U0001f642"), "encoding"))
+    return dict(encoding=doc.encoding, sha256=doc.revision, changedOffsets=changes,
+                editedSha256=changed.revision, refused=refused)
+
+
+def story_roundtrip(path, offset, encoding, *, evidence=None):
+    need(path and path.is_file() and path.suffix.lower() == ".story" and offset is not None,
+         "U70728: provide a CP932 .story and its source-anchored --offset (ASCII A)")
+    doc = SourceDocument.load(path.read_bytes(), encoding)
+    need(doc.encoding == "cp932", "U70728: CP932 .story required")
+    result = _byte_roundtrip(doc, offset)
+    need(digest(path) == doc.revision, "U70728: source changed during byte check")
+    if evidence is not None:
+        evidence.update(result)
     return doc.revision
 
 @contextmanager
@@ -262,9 +299,10 @@ def main(argv=None):
         p.error("W5 requires both fixed seeds and 4–5 distinct representative GUI slots")
     gaps, done, ran, pools, actors = [], [], set(), {s:set() for s in POOLS}, {}
     scenes = {**ACTIONS, **{"gui-"+a:"menu enter dispatch body-or-silence return exit cold-read public-callback mod-A mod-B" for a in authors}}
+    story_bytes = {}
     try:
         try:
-            story = story_roundtrip(args.story, args.offset, args.encoding)
+            story = story_roundtrip(args.story, args.offset, args.encoding, evidence=story_bytes)
             done.append("U70728-byte")
         except (Gap, AuthoringError, OSError) as e:
             gaps.append(str(e)); story = None
@@ -310,10 +348,12 @@ def main(argv=None):
             if len(set(actors.values())) != len(authors): gaps.append("GUI: repeated or absent actor/slot")
         else: gaps.append("UNVERIFIED paired scenes: "+", ".join(scenes))
     except Difference as e:
-        print(json.dumps(dict(status="FAIL", firstDifference=str(e), completed=done, seeds=sorted(ran)), ensure_ascii=False)); return 1
+        print(json.dumps(dict(status="FAIL", firstDifference=str(e), completed=done, seeds=sorted(ran),
+                              storyBytes=story_bytes or None), ensure_ascii=False)); return 1
     except (KeyError, ValueError, OSError) as e:
         gaps.append(str(e))
-    print(json.dumps(dict(status="UNVERIFIED" if gaps else "PASS", completed=done, seeds=sorted(ran), missing=gaps), ensure_ascii=False))
+    print(json.dumps(dict(status="UNVERIFIED" if gaps else "PASS", completed=done, seeds=sorted(ran),
+                          storyBytes=story_bytes or None, missing=gaps), ensure_ascii=False))
     return 2 if gaps else 0
 
 if __name__ == "__main__":
