@@ -46,16 +46,8 @@ public partial class NextWorkbench
         TapShortcut(Key.Escape);
         await WaitForLayout(1);
         WithinMenu("drawer close");
-        var hidden = _choiceButtons[0];
-        if (hidden.IsVisibleInTree() && !hidden.Disabled)
-        {
-            hidden.GrabFocus();
-            TapShortcut(Key.Enter);
-            hidden.EmitSignal(BaseButton.SignalName.ButtonDown);
-            hidden.EmitSignal(BaseButton.SignalName.Pressed);
-            TapShortcut(Key.Tab);
-            WithinMenu("stale focus");
-        }
+        AssertModernTree();
+        AssertNative(!ScrollReady(), "Title left the scroll interactive");
         AssertNative(!Submit(frame, "710") && _submittedRevision != frame.Revision &&
             _boot.Phase == BootPhase.TitleOverlay && NextBridge.Latest?.SameInput(frame) == true,
             "Behind-title action or text was submitted");
@@ -71,6 +63,10 @@ public partial class NextWorkbench
         AssertNative(_boot.Phase == BootPhase.TitleOverlay && _boot.FrameIndex >= 1 && frame.AtScriptedTitle,
             $"No title at {frame.FunctionName} phase={_boot.Phase} scripted={frame.AtScriptedTitle} " +
             $"choices={frame.Choices.Length} scroll={_scroll?.Visible} enabled={_playerCanSubmit} error={_boot.MediaError}");
+        AssertModernTree();
+        AssertNative(_scroll!.IsVisibleInTree() && _boundScroll?.SameInput(frame) == true &&
+            _boot.IsVisibleInTree() && _boot.GetNode<Control>("TitleNavigation").IsVisibleInTree(),
+            "The scripted title was not mounted over the live scroll.");
         var bgm = ModernGameAudio.Current!.GetChildren().OfType<AudioStreamPlayer>().SingleOrDefault(p => p.Playing);
         var film = _boot.GetNode<AudioStreamPlayer>("MediaSurface/MediaSound");
         AssertNative(bgm?.Bus == "NextBgm" && film.Playing && film.Bus == "NextMedia",
@@ -209,7 +205,11 @@ public partial class NextWorkbench
             await WaitForLayout(1);
             AssertNative(decoder != null && decoder.WaitForExit(1000) && last >= 60 && visible >= 12 &&
                 window.Epoch > epoch, $"Broken animation: last={last} visible={visible} epoch={epoch}/{window.Epoch}");
-            GD.Print($"ERATW_TIMED_MEDIA:PASS waits=20 pid={decoder!.Id} last={last} renders={visible} oneEpoch=true");
+            var waits = ReadEvents(NextBridge.Journal!).Select(e => e.State)
+                .Where(f => f is { FunctionName: animation, TimeoutMs: > 0, RequestId: >= 0 })
+                .Select(f => f!.RequestId).Distinct().ToArray();
+            AssertNative(waits.Length == 20, $"Expected 20 native animation waits, got {waits.Length}");
+            GD.Print($"ERATW_TIMED_MEDIA:PASS waits={waits.Length} pid={decoder!.Id} last={last} renders={visible} oneEpoch=true");
         }
         finally { decoder?.Dispose(); }
     }
@@ -235,24 +235,28 @@ public partial class NextWorkbench
                 await CloseAsync(0);
                 return;
             }
-            if (args.Contains("--next-probe-selector"))
+            await WaitForPresentationAsync(title);
+            AssertModernTree();
+            AssertNative(GetTree().CurrentScene == this && GetTree().Root.FindChildren("*", "", true, false)
+                .OfType<NextWorkbench>().Single() == this, "Expected one modern host as the current scene");
+            GD.Print($"ERATW_MODERN_HOST_ENTRY:PASS scene={SceneFilePath} root={Name} scroll={_scroll!.GetPath()}");
+            if (args.Contains("--next-check-scale"))
             {
-                await WaitForPresentationAsync(title);
                 AssertNative(_preferences.Current.ScalePercent == 200 && GetWindow().ContentScaleFactor == 2f,
-                    $"Lost selector scale on handoff {GetWindow().Size} x {GetWindow().ContentScaleFactor}");
+                    $"Lost modern scale {GetWindow().Size} x {GetWindow().ContentScaleFactor}");
                 _preferences.Update(new PresentationPreferences());
                 await WaitForLayout(6);
-                GD.Print("ERATW_SELECTOR_SCALE:PASS preference=200 restored=true");
+                GD.Print("ERATW_MODERN_SCALE:PASS preference=200 restored=true");
             }
             if (args.Contains("--next-check-profile"))
             {
-                await WaitForPresentationAsync(title);
                 AssertNative(_preferences.Current == TestProfile() &&
                     (_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme) == (24, 8, 24, 3) &&
-                    _transcript.GetThemeFontSize("normal_font_size") == 24, "Lost cold presentation settings");
+                    _scroll.DrawerSize == 24 && _scroll.Passage.GetThemeFontSize("normal_font_size") == 24, "Lost cold presentation settings");
                 var defaults = new PresentationPreferences();
                 _preferences.Update(defaults);
                 _artPanel!.SetLayout(defaults.ArtLayout);
+                _scroll.DrawerSize = 21;
                 SaveReadingLayout(18, 4, 12, 0);
                 await WaitForLayout(16);
                 GD.Print("ERATW_COLD_PROFILE:PASS type=true layout=true privacy=true volume=true focus=true scale=true");
@@ -291,19 +295,13 @@ public partial class NextWorkbench
                     $"Window shortcut crossed focus or wait at {i}.");
             }
             await TestPrivacyRebindAsync(window, scene);
-            var cleared = await Act(scene, "", "FRONTEND_CLEAR");
-            await WaitForPresentationAsync(cleared);
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            var cleared = await AdvanceScrollAsync(scene, "FRONTEND_CLEAR", Key.Enter);
             AssertNative(!window.Visible && !window.IsPlaying && surface.Texture == null && process.WaitForExit(1000)
                 && window.Epoch > epoch && cleared.SceneMediaKeys == null, "Stale media after switching prompts.");
-            var reading = await Act(cleared, "1", "FRONTEND_MARKER");
-            await WaitForPresentationAsync(reading);
-            await TestReadingAsync(reading);
-            await TestDrawerAsync(reading);
-            await TestDisplayAsync(reading, false);
-            await TestBacklogAsync();
-            await TestShortcutsAsync(reading);
-            await TestPrivateBoardAsync();
+            var reading = await AnswerScrollAsync(cleared, "1", "FRONTEND_MARKER");
+            await TestModernReadingAsync(reading);
+            await TestModernWaitsAsync(reading);
+            await TestBoardEndAsync();
             AssertNative(await RestartAsync(), "Restart did not complete.");
             var back = await WaitFor(f => f.SessionId != title.SessionId && f.RequestId >= 0 &&
                 Transcript(f).Contains("FRONTEND_TITLE"));
@@ -313,9 +311,14 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(loading);
             AssertNative(!loading.AtScriptedTitle && _boot.Phase == BootPhase.InGame &&
                 !Transcript(loading).Contains("FRONTEND_CUE"), "Load path reopened the title or began a game.");
+            AssertModernTree();
+            AssertNative(_scroll.IsVisibleInTree() && _boundScroll?.SameInput(loading) == true &&
+                loading.Receipt is { Value: "711" } receipt && receipt.RequestId == back.RequestId,
+                "Load did not reach the next modern wait via 711");
             if (args.Contains("--next-write-profile"))
             {
                 _preferences.Update(TestProfile());
+                _scroll.DrawerSize = 24;
                 SaveReadingLayout(24, 8, 24, 3);
             }
             GD.Print("ERATW_FRONTEND_HOST:PASS menu=710/711 replay=true load=true key=NEXT_STATIC toggles=10 focus=true sameWait=true cleared=true");
