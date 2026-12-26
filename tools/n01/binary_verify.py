@@ -310,12 +310,12 @@ class _Graph:
         if tag == 5:
             cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
             grant = self.bindings.get(cap)
-            if grant and grant.name.endswith(('.qolexists', '.qolvalue')):
-                from .w3_f0d1 import QOL, QOL_SHA, QOL_READS
+            if grant and grant.name.endswith(('.qolexists', '.qolvalue', '.qolsort')):
+                from .w3_f0d1 import QOL, QOL_SHA, QOL_LINES
                 block, row = first_source
                 path, sha, first, last, occurrence, _, _ = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
                 _need(count == occurrence == 1 and (self.symbol(path, 7), sha.hex()) == (QOL, QOL_SHA)
-                      and first == last == QOL_READS[grant.name.split('.')[-1]],
+                      and first == last == QOL_LINES[grant.name.split('.')[-1]],
                       'PACK_CAPABILITY', 'QOL sort source')
             if grant and grant.name.startswith(('system.', 'host.ifrand.')):
                 from .builtin_rules import SYSTEM_EFFECTS, IFRAND_EFFECTS
@@ -590,6 +590,19 @@ class _Graph:
                     elif action in ('preinc', 'predec'):
                         _need(number == 1 and len(raw) >= 31 and raw[22] == 1
                               and 0 <= unpack_from('<q', raw, 23)[0] < size, 'PACK_BOUNDS', 'prefix cell')
+                    elif action == 'qolsort':
+                        layout = self.loans.get(self.start, {})
+                        _need(b.limit == 1000 and number in layout and layout[number][0] > 0
+                              and layout[number][1] == ('i', size, 0) and len(raw) >= 85
+                              and all(raw[i] == 1 for i in range(22, 85, 9)),
+                              'PACK_CAPABILITY', 'QOL list REF')
+                        index, keys, length, life, links, count, other = (
+                            unpack_from('<q', raw, i)[0] for i in range(23, 85, 9))
+                        _need(index == 0 and keys != links, 'PACK_CAPABILITY', 'QOL vectors')
+                        for bank, shape in ((keys, (life, 1, length)), (links, (other, 2, count))):
+                            _need(2 < bank <= 512 and bank not in layout and shape[0] in (2, 3)
+                                  and 1 <= shape[2] <= b.limit and self.banks.setdefault(bank, shape) == shape,
+                                  'PACK_CAPABILITY', 'QOL private vector')
                     elif action in ('qolexists', 'qolvalue'):
                         _need(number > 2 and size == 1 and b.limit == 1000 and len(raw) >= 31 and raw[22] == 1
                               and unpack_from('<q', raw, 23)[0] == 0, 'PACK_CAPABILITY', 'QOL sort field')

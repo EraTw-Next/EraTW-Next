@@ -49,6 +49,38 @@ internal readonly record struct QolField(string Bank, long Actor, long Column)
     }
 }
 
+internal static class QolPermutation
+{
+    // Mirror E's integer BuildSortedIndices and ApplySortedIndices. List.Sort
+    // intentionally has no index tie-breaker. Only the linked REF is permuted.
+    internal static ServiceResult Apply(Value[] target, Value[] keys, Value[] names, long order, long count)
+    {
+        if (target == keys || target == names || keys == names ||
+            target.Length is 0 or > 1000 || keys.Length is 0 or > 1000 || names.Length is 0 or > 1000)
+            return new(1, default, "CAPABILITY_DENIED");
+        if (count == 0) return new(0, Value.I64(0), "OK");
+        if (count is < -1 or > int.MaxValue) return new(2, default, "HOST_FAULT");
+        if (names[0] is not { Kind: 2, Text: "CHARA_LIST" } ||
+            names.Length > 1 && (names[1].Kind is not (0 or 2) || !string.IsNullOrWhiteSpace(names[1].Text)))
+            return new(1, default, "CAPABILITY_DENIED");
+        int length = count == -1 ? keys.Length : Math.Min(keys.Length, (int)count);
+        var indices = new List<KeyValuePair<long, int>>(length);
+        for (int i = 0; i < length; ++i)
+        {
+            if (keys[i].Kind is not (0 or 1)) return new(1, default, "CAPABILITY_DENIED");
+            if (count == -1 && keys[i].Scalar == 0) break;
+            indices.Add(new(keys[i].Scalar, i));
+        }
+        if (indices.Count > target.Length) return new(0, Value.I64(0), "OK");
+        indices.Sort(order != 0 ? static (a, b) => a.Key.CompareTo(b.Key) : static (a, b) => b.Key.CompareTo(a.Key));
+        var prefix = target[..indices.Count];
+        for (int i = 0; i < prefix.Length; ++i)
+            if (prefix[i].Kind is not (0 or 1)) return new(1, default, "CAPABILITY_DENIED");
+        for (int i = 0; i < prefix.Length; ++i) target[i] = prefix[indices[i].Value];
+        return new(0, Value.I64(1), "OK");
+    }
+}
+
 // The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
 // A scheduler wait is outside IAtomicHost: it owns input presentation until Resume.
 internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDispatch
@@ -136,6 +168,10 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
             session.activeRoute is { } root && session.routes.Package is { } package &&
             package.SystemGraph(session.program, root) && package.CanEnterSystem(capability);
 
+        private Value[]? Bank(NodeRef entry, object activation, long number, long mode) =>
+            mode == 2 && session.dynamics.TryGetValue(activation, out var local) ? local.GetValueOrDefault(number) :
+            mode == 3 && session.statics.TryGetValue(entry, out var saved) ? saved.GetValueOrDefault(number) : null;
+
         public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId) =>
             InvokeWithOrigins(capability, args, invocationId, default);
 
@@ -157,6 +193,34 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 !mounted.SystemGraph(session.program, root) || !mounted.WideEntry(session.execution.FrameOwner(capability).Entry)))
                 return denied;
             long index = args[2].Scalar;
+            if (action == "qolsort")
+            {
+                if (grant is not { Mode: 2, Permission: 2, Limit: 1000 } || kind != 1 || id <= 2 ||
+                    args.Length != 11 || index != 0 || !CurrentSystemFrame(capability)) return denied;
+                var owner = session.execution.FrameOwner(capability);
+                var lender = session.execution.BorrowOwner(capability, id);
+                var list = Bank(owner.Entry, owner.Activation, id, 2);
+                if (list == null || list.Length != size ||
+                    list != Bank(lender.Entry, lender.Activation, lender.Number, lender.Mode)) return denied;
+                // E returns before it even enumerates the links for length zero.
+                if (args[10].Scalar == 0) return new(0, Value.I64(0), "OK");
+                if (args[10].Scalar is < -1 or > int.MaxValue) return new(2, default, "HOST_FAULT");
+                var keys = Bank(owner.Entry, owner.Activation, args[3].Scalar, args[5].Scalar);
+                var links = Bank(owner.Entry, owner.Activation, args[6].Scalar, args[8].Scalar);
+                if (links == null || links.Length != args[7].Scalar || args[4].Scalar is < 1 or > 1000)
+                    return denied;
+                // Private vectors in this host are lazy. When no character
+                // supplied a value, materialize the declared bank as GET does.
+                if (keys == null)
+                {
+                    var storage = args[5].Scalar == 2 ? session.dynamics.GetOrCreateValue(owner.Activation) :
+                        session.statics.TryGetValue(owner.Entry, out var persistent) ? persistent :
+                        session.statics[owner.Entry] = new();
+                    storage.Add(args[3].Scalar, keys = new Value[args[4].Scalar]);
+                }
+                if (keys.Length != args[4].Scalar) return denied;
+                return QolPermutation.Apply(list, keys, links, args[9].Scalar, args[10].Scalar);
+            }
             int bits = size > 1000 ? 12 : 10; // inclusive upper endpoint can be 2048
             long mask = (1L << bits) - 1;
             if (action == "offset")

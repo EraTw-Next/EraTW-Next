@@ -239,7 +239,7 @@ class _FrameBorrow:
     text: bool
 
 
-FRAME_SERVICES = {}
+FRAME_SERVICES = {'frame.d.i.qolsort': ((I64,) * 11, I64, 2, 2)}
 for _life, _mode in (('s', 3), ('d', 2)):
     for _suffix, _kind in (('i', I64), ('s', TEXT)):
         _bank = f'frame.{_life}.{_suffix}.'
@@ -681,7 +681,7 @@ class _Body:
                 return _PendingCall(self.service(name, 4, args, I64), args, I64)
             if value.name in FRAME_SERVICES and value.name.endswith((
                     '.postinc', '.postdec', '.preinc', '.predec', '.range', '.match', '.find', '.last',
-                    '.offset', '.qolexists', '.qolvalue')):
+                    '.offset', '.qolexists', '.qolvalue', '.qolsort')):
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall

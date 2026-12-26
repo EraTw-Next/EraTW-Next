@@ -494,6 +494,7 @@ public sealed class PackageSession : IDisposable
     {
         "frame.d.s.qolexists" or "frame.s.s.qolexists" => 300,
         "frame.d.s.qolvalue" or "frame.s.s.qolvalue" => 302,
+        "frame.d.i.qolsort" => 309,
         _ => 0
     };
 

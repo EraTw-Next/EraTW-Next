@@ -87,3 +87,43 @@ def test_qol_rejects_nonmatching_private_operands(tmp_path, monkeypatch, change,
     monkeypatch.setattr(w, 'QOL_SHA', sort_source(tmp_path, change))
     assert any(i.at.line == line and i.code == ('function' if line == 302 else 'expression-function')
                for i in build_site(tmp_path).files[w.QOL][1].issues)
+
+
+SORT = 'ARRAYMSORTEX SORT_VALUES, LINKED_ARRAYS, IS_ASC, CHARA_CNT'
+
+
+def test_field_and_sort_share_one_borrowed_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(w, 'QOL_SHA', sort_source(tmp_path, {309: SORT}))
+    _, _, names = sort_package(build_site(tmp_path))
+    assert {'frame.d.s.qolexists', 'frame.d.s.qolvalue', 'frame.d.i.qolsort',
+            'frame.d.i.bind', 'frame.d.i.lend', 'write.RESULT'} <= names
+    assert not names & {'EXISTVAR', 'GETVAR', 'GETVARS', 'ARRAYMSORTEX'}
+
+
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_sort_uses_current_formal_and_private_vectors(tmp_path, monkeypatch, dynamic):
+    change = {300: '', 302: '', 303: '', 309: SORT}
+    if not dynamic:
+        change.update({274: '#DIM SORT_VALUES, 4', 275: '#DIMS LINKED_ARRAYS'})
+    digest = sort_source(tmp_path, change)
+    assert any(i.at.line == 309 for i in build_site(tmp_path).files[w.QOL][1].issues)
+    with monkeypatch.context() as fixture:
+        fixture.setattr(w, 'QOL_SHA', digest)
+        build = build_site(tmp_path)
+        data, abi, names = sort_package(build)
+        assert {'frame.d.i.qolsort', 'frame.d.i.bind', 'frame.d.i.lend', 'write.RESULT'} <= names
+        assert not names & {'frame.d.s.qolexists', 'frame.d.s.qolvalue'}
+    reject_other_digest(tmp_path, data, abi, build)
+
+
+@pytest.mark.parametrize('change', [
+    {309: SORT.replace('SORT_VALUES', 'CHARA_LIST')},
+    {309: SORT.replace('LINKED_ARRAYS', 'VAR_STR')},
+    {309: SORT.replace('CHARA_CNT', '1')},
+    {309: SORT.replace('IS_ASC', 'LOCAL')},
+    {309: '', 310: SORT},
+])
+def test_sort_has_no_dynamic_array_by_name_fallback(tmp_path, monkeypatch, change):
+    monkeypatch.setattr(w, 'QOL_SHA', sort_source(tmp_path, change))
+    assert any((i.at.line, i.code) == ((310, 'unknown') if 310 in change else (309, 'qol-sort-frame'))
+               for i in build_site(tmp_path).files[w.QOL][1].issues)

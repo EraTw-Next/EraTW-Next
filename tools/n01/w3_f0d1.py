@@ -2,13 +2,34 @@
 from dataclasses import dataclass
 
 from .kojo_relink import SENDER, SENDER_SHA, book
-from .terms import Builtin, Call, FormCall, Literal, is_text
+from .terms import Builtin, Call, FormCall, Literal, Slot, is_text
 
 
 K49 = 'ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/M_KOJO_K49_New_Api.ERB'
 QOL = 'ERB/ステータス表示関連/QOL_能力表示.ERB'
 QOL_SHA = '8f871acefa95faa22f3058f314a26ecc36d079e0191491529b1f55f1f92e12cc'
-QOL_READS = {'qolexists': 300, 'qolvalue': 302}
+QOL_LINES = {'qolexists': 300, 'qolvalue': 302, 'qolsort': 309}
+QOL_SORT = ('SORT_VALUES', 'LINKED_ARRAYS', 'IS_ASC', 'CHARA_CNT')
+
+
+def sort_operands(unit, op, hosted, formals, rewrite):
+    """Bind the sole writable formal and two private vectors of this activation."""
+    keys, names, order, count = QOL_SORT
+    if (unit.author or unit.method or (unit.source_name, unit.header.line, op.at.line)
+            != ('QOL_SORT_LIST', 272, 309) or op.value != QOL_SORT or 'CHARA_LIST' not in formals
+            or any(k in formals for k in QOL_SORT) or 'CHARA_LIST' not in hosted
+            or hosted['CHARA_LIST'][0] != 'frame.d.i' or len(hosted['CHARA_LIST'][2]) != 1):
+        raise ValueError('CAPABILITY_DENIED: unbound QOL sort REF')
+
+    def vector(key, suffix):
+        if key not in hosted or not hosted[key][0].endswith(suffix) or len(hosted[key][2]) != 1:
+            raise ValueError('CAPABILITY_DENIED: unbound QOL sort vector')
+        wire, number, (size,) = hosted[key]
+        return number, size, 2 if wire.startswith('frame.d.') else 3
+
+    _, formal, (size,) = hosted['CHARA_LIST']
+    return Builtin('frame.d.i.qolsort', (formal, size, 0, *vector(keys, '.i'), *vector(names, '.s'),
+                                         rewrite(Slot(order, (0,))), rewrite(Slot(count, (0,)))))
 
 
 @dataclass(frozen=True)

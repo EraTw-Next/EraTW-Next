@@ -422,6 +422,25 @@ public sealed class CoreProgram
                             // E validates the pair after narrowing; zero count has no cell access.
                             Check(binding.Permission == 2 && a.Args.Length == 4 && a.Destination == 0 &&
                                   Service(a.Capability).Parameters is [1, 1, 1, 1]);
+                        else if (parts[3] == "qolsort")
+                        {
+                            if (kind != 1 || binding is not { Mode: 2, Permission: 2, Limit: 1000 } ||
+                                a.Sources.Length != 1 || a.Args is not [_, _, Literal { Value.Scalar: 0 },
+                                    Literal keys, Literal keySize, Literal keyMode,
+                                    Literal links, Literal linkSize, Literal linkMode, _, _] ||
+                                keys.Value.Scalar == links.Value.Scalar || !Loans.TryGetValue(root, out var layout) ||
+                                !layout.TryGetValue(number, out var list) || list.Position == 0 || list.Columns != 0)
+                                throw new CoreException("CAPABILITY_DENIED");
+                            void Vector(long id, long length, long mode, byte element)
+                            {
+                                Check(id is > 2 and <= 512 && length is >= 1 and <= 1000 && mode is 2 or 3 &&
+                                    !layout.ContainsKey(id));
+                                var vector = ((byte)mode, element, length);
+                                Check(banks.TryAdd(id, vector) || banks[id] == vector);
+                            }
+                            Vector(keys.Value.Scalar, keySize.Value.Scalar, keyMode.Value.Scalar, 1);
+                            Vector(links.Value.Scalar, linkSize.Value.Scalar, linkMode.Value.Scalar, 2);
+                        }
                         else if (parts[3] is "qolexists" or "qolvalue")
                             Check(number > 2 && size == 1 && kind == 2 && binding.Limit == 1000 &&
                                   a.Args is [_, _, Literal { Value.Scalar: 0 }] && a.Sources.Length == 1);

@@ -7025,6 +7025,17 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('dispatch-method', method_dispatch(form.form, fallback, form.args, required=key == 'CALLFORMF'), at)
         elif symbols.native and key == 'CALLFORMF':
             op = Op('call-form-method', _form_method(arg, symbols), at)
+        elif (qol_sort and not method and not paired and not debug_statement and key == 'ARRAYMSORTEX'
+              and (source_name, header.line, at.line) == ('QOL_SORT_LIST', 272, 309)):
+            from .w3_f0d1 import QOL_SORT
+            fields = tuple(arguments(',' + arg))
+            if (_index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols) or fields != QOL_SORT
+                    or symbols.private.get('CHARA_LIST', 0) is not None
+                    or any(type(symbols.private.get(k)) is not int or symbols.private[k] < 1 for k in fields)
+                    or any(symbols.private[k] != 1 for k in fields[2:])
+                    or symbols.private_text.keys() & {*fields, 'CHARA_LIST'} != {'LINKED_ARRAYS'}):
+                raise Unsupported('qol-sort-frame')
+            op = Op('qol-sort', fields, at)
         elif symbols.native and symbols.engine_ordered and key == 'ARRAYMSORT':
             if _index_shadowed(key, symbols):
                 raise Unsupported('builtin-shadow')

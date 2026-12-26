@@ -148,6 +148,36 @@ internal static class Program
         }
     }
 
+    private static void QolSort()
+    {
+        var grant = new Binding(1, 1, 1, 2, 1, 2, 0, 1000);
+        var signature = new Signature(1, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 1);
+        const string service = "frame.d.i.qolsort";
+        Assert(CompatDispatch.Authorize(grant, service, signature) &&
+               !CompatDispatch.Authorize(grant with { Mode = 3 }, "frame.s.i.qolsort", signature) &&
+               !CompatDispatch.Authorize(grant with { Permission = 1 }, service, signature) &&
+               !CompatDispatch.Authorize(grant with { Limit = 2048 }, service, signature) &&
+               !CompatDispatch.Authorize(grant, service, signature with { Result = 0 }), "QOL writable REF grant");
+        static Value[] Cells(params long[] data) => data.Select(Value.I64).ToArray();
+        var target = Cells(10, 20, 30, 40, 50);
+        var keys = Cells(3, 1, 2, 0, -9);
+        Value[] links = [Value.String("CHARA_LIST")];
+        Assert(QolPermutation.Apply(target, keys, links, 1, -1).Result == Value.I64(1) &&
+               target.SequenceEqual(Cells(20, 30, 10, 40, 50)) && keys.SequenceEqual(Cells(3, 1, 2, 0, -9)),
+               "automatic length, linked prefix and immutable sort keys");
+        Assert(QolPermutation.Apply(target, keys, links, 0, 4).Result == Value.I64(1) &&
+               target.SequenceEqual(Cells(20, 10, 30, 40, 50)), "descending fixed prefix");
+        var before = target.ToArray();
+        Assert(QolPermutation.Apply(target, keys, links, 0, 0).Result == Value.I64(0) &&
+               QolPermutation.Apply(target, keys, links, 1, -2).Code == "HOST_FAULT" &&
+               QolPermutation.Apply(target, keys, links, 1, long.MaxValue).Code == "HOST_FAULT" &&
+               QolPermutation.Apply(target, keys, [Value.String("OTHER")], 1, 3).Code == "CAPABILITY_DENIED" &&
+               QolPermutation.Apply(target, keys, [links[0], links[0]], 1, 3).Code == "CAPABILITY_DENIED" &&
+               QolPermutation.Apply(target, target, links, 1, 3).Code == "CAPABILITY_DENIED" &&
+               QolPermutation.Apply(target, Cells(2, 3, 4, 5, 6, 1), links, 1, 6).Result == Value.I64(0) &&
+               target.SequenceEqual(before), "failed permutation mutated caller");
+    }
+
     private static void Verification()
     {
         foreach (var bank in new[] { "BASE", "ABL", "MARK", "TALENT", "CFLAG" })
@@ -617,6 +647,7 @@ internal static class Program
             Assert(args.Length == 0, "Unknown arguments");
             Operators();
             PatternOrigins();
+            QolSort();
             DepthLimit();
             Verification();
             WaitAndFrames();

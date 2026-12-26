@@ -1761,6 +1761,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             if (parts[3] == "get") return read && sig.Result == kind && sig.Parameters is [1, 1, 1];
             if (parts[3] is "qolexists" or "qolvalue")
                 return !wide && b.Limit == 1000 && read && kind == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 1];
+            if (parts[3] == "qolsort")
+                return !wide && b is { Mode: 2, Permission: 2, Limit: 1000 } && kind == 1 &&
+                    sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
             if (parts[3] == "offset") return b.Limit is 1000 or 2048 && kind == 1 && read &&
                 sig.Result == 1 && sig.Parameters is [1, 1, 1, 1, 1];
             if (parts[3] == "range")

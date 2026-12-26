@@ -1096,6 +1096,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         needs_bank = set()
         if declarations:
             for op in unit.ops:
+                if op.kind == 'qol-sort':
+                    needs_bank.update(('SORT_VALUES', 'LINKED_ARRAYS'))
                 for v in _private_terms(op.value):
                     # Even a one-cell dynamic destination requires a mode 2 bank.
                     if isinstance(v, Builtin) and v.name == 'closed.dt_select' and len(v.args) == 4:
@@ -1753,10 +1755,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
             if v.name in ('closed.qolexists', 'closed.qolvalue'):
-                from .w3_f0d1 import QOL_READS
+                from .w3_f0d1 import QOL_LINES
                 action = v.name.split('.')[1]
                 if (unit.author or unit.method or (unit.source_name, unit.header.line) != ('QOL_SORT_LIST', 272)
-                        or op.at.line != QOL_READS[action] or 'VAR_STR' not in hosted or 'VAR_STR' in ref_positions
+                        or op.at.line != QOL_LINES[action] or 'VAR_STR' not in hosted or 'VAR_STR' in ref_positions
                         or 'CHARA_LIST' not in ref_positions or hosted['CHARA_LIST'][0] != 'frame.d.i'
                         or len(hosted['CHARA_LIST'][2]) != 1 or not hosted['VAR_STR'][0].endswith('.s')
                         or hosted['VAR_STR'][2] != (1,) or not isinstance(head, SharedTextSlot)
@@ -2294,6 +2296,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     raise ValueError('SPEC_CONFLICT: frame copy shape')
             for cell, rhs in zip(dest, source):
                 put(cell, rhs)
+            continue
+        if op.kind == 'qol-sort':
+            from .w3_f0d1 import sort_operands
+            put(Slot('RESULT', (0,)), sort_operands(unit, op, hosted, ref_positions, rewrite))
             continue
         if op.kind == 'html-tag-split' and hosted and type(v) is tuple and len(v) == 3:
             source, bank, counter = v
@@ -3952,9 +3958,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             # Projected calls no longer carry routes. Keep the source sites
             # indexed once, including envelopes closed during REF relocation.
             owner_src, original, _ = inventory.units[t.block-1]
-            if original.source_name == 'QOL_SORT_LIST' and any(
+            if original.source_name == 'QOL_SORT_LIST' and any(o.kind == 'qol-sort' or any(
                     type(v) is Builtin and v.name in ('closed.qolexists', 'closed.qolvalue')
-                    for o in original.ops for v in _private_terms(o.value)):
+                    for v in _private_terms(o.value)) for o in original.ops):
                 from .w3_f0d1 import QOL, QOL_SHA
                 if (t.block not in system_requests or original.header.line != 272 or original.method
                         or (owner_src.path, owner_src.digest) != (QOL, QOL_SHA)):
