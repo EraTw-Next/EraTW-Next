@@ -13,16 +13,26 @@ from tools.n01 import launch
 from tools.run_player import ROOT, host_command
 
 
-def test_same_candidate(tmp_path):
-    """Exercise both real selectors and the native decoder/VM, not a Godot or UI claim."""
-    from xml.sax.saxutils import quoteattr
+_NATIVE_SITES = ('current-redraw', 'get-millisecond', 'stop-sound')
+
+
+def test_native_permit_source_bytes():
+    """Original byte offsets and digests are a separate input-dependent check."""
+    from tools.n01.binary_pack import native_policy
+
+    original = Path(os.environ.get('PA_SOURCE', ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'))
+    _, sites = native_policy(_NATIVE_SITES)
+    assert len(sites) == len(_NATIVE_SITES)
+    for site in sites:
+        data = (original / site.path).read_bytes()
+        (span, name, payload), = site.items
+        assert sha256(data).hexdigest() == site.digest and payload == (0, None)
+        assert data[span.start:span.stop] == name.replace('-', '').upper().encode('ascii')
+        assert data[:span.start].count(b'\n') + 1 == span.line
+
+
+def _winter_fixture(tmp_path):
     from tools.n01.batch import Profile, Session as Compiler
-    from tools.n01.pack import compile_pack
-    from tools.n01.binary_pack import encode_programs, grant_digest, native_policy, runtime_tables
-    from tools.n01.binary_verify import verify_package
-    from tools.n01.kojo_core import lower_unit
-    from tools.run_mounted_trial import register_candidate, mounted_session
-    from tools.run_player import player_session
 
     game, source, draft, bundle = (tmp_path / name for name in ('game', 'source', 'draft', 'bundle'))
     for folder in (game, source, draft):
@@ -32,15 +42,18 @@ def test_same_candidate(tmp_path):
     entry.write_bytes(b'@SYSTEM_TITLE\nPRINTBUTTON @"snow", 73\nINPUT\nRETURN 17\n@Frost\nRETURN 29\n')
     profile = Profile.native_rules()
     build = Compiler().build(source, profile)
-    (draft / 'winter.story').write_text(build.draft(entry.name), encoding='utf-8')
-    routes = ((('kojo', 42, 'east', 'scene', 'snow', ''), 'SYSTEM_TITLE'),
-              (('kojo', 42, 'west', 'scene', 'snow', ''), 'Frost'))
-    raw = compile_pack(draft, drafts=True, profile=profile, routes=routes)
-    assert raw[:8] == b'ETWKJ001' and raw == compile_pack(draft, drafts=True, profile=profile, routes=routes)
-    pack = tmp_path / 'native.etw'
-    pack.write_bytes(raw)
+    return game, draft, bundle, entry, profile, build
+
+
+def test_compat_site_dispatch(tmp_path):
+    """This import requires the frozen D1 routing table and its original numeric IDs."""
+    from tools.n01.binary_pack import encode_programs, grant_digest, native_policy, runtime_tables
+    from tools.n01.binary_verify import verify_package
+    from tools.n01.kojo_core import lower_unit
+
+    _, _, _, entry, _, build = _winter_fixture(tmp_path)
     # Separate positive authority probe; never replace the two selector inputs.
-    grants, sites = native_policy(('current-redraw', 'get-millisecond', 'stop-sound',
+    grants, sites = native_policy((*_NATIVE_SITES,
                                    'CFLAG', 'FLAG', 'MASTER', 'RESULT', 'TALENT', 'TARGET', 'TFLAG', 'kojo.com-result',
                                    'CALLNAME', 'CSTR', 'ABL', 'TSTR', 'GLOBAL', 'host.clear_memory', 'style.default'))
     assert [(b.name, b.mode, b.parameters, b.result, b.permission) for b in grants if b.access == 'effect'] == [
@@ -62,13 +75,7 @@ def test_same_candidate(tmp_path):
         ('write.CFLAG', 2, 2), ('write.STR', 4, 2)}
     with unittest.TestCase().assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
         native_policy(['write.CHARANUM'])
-    original = ROOT / 'eraTW4.981-261127-SHISHASOSEI-ref'
-    for site in sites:
-        data = (original / site.path).read_bytes()
-        (span, name, payload), = site.items
-        assert sha256(data).hexdigest() == site.digest and payload == (0, None)
-        assert data[span.start:span.stop] == name.replace('-', '').upper().encode('ascii')
-        assert data[:span.start].count(b'\n') + 1 == span.line
+    assert tuple(s.items[0][1] for s in sites) == _NATIVE_SITES
     title, = (u for group in build.files.values() for u in group if u.name.casefold() == 'system_title')
     program = lower_unit(title)
     provenance = {program.block: {op.at: [(entry.name, sha256(entry.read_bytes()).hexdigest(), op.at)]
@@ -77,7 +84,27 @@ def test_same_candidate(tmp_path):
     identity = verify_package(services, tables=runtime_tables(build), native=True)
     service_pack = tmp_path / 'services.etw'
     service_pack.write_bytes(services)
+    result = _run_choice(tmp_path, '--sites', service_pack, identity['hostAbiAndTablesSha256'],
+                         grant_digest(grants).hex())
+    assert result.stdout.splitlines().count('SITES ' + identity['packageSha256']) == 1, result.stdout
 
+
+def test_same_candidate(tmp_path):
+    """Exercise both real selectors and the native decoder/VM, without the D1-only service fixture."""
+    from tools.n01.pack import compile_pack
+    from tools.n01.binary_pack import encode_programs, native_policy, runtime_tables
+    from tools.n01.binary_verify import verify_package
+    from tools.run_mounted_trial import register_candidate, mounted_session
+    from tools.run_player import player_session
+
+    game, draft, bundle, entry, profile, build = _winter_fixture(tmp_path)
+    (draft / 'winter.story').write_text(build.draft(entry.name), encoding='utf-8')
+    routes = ((('kojo', 42, 'east', 'scene', 'snow', ''), 'SYSTEM_TITLE'),
+              (('kojo', 42, 'west', 'scene', 'snow', ''), 'Frost'))
+    raw = compile_pack(draft, drafts=True, profile=profile, routes=routes)
+    assert raw[:8] == b'ETWKJ001' and raw == compile_pack(draft, drafts=True, profile=profile, routes=routes)
+    pack = tmp_path / 'native.etw'
+    pack.write_bytes(raw)
     # Compile a closed ERB separately: the selector inputs above stay identical.
     # CLEARMEMORY writes RESULT; sample that register on both sides of the call.
     from tools.n01.compiler import lower_core
@@ -115,14 +142,9 @@ RETURN LOCAL
 TINPUTNF 20,2
 RETURN 1
 """
-    scheduler, _ = native_policy(('dispatch.try', 'RESULTS', 'host.wait_no_focus'))
-    bodies = lower_core(dispatch_source, author=False, aliases={}, bindings=scheduler,
-                        symbols=Symbols(native=True, game=True, engine_ordered=True, macro_names=set()))
-    digest = sha256(dispatch_source).hexdigest()
-    locations = {p.block: {at: [('dispatch.erb', digest, at)] for n in p.nodes for at in n.sources} for p in bodies}
-    blob = encode_programs(bodies, locations, grants=scheduler,
-                           routes=[(('system', 0xffffffff, '', 'dispatch', 'PUBLIC_PROC', ''), 'PUBLIC_PROC')])
-    dispatch_id = verify_package(blob, tables=(), native=True)
+    from tests.n01_linked import linked_public_package
+    blob, dispatch_id, scheduler = linked_public_package(tmp_path / 'dispatch', dispatch_source)
+    assert {'dispatch.try', 'RESULTS', 'host.wait_no_focus'} <= {b.name for b in scheduler}
     dispatch_pack = tmp_path / 'dispatch.etw'
     dispatch_pack.write_bytes(blob)
     stamp = register_candidate(bundle, game, pack)
@@ -136,28 +158,50 @@ RETURN 1
         paths = [Path(s.env['ERATW_N01_PACK']) for s in (dev, mounted)]
         assert paths == [pack, bundle / 'mount/n01/native.etw']
         assert all(not list(p.parent.glob('native*.json')) for p in paths)
-        core = ROOT / 'packages/kojo-core'
-        host = ROOT / 'integrations/gemuera/KojoHost'
-        files = [host / f'{name}.cs' for name in ('PackageReader', 'BlockLease', 'PackageIndex', 'PackageSession')]
-        files += [host / f'{name}.cs' for name in ('KojoSession', 'RouteDispatch', 'WaitClock', 'WaitCapture', 'RouteCounters', 'PatternCache')]
-        files.append(host.parent / 'N01Compat/CompatDispatch.cs')
-        files += [core / f'{name}.cs' for name in ('Contracts', 'Nodes', 'Verifier', 'Execution', 'Frames')]
-        links = ''.join(f'<Compile Include={quoteattr(str(path))}/>' for path in files)
-        project = tmp_path / 'Choice.csproj'
-        project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
-          <OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><UseAppHost>false</UseAppHost>
-          <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><NuGetAudit>false</NuGetAudit>
-          <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources></PropertyGroup>
-          <ItemGroup>{links}</ItemGroup></Project>''', encoding='utf-8')
-        (tmp_path / 'Program.cs').write_text(r'''
+        abi = launch._receipt(dev.env['ERATW_N01_IDENTITY'])['hostAbiAndTablesSha256']
+        result = _run_choice(tmp_path, abi, stamp['pack_sha256'], effect_pack, effect_identity['hostAbiAndTablesSha256'],
+                             dispatch_pack, dispatch_id['hostAbiAndTablesSha256'], *paths)
+        assert result.stdout.splitlines().count('EFFECTS ' + effect_identity['packageSha256']) == 1, result.stdout
+        assert result.stdout.splitlines().count('CHOICE ' + stamp['pack_sha256']) == 2, result.stdout
+        samples = [json.loads(line[4:]) for line in result.stdout.splitlines() if line.startswith('HOT ')]
+        assert len(samples) == len(paths), result.stdout
+        for row in samples:
+            assert row['status'] == 'PASS' and row['complete'] and not row['dropped'], json.dumps(row)
+            assert row['constant_hits'] == row['constant_requests'] == 2 and row['constant_regex_constructions'] == 0
+            assert row['route_hits'] == row['route_preparations'] == row['route_reused'] == len(routes)
+            assert row['route_bytes'] == 0
+            assert row['dynamic_changes'] > 0 and row['route_misses'] > 0 and row['steady_misses'] == 0
+            assert row['probePoints'] and row['unexpectedStacks'] == [] and row['unclassifiedRouteStacks'] == []
+            for name in ('temp_dictionary', 'temp_array', 'concat_key'):
+                assert row[f'route_{name}_allocations'] == row[f'route_{name}_bytes'] == 0
+
+
+def _run_choice(tmp_path, *args):
+    from xml.sax.saxutils import quoteattr
+
+    core = ROOT / 'packages/kojo-core'
+    host = ROOT / 'integrations/gemuera/KojoHost'
+    files = [host / f'{name}.cs' for name in ('PackageReader', 'BlockLease', 'PackageIndex', 'PackageSession')]
+    files += [host / f'{name}.cs' for name in ('KojoSession', 'RouteDispatch', 'WaitClock', 'WaitCapture', 'RouteCounters', 'PatternCache')]
+    files.append(host.parent / 'N01Compat/CompatDispatch.cs')
+    files += [core / f'{name}.cs' for name in ('Contracts', 'Nodes', 'Verifier', 'Execution', 'Frames')]
+    links = ''.join(f'<Compile Include={quoteattr(str(path))}/>' for path in files)
+    project = tmp_path / 'Choice.csproj'
+    project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+      <OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><UseAppHost>false</UseAppHost>
+      <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><NuGetAudit>false</NuGetAudit>
+      <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources></PropertyGroup>
+      <ItemGroup>{links}</ItemGroup></Project>''', encoding='utf-8')
+    (tmp_path / 'Program.cs').write_text(r'''
 using EraTW.Next.GEmuera;
 using EraTW.Next.KojoCore;
 // Observe the real dispatch boundary, not a simulated console or save slot.
-using (var reader = PackageReader.Import(args[2], args[3], CompatDispatch.Authorize,
+if (args[0] == "--sites")
+using (var reader = PackageReader.Import(args[1], args[2], CompatDispatch.Authorize,
     approveItem: CompatDispatch.Policy(CompatDispatch.NativeSites())))
 using (var package = reader.OpenSession())
 {
-    if (Convert.ToHexString(CompatDispatch.GrantDigest(package)).ToLowerInvariant() != args[4])
+    if (Convert.ToHexString(CompatDispatch.GrantDigest(package)).ToLowerInvariant() != args[3])
         throw new Exception("host grant mismatch");
     var calls = new List<ushort>();
     KojoSession? owner = null;
@@ -179,8 +223,9 @@ using (var package = reader.OpenSession())
     }
     if (!calls.SequenceEqual(new ushort[] { 36, 89, 179 })) throw new Exception("wrong dispatch");
     Console.WriteLine("SITES " + reader.Identity.PackageSha256);
+    return;
 }
-using (var reader = PackageReader.Import(args[5], args[6], CompatDispatch.Authorize))
+using (var reader = PackageReader.Import(args[2], args[3], CompatDispatch.Authorize))
 using (var package = reader.OpenSession())
 {
     var graph = package.Enter(package.Title, out var entry);
@@ -196,7 +241,7 @@ using (var package = reader.OpenSession())
         throw new Exception($"bad order or writeback: {step} {string.Join(",", probe.Trace)}");
     Console.WriteLine("EFFECTS " + reader.Identity.PackageSha256);
 }
-using (var reader = PackageReader.Import(args[7], args[8], CompatDispatch.Authorize))
+using (var reader = PackageReader.Import(args[4], args[5], CompatDispatch.Authorize))
 using (var package = reader.OpenSession())
 {
     if (CompatDispatch.DispatchAllowed("DELETE_SAVE") || CompatDispatch.DispatchAllowed("PUBLIC_PROC()"))
@@ -220,7 +265,7 @@ using (var package = reader.OpenSession())
         package.ReleaseGraph();
     }
 }
-foreach (var path in args.Skip(9))
+foreach (var path in args.Skip(6))
 {
     using var reader = PackageReader.Import(path, args[0]);
     if (reader.Identity.PackageSha256 != args[1]) throw new Exception("wrong version");
@@ -324,30 +369,14 @@ sealed class Ports : ICorePorts, IAtomicHost
     public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong id) => throw new Exception();
 }
 ''', encoding='utf-8')
-        sdk = ROOT / '.local/win-wave1/sdk9/dotnet.exe'
-        abi = launch._receipt(dev.env['ERATW_N01_IDENTITY'])['hostAbiAndTablesSha256']
-        result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
-                                 abi, stamp['pack_sha256'], str(service_pack), identity['hostAbiAndTablesSha256'],
-                                 grant_digest(grants).hex(), str(effect_pack), effect_identity['hostAbiAndTablesSha256'],
-                                 str(dispatch_pack), dispatch_id['hostAbiAndTablesSha256'], *map(str, paths)], cwd=tmp_path,
-                                env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
-                                     'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
-        assert result.returncode == 0, result.stdout
-        assert result.stdout.splitlines().count('SITES ' + identity['packageSha256']) == 1, result.stdout
-        assert result.stdout.splitlines().count('EFFECTS ' + effect_identity['packageSha256']) == 1, result.stdout
-        assert result.stdout.splitlines().count('CHOICE ' + stamp['pack_sha256']) == 2, result.stdout
-        samples = [json.loads(line[4:]) for line in result.stdout.splitlines() if line.startswith('HOT ')]
-        assert len(samples) == len(paths), result.stdout
-        for row in samples:
-            assert row['status'] == 'PASS' and row['complete'] and not row['dropped'], json.dumps(row)
-            assert row['constant_hits'] == row['constant_requests'] == 2 and row['constant_regex_constructions'] == 0
-            assert row['route_hits'] == row['route_preparations'] == row['route_reused'] == len(routes)
-            assert row['route_bytes'] == 0
-            assert row['dynamic_changes'] > 0 and row['route_misses'] > 0 and row['steady_misses'] == 0
-            assert row['probePoints'] and row['unexpectedStacks'] == [] and row['unclassifiedRouteStacks'] == []
-            for name in ('temp_dictionary', 'temp_array', 'concat_key'):
-                assert row[f'route_{name}_allocations'] == row[f'route_{name}_bytes'] == 0
+    sdk = ROOT / '.local/win-wave1/sdk9/dotnet.exe'
+    result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
+                             *map(str, args)], cwd=tmp_path,
+                            env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
+                                 'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+    assert result.returncode == 0, result.stdout
+    return result
 
 
 class LaunchTests(unittest.TestCase):
