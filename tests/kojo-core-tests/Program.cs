@@ -190,12 +190,13 @@ internal static class Program
         var host = new TestHost { Service = (_, _, _) => new(0, default, "OK") };
         CompatDispatch.Continuation? parent = null;
         var grant = new Binding(2, 2, 1, 5, 1, 4);
-        var site = new LegacySite(new("system", uint.MaxValue, "", "service", "clock", ""),
-            grant.Id, 0, 1, "clock.erb", new string('a', 64), 2, 7, 21);
+        var site = CompatDispatch.NativeSites().Single(p => p.Operation == 89 && p.Site.Binding == grant.Id).Site;
+        var alias = site with { Route = site.Route with { EventKey = "clock" } };
         var item = new LegacyItem(89, new(3, 1), new(0), site);
-        var approve = CompatDispatch.Policy([new(site, 89)]);
+        var approve = CompatDispatch.Policy([new(site, 89), new(alias, 89)]);
         Assert(CompatDispatch.Authorize(grant, "get-millisecond", new(1, [], 0)) &&
             approve(grant, "get-millisecond", item) &&
+            !approve(grant, "get-millisecond", item with { Site = alias }) &&
             !approve(grant, "get-millisecond", item with { Site = site with { Line = 3 } }) &&
             !approve(grant, "get-millisecond", item with { Operation = 56 }) &&
             !approve(grant, "get-millisecond", item with { Payload = new(1, 9) }), "service widened");

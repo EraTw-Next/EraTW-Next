@@ -18,6 +18,7 @@
     <ProjectReference Include="../../packages/kojo-core/EraTW.Next.KojoCore.csproj" />
     <ReaderSources Include="../../integrations/gemuera/KojoHost/PackageReader.cs;../../integrations/gemuera/KojoHost/PackageIndex.cs;../../integrations/gemuera/KojoHost/BlockLease.cs;../../integrations/gemuera/KojoHost/PackageSession.cs" />
     <Compile Include="@(ReaderSources)" />
+    <Compile Include="../../integrations/gemuera/KojoHost/PatternCache.cs" />
     <Compile Include="../../integrations/gemuera/KojoHost/KojoSession.cs;../../integrations/gemuera/KojoHost/RouteDispatch.cs;../../integrations/gemuera/KojoHost/RouteCounters.cs;../../integrations/gemuera/KojoHost/WaitCapture.cs;../../integrations/gemuera/KojoHost/WaitClock.cs;../../integrations/gemuera/N01Compat/CompatDispatch.cs" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
