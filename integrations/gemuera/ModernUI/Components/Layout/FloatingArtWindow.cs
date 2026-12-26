@@ -71,8 +71,16 @@ internal sealed partial class FloatingArtWindow : Control
         _scroll.OffsetTop = 42;
         _scroll.OffsetRight = _scroll.OffsetBottom = -9;
         _scroll.FocusMode = _scroll.GetHScrollBar().FocusMode = _scroll.GetVScrollBar().FocusMode = FocusModeEnum.None;
-        Content.AddThemeFontOverride("font", new SystemFont {
-            FontNames = ["Sarasa Mono SC", "Noto Sans Mono CJK SC", "Consolas", "MS Gothic", "monospace"] });
+        var mono = new SystemFont {
+            FontNames = ["Sarasa Mono SC", "Noto Sans Mono CJK SC", "Consolas", "MS Gothic", "monospace"] };
+        // Character art needs contiguous rows. CJK fallback fonts can have
+        // much taller metrics at the same point size. Fit a standard 17-row
+        // page in the 369 px body and keep long pages scrollable.
+        int pixels = 16;
+        while (pixels > 12 && Math.Ceiling(mono.GetHeight(pixels)) * 17 > 369) --pixels;
+        Content.AddThemeFontOverride("font", mono);
+        Content.AddThemeFontSizeOverride("font_size", pixels);
+        Content.AddThemeConstantOverride("line_spacing", 0);
         Content.AddThemeColorOverride("font_color", new Color("f5e6cc"));
         _scroll.AddChild(Content);
         VisibilityChanged += () => { if (!IsVisibleInTree()) CancelDrag(); };
