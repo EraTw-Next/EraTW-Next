@@ -27,14 +27,23 @@ public partial class FrontendProbe
                 screen.Apply(true, solid);
                 var late = new TextureRect { VisibilityLayer = 3 };
                 area.AddChild(late);
+                var card = new Button { VisibilityLayer = 7 };
+                area.AddChild(card);
+                screen.ProtectImage(card);
+                using var image = Image.CreateEmpty(2, 2, false, Image.Format.Rgba8);
+                using var icon = ImageTexture.CreateFromImage(image);
+                card.Icon = icon;
                 await Frame();
                 Require(screen.Solid == solid && old.VisibilityLayer == 0 && late.VisibilityLayer == 0 &&
+                    card.VisibilityLayer == 0 && card.Icon == icon &&
                     draft.HasFocus() && draft.Text == "草稿" && AudioServer.IsBusMute(master), "privacy exposed imagery or audio");
                 if (i == 9) mute.SetManual(true);
                 mute.SetPrivacy(false);
                 screen.Apply(false, false);
                 Require(!screen.Solid && old.VisibilityLayer == 5 && late.VisibilityLayer == 3 &&
                     draft.HasFocus() && AudioServer.IsBusMute(master) == (i == 9), "privacy restore");
+                Require(card.VisibilityLayer == 7 && card.Icon == icon, "lost graphic option");
+                card.QueueFree();
                 late.QueueFree();
                 await Frame();
             }

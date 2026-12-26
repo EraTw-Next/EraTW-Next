@@ -55,11 +55,19 @@ internal sealed partial class PrivacyShield : CanvasLayer
         for (int i = 0; i < root.GetChildCount(); i++) Visit(root.GetChild(i));
     }
 
+    // Some controls draw their own sprites through Button.Icon, including
+    // icons loaded after the control entered the tree. Tag the owner once.
+    public void ProtectImage(CanvasItem owner)
+    {
+        owner.SetMeta("_next_private_image", true);
+        if (_active) Mask(owner);
+    }
+
     private void Mask(Node node)
     {
         if (node is not CanvasItem item || !_area.IsAncestorOf(item)) return;
         if (item is not (TextureRect or Sprite2D or AnimatedSprite2D or VideoStreamPlayer or SubViewportContainer)
-            && !_extra(item)) return;
+            && !_extra(item) && !item.HasMeta("_next_private_image")) return;
         if (_masked.TryAdd(item, item.VisibilityLayer)) item.VisibilityLayer = 0;
     }
 

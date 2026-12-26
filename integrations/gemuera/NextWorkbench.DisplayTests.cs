@@ -55,7 +55,7 @@ public partial class NextWorkbench
         }
     }
 
-    private void ClickReadingFooter(Button target)
+    private void ClickReadingFooter(Button target, bool? edge = null)
     {
         Vector2 point = target.GetGlobalRect().GetCenter();
         Viewport port = _readingDialog;
@@ -66,6 +66,7 @@ public partial class NextWorkbench
         }
         foreach (bool press in new[] { true, false })
         {
+            if (edge.HasValue && edge != press) continue;
             using var click = new InputEventMouseButton { Position = point, GlobalPosition = point,
                 ButtonIndex = MouseButton.Left, Pressed = press, ButtonMask = press ? MouseButtonMask.Left : 0 };
             port.PushInput(click, true);
@@ -88,6 +89,37 @@ public partial class NextWorkbench
         await WaitForLayout(2);
         AssertNative(!EditingPalette && !_readingDialog.Visible && NextBridge.Latest is { } current &&
             current.SameInput(wait) && current.Receipt == wait.Receipt, $"Child key release changed input at {code}");
+    }
+
+    private async Task TestInterruptedFooterAsync(NativeFrame wait)
+    {
+        var preferences = _preferences.Current;
+        var privacyKey = (Key)((long)Key.F1 + preferences.PrivacyKey - 1);
+        _preferences.Update(preferences with { PrivacyCurtain = true });
+        foreach (var button in new[] { _readingDialog.GetOkButton(), _readingDialog.GetCancelButton() })
+        foreach (bool keyboard in new[] { false, true })
+        {
+            void ChangeButton(bool press)
+            {
+                if (!keyboard) { ClickReadingFooter(button, press); return; }
+                if (press) button.GrabFocus();
+                using var space = new InputEventKey { Keycode = Key.Space, Pressed = press };
+                (_readingDialog.IsEmbedded() ? GetViewport() : _readingDialog).PushInput(space, true);
+            }
+            ChangeButton(true);
+            await WaitForLayout(1);
+            AssertNative(button.ButtonPressed, "Reading footer was not pressed");
+            TapShortcut(privacyKey);
+            await WaitForLayout(1);
+            AssertNative(_privacy && _shield.Solid, "Missing child curtain");
+            ChangeButton(false);
+            TapShortcut(privacyKey);
+            await WaitForLayout(2);
+            AssertNative(_readingDialog.Visible && !_privacy && !button.ButtonPressed &&
+                button.GetDrawMode() is not (BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed) &&
+                NextBridge.Latest?.SameInput(wait) == true, "Child retained a press across privacy");
+        }
+        _preferences.Update(preferences);
     }
 
     private async Task TestLayoutDialogAsync(NativeFrame wait)
@@ -147,6 +179,7 @@ public partial class NextWorkbench
                         }
                         if (CapturePath is { } dir) await CaptureDisplay(dir, "compact-type");
                     }
+                    if (cases < 10) await TestInterruptedFooterAsync(wait);
                     var target = (++cases & 1) == 0 ? _readingDialog.GetOkButton() : _readingDialog.GetCancelButton();
                     ClickReadingFooter(target);
                     await WaitForLayout(2);
@@ -169,7 +202,7 @@ public partial class NextWorkbench
         AssertNative(_hotkeys.Digits == "1" && _choiceButtons[0].HasFocus() &&
             NextBridge.Latest?.SameInput(wait) == true, "Lost first digit after key release in the reading dialog");
         TapShortcut(Key.Escape);
-        GD.Print($"ERATW_TYPE_DIALOG:PASS combinations={cases} resize=3 sameWait=true firstDigit=true");
+        GD.Print($"ERATW_TYPE_DIALOG:PASS combinations={cases} resize=3 interrupted=40 ok=20 cancel=20 mouse=20 space=20 sameWait=true firstDigit=true");
     }
 
     private async Task TestDisplayAsync(NativeFrame wait, bool floating)

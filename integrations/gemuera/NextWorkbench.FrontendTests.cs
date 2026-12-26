@@ -18,6 +18,7 @@ public partial class NextWorkbench
                 $"Title focus escaped at {step}: {focus?.Name}");
         }
         WithinMenu("bind");
+        if (frame.Choices.Length == 24) await TestScrolledTitleAsync(menu, frame);
         foreach (bool reverse in new[] { false, true })
         {
             for (int i = 0; i < 30; ++i)
@@ -277,6 +278,7 @@ public partial class NextWorkbench
             await TestDisplayAsync(reading, false);
             await TestBacklogAsync();
             await TestShortcutsAsync(reading);
+            await TestPrivateBoardAsync();
             AssertNative(await RestartAsync(), "Restart did not complete.");
             var back = await WaitFor(f => f.SessionId != title.SessionId && f.RequestId >= 0 &&
                 Transcript(f).Contains("FRONTEND_TITLE"));

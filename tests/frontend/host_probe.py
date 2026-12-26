@@ -72,6 +72,11 @@ PRINTL FRONTEND_DENSE
 INPUT
 PRINTFORML FRONTEND_CHOSEN_{RESULT}
 WAIT
+CLEARLINE LINECOUNT
+PRINTFORML FRONTEND_BOARD_{CBGSETSPRITE("TEST_ANIM_0", 15, 100, 1, 330, 160)}
+INPUTMOUSEKEY 60000
+PRINTL FRONTEND_BOARD_END
+WAIT
 RETURN
 """.replace("{dense}", "\n".join(f'PRINTBUTTON "行動 {i:02d}　手帳を開く", {i}\nPRINTL' for i in range(1, 31)))
 
@@ -81,7 +86,6 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
         root = Path(temp).resolve()
         game = root / "neutral"
         shutil.copytree(host / "Next" / "fixture", game)
-        (game / "ERB" / "MAIN.ERB").write_text(SCRIPT, encoding="utf-8-sig")
         (game / "sound").mkdir(exist_ok=True)
         pcm = b"".join(struct.pack("<h", int(6400 * math.sin(math.tau * 440 * i / 44100))) for i in range(4410))
         (game / "sound" / "tone.tres").write_text(
@@ -107,10 +111,14 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
             driver = ["--rendering-method", "gl_compatibility", "--log-file", str(captures / "godot.log")]
             entries = [(entries[0][0], ["--next-capture-dir=" + str(captures)])]
         for scene, options in entries:
+            extras = "".join(f'PRINTBUTTON "Chapter {j + 1}", {712 + j}\nPRINTL\n' for j in range(22))
+            script = SCRIPT if "--next-check-profile" in options else SCRIPT.replace(
+                "INPUT\nIF RESULT", extras + "INPUT\nIF RESULT", 1)
+            (game / "ERB" / "MAIN.ERB").write_text(script, encoding="utf-8-sig")
             cmd = [env["GODOT_BIN"], *driver, "--audio-driver", "Dummy", "--path", str(host), *scene,
                    "--", "--next-frontend-test", "--next-window-size=1280x720", "--game-root=" + str(game), *options]
             result = subprocess.run(cmd, cwd=host, env=env, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=180 if captures else 120)
+                                    encoding="utf-8", errors="replace", timeout=300 if captures else 180)
             print("Entry", scene or options or "default")
             print(result.stdout)
             print(result.stderr)

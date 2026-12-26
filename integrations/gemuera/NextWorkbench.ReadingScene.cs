@@ -295,10 +295,11 @@ public partial class NextWorkbench
             FollowFocus = true
         };
         column.AddChild(_choiceScroll);
-        _choiceScroll.Resized += UpdateChoiceReadHint;
+        _choiceScroll.Resized += OnChoiceListResized;
         _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _choices.AddThemeConstantOverride("separation", 4);
         _choiceScroll.AddChild(_choices);
+        _choices.Resized += OnChoiceListResized;
         for (int i = 0; i < _choiceButtons.Length; i++)
         {
             int slot = i;
@@ -311,9 +312,10 @@ public partial class NextWorkbench
             button.AddChild(caption);
             caption.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             caption.OffsetLeft = 14; caption.OffsetRight = -14;
-            button.Resized += () => { MeasureChoice(slot); UpdateChoiceReadHint(); };
+            caption.MinimumSizeChanged += () => MeasureChoice(slot);
+            button.Resized += UpdateChoiceReadHint;
             button.FocusEntered += UpdateChoiceReadHint;
-            button.FocusEntered += ScheduleChoiceReveal;
+            button.FocusEntered += () => ScheduleChoiceReveal();
             button.FocusExited += () =>
             {
                 _pressedChoices[slot] = null;
@@ -562,6 +564,14 @@ public partial class NextWorkbench
         button.HasFocus() && button.IsVisibleInTree() && !button.Disabled &&
         _choiceScroll.Size.Y > 1 && button.Size.Y > _choiceScroll.Size.Y + 1;
 
+    private void OnChoiceListResized()
+    {
+        UpdateChoiceReadHint();
+        // Earlier rows can move this one even if its own size is unchanged.
+        if (GetViewport().GuiGetFocusOwner() is Button current && Array.IndexOf(_choiceButtons, current) >= 0)
+            ScheduleChoiceReveal(preservePage: true);
+    }
+
     private void UpdateChoiceReadHint()
     {
         if (_choiceScroll is null || _actionHeading is null || !IsInsideTree()) return;
@@ -599,28 +609,17 @@ public partial class NextWorkbench
     {
         var button = _choiceButtons[slot];
         var label = _choiceLabels[slot];
-        var font = label.GetThemeFont("font");
-        if (font is null) return;
-        float height = font.GetMultilineStringSize(label.Text, HorizontalAlignment.Left,
-            Math.Max(1, button.Size.X - 28), _readingType, -1,
-            TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound |
-            TextServer.LineBreakFlag.Adaptive).Y;
-        // The shaped label can require more room than a stand-alone font
-        // measurement, for example when punctuation and fallback glyphs mix.
-        float shapedHeight = label.GetCombinedMinimumSize().Y;
-        var minimum = new Vector2(0, Math.Max(40, Mathf.Ceil(Math.Max(height + 14, shapedHeight))));
+        // The caption owns wrapping, fallback glyphs and line spacing. Its
+        // minimum changes after layout supplies the actual width, including
+        // when the button itself did not resize (e.g. a smaller type size).
+        float height = label.Size.X > 1 ? label.GetCombinedMinimumSize().Y : 0;
+        var minimum = new Vector2(0, Math.Max(40, Mathf.Ceil(height) + 14));
         if (button.CustomMinimumSize != minimum) button.CustomMinimumSize = minimum;
     }
 
     // Godot can retain focus after a wheel scroll. Check both ends of every
     // press (keyboard, gamepad or pointer), including a scroll before release.
-    private bool ChoiceInView(Button button)
-    {
-        if (!button.IsVisibleInTree()) return false;
-        if (_choiceScroll.GetGlobalRect().Intersects(button.GetGlobalRect())) return true;
-        _choiceScroll.EnsureControlVisible(button);
-        return false;
-    }
+    private bool ChoiceInView(Button button) => ChoiceVisibility.EnsureReadable(_choiceScroll, button);
 
     private void ActivateChoice(int slot)
     {

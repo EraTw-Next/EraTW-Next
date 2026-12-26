@@ -65,13 +65,17 @@ internal sealed partial class TitleNavigation : Control
             button.AddThemeStyleboxOverride("focus", Ink("00000000", "f9ca85"));
             int index = _buttons.Count;
             button.FocusEntered += () => _selected = index;
-            button.ButtonDown += () => _held = _suspended ? null : button;
+            button.FocusExited += () => { if (_held == button) _held = null; };
+            button.ButtonDown += () => _held = !_suspended && ChoiceVisibility.EnsureReadable(_port, button)
+                ? button : null;
             button.Pressed += () =>
             {
                 if (_held != button || !IsVisibleInTree() || _revision != revision) return;
                 _held = null;
-                Chosen?.Invoke(revision, option.Value);
+                if (!_suspended && ChoiceVisibility.EnsureReadable(_port, button))
+                    Chosen?.Invoke(revision, option.Value);
             };
+            button.ButtonUp += () => _held = null;
             _buttons.Add(button);
             _list.AddChild(button);
         }

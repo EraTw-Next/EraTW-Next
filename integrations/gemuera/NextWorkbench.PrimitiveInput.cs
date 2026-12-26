@@ -212,7 +212,8 @@ public partial class NextWorkbench
         }
         SyncBoard(board);
         if (PrimitiveBlocked()) CancelPrimitive();
-        string hint = _primitiveIntent.HasValue ? "等待回应…" :
+        string hint = ImageInputHidden ? $"图像已隐藏 · 按 F{_preferences.Current.PrivacyKey} 恢复操作" :
+            _primitiveIntent.HasValue ? "等待回应…" :
             !NextBridge.CanSubmitPlayer(frame) ? "等待游戏交还操作" :
             !_boardReady ? "图像尚未就绪 · 可使用游戏按键" :
             _keyDown.HasValue || _mouseDown.HasValue ? "松开提交" :

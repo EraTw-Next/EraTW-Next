@@ -81,7 +81,11 @@ internal sealed partial class HotkeyLayer : Node
             _cover.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         }
 
-        private void Cover(bool active) => _cover.Visible = active;
+        private void Cover(bool active)
+        {
+            if (active) CancelPress(GetViewport().GuiGetFocusOwner());
+            _cover.Visible = active;
+        }
         public override void _ExitTree() => Origin.CoverChanged -= Cover;
 
         public override void _Input(InputEvent input)
@@ -115,7 +119,12 @@ internal sealed partial class HotkeyLayer : Node
     internal void CancelHeldButton()
     {
         _accept = null;
-        if (GetViewport().GuiGetFocusOwner() is not BaseButton { Disabled: false } button) return;
+        CancelPress(GetViewport().GuiGetFocusOwner());
+    }
+
+    private static void CancelPress(Control? owner)
+    {
+        if (owner is not BaseButton { Disabled: false } button) return;
         // A held toggle displays the inverse of its stored value. Disabling
         // it clears the attempted press without altering that stored value.
         bool down = button.GetDrawMode() is BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed;

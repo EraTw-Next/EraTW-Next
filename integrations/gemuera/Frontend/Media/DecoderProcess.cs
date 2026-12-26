@@ -131,7 +131,9 @@ internal sealed class DecoderProcess : IDisposable
                 throw new Win32Exception();
 
             using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
-            output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            // A 4K RGBA frame is ~32 MiB. Tiny default pipe buffers stall both
+            // FFmpeg outputs on Windows even with an idle decoder and GPU.
+            output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable, 256 * 1024);
             error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
             // Close all local copies of the client ends immediately after CreateProcess, even on failure.
             using var stdin = input.ClientSafePipeHandle;

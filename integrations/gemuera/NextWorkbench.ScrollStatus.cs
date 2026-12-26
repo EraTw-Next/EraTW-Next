@@ -961,6 +961,7 @@ public partial class NextWorkbench
                     key.MouseExited += () => { if (_pressedAnswer == key && vk != 0) CancelAnswerPress(); };
                     if (surface.Targets[i].Sprite is not null)
                     {
+                        _owner._shield.ProtectImage(key);
                         if (icon is null) key.Disabled = true;
                         else key.Icon = icon;
                         key.ExpandIcon = true;

@@ -10,7 +10,7 @@ using System.Text.Json;
 namespace EraTW.Next.GEmuera;
 
 internal sealed record MediaInfo(int Width, int Height, double FramesPerSecond, bool HasAudio, string Format,
-    double AudioTailSeconds = 0)
+    double AudioTailSeconds = 0, int LoopSamples = 0)
 {
     internal const int SampleRate = 48000;
     internal const int SamplesPerBlock = 512;
@@ -55,9 +55,13 @@ internal static class FfmpegTools
     internal static string[] ProbeArguments(string file) =>
     [
         "-v", "quiet", "-protocol_whitelist", "file,pipe", "-show_entries",
-        "format=format_name:stream=codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate," +
-        "start_time,duration:stream_tags=DURATION" +
-        ":stream_disposition=attached_pic:stream_side_data=rotation", "-of", "json", "-i", file
+        "format=format_name:stream=codec_type,codec_name,width,height,sample_aspect_ratio,avg_frame_rate," +
+        "r_frame_rate,start_time,duration,nb_frames,nb_read_packets:stream_tags=DURATION" +
+        ":stream_disposition=attached_pic:stream_side_data=rotation", "-of", "json",
+        // WebM usually lacks nb_frames. Never walk an unbounded movie at startup.
+        .. (file.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) && new FileInfo(file).Length <= 8 * 1024 * 1024
+            ? new[] { "-count_packets" } : Array.Empty<string>()),
+        "-i", file
     ];
 
     internal static MediaInfo Probe(DecoderProcess probe)
@@ -93,7 +97,9 @@ internal static class FfmpegTools
         if (fps <= 0) fps = Rate("r_frame_rate");
         // The fps filter resamples by PTS. A finer grid preserves variable animation delays.
         if (format is "gif" or "apng" or "webp_anim") fps = 60;
-        return new MediaInfo(w, h, Math.Clamp(fps > 0 ? fps : 30, 1, 60), audio, format, tail);
+        int loop = audio && fps is >= 1 and <= 60 && fps == Rate("r_frame_rate")
+            ? LoopSamples(video, sound, fps) : 0;
+        return new MediaInfo(w, h, Math.Clamp(fps > 0 ? fps : 30, 1, 60), audio, format, tail, loop);
 
         double Rate(string field)
         {
@@ -102,6 +108,30 @@ internal static class FfmpegTools
             return int.TryParse(n, out int top) && int.TryParse(d, out int bottom) && bottom > 0
                 ? (double)top / bottom : 0;
         }
+    }
+
+    // Only repeat a complete, aligned short soundtrack with an integral
+    // number of samples. Other tracks keep their original PTS and gaps.
+    private static int LoopSamples(JsonElement video, JsonElement sound, double fps)
+    {
+        static bool StartsAtZero(JsonElement stream) =>
+            stream.TryGetProperty("start_time", out var start) &&
+            double.TryParse(start.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double t) && t == 0;
+
+        static int PacketCount(JsonElement stream) =>
+            (stream.TryGetProperty("nb_frames", out var n) || stream.TryGetProperty("nb_read_packets", out n)) &&
+            int.TryParse(n.GetString(), out int count) ? count : 0;
+
+        int frames = PacketCount(video);
+        if (!StartsAtZero(video) || !StartsAtZero(sound) || PacketCount(sound) <= 0 ||
+            StreamEnd(video) is not double end || end is <= 0 or > 4 ||
+            StreamEnd(sound) is not double audioEnd || !sound.TryGetProperty("codec_name", out var codec) ||
+            codec.GetString() is not ("aac" or "opus") ||
+            audioEnd < end - .001 || audioEnd > end + (codec.GetString() == "opus" ? .01 : .001) ||
+            frames < 2 || Math.Abs(frames / fps - end) > .001)
+            return 0;
+        double samples = frames / fps * MediaInfo.SampleRate;
+        return Math.Abs(Math.Round(samples) - samples) < .001 ? (int)Math.Round(samples) : 0;
     }
 
     private static double? StreamEnd(JsonElement stream)
@@ -173,7 +203,7 @@ internal static class FfmpegTools
 
     internal static string[] DecodeArguments(string file, MediaInfo info)
     {
-        // Both outputs share a demux timeline, including codec padding and stream offsets.
+        // One process, two pipes. Normal playback follows the original timestamps.
         // fd 2 is binary PCM, so never mix diagnostic text into that pipe.
         bool webp = info.Format == "webp_anim";
         var args = new List<string> { "-nostdin", "-hide_banner", "-v", "quiet", "-nostats",
@@ -185,18 +215,50 @@ internal static class FfmpegTools
         }
         string rate = info.FramesPerSecond.ToString("0.########", CultureInfo.InvariantCulture);
         // Keep the pipe geometry fixed even if a stream changes dimensions.
-        args.AddRange(["-i", file, "-map", "0:V:0", "-an", "-vf"]);
+        args.AddRange(["-i", file]);
+        bool shortLoop = info.HasAudio && info.LoopSamples > 0;
+        // Seeking AAC/Opus repeatedly reintroduces codec padding. Decode one
+        // unlooped audio pass (at most four seconds of stereo f32), leaving the
+        // video input free to seek without backpressure from unused audio.
+        // Let a partially decoded short track flush its valid prefix and
+        // padding at EOF even if most of the AAC/Opus packets failed.
+        if (shortLoop) args.AddRange(["-max_error_rate", "1", "-protocol_whitelist", "file,pipe",
+            "-threads", "1", "-i", file]);
+        args.AddRange(["-map", "0:V:0", "-an", "-vf"]);
         string geometry = $"scale={info.Width}:{info.Height},setsar=1";
         // The fps filter needs a lookahead frame, which can arrive many
         // seconds later for a cover or short video with a long soundtrack.
         // Output-side CFR can emit the very last frame before filling the gap.
         if (info.HasAudioTail)
             args.AddRange([geometry, "-r", rate, "-fps_mode", "cfr"]);
-        else args.Add($"fps={rate}:start_time=0,{geometry}");
+        else
+        {
+            string reset = "";
+            if (shortLoop)
+            {
+                int count = (int)Math.Round(info.LoopSamples * info.FramesPerSecond / MediaInfo.SampleRate);
+                // Remove seek padding at the loop boundary only. Preserve frame
+                // spacing inside the loop before resampling onto the output grid.
+                reset = $"setpts='if(eq(mod(N,{count}),0),N/({rate}*TB),PREV_OUTPTS+PTS-PREV_INPTS)',";
+            }
+            args.Add($"{reset}fps={rate}:start_time=0,{geometry}");
+        }
         args.AddRange(["-pix_fmt", "rgba", "-threads", "1", "-f", "rawvideo", "pipe:1"]);
         if (info.HasAudio)
-            args.AddRange(["-map", "0:a:0", "-vn", "-af", "aresample=48000:async=1:first_pts=0",
-                "-ar", "48000", "-ac", "2", "-f", "f32le", "pipe:2"]);
+        {
+            string audio = shortLoop
+                ? $"aresample=48000:ochl=stereo:osf=flt:async=1:first_pts=0,atrim=end_sample={info.LoopSamples}," +
+                    // A damaged tail can decode fewer samples than the container declared.
+                    // Give aloop a complete period so it cannot starve the video pipe.
+                    // Fully synthetic silence has no input PTS. Stamp the
+                    // resampled PCM timeline, including its original gaps.
+                    $"apad=whole_len={info.LoopSamples},asetpts=N/SR/TB,aloop=loop=-1:size={info.LoopSamples}"
+                : "aresample=48000:async=1500:first_pts=0";
+            // Reserve bounded packet space for silence emitted in a burst when
+            // the next audio packet follows a long hole in the timestamps.
+            args.AddRange(["-map", shortLoop ? "1:a:0" : "0:a:0", "-vn", "-af", audio,
+                "-ar", "48000", "-ac", "2", "-thread_queue_size", "192", "-f", "f32le", "pipe:2"]);
+        }
         return args.ToArray();
     }
 }

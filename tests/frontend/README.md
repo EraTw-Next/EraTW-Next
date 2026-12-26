@@ -37,6 +37,11 @@ python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 - `ERATW_CHOICE_FOCUS:PASS` 覆盖 Tab、Shift+Tab、直接转移焦点与滚动后确认。两种尺寸下各 10 次，选项在屏幕外时先定位，按下和松开之间滚出视口也不得提交。W1 存取、移动和无地图回退测试先等待焦点行进入视口，再确认并核对原生回执。
 - `ERATW_KEY_RELEASE:PASS` 检查数字、方向键、Ctrl 在主窗按下、子窗释放，回到正文后首次操作均有效。`ERATW_DRAWER_PRESS:PASS` 以纯色幕中断 30 次滑块及 20 次开关操作，检查绘制、实际值和重读的偏好。
 
+- `ERATW_CHOICE_EDGES:PASS` 和 `ERATW_TITLE_CLIP:PASS` 校验仅露 1–6 像素的普通选项、滚出视野的标题项，以及按住后滚走的情形。首次确认只把该项移入可读区，再次确认才提交。超长选项可以翻页，`ERATW_CHOICE_WRAP:PASS` 使用标点、中日文和拉丁字母检查实际排版高度和末行，`ERATW_CHOICE_REFLOW:PASS` 复查字号变化后的焦点。
+- `ERATW_PRIVATE_BOARD:PASS` 在 CBG 原生图像输入板按住键后切换隐私，普通隐藏和纯色幕各 10 次。图形模式还比较图像内的亮度取样。`ERATW_TYPE_DIALOG:PASS` 用应用和取消两个按钮、鼠标和空格键交叉测试 40 次幕内松手。
+- `LoopSyncChecks` 用 0.2、1、4、8 秒的 MP4 和 WebM 连续比对 60 秒解码内容的闪光、音量标记和静音间隔。时钟由 PCM 消费端推进，测量不含声卡延迟。起点、时长和帧数对齐且不超过 4 秒的 AAC 或 Opus 可在同一进程内重用最多 192000 帧双声道浮点采样，其余流沿原始时间戳重采样。`AudioGapChecks` 另检查有意保留的 15 秒音轨间隙和恢复后的画面进度。
+- `AudioDamageChecks` 只破坏临时 MP4 里的 AAC 包，分别覆盖剩下有效开头和全部音频损坏的情形。有效开头每轮只出现一次，其余区间静音。`AudioClockChecks` 模拟 44.1 kHz 的 4096 帧混音块、48 kHz 媒体、三种输出延迟和暂停。播放时在已经消费的 PCM 范围内估计混音进度，避免把整块样本一次性计成已经播放。
+
 ## 阅读与回顾
 
 在可见正文或历史上用 Ctrl+滚轮缩放，排版对话框调整行距、边距和主题。正文向上滚动会暂停跟随，点击右下角的新消息提示或自行滚到底部即可恢复。打开历史后按 Ctrl+F 搜索，Enter 与 Shift+Enter 逐条移动，“复制此行”仅写入该条的可见文字。清空搜索框可回到原页。
@@ -65,7 +70,7 @@ python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 
 把自备片头放在 `user://media/bad_apple.mp4` 或宿主的 `res://assets/boot/bad_apple.mp4`，也可使用 WebM、GIF、WebP、APNG。独立启动器可能为每次启动分配临时 user://，这时推荐把 `ERATW_BOOT_MEDIA` 设为本地绝对文件名，或在偏好目录的 `next-frontend.json` 填 `BootVideo`。H 切换加载提示，Esc 跳过。默认背景由程序绘制，未附带视频。
 
-启动时在后台构建本地索引。扫描完成时只对当前正在显示的场景重新匹配，退出会取消扫描。`ERATW_INDEX:PASS` 包含人为延迟、24 帧更新、读档和取消后的迟到结果检查。
+启动时在后台构建本地索引。扫描完成时只对当前正在显示的场景重新匹配，退出会取消扫描。`ERATW_INDEX:PASS` 包含人为延迟、24 帧更新、读档和取消后的迟到结果检查。原绘卷的 `--next-media` 参数仍需完整绘卷目录结构，单独提供场景动图时请用 `ERATW_SCENE_MEDIA`。
 
 蛇版窗口素材目录为 `user://media/snake`，可用 `ERATW_SCENE_MEDIA` 指向本地外置目录。按实际呈现的精灵键提供同名文件，例如 `NEXT_STATIC.gif`。测试不写游戏包或存档。
 

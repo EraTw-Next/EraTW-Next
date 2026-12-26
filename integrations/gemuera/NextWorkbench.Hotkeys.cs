@@ -16,7 +16,7 @@ public partial class NextWorkbench
     {
         _shield = new PrivacyShield();
         AddChild(_shield);
-        _shield.Bind(this, item => item is NextPortraitStage);
+        _shield.Bind(this, item => item is NextPortraitStage or EmueraImage);
         _shortcuts = new HotkeyLayer();
         _shortcuts.Bind(_hotkeys, _preferences, ShortcutFocus, ShortcutIndex);
         _shortcuts.Privacy += TogglePrivacy;
@@ -52,7 +52,10 @@ public partial class NextWorkbench
         PlaceFloatingWindows();
     }
 
-    private bool ShortcutBlocked => _nativeMain == null || _closing || _transitioning || BootOwnsInput || DrawerOpen ||
+    private bool ImageInputHidden => _privacy && (_shown?.Primitive != null ||
+        _shown?.ButtonSurface?.Targets.Any(t => t.Sprite != null) == true);
+
+    private bool ShortcutBlocked => _nativeMain == null || _closing || _transitioning || PresentationOwnsInput ||
         ReadingHistory || EditingPalette || MediaPanelOpen || _readingDialog.Visible || _checkpointPanel.Visible ||
         _playerInfo.Dialog.Visible || _targetInfo.Dialog.Visible || NativeSurfaceActive || Exploring ||
         _presentationFailure != null;
@@ -104,6 +107,7 @@ public partial class NextWorkbench
         CancelShortcut();
         Array.Clear(_pressedChoices);
         _inlineActivation = null;
+        CancelPrimitive();
         _scroll?.CancelGesture();
         _drawer.InterruptDrag();
         _shortcuts.CancelHeldButton();
@@ -148,27 +152,30 @@ public partial class NextWorkbench
         UpdateChoiceReadHint();
     }
 
-    private void ScheduleChoiceReveal()
+    private void ScheduleChoiceReveal(bool preservePage = false)
     {
-        // FollowFocus already scrolls this frame. Recycled rows can still
-        // have the previous page's geometry until layout runs.
+        // FollowFocus can accumulate offsets on rapid focus changes before
+        // layout. Clamp now and recheck recycled rows after their reflow.
+        if (!preservePage) RevealFocusedChoice(preservePage: false);
         if (_choiceRevealPending) return;
         _choiceRevealPending = true;
-        GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(RevealFocusedChoice),
-            (uint)ConnectFlags.OneShot);
+        GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() =>
+        {
+            _choiceRevealPending = false;
+            RevealFocusedChoice(preservePage);
+        }), (uint)ConnectFlags.OneShot);
     }
 
-    private void RevealFocusedChoice()
+    private void RevealFocusedChoice(bool preservePage)
     {
-        _choiceRevealPending = false;
         if (!IsInsideTree() || GetViewport().GuiGetFocusOwner() is not Button button ||
             !button.IsVisibleInTree() || button.Disabled) return;
         int slot = Array.IndexOf(_choiceButtons, button);
         if (slot < 0 || !ReferenceEquals(_visibleChoices[slot]?.Frame, _shown)) return;
-        // Use page-local bounds. A rapid sequence of keys may have changed
-        // the scrollbar before Godot moved the container on screen.
-        var top = Mathf.RoundToInt(button.Position.Y);
-        var bottom = Mathf.CeilToInt(button.Position.Y + button.Size.Y - _choiceScroll.Size.Y);
-        _choiceScroll.ScrollVertical = Math.Clamp(_choiceScroll.ScrollVertical, Math.Min(top, bottom), top);
+        // A new preview starts at the first line. Reflow alone should not
+        // send a reader back to the start of a multi-page caption.
+        if (!preservePage && IsTallFocusedChoice(button))
+            _choiceScroll.ScrollVertical = Mathf.RoundToInt(button.Position.Y);
+        else ChoiceVisibility.Reveal(_choiceScroll, button);
     }
 }

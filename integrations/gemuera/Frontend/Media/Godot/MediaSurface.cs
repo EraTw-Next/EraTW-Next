@@ -15,7 +15,9 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     private AudioStreamPlayer? _player;
     private AudioStreamGenerator? _generator;
     private AudioStreamGeneratorPlayback? _playback;
-    private int _capacity, _latency;
+    private int _capacity;
+    private double _latency;
+    private PcmPlaybackClock _clock;
     private long _submitted;
     private Task _retiring = Task.CompletedTask;
     private float _gain = 1;
@@ -97,7 +99,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
             using var owner = Variant.From(_generator);
             _playback.SetMeta("_next_generator", owner);
             _capacity = _playback.GetFramesAvailable();
-            _latency = (int)Math.Round(AudioServer.GetOutputLatency() * MediaInfo.SampleRate);
+            _latency = AudioServer.GetOutputLatency();
         }
         var frames = MemoryMarshal.Cast<byte, Vector2>(pcm);
         if (!_playback.CanPushBuffer(frames.Length) || !_playback.PushBuffer(frames)) return false;
@@ -106,8 +108,15 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     }
 
     // The available count is free capacity, not queued PCM. Underruns add no playback time.
-    public long PlayedFrames => _playback is null ? 0 :
-        Math.Max(0, _submitted - (_capacity - _playback.GetFramesAvailable()) - _latency);
+    public long PlayedFrames
+    {
+        get
+        {
+            if (_playback is null) return 0;
+            long mixed = _submitted - (_capacity - _playback.GetFramesAvailable());
+            return _clock.Update(mixed, AudioServer.GetTimeSinceLastMix(), AudioServer.GetTimeToNextMix(), _latency);
+        }
+    }
 
     // Stop decoding immediately. A short fade may still use the last uploaded
     // texture and already buffered samples until Stop releases the Godot objects.
@@ -141,6 +150,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
         _generator?.Dispose();
         _generator = null;
         _submitted = 0;
+        _clock = default;
     }
 
     private async Task RetireAsync(AudioStreamGeneratorPlayback playback)

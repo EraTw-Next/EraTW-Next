@@ -8,7 +8,7 @@ public partial class NextWorkbench
     private readonly WindowScaling _scaling = new();
     private Button _openSettings = null!;
     private bool DrawerOpen => _drawer.Visible;
-    private bool PresentationOwnsInput => BootOwnsInput || DrawerOpen || _shortcuts.Covered;
+    private bool PresentationOwnsInput => BootOwnsInput || DrawerOpen || _shortcuts.Covered || ImageInputHidden;
 
     private void InstallDisplayControls()
     {

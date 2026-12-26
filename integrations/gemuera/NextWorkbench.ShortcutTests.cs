@@ -259,6 +259,8 @@ public partial class NextWorkbench
         await TestLayoutDialogAsync(dense);
         await TestInterruptedPressAsync(dense);
         await TestChoiceFocusChangesAsync(dense);
+        await TestChoiceEdgesAsync(dense);
+        await TestChoiceWrappingAsync(dense);
         GD.Print("ERATW_KEY_RELEASE:PASS digit=10 arrow=10 ctrl=10 sameWait=true");
         await TestFloatingAsync(dense);
         _actionHeading.GrabFocus();
