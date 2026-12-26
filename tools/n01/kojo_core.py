@@ -1130,11 +1130,15 @@ def _native_reachable(nodes, block, ops, labels, ref):
     if len(seen) == len(nodes):
         return nodes
 
-    # A named entry, handler or parked interaction must not disappear just
-    # because its external/resume semantics are not ordinary fallthrough.
-    _check(all(ref(i) in seen for i in labels.values()) and
-           not any(o.kind.startswith('try') or o.kind in ('catch', 'end-catch') or o.routes is not None
-                   for o in ops), 'unreachable core records')
+    # Keep each real entry. A live TRY elsewhere in the function doesn't make
+    # a disconnected NEXT reachable. Its hit/miss edges are already in the
+    # graph above. CATCH itself is a marker which normal fallthrough skips.
+    _check(all(ref(i) in seen for i in labels.values()), 'unreachable core records')
+    for i, op in enumerate(ops, 1):
+        if op.kind == 'catch':
+            _check(ref(i + 1) in seen, 'unreachable catch entry')
+        elif op.kind.startswith('try') or op.kind in _DISPATCH or op.routes is not None:
+            _check(ref(i) in seen, 'unreachable dispatch entry')
     order = sorted(seen)
     moved = {old: NodeRef(block, i) for i, old in enumerate(order, 1)}
     _check(all(NodeRef(block, i) in seen for i, n in enumerate(nodes, 1) if isinstance(n.value, Interact)),
@@ -1900,9 +1904,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
         nodes.append(CoreNode(6, source, None, terminal))
     if body.split:
         _split_calls(nodes, block, body.types, grants, body.mutable_args)
-    if unit.adapted_return or native_proc and result == I64:
-        # Only the native loader witnesses the original falloff. Keep every
-        # source operation through dependency binding, lowering and call splits.
+    if unit.adapted_return or native_proc and result == I64 or (unit.ordered_compounds and not unit.author):
+        # Ordered ERB may also have a written final RETURN after a terminal
+        # loop body. Keep every operation through binding, lowering and call
+        # splits, then relocate exactly the nodes entered by the native CFG.
         nodes = _native_reachable(nodes, block, ops, labels, ref)
     entry = Entry(3 if body.pure else 1, signature, tuple(body.types))
     first = nodes[0]
