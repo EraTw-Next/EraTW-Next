@@ -360,6 +360,35 @@ internal static class Program
         Console.WriteLine("KojoCore: closed dispatch, suspended continuations and NF restore passed");
     }
 
+    private static void LiveRandomRange()
+    {
+        var grant = new Binding(1, 1, 2, 7, 1, 4);
+        var signature = new Signature(2, [1, 1], 1);
+        Assert(CompatDispatch.Authorize(grant, "host.random_range", signature) &&
+               !CompatDispatch.Authorize(grant with { Mode = 1 }, "host.random_range", signature) &&
+               !CompatDispatch.Authorize(grant, "host.random_range", signature with { Parameters = [1] }),
+               "ranged draw requires an effect with two integer bounds");
+        var source = new Random(761);
+        var reference = new Random(761);
+        int draws = 0;
+        long Draw(long width) { ++draws; return source.NextInt64(width); }
+        foreach (var (low, high) in new[] { (7L, 7L), (4L, -1L), (long.MinValue, 0L), (long.MinValue, long.MaxValue) })
+            Assert(CompatDispatch.RandomRange([Value.I64(low), Value.I64(high)], Draw).Code == "HOST_FAULT" &&
+                   draws == 0, "invalid range consumed RNG");
+        var host = new TestHost { Service = (_, args, _) => CompatDispatch.RandomRange(args, Draw) };
+        CoreProgram ImageFor(bool selected) => Image(new()
+        {
+            [Root] = new Branch([new(B(selected), At(2))], At(4)) { Entry = new(1, 1, [1]) },
+            [At(2)] = new Effect(1, [N(-12), N(6)], 1, At(3)),
+            [At(3)] = new Return(1, new Local(1)),
+            [At(4)] = new Return(1, N(99))
+        }, [new(1, [], 1), signature], [grant]);
+        Assert(new Execution(ImageFor(false), host, host).Advance(1, Root).Result == Value.I64(99) &&
+               draws == 0 && host.Invocations == 0, "skipped arm consumed RNG");
+        Assert(new Execution(ImageFor(true), host, host).Advance(2, Root).Result == Value.I64(reference.NextInt64(18) - 12) &&
+               draws == 1 && host.Invocations == 1 && source.NextInt64() == reference.NextInt64(), "RNG order changed");
+    }
+
     private static void TimedInputModes()
     {
         var names = new[] { "", "host.wait_options", "host.wait_expiry_only", "host.wait_one_text",
@@ -445,6 +474,7 @@ internal static class Program
             WaitAndFrames();
             DispatchAndFocus();
             TimedInputModes();
+            LiveRandomRange();
             Console.WriteLine("KojoCoreTests: operators, depth, verification, waits and cold frames passed");
             return 0;
         }

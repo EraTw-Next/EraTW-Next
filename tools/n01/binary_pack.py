@@ -416,7 +416,8 @@ _EFFECTS = {**AUDIO_EFFECTS,
             'host.clear_memory': ((), 0, 4), 'style.default': ((), 0, 6),
             'host.firsttime': ((2, 1, 1), 1, 4), 'host.once': ((2, 1, 1), 1, 4),
             'host.dt_ids': ((2, 2, 2), 2, 4),
-            'host.random': ((1,), 1, 7), 'host.stop_bgm': ((), 0, 4), 'host.sound_volume': ((1,), 0, 4)}
+            'host.random': ((1,), 1, 7), 'host.random_range': ((1, 1), 1, 7),
+            'host.stop_bgm': ((), 0, 4), 'host.sound_volume': ((1,), 0, 4)}
 _EFFECTS.update({'gfx.' + kind + '.' + (shape or '0'):
                  (tuple(2 if t == 's' else 1 for t in shape.replace('m', 'i' * 25)), 0, 6)
                  for kind, shapes in GRAPHICS.items() for shape in shapes})
@@ -723,7 +724,8 @@ def read_requirements(ordered, *, system_requests=None):
                 used.add('host.random')
             elif isinstance(v, (Format, PaddedInteger)):
                 extra.add('TOSTR')
-            if isinstance(v, (Builtin, StyleRead)) and (v.name in _PURE or v.name in ('host.firsttime', 'host.once', 'host.random')):
+            if isinstance(v, (Builtin, StyleRead)) and (v.name in _PURE or v.name in (
+                    'host.firsttime', 'host.once', 'host.random', 'host.random_range')):
                 used.add(v.name)
             if isinstance(v, Slot):
                 if private and canonical_key(v.bank) in private and any(type(i) is not int for i in v.indices):
@@ -1674,6 +1676,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             if (type(v.low) is int and v.low == 0 and isinstance(v.high, (Slot, Expr))
                     and not is_text(v.high) and ref_positions):
                 return Builtin('host.random', (rewrite(v.high),))
+            # Keep both live bounds inside a single lazy, ordered effect. A
+            # separate width expression would read low twice or move a fault.
+            if (w3_boot22_arrays.native(symbols) and symbols.compati_rand is False
+                    and not (type(v.low) is int and type(v.high) is int)
+                    and not is_text(v.low) and not is_text(v.high)):
+                return Builtin('host.random_range', (rewrite(v.low), rewrite(v.high)))
         if defaults is not None and not unit.author and isinstance(v, (PaddedInteger, PaddedText, PaddedLiteral)):
             from .format_rules import MAX_WIDTH
             raw = Literal(v.text) if isinstance(v, PaddedLiteral) else v.value

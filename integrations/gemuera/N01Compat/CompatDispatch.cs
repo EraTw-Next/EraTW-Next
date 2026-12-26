@@ -1715,6 +1715,17 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         return !value || args[^1] == (text ? 2 : 1);
     }
 
+    // RandMethod reads both bounds before checking them. Neither an invalid
+    // interval nor a difference wider than Int64 may advance the game RNG.
+    internal static ServiceResult RandomRange(ReadOnlySpan<Value> bounds, Func<long, long> draw)
+    {
+        if (bounds is not [{ Kind: 1 }, { Kind: 1 }]) return new(1, default, "CAPABILITY_DENIED");
+        long low = bounds[0].Scalar, high = bounds[1].Scalar;
+        long width = unchecked(high - low);
+        if (high <= low || width <= 0) return new(2, default, "HOST_FAULT");
+        return new(0, Value.I64(low + draw(width)), "OK");
+    }
+
     internal static bool Authorize(Binding b, string name, Signature sig)
     {
         if (b.Owner != 0 || sig.Id != b.SignatureId || sig.Role != 8) return false;
@@ -1875,7 +1886,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 _ => false
             };
         if (b is { Mode: 7, Permission: 4 })
-            return name == "host.random" && sig.Parameters is [1] && sig.Result == 1;
+            return sig.Result == 1 && (name == "host.random" && sig.Parameters is [1] ||
+                name == "host.random_range" && sig.Parameters is [1, 1]);
         if (b is { Mode: 6, Permission: 4 } && sig.Result == 0)
             return name switch {
                 "text-bgc-on" or "tooltip-setcolor" => sig.Parameters is [1, 1],

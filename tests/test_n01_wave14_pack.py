@@ -1203,6 +1203,40 @@ class Stage8Wave2Tests(unittest.TestCase):
                 self.compile_frame(Unit('pick', at, (Op('return-method', RandomRange(low, high), at),), (),
                                         method=at, returns='int'))
 
+    def test_live_range_preserves_lazy_arm_and_both_frame_reads(self):
+        from hashlib import sha256
+        from tools.n01.binary_pack import _frame_unit, encode_programs, read_requirements
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.compiler import lower
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.symbols import BUILTINS, Symbols
+
+        def compile_draw(expression):
+            raw = f'@SYSTEM_TITLE\nRETURN {expression}\n'.encode()
+            symbols = Symbols(native=True, game=True, engine_ordered=True, macro_names=set(),
+                              compati_rand=False, builtins=BUILTINS)
+            unit, = lower(raw, author=False, aliases={}, symbols=symbols)
+            self.assertFalse(unit.issues)
+            framed = _frame_unit(unit, defaults=self.defaults, symbols=symbols)
+            grants = read_requirements([(1, framed)])
+            program = lower_unit(framed, bindings=grants)
+            spans = {op.at: [('test.erb', sha256(raw).hexdigest(), op.at)] for op in unit.ops}
+            verify_package(encode_programs([program], {1: spans}, grants=grants), native=True, tables=())
+            effects = [(grants[n.value.capability-1], n.value) for n in program.nodes if n.tag == 5 and n.value.capability]
+            return program, effects
+
+        program, effects = compile_draw('FLAG:0 ? RAND(FLAG:1, MAX(FLAG:2, FLAG:3) + 1) # 99')
+        (grant, draw), = effects
+        self.assertEqual((grant.name, grant.mode, grant.parameters, grant.result), ('host.random_range', 7, (1, 1), 1))
+        guard = program.node(1).value
+        self.assertEqual(program.node(guard.arms[0][1].node).value, draw)
+        self.assertEqual(program.node(guard.otherwise.node).value.args[0].value, 99)
+        self.assertEqual((draw.args[0].args[0].value, draw.args[1].args[0].tag), (1, 7))
+        _, effects = compile_draw('RAND(LOCAL:2, LOCAL:4)')
+        self.assertEqual([b.name for b, _ in effects], ['frame.s.i.get', 'frame.s.i.get', 'host.random_range'])
+        self.assertEqual([e.args[2].value for _, e in effects[:2]], [2, 4])
+        self.assertEqual([a.value for a in effects[-1][1].args], [e.destination for _, e in effects[:2]])
+
 
 class Stage8Wave3Tests(unittest.TestCase):
     defaults = Stage4Wave1Tests.defaults

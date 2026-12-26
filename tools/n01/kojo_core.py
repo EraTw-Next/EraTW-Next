@@ -271,6 +271,7 @@ _VALUE_EFFECTS = {
     'host.firsttime': (4, (TEXT, I64, I64)),
     'host.once': (4, (TEXT, I64, I64)),
     'host.random': (7, (I64,)),
+    'host.random_range': (7, (I64, I64)),
     'host.clock': (4, ()),
     'host.clock.ms': (4, ()),
     'host.menu.pop': (4, ()), 'host.menu.sequence': (4, (TEXT,)),
@@ -721,7 +722,7 @@ class _Body:
                 return self.value_effect('host.clock', value.args)
             if value.name == 'GETMILLISECOND':
                 return self.value_effect('host.clock.ms', value.args)
-            if value.name in ('host.firsttime', 'host.once', 'host.random'):
+            if value.name in ('host.firsttime', 'host.once', 'host.random', 'host.random_range'):
                 return self.value_effect(value.name, value.args)
             if value.name.startswith('host.'):
                 raise CoreLoweringError(value.name, 'CAPABILITY_DENIED')

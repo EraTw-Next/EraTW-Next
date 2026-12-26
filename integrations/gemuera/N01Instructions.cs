@@ -1506,6 +1506,8 @@ internal sealed partial class ErbLoader
                 }
                 case "host.random" when args is [{ Kind: 1, Scalar: > 0 }]:
                     return new(0, EraTW.Next.KojoCore.Value.I64(vm.GetNextRand(args[0].Scalar)), "OK");
+                case "host.random_range":
+                    return EraTW.Next.GEmuera.CompatDispatch.RandomRange(args, static width => GlobalStatic.VEvaluator.GetNextRand(width));
                 case "host.firsttime" or "host.once" when args is [{ Kind: 2, Text: not null }, { Kind: 1 }, { Kind: 1 }]:
                 {
                     long actor = args[2].Scalar == 0 ? vm.TARGET : args[2].Scalar;
