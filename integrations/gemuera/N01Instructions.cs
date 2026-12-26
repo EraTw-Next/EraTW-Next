@@ -143,6 +143,10 @@ internal sealed partial class ErbLoader
 
     // Name-to-endpoint selection happens once on the VM owner. NativeRegion
     // checks shape, bounds, locality and reference flags on every live read.
+    private static bool NameColumn(VariableToken token, string bank) =>
+        token is { IsConst: true, IsString: true, Dimension: 1, IsCharacterData: false, IsCalc: false,
+            IsLocal: false, IsPrivate: false, IsReference: false, IsForbid: false } && token.Name == bank;
+
     private sealed class BinaryRead(string bank) : EraTW.Next.KojoCore.IAtomicHost
     {
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
@@ -163,6 +167,9 @@ internal sealed partial class ErbLoader
                     EraTW.Next.GEmuera.CompatDispatch.TextBank(bank), args.Length))
                 return new(1, default, "CAPABILITY_DENIED");
             if ((bank is "A" or "I" or "V") && args[0].Scalar >= 200) return new(1, default, "CAPABILITY_DENIED");
+            if (EraTW.Next.GEmuera.CompatDispatch.CsvNameBank(bank) &&
+                !NameColumn(GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false), bank))
+                return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
                 ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
                 : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
@@ -973,6 +980,8 @@ internal sealed partial class ErbLoader
                     var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
                     if (token == null || token.Code.ToString() != bank || token.IsLocal || token.IsPrivate ||
                         token.IsReference || token.IsForbid || token.IsCalc) return new(1, default, "CAPABILITY_DENIED");
+                    if (EraTW.Next.GEmuera.CompatDispatch.CsvNameBank(bank) && !NameColumn(token, bank))
+                        return new(1, default, "CAPABILITY_DENIED");
                     if (op == "VARSIZE")
                         return token.Dimension == 1 ? new(0, EraTW.Next.KojoCore.Value.I64(token.GetLength(0)), "OK")
                             : new(1, default, "CAPABILITY_DENIED");

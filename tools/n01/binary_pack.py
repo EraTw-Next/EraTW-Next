@@ -18,7 +18,7 @@ from .compiler import (BitWrite, Span, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, 
 from .kojo_relink import SENDER, SENDER_SHA
 from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _FindSnapshot, _POOLS, button_layout, button_wire, checked_bit, lower_units
-from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
+from .terms import (AUDIO_EFFECTS, CSV_NAME_BANKS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
@@ -349,8 +349,7 @@ def _erh_layout():
 
 
 _ERH, _ERH_HEADERS = _erh_layout()
-_TABLE_TEXT = frozenset(('ABLNAME TALENTNAME TRAINNAME ITEMNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME BASENAME '
-                         'PALAMNAME MARKNAME EXPNAME EXNAME STAINNAME').split())
+_TABLE_TEXT = CSV_NAME_BANKS
 # Only single numeric cells of these engine-owned vectors. Not fills or bulk wires.
 _CELL_LETTERS = frozenset(('A', 'I', 'J', 'V'))
 _NATIVE_READS = {**dict.fromkeys(_CELL_LETTERS, 1), 'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),

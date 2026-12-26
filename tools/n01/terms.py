@@ -420,11 +420,20 @@ def pure_wire(value):
     return name if shapes and kinds == shapes[0] else name + '.' + kinds
 
 
+# Str1DConstantToken declarations in the pinned engine's VariableData.
+# These columns have one integer axis, including the two CDFLAG labels.
+_SEARCH_NAMES = frozenset((
+    'TALENTNAME EXPNAME MARKNAME PALAMNAME ITEMNAME TRAINNAME SOURCENAME EXNAME EQUIPNAME '
+    'TEQUIPNAME FLAGNAME TFLAGNAME CFLAGNAME TCVARNAME CSTRNAME STAINNAME CDFLAGNAME1 '
+    'CDFLAGNAME2 STRNAME TSTRNAME SAVESTRNAME GLOBALNAME GLOBALSNAME DAYNAME TIMENAME '
+    'MONEYNAME'
+).split())
+CSV_NAME_BANKS = _SEARCH_NAMES | {'ABLNAME', 'BASENAME'}
+
 # Query grants bind the method AND the audited system bank. A caller
 # supplies only values, never a variable name or a writable reference.
 _QUERY_ARRAYS = frozenset('ITEM TARGET FLAG TFLAG GLOBAL RESULT UP DOWN'.split())
-_QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | frozenset(
-    'STR TSTR SAVESTR ABLNAME BASENAME TALENTNAME TRAINNAME ITEMNAME EXPNAME EXNAME FLAGNAME TFLAGNAME CFLAGNAME EQUIPNAME'.split())
+_QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | CSV_NAME_BANKS | {'STR', 'TSTR', 'SAVESTR'}
 
 
 def query_signature(wire):
@@ -542,12 +551,6 @@ def pure_signature(wire):
 # Verified non-character 1D heads only (VariableData and VariableCode).
 # ff3ce7e VariableData: Str1DConstantToken arrays for search heads and literal
 # VARSIZE. Direct read-only cells have separate admission checks.
-_SEARCH_NAMES = frozenset((
-    'TALENTNAME EXPNAME MARKNAME PALAMNAME ITEMNAME TRAINNAME SOURCENAME EXNAME EQUIPNAME '
-    'TEQUIPNAME FLAGNAME TFLAGNAME CFLAGNAME TCVARNAME CSTRNAME STAINNAME CDFLAGNAME1 '
-    'CDFLAGNAME2 STRNAME TSTRNAME SAVESTRNAME GLOBALNAME GLOBALSNAME DAYNAME TIMENAME '
-    'MONEYNAME'
-).split())
 _NAME_READS = _SEARCH_NAMES - STRINGS
 _SEARCH_ARRAYS = _SEARCH_NAMES | (TEXT_BANKS - {'CSTR'}) | {'ABLNAME', 'BASENAME', 'FLAG', 'TFLAG', 'LOCAL', 'ARG', 'RESULT', 'TARGET', 'ITEM'}
 _GETNUM_BANKS = frozenset('TALENT ABL EXP PALAM MARK BASE EQUIP TEQUIP FLAG TFLAG CFLAG TCVAR '

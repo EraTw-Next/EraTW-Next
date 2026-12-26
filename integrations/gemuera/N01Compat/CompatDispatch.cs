@@ -1194,9 +1194,12 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         _ => 1
     };
     internal const string PhotoCapture = "add_custom_message_com101::TEMP_INFO";
-    internal static bool TextBank(string name) => Layout(name, out var field) ? field.Text :
+    internal static bool CsvNameBank(string name) =>
         name is "ABLNAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME" or "BASENAME" or "PALAMNAME" or "MARKNAME" or "EXPNAME" or "EXNAME" or "STAINNAME"
-        or "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
+        or "SOURCENAME" or "TEQUIPNAME" or "TCVARNAME" or "CSTRNAME" or "CDFLAGNAME1" or "CDFLAGNAME2"
+        or "STRNAME" or "TSTRNAME" or "SAVESTRNAME" or "GLOBALNAME" or "GLOBALSNAME" or "DAYNAME" or "TIMENAME" or "MONEYNAME";
+    internal static bool TextBank(string name) => Layout(name, out var field) ? field.Text :
+        CsvNameBank(name) || name is "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
     internal static bool CellWritable(string name) => name is "A" or "I" or "J" or "V" || Writable(name);
     internal static bool Writable(string name) => GameState.ContainsKey(name) || name is
@@ -1543,9 +1546,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             string bank = p[2];
             bool vector = bank is "ITEM" or "TARGET" or "FLAG" or "TFLAG" or "GLOBAL" or "RESULT" or "UP" or "DOWN";
             bool column = ReadArity(bank) == 2 && !Layout(bank, out _) && !TextBank(bank);
-            if (p[1] == "VARSIZE" && p[3] == "0" && args.IsEmpty && (vector || column || bank is
-                "STR" or "TSTR" or "SAVESTR" or "ABLNAME" or "BASENAME" or "TALENTNAME" or "TRAINNAME" or "ITEMNAME"
-                or "EXPNAME" or "EXNAME" or "FLAGNAME" or "TFLAGNAME" or "CFLAGNAME" or "EQUIPNAME")) return 1;
+            if (p[1] == "VARSIZE" && p[3] == "0" && args.IsEmpty &&
+                (vector || column || CsvNameBank(bank) || bank is "STR" or "TSTR" or "SAVESTR")) return 1;
             bool text = bank is "NAME" or "CALLNAME" or "NICKNAME" or "MASTERNAME" or "CSTR";
             bool valid = p[1] switch {
                 "CMATCH" or "FINDCHARA" => column || text || bank == "NO",

@@ -116,6 +116,21 @@ internal static class Program
     private static void Verification()
     {
         var query = new Binding(1, 1, 1, 1, 1, 4);
+        var cell = query with { Permission = 1 };
+        var text = new Signature(1, [1], 2);
+        foreach (string bank in new[] { "TCVARNAME", "SOURCENAME", "TEQUIPNAME", "CSTRNAME",
+            "CDFLAGNAME1", "CDFLAGNAME2", "STRNAME", "TSTRNAME", "SAVESTRNAME", "GLOBALNAME",
+            "GLOBALSNAME", "DAYNAME", "TIMENAME", "MONEYNAME" })
+        {
+            Assert(CompatDispatch.Authorize(cell, bank, text) &&
+                   CompatDispatch.Authorize(query, $"query.VARSIZE.{bank}.0", new Signature(1, [], 1)) &&
+                   !CompatDispatch.Authorize(cell, bank, text with { Result = 1 }) &&
+                   !CompatDispatch.Authorize(cell, bank, text with { Parameters = [1, 1] }) &&
+                   !CompatDispatch.Authorize(cell with { Mode = 3, Permission = 2 }, "write." + bank,
+                       new Signature(1, [1, 2], 0)), "name table " + bank);
+        }
+        Assert(!CompatDispatch.Authorize(cell, "TCVARNAME2", text) &&
+               !CompatDispatch.Authorize(cell, "OTHERNAME", text), "closed name table list");
         var sum = new Signature(1, [1, 1, 1, 1], 1);
         Assert(CompatDispatch.Authorize(query, "query.SUMCARRAY.CFLAG.2", sum) &&
                CompatDispatch.Authorize(query, "query.MAXCARRAY.ABL.2", sum) &&
