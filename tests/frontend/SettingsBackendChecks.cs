@@ -120,9 +120,15 @@ internal static class SettingsBackendChecks
         string driver = "Dummy", active = "Default";
         string[] options = ["Default", "USB", "HDMI"];
         int writes = 0;
-        bool refuse = false;
+        bool refuse = false, unplug = false, muted = false;
         b.AudioOutput(() => driver, () => options, () => active,
-            name => { writes++; active = refuse ? "Default" : name; });
+            name =>
+            {
+                Check(muted, "Audio device changed without protection");
+                writes++;
+                if (unplug) options = ["Default"];
+                active = refuse && name == "HDMI" ? "Default" : name;
+            }, value => { muted = value; return true; });
         var item = b.Items.Single();
         Check(!item.Editable && !b.Change(item, 1) && writes == 0, "Dummy exposed output routing");
         driver = "test";
@@ -134,12 +140,18 @@ internal static class SettingsBackendChecks
         options = ["Default", "HDMI", "USB"];
         Check(!b.Change(item, 1, usb) && writes == 0, "Hotplug redirected a confirmed change");
         options = ["Default", "USB", "HDMI"];
-        Check(b.Change(item, 1, usb) && active == "USB" && writes == 1 && !b.Change(item, 1, usb),
+        Check(b.Change(item, 1, usb) && active == "USB" && !muted && writes == 1 && !b.Change(item, 1, usb),
             "Output change lost its source identity");
         refuse = true;
-        Check(!b.Change(item, 1, item.Route(1)) && active == "Default" && writes == 2,
-            "Engine rejected device but setting reported success");
+        Check(!b.Change(item, 1, item.Route(1)) && active == "USB" && writes == 3 && !muted,
+            "Rejected route failed to restore headphones");
+        unplug = true;
+        Check(!b.Change(item, 1, item.Route(1)) && active == "Default" && writes == 4 && muted &&
+            b.Reset(1) && muted && !b.Change(item, 1, usb), "Unexpected fallback played on speakers");
+        var resume = item.Route(1);
+        Check(resume?.From == "Default" && resume.To == "Default" && b.Change(item, 1, resume) &&
+            !muted && writes == 4, "Confirmed release switched devices");
         options = ["Default", "Default", ""];
-        Check(!item.Editable && !b.Change(item, 1, usb) && writes == 2, "Single device offered a fake choice");
+        Check(!item.Editable && !b.Change(item, 1, usb) && writes == 4, "Single device offered a fake choice");
     }
 }

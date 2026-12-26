@@ -8,6 +8,7 @@ internal interface IPresentationMute : IDisposable
 {
     bool? Manual { get; }
     bool SetManual(bool muted);
+    bool ProtectOutput(bool protect);
     void SetPrivacy(bool hidden);
     void SetBackground(bool muted);
 }
@@ -16,7 +17,7 @@ internal interface IPresentationMute : IDisposable
 internal sealed class PresentationMute : IPresentationMute
 {
     private readonly bool? _entry;
-    private bool _privacy, _background;
+    private bool _privacy, _background, _routing;
     private bool? _last;
     public bool? Manual { get; private set; }
 
@@ -37,11 +38,20 @@ internal sealed class PresentationMute : IPresentationMute
     public void SetPrivacy(bool hidden) { _privacy = hidden; Apply(); }
     public void SetBackground(bool muted) { _background = muted; Apply(); }
 
+    public bool ProtectOutput(bool protect)
+    {
+        int master = AudioServer.GetBusIndex("Master");
+        if (Manual == null || master < 0) return false;
+        _routing = protect;
+        Apply();
+        return !protect || AudioServer.IsBusMute(master);
+    }
+
     private void Apply()
     {
         int master = AudioServer.GetBusIndex("Master");
         if (Manual == null || master < 0) return;
-        bool muted = _privacy || _background || Manual.Value;
+        bool muted = _routing || _privacy || _background || Manual.Value;
         if (AudioServer.IsBusMute(master) == muted) return;
         AudioServer.SetBusMute(master, muted);
         _last = muted;

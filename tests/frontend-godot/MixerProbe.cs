@@ -24,7 +24,8 @@ public partial class FrontendProbe
     {
         Require(AudioServer.GetDriverName() == "Dummy", "run with --headless --audio-driver Dummy");
         var output = new BackendSettingsBridge();
-        AudioOutput.Register(output);
+        using var mute = new PresentationMute();
+        AudioOutput.Register(output, mute);
         var device = output.Items.Single();
         string initial = AudioServer.OutputDevice;
         Require(!device.Editable && !output.Change(device, 1) && output.Reset(1) &&
@@ -35,7 +36,6 @@ public partial class FrontendProbe
         float original = AudioServer.GetBusVolumeDb(master);
         string path = Path.Combine(root, $"mixer-{System.Environment.ProcessId}-{Time.GetTicksUsec()}.json");
         var settings = new PresentationSettings(path);
-        using var mute = new PresentationMute();
         using var capture = new AudioEffectCapture { BufferLength = 2 };
         var mixer = new PresentationMixer();
         AddChild(mixer);
@@ -144,8 +144,12 @@ public partial class FrontendProbe
             mute.SetPrivacy(true);
             mixer.Notification((int)NotificationApplicationFocusIn);
             Require((await Measure("privacy")).PeakDb < -90, "focus gain overrode privacy");
+            Require(mute.ProtectOutput(true), "Cannot guard output switch");
             mute.SetPrivacy(false);
+            Require(AudioServer.IsBusMute(master) && mute.Manual == false, "Privacy reveal leaked guarded output");
+            Require((await Measure("switch")).PeakDb < -90, "Audio escaped output protection");
             mute.SetManual(true);
+            Require(mute.ProtectOutput(false) && AudioServer.IsBusMute(master), "Output switch overrode manual mute");
             mixer.Notification((int)NotificationApplicationFocusOut);
             mixer.Notification((int)NotificationApplicationFocusIn);
             Require(AudioServer.IsBusMute(master) && mute.Manual == true, "focus gain overrode manual mute");

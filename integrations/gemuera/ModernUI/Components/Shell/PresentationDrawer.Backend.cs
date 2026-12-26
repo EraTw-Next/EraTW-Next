@@ -84,7 +84,7 @@ internal sealed partial class PresentationDrawer
                 bool ok = backend.Change(item, step, route);
                 RefreshBackend();
                 if (item.Page == 0) ShowReading();
-                Status(!ok && route != null ? "输出设备已变化，请重新选择" :
+                Status(!ok && route != null ? "未完成切换 · " + item.Value + " · 请重新确认" :
                     !ok ? (previous != item.Value ? Unsaved : "设置未能保存") : item.Title + "  " + item.Value +
                     (item.Timing == BackendTiming.Restart ? " · 重启生效" : ""));
             }

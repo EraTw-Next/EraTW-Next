@@ -16,7 +16,7 @@ internal sealed record BackendSetting(int Page, string Group, string Id, string 
     Func<string?>? ConfirmChange = null, Func<string?>? LockedReason = null)
 {
     internal Func<int, BackendRoute?>? Route { get; init; }
-    internal Action<string>? Connect { get; init; }
+    internal Action<BackendRoute>? Connect { get; init; }
     internal Func<int, bool>? SelectIndex { get; init; }
     public bool Available => Ready?.Invoke() != false;
     public bool Editable => Available && (Write != null || Route != null) && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound)
@@ -91,8 +91,9 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
     // A device index is unstable across hotplug. Confirm the exact named
     // destination and never reroute audio as a side effect of resetting a page.
     internal void AudioOutput(Func<string> driver, Func<string[]> devices, Func<string> current,
-        Action<string> connect)
+        Action<string> connect, Func<bool, bool> protect)
     {
+        bool guarded = false;
         string[] Options() => driver() == "Dummy" ? [] :
             devices().Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
         static string Label(string name) => name == "Default" ? "系统默认" : name;
@@ -101,19 +102,44 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             var names = Options();
             string from = current();
             int index = Array.IndexOf(names, from);
-            if (step == 0 || index < 0 || names.Length < 2) return null;
+            if (step == 0 || index < 0) return null;
+            if (guarded) return new(from, from, $"上次切换失败，现已保护静音。确认在「{Label(from)}」解除保护？其他静音设置保持不变。");
+            if (names.Length < 2) return null;
             string to = names[(index + Math.Sign(step) + names.Length) % names.Length];
             return new(from, to, $"将本次游戏的声音切换到「{Label(to)}」？请先确认设备音量。");
         }
         _items.Add(new BackendSetting(1, "音频与解码", "OutputDevice", "输出设备", "切换前核对目标设备与音量",
-            BackendTiming.Session, () => driver() == "Dummy" ? "无物理输出" : Label(current()),
+            BackendTiming.Session, () => driver() == "Dummy" ? "无物理输出" :
+                (guarded ? "保护静音 · " : "") + Label(current()),
             LockedReason: () => Next(1) == null ? "当前没有其他可用的音频输出" : null)
         {
             Route = Next,
-            Connect = name =>
+            Connect = route =>
             {
-                connect(name);
-                if (current() != name) throw new IOException("Audio output unavailable.");
+                if (guarded)
+                {
+                    if (route.From != route.To || current() != route.From || !protect(false))
+                        throw new IOException("Output still protected.");
+                    guarded = false;
+                    return;
+                }
+                if (!protect(true)) throw new IOException("Unable to silence output.");
+                guarded = true;
+                try
+                {
+                    connect(route.To);
+                    if (current() != route.To) throw new IOException("Audio output unavailable.");
+                }
+                catch (IOException)
+                {
+                    // Some drivers revert to Default when the chosen device vanishes.
+                    // Never unmute an unexpected route, even if rollback also fails.
+                    if (current() != route.From && Options().Contains(route.From)) connect(route.From);
+                    if (current() == route.From && protect(false)) guarded = false;
+                    throw;
+                }
+                if (!protect(false)) throw new IOException("Output still protected.");
+                guarded = false;
             }
         });
     }
@@ -180,7 +206,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             if (item.Route != null)
             {
                 if (confirmed == null || item.Route(step) != confirmed || item.Connect == null) return false;
-                item.Connect(confirmed.To);
+                item.Connect(confirmed);
             }
             else item.Write!(Math.Sign(step));
             return true;

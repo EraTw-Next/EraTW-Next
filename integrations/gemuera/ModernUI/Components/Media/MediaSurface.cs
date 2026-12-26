@@ -12,9 +12,9 @@ internal static class AudioOutput
 {
     private static ulong _next;
     private static double _seconds;
-    internal static void Register(BackendSettingsBridge bridge) =>
+    internal static void Register(BackendSettingsBridge bridge, IPresentationMute mute) =>
         bridge.AudioOutput(AudioServer.GetDriverName, AudioServer.GetOutputDeviceList, () => AudioServer.OutputDevice,
-            name => { AudioServer.OutputDevice = name; _next = 0; });
+            name => { AudioServer.OutputDevice = name; _next = 0; }, mute.ProtectOutput);
 
     public static double LatencySeconds
     {
