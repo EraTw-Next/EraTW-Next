@@ -51,7 +51,8 @@ def commands(a):
             for v in opt("--" + key.replace("_", "-"), getattr(a, key))]
     return {
         "budget": py + ["-m", "tools.signoff.asset_budget_audit", "--format", "json", "--pack", str(a.package)]
-                  + shared + opt("--source", a.source) + [v for x in a.extra_assets for v in ("--extra-assets", str(x))],
+                  + shared + opt("--source", a.source) + [v for x in a.extra_assets for v in ("--extra-assets", str(x))]
+                  + [v for path in a.script_resource for v in ("--script-resource", str(path))],
         **({"loader": (py if a.loader_probe.suffix.lower() == ".py" else []) + [str(a.loader_probe), *pkg]
                        + opt("--expected-sha256", a.expected_sha256)} if a.loader_probe else {}),
         "baseline": py + ["tools/benchmark_kojo.py", *pkg, "--stage", "baseline"],
@@ -171,13 +172,14 @@ def measure(stages, pin, probe=None):
 def contract(key, rc, d, pin):
     if rc != 0 or d.get("status") != P:
         evidence = {k:d[k] for k in ("firstDifference", "missing", "reasons", "invalid", "summary", "traces",
-                    "completed", "seeds", "total_upper_bound_bytes", "proven_over_bytes", "resources_pak") if k in d}
+                    "completed", "seeds", "total_upper_bound_bytes", "script_payload_bytes", "proven_over_bytes", "resources_pak") if k in d}
         failed = rc == 1 and d.get("status") == F
         return verdict(F if failed else U, evidence or ("reported FAIL" if failed else "incomplete child receipt"))
     if key == "budget":
         n, h = d["total_upper_bound_bytes"], d["headroom_bytes"]
         if type(n) is not int or n < 0 or type(h) is not int or h != LIMIT-n: return verdict(U, "inconsistent total/headroom")
         return verdict(P if h >= 0 else F, {"totalBytes":n, "headroomBytes":h,
+                       "scriptPayloadBytes":d.get("script_payload_bytes"), "scriptSidecarBytes":d.get("script_sidecar_bytes"),
                        "resources_pak":d.get("resources_pak"), "deployedSidecarBytes":d.get("deployed_sidecar_bytes")})
     if key == "routes":
         summary, roots, slots = d["summary"], d["w3_parameter_roots"], d["slots"]
@@ -280,7 +282,7 @@ def sign(a, run=execute):
             except (KeyError, TypeError, ValueError, AttributeError) as exc: rows[1] = rows[2] = verdict(U, f"incomplete benchmark observation: {exc}")
             for _, data in (base, final):
                 if sidecars_over_limit(data, pin):
-                    rows[0] = verdict(F, "measured required sidecars put the mounted delivery over 171,000,000 B")
+                    rows[0] = verdict(F, "measured script sidecars put the script payload over 171,000,000 B")
             if all(r["status"] == P for r in rows[:4]): rows[4] = check("live")
     gates = dict(zip(LABELS, rows))
     hard = {"candidate-identity": identity, **{key: gates[key]["status"] for key in LABELS[:-1]}}
@@ -300,6 +302,8 @@ def main(argv=None):
     p.add_argument("--expected-sha256", default=os.getenv("PA_PACKAGE_SHA256"))
     p.add_argument("--offset", type=int, default=os.getenv("PA_STORY_OFFSET"))
     p.add_argument("--extra-assets", type=Path, action="extend", nargs="+", default=[])
+    p.add_argument("--script-resource", type=Path, action="append", default=[],
+                   help="script-bound ZIP as passed to package_rc (repeatable)")
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args(argv)
     if a.out and not os.getenv("PA_OUT"):
@@ -314,6 +318,7 @@ def main(argv=None):
             path = v.expanduser()
             setattr(a, k, path.absolute() if k in ("reference", "rev23", "package", "loader_probe") else path.resolve())
     a.extra_assets = [v.expanduser().resolve() for v in a.extra_assets]
+    a.script_resource = [v.expanduser().resolve() for v in a.script_resource]
     if a.source and (a.out and a.out.is_relative_to(a.source) or
                      os.getenv("PA_OUT") and root.resolve().is_relative_to(a.source)):
         p.error("report and measurement outputs must be outside PA_SOURCE")

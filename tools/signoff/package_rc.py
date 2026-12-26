@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from zipfile import BadZipFile, ZipFile
+import zlib
 
 HERE = Path(__file__).resolve()
 PLAY = HERE.name == "Play.py"
@@ -52,7 +54,8 @@ SUFFIXES = (".tmp", ".temp", ".bak", ".old", ".orig", ".log", ".lock", ".part", 
 MEDIA = (".ogg", ".mp3", ".flac", ".wav", ".opus", ".mp4", ".webm", ".ogv", ".gif", ".avi", ".m4a")
 VIDEO = (".mp4", ".webm", ".gif", ".webp", ".apng")
 CHECKED = "Preflight only. Godot was not launched."
-ERRORS = (OSError, ValueError, ImportError, BadZipFile, RuntimeError, subprocess.SubprocessError)
+ARCHIVE_ERRORS = (OSError, ValueError, BadZipFile, RuntimeError, EOFError, zlib.error, lzma.LZMAError)
+ERRORS = (*ARCHIVE_ERRORS, ImportError, subprocess.SubprocessError)
 
 
 def require(condition, message):
@@ -245,7 +248,13 @@ def copy_archive(src, dst):
     src = launch._local(src)
     require(src.is_file() and not unwanted(dst), f"invalid archive: {src}")
     copy_input(src, dst)
-    with ZipFile(dst) as archive:
+    validate_archive(dst)
+    dst.chmod(0o444)
+
+
+def validate_archive(path):
+    """Reject traversal, ambiguous members and corrupt data without extracting."""
+    with ZipFile(path) as archive:
         seen = set()
         for item in archive.infolist():
             name = PurePosixPath(item.filename.replace("\\", "/"))
@@ -255,8 +264,7 @@ def copy_archive(src, dst):
                 key = str(name).casefold()
                 require(key not in seen, f"duplicate archive member: {name}")
                 seen.add(key)
-        require(seen and archive.testzip() is None, f"empty or damaged archive: {src}")
-    dst.chmod(0o444)
+        require(seen and archive.testzip() is None, f"empty or damaged archive: {path}")
 
 
 def prepare_game(source, game, temporary):

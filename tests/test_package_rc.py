@@ -1,6 +1,7 @@
 """Real miniature ETWKJ001 and CSV admission. The host and engine are inert test files."""
 from hashlib import sha256
 import json
+import os
 import shutil
 from pathlib import Path
 import subprocess
@@ -378,3 +379,64 @@ def test_linux_shell_layout_and_portable_launcher(inputs, tmp_path, monkeypatch)
         access = rc.os.access
         monkeypatch.setattr(rc.os, "access", lambda p, mode: False if mode == rc.os.X_OK else access(p, mode))
     assert rc.main(["--verify", str(out)]) != 0
+
+
+def test_delivery_chain_with_real_miniature_etw(inputs, tmp_path, monkeypatch):
+    """Run the four real CLI boundaries. No synthetic observations or full W3 claims."""
+    from tools.run_mounted_trial import register_candidate
+    from tools.signoff import package_rc as rc
+
+    source, game = tmp_path / "source", tmp_path / "game"
+    (game / "CSV").mkdir(parents=True)
+    shutil.copy2(source / "CSV/GAMEBASE.CSV", game / "CSV")
+    shutil.copyfile(tmp_path / "shipped.pak", source / "resources.pak")
+    pack, art = tmp_path / "native.etw", tmp_path / "art.zip"
+    assert pack.read_bytes().startswith(b"ETWKJ001")
+    pin = sha256(pack.read_bytes()).hexdigest()
+    bundle = tmp_path / "registered"
+    bundle.mkdir()
+    stamp = register_candidate(bundle, game, pack)
+    assert stamp["pack_sha256"] == pin
+    ref = tmp_path / "fixture ref.py"
+    ref.write_text("raise AssertionError('no reference run in offline fixtures')\n", encoding="utf-8")
+    for key in tuple(os.environ):
+        if key.startswith(("PA_", "ERATW_")) or key in ("GODOT_BIN", "INPUT_ROOT"):
+            monkeypatch.delenv(key)
+
+    def run(module, *args, exit_code=0):
+        cmd = [sys.executable, "-B", "-X", "utf8", "-m", "tools.signoff." + module, *map(str, args)]
+        child = subprocess.run(cmd, cwd=rc.ROOT, capture_output=True, encoding="utf-8", timeout=120)
+        assert child.returncode == exit_code, (child.stdout[-2000:], child.stderr[-2000:])
+        return child.stdout
+
+    common = ["--source", source, "--pack", pack, "--script-resource", art]
+    audit = [*common, "--reference", ref, "--bundle", bundle]
+    budget = json.loads(run("asset_budget_audit", *audit, "--format", "json"))
+    script = pack.stat().st_size + art.stat().st_size
+    assert budget["status"] == "PASS" and budget["script_payload_bytes"] == script
+    assert budget["total_upper_bound_bytes"] == script and budget["headroom_bytes"] == rc.LIMIT - script
+    assert budget["resources_pak"]["archive_bytes"] == (source / "resources.pak").stat().st_size
+    receipts = tmp_path / "signoff"
+    report = json.loads(run("run_phase_a_signoff", *audit, "--game", game,
+                            "--out", receipts, "--expected-sha256", pin, exit_code=2))
+    assert report == read_json(receipts / "signoff.json")
+    assert report["status"] == "UNVERIFIED"
+    assert report["hard_gates"] == {"candidate-identity": "PASS", "W3-size": "PASS",
+        "W3-loader-hot": "UNVERIFIED", "W3-W5-performance": "UNVERIFIED",
+        "W4-routes": "UNVERIFIED", "W5-live-story": "UNVERIFIED"}
+    assert all(name in (receipts / "signoff.md").read_text(encoding="utf-8") for name in report["hard_gates"])
+    assert report["gates"]["W3-size"]["evidence"]["scriptPayloadBytes"] == script
+    out = tmp_path / "relocatable RC"
+    assert rc.CHECKED in run("package_rc", *common, "--build", tmp_path / "built shell", "--out", out,
+                             "--game", game, "--expected-sha256", pin)
+    manifest = read_json(out / rc.MANIFEST)
+    assert manifest["layers"]["script_payload"] == script
+    assert manifest["files"][rc.NATIVE]["sha256"] == report["expected_sha256"] == pin
+    assert manifest["files"][rc.ARCHIVE]["layer"] == "media_assets"
+    # Supplying the original and mounted copies again must count one deployed archive.
+    final = json.loads(run("asset_budget_audit", *common, "--reference", ref, "--bundle", out,
+                           "--extra-assets", out / rc.ARCHIVE, "--format", "json"))
+    assert final["script_payload_bytes"] == script and final["headroom_bytes"] == budget["headroom_bytes"]
+    check = play_check(out, tmp_path / "player")
+    assert check.returncode == 0 and rc.CHECKED in check.stdout, check.stderr
+    assert not (tmp_path / "player").exists()

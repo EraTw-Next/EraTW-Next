@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import lzma
 import os
 from pathlib import Path
 import sys
@@ -12,9 +11,9 @@ import zlib
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from tools.signoff.package_rc import ARCHIVE_ERRORS, LIMIT, layer, validate_archive
 from tools.signoff.probe_env import is_launcher
 
-LIMIT = 171_000_000
 PARTS = ("coreBytes", "compatBytes", "textBytes", "indexBytes", "metadataBytes")
 TYPES = {"image": ".png .jpg .jpeg .webp .bmp .gif .svg .avif .tif .tiff .ico",
          "audio": ".wav .mp3 .ogg .oga .opus .flac .m4a .aac .mid .midi .wma",
@@ -65,10 +64,20 @@ def pak_inventory(path):
                 duplicate_files=duplicates, categories=rows, **totals)
 
 
-def inventory(source, extras, excluded, gaps):
+def script_asset(path, bundle, scripts):
+    if path in scripts:
+        return True
+    if bundle and path.is_relative_to(bundle):
+        return layer(path.relative_to(bundle).as_posix()) == "script_payload"
+    # Legacy --extra-assets can also name individual text frames/archives.
+    return (path.name.casefold() != "resources.pak" and
+            (category(path) == "art_text" or path.suffix.lower() in (".zip", ".pak", ".xz", ".gz", ".zst")))
+
+
+def inventory(source, extras, excluded, gaps, *, bundle, scripts):
     rows = {k: dict(files=0, raw_bytes=0, zlib_bytes=0, duplicate_waste_bytes=0)
             for k in (*TYPES, "snake_gif", "other")}
-    paths, hashes, deployed = {}, set(), 0
+    paths, hashes, deployed, text_bytes = {}, set(), 0, 0
     roots = ([(source / "resources", False)] if source and (source / "resources").is_dir() else []) + [(p, True) for p in extras]
     for root, extra in roots:
         try:
@@ -93,16 +102,21 @@ def inventory(source, extras, excluded, gaps):
             digest = h.digest()
             row["duplicate_waste_bytes"] += raw if digest in hashes else 0
             hashes.add(digest)
-            deployed += raw if extra else 0
-        except OSError as e:
+            if extra:
+                deployed += raw
+                if script_asset(p, bundle, scripts):
+                    text_bytes += raw
+                    if p in scripts or (bundle and p.is_relative_to(bundle / "mount/n01/text")):
+                        validate_archive(p)
+        except ARCHIVE_ERRORS as e:
             gaps.append(str(e))
-    return rows, deployed
+    return rows, deployed, text_bytes
 
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
-def audit(source=None, pack=None, extras=(), bundle=None, reference=None):
+def audit(source=None, pack=None, extras=(), bundle=None, reference=None, *, script_resources=()):
     gaps, failures = [], []
     mounted = bundle / "mount/n01/native.etw" if bundle else None
     marker = mounted.with_name("native.identity") if mounted else None
@@ -114,11 +128,33 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None):
     if source and (source / "resources.pak").is_file():
         try:
             pak = pak_inventory(source / "resources.pak")
-        except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error, lzma.LZMAError) as e:
+        except ARCHIVE_ERRORS as e:
             gaps.append(f"resources.pak: {e}")
     elif not source or not (source / "resources").is_dir():
         gaps.append("PA_SOURCE/resources missing")
-    rows, side = inventory(source, [*extras, *installed, *registration], excluded, gaps)
+    scripts = {}
+    for src in script_resources:
+        try:
+            path = src.resolve(strict=True)
+            key = path.name.casefold()
+            if key == "resources.pak" or (source and path == (source / "resources.pak").resolve()):
+                raise ValueError("resources.pak belongs to media_assets")
+            if key in scripts:
+                raise ValueError(f"duplicate script resource name: {key}")
+            if not path.is_file():
+                raise ValueError(f"invalid script archive: {path}")
+            target = mounted.parent / "text" / path.name if mounted else None
+            if target and target.is_file() and target.resolve() != path:
+                if digest(path) != digest(target):
+                    failures.append(f"mounted script resource SHA-256 differs: {key}")
+                excluded.add(path)
+                path = target.resolve()
+            scripts[key] = path
+        except (OSError, ValueError) as exc:
+            gaps.append(str(exc))
+    rows, deployed, side = inventory(source, [*extras, *installed, *registration, *scripts.values()],
+                                      excluded, gaps, bundle=bundle.resolve() if bundle else None,
+                                      scripts=set(scripts.values()))
     complete = not gaps
     size = upper = lower = None
     if not is_launcher(reference):
@@ -178,7 +214,8 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None):
     if measured is not None and measured > LIMIT:
         failures.append("171,000,000 B exceeded")
     return dict(status="FAIL" if failures else "UNVERIFIED" if gaps else "PASS", reasons=failures + gaps,
-                limit_bytes=LIMIT, pack_bytes=size, deployed_sidecar_bytes=side, lower_bound_bytes=lower,
+                limit_bytes=LIMIT, pack_bytes=size, deployed_sidecar_bytes=deployed, script_sidecar_bytes=side,
+                script_payload_bytes=size + side if size is not None else None, lower_bound_bytes=lower,
                 total_upper_bound_bytes=upper, headroom_bytes=None if upper is None else LIMIT-upper,
                 proven_over_bytes=max(0, (measured or 0)-LIMIT), categories=rows, resources_pak=pak)
 
@@ -189,9 +226,11 @@ def main(argv=None):
     p.add_argument("--pack", type=Path, help="formal native.etw with its adjacent .report.json")
     p.add_argument("--extra-assets", type=Path, nargs="+", action="extend", default=[],
                    help="actual required deployed sidecars, files or folders (not speculative source assets)")
+    p.add_argument("--script-resource", type=Path, action="append", default=[],
+                   help="script-bound ZIP as passed to package_rc (repeatable)")
     p.add_argument("--format", choices=("json", "markdown", "both"), default="both")
     a = p.parse_args(argv)
-    r = audit(a.source, a.pack, a.extra_assets, a.bundle, a.reference)
+    r = audit(a.source, a.pack, a.extra_assets, a.bundle, a.reference, script_resources=a.script_resource)
     if a.format != "markdown":
         print(json.dumps(r, ensure_ascii=True))
     if a.format != "json":
@@ -203,10 +242,10 @@ def main(argv=None):
             print("|---|---:|---:|---:|---:|---:|---:|---:|")
             print("| resources.pak | " + " | ".join(str(pak[k]) for k in ("archive_bytes", "entries", "files",
                   "raw_bytes", "compressed_bytes", "duplicate_files", "duplicate_waste_bytes")) + " |")
-        print("\n| Gate | Limit B | Pack B | Deployed sidecars B | Upper bound B | Headroom B | Proven over B |")
-        print("|---|---:|---:|---:|---:|---:|---:|")
+        print("\n| Gate | Limit B | Pack B | Deployed sidecars B | Script payload B | Script upper bound B | Headroom B | Proven over B |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|")
         print("| " + " | ".join(str(r[k]) if r[k] is not None else "?" for k in ("status", "limit_bytes",
-              "pack_bytes", "deployed_sidecar_bytes", "total_upper_bound_bytes", "headroom_bytes", "proven_over_bytes")) + " |")
+              "pack_bytes", "deployed_sidecar_bytes", "script_payload_bytes", "total_upper_bound_bytes", "headroom_bytes", "proven_over_bytes")) + " |")
         if r["reasons"]:
             print("; ".join(r["reasons"]))
     return {"PASS": 0, "FAIL": 1, "UNVERIFIED": 2}[r["status"]]

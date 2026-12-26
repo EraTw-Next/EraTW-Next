@@ -55,17 +55,18 @@ def test_exact_cap_counts_only_shipped_bytes(release, tmp_path, capsys):
     (assets / "archive.png").write_bytes(b"P" * 10000)
     loose = tmp_path / "frames.aa"
     loose.write_bytes(b" q \n")
-    receipt["totalUpperBound"] = LIMIT - registered - loose.stat().st_size
+    receipt["totalUpperBound"] = LIMIT - loose.stat().st_size
     assert run(pack, receipt, "--extra-assets", loose, loose) == 0
     result = json.loads(capsys.readouterr().out)
     assert (result["status"], result["total_upper_bound_bytes"], result["headroom_bytes"]) == ("PASS", LIMIT, 0)
     assert result["deployed_sidecar_bytes"] == registered + 4
+    assert result["script_sidecar_bytes"] == 4
     assert result["categories"]["image"]["raw_bytes"] == 10000
 
 
 def test_pending_bytes_plus_sidecars_one_byte_over(release, capsys):
-    _, pack, receipt, registered = release
-    receipt["pendingRouteRawBudget"] = LIMIT + 1 - pack.stat().st_size - registered
+    _, pack, receipt, _ = release
+    receipt["pendingRouteRawBudget"] = LIMIT + 1 - pack.stat().st_size
     assert run(pack, receipt) == 1
     result = json.loads(capsys.readouterr().out)
     assert (result["status"], result["headroom_bytes"], result["proven_over_bytes"]) == ("FAIL", -1, 1)
@@ -164,3 +165,58 @@ def test_invalid_pak_cannot_pass(release, capsys, corrupt_member):
     result = json.loads(capsys.readouterr().out)
     assert result["resources_pak"] is None
     assert any("resources.pak" in reason for reason in result["reasons"])
+
+
+def test_script_budget_excludes_registration_runtime_and_media(release, tmp_path, capsys):
+    from zipfile import ZipFile, ZIP_DEFLATED
+
+    assets, pack, receipt, registered = release
+    media = assets.parent / "resources.pak"
+    with ZipFile(media, "w", ZIP_DEFLATED) as z:
+        z.writestr("a.png", b"pixels" * 100)
+    script = tmp_path / "text.zip"
+    with ZipFile(script, "w", ZIP_DEFLATED) as z:
+        z.writestr("frames.txt", b"text" * 100)
+    (tmp_path / "theme.ogg").write_bytes(b"audio")
+    (tmp_path / "library.dll").write_bytes(b"runtime")
+    receipt["totalUpperBound"] = LIMIT - script.stat().st_size
+    opts = ("--script-resource", script, "--extra-assets", media, tmp_path / "theme.ogg", tmp_path / "library.dll")
+    assert run(pack, receipt, *opts) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["script_payload_bytes"] == pack.stat().st_size + script.stat().st_size
+    assert row["deployed_sidecar_bytes"] == registered + script.stat().st_size + media.stat().st_size + 12
+    assert row["headroom_bytes"] == 0
+    receipt["totalUpperBound"] += 1
+    assert run(pack, receipt, *opts) == 1
+    assert json.loads(capsys.readouterr().out)["proven_over_bytes"] == 1
+
+
+def test_media_cannot_stand_in_for_missing_script_resource(release, capsys):
+    assets, pack, receipt, registered = release
+    (assets / "song.mp3").write_bytes(b"music" * 1000)
+    receipt["requiredSidecarBytes"] = 1
+    assert run(pack, receipt, "--extra-assets", assets / "song.mp3") == 2
+    row = json.loads(capsys.readouterr().out)
+    assert row["deployed_sidecar_bytes"] > registered
+    assert row["script_sidecar_bytes"] == 0 and row["total_upper_bound_bytes"] is None
+    assert any("sidecars incomplete" in s for s in row["reasons"])
+
+
+def test_bound_resource_digest_and_crc_checked_before_scoring(release, tmp_path, capsys):
+    from zipfile import ZipFile
+
+    _, pack, receipt, _ = release
+    mounted = tmp_path / "bundle/mount/n01/text/art.zip"
+    mounted.parent.mkdir()
+    original = tmp_path / "art.zip"
+    for name, frame in ((original, b"alpha"), (mounted, b"bravo")):
+        with ZipFile(name, "w") as archive:
+            archive.writestr("text/frame.txt", frame)
+    assert run(pack, receipt, "--script-resource", original) == 1
+    assert "mounted script resource SHA-256 differs" in str(json.loads(capsys.readouterr().out)["reasons"])
+    damaged = original.read_bytes().replace(b"alpha", b"delta")
+    original.write_bytes(damaged)
+    mounted.write_bytes(damaged)
+    assert run(pack, receipt, "--script-resource", original) != 0
+    assert json.loads(capsys.readouterr().out)["status"] != "PASS"
+    assert run(pack, receipt) != 0
