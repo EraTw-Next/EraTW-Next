@@ -235,6 +235,40 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         put(right, a)
         return True
     if isinstance(v, CopyArray):
+        if 'RESULTS' in v and any(private(n) or n == 'LOCALS' for n in v):
+            # VariableEvaluator.CopyArray reads and writes in ascending order.
+            # The system inventory authenticates RESULTS separately from the
+            # frame bounds. Never infer either length from a scalar access.
+            read_results = v.source == 'RESULTS'
+            local = v.dest if read_results else v.source
+            key = canonical_key(local)
+            if (op.kind != 'copy-array' or defaults.get('RESULTS') != 200 or private('RESULTS')
+                    or _index_shadowed('RESULTS', sym) or sym.has_shared(key)
+                    or key == 'LOCALS' and (key not in hosted or _index_shadowed(key, sym))):
+                return False
+            cells = vector(local)
+            if not cells or not is_text(cells[0]) or len(cells) > 1000:
+                raise ValueError('SPEC_CONFLICT: RESULTS copy owner')
+            count = min(len(cells), defaults['RESULTS'])
+            if count == 1:
+                cell, result = cells[0], Slot('RESULTS', (0,))
+            else:
+                if key not in hosted:
+                    raise ValueError('SPEC_CONFLICT: RESULTS copy layout')
+                bank, number, shape = hosted[key]
+                if bank not in ('frame.d.s', 'frame.s.s') or shape != (len(cells),):
+                    raise ValueError('SPEC_CONFLICT: RESULTS copy layout')
+                i = fresh()
+                ops.append(Op('for', Counted(i, 0, count, 1), op.at))
+                cell = SharedTextSlot(bank, (number, len(cells), Index(i)))
+                result = Slot('RESULTS', (Index(i),))
+            if read_results:
+                put(cell, result)
+            else:
+                put(result, cell)
+            if count > 1:
+                ops.append(Op('next', None, op.at))
+            return True
         if v == CopyArray('LIST_COLOR_DEFAULT', 'LIST_COLOR'):
             src = sym.shared_decl(v.source)
             dst = sym.shared_decl(v.dest)
@@ -249,13 +283,11 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
                 put(Slot(v.dest, (i,)), item)
             return True
         if not private(v.dest) and not (v.dest == 'RESULTS' and defaults.get('RESULTS') == 200
-                                        and not sym.has_shared('RESULTS') and v.source == 'RESULTS_TASTE'):
+                                        and not _index_shadowed('RESULTS', sym) and v.source == 'RESULTS_TASTE'):
             return False  # Scalar write rights are not whole-array rights.
-        if private(v.source) and v.dest != 'RESULTS':
-            return False
         if private(v.source):
-            src = vector(v.source)
-        elif v.source == 'TARGET' and not sym.has_shared('TARGET') and not private('TARGET') and defaults.get('TARGET') == 300:
+            return False
+        if v.source == 'TARGET' and not sym.has_shared('TARGET') and defaults.get('TARGET') == 300:
             src = tuple(Slot('TARGET', (i,)) for i in range(300))
         else:
             d = sym.shared_decl(v.source)

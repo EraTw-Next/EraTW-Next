@@ -1,4 +1,5 @@
 from dataclasses import replace
+from hashlib import sha256
 from itertools import count
 
 import pytest
@@ -144,3 +145,61 @@ def test_split_results_keeps_full_count_and_writes_only_bounded_prefix():
     assert item.value.dest == Slot('RESULTS',(Index(loop.value.counter),)) and end.kind == 'next'
     assert {'host.split_count','SPLIT_ITEM','write.RESULT','write.RESULTS'} <= compile_ops(ops)[1]
     assert not lower_op(op._replace(value=op.value._replace(dest='SAVESTR')), sym)[0]
+
+
+@pytest.mark.parametrize('source,dest,size,storage,limit', [
+    ('TEMP_EFFECT', 'RESULTS', 7, '', 7),
+    ('RESULTS', 'TEMP_EFFECT', 201, 'DYNAMIC ', 200),
+    ('TEMP_EFFECT', 'RESULTS', 1000, 'DYNAMIC ', 200),
+    ('RESULTS', 'LOCALS', 12, '', 12),
+    ('TEMP_EFFECT', 'RESULTS', 1, 'DYNAMIC ', 1),
+])
+def test_results_copy_uses_a_bounded_prefix_of_the_original_bank(source, dest, size, storage, limit):
+    from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes, encode_programs
+    from tools.n01.binary_verify import verify_package
+    from tools.n01.compiler import lower
+    from tools.n01.kojo_core import lower_units
+
+    decl = f'#LOCALSSIZE {size}' if dest == 'LOCALS' else f'#DIMS {storage}TEMP_EFFECT, {size}'
+    raw = f'@SYSTEM_TITLE\n{decl}\nARRAYCOPY "{source}", "{dest}"\nRETURN 1\n'.encode()
+    sym = syms()
+    u, = lower(raw, author=False, aliases={}, symbols=sym, source_path='ERB/Effects.ERB')
+    assert not u.issues
+    defaults = _SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {'RESULTS': 200})
+    f = _frame_unit(u, defaults=defaults, symbols=sym)
+    stores = [op.value for op in f.ops if op.kind == 'string-store']
+    store, = stores
+    cell, result = (store.dest, store.value) if source == 'RESULTS' else (store.value, store.dest)
+    if limit == 1:
+        assert result == Slot('RESULTS', (0,)) and cell.bank == 'LOCALS'
+    else:
+        loop, _, end, ret = f.ops
+        assert (loop.kind, end.kind, ret.kind) == ('for', 'next', 'return')
+        assert (loop.value.start, loop.value.limit, loop.value.step) == (0, limit, 1)
+        axis = Index(loop.value.counter)
+        assert result == Slot('RESULTS', (axis,))
+        assert cell == SharedTextSlot('frame.d.s' if storage else 'frame.s.s',
+                                      (2 if dest == 'LOCALS' else 3, size, axis))
+    grants = read_requirements([(1, f)])
+    assert ('write.RESULTS' in {b.name for b in grants}) == (dest == 'RESULTS')
+    programs = lower_units([f], bindings=grants)
+    origins = {p.block: {at: [('ERB/Effects.ERB', sha256(raw).hexdigest(), at)]
+                         for n in p.nodes for at in n.sources} for p in programs}
+    blob = encode_programs(programs, origins, grants=grants)
+    verify_package(blob, native=True, tables=())
+    assert len(blob) < 2000
+    for sizes in ({}, {'RESULTS': 199}, {'RESULTS': 201}):
+        with pytest.raises(ValueError, match='no trusted vector layout RESULTS'):
+            _frame_unit(u, defaults=_SystemFrameSizes(defaults.frame, sizes), symbols=sym)
+    with pytest.raises(ValueError, match='no trusted vector layout RESULTS'):
+        _frame_unit(u, defaults=defaults, symbols=replace(sym, macro_names={'RESULTS'}))
+
+
+def test_results_copy_requires_fixed_typed_owners():
+    sym = syms()
+    private = {'TEMP_EFFECT': (Slot('LOCAL', (0,)),)}
+    for src, dst in (('TEMP_EFFECT', 'RESULTS'), ('RESULTS', 'TEMP_EFFECT')):
+        with pytest.raises(ValueError, match='RESULTS copy owner'):
+            lower_op(Op('copy-array', CopyArray(src, dst), AT), sym, private)
+    for src, dst in (('RESULTS', 'SAVESTR'), ('SAVESTR', 'RESULTS'), ('RESULTS', 'RESULTS')):
+        assert not lower_op(Op('copy-array', CopyArray(src, dst), AT), sym)[0]
