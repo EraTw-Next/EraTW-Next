@@ -1047,7 +1047,6 @@ public partial class NextWorkbench
                     _pressedAnswer = null;
                     if (key.Disabled || !ReferenceEquals(frame, _question) || index < _answerStart ||
                         index >= _answerStart + _answerCapacity) return;
-                    down = key.GetLocalMousePosition();
                     Reveal();
                     if (!revealing && AnswerAccess(frame) is { } held)
                     {
@@ -1058,21 +1057,25 @@ public partial class NextWorkbench
                 };
                 key.FocusExited += () => { if (_pressedAnswer == key) _pressedAnswer = null; };
                 key.GuiInput += input => {
-                    if (surface is not null)
+                    // Use the event's button-local position, not the latest
+                    // sampled pointer. A queued out-and-back drag still cancels.
+                    if (input is InputEventKey { Pressed: true, Echo: false } or InputEventJoypadButton { Pressed: true })
+                        vk = 0;
+                    if (input is InputEventMouseButton mouse && MouseVk(mouse.ButtonIndex) is > 0 and var button &&
+                        (surface is not null || mouse.ButtonIndex == MouseButton.Left))
                     {
-                        if (input is InputEventKey { Pressed: true, Echo: false } or InputEventJoypadButton { Pressed: true }) vk = 0;
-                        if (input is InputEventMouseButton mouse && MouseVk(mouse.ButtonIndex) != 0)
+                        if (mouse.Pressed)
                         {
-                            int button = MouseVk(mouse.ButtonIndex);
-                            if (mouse.Pressed) vk = mouse.DoubleClick ? -1 : button;
-                            else if (button != vk || !new Rect2(Vector2.Zero, key.Size).HasPoint(mouse.Position) ||
-                                mouse.Position.DistanceTo(down) > 8) CancelAnswerPress();
+                            down = mouse.Position;
+                            vk = mouse.DoubleClick ? -1 : button;
                         }
+                        else if (_pressedAnswer == key && (button != vk || mouse.Canceled ||
+                            !new Rect2(Vector2.Zero, key.Size).HasPoint(mouse.Position) ||
+                            mouse.Position.DistanceTo(down) > 8)) CancelAnswerPress();
                     }
-                    if (input is InputEventMouseMotion { ButtonMask: var mask } &&
-                        (surface is not null ? vk != 0 : (mask & MouseButtonMask.Left) != 0) &&
-                        key.GetLocalMousePosition().DistanceTo(down) > 8)
-                        _pressedAnswer = null;
+                    if (input is InputEventMouseMotion motion && _pressedAnswer == key && vk != 0 &&
+                        (!new Rect2(Vector2.Zero, key.Size).HasPoint(motion.Position) ||
+                            motion.Position.DistanceTo(down) > 8)) CancelAnswerPress();
                     PageAnswers(input);
                 };
             }
