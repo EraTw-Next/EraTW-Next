@@ -78,6 +78,22 @@ public partial class NextWorkbench
             editor.Text == document && !panel.HasDraft, "Lost project focus or changed document.");
         TapShortcut(Key.Tab);
         AssertNative(UiControl<Button>(panel, "AuthorBrowse").HasFocus(), "Path Tab skipped browse.");
+        var browse = UiControl<Button>(panel, "AuthorBrowse");
+        browse.EmitSignal(BaseButton.SignalName.Pressed);
+        await WaitForLayout(4);
+        var picker = panel.FindChildren("*", "FileDialog", true, false).OfType<FileDialog>().Single();
+        AssertNative(picker.Visible && picker.HasNode("PresentationGuard"), "Project picker skipped shortcut protection.");
+        using (var down = new InputEventKey { Keycode = Key.F10, CtrlPressed = true, Pressed = true })
+            picker.PushInput(down, true);
+        SendShortcut(Key.F10, false);
+        await WaitForLayout();
+        AssertNative(_privacy && !picker.Visible && !panel.IsVisibleInTree() && AudioServer.IsBusMute(0),
+            "Author project picker escaped privacy.");
+        TapShortcut(Key.F10);
+        await WaitForLayout(3);
+        AssertNative(!_privacy && !picker.Visible && browse.HasFocus() && editor.Text == document &&
+            !panel.HasDraft, $"Project picker lost return focus: {FocusOwner?.Name}");
+        AssertPendingScroll(waiting);
         var disconnect = UiControl<Button>(panel, "AuthorDisconnect");
         var approve = UiControl<Button>(panel, "AuthorConfirm");
         editor.Text = "\n" + document;
