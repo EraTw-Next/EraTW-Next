@@ -1,4 +1,3 @@
-import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -7,7 +6,7 @@ from tempfile import TemporaryDirectory
 from tests.n01_proof import declared_line
 from tools.n01.trace_sources import source_root
 from tools.n01.batch import Profile, Session
-from tools.n01.pack import _pack
+from tools.n01.pack import _pack, _rule_proof
 
 
 class ProcedureBorrowTests(unittest.TestCase):
@@ -44,7 +43,10 @@ Buffer:LOCAL:(LOCAL:1) = Cube:MID:LOCAL:(LOCAL:1)
 RETURN
 ''', '#DIM Cube, 22, 5, 5\n')
         self.assertFalse([issue for unit in build.files['test.erb'] for issue in unit.issues])
-        root, paint, blend, copy = json.loads(_pack(build))['units']
+        # Cube is a local declaration proof, not a trusted engine storage bank.
+        with self.assertRaisesRegex(ValueError, 'SPEC_CONFLICT: no trusted storage layout'):
+            _pack(build)
+        root, paint, blend, copy = _rule_proof(build)['units']
         for call, bank in [(root['ops'][0], 'GID'), (paint['ops'][1], 'MATRIX'), (blend['ops'][0], 'Colors')]:
             self.assertEqual(call['value']['args'][0], {'type': 'BorrowedIntVector', 'bank': bank})
         self.assertNotIn('rank', paint['private'][0])
@@ -60,7 +62,9 @@ RETURN
     def test_row_and_source_proof(self):
         header = '#DIM Cube, 22, 5, 5\n'
         build = self.build('#DIM Sheet\nCube:Sheet:1:0 = 0, 256, 0, 0, 0\nRETURN\n', header)
-        packet = json.loads(_pack(build))
+        with self.assertRaisesRegex(ValueError, 'SPEC_CONFLICT: no trusted storage layout'):
+            _pack(build)
+        packet = _rule_proof(build)
         op = packet['units'][0]['ops'][0]
         self.assertEqual(op['kind'], 'integer-list-store')
         self.assertEqual(op['value'][0]['indices'][1:], [1, 0])
@@ -287,11 +291,11 @@ RETURN
 class Stage4Wave1Tests(unittest.TestCase):
     defaults = {'LOCAL': 200, 'LOCALS': 100}
 
-    def compile_frame(self, unit):
+    def compile_frame(self, unit, *, symbols=None, checked_erh=None):
         from tools.n01.binary_pack import _frame_unit, read_requirements
         from tools.n01.kojo_core import lower_unit
 
-        framed = _frame_unit(unit, defaults=self.defaults)
+        framed = _frame_unit(unit, defaults=self.defaults, symbols=symbols, checked_erh=checked_erh)
         grants = read_requirements([(1, framed)])
         program = lower_unit(framed, bindings=grants)
         effects = [(grants[n.value.capability-1], n.value) for n in program.nodes
@@ -608,11 +612,15 @@ class Stage5Wave1Tests(unittest.TestCase):
         post, = [e for b, e in effects if b.name == 'frame.s.i.postdec']
         self.assertEqual(program.node(read.next.node).value, post)
 
-    def test_numeric_toint_is_not_a_coercion(self):
+    def test_numeric_toint_identity_requires_ordered_game_profile(self):
         from tools.n01.symbols import BUILTINS, Symbols
         from tools.n01.terms import Invalid, expression
+        profile = Symbols(native=True, engine_ordered=True, game=True, builtins=BUILTINS)
+        self.assertEqual(expression('TOINT(3)', profile), 3)
         with self.assertRaisesRegex(Invalid, 'builtin-arguments'):
-            expression('TOINT(3)', Symbols(native=True, engine_ordered=True, game=True, builtins=BUILTINS))
+            expression('TOINT(3)', replace(profile, game=False))
+        with self.assertRaisesRegex(Invalid, 'builtin-arguments'):
+            expression('TOINT(3, 4)', profile)
 
     def test_text_search_holes_and_exact_flag(self):
         program, _, effects = self.source(b'LOCAL = FINDELEMENT(LOCALS, ESCAPE(ARGS:0), , , 1)')
@@ -754,9 +762,14 @@ class Stage6Wave2Tests(unittest.TestCase):
         self.assertEqual([(arg.tag, arg.value) for arg in tree.args], [(1, 500), (2, '1.4'), (5, 1), (1, 1)])
 
     def test_numeric_toint_reports_original_line(self):
-        unit, = self.units(b'@BadCast\nLOCAL = 3\nLOCAL = TOINT(LOCAL * 0.5)\nRETURN\n')
-        self.assertEqual((unit.issues[0].code, unit.issues[0].at.line),
-                         ('builtin-arguments: TOINT requires string', 3))
+        from tools.n01.terms import Builtin, Literal, Slot
+        raw = b'@Cast\nLOCAL = 3\nLOCAL = TOINT(LOCAL * 0.5)\nRETURN\n'
+        unit, = self.units(raw)
+        self.assertFalse(unit.issues, unit.issues)
+        self.assertEqual((unit.ops[1].at.line, unit.ops[1].value.value),
+                         (3, Builtin('ft.idm', (Slot('LOCAL', (0,)), Literal('0.5')))))
+        bad, = self.units(raw.replace(b'0.5)', b'0.5, 1)'))
+        self.assertEqual((bad.issues[0].code, bad.issues[0].at.line), ('builtin-arguments', 3))
 
     def test_float_helper_cannot_capture_effects_or_invalid_stack(self):
         from tools.n01.terms import pure_signature
@@ -1394,11 +1407,19 @@ class Stage9Wave1Tests(unittest.TestCase):
         self.assertEqual((restore.args[0].tag, restore.args[0].value), (5, read.destination))
 
     def test_live_name_and_dimension_are_only_metadata(self):
-        unit, _ = self.source(b'LOCAL = VARSIZE(LOCALS)\nLOCAL:1 = VARSIZE(LOCALS, LOCAL:2)')
+        from tools.n01.binary_pack import _ERH
+        witness = _ERH['erh.CARD_HAND']
+        unit, symbols = self.source(b'LOCAL = VARSIZE(LOCALS)\nLOCAL:1 = VARSIZE(LOCALS, LOCAL:2)', witness)
         self.assertFalse(unit.issues, unit.issues)
-        _, grants, _ = self.compile_frame(unit)
-        self.assertEqual({b.name: (b.mode, b.parameters, b.result) for b in grants if b.access == 'pure'},
+        with self.assertRaisesRegex(ValueError, 'VARSIZE dimension convention unavailable'):
+            self.compile_frame(unit)
+        _, grants, _ = self.compile_frame(unit, symbols=symbols,
+            checked_erh=lambda wire: symbols.shared_decl(wire[4:]) == _ERH[wire])
+        self.assertEqual({b.name: (b.mode, b.parameters, b.result) for b in grants if b.name.startswith('VARSIZE')},
                          {'VARSIZE': (1, (2,), 1), 'VARSIZE.si': (1, (2, 1), 1)})
+        self.assertFalse(any('CARD_HAND' in b.name for b in grants))
+        self.assertEqual({b.name for b in grants if b.access == 'pure'},
+                         {'VARSIZE', 'VARSIZE.si', 'SPLIT_ITEM', 'TOINT', 'TOUPPER'})
 
     def test_closed_getvars_uses_only_declared_text_banks(self):
         from tools.n01.binary_pack import _ERH, _frame_unit, read_requirements
@@ -1633,12 +1654,12 @@ class Stage9Wave3Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unproved frame borrow'):
             _inline_frame_borrows(owner, {'fillrow': leaves['fillrow']}.get)
 
-    def split_method(self, body):
+    def split_method(self, body, *, size=1000):
         from tools.n01.compiler import lower
         from tools.n01.symbols import BUILTINS, Symbols
 
         unit, = lower(b'@ReadPart(ARGS, ARGS:1 = ":")\n#FUNCTIONS\n#LOCALSIZE 2\n#LOCALSSIZE 1\n'
-                      b'#DIMS DYNAMIC Parts, 1000\nSPLIT ARGS, ARGS:1, Parts, LOCAL:1\n' + body,
+                      b'#DIMS DYNAMIC Parts, %d\nSPLIT ARGS, ARGS:1, Parts, LOCAL:1\n' % size + body,
                       author=False, aliases={}, symbols=Symbols(native=True, engine_ordered=True, game=True,
                       macro_names=set(), compati_rand=False, methods={'readpart'}, text_methods={'readpart'},
                       builtins=BUILTINS))
@@ -1663,8 +1684,12 @@ class Stage9Wave3Tests(unittest.TestCase):
         self.assertTrue(any(n.tag == 6 and n.value.value.value == '' for n in p.nodes))
 
     def test_oversize_mutable_split_not_virtualized(self):
+        body = b'Parts:0 \'= "changed"\nRETURNF Parts:0\n'
+        _, _, effects = self.split_method(body)
+        cells = [(b.name, e.args[1].value) for b, e in effects if b.name.startswith('frame.d.s.')]
+        self.assertEqual(cells, [('frame.d.s.' + op, 1000) for op in ('split', 'set', 'get')])
         with self.assertRaisesRegex(ValueError, 'frame extent'):
-            self.split_method(b'Parts:0 \'= "changed"\nRETURNF Parts:0\n')
+            self.split_method(body, size=1001)
 
 
 class Stage10Wave1Tests(unittest.TestCase):
@@ -2403,7 +2428,9 @@ class Stage12Wave1Tests(unittest.TestCase):
 
     def test_copied_reader_is_not_a_grant(self):
         unit, _ = self.source(b'LOCAL = SQL_P_EXECUTE_READER("QOL_DISH_DB", "SELECT name FROM QOL_WOOD_DB", "1")')
-        self.assertTrue(unit.issues)
+        self.assertFalse(unit.issues, unit.issues)
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED: pure SQL_P_EXECUTE_READER'):
+            self.compile_frame(unit)
 
 
 class Stage12Wave2Tests(unittest.TestCase):
@@ -2477,7 +2504,9 @@ class Stage12Wave2Tests(unittest.TestCase):
 
     def test_copied_scalar_has_no_site(self):
         unit, _ = self.source(b'LOCAL = SQL_P_EXECUTE_SCALAR_LONG("QOL_DISH_DB", "SELECT COUNT(*) FROM GRAPH_EDGE")')
-        self.assertTrue(unit.issues)
+        self.assertFalse(unit.issues, unit.issues)
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED: pure SQL_P_EXECUTE_SCALAR_LONG'):
+            self.compile_frame(unit)
 
     def test_save_mark_has_no_ordinary_writer(self):
         from tools.n01.binary_pack import _WRITABLE, _bulk_bank
@@ -2541,7 +2570,7 @@ class Stage12Wave3Tests(unittest.TestCase):
     qol = Stage12Wave2Tests.qol
 
     def test_version_character_columns(self):
-        from tools.n01.binary_pack import _ERH
+        from tools.n01.binary_pack import _ERH, _frame_unit
         from tools.n01.compiler import lower
         from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
 
@@ -2552,7 +2581,11 @@ class Stage12Wave3Tests(unittest.TestCase):
         unit, = lower(('@VERSION_UP\n' + body + 'RETURN 0\n').encode(), author=False, aliases={}, symbols=symbols)
         self.assertFalse(unit.issues, unit.issues)
         _, grants, effects = self.compile_frame(unit)
-        self.assertTrue(any(b.name.startswith('VARSIZE') for b in grants))
+        framed = _frame_unit(unit, defaults=self.defaults, symbols=symbols,
+                             checked_erh=lambda wire: symbols.shared_decl(wire[4:]) == _ERH[wire])
+        self.assertEqual([op.value.limit for op in framed.ops if op.kind == 'for'],
+                         [_ERH['erh.' + k].size for k in names])
+        self.assertFalse(any('VARSIZE' in b.name for b in grants))
         # A frame get is an ordered effect, so its result slot (not the grant ID)
         # is passed to CVARSET. Check the producer and the consumed column.
         reads = {e.destination for b, e in effects if b.name == 'frame.s.i.get'
@@ -2962,12 +2995,11 @@ class Stage13Wave3Tests(unittest.TestCase):
         self.assertFalse(unit.issues, unit.issues)
         self.assertEqual(unit.ops[0].value.args[1], Method('rowno', (Slot('ARG', (0,)), None)))
 
-    def test_debug_clear_keeps_runtime_guard(self):
-        from tools.n01.terms import Builtin
-        unit, = self.units('@DisplayLine\n;#;CLEARLINE 1 ;注释行\nRETURN 0\n')
+    def test_release_debug_clear_does_not_reach_runtime(self):
+        unit, = self.units('@DisplayLine\n;#;CLEARLINE 1 ;注释行\n;!;CLEARLINE 2\nRETURN 0\n')
         self.assertFalse(unit.issues, unit.issues)
-        self.assertEqual([(op.kind, op.value) for op in unit.ops[:3]],
-                         [('if', Builtin('debug.enabled', ())), ('clear-lines', 1), ('end', None)])
+        self.assertEqual([(op.at.line, op.kind, op.value) for op in unit.ops],
+                         [(3, 'clear-lines', 2), (4, 'return', 0)])
 
     def test_projection_is_still_a_method_in_compound_axis(self):
         from tools.n01.symbols import Shared
