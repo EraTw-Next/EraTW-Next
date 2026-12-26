@@ -43,6 +43,12 @@ public partial class FrontendProbe : Control
                 GetTree().Quit();
                 return;
             }
+            await ProbeMapInput();
+            if (OS.GetCmdlineUserArgs().Contains("--map-only"))
+            {
+                GetTree().Quit();
+                return;
+            }
             if (OS.GetCmdlineUserArgs().Contains("--slow-boot"))
                 await ProbeSlowBoot(root);
             await ProbePlayback(root);

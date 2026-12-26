@@ -28,6 +28,7 @@ internal sealed partial class MapNavigationOverlay : Control
     private bool _list;
     private bool _small;
     private int _generation;
+    private (Key Key, string Query)? _searchPress;
 
     internal MapNavigationData? Data { get; private set; }
     internal event Action<MapNavigationData, MapNode>? Navigate;
@@ -62,6 +63,7 @@ internal sealed partial class MapNavigationOverlay : Control
         _search.AddThemeStyleboxOverride("normal", Box(new("0a1c1d"), Border));
         _search.AddThemeStyleboxOverride("focus", Box(new("132e2e"), Jade));
         _search.TextChanged += _ => Refresh();
+        _search.FocusExited += () => _searchPress = null;
         _search.TextSubmitted += _ => _cards.Keys.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
         _people = Tool(_paper, "MapPeople", "有人", Refresh, true);
         _people.TooltipText = "只看已显示人物的地点";
@@ -148,6 +150,7 @@ internal sealed partial class MapNavigationOverlay : Control
 
     private void ClearBoard()
     {
+        _searchPress = null;
         _generation++;
         _cards.Clear();
         _groups.Clear();
@@ -277,7 +280,7 @@ internal sealed partial class MapNavigationOverlay : Control
                 Navigate?.Invoke(data, node);
         });
         button.Disabled = !node.CanChoose;
-        button.ButtonDown += () =>
+        UiButtons.GuardPress(button, () =>
         {
             armed = null;
             if (button.Disabled || !ReferenceEquals(data, Data)) return;
@@ -288,9 +291,7 @@ internal sealed partial class MapNavigationOverlay : Control
             }
             button.GrabFocus();
             armed = button;
-        };
-        button.ButtonUp += () => armed = null;
-        button.FocusExited += () => armed = null;
+        }, () => armed = null);
         return button;
     }
 
@@ -356,10 +357,24 @@ internal sealed partial class MapNavigationOverlay : Control
 
     public override void _Input(InputEvent input)
     {
-        if (!IsVisibleInTree() || VisibilityLayer == 0 ||
-            input is not InputEventKey { Pressed: true, Echo: false, AltPressed: false, MetaPressed: false } key) return;
+        if (!IsVisibleInTree() || VisibilityLayer == 0 || input is not InputEventKey key) return;
         var focus = GetViewport().GuiGetFocusOwner();
-        if (key.Keycode == Key.Escape && !_search.HasImeText()) CloseRequested?.Invoke();
+        if (focus == _search && _search.HasImeText()) { _searchPress = null; return; }
+        // Moving focus on key-down can deliver repeats to a travel button.
+        // A new filter, board or focus owner cancels the held search.
+        if (focus == _search && key.Keycode is Key.Enter or Key.KpEnter)
+        {
+            GetViewport().SetInputAsHandled();
+            if (key.Echo) return;
+            var held = _searchPress;
+            _searchPress = null;
+            if (key.AltPressed || key.MetaPressed || key.CtrlPressed || key.ShiftPressed) return;
+            if (key.Pressed) _searchPress = (key.Keycode, _search.Text);
+            else if (held == (key.Keycode, _search.Text)) _cards.Keys.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
+            return;
+        }
+        if (!key.Pressed || key.Echo || key.AltPressed || key.MetaPressed) return;
+        if (key.Keycode == Key.Escape) CloseRequested?.Invoke();
         else if (key.Keycode == Key.F && key.CtrlPressed)
         {
             _search.GrabFocus();

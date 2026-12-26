@@ -1,0 +1,88 @@
+using Godot;
+using EraTW.Next.GEmuera;
+
+public partial class FrontendProbe
+{
+    private async Task ProbeMapInput()
+    {
+        var overlay = new MapNavigationOverlay { Presenter = new MapNavigationPresenter() };
+        var port = new SubViewport { Size = new(960, 540), HandleInputLocally = true };
+        AddChild(port);
+        port.AddChild(overlay);
+        overlay.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        int sent = 0;
+        string? value = null;
+        overlay.Navigate += (_, node) => { ++sent; value = node.Value; };
+        var map = new MapNavigationData("青岚乡", "林间驿站", MapMode.List,
+            [new("river", "渡口", MapAccess.Offered, 0, "022"),
+             new("gate", "山门", MapAccess.Denied), new("tea", "山岚亭", MapAccess.Offered, 1, "65")]);
+        overlay.Bind(map);
+        for (int i = 0; i < 4; ++i) await Frame();
+        Button Card(int index) => (Button)overlay.FindChild("MapDestination_" + index, true, false);
+        var search = (LineEdit)overlay.FindChild("MapSearch", true, false);
+        void Click(Vector2 position, bool down, bool twice = false)
+        {
+            using var edge = new InputEventMouseButton { Position = position, GlobalPosition = position,
+                ButtonIndex = MouseButton.Left, ButtonMask = down ? MouseButtonMask.Left : 0,
+                Pressed = down, DoubleClick = twice };
+            port.PushInput(edge, true);
+        }
+        void Enter(bool down, bool echo = false)
+        {
+            using var key = new InputEventKey { Keycode = Key.Enter, Pressed = down, Echo = echo };
+            port.PushInput(key, true);
+        }
+        void Filter(string query)
+        {
+            search.Text = query;
+            search.EmitSignal(LineEdit.SignalName.TextChanged, query);
+        }
+        var hit = Card(0).GetGlobalRect().GetCenter();
+        Click(hit, true);
+        foreach (var point in new[] { hit + new Vector2(16, 0), hit })
+        {
+            using var move = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                ButtonMask = MouseButtonMask.Left, Relative = point - hit };
+            port.PushInput(move, true);
+        }
+        Click(hit, false);
+        Require(sent == 0, "Map drag returning to a destination caused travel");
+        Click(hit, true, true);
+        Click(hit, false);
+        Require(sent == 0, "A double click repeated travel");
+        Click(hit, true);
+        Click(hit, false);
+        Require(sent == 1 && value == "022", "Map changed the native destination");
+        search.GrabFocus();
+        Filter("山");
+        Enter(true);
+        Enter(true, true);
+        Require(search.HasFocus() && sent == 1, "Held Enter moved focus off the map filter");
+        Filter("渡");
+        Enter(false);
+        Require(search.HasFocus() && sent == 1, "Changing the map filter transferred a held key");
+        Filter("山");
+        await Frame();
+        Enter(true);
+        overlay.Bind(map with { Title = "新地图" }, retainView: true);
+        Enter(false);
+        Require(search.HasFocus() && sent == 1, "A new map inherited the old search gesture");
+        Filter("山门");
+        Enter(true);
+        Enter(false);
+        Require(search.HasFocus() && sent == 1, "A denied location became a destination");
+        Filter("山");
+        await Frame();
+        Enter(true);
+        Enter(false);
+        await Frame();
+        Require(Card(1).HasFocus() && sent == 1, "Map filter release failed to focus the offered destination");
+        Enter(true);
+        Enter(false);
+        Require(sent == 2 && value == "65", "A fresh Enter did not navigate exactly once");
+        overlay.Dismiss();
+        port.QueueFree();
+        await Frame();
+        GD.Print("ERATW_MAP_INPUT:PASS drag=true double=true searchRelease=true exactValue=true");
+    }
+}
