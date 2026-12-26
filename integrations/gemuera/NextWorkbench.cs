@@ -178,6 +178,7 @@ public partial class NextWorkbench : Control
         BuildCharacterArt();
         BuildSceneMedia();
         BuildPrimitiveInput();
+        ProtectOverlays();
         MoveChild(_boot, -1);
         MoveChild(_drawer, -1);
         MoveChild(_shortcuts, -1);

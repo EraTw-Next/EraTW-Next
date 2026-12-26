@@ -102,6 +102,8 @@ public partial class NextWorkbench
         for (int i = 0; i < 10; i++)
         {
             TapShortcut(Key.F8);
+            AssertNative(!_privacy && _input.HasFocus(), "Unmodified remapped key escaped editor");
+            TapShortcut(Key.F8, ctrl: true);
             await WaitForLayout(2);
             AssertNative(_privacy && _shield.Solid && AudioServer.IsBusMute(0) && !art.Visible && !clip.Visible,
                 "Curtain failed to cover host");

@@ -11,7 +11,7 @@ public partial class NextWorkbench
     private F002CharacterArtAdapter.Frame? _renderedArt;
     private Action? _dismissPage;
 
-    private bool FloatingAllowed => !_privacy && !_closing && !_transitioning && !BootOwnsInput &&
+    private bool FloatingAllowed => !_overlays.BlocksFloating && !_privacy && !_closing && !_transitioning && !BootOwnsInput &&
         !DrawerOpen && !ReadingHistory && !EditingPalette && !MediaPanelOpen && !Exploring &&
         !_checkpointPanel.Visible && !_readingDialog.Visible && !_playerInfo.Dialog.Visible && !_targetInfo.Dialog.Visible &&
         !(_scroll?.CoversStage ?? false);

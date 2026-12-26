@@ -52,6 +52,14 @@ internal sealed partial class BacklogSearch : HBoxContainer
         Reset();
     }
 
+    internal void ExitSearch()
+    {
+        _view.Clear();
+        Query.Text = "";
+        SetResult(null);
+        if (_body.IsVisibleInTree()) _body.GrabFocus();
+    }
+
     internal void Reset()
     {
         _view.Clear();

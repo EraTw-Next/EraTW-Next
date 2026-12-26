@@ -21,7 +21,7 @@ public partial class FrontendProbe
         shield.Bind(app, _ => false);
         var input = new HotkeyLayer();
         var prefs = new PresentationSettings(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
-        input.Bind(new HotkeyFocusRouter(), prefs, (_, _) => HotkeyFocus.Editing, _ => -1);
+        input.Bind(new HotkeyFocusRouter(), prefs, (_, _) => HotkeyFocus.Reading, _ => -1);
         app.AddChild(input);
         int count = 0;
         input.FullscreenChanged += () => count++;

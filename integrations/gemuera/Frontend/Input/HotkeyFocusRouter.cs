@@ -86,6 +86,8 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
         bool modified, int focusedIndex)
     {
         bool enter = key is Hotkey.Enter or Hotkey.KpEnter;
+        if (focus == HotkeyFocus.Editing && !modified && !alt &&
+            key is Hotkey.Privacy or Hotkey.Settings or Hotkey.F11) return HotkeyAction.Consume;
         if (key == Hotkey.Privacy)
         {
             Reset();
@@ -97,6 +99,8 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
         if (focus == HotkeyFocus.Curtain) return HotkeyAction.Consume;
         if (!modified && (key == Hotkey.F11 && !alt || alt && enter))
             return echo ? HotkeyAction.Consume : HotkeyAction.Fullscreen;
+        if (focus == HotkeyFocus.Editing && key == Hotkey.Settings && modified && !alt)
+            return echo ? HotkeyAction.Consume : HotkeyAction.Settings;
         if (modified || alt || key == Hotkey.Chord) return HotkeyAction.Pass;
         if (key == Hotkey.Settings) return echo ? HotkeyAction.Consume : HotkeyAction.Settings;
         if (key is Hotkey.Ctrl or Hotkey.RightMouse)

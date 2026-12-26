@@ -20,6 +20,14 @@ internal sealed partial class HotkeyLayer : Node
     private Window.ModeEnum _restore = Window.ModeEnum.Windowed;
     public event Action<bool>? Privacy;
     public event Action? Settings;
+    public Action<InputEventKey>? Back { get; set; }
+    public event Action<PopupMenu, bool>? PopupChanged;
+
+    private void Listen(PopupMenu popup)
+    {
+        popup.VisibilityChanged += () => PopupChanged?.Invoke(popup, popup.Visible);
+        if (popup.Visible) PopupChanged?.Invoke(popup, true);
+    }
     public event Action? Preview;
     public event Action? CancelPreview;
     public event Action? FocusLost;
@@ -65,6 +73,7 @@ internal sealed partial class HotkeyLayer : Node
             if (!IsInstanceValid(this) || !IsInsideTree() || !IsInstanceValid(child) ||
                 !GetParent().IsAncestorOf(child) || child.HasNode("PresentationGuard")) return;
             child.AddChild(new WindowGuard { Name = "PresentationGuard", Layer = 120, Origin = this });
+            if (child is PopupMenu popup) Listen(popup);
         }).CallDeferred();
     }
 
@@ -102,7 +111,7 @@ internal sealed partial class HotkeyLayer : Node
 
         public override void _Input(InputEvent input)
         {
-            if (IsInstanceValid(Origin) && Origin.IsInsideTree() && Origin.Handle(input, true))
+            if (IsInstanceValid(Origin) && Origin.IsInsideTree() && Origin.Handle(input, GetViewport()))
                 GetViewport().SetInputAsHandled();
         }
     }
@@ -140,11 +149,17 @@ internal sealed partial class HotkeyLayer : Node
         if (Handle(input)) GetViewport().SetInputAsHandled();
     }
 
-    private bool Handle(InputEvent input, bool dialog = false)
+    private bool Handle(InputEvent input, Viewport? child = null)
     {
         if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
             CancelPreview?.Invoke();
+        bool dialog = child != null;
         var key = input as InputEventKey;
+        if (!dialog && key is { Keycode: Key.Escape } && Back != null)
+        {
+            if (!Covered && key.Pressed && !key.Echo) Back(key);
+            return true; // also swallow echoes and the release after the panel has gone
+        }
         var mouse = input as InputEventMouseButton;
         if (key == null && mouse == null) return Covered;
         var mods = (InputEventWithModifiers)input;
@@ -173,8 +188,11 @@ internal sealed partial class HotkeyLayer : Node
             _ => null
         };
         if (hotkey == null) return Covered;
-        var owner = GetViewport().GuiGetFocusOwner();
-        var focus = Covered ? HotkeyFocus.Curtain : dialog ? HotkeyFocus.Overlay : _context(owner, input);
+        var owner = (child ?? GetViewport()).GuiGetFocusOwner();
+        var focus = Covered ? HotkeyFocus.Curtain : owner is LineEdit or TextEdit ? HotkeyFocus.Editing :
+            dialog ? HotkeyFocus.Overlay : _context(owner, input);
+        if (key is { Keycode: Key.F2, Pressed: true } && modified &&
+            (!key.CtrlPressed || key.MetaPressed || key.ShiftPressed)) return true;
         var action = _router.Route(hotkey.Value, focus, (long)Time.GetTicksMsec(), pressed,
             key?.Echo == true, mods.AltPressed, modified, _index(owner), privacy ? (int)code : 0);
         if (!pressed && _accept is { } accept && code == accept.Key)

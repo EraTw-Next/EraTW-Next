@@ -154,6 +154,7 @@ public partial class NextWorkbench
             if (_shown is { TimeoutMs: > 0 }) return;
             _scroll?.ObserveHistoryTurn();
         }
+        if (!ReadingHistory && !OpenPanel(UiLayer.History, CloseHistory)) return;
         _historyOpened = _shown;
         _historyFocus = GetViewport().GuiGetFocusOwner();
         if (index >= 0) _historySessions.Select(index);
@@ -221,6 +222,7 @@ public partial class NextWorkbench
             opened != null && NextBridge.Latest?.SameInput(opened) == true)
             _input.GrabFocus();
         else _historyOpen.GrabFocus();
+        _overlays.Closed(UiLayer.History);
     }
 
     private void HistoryVisibilityChanged()
@@ -240,7 +242,7 @@ public partial class NextWorkbench
             if (!@event.IsEcho())
             {
                 if (_backlog.Query.HasFocus() && _backlog.Query.HasImeText()) _backlog.Query.CancelIme();
-                else CloseHistory();
+                else if (!_overlays.Back()) CloseHistory();
             }
             viewport.SetInputAsHandled();
             return;

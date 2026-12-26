@@ -84,6 +84,9 @@ public partial class NextWorkbench
             AssertNative(_backlog.MatchNumber == 2 && _backlog.Result.Text == "FRONTEND_MARKER second",
                 "Hidden earlier content leaked into page search");
             Press(Key.Escape);
+            AssertNative(ReadingHistory && _historyText.HasFocus() && !_backlog.Result.Visible &&
+                _backlog.Query.Text.Length == 0, "Escape skipped the search layer");
+            Press(Key.Escape);
             await Wait(() => !ReadingHistory && _input.HasFocus(), "Did not leave page search");
             CheckDraft();
             GD.Print("ERATW_PAGE_SEARCH:PASS visible=200 matches=2 review=0 exposedJournal=false sameWait=true");
@@ -103,6 +106,8 @@ public partial class NextWorkbench
                     if (key == Key.F8) _preferences.Update(profile with { PrivacyKey = 8 }, persist: false);
                     for (int i = 0; i < 10; i++)
                     {
+                        Press(key);
+                        AssertNative(!_privacy && _backlog.Query.HasFocus(), "Bare privacy shortcut while typing");
                         Press(key, ctrl: true);
                         AssertNative(_privacy && _backlog.Query.HasFocus() && AudioServer.IsBusMute(0), "Search intercepted privacy");
                         Press(key);
@@ -192,7 +197,13 @@ public partial class NextWorkbench
                     "Keyboard copy truncated a long match");
                 GD.Print($"ERATW_LONG_MATCH:PASS chars={longLine.Length} range={bar.MaxValue - bar.Page:F0} cycles=3 copy=true");
                 Press(Key.Escape);
-                await Wait(() => !ReadingHistory && _input.HasFocus() && _input.Editable, "Draft focus lost on Escape.");
+                AssertNative(ReadingHistory && _historyText.HasFocus() && !_backlog.Result.Visible, "Search closed the reader");
+                Press(Key.F2);
+                await WaitForLayout(2);
+                AssertNative(!ReadingHistory && DrawerOpen && _overlays.Top == UiLayer.Settings, "Peer overlays overlapped");
+                Press(Key.Escape);
+                await Wait(() => !ReadingHistory && !DrawerOpen && _input.HasFocus() && _input.Editable, "Draft focus lost on Escape.");
+                GD.Print("ERATW_STACK:PASS search=2 peer=true restored=true bareBlocked=20");
                 CheckDraft();
             });
         }

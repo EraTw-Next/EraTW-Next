@@ -80,6 +80,7 @@ public partial class NextWorkbench
             if (EditingPalette) ClosePalette(false);
             else
             {
+                if (!OpenPanel(EraTW.Next.GEmuera.UiLayer.Palette, () => ClosePalette(false))) return;
                 _previewPalette = _appliedPalette;
                 _draftAccent = _appliedAccent;
                 _draftTypeface = _appliedTypeface;
@@ -220,6 +221,7 @@ public partial class NextWorkbench
         ApplyPalette();
         RefreshPaletteInput();
         _themeOpen.GrabFocus();
+        _overlays.Closed(EraTW.Next.GEmuera.UiLayer.Palette);
     }
 
     private void RefreshPaletteInput()

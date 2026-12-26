@@ -19,7 +19,6 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     };
     private readonly VBoxContainer _body = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
     private IPresentationSettings _settings = null!;
-    private Control? _previous;
     private HSlider? _drag;
     private event Action<PresentationPreferences>? Sync;
     private double _idle;
@@ -251,7 +250,6 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     public void Toggle()
     {
         if (Visible) { Close(); return; }
-        _previous = GetViewport().GuiGetFocusOwner();
         Visible = true;
         Refresh(_settings.Current);
         OpenChanged?.Invoke(true);
@@ -264,9 +262,13 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         Save();
         Visible = false;
         OpenChanged?.Invoke(false);
-        if (IsInstanceValid(_previous) && _previous!.IsVisibleInTree() && _previous.FocusMode != Control.FocusModeEnum.None)
-            _previous.GrabFocus();
-        _previous = null;
+    }
+
+    public void Dismiss() => Close();
+    public void Suspend(bool hidden)
+    {
+        _scrim.Visible = !hidden;
+        SetProcessInput(!hidden);
     }
 
     public override void _Input(InputEvent input)

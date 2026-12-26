@@ -70,6 +70,9 @@ public partial class NextWorkbench
         string draft = _input.Text;
         _preferences.Update(original with { PrivacyKey = 10, PrivacyCurtain = true });
         TapShortcut(Key.F2);
+        TapShortcut(Key.F10);
+        AssertNative(!DrawerOpen && !_privacy && _input.HasFocus(), "Editor accepted single-key shortcuts");
+        TapShortcut(Key.F2, ctrl: true);
         await WaitForLayout();
         foreach (string name in new[] { "MasterLevel", "MusicLevel", "MediaLevel" })
         {
@@ -141,9 +144,9 @@ public partial class NextWorkbench
         for (int i = 0; i < 5; ++i)
         {
             AssertNative(_input.HasFocus() && draft.Length != 0, "Drawer test requires a draft");
-            SendShortcut(Key.F2, true);
-            SendShortcut(Key.F2, true, echo: true);
-            SendShortcut(Key.F2, false);
+            SendShortcut(Key.F2, true, ctrl: true);
+            SendShortcut(Key.F2, true, ctrl: true, echo: true);
+            SendShortcut(Key.F2, false, ctrl: true);
             await WaitForLayout();
             AssertNative(DrawerOpen && _drawer.FindChild("MasterLevel", true, false) is HSlider { } master && master.HasFocus(),
                 $"F2 did not open on Master at {i}, focus={GetWindow().GuiGetFocusOwner()?.Name}");
@@ -155,14 +158,19 @@ public partial class NextWorkbench
                 TapShortcut(code, ctrl: true);
                 AssertNative(_privacy && AudioServer.IsBusMute(0), "Privacy key unavailable in settings");
                 var curtain = (Button)_drawer.FindChild("Curtain", true, false)!;
-                curtain.GrabFocus();
+                var saved = _preferences.Current;
                 TapShortcut(Key.Enter);
+                TapShortcut(Key.Escape);
+                TapShortcut(Key.F2);
                 await WaitForLayout(1);
-                AssertNative(_privacy && _preferences.Current.PrivacyCurtain && _shield.Solid && _shortcuts.Covered,
-                    "Enabling the curtain during privacy did not cover the next draw");
+                AssertNative(_privacy && DrawerOpen && !curtain.IsVisibleInTree() && _preferences.Current == saved &&
+                    _shortcuts.Covered, "Hidden drawer accepted input");
                 TapShortcut(code, ctrl: true);
-                AssertNative(_privacy && _shield.Solid, "Modified shortcut uncovered a solid curtain");
+                AssertNative(_privacy && _shortcuts.Covered, "Modified shortcut uncovered an overlay");
                 TapShortcut(code);
+                AssertNative(DrawerOpen && !_privacy && sliderFocus() && _preferences.Current == saved,
+                    "Drawer round trip lost the visible target");
+                bool sliderFocus() => _drawer.FindChild("MasterLevel", true, false) is HSlider slider && slider.HasFocus();
                 _preferences.Update(_preferences.Current with { PrivacyCurtain = original.PrivacyCurtain,
                     PrivacyKey = original.PrivacyKey });
             }

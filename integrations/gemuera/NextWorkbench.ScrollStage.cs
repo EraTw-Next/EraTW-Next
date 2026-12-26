@@ -123,6 +123,7 @@ public partial class NextWorkbench
 
         private void ShowLayer(Panel page, Button? profileEntry = null)
         {
+            if (!_veil.Visible && !_owner.OpenPanel(UiLayer.Menu, () => CloseOverlay(true))) return;
             CancelGesture();
             // A portrait's secondary menu has no direct toolbar entry to return to.
             _profileReturn = _veil.Visible ? null : profileEntry;
@@ -161,12 +162,14 @@ public partial class NextWorkbench
                 entry.GrabFocus();
             else if (AtlasMenu(_frame) && _allActions.IsVisibleInTree() && _owner.ScrollReady()) _allActions.GrabFocus();
             else if (focus is null || _veil.IsAncestorOf(focus)) GrabFocus();
+            _owner._overlays.Closed(UiLayer.Menu);
         }
 
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
         {
             CancelGesture();
             _veil.Hide(); _atlas.Hide();
+            _owner._overlays.Closed(UiLayer.Menu);
             _items.Clear();
             ClearButtons(_searchKeys);
             bool sameWait = _frame is not null && _frame.LoadEpoch == frame.LoadEpoch &&

@@ -19,6 +19,10 @@ public partial class NextWorkbench
         _backlog.Attach(_historyText, () => ReadingHistory && !_historyLoading &&
             (_historyOpened is null || SameHistoryBranch(_historyOpened, NextBridge.Latest)),
             line => _writeHistoryLine(line));
+        _backlog.Query.FocusEntered += () =>
+        {
+            if (ReadingHistory) _overlays.Open(UiLayer.Search, _historyText, _backlog.ExitSearch);
+        };
     }
 
     // If the reviewed history is empty, offer a separate, clearly scoped

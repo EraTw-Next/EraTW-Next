@@ -19,11 +19,15 @@ internal sealed record PresentationPreferences
     public float MediaVolume { get; init; } = .7f;
     public bool MuteInBackground { get; init; }
     public int ScalePercent { get; init; }
+    public int SettingsPage { get; init; }
+    public int PanelOpacity { get; init; } = 100;
 
     internal PresentationPreferences Normalized() => this with
     {
         MediaLayout = MediaLayout.Normalized(),
         ArtLayout = ArtLayout.Normalized(),
+        SettingsPage = SettingsPage is >= 0 and < 5 ? SettingsPage : 0,
+        PanelOpacity = Math.Clamp(PanelOpacity, 70, 100),
         PrivacyKey = PrivacyKey is >= 6 and <= 10 or 12 ? PrivacyKey : 10,
         MasterVolume = float.IsFinite(MasterVolume) ? Math.Clamp(MasterVolume, 0, 1) : 1,
         BackgroundVolume = float.IsFinite(BackgroundVolume) ? Math.Clamp(BackgroundVolume, 0, 1) : 1,

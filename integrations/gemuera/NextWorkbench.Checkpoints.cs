@@ -238,6 +238,7 @@ public partial class NextWorkbench
         controls.AddChild(_checkpointStatus);
 
         _checkpointPanel.VisibilityChanged += () => {
+            if (!_checkpointPanel.Visible) _overlays.Closed(UiLayer.Secondary);
             if (_checkpointPanel.Visible)
             {
                 for (int slot = 0; slot < _manualSlots.Length; slot++) RefreshManualTile(slot);
@@ -263,8 +264,10 @@ public partial class NextWorkbench
     {
         int slot = (int)_checkpointSlot.Value;
         if (slot is >= 0 and < 100) SelectGalleryPage(slot / 20);
+        if (!_checkpointPanel.Visible && !OpenPanel(UiLayer.Secondary, _checkpointPanel.Hide)) return;
         MoveChild(_checkpointPanel, -1);
         _checkpointPanel.Show();
+        MoveChild(_shortcuts, -1);
         _galleryClose.GrabFocus();
     }
 

@@ -134,7 +134,7 @@ public partial class NextWorkbench
         {
             bool hidden = i >= 10, manual = i % 5 == 4;
             _mute.SetManual(manual);
-            TapShortcut(Key.F2);
+            TapShortcut(Key.F2, ctrl: FocusOwner is LineEdit or TextEdit);
             await WaitForLayout(2);
             ((Button)_drawer.FindChild("PrivacyPrev", true, false)!).GrabFocus();
             if (!hidden) TapShortcut(Key.F10);
@@ -142,16 +142,23 @@ public partial class NextWorkbench
                 "Original privacy shortcut failed");
             SendShortcut(Key.F10, true);
             TapShortcut(Key.Enter);
+            if (hidden)
+            {
+                AssertNative(_privacy && _preferences.Current.PrivacyKey == 10, "Concealed drawer was interactive");
+                // A late profile refresh may still arrive while the old physical key is held.
+                _preferences.Update(_preferences.Current with { PrivacyKey = 9 });
+            }
             AssertNative(_privacy == hidden && _preferences.Current.PrivacyKey == 9, "Could not rebind while holding key");
             if (i % 2 == 0) SendShortcut(Key.F10, false);
             TapShortcut(Key.F2);
             await WaitForLayout(2);
-            AssertNative(window.Visible != hidden && _privacy == hidden && AudioServer.IsBusMute(0) == (manual || hidden),
+            AssertNative(_privacy == hidden && DrawerOpen == hidden && AudioServer.IsBusMute(0) == (manual || hidden),
                 "Privacy changed while rebinding");
-            SendShortcut(Key.F9, true);
+            SendShortcut(Key.F9, true, ctrl: !hidden && FocusOwner is LineEdit or TextEdit);
             if (i % 2 != 0) SendShortcut(Key.F10, false);
             SendShortcut(Key.F9, true, echo: true);
             SendShortcut(Key.F9, false);
+            if (hidden) TapShortcut(Key.F2);
             await WaitForLayout(1);
             AssertNative(_privacy != hidden && window.Visible == hidden && AudioServer.IsBusMute(0) == (manual || !hidden) &&
                 NextBridge.Latest?.SameInput(scene) == true, $"First privacy press after live rebind failed at {i}");

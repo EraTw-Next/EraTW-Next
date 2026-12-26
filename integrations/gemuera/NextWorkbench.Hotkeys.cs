@@ -21,6 +21,7 @@ public partial class NextWorkbench
         _shortcuts.Bind(_hotkeys, _preferences, ShortcutFocus, ShortcutIndex);
         _shortcuts.Privacy += TogglePrivacy;
         _shortcuts.Settings += ToggleSettings;
+        BindOverlayInput();
         _shortcuts.CancelPreview += CancelShortcut;
         _shortcuts.FocusLost += InterruptGesture;
         _shortcuts.Preview += PreviewShortcut;
@@ -33,18 +34,21 @@ public partial class NextWorkbench
     private void SyncCurtain(PresentationPreferences prefs)
     {
         bool solid = _privacy && prefs.PrivacyCurtain;
-        if (_shortcuts.Covered != solid) _shortcuts.Covered = solid;
+        if (_shortcuts.Covered != _privacy) _shortcuts.Covered = _privacy;
         _shield.Apply(_privacy, solid);
     }
 
     private void TogglePrivacy(bool concealOnly)
     {
         if (_privacy && concealOnly) return;
+        if (!_privacy) _overlays.Conceal(FocusOwner);
         _privacy = !_privacy;
         InterruptGesture();
         _mute.SetPrivacy(_privacy);
         SyncCurtain(_preferences.Current);
+        _drawer.Suspend(_privacy);
         _boot.SetPrivacy(_privacy);
+        if (!_privacy) _overlays.Reveal();
         if (_nativeMain == null) return;
         ObserveSceneMedia();
         RenderCharacterArt();
@@ -86,7 +90,7 @@ public partial class NextWorkbench
         if (_shown is { Choices.Length: > 0 } frame && _choiceScroll.IsVisibleInTree() &&
             _playerCanSubmit && _submittedRevision != frame.Revision)
         {
-            if (owner == _send) return HotkeyFocus.Editing;
+            if (owner == _send) return HotkeyFocus.Overlay;
             BindShortcuts(frame, _choiceOffset);
             return HotkeyFocus.Choices;
         }

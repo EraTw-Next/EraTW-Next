@@ -22,11 +22,15 @@ public partial class NextWorkbench
 
     private void ToggleSettings()
     {
-        if (!_closing && !_shortcuts.Covered) _drawer.Toggle();
+        if (_closing || _shortcuts.Covered || _overlays.Top == UiLayer.Confirmation) return;
+        if (DrawerOpen) { _overlays.Back(); return; }
+        if (_readingDialog is { Visible: true } || MediaPanelOpen) return;
+        if (OpenPanel(UiLayer.Settings, _drawer.Dismiss)) _drawer.Toggle();
     }
 
     private void OnDrawerChanged(bool open)
     {
+        if (!open) _overlays.Closed(UiLayer.Settings);
         _boot.SetDrawerOpen(open);
         InterruptGesture();
         if (open) _scroll?.PauseForGesture();

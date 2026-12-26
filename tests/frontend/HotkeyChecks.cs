@@ -15,7 +15,7 @@ internal static class HotkeyChecks
         IHotkeyFocusRouter router = new HotkeyFocusRouter();
         foreach (var scope in new[] { Overlay, Editing, Reading, Choices, Curtain })
         {
-            var action = scope == Curtain ? HotkeyAction.Consume : HotkeyAction.Settings;
+            var action = scope is Curtain or Editing ? HotkeyAction.Consume : HotkeyAction.Settings;
             Check(router.Route(Hotkey.Settings, scope, 0) == action, "drawer focus arbitration");
             Check(router.Route(Hotkey.Settings, scope, 1, echo: true) == HotkeyAction.Consume, "F2 repeated");
             Check(router.Route(Hotkey.Settings, scope, 2, pressed: false) == HotkeyAction.Consume, "F2 release leaked");
@@ -182,7 +182,7 @@ internal static class HotkeyChecks
                     r.PreviewIndex == -1 && r.Digits == "", $"leak into {focus} from {key}");
                 r.Route(key, focus, 501, pressed: false);
             }
-            Check(r.Route(Privacy, focus, 0) == HotkeyAction.Privacy, "privacy bypass");
+            Check(r.Route(Privacy, focus, 0, modified: focus == Editing) == HotkeyAction.Privacy, "deliberate privacy");
             Check(r.Route(Privacy, Curtain, 1, echo: true) == HotkeyAction.Consume &&
                 r.Route(Privacy, Curtain, 2) == HotkeyAction.Consume, "privacy bounced");
             r.Route(Privacy, Curtain, 3, pressed: false);
@@ -192,7 +192,7 @@ internal static class HotkeyChecks
         foreach (var key in new[] { F11, Enter, KpEnter })
         for (int i = 0; i < 6; i++)
         {
-            Check(r.Route(key, Editing, 0, alt: key != F11) == HotkeyAction.Fullscreen, "fullscreen shortcut");
+            Check(r.Route(key, key == F11 ? Reading : Editing, 0, alt: key != F11) == HotkeyAction.Fullscreen, "fullscreen shortcut");
             Check(r.Route(key, Choices, 1, echo: true) == HotkeyAction.Consume &&
                 r.Route(key, Choices, 2) == HotkeyAction.Consume &&
                 r.Route(key, Choices, 3, pressed: false) == HotkeyAction.Consume, "fullscreen repeated");
