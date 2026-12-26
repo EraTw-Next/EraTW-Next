@@ -150,6 +150,10 @@ public partial class NextWorkbench
             AtlasMenu(frame) && !TravelReady(frame) || ProjectMap(frame) is not { } fresh ||
             !fresh.Nodes.Any(n => n.CanChoose && n.Id == node.Id && n.ChoiceIndex == index && n.Value == node.Value))
             return;
+        // Journal copies omit pointer metadata. A text tool must still have
+        // the exact live, purely textual target when the gesture ends.
+        if (frame.FunctionName is "COM604" or "OTHERREGIONS" &&
+            (NextBridge.SurfaceFor(frame) is not { } live || !SameTextTarget(frame, live, index))) return;
         var choice = frame.Choices[index];
         var tile = frame.Region?.Tiles.FirstOrDefault(t => t.Area == frame.Region.Current?.Area &&
             node.Column == t.Column && node.Row == t.Row);
@@ -187,6 +191,8 @@ public partial class NextWorkbench
             (Choice: choice, Index: index, Title: picker ? TravelRow(frame, choice) : null)).ToArray();
 
         bool Allowed(NativeChoice choice, RegionTile? tile = null) =>
+            (frame.FunctionName is not ("COM604" or "OTHERREGIONS") ||
+                (frame.TrialScrollInput || frame.ScrollTargets) && frame.ButtonSurface == null && frame.Primitive == null) &&
             frame.DecisionId is { } id && NativeDecision.Allows(frame, id, choice.Value) &&
             (frame.Region == null ? frame.Choices.Count(c => c.Value == choice.Value) == 1 :
                 TravelAllowed(frame, choice, tile));

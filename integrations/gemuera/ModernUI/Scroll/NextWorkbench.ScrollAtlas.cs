@@ -59,6 +59,7 @@ public partial class NextWorkbench
     private static bool PlainTravelTool(NativeFrame frame, NativeChoice choice)
     {
         if (frame.FunctionName is not ("OTHERREGIONS" or "COM604") || frame.InputType != "IntValue" ||
+            !(frame.TrialScrollInput || frame.ScrollTargets) ||
             frame.ButtonSurface != null || frame.Primitive != null ||
             choice.Source is not { Line: > 0, File.Length: > 0 } source ||
             source.Function != frame.FunctionName || source.File != frame.SourceFile ||

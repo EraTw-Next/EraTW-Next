@@ -61,12 +61,16 @@ public partial class NextWorkbench
             AssertNative(MapNavigationOpen && UiControl<Button>(_mapNavigation, "MapTool_0").HasFocus(),
                 $"No plain route menu: {plain.Region?.Status} {plain.Choices[0]} pointer={plain.ButtonSurface?.Pointer}");
             var row = plain.Choices[0];
-            var unmapped = plain with { Region = null };
+            var unmapped = NextBridge.SurfaceFor(plain)! with { Region = null };
             AssertNative(ProjectMap(unmapped) is { Nodes: [{ Access: MapAccess.Tool, Value: "23" },
                     { Access: MapAccess.Tool, Value: "100" }] } &&
                 !PlainTravelTool(unmapped with { Choices = [row, row with { Label = "别处" }] }, row) &&
                 !PlainTravelTool(unmapped with { Choices = [row, row with { Value = "24" }] }, row) &&
                 !PlainTravelTool(unmapped with { ButtonSurface = new([], true) }, row) &&
+                !PlainTravelTool(unmapped with { ScrollTargets = false, TrialScrollInput = false,
+                    TrialTextInputComplete = true, ButtonSurface = null }, row) &&
+                !SameTextTarget(unmapped, plain with { ScrollTargets = false }, 0) &&
+                !SameTextTarget(unmapped, plain with { ButtonSurface = new([], true) }, 0) &&
                 !PlainTravelTool(unmapped with { SourceFile = "OTHER.ERB" }, row) &&
                 !PlainTravelTool(unmapped with { FunctionName = "COM400" }, row) &&
                 !PlainTravelTool(unmapped, row with { Label = "[99] 渡口" }),

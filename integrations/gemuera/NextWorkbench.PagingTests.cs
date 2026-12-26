@@ -145,9 +145,9 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(keys[0].HasFocus() && !_confirm.Visible, "Cancel lost the original answer.");
         AssertPendingScroll(menu);
-        AssertNative(SameSearchTarget(menu, menu, 16) &&
-            !SameSearchTarget(menu, menu with { ScrollTargets = false }, 16) &&
-            !SameSearchTarget(menu, menu, -1) && !SameSearchTarget(menu, menu, menu.Choices.Length),
+        AssertNative(SameTextTarget(menu, menu, 16) &&
+            !SameTextTarget(menu, menu with { ScrollTargets = false }, 16) &&
+            !SameTextTarget(menu, menu, -1) && !SameTextTarget(menu, menu, menu.Choices.Length),
             "A search result survived loss of the live text surface or an invalid source index.");
         var find = items.Single(b => b.Name == "ScrollFindAction");
         OnScreen(heading, find, previous, next);
