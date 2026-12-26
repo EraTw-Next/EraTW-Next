@@ -105,8 +105,16 @@ internal static class SettingsBackendChecks
             string Status() => BackendSettingsBridge.DecoderFiles(tools.FullName);
             Check(Status() == "均未找到", "Empty override silently fell back to PATH");
             File.WriteAllText(Tool("ffprobe"), "");
+            if (OperatingSystem.IsLinux())
+                File.SetUnixFileMode(Tool("ffprobe"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
             Check(Status() == "缺 FFmpeg", "Probe alone reported a decoder");
             File.WriteAllText(Tool("ffmpeg"), "");
+            if (OperatingSystem.IsLinux())
+            {
+                File.SetUnixFileMode(Tool("ffmpeg"), UnixFileMode.UserRead);
+                Check(Status() == "FFmpeg 无执行权限", "Non-executable override reported as usable");
+                File.SetUnixFileMode(Tool("ffmpeg"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
             Check(Status() == "已找到", "File discovery tried to play media");
             File.Delete(Tool("ffprobe"));
             Check(Status() == "缺 FFprobe", "Missing probe was not detected on refresh");

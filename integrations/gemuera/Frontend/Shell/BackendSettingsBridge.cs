@@ -52,23 +52,31 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         return DecoderFileStatus = await Task.Run(() => DecoderFiles());
     }
 
+    private enum ToolStatus { Found, Missing, Denied }
+
     // Match the playback resolver without launching either executable.
     internal static string DecoderFiles(string? directory = null)
     {
-        bool Found(string tool)
+        ToolStatus InspectTool(string tool)
         {
-            try { FfmpegTools.Resolve(tool, directory); return true; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            try { FfmpegTools.Resolve(tool, directory); return ToolStatus.Found; }
+            catch (UnauthorizedAccessException) { return ToolStatus.Denied; }
+            catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
             {
-                return false;
+                return ToolStatus.Missing;
             }
         }
-        return (Found("ffmpeg"), Found("ffprobe")) switch
+        return (InspectTool("ffmpeg"), InspectTool("ffprobe")) switch
         {
-            (true, true) => "已找到",
-            (true, false) => "缺 FFprobe",
-            (false, true) => "缺 FFmpeg",
-            _ => "均未找到"
+            (ToolStatus.Found, ToolStatus.Found) => "已找到",
+            (ToolStatus.Missing, ToolStatus.Missing) => "均未找到",
+            (ToolStatus.Denied, ToolStatus.Denied) => "均无执行权限",
+            (ToolStatus.Denied, ToolStatus.Missing) => "FFmpeg 无执行权限 · 缺 FFprobe",
+            (ToolStatus.Missing, ToolStatus.Denied) => "缺 FFmpeg · FFprobe 无执行权限",
+            (ToolStatus.Denied, _) => "FFmpeg 无执行权限",
+            (_, ToolStatus.Denied) => "FFprobe 无执行权限",
+            (ToolStatus.Missing, _) => "缺 FFmpeg",
+            _ => "缺 FFprobe"
         };
     }
 

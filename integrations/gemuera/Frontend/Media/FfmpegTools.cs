@@ -22,14 +22,23 @@ internal static class FfmpegTools
 {
     internal static readonly string[] Extensions = [".mp4", ".webm", ".gif", ".webp", ".apng"];
 
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "access")]
+    private static extern int Access(string path, int mode);
+
     internal static string Resolve(string tool, string? directory)
     {
         string name = OperatingSystem.IsWindows() ? tool + ".exe" : tool;
+        bool denied = false;
         foreach (string folder in Directories(directory ?? Environment.GetEnvironmentVariable("ERATW_FFMPEG_DIR")))
         {
             string file = Path.Combine(folder.Trim('"'), name);
-            if (Path.IsPathFullyQualified(file) && File.Exists(file)) return file;
+            if (!Path.IsPathFullyQualified(file) || !File.Exists(file)) continue;
+            // X_OK checks the current user and noexec mounts without launching
+            // untrusted files. Keep looking through PATH for a usable tool.
+            if (!OperatingSystem.IsLinux() || Access(file, 1) == 0) return file;
+            denied = true;
         }
+        if (denied) throw new UnauthorizedAccessException($"{name} 没有执行权限。");
         throw new FileNotFoundException($"找不到 {name}，请设置 ERATW_FFMPEG_DIR 或 PATH。");
     }
 
