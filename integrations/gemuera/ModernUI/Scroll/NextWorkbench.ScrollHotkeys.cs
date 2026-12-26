@@ -23,6 +23,11 @@ public partial class NextWorkbench
 
             if (_question != null)
             {
+                if (key.CtrlPressed && !key.ShiftPressed && key.Keycode == Key.F && Searchable(_question))
+                {
+                    if (key.Pressed && !key.Echo) _owner.FindAction();
+                    return true;
+                }
                 if (key.CtrlPressed || key.ShiftPressed || _question.Choices.Length <= _answerCapacity ||
                     key.Keycode is not (Key.Pageup or Key.Pagedown)) return false;
                 if (key.Pressed && !key.Echo) TurnAnswers(key.Keycode == Key.Pageup ? -1 : 1);

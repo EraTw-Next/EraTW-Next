@@ -60,3 +60,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 启动器、预制宿主、发行与探针共用入口检查，正式入口移除 --demo。Python 扩展 53 项与 110 子测试通过。PRO05 分批 45 通过、4 跳过。
 - 设置桥报告拒写和解码工具文件检测结果，退栈起点过期时恢复当前卷轴焦点。作者帮助避开 F6 老板键冲突。专项与完整宿主编译通过，实际拒写待验。
 - Linux 30 组前端测试全过（独立 FFmpeg master，系统 7.1 不支持动画 WebP）。修复稀疏音轨第 48 帧互锁及空音轨 EOF。Linux setsid 分组清理通过，Windows JobObject 与强杀宿主仍待验。
+- Linux 追踪显示 TINPUT 80 ms 期间整壳换肤导致绑定时常仅余 4 ms。相同语义的限时文本仅重刷行样式，按键权限照常重绑。Ctrl+F 真实卷轴入口与跨重绘释放通过首轮无窗口宿主断言。多页行动增加查找，实图探针迁移到卷轴，仍待 Windows。

@@ -48,9 +48,15 @@ public partial class NextWorkbench
 
     private NativeFrame? _searchWait;
 
+    // Text search cannot substitute for a pointer surface or an atlas permit.
+    private static bool Searchable(NativeFrame frame) =>
+        frame is { Choices.Length: > 0, ButtonSurface: null, InputType: "IntValue" or "StrValue" } &&
+        !AtlasMenu(frame) && !HomeMenu(frame) && ScrollView.IsNativeConfirmation(frame) &&
+        frame.Choices.Any(c => ScrollOptionAllowed(frame, c));
+
     private void FindAction()
     {
-        if (_shown is not { Choices.Length: > 0 } frame || CurrentCommandWait() != KeyOf(frame) ||
+        if (!ScrollReady() || _shown is not { } frame || !Searchable(frame) || CurrentCommandWait() != KeyOf(frame) ||
             !OpenPanel(UiLayer.Search, DismissSearch)) return;
         _searchWait = frame;
         var context = ScrollView.ReadChoiceSwitchContext(frame);
@@ -67,7 +73,7 @@ public partial class NextWorkbench
                     _overlays.Back();
                     ActivatePresented(intent);
                 }, command.Dangerous);
-        }).ToArray();
+        }).Where((_, i) => ScrollOptionAllowed(frame, frame.Choices[i])).ToArray();
         _tools.Search("查找行动", actions);
         OnSheetChanged();
     }

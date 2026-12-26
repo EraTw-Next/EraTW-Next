@@ -775,7 +775,7 @@ public partial class NextWorkbench
             _pressedAnswer = null;
             _answerStart = start;
             int total = frame.Choices.Length, count = Math.Min(_answerCapacity, total - start);
-            if (_confirmButtons.Count == total + 2)
+            if (total > _answerCapacity)
             {
                 _confirmButtons[total].Disabled = start == 0;
                 _confirmButtons[total + 1].Disabled = start + count >= total;
@@ -939,6 +939,8 @@ public partial class NextWorkbench
                 SameBetaWait(frame, live);
             int pagerX = interaction ? 384 : 654;
             int right = frame.Choices.Length > _answerCapacity ? pagerX - 6 : interaction ? 489 : 756;
+            bool search = frame.Choices.Length > _answerCapacity && Searchable(frame);
+            if (search) right -= 80;
             _timerLabel.Position = new Vector2(right - 154, 8);
             _confirmTitle.Size = new Vector2(right - 24 - (_timerLabel.Visible ? 158 : 0), 34);
             if (_timerLabel.Visible) _timerLabel.Text = "限时";
@@ -1083,6 +1085,12 @@ public partial class NextWorkbench
             {
                 KeyButton(host, "‹", pagerX, 8, 44, 34, () => TurnAnswers(-1), 22, _confirmButtons).AccessibilityName = "上一组";
                 KeyButton(host, "›", pagerX + 54, 8, 44, 34, () => TurnAnswers(1), 22, _confirmButtons).AccessibilityName = "下一组";
+            }
+            if (search)
+            {
+                var find = KeyButton(host, "查找", right, 8, 74, 34, _owner.FindAction, 17, _confirmButtons);
+                find.Name = "ScrollFindAction";
+                find.TooltipText = "查找当前可选行动（Ctrl+F）";
             }
             LayoutAnswers(0);
         }

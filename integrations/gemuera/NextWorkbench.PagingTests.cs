@@ -189,14 +189,16 @@ public partial class NextWorkbench
     private async Task<NativeFrame> TestScrollRefreshAsync(NativeFrame source)
     {
         var frame = await Act(source, "80", "NEXT_REFRESH");
-        await WaitForPresentationAsync(frame);
-        await UiWait(() => ScrollReady() && _shown!.DecisionId == frame.DecisionId, "Timed choice never became ready.");
-        var original = _shown!;
+        // The transcript marker can be published before TINPUT owns a wait.
+        // Start from a bound player choice, not a transitional display frame.
+        var original = await WaitFor(f => f.SessionId == frame.SessionId && f.FunctionName == "NEXT_REFRESH_MENU" &&
+            f.Choices is [{ Value: "81" }] && _shown?.SameInput(f) == true && ScrollReady());
         var choice = ScrollAnswerButtons(original).Single();
         AssertNative(choice.AccessibilityName.EndsWith("再看看对岸的灯。", StringComparison.Ordinal) && !choice.Disabled,
             "Original refresh choice is unavailable.");
         // This command sheet owns a semantic intent while the script repeats TINPUT.
-        FindAction();
+        choice.GrabFocus();
+        TapShortcut(Key.F, ctrl: true);
         await WaitForLayout();
         var route = _tools.FindChild("FindAction0", true, false) as Button;
         AssertNative(route is { Disabled: false } && route.IsVisibleInTree(), "No live action for redisplay.");

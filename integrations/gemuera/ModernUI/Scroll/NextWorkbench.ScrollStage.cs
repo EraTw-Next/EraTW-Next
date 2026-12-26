@@ -208,6 +208,13 @@ public partial class NextWorkbench
             string page = _group;
             int offset = _directoryPort.ScrollVertical;
             int selected = keepDirectory ? _catalogue.FindIndex(key => key.HasFocus()) : -1;
+            // The VM can republish an identical text prompt faster than a
+            // full HUD theme pass. Rebind its controls and permits every time,
+            // but keep the surrounding paper, fonts and gallery styles.
+            bool repeatPrompt = sameWait && _question is { TimeoutMs: > 0, ButtonSurface: null } previous &&
+                frame is { TimeoutMs: > 0, ButtonSurface: null } && KeyOf(previous).SameDecision(KeyOf(frame)) &&
+                IsNativeConfirmation(frame) && !AtlasMenu(frame) && !HomeMenu(frame);
+            int focusedAnswer = repeatPrompt ? _confirmButtons.FindIndex(b => b.HasFocus()) : -1;
             if (HomeMenu(frame)) PrepareHomeStep(frame);
             ObserveChoice(frame);
             RecordChanges(_frame, frame);
@@ -235,10 +242,14 @@ public partial class NextWorkbench
                     _catalogue[selected].IsVisibleInTree()) _catalogue[selected].GrabFocus();
                 return;
             }
-            if (!sameWait || !RefreshTimedWorldRows()) Refresh();
+            if (repeatPrompt && ReferenceEquals(_question, frame))
+                StyleActionButtons(_rows.Concat(_confirmButtons));
+            else if (!sameWait || !RefreshTimedWorldRows()) Refresh();
             if (!_owner.PresentationOwnsInput && IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {
-                if (_training && !sameWait && !_readingNotice && !_notice.Visible) _categories[0].GrabFocus();
+                if ((uint)focusedAnswer < (uint)_confirmButtons.Count && !_confirmButtons[focusedAnswer].Disabled)
+                    _confirmButtons[focusedAnswer].GrabFocus();
+                else if (_training && !sameWait && !_readingNotice && !_notice.Visible) _categories[0].GrabFocus();
                 else if (!sameWait || !_rows.Any(key => key.HasFocus())) FocusWait();
             }
         }
@@ -247,6 +258,33 @@ public partial class NextWorkbench
         {
             foreach (var b in group) { b.Disabled = true; b.Hide(); b.QueueFree(); }
             group.Clear();
+        }
+
+        private void StyleActionButtons(System.Collections.Generic.IEnumerable<Button> buttons)
+        {
+            var p = CurrentLook;
+            var token = BetaThemes[_themeIndex];
+            foreach (var b in buttons)
+            {
+                bool? state = b == _auto ? BetaAutoEnabled :
+                    b.HasMeta("native_checked") ? b.GetMeta("native_checked").AsBool() : null;
+                bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
+                    state == true || b == _agent && _suggestions is { Length: > 0 } ||
+                    b == _answerToggle && _manualAnswerExpanded || b.HasMeta("native_active");
+                StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
+                if (state is bool on) SwitchInk(b, p, on);
+                else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || PaperMenu && b == _allActions)
+                {
+                    Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
+                    Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
+                    b.AddThemeStyleboxOverride("normal", Box(fill, marked ? p.AccentBar : p.ChromeBorder,
+                        marked ? 2 : 1, token.Radius, 6, 3));
+                    b.AddThemeColorOverride("font_color", ink);
+                    b.AddThemeColorOverride("font_focus_color", ink);
+                    b.AddThemeColorOverride("font_hover_color", WorkbenchSurface.Legible(p.AccentText, p.HoverBg));
+                    b.AddThemeColorOverride("font_pressed_color", WorkbenchSurface.Legible(p.AccentText, p.PressedBg));
+                }
+            }
         }
 
         private void Refresh()
@@ -312,27 +350,7 @@ public partial class NextWorkbench
             if (_question is { } ask && _owner.ScrollReady() &&
                 _confirmButtons[0].GetThemeFontSize("font_size") != Math.Clamp(_type - 4, 19, 32))
                 BindConfirmation(ask, _questionText);
-            foreach (var b in _buttons.Concat(_rows).Concat(_items).Concat(_directoryItems).Concat(_confirmButtons))
-            {
-                bool? state = b == _auto ? BetaAutoEnabled :
-                    b.HasMeta("native_checked") ? b.GetMeta("native_checked").AsBool() : null;
-                bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
-                    state == true || b == _agent && _suggestions is { Length: > 0 } ||
-                    b == _answerToggle && _manualAnswerExpanded || b.HasMeta("native_active");
-                StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
-                if (state is bool on) SwitchInk(b, p, on);
-                else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || PaperMenu && b == _allActions)
-                {
-                    Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
-                    Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
-                    b.AddThemeStyleboxOverride("normal", Box(fill, marked ? p.AccentBar : p.ChromeBorder,
-                        marked ? 2 : 1, token.Radius, 6, 3));
-                    b.AddThemeColorOverride("font_color", ink);
-                    b.AddThemeColorOverride("font_focus_color", ink);
-                    b.AddThemeColorOverride("font_hover_color", WorkbenchSurface.Legible(p.AccentText, p.HoverBg));
-                    b.AddThemeColorOverride("font_pressed_color", WorkbenchSurface.Legible(p.AccentText, p.PressedBg));
-                }
-            }
+            StyleActionButtons(_buttons.Concat(_rows).Concat(_items).Concat(_directoryItems).Concat(_confirmButtons));
             // These controls sit over illustrated scenery rather than on a panel.
             foreach (var tab in new[] { _toolsKey, _itemLookup, _inventoryStop })
             {

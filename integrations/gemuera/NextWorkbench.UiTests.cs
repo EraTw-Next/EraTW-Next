@@ -57,6 +57,7 @@ public partial class NextWorkbench
         await TestAuthorUiAsync(UiControl<Button>(_boot, "TitleAuthor"), title, true);
         var enter = UiLeaves(menu).OfType<Button>().Single(b => b.Text.Contains("开始新游戏"));
         PhysicalClick(enter);
+        var view = _scroll!;
         var window = _mediaWindow!;
         var surface = window.GetNode<MediaSurface>("MediaSurface");
         var seen = new HashSet<long>();
@@ -74,7 +75,7 @@ public partial class NextWorkbench
                 AssertNative(window.Epoch == epoch && surface.Texture?.GetWidth() == 180 &&
                     surface.Texture?.GetHeight() == 180 && surface.DecoderId == null, "Atlas shape or epoch");
                 if (seen.Add(surface.FrameIndex) && seen.Count is 2 or 7)
-                    await UiShot($"atlas-{seen.Count}", window, _sceneToolbar, _dialoguePaper, _send);
+                    await UiShot($"atlas-{seen.Count}", window, view.Passage);
             }
             await WaitForLayout(1);
         }
@@ -91,8 +92,8 @@ public partial class NextWorkbench
         {
             await UiResize(size);
             AssertNative(window.Visible && window.Epoch == gif, "Media lost its safe area");
-            await UiShot($"gif-{size.X}", [window, .. UiLeaves(window), .. UiLeaves(_sceneToolbar),
-                _dialoguePaper, .. UiLeaves(_readingActions), _send]);
+            await UiShot($"gif-{size.X}", [window, .. UiLeaves(window), view.Passage,
+                view.FixtureHistory, UiControl<Button>(view, "ScrollMute"), UiControl<Button>(view, "BetaAuto")]);
         }
         TapShortcut(Key.F10);
         await WaitForLayout(2);
@@ -100,7 +101,7 @@ public partial class NextWorkbench
         TapShortcut(Key.F10);
         await UiResize(UiSizes[0]);
         AssertNative(window.Visible && window.Epoch == gif, "Lost GIF after privacy");
-        _send.GrabFocus();
+        view.Passage.GrabFocus();
         SendShortcut(Key.V, true, alt: true);
         SendShortcut(Key.V, false, alt: true);
         await WaitForLayout(2);
@@ -116,25 +117,24 @@ public partial class NextWorkbench
         TapShortcut(Key.Space);
         await WaitForLayout(2);
         TapShortcut(Key.Escape);
-        AssertNative(_send.HasFocus() && Math.Abs(_preferences.Current.MediaLayout.Scale - scale) < .01f &&
+        AssertNative(view.Passage.HasFocus() && Math.Abs(_preferences.Current.MediaLayout.Scale - scale) < .01f &&
             NextBridge.Latest!.SameInput(cue), "Floating focus or wait was lost");
-        bool audio = AudioServer.IsBusMute(0);
-        PhysicalClick(_readingMute);
-        AssertNative(AudioServer.IsBusMute(0) != audio && _readingMute.ButtonPressed, "Mute did not reach master");
-        PhysicalClick(_readingMute);
-        AssertNative(AudioServer.IsBusMute(0) == audio && !_readingMute.ButtonPressed, "Mute did not restore");
-        PhysicalClick(_pin);
-        AssertNative(!_tail.Following && _tail.Visible, "Could not pin the current passage");
-        PhysicalClick(_pin);
-        AssertNative(_tail.Following && !_tail.Visible, "Could not resume following");
-        PhysicalClick(_autoRead);
-        AssertNative(_pace.Mode == ReadingSpeed.Auto && _autoRead.ButtonPressed, "Auto did not arm");
-        PhysicalClick(_fastRead);
-        AssertNative(_pace.Mode == ReadingSpeed.Fast && !_autoRead.ButtonPressed, "Fast/auto not exclusive");
-        PhysicalClick(_fastRead);
-        AssertNative(_pace.Mode == ReadingSpeed.Manual && NextBridge.Latest!.SameInput(cue), "Could not cancel");
-        PhysicalClick(_send);
-        var question = await WaitFor(f => f.Choices.Length == 2 && f.Revision > cue.Revision);
+        var mute = UiControl<Button>(view, "ScrollMute");
+        bool? audio = ReadGameMute();
+        PhysicalClick(mute);
+        AssertNative(audio.HasValue && ReadGameMute() == !audio, "Mute did not reach game audio");
+        PhysicalClick(mute);
+        AssertNative(ReadGameMute() == audio, "Mute did not restore");
+        var auto = UiControl<Button>(view, "BetaAuto");
+        bool wasAuto = view.BetaAutoEnabled;
+        PhysicalClick(auto);
+        AssertNative(view.BetaAutoEnabled != wasAuto, "Auto toggle did not change");
+        PhysicalClick(auto);
+        PhysicalClick(UiControl<Button>(view, "ScrollReveal"));
+        AssertNative(view.BetaAutoEnabled == wasAuto && view.Passage.VisibleCharacters < 0,
+            "Reveal changed automatic reading or left hidden text");
+        AssertPendingScroll(cue);
+        var question = await AdvanceScrollAsync(cue, "风铃", Key.Enter);
         await WaitForPresentationAsync(question);
         await WaitForLayout(4);
         AssertNative(!window.IsPlaying && !window.Visible && window.Epoch > gif && surface.Texture == null, "GIF leak");
@@ -142,35 +142,47 @@ public partial class NextWorkbench
         foreach (var size in UiSizes)
         {
             await UiResize(size);
-            AssertNative(!_transcript.Text.Contains("[1]") && _transcript.Text.Contains("风铃") &&
-                _choices.Columns == 2 && _choiceLabels[0].Text == "在廊下等候", "Event duplicated menu text");
-            await UiShot($"event-{size.X}", [.. UiLeaves(_sceneToolbar), _dialoguePaper, _input, _send,
-                .. UiLeaves(_readingActions), .. UiLeaves(_choices)]);
+            var answers = ScrollAnswerButtons(question);
+            AssertNative(answers.Length == 2 && answers[0].AccessibilityName.Contains("在廊下等候") &&
+                (view.FixtureBody.Text + view.Passage.Text).Contains("风铃"), "Event prompt or choice lost");
+            await UiShot($"event-{size.X}", [view.FixtureHeading, view.FixtureBody, .. answers]);
         }
-        PhysicalClick(_choiceButtons[0]);
+        PhysicalClick(ScrollAnswerButtons(question)[0]);
         var choices = await WaitFor(f => f.Choices.Length == 8);
         await WaitForPresentationAsync(choices);
-        await UiResize(UiSizes[0]);
         foreach (var size in UiSizes)
         {
             await UiResize(size);
-            AssertNative(_choiceButtons.Take(8).All(b => _choiceScroll.GetGlobalRect().Grow(1).Encloses(b.GetGlobalRect())),
-                "A short command was below the fold");
-            await UiShot($"commands-{size.X}", [.. UiLeaves(_sceneToolbar), _dialoguePaper, _input, _send,
-                .. UiLeaves(_readingActions), .. UiLeaves(_choices)]);
+            var rows = ScrollAnswerButtons(choices);
+            var port = view.FixtureAnswers;
+            var find = UiControl<Button>(view, "ScrollFindAction");
+            // Off-page rows remain in Tab order. Measure each actual page.
+            for (int i = 0; i < rows.Length;)
+            {
+                rows[i].GrabFocus();
+                await WaitForLayout();
+                var visible = rows.Where(b => port.GetGlobalRect().Grow(1).Encloses(b.GetGlobalRect())).ToArray();
+                AssertNative(visible.Length > 0 && visible.SequenceEqual(rows.Skip(i).Take(visible.Length)),
+                    "Scroll paging clipped or reordered a command");
+                await UiShot($"commands-{size.X}-{i}", [view.FixtureHeading, view.FixtureBody, find, .. visible]);
+                i += visible.Length;
+            }
+            rows[0].GrabFocus();
+            AssertPendingScroll(choices);
         }
         await UiResize(UiSizes[0]);
-        await TestAuthorUiAsync(_authorKey, choices, false);
-        _choiceButtons[0].GrabFocus();
-        TapShortcut(Key.Down);
-        AssertNative(_choiceButtons[2].HasFocus(), "Grid down changed column");
+        await TestAuthorUiAsync(UiControl<Button>(view, "ScrollAuthor"), choices, false);
+        var keys = ScrollAnswerButtons(choices);
+        keys[0].GrabFocus();
         TapShortcut(Key.Right);
-        TapShortcut(Key.Up);
-        AssertNative(_choiceButtons[1].HasFocus(), "Grid right/up changed row");
+        AssertNative(keys[1].HasFocus(), "Right skipped a command");
         TapShortcut(Key.Left);
-        AssertNative(_choiceButtons[0].HasFocus() && NextBridge.Latest!.SameInput(choices), "Grid traversal consumed a wait");
+        AssertNative(keys[0].HasFocus(), "Left did not return to the first command");
+        AssertPendingScroll(choices);
         await TestReadingContextAsync();
-        PhysicalClick(_findCommand);
+        var lookup = UiControl<Button>(view, "ScrollFindAction");
+        lookup.GrabFocus();
+        PhysicalClick(lookup);
         await WaitForLayout(4);
         var filter = UiControl<LineEdit>(_tools, "CommandSearch");
         AssertNative(filter.HasFocus(), "Command search did not take focus");
@@ -186,7 +198,7 @@ public partial class NextWorkbench
         AssertNative(FocusOwner == UiControl<Button>(_tools, "FindAction4"), "Filter arrow selected hidden action");
         TapShortcut(Key.Escape);
         await WaitForLayout(3);
-        AssertNative(_findCommand.HasFocus() && NextBridge.Latest!.SameInput(choices), "Search back changed the decision");
+        AssertNative(lookup.HasFocus() && NextBridge.Latest!.SameInput(choices), "Search back changed the decision");
         await TestMapUiAsync(CapturePath!);
         GD.Print($"ERATW_UI:PASS shots={_uiImages} rects={_rectChecks} pairs={_pairs} overlap=0 clip=0");
     }

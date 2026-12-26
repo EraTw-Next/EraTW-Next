@@ -100,25 +100,28 @@ public partial class NextWorkbench
         var card = new ReadingContextBar();
         var context = ProjectReadingContext(NeutralMapFrame());
         AssertNative(context is { People.Length: 2, Clock.Length: > 0 }, "Missing neutral context.");
-        _stageCaption.GetParent().AddChild(card);
+        var view = _scroll!;
+        view.AddChild(card);
+        card.Position = new Vector2(28, 130);
+        void Present(ReadingContext? data) => card.Present(data, 326, ReadingContext.Header + ReadingContext.Row * 3);
         try
         {
             foreach (var size in UiSizes)
             {
                 await UiResize(size);
-                PositionReadingContext(card, context);
+                Present(context);
                 await WaitForLayout(3);
-                AssertNative(card.IsVisibleInTree() && _sceneStage.GetGlobalRect().Encloses(card.GetGlobalRect()),
+                AssertNative(card.IsVisibleInTree() && view.GetGlobalRect().Encloses(card.GetGlobalRect()),
                     "Neutral card did not fit the reading stage.");
                 await UiShot($"context-neutral-{size.X}", UiLeaves(card).Append(card)
-                    .Append(_stageCaption).Append(_dialoguePaper).ToArray());
+                    .Append(view.Passage).ToArray());
             }
             await UiResize(UiSizes[0]);
             var group = context! with { People = [.. context!.People,
                 new("p3", "岚", false, null, false), new("p4", "初雪", false, null, false)] };
             string? id = null;
             card.InspectRequested += (_, key) => id = key;
-            PositionReadingContext(card, group);
+            Present(group);
             await WaitForLayout(3);
             await UiShot("context-roster", [card, .. UiLeaves(card)]);
             PhysicalClick(card.Entry("")!);
