@@ -438,10 +438,16 @@ _QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | CSV_NAME_BANKS | {'STR', 'TSTR', 'S
 
 def query_signature(wire):
     parts = wire.split('.')
-    if len(parts) != 4 or parts[0] != 'query' or parts[3] not in ('0', '1', '2'):
+    if len(parts) != 4 or parts[0] != 'query' or parts[3] not in ('0', '1', '2', '3'):
         return None
     _, op, bank, count = parts
     bounds = (1,) * int(count)
+    if bank in CSV_NAME_BANKS and op in ('FINDELEMENT', 'FINDLASTELEMENT'):
+        return (*bounds, 1, 2), 1
+    if count == '3':
+        return None
+    if bank in CSV_NAME_BANKS and op == 'MATCH':
+        return (*bounds, 1, 2), 1
     if op == 'VARSIZE' and bank in _QUERY_SIZES and not bounds:
         return (), 1
     if op in ('SUMCARRAY', 'MAXCARRAY', 'INRANGEARRAY', 'INRANGECARRAY') and bank in CHAR_ARRAYS:
@@ -1002,6 +1008,7 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
     ordered_search = (symbols.native and symbols.engine_ordered and symbols.game and symbols.headers_known
                       and name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT') and args
                       and isinstance(args[0], Slot) and (args[0].bank in ('LOCAL', 'LOCALS')
+                      or not symbols.author_source and args[0].bank in CSV_NAME_BANKS
                       or type(symbols.private.get(canonical_key(args[0].bank))) is int))
     if '-' in kinds and not ordered_search and not (name == 'FINDELEMENT' and kinds in ('ssi-i', 'iii-i')):
         raise Invalid('builtin-arguments')
@@ -1045,6 +1052,15 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
         return args[0]
     if name in ORDERED_BUILTINS and not ordered:
         raise Unsupported('function')
+    if (ordered and symbols.game and not symbols.author_source and name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+            and args and isinstance(args[0], Slot) and args[0].bank in CSV_NAME_BANKS):
+        head = args[0]
+        if _index_shadowed(head.bank, symbols) or _index_shadowed(name, symbols):
+            raise Unsupported('builtin-shadow')
+        if (type(head) is not SharedTextSlot or head.indices != (0,) or not kinds.startswith('ss')
+                or len(args) > (4 if name == 'MATCH' else 5) or 's' in kinds[2:]):
+            raise Invalid('builtin-arguments')
+        return Builtin(name, args)
     if (ordered and symbols.game and name in ('MINARRAY', 'MAXARRAY', 'SUMARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
             and args and isinstance(args[0], Slot) and canonical_key(args[0].bank) not in symbols.private):
         head = args[0]
@@ -2562,6 +2578,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                               and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
                               and 2 <= len(actual) < (4 if builtin == 'MATCH' else 5)
                               and isinstance(actual[0], Slot) and (actual[0].bank in ('LOCAL', 'LOCALS')
+                              or not symbols.author_source and actual[0].bank in CSV_NAME_BANKS
                               or type(symbols.private.get(canonical_key(actual[0].bank))) is int)):
                             actual.append(None)
                         elif tokens[pos] == ',' and pure and builtin == 'FINDELEMENT':
@@ -2588,7 +2605,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             bare_positions.add(len(actual))
                             actual.append(Slot(matrix_name, (0, 0)))
                             pos += 1
-                        elif pure and builtin == 'FINDELEMENT' and not actual and (canonical_key(tokens[pos]) if ordered else tokens[pos]) in _SEARCH_NAMES:
+                        elif (pure and not actual and (
+                                builtin == 'FINDELEMENT' and (canonical_key(tokens[pos]) if ordered else tokens[pos]) in _SEARCH_NAMES
+                                or ordered and symbols.game and not symbols.author_source
+                                and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
+                                and canonical_key(tokens[pos]) in CSV_NAME_BANKS)):
                             table = canonical_key(tokens[pos]) if ordered else tokens[pos]
                             if (not symbols.headers_known or table in symbols.reserved or table in symbols.private
                                     or table in symbols.shared or table in symbols.macros or table in symbols.constants):

@@ -18,9 +18,26 @@ def test_name_tables_compile_through_the_native_linker(tmp_path):
     assert not any(b.access == 'write' for b in grants)
 
 
+def test_name_search_retains_bank_identity_and_optional_bounds(tmp_path):
+    raw = ('@SYSTEM_TITLE\n'
+           'RETURN FINDELEMENT(TCVARNAME,"^名",,,1) + FINDLASTELEMENT(EXPNAME:0,LOCALS,,3)'
+           ' + MATCH(ABLNAME,"x") + FINDELEMENT(BASENAME,"y",1)\n').encode()
+    _, _, grants = linked_public_package(tmp_path, raw)
+    assert {b.name: (b.parameters, b.result) for b in grants if b.name.startswith('query.')} == {
+        'query.VARSIZE.TCVARNAME.0': ((), 1),
+        'query.FINDELEMENT.TCVARNAME.3': ((1, 1, 1, 1, 2), 1),
+        'query.FINDLASTELEMENT.EXPNAME.2': ((1, 1, 1, 2), 1),
+        'query.MATCH.ABLNAME.0': ((1, 2), 1),
+        'query.FINDELEMENT.BASENAME.1': ((1, 1, 2), 1),
+    }
+    assert not any(b.access == 'write' for b in grants)
+
+
 def test_no_new_writes_or_unregistered_name_lookups():
     for name in ('TCVARNAME2', 'OTHERNAME', 'GAMEBASE_URL', 'write.TCVARNAME', 'write.CDFLAGNAME2',
-                 'query.VARSIZE.OTHERNAME.0', 'query.VARSIZE.CSTRNAME.1'):
+                 'query.VARSIZE.OTHERNAME.0', 'query.VARSIZE.CSTRNAME.1', 'query.MATCH.TCVARNAME.3',
+                 'query.FINDELEMENT.FLAG.3', 'query.FINDLASTELEMENT.CSTR.0', 'query.CMATCH.CSTRNAME.0',
+                 'query.SUMARRAY.EXPNAME.2', 'query.FINDELEMENT.ABLNAME.4'):
         with pytest.raises(ValueError, match='PACK_CAPABILITY'):
             native_policy([name])
     for overrides in ({'macro_names': {'TCVARNAME'}}, {'private': {'TCVARNAME': 7}},

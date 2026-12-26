@@ -166,6 +166,16 @@ internal static class Program
         }
         Assert(!CompatDispatch.Authorize(cell, "TCVARNAME2", text) &&
                !CompatDispatch.Authorize(cell, "OTHERNAME", text), "closed name table list");
+        var search = new Signature(1, [1, 1, 1, 1, 2], 1);
+        Assert(CompatDispatch.Authorize(query, "query.FINDELEMENT.TCVARNAME.3", search) &&
+               CompatDispatch.Authorize(query, "query.FINDLASTELEMENT.EXPNAME.3", search) &&
+               CompatDispatch.Authorize(query, "query.MATCH.ABLNAME.0", search with { Parameters = [1, 2] }) &&
+               !CompatDispatch.Authorize(query, "query.MATCH.TCVARNAME.3", search) &&
+               !CompatDispatch.Authorize(query, "query.FINDELEMENT.TCVARNAME.3", search with { Parameters = [1, 1, 1, 1, 1] }) &&
+               !CompatDispatch.Authorize(query, "query.FINDELEMENT.FLAG.3", search with { Parameters = [1, 1, 1, 1, 1] }) &&
+               !CompatDispatch.Authorize(query, "query.FINDELEMENT.OTHERNAME.3", search) &&
+               !CompatDispatch.Authorize(query, "query.CMATCH.CSTRNAME.0", search with { Parameters = [1, 2] }),
+               "name search permission or shape");
         var sum = new Signature(1, [1, 1, 1, 1], 1);
         Assert(CompatDispatch.Authorize(query, "query.SUMCARRAY.CFLAG.2", sum) &&
                CompatDispatch.Authorize(query, "query.MAXCARRAY.ABL.2", sum) &&

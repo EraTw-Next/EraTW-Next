@@ -1803,9 +1803,20 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     axes = tuple(Slot(i, (0,)) if type(i) is str else i.value if type(i) is Index else i
                                  for i in head.indices)
                     return Builtin(wire, rewrite((*bounds, *axes, *thresholds)))
-                if (v.name in ('CMATCH', 'FINDCHARA', 'SUMARRAY', 'MATCH', 'FINDELEMENT')
+                if (v.name in ('CMATCH', 'FINDCHARA', 'SUMARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
                         and isinstance(head, Slot) and canonical_key(head.bank) not in bound_names):
                     bounds = v.args[1 if v.name == 'SUMARRAY' else 2:]
+                    if head.bank in CSV_NAME_BANKS:
+                        from .terms import _index_shadowed
+                        if (type(head) is not SharedTextSlot or head.indices != (0,) or not symbols
+                                or _index_shadowed(head.bank, symbols) or _index_shadowed(v.name, symbols)):
+                            raise ValueError('CAPABILITY_DENIED: unregistered name column')
+                        # Missing end is the current token length, even for an
+                        # explicit exact flag. Read it between start and exact.
+                        defaults_by_position = (0, Builtin(f'query.VARSIZE.{head.bank}.0', ()), 0)
+                        if len(bounds) > len(defaults_by_position):
+                            raise ValueError('SPEC_CONFLICT: name column bounds')
+                        bounds = tuple(defaults_by_position[i] if a is None else a for i, a in enumerate(bounds))
                     wire = f'query.{v.name}.{head.bank}.{len(bounds)}'
                     if pure_signature(wire) and None not in bounds:
                         # Range validation precedes the needle. Only total reads

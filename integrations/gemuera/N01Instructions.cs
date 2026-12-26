@@ -1003,6 +1003,20 @@ internal sealed partial class ErbLoader
                     if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
                             .TryGetValue(op, out var method) || method.ReturnType != EraType.Integer ||
                         method.CheckArgumentType(op, query) != null) return new(1, default, "CAPABILITY_DENIED");
+                    if (token.IsString && op is "FINDELEMENT" or "FINDLASTELEMENT")
+                    {
+                        // Same order as FindElementMethod, including invalid
+                        // ranges taking precedence over invalid regex patterns.
+                        var variable = (VariableTerm)query[0];
+                        long start = bounds > 0 ? args[0].Scalar : 0;
+                        long end = bounds > 1 ? args[1].Scalar : variable.GetLength();
+                        bool exact = bounds == 3 && args[2].Scalar != 0;
+                        var fixedHead = variable.GetFixedVariableTerm(GlobalStatic.EMediator);
+                        fixedHead.IsArrayRangeValid(start, end, op, 3L, 4L);
+                        var pattern = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[^1].Text, origins.IsLiteral(args.Length - 1));
+                        long found = GlobalStatic.VEvaluator.FindElement(fixedHead, pattern, start, end, exact, op == "FINDLASTELEMENT");
+                        return new(0, EraTW.Next.KojoCore.Value.I64(found), "OK");
+                    }
                     return new(0, EraTW.Next.KojoCore.Value.I64(method.GetIntValue(GlobalStatic.EMediator, query)), "OK");
                 }
                 if (wire is "text.mult.si" or "text.mult.is")
