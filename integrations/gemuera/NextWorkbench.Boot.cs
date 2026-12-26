@@ -28,6 +28,7 @@ public partial class NextWorkbench
             LegacyMasterLevel());
         settings.SaveFailed += error => GD.PushWarning("显示偏好仅应用到本次会话 · " + error);
         _preferences = settings;
+        _commands = new HostCommandProxy(CurrentCommandWait);
         _mute = new PresentationMute();
         var mixer = new PresentationMixer { Name = "PresentationMixer" };
         AddChild(mixer);
@@ -39,6 +40,7 @@ public partial class NextWorkbench
         _boot.Skipped += () => { if (_native != null) ApplyNativeInputOwner(); };
         InstallDisplayControls();
         InstallShortcuts();
+        BuildMapNavigation();
         BeginClip();
         if (BehindLauncher)
         {
@@ -57,14 +59,17 @@ public partial class NextWorkbench
         _ = PrepareWorkbenchAsync(path, true);
     }
 
+    private string? _referenceMedia;
     private void BeginClip()
     {
         var prefs = _preferences.Current;
         var clip = System.Environment.GetEnvironmentVariable("ERATW_BOOT_MEDIA") ?? prefs.BootVideo;
         if (clip != null && (clip.StartsWith("res://", StringComparison.Ordinal) ||
             clip.StartsWith("user://", StringComparison.Ordinal))) clip = ProjectSettings.GlobalizePath(clip);
+        string? selected = OS.GetCmdlineUserArgs().FirstOrDefault(s => s.StartsWith("--game-root=", StringComparison.Ordinal));
+        _referenceMedia = MediaSourceRoot.Find(ProjectSettings.GlobalizePath("res://"), selected?["--game-root=".Length..]);
         _boot.Begin(BootMedia.Find(clip, ProjectSettings.GlobalizePath("user://media"),
-            ProjectSettings.GlobalizePath("res://assets/boot")), 1f, prefs.ShowBootHint);
+            ProjectSettings.GlobalizePath("res://assets/boot")), 1f, prefs.ShowBootHint, _referenceMedia);
     }
 
     private async Task<bool> LoadingStep(string label)
@@ -162,7 +167,7 @@ public partial class NextWorkbench
             NativeDecision.BuiltInTitleInput(shown, true) is { } load)
             menu = [new("开始新游戏", start), new("读取存档", load)];
         else if (shown.Choices.Length > 0 && shown.Choices.All(c => !string.IsNullOrWhiteSpace(c.Label)))
-            menu = shown.Choices.Select(c => new TitleOption(c.Label, c.Value)).ToArray();
+            menu = shown.Choices.Select(c => new TitleOption(ProjectCommand(shown, c).Caption, c.Value)).ToArray();
         else { EndTitle(); return; }
         _title = (frame.SessionId, frame.Revision);
         _boot.ShowTitle(menu, frame.Revision);
@@ -171,12 +176,20 @@ public partial class NextWorkbench
 
     private void ChooseTitle(long revision, string value)
     {
-        if (_privacy || DrawerOpen || _boot.Phase != BootPhase.TitleOverlay || _shown is not { } current ||
+        if (_privacy || SheetOpen || AuthorOpen || DrawerOpen || _boot.Phase != BootPhase.TitleOverlay || _shown is not { } current ||
             _title != (current.SessionId, revision) || current.Revision != revision ||
             !NextBridge.CanSubmitPlayer(current)) return;
         // The background can be the native canvas solely due to decorative art.
         // Only a complete, freshly bound title has an alternative input owner.
-        if (QueuePlayerChoice(current, value)) EndTitle();
+        void Dispatch()
+        {
+            if (QueuePlayerChoice(current, value)) EndTitle();
+        }
+        var risk = current.Choices.Where(c => c.Value == value).Select(c => ProjectCommand(current, c))
+            .FirstOrDefault(c => c.Dangerous);
+        if (risk.Dangerous)
+            ConfirmUi(risk.Caption + "？", "请确认是否执行所选操作。", risk.Caption, Dispatch);
+        else Dispatch();
     }
 
     private void EndTitle()

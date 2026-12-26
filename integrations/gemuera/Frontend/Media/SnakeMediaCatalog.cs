@@ -1,39 +1,67 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Threading;
 
 namespace EraTW.Next.GEmuera;
 
-// Resolve the renderer's sprite key only. No script evaluation or command inference.
+// Index registrations and entry names. Media bytes are requested only for the presented key.
 internal sealed class SnakeMediaCatalog : ISceneMediaCatalog
 {
-    private readonly Dictionary<string, string> _clips = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SnakeMedia> _clips = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SnakeMedia> _frames = new(StringComparer.OrdinalIgnoreCase);
+    private SnakeMediaCatalog? _fallback;
 
     private SnakeMediaCatalog() { }
+    public bool IsEmpty => _clips.Count == 0 && _frames.Count == 0 && (_fallback?.IsEmpty ?? true);
 
-    public bool IsEmpty => _clips.Count == 0;
+    public static SnakeMediaCatalog Load(string mediaRoot, CancellationToken token = default) =>
+        Load(mediaRoot, null, token);
 
-    public static SnakeMediaCatalog Load(string mediaRoot, CancellationToken token = default)
+    public static SnakeMediaCatalog Load(string mediaRoot, string? fallbackPak, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var catalog = new SnakeMediaCatalog();
-        if (string.IsNullOrWhiteSpace(mediaRoot) || !Path.IsPathFullyQualified(mediaRoot)
-            || mediaRoot.Replace('\\', '/').StartsWith("//", StringComparison.Ordinal)) return catalog;
-        try
+        if (LocalPath(mediaRoot))
         {
-            var root = new DirectoryInfo(mediaRoot);
-            if (root.Exists && !HasLink(root)) catalog.Index(root.FullName, token);
+            try
+            {
+                var root = new DirectoryInfo(mediaRoot);
+                if (root.Exists && !HasLink(root))
+                {
+                    var index = new Index();
+                    index.Directory(root.FullName, token);
+                    index.Register(catalog, token);
+                    string localPack = Path.Combine(root.FullName, "resources.pak");
+                    if (!string.Equals(localPack, fallbackPak, OperatingSystem.IsWindows()
+                            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                        catalog._fallback = FromPack(localPack, token);
+                }
+                else if (IsPack(mediaRoot)) return FromPack(mediaRoot, token);
+            }
+            catch (Exception e) when (Unavailable(e))
+            {
+                // An incomplete index might omit the crop records that identify atlas files.
+                catalog = new SnakeMediaCatalog();
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            // An incomplete index might omit the crop records that identify atlas files.
-            return new SnakeMediaCatalog();
-        }
+        if (fallbackPak != null && LocalPath(fallbackPak) && IsPack(fallbackPak))
+            (catalog._fallback ?? catalog)._fallback = FromPack(fallbackPak, token);
         return catalog;
     }
+
+    private static bool IsPack(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".pak" or ".zip";
+
+    private static bool LocalPath(string path) => !string.IsNullOrWhiteSpace(path) &&
+        Path.IsPathFullyQualified(path) && !path.Replace('\\', '/').StartsWith("//", StringComparison.Ordinal);
+
+    internal static bool Unavailable(Exception e) =>
+        e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
     private static bool HasLink(DirectoryInfo? directory)
     {
@@ -42,90 +70,189 @@ internal sealed class SnakeMediaCatalog : ISceneMediaCatalog
         return false;
     }
 
-    private void Index(string mediaRoot, CancellationToken token)
+    internal static bool Available(string path)
     {
-        var files = new Dictionary<string, string>(OperatingSystem.IsWindows()
-            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var aliases = new List<(string Key, string File)>();
-        var atlases = new HashSet<string>(files.Comparer);
-        var sidecars = new HashSet<string>(files.Comparer);
-        var options = new EnumerationOptions
+        try
         {
-            RecurseSubdirectories = true,
-            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Device
-        };
-        var entries = new List<string>();
-        foreach (string entry in Directory.EnumerateFiles(mediaRoot, "*", options))
-        {
-            token.ThrowIfCancellationRequested();
-            entries.Add(entry);
+            var file = new FileInfo(path);
+            return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0 && !HasLink(file.Directory);
         }
-        entries.Sort(StringComparer.Ordinal);
-        foreach (string file in entries)
-        {
-            token.ThrowIfCancellationRequested();
-            switch (Path.GetExtension(file).ToLowerInvariant())
-            {
-                case ".gif" or ".mp4" or ".webm" or ".webp" or ".apng":
-                    files.TryAdd(file, file);
-                    break;
-                case ".csv":
-                    ReadTable(file, aliases, atlases, sidecars, token);
-                    break;
-            }
-        }
-
-        // A multi-rectangle WebP sheet must not play as a whole, even by filename.
-        foreach (string sheet in atlases) files.Remove(sheet);
-        foreach (var (key, file) in aliases)
-        {
-            token.ThrowIfCancellationRequested();
-            if (files.TryGetValue(file, out string? clip)) _clips.TryAdd(key, clip);
-        }
-        // Prefer a replacement beside the registering CSV over an unrelated same-named file.
-        foreach (string file in files.Values.OrderByDescending(path => sidecars.Contains(Path.ChangeExtension(path, null))))
-            _clips.TryAdd(Path.GetFileNameWithoutExtension(file), file);
+        catch (Exception e) when (Unavailable(e)) { return false; }
     }
 
-    private static void ReadTable(string csv, List<(string Key, string File)> aliases,
-        HashSet<string> atlases, HashSet<string> sidecars, CancellationToken token)
+    private static SnakeMediaCatalog FromPack(string path, CancellationToken token)
     {
-        string directory = Path.GetDirectoryName(csv)!;
-        foreach (string line in File.ReadLines(csv))
+        var catalog = new SnakeMediaCatalog();
+        if (!Available(path)) return catalog;
+        try
         {
-            token.ThrowIfCancellationRequested();
-            string[] fields = line.Split(',', 3, StringSplitOptions.TrimEntries);
-            if (fields.Length < 2 || fields[0].Length == 0 || fields[0][0] is ';' or '#') continue;
-            string relative = fields[1].Replace('\\', '/');
-            if (relative.StartsWith('/') || relative.Contains(':') || relative.Contains('\0')
-                || fields[0].AsSpan().ContainsAny('/', '\\', ':')) continue;
-            // Lookup only. Never open the CSV-provided path; use the path from the local scan.
-            string file = Path.GetFullPath(relative, directory);
-            if (fields.Length == 3 && fields[2].Length > 0)
-            {
-                atlases.Add(file);
-                sidecars.Add(Path.Combine(directory, fields[0]));
-            }
-            else aliases.Add((fields[0], file));
+            using var archive = ZipFile.OpenRead(path);
+            var index = new Index();
+            index.Pack(path, archive, token);
+            index.Register(catalog, token);
         }
+        catch (Exception e) when (Unavailable(e)) { return new SnakeMediaCatalog(); }
+        return catalog;
+    }
+
+    // Use one relative namespace for loose and packed registrations. A table never supplies
+    // a filesystem path, a ZIP extraction target, or a decoder argument.
+    private sealed class Index
+    {
+        private static readonly StringComparer Paths = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        private readonly Dictionary<string, SnakeMedia> _files = new(Paths);
+        private readonly List<(string Key, string File)> _aliases = new();
+        private readonly List<(string Key, string File, SnakeFrame Frame)> _crops = new();
+        private readonly HashSet<string> _atlases = new(Paths);
+        private readonly HashSet<string> _sidecars = new(Paths);
+
+        public void Directory(string root, CancellationToken token)
+        {
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Device
+            };
+            var entries = new List<string>();
+            foreach (string file in System.IO.Directory.EnumerateFiles(root, "*", options))
+            {
+                token.ThrowIfCancellationRequested();
+                entries.Add(file);
+            }
+            entries.Sort(StringComparer.Ordinal);
+            foreach (string file in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                string name = Path.GetRelativePath(root, file).Replace('\\', '/');
+                if (IsClip(name)) _files.TryAdd(name, new SnakeMedia(file));
+                else if (name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var reader = File.OpenText(file);
+                    ReadTable(name, reader, token);
+                }
+            }
+        }
+
+        public void Pack(string path, ZipArchive archive, CancellationToken token)
+        {
+            long tableBudget = 16 * 1024 * 1024;
+            foreach (var entry in archive.Entries)
+            {
+                token.ThrowIfCancellationRequested();
+                string name = entry.FullName.Replace('\\', '/');
+                if (name.StartsWith('/') || name.Contains(':') || name.Contains('\0') ||
+                    name.Split('/').Any(part => part is "." or ".." or "")) continue;
+                if (IsClip(name)) _files.TryAdd(name, new SnakeMedia(path, entry.FullName));
+                else if (name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (entry.Length > 4 * 1024 * 1024 || (tableBudget -= entry.Length) < 0)
+                        throw new InvalidDataException("媒体索引过大。");
+                    using var reader = new StreamReader(entry.Open());
+                    ReadTable(name, reader, token);
+                }
+            }
+        }
+
+        private static bool IsClip(string name) =>
+            Path.GetExtension(name).ToLowerInvariant() is ".gif" or ".mp4" or ".webm" or ".webp" or ".apng";
+
+        private void ReadTable(string csv, TextReader reader, CancellationToken token)
+        {
+            string folder = csv[..(csv.LastIndexOf('/') + 1)];
+            while (reader.ReadLine() is { } line)
+            {
+                token.ThrowIfCancellationRequested();
+                string[] fields = line.Split(',', 3, StringSplitOptions.TrimEntries);
+                if (fields.Length < 2 || fields[0].Length == 0 || fields[0][0] is ';' or '#' ||
+                    fields[0].AsSpan().ContainsAny('/', '\\', ':')) continue;
+                string relative = fields[1].Replace('\\', '/');
+                if (relative.StartsWith('/') || relative.Contains(':') || relative.Contains('\0')) continue;
+                var parts = new List<string>();
+                foreach (string part in (folder + relative).Split('/'))
+                {
+                    if (part is "" or ".") continue;
+                    if (part != "..") parts.Add(part);
+                    else if (parts.Count > 0) parts.RemoveAt(parts.Count - 1);
+                    else { parts.Clear(); break; }
+                }
+                if (parts.Count == 0) continue;
+                string file = string.Join('/', parts);
+                if (fields.Length == 3 && fields[2].Length > 0)
+                {
+                    _atlases.Add(file);
+                    _sidecars.Add(folder + fields[0]);
+                    if (file.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) &&
+                        Frame(fields[0], fields[2]) is { } frame)
+                        _crops.Add((fields[0], file, frame));
+                }
+                else _aliases.Add((fields[0], file));
+            }
+        }
+
+        private static SnakeFrame? Frame(string key, string rectangle)
+        {
+            int split = key.LastIndexOf('_');
+            if (split <= 0 || (key.Length > split + 2 && key[split + 1] == '0') ||
+                !int.TryParse(key.AsSpan(split + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int index))
+                return null;
+            var fields = rectangle.Split(',', 5, StringSplitOptions.TrimEntries);
+            if (fields.Length != 4 || !int.TryParse(fields[0], out int x) || !int.TryParse(fields[1], out int y) ||
+                !int.TryParse(fields[2], out int width) || !int.TryParse(fields[3], out int height) ||
+                x < 0 || y < 0 || width <= 0 || height <= 0 || x > 8192 - width || y > 8192 - height)
+                return null;
+            return new SnakeFrame(key[..split], index, x, y, width, height);
+        }
+
+        public void Register(SnakeMediaCatalog catalog, CancellationToken token)
+        {
+            // The renderer chooses the frame, including reverse walks and skipped waits.
+            // Only a consistent numbered series may supply a timed atlas frame.
+            foreach (var group in _crops.GroupBy(r => (r.File, r.Frame.Sequence, r.Frame.Width, r.Frame.Height)))
+            {
+                token.ThrowIfCancellationRequested();
+                if (group.Count() < 2 || !_files.TryGetValue(group.Key.File, out var sheet) ||
+                    !group.Select(r => r.Frame.Index).Order().SequenceEqual(Enumerable.Range(0, group.Count())))
+                    continue;
+                foreach (var row in group)
+                    catalog._frames.TryAdd(row.Key, sheet with { Frame = row.Frame });
+            }
+            // A sheet must not play uncropped, even via an alias or a matching filename.
+            foreach (string sheet in _atlases) _files.Remove(sheet);
+            foreach (var (name, clip) in _files.ToArray())
+            {
+                token.ThrowIfCancellationRequested();
+                if (clip.Entry != null || !name.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)) continue;
+                using var image = File.OpenRead(clip.File);
+                if (!SnakeMedia.AnimatedWebp(image)) _files.Remove(name);
+            }
+            foreach (var (key, file) in _aliases)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_files.TryGetValue(file, out var clip)) catalog._clips.TryAdd(key, clip);
+            }
+            // Prefer a replacement beside the registering CSV over an unrelated same-named file.
+            foreach (var (name, clip) in _files.OrderByDescending(f => _sidecars.Contains(Path.ChangeExtension(f.Key, null))))
+                catalog._clips.TryAdd(Path.GetFileNameWithoutExtension(name), clip);
+        }
+    }
+
+    public SnakeMedia? Resolve(string sprite, bool allowAtlas = false)
+    {
+        if (string.IsNullOrWhiteSpace(sprite)) return null;
+        int split = sprite.LastIndexOf('_');
+        if ((_clips.TryGetValue(sprite, out var clip)
+            || (split > 0 && split + 1 < sprite.Length
+                && !sprite.AsSpan(split + 1).ContainsAnyExceptInRange('0', '9')
+                && _clips.TryGetValue(sprite[..split], out clip))) && Available(clip.File))
+            return clip;
+        if (allowAtlas && _frames.TryGetValue(sprite, out var frame) && Available(frame.File)) return frame;
+        return _fallback?.Resolve(sprite, allowAtlas);
     }
 
     public bool TryResolve(string sprite, out string path)
     {
-        path = string.Empty;
-        if (string.IsNullOrWhiteSpace(sprite)) return false;
-        int split = sprite.LastIndexOf('_');
-        if (_clips.TryGetValue(sprite, out string? clip)
-            || (split > 0 && split + 1 < sprite.Length
-                && !sprite.AsSpan(split + 1).ContainsAnyExceptInRange('0', '9')
-                && _clips.TryGetValue(sprite[..split], out clip)))
-        {
-            var local = new FileInfo(clip);
-            if (!local.Exists || (local.Attributes & FileAttributes.ReparsePoint) != 0
-                || HasLink(local.Directory)) return false;
-            path = clip;
-            return true;
-        }
-        return false;
+        path = Resolve(sprite) is { Entry: null } media ? media.File : string.Empty;
+        return path.Length != 0;
     }
 }

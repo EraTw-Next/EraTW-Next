@@ -226,6 +226,12 @@ public partial class NextWorkbench
         {
             var title = await WaitFor(f => f.RequestId >= 0 && Transcript(f).Contains("FRONTEND_TITLE"));
             var args = OS.GetCmdlineUserArgs();
+            if (args.Contains("--next-ui-test"))
+            {
+                await TestPresentationUiAsync(title);
+                await CloseAsync(0);
+                return;
+            }
             if (args.Contains("--next-probe-selector"))
             {
                 await WaitForPresentationAsync(title);

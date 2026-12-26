@@ -8,7 +8,8 @@ public partial class NextWorkbench
     private readonly WindowScaling _scaling = new();
     private Button _openSettings = null!;
     private bool DrawerOpen => _drawer.Visible;
-    private bool PresentationOwnsInput => BootOwnsInput || DrawerOpen || _shortcuts.Covered || ImageInputHidden;
+    private bool PresentationOwnsInput => BootOwnsInput || AuthorOpen || MapNavigationOpen || DrawerOpen || SheetOpen ||
+        _shortcuts.Covered || ImageInputHidden;
 
     private void InstallDisplayControls()
     {
@@ -18,11 +19,13 @@ public partial class NextWorkbench
         _drawer.Bind(_preferences);
         _drawer.OpenChanged += OnDrawerChanged;
         _boot.SettingsRequested += ToggleSettings;
+        BuildCommandSheets();
+        InstallAuthoring();
     }
 
     private void ToggleSettings()
     {
-        if (_closing || _shortcuts.Covered || _overlays.Top == UiLayer.Confirmation) return;
+        if (_closing || AuthorOpen || _shortcuts.Covered || _overlays.Top == UiLayer.Confirmation) return;
         if (DrawerOpen) { _overlays.Back(); return; }
         if (_readingDialog is { Visible: true } || MediaPanelOpen) return;
         if (OpenPanel(UiLayer.Settings, _drawer.Dismiss)) _drawer.Toggle();

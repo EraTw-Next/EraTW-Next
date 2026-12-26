@@ -14,6 +14,10 @@ internal sealed partial class TitleNavigation : Control
         FollowFocus = true };
     private readonly VBoxContainer _list = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly List<Button> _buttons = new();
+    private readonly HBoxContainer _tools = new() { Name = "TitleTools" };
+    private readonly List<Button> _links = [];
+    private int _options;
+    public event Action? SettingsRequested, AuthorRequested, SystemRequested, SkipRequested;
     private long _revision = -1;
     private Button? _held;
     private int _selected;
@@ -40,7 +44,22 @@ internal sealed partial class TitleNavigation : Control
         AddChild(_line);
         AddChild(_port);
         _port.AddChild(_list);
+        AddChild(_tools);
+        Link("TitleSettings", "设置", "界面与媒体 · F2", () => SettingsRequested?.Invoke());
+        Link("TitleAuthor", "工作台", "编辑本地故事工程", () => AuthorRequested?.Invoke());
+        Link("TitleMore", "系统", "保存管理与退出", () => SystemRequested?.Invoke());
+        Link("TitleSkip", "跳过", "跳过片头 · Esc", () => SkipRequested?.Invoke());
         Resized += Arrange;
+    }
+
+    private void Link(string name, string caption, string tip, Action action)
+    {
+        var button = UiButtons.Make(name, caption, tip);
+        button.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        button.FocusEntered += () => _selected = _buttons.IndexOf(button);
+        button.Pressed += () => { if (!_suspended && IsVisibleInTree()) action(); };
+        _links.Add(button);
+        _tools.AddChild(button);
     }
 
     public void Bind(TitleOption[] menu, long revision)
@@ -49,20 +68,16 @@ internal sealed partial class TitleNavigation : Control
         _revision = revision;
         _selected = 0;
         _held = null;
-        foreach (var old in _buttons) { _list.RemoveChild(old); old.QueueFree(); }
+        foreach (var old in _buttons) if (old.GetParent() == _list) { _list.RemoveChild(old); old.QueueFree(); }
         _buttons.Clear();
         foreach (var option in menu)
         {
             var button = new Button { Text = option.Label, Alignment = HorizontalAlignment.Left,
                 AutowrapMode = TextServer.AutowrapMode.WordSmart, MouseDefaultCursorShape = CursorShape.PointingHand };
-            button.AddThemeColorOverride("font_color", new Color("fff9ed"));
-            button.AddThemeColorOverride("font_hover_color", Colors.White);
-            button.AddThemeColorOverride("font_pressed_color", Colors.White);
-            button.AddThemeColorOverride("font_focus_color", Colors.White);
-            button.AddThemeStyleboxOverride("normal", Ink("101a27e8", "b09c764a"));
-            button.AddThemeStyleboxOverride("hover", Ink("303c4afa", "ffe3af"));
-            button.AddThemeStyleboxOverride("pressed", Ink("67342d", "ffc790"));
-            button.AddThemeStyleboxOverride("focus", Ink("00000000", "f9ca85"));
+            UiButtons.Style(button);
+            button.Name = "TitleChoice" + _buttons.Count;
+            button.AddThemeStyleboxOverride("normal", Ink(_buttons.Count == 0 ? "164340fc" : "11212dfa",
+                _buttons.Count == 0 ? "629e8c" : "445f69"));
             int index = _buttons.Count;
             button.FocusEntered += () => _selected = index;
             button.FocusExited += () => { if (_held == button) _held = null; };
@@ -79,6 +94,8 @@ internal sealed partial class TitleNavigation : Control
             _buttons.Add(button);
             _list.AddChild(button);
         }
+        _options = _buttons.Count;
+        _buttons.AddRange(_links);
         Show();
         Arrange();
         _port.ScrollVertical = 0;
@@ -136,22 +153,38 @@ internal sealed partial class TitleNavigation : Control
         int type = (int)(Math.Max(16, 22 * scale));
         int word = (int)((compact ? 52 : 84) * scale);
         int edition = (int)Math.Max(12, 16 * scale);
-        float width = Math.Min(Size.X - 2 * x, Math.Max(230, 314 * scale));
-        float top = compact ? 10 : Math.Max(24, Size.Y * .23f);
+        float width = Math.Min(Size.X - 2 * x, Math.Max(286, 348 * scale));
+        float top = compact ? 10 : Math.Max(24, Size.Y * .188f);
         float y = top + word * 1.34f;
         _word.Position = new Vector2(x - 3, top);
         _word.AddThemeFontSizeOverride("font_size", word);
         _edition.AddThemeFontSizeOverride("font_size", edition);
+        _word.ResetSize();
+        _edition.ResetSize();
         _edition.Position = new Vector2(x + 1, y);
         _line.Position = new Vector2(x + edition * 6.8f, y + edition * .72f);
         _line.Size = new Vector2(Math.Max(12, width - edition * 6.8f), Math.Max(1, scale));
         y += edition * (compact ? 1.9f : 3.5f);
         _port.Position = new Vector2(x, y);
-        _port.Size = new Vector2(width, Math.Max(42, Size.Y - y - Math.Max(58, 74 * scale)));
-        _list.AddThemeConstantOverride("separation", (int)Math.Max(5, 10 * scale));
-        foreach (var button in _buttons)
+        float h = Math.Max(38, 52 * scale), gap = Math.Max(5, 10 * scale);
+        float toolHeight = Math.Max(34, 41 * scale), divide = compact ? 9 : 23 * scale;
+        float available = Math.Max(h, Size.Y - y - toolHeight - divide - (compact ? 12 : 40 * scale));
+        float full = h * _options + gap * Math.Max(0, _options - 1);
+        float listHeight = Math.Min(full, available);
+        _port.Size = new Vector2(width, listHeight);
+        _tools.AddThemeConstantOverride("separation", compact ? 4 : (int)(7 * scale));
+        foreach (var link in _links)
         {
-            button.CustomMinimumSize = new Vector2(0, Math.Max(38, 52 * scale));
+            link.AddThemeFontSizeOverride("font_size", (int)Math.Max(13, 16 * scale));
+            link.CustomMinimumSize = new Vector2(0, toolHeight);
+        }
+        _tools.Position = new Vector2(x, y + listHeight + divide);
+        _tools.Size = new Vector2(width, toolHeight);
+        _list.AddThemeConstantOverride("separation", (int)gap);
+        for (int i = 0; i < _options; i++)
+        {
+            var button = _buttons[i];
+            button.CustomMinimumSize = new Vector2(0, h);
             button.AddThemeFontSizeOverride("font_size", type);
         }
     }

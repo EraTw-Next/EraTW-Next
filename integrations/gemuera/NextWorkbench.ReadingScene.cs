@@ -45,7 +45,7 @@ public partial class NextWorkbench
         ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _hostArea.Size.Y), 0, WideReadingMaxTrim) : 0;
     private static int WideRailInsetTrim(int totalTrim) => totalTrim / 4;
 
-    private sealed record ChoiceIntent(NativeFrame Frame, string Value);
+    private sealed record ChoiceIntent(NativeFrame Frame, string Value, PresentedCommand Command);
 
     private static bool SameVisibleDecision(NativeFrame? old, NativeFrame next) =>
         old is not null && old.SessionId == next.SessionId &&
@@ -71,11 +71,12 @@ public partial class NextWorkbench
         var toolbar = _sceneToolbar = new HBoxContainer();
         toolbar.AddThemeConstantOverride("separation", 10);
         _toolbarShell.AddChild(toolbar);
-        // Reuse the previous leading wordmark slot: a second fixed-width
-        // item would push the uninterrupted tools beyond the 640px window.
-        _worldOpen = new Button { Name = "WorldOpen", Text = "探索", Flat = true,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill, Alignment = HorizontalAlignment.Left };
-        _worldOpen.Pressed += () => GoToWorld(WorldPage.Atlas, true);
+        BuildModeStrip(toolbar);
+        _worldOpen = new Button { Name = "WorldOpen", Text = "地图" };
+        _worldOpen.Pressed += () =>
+        {
+            if (!OpenMapNavigation(_worldOpen)) GoToWorld(WorldPage.Atlas, true);
+        };
         toolbar.AddChild(_worldOpen);
         _timedInputNotice = new Label
         {
@@ -109,9 +110,7 @@ public partial class NextWorkbench
                 ToggleInlineNative();
         };
         utilities.AddChild(_inlineToggle);
-        var details = new Button { Name = "DiagnosticsToggle", Text = "诊断", Flat = true };
-        details.Pressed += () => _diagnostics.Visible = !_diagnostics.Visible;
-        utilities.AddChild(details);
+        BuildUtilities(utilities);
 
         _diagnostics = new VBoxContainer { Visible = false, Name = "Diagnostics", Theme = _readingTheme };
         layout.AddChild(_diagnostics);
@@ -123,8 +122,10 @@ public partial class NextWorkbench
         row.AddChild(_state);
         _stop = new Button { Text = "停止", Disabled = true };
         _restart = new Button { Text = "重新开始", Disabled = true };
-        _stop.Pressed += () => _ = StopAsync();
-        _restart.Pressed += () => _ = RestartAsync();
+        _stop.Pressed += () => ConfirmUi("停止会话？", "当前会话将结束，未保存的进度会丢失。", "停止会话",
+            () => _ = StopAsync());
+        _restart.Pressed += () => ConfirmUi("重新开始？", "将回到标题，未保存的进度会丢失。", "重新开始",
+            () => _ = RestartAsync());
         row.AddChild(_stop);
         row.AddChild(_restart);
         _source = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
@@ -231,6 +232,7 @@ public partial class NextWorkbench
         column.AddThemeConstantOverride("separation", 8);
         _readingRail.AddChild(column);
         BuildInlinePlaceStrip(column);
+        column.AddChild(_mediaBay);
         var title = _storyHeading = new Label { Name = "StoryHeading", Text = "叙事记录" };
         title.AddThemeFontSizeOverride("font_size", 14);
         _railAccentLabels.Add(title);
@@ -289,7 +291,10 @@ public partial class NextWorkbench
         _railAccentLabels.Add(_inlineNativeNotice);
         column.AddChild(_inlineNativeNotice);
 
-        _actionHeading = new Label { Text = "当前行动", FocusMode = FocusModeEnum.All };
+        // Keep the baseline stable when a pointer cancels a digit preview:
+        // the fallback font for ↵ can otherwise change the row by one pixel.
+        _actionHeading = new Label { Text = "当前行动", FocusMode = FocusModeEnum.All,
+            CustomMinimumSize = new(0, 22), VerticalAlignment = VerticalAlignment.Center };
         _railAccentLabels.Add(_actionHeading);
         _actionHeading.AddThemeFontSizeOverride("font_size", 14);
         column.AddChild(_actionHeading);
@@ -300,14 +305,16 @@ public partial class NextWorkbench
         };
         column.AddChild(_choiceScroll);
         _choiceScroll.Resized += OnChoiceListResized;
-        _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _choices.AddThemeConstantOverride("separation", 4);
+        _choices = new GridContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _choices.AddThemeConstantOverride("h_separation", 8);
+        _choices.AddThemeConstantOverride("v_separation", 4);
         _choiceScroll.AddChild(_choices);
         _choices.Resized += OnChoiceListResized;
         for (int i = 0; i < _choiceButtons.Length; i++)
         {
             int slot = i;
-            var button = new Button { Visible = false, ClipContents = true };
+            var button = new Button { Name = "Action" + i, Visible = false, ClipContents = true,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill };
             _choiceButtons[i] = button;
             _choices.AddChild(button);
             var caption = new Label { MouseFilter = MouseFilterEnum.Ignore,
@@ -338,8 +345,9 @@ public partial class NextWorkbench
         _pager.AddChild(_previousChoices); _pager.AddChild(_page); _pager.AddChild(_nextChoices);
         _previousChoices.Pressed += () => PageChoices(backwards: true);
         _nextChoices.Pressed += () => PageChoices(backwards: false);
-        var entry = new HBoxContainer();
-        column.AddChild(entry);
+        BuildActionBar(column);
+        var entry = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
+        _footer.AddChild(entry);
         _readingInputKind = new Label
         {
             Name = "ReadingInputKind", Visible = false, SizeFlagsVertical = SizeFlags.ShrinkCenter
@@ -348,7 +356,8 @@ public partial class NextWorkbench
         _railAccentLabels.Add(_readingInputKind);
         entry.AddChild(_readingInputKind);
         _input = new LineEdit { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _send = new Button { Text = "提交", Disabled = true };
+        _send = new Button { Name = "SubmitAction", Text = "提交", Disabled = true,
+            CustomMinimumSize = new(92,0) };
         _send.Pressed += SendText;
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
@@ -497,6 +506,8 @@ public partial class NextWorkbench
         // The panel can grow beyond its clipped parent under minimum-size pressure.
         // Only the parent's allocation is spendable, even on the first frame of a shrink.
         int height = Mathf.FloorToInt(_hostArea.Size.Y);
+        _readingActions.Visible = reading && height >= 505;
+        ArrangeDecisionGrid();
         bool compact = narrow && reading && height < ShortReadingHeight;
         bool tight = compact && _readingType >= 2 * NormalType;
         float stage = _surfaceMode == SurfaceMode.InlineNative ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) :
@@ -524,7 +535,16 @@ public partial class NextWorkbench
                 int rowHeight = Mathf.CeilToInt(_choiceLabels[0].GetThemeFont("font").GetHeight(_readingType)) + 14;
                 choices = Math.Max(Math.Max(40, rowHeight), remaining - (int)stage);
             }
-            else choices = Math.Min(choices, regular);
+            else
+            {
+                if (height >= 505 && _choices.Columns > 1)
+                {
+                    int rows = (_choiceButtons.Count(b => b.Visible) + _choices.Columns - 1) / _choices.Columns;
+                    int line = Mathf.CeilToInt(_choiceLabels[0].GetThemeFont("font").GetHeight(_readingType));
+                    choices = Math.Clamp(rows * (Math.Max(line + 14, 40) + 4), 42, height * 2 / 5);
+                }
+                choices = Math.Min(choices, regular);
+            }
         }
         ShortModernReading = compact;
         StoryPriorityLayout = tight;
@@ -611,7 +631,10 @@ public partial class NextWorkbench
 
     private void OnChoiceListResized()
     {
+        ArrangeDecisionGrid();
         UpdateChoiceReadHint();
+        // Never scroll a held, clipped action back under the pointer.
+        if (_pressedChoices.Any(intent => intent != null)) return;
         // Earlier rows can move this one even if its own size is unchanged.
         if (GetViewport().GuiGetFocusOwner() is Button current && Array.IndexOf(_choiceButtons, current) >= 0)
             ScheduleChoiceReveal(preservePage: true);
@@ -623,7 +646,7 @@ public partial class NextWorkbench
         var focused = GetViewport().GuiGetFocusOwner();
         bool showKeys = focused is Button button && Array.IndexOf(_choiceButtons, button) >= 0 &&
             IsTallFocusedChoice(button);
-        const string title = "当前行动";
+        string title = _actionTitle;
         var text = title + ShortcutHint + (showKeys ? " · Page Up / Page Down 阅读长选项" : "");
         if (_actionHeading.Text != text) _actionHeading.Text = text;
     }
@@ -672,12 +695,18 @@ public partial class NextWorkbench
         if (intent is null || PresentationOwnsInput || MediaPanelOpen || EditingPalette || ReadingHistory ||
             NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null ||
             !ChoiceInView(_choiceButtons[slot])) return;
+        ActivatePresented(intent);
+    }
+
+    private void SubmitIntent(ChoiceIntent intent)
+    {
         var frame = intent.Frame;
+        if (PresentationOwnsInput || CurrentCommandWait() != KeyOf(frame)) return;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {
             var active = _shown;
             if (active is not null && active.SessionId == frame.SessionId && _submittedRevision != active.Revision &&
-                NextBridge.Choose(frame.DecisionId, intent.Value))
+                DispatchPresented(frame, intent.Value, original => NextBridge.Choose(frame.DecisionId, original)))
             {
                 _submittedRevision = active.Revision;
                 RenderChoices();

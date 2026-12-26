@@ -127,6 +127,14 @@ internal sealed partial class TranscriptFollower : Button
         }
     }
 
+    public void ToggleFollowing()
+    {
+        if (!_feed.Following) { ReturnToLatest(); return; }
+        if (_page == null || _page.Keys.Length == 0 || !Passage.IsFinished()) return;
+        PinAt(_bar.Value);
+        UpdateBadge();
+    }
+
     private void ReturnToLatest()
     {
         _feed.Follow();
@@ -139,18 +147,21 @@ internal sealed partial class TranscriptFollower : Button
     {
         if (_placing || Restoring || _page == null || _page.Keys.Length == 0 || !Passage.IsFinished()) return;
         if (y + _bar.Page >= _bar.MaxValue - 1) _feed.Follow();
-        else
-        {
-            int left = 0, right = Math.Min(_page.Keys.Length, Passage.GetParagraphCount());
-            while (left + 1 < right)
-            {
-                int middle = left + (right - left) / 2;
-                if (Passage.GetParagraphOffset(middle) <= y) left = middle;
-                else right = middle;
-            }
-            _feed.MoveTo(_page.Keys[left], y - Passage.GetParagraphOffset(left));
-        }
+        else PinAt(y);
         UpdateBadge();
+    }
+
+    private void PinAt(double y)
+    {
+        if (_page == null) return;
+        int left = 0, right = Math.Min(_page.Keys.Length, Passage.GetParagraphCount());
+        while (left + 1 < right)
+        {
+            int middle = left + (right - left) / 2;
+            if (Passage.GetParagraphOffset(middle) <= y) left = middle;
+            else right = middle;
+        }
+        _feed.MoveTo(_page.Keys[left], y - Passage.GetParagraphOffset(left));
     }
 
     public override void _Process(double delta)

@@ -616,6 +616,15 @@ public partial class NextWorkbench
             _scroll!.ShowBetaMessage("当前不能选择此项，请重新选择。");
             return;
         }
+        if (!confirmation && selected != null && ProjectCommand(frame, selected) is { Dangerous: true } risk)
+        {
+            ConfirmUi(risk.Caption + "？", "执行后可能丢失当前进度。", risk.Caption, () =>
+            {
+                if (ReferenceEquals(frame, _shown) && ScrollReady() && ScrollOptionAllowed(frame, selected))
+                    _scroll!.SubmitChoice(frame, selected.Value, command: selected);
+            });
+            return;
+        }
         if (selected is not null || frame.Region?.Movement?.Progress == "in-progress")
             _scroll!.SubmitChoice(frame, selected?.Value ?? "", command: selected);
         else if (Submit(frame, "")) _scroll!.LeaveScrollWait();

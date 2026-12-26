@@ -19,8 +19,21 @@ public partial class NextWorkbench
         window.SetSafeArea(default);
         AddChild(window);
         window.PlaybackFailed += error => GD.PushWarning("场景媒体不可用 · " + error);
-        _sceneMedia = new SceneMediaSession(window, token => SnakeMediaCatalog.Load(root, token), _preferences);
+        string? archive = _referenceMedia == null ? null : _referenceMedia.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)
+            ? _referenceMedia : System.IO.Path.Combine(_referenceMedia, "resources.pak");
+        _sceneMedia = new SceneMediaSession(window, token => SnakeMediaCatalog.Load(root, archive, token), _preferences);
         TreeExiting += _sceneMedia.Dispose;
+    }
+
+    // The scene player can replace a decorative sprite wait. Pointer surfaces,
+    // prompts with commands and unrecognised mixed artwork stay with the host.
+    private bool MediaOnlyWait(NativeFrame frame)
+    {
+        if (NextBridge.Latest is not { Primitive: null, ButtonSurface: null, Choices.Length: 0, TrialTextInputComplete: true,
+            SceneMediaKeys: { Length: > 0 } keys } live || !live.SameInput(frame))
+            return false;
+        bool animation = frame.FunctionName == "PRINT_IMAGE_ANIMATION" && frame.TimeoutMs > 0;
+        return (animation || frame.InputType is "EnterKey" or "AnyKey") && _sceneMedia?.Covers(keys, animation) == true;
     }
 
     private void ObserveSceneMedia()

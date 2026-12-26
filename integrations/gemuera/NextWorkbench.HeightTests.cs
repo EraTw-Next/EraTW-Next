@@ -75,7 +75,8 @@ public partial class NextWorkbench
                     await Settle();
                     AssertNative(_tail.IsVisibleInTree() && _tail.Unread == count &&
                         System.Math.Abs(bar.Value - offset) <= 1 && box == _transcript.GetGlobalRect() &&
-                        bar.Page >= _transcript.GetLineHeight(previous), "Return button covered an old line " + detail);
+                        bar.Page >= _transcript.GetLineHeight(previous), "Return button covered an old line " + detail +
+                        $" offset={offset}/{bar.Value} unread={count}/{_tail.Unread} visible={_tail.Visible} after={_transcript.GetGlobalRect()}");
                     OnScreen(_sceneToolbar, _storyHeading, _tail, _dialoguePaper, _choiceScroll, _input, _send);
                     if (CapturePath is { } path) await CaptureDisplay(path, $"return-{width}-{count}");
                 }

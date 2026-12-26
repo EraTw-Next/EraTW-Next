@@ -5,7 +5,7 @@ using Godot;
 namespace EraTW.Next.GEmuera;
 
 /// <summary>UI-thread overlay. Each epoch admits one open, including an unsuccessful one.</summary>
-internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
+internal sealed partial class SceneMediaWindow : Control, ISceneMediaPlayer
 {
     private readonly MediaSurface _surface = new();
     private bool _claimed, _enabled = true, _muted;
@@ -52,11 +52,12 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
         title.AddThemeColorOverride("font_color", new Color("e4bc7d"));
         AddChild(title);
         var frame = new Panel { Name = "Frame", MouseFilter = MouseFilterEnum.Ignore };
-        var ink = new StyleBoxFlat { DrawCenter = false, BorderColor = new Color("ac8656") };
+        var ink = new StyleBoxFlat { BgColor = new Color("13222df0"), BorderColor = new Color("ac8656") };
         ink.SetBorderWidthAll(1);
         ink.SetCornerRadiusAll(8);
         frame.AddThemeStyleboxOverride("panel", ink);
         AddChild(frame);
+        MoveChild(frame, 0);
         frame.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(_surface);
         _surface.Position = new Vector2(5, 36);
@@ -118,7 +119,7 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
 
     public override void _Process(double delta)
     {
-        if (_surface.FrameIndex < 0) return;
+        if (!PumpSnake() || _surface.FrameIndex < 0) return;
         IsPlaying = true;
         SetProcess(false);
         Refresh();
@@ -139,6 +140,7 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
         IsPlaying = false;
         Refresh();
         _surface.Stop();
+        ReleaseSnake();
     }
 
     void IWindowMediaPlayer.SetVisible(bool visible)
@@ -176,7 +178,7 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
     public System.Threading.Tasks.Task ShutdownAsync()
     {
         Stop();
-        return _surface.ShutdownAsync();
+        return System.Threading.Tasks.Task.WhenAll(_surface.ShutdownAsync(), _releasing);
     }
 
     public void SetSafeArea(Rect2 area)

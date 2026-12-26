@@ -85,7 +85,8 @@ public partial class NextWorkbench
             "Keyboard scroll could not return to the opening line without sending a native decision.");
         _choiceButtons[1].GrabFocus();
         await Settle();
-        AssertNative(_actionHeading.Text == "当前行动", "The keyboard cue remained on a short choice.");
+        AssertNative(_actionHeading.Text == _actionTitle && !_actionHeading.Text.Contains("Page"),
+            "The keyboard cue remained on a short choice.");
         selected.GrabFocus();
         await Settle();
         GD.Print($"ERATW_TALL_CHOICE_KEYS:PASS px={_readingType} scroll=true focus=true sameVM=true");

@@ -24,8 +24,8 @@ public partial class NextWorkbench
             for (int step = 0; step < 60; ++step)
             {
                 int i = step < 30 ? step : 59 - step;
-                // At the end of the list Down must stay on the last choice.
-                TapShortcut(step <= 30 ? Key.Down : Key.Up);
+                // Traverse every cell in reading order and stop on the last choice.
+                TapShortcut(_choices.Columns > 1 ? step <= 30 ? Key.Right : Key.Left : step <= 30 ? Key.Down : Key.Up);
                 await WaitForLayout(3);
                 var button = _choiceButtons[i - _choiceOffset];
                 var row = button.GetGlobalRect();

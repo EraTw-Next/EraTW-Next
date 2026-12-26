@@ -53,7 +53,8 @@ public partial class NextWorkbench
             if (!sameFrame)
             {
                 await WaitForLayout(2);
-                AssertNative(view.Intersection(button.GetGlobalRect()).Size.Y == pixels, "Wrong strip " + detail);
+                AssertNative(view.Intersection(button.GetGlobalRect()).Size.Y == pixels, "Wrong strip " + detail +
+                    $" row={button.GetGlobalRect()} view={view} now={_choiceScroll.GetGlobalRect()} scroll={_choiceScroll.ScrollVertical} cols={_choices.Columns}");
             }
             if (!held)
             {

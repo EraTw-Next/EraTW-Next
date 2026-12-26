@@ -80,7 +80,9 @@ public partial class NextWorkbench
         }
 
         var original = GetWindow().Size;
-        foreach (var size in new[] { original, new Vector2I(640, 360) })
+        // Keep an overflow on both pages even where a wide grid can otherwise
+        // contain all fourteen rows of the final page.
+        foreach (var size in new[] { new Vector2I(original.X, Math.Min(540, original.Y)), new Vector2I(640, 360) })
         {
             GetWindow().Size = size;
             await WaitForLayout(6);
@@ -104,7 +106,8 @@ public partial class NextWorkbench
                 }
                 var target = _choiceButtons[0];
                 AssertNative(target.HasFocus() && !target.GetGlobalRect().Intersects(_choiceScroll.GetGlobalRect()),
-                    "Expected a preview outside the viewport");
+                    $"Expected a preview outside the viewport {size}, columns={_choices.Columns}, " +
+                    $"row={target.GetGlobalRect()} view={_choiceScroll.GetGlobalRect()} focus={FocusOwner?.Name}");
                 SendShortcut(Key.Enter, true);
                 SendShortcut(Key.Enter, true, echo: true);
                 SendShortcut(Key.Enter, false);
@@ -267,7 +270,14 @@ public partial class NextWorkbench
         await TestReadingHeightAsync(dense);
         await TestInterruptedPressAsync(dense);
         await TestChoiceFocusChangesAsync(dense);
+        // Exercise both clipped edges at a height where the fourth slot can
+        // physically scroll to either boundary, even with the responsive grid.
+        var beforeEdges = GetWindow().Size;
+        GetWindow().Size = new Vector2I(1280, 500);
+        await WaitForLayout(6);
         await TestChoiceEdgesAsync(dense);
+        GetWindow().Size = beforeEdges;
+        await WaitForLayout(6);
         await TestChoiceWrappingAsync(dense);
         GD.Print("ERATW_KEY_RELEASE:PASS digit=10 arrow=10 ctrl=10 sameWait=true");
         await TestFloatingAsync(dense);
@@ -283,7 +293,7 @@ public partial class NextWorkbench
         TapShortcut(Key.Key0); Preview(9);
         TapShortcut(Key.Backspace); Preview(0);
         TapShortcut(Key.Key1); Preview(10);
-        for (int i = 11; i < 30; i++) { TapShortcut(Key.Down); Preview(i); }
+        for (int i = 11; i < 30; i++) { TapShortcut(_choices.Columns > 1 ? Key.Right : Key.Down); Preview(i); }
         TapShortcut(Key.Key9); TapShortcut(Key.Key9); TapShortcut(Key.Enter);
         AssertNative(_hotkeys.PreviewIndex == -1 && NextBridge.Latest?.SameInput(before) == true, "invalid prefix submitted");
         TapShortcut(Key.Escape);

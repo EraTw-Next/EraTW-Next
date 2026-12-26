@@ -52,19 +52,24 @@ internal sealed class SceneMediaEpoch
 internal interface ISceneMediaCatalog
 {
     bool IsEmpty { get; }
-    bool TryResolve(string sprite, out string path);
+    SnakeMedia? Resolve(string sprite, bool allowAtlas);
+}
+
+internal interface ISceneMediaPlayer : IWindowMediaPlayer
+{
+    void Show(SnakeMedia media, long epoch);
 }
 
 internal sealed class SceneMediaSession : IDisposable
 {
-    private readonly IWindowMediaPlayer _player;
+    private readonly ISceneMediaPlayer _player;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task<ISceneMediaCatalog> _scan;
     private readonly IPresentationSettings _settings;
     private readonly SceneMediaEpoch _gate = new();
     private bool _visible = true;
 
-    public SceneMediaSession(IWindowMediaPlayer player, Func<CancellationToken, ISceneMediaCatalog> scan,
+    public SceneMediaSession(ISceneMediaPlayer player, Func<CancellationToken, ISceneMediaCatalog> scan,
         IPresentationSettings settings)
     {
         _player = player;
@@ -86,20 +91,29 @@ internal sealed class SceneMediaSession : IDisposable
         // Global gain belongs to the media bus. The window owns only its local mute and opacity.
     }
 
-    private static string? Resolve(ISceneMediaCatalog catalog, string[]? keys)
+    private static SnakeMedia? Resolve(ISceneMediaCatalog catalog, MediaBoundary current, string[]? keys)
     {
+        bool allowAtlas = current is { Timed: true, Function: "PRINT_IMAGE_ANIMATION" };
         if (keys != null)
             for (int i = keys.Length - 1; i >= 0; i--)
-                if (catalog.TryResolve(keys[i], out string path)) return path;
+                if (catalog.Resolve(keys[i], allowAtlas) is { } media) return media;
         return null;
     }
 
     private ISceneMediaCatalog? Catalog =>
         !_lifetime.IsCancellationRequested && _scan.IsCompletedSuccessfully ? _scan.Result : null;
 
+    public bool Covers(string[] keys, bool atlas)
+    {
+        if (Catalog is not { IsEmpty: false } catalog || keys.Length == 0) return false;
+        foreach (string key in keys)
+            if (catalog.Resolve(key, atlas) == null) return false;
+        return true;
+    }
+
     public bool ContinuesAnimation(MediaBoundary current, string[]? keys) =>
         current.Timed && Catalog is { IsEmpty: false } catalog &&
-        _gate.ContinuesAnimation(current, Resolve(catalog, keys));
+        _gate.ContinuesAnimation(current, Resolve(catalog, current, keys)?.Identity);
 
     // Only the presentation thread can consume the scan. Until it completes,
     // retry against the next visible boundary without caching any old keys.
@@ -107,10 +121,11 @@ internal sealed class SceneMediaSession : IDisposable
     {
         if (Catalog is not { } catalog) return false;
         if (catalog.IsEmpty) return true;
-        string? clip = Resolve(catalog, keys);
-        if (!_gate.Observe(current, clip)) return true;
-        _player.InvalidateEpoch(_gate.Epoch);
-        if (clip != null) _player.Play(clip, _gate.Epoch);
+        var clip = Resolve(catalog, current, keys);
+        bool advance = clip?.Frame != null && _gate.ContinuesAnimation(current, clip.Identity);
+        if (_gate.Observe(current, clip?.Identity)) _player.InvalidateEpoch(_gate.Epoch);
+        else if (!advance) return true;
+        if (clip != null) _player.Show(clip, _gate.Epoch);
         return true;
     }
 

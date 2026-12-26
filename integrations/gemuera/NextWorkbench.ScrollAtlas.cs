@@ -250,6 +250,7 @@ public partial class NextWorkbench
         private void OpenAtlas()
         {
             if (!_owner.ScrollReady()) return;
+            if (_owner.OpenMapNavigation()) return;
             if (AtlasMenu(_frame)) { BindAtlas(_frame, HomeMenu(_frame) || _owner.TravelReady(_frame)); return; }
             if (_frame.Region?.Current is not null) BindAtlas(_frame, false);
             else ShowBetaMessage("当前没有可展示的地图。");
@@ -462,7 +463,7 @@ public partial class NextWorkbench
                     if (ReferenceEquals(choice,back) || _pins.Any(p=>p.Button.HasMeta("native_value") &&
                         p.Button.GetMeta("native_value").AsString()==choice.Value)) continue;
                     bool direct=Direct(choice,title);
-                    var key=Make(_travelRows,title,()=>{
+                    var key=Make(_travelRows,title!,()=>{
                         if (direct) _owner.SendTravel(f,choice);
                     });
                     key.Disabled=!direct;

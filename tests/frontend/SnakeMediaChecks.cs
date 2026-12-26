@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 using EraTW.Next.GEmuera;
 
@@ -42,6 +43,8 @@ internal static class SnakeMediaChecks
             Hit(catalog, "立绘_COM60_2", exact);
             CheckAtlas(temp, key);
             CheckLocalPaths(temp);
+            CheckPack(temp, gif);
+            CheckFrameKeys(temp);
             File.Delete(gif);
             Miss(catalog, "alias", "立绘_COM60_1");
             Hit(catalog, key, clip);
@@ -52,6 +55,123 @@ internal static class SnakeMediaChecks
         }
     }
 
+    private static void CheckFrameKeys(string temp)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(temp, "frames")).FullName;
+        string sheet = Path.Combine(root, "dice.webp");
+        string table = Path.Combine(root, "list.csv");
+        // Header only. The Godot checks exercise decoding and texture updates.
+        File.WriteAllBytes(sheet, Convert.FromHexString(
+            "524946461600000057454250565038580A000000000000008403001C0200"));
+        File.WriteAllText(table,
+            "SAI_0,dice.webp,540,360,180,180\nSAI_1,dice.webp,180,0,180,180\n" +
+            "SECOND_0,dice.webp,0,0,180,180\nSECOND_1,dice.webp,360,0,180,180\n" +
+            "whole,dice.webp\nSAI,dice.webp,0,0,180,180\n" +
+            "clock_00,dice.webp,0,0,180,180\nclock_05,dice.webp,180,0,180,180\n" +
+            "broken_0,dice.webp,-1,0,180,180\nbroken_1,dice.webp,0,0,0,180\n");
+        var loose = SnakeMediaCatalog.Load(root);
+        string pak = Path.Combine(temp, "frames.pak");
+        ZipFile.CreateFromDirectory(root, pak);
+        foreach (var catalog in new[] { loose, SnakeMediaCatalog.Load(pak) })
+        {
+            var first = catalog.Resolve("SAI_0", allowAtlas: true);
+            var second = catalog.Resolve("sai_1", allowAtlas: true);
+            var other = catalog.Resolve("SECOND_1", allowAtlas: true);
+            if (first?.Frame is not { X: 540, Y: 360, Width: 180, Height: 180, Index: 0 } ||
+                second?.Frame is not { X: 180, Y: 0, Index: 1 } || other?.Frame is null ||
+                first.Identity != second.Identity || first.Identity == other.Identity)
+                throw new InvalidOperationException("Atlas frame coordinates and sequence identity.");
+            if (catalog.Resolve("SAI_0", allowAtlas: false) != null)
+                throw new InvalidOperationException("An untimed still is not an animation.");
+            foreach (string key in new[] { "whole", "dice", "SAI", "SAI_2", "clock_00", "broken_0", "broken_1" })
+                if (catalog.Resolve(key, allowAtlas: true) != null)
+                    throw new InvalidOperationException("Unexpected sheet or invalid crop for " + key);
+            using var opened = first.Open(default);
+            if (opened.PlaybackPath != null || opened.Sheet == null ||
+                !opened.Sheet.SequenceEqual(File.ReadAllBytes(sheet)))
+                throw new InvalidOperationException("A sheet must stay in memory.");
+        }
+        File.WriteAllBytes(sheet, Convert.FromHexString(
+            "524946461600000057454250565038580A00000000000000FFFFFF1C0200"));
+        try
+        {
+            using var large = loose.Resolve("SAI_0", true)!.Open(default);
+            throw new InvalidOperationException("An oversized atlas reached the image decoder.");
+        }
+        catch (InvalidDataException) { }
+        string replacement = Path.Combine(root, "SAI.gif");
+        WriteGif(replacement);
+        if (SnakeMediaCatalog.Load(root, pak, default).Resolve("SAI_1", allowAtlas: true)?.File != replacement)
+            throw new InvalidOperationException("A loose sequence replacement must take precedence.");
+    }
+
+    private static void CheckPack(string temp, string gif)
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(temp, "pack")).FullName;
+        string pak = Path.Combine(directory, "resources.pak");
+        using (var zip = ZipFile.Open(pak, ZipArchiveMode.Create))
+        {
+            zip.CreateEntryFromFile(gif, "resources/动图示例/clip.gif");
+            zip.CreateEntryFromFile(gif, "resources/动图示例/still.webp");
+            zip.CreateEntryFromFile(gif, "../escape.gif");
+            zip.CreateEntryFromFile(gif, "resources/绝对/../hidden.gif");
+            using var csv = new StreamWriter(zip.CreateEntry("resources/动图示例/list.csv").Open());
+            csv.WriteLine("registered,./clip.gif");
+            csv.WriteLine("escape,../../../../escape.gif");
+            csv.WriteLine("remote,https://bad/clip.gif");
+        }
+        var catalog = SnakeMediaCatalog.Load(pak);
+        if (catalog.IsEmpty || SnakeMediaCatalog.Load(directory).IsEmpty)
+            throw new InvalidOperationException("No media in directly selected or nested resources.pak.");
+        var clip = catalog.Resolve("registered_1");
+        if (clip?.File != pak || clip.Entry != "resources/动图示例/clip.gif" || clip != catalog.Resolve("clip"))
+            throw new InvalidOperationException("A packed filename, key and numeric alias must agree.");
+        foreach (var name in new[] { "remote", "escape", "hidden", "../clip" })
+            if (catalog.Resolve(name) != null)
+                throw new InvalidOperationException("Unsafe archive key " + name);
+        string decoded;
+        using (var prepared = clip.Open(default))
+        {
+            decoded = prepared.PlaybackPath ?? throw new InvalidOperationException("No packed clip for FFmpeg.");
+            if (Path.GetFileName(decoded) == "clip.gif" || Path.GetExtension(decoded) != ".gif" ||
+                Path.GetDirectoryName(decoded) == directory ||
+                !File.ReadAllBytes(decoded).SequenceEqual(File.ReadAllBytes(gif)) ||
+                Directory.GetFileSystemEntries(Path.GetDirectoryName(decoded)!).Length != 1)
+                throw new InvalidOperationException("Extract exactly one anonymous clip, outside the game tree.");
+            using var unlocked = File.Open(pak, FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+        if (File.Exists(decoded) || Directory.Exists(Path.GetDirectoryName(decoded)))
+            throw new InvalidOperationException("A retired archive clip survived its lease.");
+        using (var still = catalog.Resolve("still")?.Open(default))
+            if (still?.PlaybackPath != null) throw new InvalidOperationException("Nonanimated WebP reached the decoder.");
+        string replacement = Path.Combine(directory, "registered.gif");
+        WriteGif(replacement);
+        Hit(SnakeMediaCatalog.Load(directory), "registered_1", replacement);
+        Hit(SnakeMediaCatalog.Load(directory, pak, default), "registered", replacement);
+        if (SnakeMediaCatalog.Load(Path.Combine(temp, "absent"), pak, default).Resolve("registered") != clip)
+            throw new InvalidOperationException("A missing loose directory suppressed the pack.");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            SnakeMediaCatalog.Load(pak, cancelled.Token);
+            throw new InvalidOperationException("Archive indexing ignored cancellation.");
+        }
+        catch (OperationCanceledException) { }
+        try
+        {
+            using var stale = clip.Open(cancelled.Token);
+            throw new InvalidOperationException("A cancelled load prepared a packed file.");
+        }
+        catch (OperationCanceledException) { }
+        File.WriteAllText(pak, "not a ZIP");
+        if (!SnakeMediaCatalog.Load(pak).IsEmpty)
+            throw new InvalidOperationException("A broken pack should be optional.");
+        Hit(SnakeMediaCatalog.Load(directory), "registered_1", replacement);
+        File.Delete(pak);
+        if (catalog.Resolve("registered") != null) throw new InvalidOperationException("Dangling archive key.");
+    }
+
     private static void CheckLocalPaths(string temp)
     {
         string root = Directory.CreateDirectory(Path.Combine(temp, "paths")).FullName;
@@ -60,11 +180,12 @@ internal static class SnakeMediaChecks
         string clip = Path.Combine(root, "clip.GIF");
         WriteGif(clip);
         File.WriteAllText(Path.Combine(root, "unsupported.png"), "not an animation");
+        File.WriteAllText(Path.Combine(root, "still.webp"), "not an animation");
         File.WriteAllText(Path.Combine(root, "list.csv"),
             $"jump,../outside.gif\nabsolute,{outside}\nurl,https://example.invalid/file.gif\n" +
             "nested,.\\clip.GIF\n../key,clip.GIF\nbad,unsupported.png\n", Encoding.UTF8);
         var catalog = SnakeMediaCatalog.Load(root);
-        Miss(catalog, "jump", "absolute", "url", "../key", "unsupported", "bad");
+        Miss(catalog, "jump", "absolute", "url", "../key", "unsupported", "bad", "still");
         Hit(catalog, "nested", clip);
         string relative = Path.GetRelativePath(Directory.GetCurrentDirectory(), root);
         if (!Path.IsPathRooted(relative) && !SnakeMediaCatalog.Load(relative).IsEmpty)

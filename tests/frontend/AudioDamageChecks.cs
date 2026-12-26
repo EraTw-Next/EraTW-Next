@@ -41,13 +41,19 @@ internal static class AudioDamageChecks
         using var stream = new FfmpegMediaStream(path);
         var sink = new DamagedSink();
         var timer = Stopwatch.StartNew();
+        int polls = 0;
         while (sink.Index < (all ? 300 : 90))
         {
             if (stream.Failure is string error) throw new InvalidDataException(error);
             Check(timer.Elapsed.TotalSeconds < 8, $"Audio damage froze video at {sink.Index}, PCM={sink.Sent}");
+            var before = (sink.PlayedFrames, sink.Sent, sink.Index);
             sink.PlayedFrames = Math.Min(sink.Sent, sink.PlayedFrames + 480);
             stream.Pump(sink, .01);
-            Thread.Sleep(2);
+            // This sink owns a simulated 10 ms clock. A Sleep(2) per tick on
+            // Windows can take 15.6 ms, exceeding 8 s even with a full buffer.
+            if (before != (sink.PlayedFrames, sink.Sent, sink.Index)) { polls = 0; continue; }
+            if ((++polls & 255) == 0) Thread.Sleep(1);
+            else Thread.Yield();
         }
         if (all)
         {

@@ -46,7 +46,18 @@ public partial class NextWorkbench
         InterruptGesture();
         _mute.SetPrivacy(_privacy);
         SyncCurtain(_preferences.Current);
+        _tools.Suspend(_privacy);
+        _confirm.Suspend(_privacy);
         _drawer.Suspend(_privacy);
+        if (AuthorOpen && _workbench != null)
+        {
+            if (_privacy)
+                foreach (var popup in _workbench.FindChildren("*", "FileDialog", true, false))
+                    ((FileDialog)popup).Hide();
+            _workbench.Visible = !_privacy;
+        }
+        _tools.SetProcessInput(!_privacy && !_confirm.Visible);
+        _drawer.SetProcessInput(!_privacy && !_confirm.Visible);
         _boot.SetPrivacy(_privacy);
         if (!_privacy) _overlays.Reveal();
         if (_nativeMain == null) return;
@@ -83,6 +94,7 @@ public partial class NextWorkbench
             (_mediaWindow is { Visible: true } clip && clip.GetGlobalRect().HasPoint(mouse.Position) ||
             _artPanel is { Visible: true } art && art.GetGlobalRect().HasPoint(mouse.Position)))
             return HotkeyFocus.Overlay;
+        _hotkeys.ChoiceColumns = _scroll is { Visible: true } ? 1 : _choices.Columns;
         if (_scroll is { Visible: true } scroll)
             return scroll.ShortcutScope(owner, input);
         if (owner is BaseButton && ShortcutIndex(owner) < 0 && owner != _send)

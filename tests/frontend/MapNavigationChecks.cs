@@ -1,0 +1,52 @@
+using System;
+using System.Linq;
+using EraTW.Next.GEmuera;
+
+internal static class MapNavigationChecks
+{
+    public static void Run()
+    {
+        var presenter = new MapNavigationPresenter();
+        var here = new MapNode("here", "门廊", MapAccess.Current, Column: 7, Row: 3, People: ["舟舟"]);
+        var east = new MapNode("east", "东门", MapAccess.Offered, 3, "0007", 16, 3,
+            People: ["阿南", "阿南"], Connected: true);
+        var west = new MapNode("west", "小径", MapAccess.Offered, 5, "43", 1, 3);
+        var shut = new MapNode("locked", "后院", MapAccess.Denied, 6, "16", 7, 1, Connected: true);
+        var data = new MapNavigationData("林间", "门廊", MapMode.Local, [here, east, west, shut]);
+        var page = presenter.Present(data, new());
+        Require(page.Mode == MapMode.Local && page.Nodes.Length == 4 &&
+            page.Connections is [{ From: "here", To: "east" }], "Draw only witnessed open links.");
+        Require(!shut.CanChoose && !here.CanChoose && east.CanChoose && east.Value == "0007",
+            "Choice identity comes from the original input, never geometry.");
+        Require(presenter.Present(data, new("阿南")).Nodes.SequenceEqual([east]), "Person search.");
+        Require(presenter.Present(data, new(PeopleOnly: true)).Nodes.SequenceEqual([here, east]), "Presence filter.");
+        Require(presenter.Present(data, new(" 门 ")).Nodes.SequenceEqual([here, east]), "Trimmed location search.");
+        Require(presenter.Present(data, new("不存在")).Nodes.Length == 0, "Empty search.");
+        presenter.ToggleFavorite(west);
+        Require(presenter.Present(data, new()).Nodes[0] == west &&
+            presenter.Present(data, new(FavoritesOnly: true)).Nodes.SequenceEqual([west]), "Pin and filter.");
+        presenter.ToggleFavorite(west);
+        Require(!presenter.IsFavorite(west), "Unpin.");
+        var mod = data with { Mode = MapMode.List };
+        Require(presenter.Present(mod, new()).Mode == MapMode.List, "Mod list.");
+        var bad = data with { Nodes = [here, east, west with { Column = 16 }] };
+        Require(presenter.Present(bad, new()).Mode == MapMode.List, "Colliding cells need a list.");
+        Require(presenter.Present(data with { Nodes = [here, east with { Row = -1 }] }, new()).Mode == MapMode.List,
+            "Invalid coordinates.");
+        Require(MapNavigationPresenter.TravelCaption("松林渡口　单程 18 分") == ("松林渡口", "18 分") &&
+            MapNavigationPresenter.TravelCaption("竹林  单程  64 TSP") == ("竹林", "64 TSP") &&
+            MapNavigationPresenter.TravelCaption("测试 54") == ("测试 54", null) &&
+            MapNavigationPresenter.TravelCaption("测试 单程 -3 分") == ("测试 单程 -3 分", null),
+            "Never invent a time or reinterpret TSP as minutes.");
+        Require(MapNavigationPresenter.Badges("渡口", "渡口  清洁度:高\r阿舟        工作中\r小路  睡眠中")
+            .SequenceEqual(["阿舟", "小路"]) &&
+            MapNavigationPresenter.Badges("渡口", "渡口旁  清洁度:高\r阿舟  工作中").Length == 0 &&
+            MapNavigationPresenter.Badges("渡口", "渡口\r清洁度:高").Length == 0,
+            "Use only the visible names in this location's tooltip.");
+    }
+
+    private static void Require(bool ok, string message)
+    {
+        if (!ok) throw new InvalidOperationException(message);
+    }
+}

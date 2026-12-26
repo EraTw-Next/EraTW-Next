@@ -279,6 +279,9 @@ public partial class NextWorkbench
             island.BorderWidthBottom = token.Width;
             _locPanel.AddThemeStyleboxOverride("panel", island);
             _topPanel.AddThemeStyleboxOverride("panel", island);
+            _navigationStrip.AddThemeStyleboxOverride("panel", island);
+            ApplyReliefChrome(_navigationStrip, p, token);
+            _navigationDeco.QueueRedraw();
             ApplyReliefChrome(_locPanel, p, token);
             ApplyReliefChrome(_topPanel, p, token);
             _locDeco.QueueRedraw();

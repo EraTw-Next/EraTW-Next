@@ -125,7 +125,7 @@ public partial class NextWorkbench
         // credential. A fresh, unique native choice with the same decision is.
         var latest = NextBridge.Latest;
         if (latest is null || BindObservedTarget(latest, _worldRoster?.InspectedId) != intent ||
-            !NextBridge.Choose(intent.Decision, intent.Choice.Value))
+            !DispatchPresented(latest, intent.Choice.Value, value => NextBridge.Choose(intent.Decision, value)))
         {
             _shownTargetIntent = null;
             _confirmTarget.Disabled = true;

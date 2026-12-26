@@ -1,0 +1,126 @@
+#nullable enable
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
+using Godot;
+
+public partial class NextWorkbench
+{
+    private static T UiControl<T>(Node scene, string name) where T : Control =>
+        (T)(scene.FindChild(name, true, false) ?? throw new InvalidOperationException($"Missing {name}"));
+
+    private async Task TestMenusUiAsync(NativeFrame title)
+    {
+        var open = UiControl<Button>(_boot, "TitleMore");
+        open.GrabFocus();
+        TapShortcut(Key.Space);
+        await WaitForLayout(4);
+        AssertNative(_tools.Visible && _overlays.Top == UiLayer.Tools, "System did not open");
+        var quit = UiControl<Button>(_tools, "SystemExit");
+        var saves = UiControl<Button>(_tools, "SystemSaves");
+        AssertNative(saves.Disabled && !string.IsNullOrWhiteSpace(saves.TooltipText), "Disabled without reason");
+        foreach (var size in UiSizes)
+        {
+            await UiResize(size);
+            await UiShot($"system-{size.X}", UiLeaves(_tools));
+        }
+        await UiResize(UiSizes[0]);
+        TapShortcut(Key.Right);
+        AssertNative(FocusOwner == UiControl<Button>(_tools, "SystemMute"), "System arrow navigation");
+        TapShortcut(Key.Tab);
+        AssertNative(quit.HasFocus(), "Tab stopped at a disabled option");
+        TapShortcut(Key.Enter);
+        await WaitForLayout(4);
+        var cancel = UiControl<Button>(_confirm, "SheetBack");
+        AssertNative(_confirm.Visible && cancel.HasFocus() && _overlays.Top == UiLayer.Confirmation,
+            "Confirmation must begin on cancel");
+        await UiShot("confirm-1280", UiLeaves(_confirm));
+        TapShortcut(Key.F10);
+        await WaitForLayout(2);
+        AssertNative(!cancel.IsVisibleInTree() && !quit.IsVisibleInTree() && AudioServer.IsBusMute(0),
+            "Privacy leaked a system sheet");
+        TapShortcut(Key.F10);
+        await WaitForLayout(3);
+        AssertNative(cancel.HasFocus() && quit.IsVisibleInTree(), "Confirmation focus was lost");
+        TapShortcut(Key.Escape);
+        await WaitForLayout(2);
+        AssertNative(_tools.Visible && !_confirm.Visible && quit.HasFocus(), "Back skipped system");
+        TapShortcut(Key.Escape);
+        await WaitForLayout(2);
+        AssertNative(!SheetOpen && open.HasFocus() && NextBridge.Latest?.SameInput(title) == true,
+            "Back reached the engine or lost title focus");
+        GD.Print("ERATW_SHEETS:PASS arrows=true tab=true enter=true space=true cancel=true privacy=true wait=true");
+    }
+
+    private async Task TestAuthorUiAsync(Button key, NativeFrame waiting, bool connect)
+    {
+        key.GrabFocus();
+        PhysicalClick(key);
+        await WaitForLayout(4);
+        AssertNative(AuthorOpen && _overlays.Top == UiLayer.Authoring, "Workbench unavailable");
+        var panel = _workbench!;
+        var editor = UiControl<CodeEdit>(panel, "AuthorEditor");
+        var status = UiControl<Label>(panel, "AuthorStatus");
+        var issues = UiControl<ItemList>(panel, "AuthorDiagnostics");
+        if (connect)
+        {
+            await UiShot("author-start", UiLeaves(panel));
+            PhysicalClick(UiControl<Button>(panel, "AuthorConnect"));
+            await UiWait(() => editor.Editable && issues.ItemCount > 0 || status.Text.Contains("失败"),
+                "Workbench service timeout", 15);
+            AssertNative(editor.Text.Contains("MORNING") && issues.GetItemText(0).Contains("第 5 行") &&
+                UiControl<TextEdit>(panel, "AuthorPreview").Text.Contains("晨风") &&
+                UiControl<ItemList>(panel, "AuthorOutline").ItemCount == 2, "Workbench analysis: " + status.Text);
+            await WaitForLayout(3);
+            PhysicalClickAt(issues.GetGlobalRect().Position + issues.GetItemRect(0).GetCenter());
+            await WaitForLayout(2);
+            AssertNative(editor.HasFocus() && editor.GetCaretLine() == 4, "W1 click did not locate the line");
+            TapShortcut(Key.F10);
+            AssertNative(!_privacy, "Text input shortcut leak");
+            foreach (var size in UiSizes)
+            {
+                await UiResize(size);
+                await UiShot($"author-{size.X}", UiLeaves(panel));
+            }
+            await UiResize(UiSizes[0]);
+            editor.GrabFocus();
+            TapShortcut(Key.F10, ctrl: true);
+            AssertNative(_privacy && !panel.IsVisibleInTree(), "Author privacy");
+            TapShortcut(Key.F10);
+            await WaitForLayout(3);
+            AssertNative(editor.HasFocus() && panel.IsVisibleInTree(), "Author privacy restore");
+            editor.Text = "\n" + editor.Text;
+            editor.EmitSignal(TextEdit.SignalName.TextChanged);
+            await UiWait(() => issues.ItemCount > 0 && issues.GetItemText(0).Contains("第 6 行"), "W1 stale");
+            TapShortcut(Key.S, ctrl: true);
+            await WaitForLayout(3);
+            var confirm = UiControl<Button>(panel, "AuthorConfirm");
+            AssertNative(confirm.IsVisibleInTree(), "No review before save");
+            await UiShot("author-review", UiLeaves(panel));
+            TapShortcut(Key.Escape);
+            await WaitForLayout(2);
+            AssertNative(AuthorOpen && !confirm.IsVisibleInTree() && editor.Text.StartsWith('\n'), "Lost author draft");
+            TapShortcut(Key.Escape);
+            await WaitForLayout(2);
+            AssertNative(AuthorOpen && confirm.IsVisibleInTree(), "Dirty exit missing confirmation");
+            PhysicalClick(confirm);
+        }
+        else TapShortcut(Key.Escape);
+        await WaitForLayout(4);
+        AssertNative(!AuthorOpen && key.HasFocus() && NextBridge.Latest?.SameInput(waiting) == true &&
+            NextBridge.Latest.Receipt == waiting.Receipt, "Tab exit lost focus or changed the host decision");
+        GD.Print($"ERATW_EDITOR:PASS connected={connect} focus=true wait=true");
+    }
+
+    private void PhysicalClickAt(Vector2 point)
+    {
+        var pos = point * GetWindow().ContentScaleFactor;
+        foreach (bool down in new[] { true, false })
+        {
+            using var e = new InputEventMouseButton { Position = pos, GlobalPosition = pos, Pressed = down,
+                ButtonIndex = MouseButton.Left, ButtonMask = down ? MouseButtonMask.Left : 0 };
+            GetViewport().PushInput(e, false);
+        }
+    }
+}

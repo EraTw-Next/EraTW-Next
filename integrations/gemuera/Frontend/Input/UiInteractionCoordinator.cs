@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 namespace EraTW.Next.GEmuera;
 
-internal enum UiLayer { Menu, Settings, History, Palette, Secondary, Search, Dropdown, Confirmation }
+internal enum UiLayer { Menu, Settings, History, Palette, Map, Tools, Diagnostic, Authoring, Secondary, Search, Dropdown, Confirmation }
 
 internal interface IUiOverlayStack<T> where T : class
 {

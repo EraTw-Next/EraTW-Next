@@ -61,8 +61,18 @@ public partial class NextWorkbench
     }
 
     // FramePreDraw also covers the final deferred Container sort on a resize.
+    private readonly Control _mediaBay = new() { Name = "MediaBay", MouseFilter = MouseFilterEnum.Ignore, Visible = false };
+
     private void PlaceFloatingWindows()
     {
+        UpdateReadingContextBar();
+        if (_mediaWindow != null)
+        {
+            bool reserve = _surfaceMode == SurfaceMode.InlineNative && _hostArea.Size.Y >= 450 &&
+                _mediaWindow.NeedsSpace && FloatingAllowed;
+            if (reserve) _mediaBay.CustomMinimumSize = new(0, Math.Min(296, _hostArea.Size.Y - 240));
+            if (_mediaBay.Visible != reserve) _mediaBay.Visible = reserve;
+        }
         if (_artPanel == null || _mediaWindow == null || !_artPopup.IsVisible && !_mediaWindow.NeedsSpace) return;
         bool art = _artPopup.IsVisible && !_legacy && FloatingAllowed;
         bool clip = _mediaWindow.NeedsSpace && FloatingAllowed;
@@ -78,16 +88,20 @@ public partial class NextWorkbench
         _floating.Protect(_readingInputKind);
         _floating.Protect(_input);
         _floating.Protect(_send);
+        _floating.Protect(_readingActions);
         _floating.Protect(_choiceScroll);
         _floating.Protect(_actionHeading);
         _floating.Protect(_pager);
         _floating.Protect(_timedInputNotice);
         _floating.Protect(_native);
         _floating.Protect(_tail);
+        _floating.Protect(_dialoguePaper);
+        _floating.Protect(_storyHeading);
+        _floating.Protect(_inlineNativeNotice);
         if (_surfaceMode == SurfaceMode.Reading)
         {
-            _floating.Protect(_dialoguePaper);
             _floating.Protect(_stageCaption);
+            if (_readingContextBar != null) _floating.Protect(_readingContextBar);
         }
         _floating.Protect(_newGame);
         _floating.Protect(_legacyLoad);
@@ -118,6 +132,7 @@ public partial class NextWorkbench
             layout.Protect(_itemLookup);
             layout.Protect(_inventoryStop);
             layout.Protect(_topPanel);
+            layout.Protect(_navigationStrip);
             layout.Protect(_left);
             layout.Protect(_right);
             layout.Protect(_locPanel);

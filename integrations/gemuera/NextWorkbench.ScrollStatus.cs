@@ -113,6 +113,27 @@ public partial class NextWorkbench
             ScenePreset[] Choices, ScenePreset Target, Button Trigger, Key? Direction);
         private ScenePress? _scenePress;
 
+        private Panel _navigationStrip = null!;
+        private Control _navigationDeco = null!;
+
+        private void BuildModeNavigation()
+        {
+            // Even with weekday, scene picker and a long location, the clock
+            // ends at x=668. Vitals begin at x=1060 on the logical canvas.
+            _navigationStrip = CreateChrome(this, 682, 16, 364, 42, out _navigationDeco, false);
+            _navigationStrip.Name = "ModeNavigation";
+            void Link(string name, string caption, int x, int w, Action open)
+            {
+                var button = KeyButton(_navigationStrip, caption, x, 1, w, 40, open, 18);
+                button.Name = name;
+                button.TooltipText = caption;
+            }
+            Link("ScrollAuthor", "作者工作台", 4, 115, _owner.OpenAuthoring);
+            Link("ScrollSettings", "设置", 122, 76, _owner.ToggleSettings);
+            Link("ScrollPrivacy", "隐私", 202, 76, () => _owner.TogglePrivacy(false));
+            Link("ScrollSystem", "系统", 282, 76, _owner.OpenSystemMenu);
+        }
+
         private void BuildLocationCard()
         {
             _locPanel = CreateChrome(this, 16, 16, 360, 42, out _locDeco, false);
@@ -185,7 +206,8 @@ public partial class NextWorkbench
                 if (!BetaBlocked) RequestBetaAdvice();
             });
             _agent.Name = "BetaAdvice";
-            _settingsKey = Icon(3, "⚙", "设置", OpenSettings);
+            BuildModeNavigation();
+            _settingsKey = Icon(3, "⚙", "绘卷偏好", OpenSettings);
             _settingsKey.Name = "BetaSettingsKey";
         }
 

@@ -17,6 +17,7 @@ internal enum HotkeyAction { Pass, Consume, Preview, Confirm, Fullscreen, Privac
 internal interface IHotkeyFocusRouter
 {
     int PreviewIndex { get; }
+    int ChoiceColumns { get; set; }
     string Digits { get; }
     void BindChoices(IReadOnlyList<string> values, int pageStart = 0);
     HotkeyAction Route(Hotkey key, HotkeyFocus focus, long nowMs, bool pressed = true,
@@ -35,6 +36,7 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
     private long? _heldSince;
 
     public int PreviewIndex { get; private set; } = -1;
+    public int ChoiceColumns { get; set; } = 1;
     public string Digits { get; private set; } = "";
 
     public void BindChoices(IReadOnlyList<string> values, int pageStart = 0)
@@ -131,7 +133,10 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
             if (_values.Count == 0) return HotkeyAction.Consume;
             int index = Valid(focusedIndex) ? focusedIndex : PreviewIndex;
             int delta = key is Hotkey.Up or Hotkey.Left ? -1 : 1;
-            int next = index < 0 ? _pageStart : index + delta;
+            int stride = key is Hotkey.Up or Hotkey.Down ? Math.Clamp(ChoiceColumns, 1, _values.Count) : 1;
+            int next = index < 0 ? _pageStart : index + delta * stride;
+            if (stride > 1 && next >= _values.Count && index / stride < (_values.Count - 1) / stride)
+                next = _values.Count - 1;
             int step = index < 0 ? 1 : delta;
             while (next >= 0 && next < _values.Count && !Valid(next)) next += step;
             PreviewIndex = Valid(next) ? next : Valid(index) ? index : -1;

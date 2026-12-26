@@ -44,6 +44,7 @@ public partial class NextWorkbench
         if (FocusOwner is LineEdit edit && edit.HasImeText()) { edit.CancelIme(); return; }
         if (FocusOwner is TextEdit text && text.HasImeText()) { text.CancelIme(); return; }
         if (_overlays.Top == UiLayer.Menu && _scroll?.CloseQuestPage() == true) return;
+        if (_overlays.Top == UiLayer.Authoring) { _workbench?.RequestClose(); return; }
         if (_overlays.Back()) return;
         if (BootOwnsInput) { _boot.Skip(); return; }
         if (_nativeMain == null || _closing) return;
@@ -56,6 +57,7 @@ public partial class NextWorkbench
     {
         foreach (var control in new Control[] { _toolbarShell, _diagnostics, _themeDrawer, _historyWindow, _checkpointPanel })
             _shield.ProtectImage(control);
+        _shield.ProtectImage(_readingActions);
         _scroll?.ProtectMenus(_shield);
     }
 
@@ -70,6 +72,7 @@ public partial class NextWorkbench
 
         internal void ProtectMenus(PrivacyShield shield)
         {
+            shield.ProtectImage(_navigationStrip);
             shield.ProtectImage(_veil);
             shield.ProtectImage(_intent);
             shield.ProtectImage(_notice);

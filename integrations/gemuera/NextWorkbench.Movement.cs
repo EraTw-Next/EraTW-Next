@@ -484,7 +484,8 @@ public partial class NextWorkbench
             latest.SessionId != intent.Session || latest.DecisionId != intent.Decision ||
             latest.RequestId != intent.Request || latest.Revision != intent.Revision ||
             !HasObservedExitChoice(latest, intent.Candidate) || from.Area != intent.Origin.Area || from.Room != intent.Origin.Room ||
-            !data.Candidates.Contains(intent.Candidate) || !NextBridge.Choose(intent.Decision, intent.Candidate.Value))
+            !data.Candidates.Contains(intent.Candidate) ||
+            !DispatchPresented(latest, intent.Candidate.Value, value => NextBridge.Choose(intent.Decision, value)))
         {
             ClearExitInspection();
             UpdateDepartureControl();

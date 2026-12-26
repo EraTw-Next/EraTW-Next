@@ -33,8 +33,8 @@ public partial class NextWorkbench
     private void RefreshExploreEntry()
     {
         bool opening = OpeningWait;
-        _worldOpen.Disabled = opening || NativeSurfaceActive || Exploring;
-        _worldOpen.TooltipText = opening ? "完成开场后即可查看地图。" : "";
+        UiButtons.Availability(_worldOpen, !opening && !NativeSurfaceActive && !Exploring, "查看地点与同场人物",
+            opening ? "完成开场后即可查看地图。" : Exploring ? "已在探索视图" : "请先完成当前独占交互");
     }
     private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
     private PanelContainer _worldShell = null!;

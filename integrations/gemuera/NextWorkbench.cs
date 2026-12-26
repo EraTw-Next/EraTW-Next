@@ -18,7 +18,7 @@ public partial class NextWorkbench : Control
     private PanelContainer _modern = null!;
     private RichTextLabel _transcript = null!;
     private Label _state = null!, _page = null!, _source = null!;
-    private VBoxContainer _choices = null!;
+    private GridContainer _choices = null!;
     private LineEdit _input = null!;
     private Button _send = null!, _restart = null!, _stop = null!, _newGame = null!, _legacyLoad = null!;
     private NativeFrame? _shown;
@@ -176,6 +176,7 @@ public partial class NextWorkbench : Control
         ApplyNativeSurface();
         BuildScrollView();
         BuildCharacterArt();
+        BuildReadingContextBar();
         BuildSceneMedia();
         BuildPrimitiveInput();
         ProtectOverlays();
@@ -244,7 +245,7 @@ public partial class NextWorkbench : Control
 
     private bool NeedsNativePresentation(NativeFrame frame)
     {
-        if (ModernInputSurface(frame)) return false;
+        if (ModernInputSurface(frame) || MediaOnlyWait(frame)) return false;
         if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0 })
         {
             if (frame.InputType != "Void") return !frame.TrialScrollInput;
@@ -280,6 +281,7 @@ public partial class NextWorkbench : Control
         Array.Clear(_pressedChoices);
         ApplyNativeSurface();
         RenderChoices();
+        RenderScreen();
         RenderInput();
         if (focusNative && !MediaPanelOpen && NativeSurfaceActive && !_native.InputSuspended)
             _native.GrabFocus();
@@ -326,7 +328,7 @@ public partial class NextWorkbench : Control
 
     private void ApplyNativeInputOwner()
     {
-        bool allowed = NativeSurfaceActive && !DrawerOpen && !BootOwnsInput && !_privacy &&
+        bool allowed = NativeSurfaceActive && !PresentationOwnsInput && !_privacy &&
             !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
         _native.InputSuspended = !allowed;
         _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
@@ -416,6 +418,10 @@ public partial class NextWorkbench : Control
             PumpBackdrop();
             PumpOfflineReview();
             if (!SyncPrimitiveInput()) SyncScrollView();
+            UpdateMapNavigation();
+            if (_searchWait != null && !_privacy && !ReferenceEquals(_searchWait, _shown) && _overlays.Top == UiLayer.Search)
+                _overlays.Back();
+            TickReadingActions(delta);
             TickNpcPlan(_shown);
             RenderStage();
             TickSceneMusic();
@@ -544,7 +550,7 @@ public partial class NextWorkbench : Control
                 if (NeedsNativePresentation(frame) && _surfaceMode == SurfaceMode.Reading)
                     SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
                 else if (_automaticNativeSurface &&
-                         (frame.Region?.ProfileId == "n01-tw-a-4910" || ModernInputSurface(frame)) &&
+                         (frame.Region?.ProfileId == "n01-tw-a-4910" || ModernInputSurface(frame) || MediaOnlyWait(frame)) &&
                          _surfaceMode == SurfaceMode.InlineNative && !MustKeepNativeVisible())
                     SetSurfaceMode(SurfaceMode.Reading);
                 if (frame.Error is not null) GD.PushError(frame.Error);
@@ -584,9 +590,12 @@ public partial class NextWorkbench : Control
         // Bound visible layout work, not source/history retention.
         var lines = new List<ReadingLine>(200);
         bool showRoles = _showLiveRoles && LiveRolesAvailable;
-        if (showRoles && _screen.Last is { } newest && LiveSpeakerName(newest.Value) is { } speaker)
+        int echoed = PresentedEcho();
+        var last = _screen.Last;
+        for (int i = 0; i < echoed; ++i) last = last?.Previous;
+        if (showRoles && last is { } newest && LiveSpeakerName(newest.Value) is { } speaker)
             lines.Add(new(newest.Value.Sequence, $"〔角色发言 · {speaker}〕\n{newest.Value.Raw}"));
-        for (var node = lines.Count > 0 ? _screen.Last?.Previous : _screen.Last;
+        for (var node = lines.Count > 0 ? last?.Previous : last;
             node is not null && lines.Count < 200; node = node.Previous)
         {
             var line = node.Value;
@@ -596,7 +605,7 @@ public partial class NextWorkbench : Control
             lines.Add(new(line.Sequence, text));
         }
         lines.Reverse();
-        _tail.Present(ReadingPage.From(lines, _screen.Count > lines.Count));
+        _tail.Present(ReadingPage.From(lines, _screen.Count - echoed > lines.Count));
         SyncInlinePlaceStrip();
     }
 
@@ -623,6 +632,7 @@ public partial class NextWorkbench : Control
         _send.Visible = _input.Visible || (waiting && continuing);
         _send.Text = continuing ? "继续" : "提交";
         _send.AccessibilityName = continuing ? "继续演出" : "提交" + kind;
+        SyncReadingActions();
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
         _newGame.Visible = waiting && NativeDecision.BuiltInTitleInput(_shown, false) is not null;
@@ -654,9 +664,12 @@ public partial class NextWorkbench : Control
                 continue;
             }
             var choice = frame!.Choices[index];
-            _visibleChoices[i] = new ChoiceIntent(frame, choice.Value);
             var (state, title) = ScrollView.ProjectChoiceSwitch(frame, index, choice.Label, switchContext);
             (state, title) = ScrollView.ProjectTimeStop(frame, choice, state, title);
+            var command = ProjectCommand(frame, choice, title);
+            _visibleChoices[i] = new ChoiceIntent(frame, choice.Value, command);
+            if (i == 0) _actionTitle = command.Section;
+            title = command.Caption;
             if (state == true) caption.AddThemeColorOverride("font_color", CurrentPalette.Accent);
             else caption.RemoveThemeColorOverride("font_color");
             if (caption.Text != title)
@@ -665,7 +678,7 @@ public partial class NextWorkbench : Control
                 button.AccessibilityName = title;
                 MeasureChoice(i);
             }
-            button.Disabled = !canChoose;
+            UiButtons.Availability(button, canChoose, title + "   ·   " + choice.Value, "当前选择已锁定，请等待交互就绪");
         }
         // The native pane already presents this decision. Keep its companion
         // prose and guidance, not a second disabled copy of its action controls.
@@ -691,7 +704,8 @@ public partial class NextWorkbench : Control
 
     private bool QueuePlayerChoice(NativeFrame frame, string value)
     {
-        bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
+        bool queued = DispatchPresented(frame, value,
+            original => NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, original));
         if (queued)
         {
             _waitPress = null;
@@ -725,7 +739,12 @@ public partial class NextWorkbench : Control
 
     private void SendText()
     {
-        if (_shown is { } frame)
-            Submit(frame, frame.InputType is "EnterKey" or "AnyKey" ? "" : _input.Text);
+        if (_shown is not { } frame) return;
+        string value = frame.InputType is "EnterKey" or "AnyKey" ? "" : _input.Text;
+        var danger = frame.Choices.Where(c => c.Value == value).Select(c => ProjectCommand(frame, c))
+            .FirstOrDefault(c => c.Dangerous);
+        if (danger.Dangerous)
+            ConfirmUi(danger.Caption + "？", "确认后执行输入的操作。", danger.Caption, () => Submit(frame, value));
+        else Submit(frame, value);
     }
 }

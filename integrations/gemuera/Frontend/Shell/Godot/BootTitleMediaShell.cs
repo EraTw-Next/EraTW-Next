@@ -14,20 +14,22 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly Button _status = new(), _skip = new(), _settings = new();
     private readonly ColorRect _pulse = new() { Color = new Color("f2c981"), MouseFilter = MouseFilterEnum.Ignore };
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
-    private string? _clip;
+    private string? _clip, _reference;
+    private readonly BadApplePlayer _original = new();
+    public bool OriginalPlaying => _original.IsReady;
     private float _volume, _fade, _opacity;
     private bool _hidden, _muted, _hint, _drawerOpen;
     private double _elapsed;
     public BootPhase Phase => _flow.Phase;
-    public long FrameIndex => _film.FrameIndex;
+    public long FrameIndex => OriginalPlaying ? _original.FrameIndex : _film.FrameIndex;
     public int? DecoderId => _film.DecoderId;
-    public long PlayedFrames => _film.PlayedFrames;
+    public long PlayedFrames => OriginalPlaying ? _original.PlayedFrames : _film.PlayedFrames;
     public bool IsFallback => _landscape.Visible;
-    public string? MediaError => _film.Failure;
+    public string? MediaError => _original.Failure ?? _film.Failure;
     public event Action<long, string>? Chosen;
     public event Action<bool>? HintChanged;
     public event Action? Skipped;
-    public event Action? SettingsRequested;
+    public event Action? SettingsRequested, SystemRequested, AuthorRequested;
 
     public BootTitleMediaShell()
     {
@@ -39,6 +41,8 @@ internal sealed partial class BootTitleMediaShell : Control
         AddChild(black);
         black.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(_landscape);
+        AddChild(_original);
+        _original.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(_film);
         _film.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         // Keep the wordmark legible against a full white frame without dimming
@@ -55,9 +59,14 @@ internal sealed partial class BootTitleMediaShell : Control
         AddChild(_menu);
         _menu.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _menu.Chosen += (revision, value) => Chosen?.Invoke(revision, value);
+        _menu.SettingsRequested += () => SettingsRequested?.Invoke();
+        _menu.SystemRequested += () => SystemRequested?.Invoke();
+        _menu.AuthorRequested += () => AuthorRequested?.Invoke();
+        _menu.SkipRequested += Skip;
         _film.Failed += message =>
         {
             _landscape.Show();
+            if (_reference != null) StartOriginal();
             _status.TooltipText = message;
             Progress("片头不可用 · 已切换背景");
             GD.PushWarning("片头媒体 · " + message);
@@ -90,9 +99,10 @@ internal sealed partial class BootTitleMediaShell : Control
         AddChild(button);
     }
 
-    public void Begin(string? clip, float volume, bool hint)
+    public void Begin(string? clip, float volume, bool hint, string? reference = null)
     {
         _clip = clip;
+        _reference = reference;
         _volume = volume;
         _hint = hint;
         _flow.Begin();
@@ -103,12 +113,13 @@ internal sealed partial class BootTitleMediaShell : Control
     private void StartPlayback()
     {
         _film.Stop();
+        _original.Stop();
         _menu.Reset();
         _landscape.Show();
         _elapsed = _fade = _opacity = 0;
         Modulate = Colors.White;
         _shade.Hide();
-        _skip.Visible = _clip != null;
+        _skip.Visible = _clip != null || _reference != null;
         _settings.Show();
         _status.TooltipText = "隐藏加载提示 · H";
         Visible = !_hidden;
@@ -119,7 +130,16 @@ internal sealed partial class BootTitleMediaShell : Control
             _film.SetGain(0, _muted || _hidden);
             _film.Play(_clip);
         }
+        else if (_reference != null) StartOriginal();
         Arrange();
+    }
+
+    private void StartOriginal()
+    {
+        if (_fade > 0 || Phase is BootPhase.Failed or BootPhase.InGame) return;
+        _original.TryStart(_reference, 0);
+        _original.SetPaused(_hidden);
+        UpdateGain();
     }
 
     public void DisplayBehindLauncher(bool selecting)
@@ -129,7 +149,7 @@ internal sealed partial class BootTitleMediaShell : Control
         Modulate = selecting ? new Color("19202b") : Colors.White;
         ZIndex = selecting ? 0 : 80;
         _settings.Visible = !selecting;
-        _skip.Visible = !selecting && _clip != null;
+        _skip.Visible = !selecting && (_clip != null || _reference != null);
         _status.Visible = _pulse.Visible = !selecting && _hint;
         SetProcessInput(!selecting);
         Arrange();
@@ -149,6 +169,8 @@ internal sealed partial class BootTitleMediaShell : Control
         _status.Hide();
         _pulse.Hide();
         _shade.Visible = !_landscape.Visible;
+        _settings.Hide();
+        _skip.Hide();
         _menu.Bind(options, revision);
     }
 
@@ -157,6 +179,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _flow.Fail();
         _fade = 0;
         _film.Stop();
+        _original.Stop();
         _landscape.Show();
         _menu.Reset();
         _status.Text = message;
@@ -206,15 +229,22 @@ internal sealed partial class BootTitleMediaShell : Control
     public void SetPrivacy(bool hidden)
     {
         _hidden = hidden;
+        _original.SetPaused(hidden);
         Visible = !hidden && (Phase != BootPhase.InGame || _fade > 0);
         _menu.Suspend(_drawerOpen || hidden);
-        _film.SetGain(_volume * _opacity, _muted || _hidden);
+        UpdateGain();
     }
 
     public void SetAudio(float volume, bool muted)
     {
         _volume = volume;
         _muted = muted;
+        UpdateGain();
+    }
+
+    private void UpdateGain()
+    {
+        _original.SetAudio(_volume * _opacity, _muted || _hidden);
         _film.SetGain(_volume * _opacity, _muted || _hidden);
     }
 
@@ -253,16 +283,18 @@ internal sealed partial class BootTitleMediaShell : Control
             _fade = Math.Max(0, _fade - (float)delta);
             _opacity = Math.Min(_opacity, _fade * 10);
             Modulate = new Color(1, 1, 1, _fade * 10);
-            _film.SetGain(_volume * _opacity, _muted || _hidden);
+            UpdateGain();
             if (_fade <= 0)
             {
                 _film.Stop();
+                _original.Stop();
                 Hide();
                 SetProcess(false);
             }
             return;
         }
-        if (_film.FrameIndex >= 0)
+        if (_original.Failed && _film.FrameIndex < 0) _landscape.Show();
+        if (_film.FrameIndex >= 0 || OriginalPlaying)
         {
             if (_landscape.Visible)
             {
@@ -272,7 +304,7 @@ internal sealed partial class BootTitleMediaShell : Control
             if (_opacity < 1)
             {
                 _opacity = Math.Min(1, _opacity + (float)delta * 6);
-                _film.SetGain(_volume * _opacity, _muted || _hidden);
+                UpdateGain();
             }
         }
         if (_pulse.Visible)
@@ -303,7 +335,7 @@ internal sealed partial class BootTitleMediaShell : Control
     {
         SetProcess(false);
         Hide();
-        return _film.ShutdownAsync();
+        return System.Threading.Tasks.Task.WhenAll(_original.ShutdownAsync(), _film.ShutdownAsync());
     }
 
     public override void _ExitTree() => _film.Stop();
