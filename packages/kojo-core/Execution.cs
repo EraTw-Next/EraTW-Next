@@ -244,12 +244,14 @@ public sealed class Execution : IKojoExecution
         };
     }
 
-    private Value Invoke(uint id, ReadOnlySpan<Value> args, bool effect)
+    private Value Invoke(uint id, ReadOnlySpan<Value> args, bool effect, ReadOnlySpan<Expr> expressions = default)
     {
         var token = ports.NextInvocationId();
         CheckOwner();
         Require(token != 0, "BRIDGE_ATOMIC_VIOLATION");
-        var reply = host.Invoke(id, args, token);
+        var reply = !effect && host is IExpressionHost endpoint
+            ? endpoint.InvokeExpression(id, args, token, new(expressions))
+            : host.Invoke(id, args, token);
         CheckOwner();
         if (reply.State > 2 || reply.Code is "WAIT" or "INPUT") throw new CoreException("BRIDGE_ATOMIC_VIOLATION");
         if (reply.State != 0)
@@ -426,8 +428,8 @@ public sealed class Execution : IKojoExecution
             switch (e)
             {
                 case Operator o: value = Apply(o.Op, operands); break;
-                case Read r: value = Invoke(r.Binding, operands, false); break;
-                case Pure p: value = Invoke(p.Binding, operands, false); break;
+                case Read r: value = Invoke(r.Binding, operands, false, r.Args.AsSpan()); break;
+                case Pure p: value = Invoke(p.Binding, operands, false, p.Args.AsSpan()); break;
                 case CoreCall c:
                     int boundary = frames.Count;
                     frames.Add(Frame.Create(program, c.Target, operands));

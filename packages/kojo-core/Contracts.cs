@@ -25,6 +25,21 @@ public interface IAtomicHost
 {
     ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId);
 }
+
+// Optional metadata for synchronous Read and Pure calls. Only the verified operand
+// tags are observable, never a frame, an unevaluated expression or a value.
+public readonly ref struct ArgumentOrigins
+{
+    private readonly ReadOnlySpan<Expr> operands;
+    internal ArgumentOrigins(ReadOnlySpan<Expr> operands) => this.operands = operands;
+    public bool IsLiteral(int index) => (uint)index < (uint)operands.Length && operands[index] is Literal;
+}
+
+public interface IExpressionHost : IAtomicHost
+{
+    ServiceResult InvokeExpression(uint capability, ReadOnlySpan<Value> args, ulong invocationId, ArgumentOrigins origins);
+}
+
 public interface IWaitCaptureGuard
 {
     CaptureDecision CanCapture(in StackState stack);

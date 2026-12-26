@@ -757,7 +757,7 @@ internal sealed partial class ErbLoader
         catch (System.IO.FileNotFoundException) { return null; }
     }
 
-    private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IAtomicHost
+    private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IExpressionHost
     {
         private readonly string name = wire.Split('.')[0];
 
@@ -825,7 +825,11 @@ internal sealed partial class ErbLoader
                 : EraTW.Next.KojoCore.Value.I64(token.GetIntValue(exm, indices)), "OK");
         }
 
-        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+        public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation) =>
+            InvokeExpression(id, args, invocation, default);
+
+        public EraTW.Next.KojoCore.ServiceResult InvokeExpression(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args,
+            ulong invocation, EraTW.Next.KojoCore.ArgumentOrigins origins)
         {
             if (args.Length > 256) return new(1, default, "CAPABILITY_DENIED");
             Span<byte> kinds = stackalloc byte[args.Length];
@@ -1012,7 +1016,7 @@ internal sealed partial class ErbLoader
                     return new(1, default, "CAPABILITY_DENIED");
                 if (name is "REPLACE" or "STRCOUNT")
                 {
-                    var re = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[1].Text, false);
+                    var re = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(args[1].Text, origins.IsLiteral(1));
                     return name == "REPLACE"
                         ? new(0, EraTW.Next.KojoCore.Value.String(re.Replace(args[0].Text, args[2].Text)), "OK")
                         : new(0, EraTW.Next.KojoCore.Value.I64(re.Matches(args[0].Text).Count), "OK");

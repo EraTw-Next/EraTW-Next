@@ -85,6 +85,41 @@ internal static class Program
         for (int i = 0; i < checks.Length; i++) Assert(host.Output[i].Value == checks[i].Expected, $"operator case {i}");
     }
 
+    private sealed class PatternProbe : IExpressionHost
+    {
+        public readonly PatternCache Cache = new();
+        public ServiceResult Invoke(uint id, ReadOnlySpan<Value> args, ulong invocation) =>
+            throw new InvalidOperationException("missing expression origins");
+        public ServiceResult InvokeExpression(uint id, ReadOnlySpan<Value> args, ulong invocation,
+            ArgumentOrigins origins)
+        {
+            Assert(args is [{ Kind: 2 }, { Kind: 2 }] && origins.IsLiteral(0) &&
+                !origins.IsLiteral(-1) && !origins.IsLiteral(2), "incorrect operand tags");
+            var regex = Cache.Get(args[1].Text!, origins.IsLiteral(1));
+            return new(0, Value.I64(regex.Matches(args[0].Text!).Count), "OK");
+        }
+    }
+
+    private static void PatternOrigins()
+    {
+        var grant = new Binding(1, 1, 2, 1, 1, 4);
+        var probe = new PatternProbe();
+        var both = Op(1, new Pure(1, [T("snow"), T("^s")]),
+            new Pure(1, [T("snow"), Op(23, T("^"), T("s"))]));
+        var program = Image(new()
+        {
+            [Root] = new Return(1, Op(16, B(true), both, new Pure(1, [T("snow"), T("[")])))
+                { Entry = new(1, 1, []) }
+        }, [new(1, [], 1), new(2, [2, 2], 1)], [grant]);
+        var route = new KojoRoute(1, uint.MaxValue, 0, 2, 3, 0);
+        var owner = new KojoSession(1, program, new RouteDispatch([new(route, Root)]),
+            new CompatDispatch([]), new TestHost(), [new(grant, probe)], () => 1);
+        for (int i = 0; i < 2; ++i)
+            Assert(owner.Start(route).Result == Value.I64(2), "pattern route failed");
+        Assert(probe.Cache.Snapshot() is { ConstantRequests: 2, ConstantHits: 1, ConstantRegexConstructions: 1,
+            DynamicRequests: 2, DynamicHits: 2, DynamicRegexConstructions: 0 }, "literal and dynamic cache counts");
+    }
+
     private static void DepthLimit()
     {
         // One procedure Call, then cross-block recursive expression calls. Only
@@ -508,6 +543,7 @@ internal static class Program
             }
             Assert(args.Length == 0, "Unknown arguments");
             Operators();
+            PatternOrigins();
             DepthLimit();
             Verification();
             WaitAndFrames();

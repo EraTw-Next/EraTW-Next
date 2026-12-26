@@ -23,7 +23,7 @@ internal interface IHtmlTags
 
 // The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
 // A scheduler wait is outside IAtomicHost: it owns input presentation until Resume.
-internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
+internal sealed class KojoSession : IExpressionHost, ICorePorts, ICoreDispatch
 {
     private const string Violation = "BRIDGE_ATOMIC_VIOLATION";
     private readonly object gate = new();
@@ -98,12 +98,16 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
     private sealed record CardLoan(long Number, bool Formal, uint Read, uint Write);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, CardLoan> cardLoans = new();
 
-    private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IAtomicHost
+    private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IExpressionHost
     {
         private readonly string action = name.Split('.')[3];
         private readonly byte kind = name.Split('.')[2] == "s" ? (byte)2 : (byte)1;
 
-        public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
+        public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId) =>
+            InvokeExpression(capability, args, invocationId, default);
+
+        public ServiceResult InvokeExpression(uint capability, ReadOnlySpan<Value> args, ulong invocationId,
+            ArgumentOrigins origins)
         {
             ServiceResult denied = new(1, default, "CAPABILITY_DENIED");
             if (grant.Id != capability || session.Depth == 0 || args.Length < 3 ||
@@ -235,7 +239,7 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             if (!banks.TryGetValue(id, out var cells)) banks.Add(id, cells = new Value[size]);
             if (action == "lend" && cells.Length == size) return new(0, default, "OK");
             if (cells.Length != size) return denied;
-            if (search) return Search(cells, index, args[3], bits, mask);
+            if (search) return Search(cells, index, args[3], bits, mask, origins.IsLiteral(3));
             switch (action)
             {
                 case "get":
@@ -284,14 +288,14 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
             return new(0, default, "OK");
         }
 
-        private ServiceResult Search(Value[] cells, long range, Value needle, int bits, long mask)
+        private ServiceResult Search(Value[] cells, long range, Value needle, int bits, long mask, bool literal)
         {
             int start = (int)(range & mask), end = (int)((range >> bits) & mask);
             bool count = action == "match", reverse = action == "last", exact = (range >> (2 * bits)) != 0;
             int hits = 0;
             try
             {
-                var regex = kind == 2 && !count ? RegexRuntime.Cache.Get(needle.Text!, false) : null;
+                var regex = kind == 2 && !count ? RegexRuntime.Cache.Get(needle.Text!, literal) : null;
                 for (int offset = 0; offset < end - start; offset++)
                 {
                     int i = reverse ? end - 1 - offset : start + offset;
@@ -736,7 +740,14 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
         return guard.Apply(operation, owner.Activation, source, args);
     }
 
-    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
+    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId) =>
+        InvokeService(capability, args, invocationId, false, default);
+
+    public ServiceResult InvokeExpression(uint capability, ReadOnlySpan<Value> args, ulong invocationId, ArgumentOrigins origins) =>
+        InvokeService(capability, args, invocationId, true, origins);
+
+    private ServiceResult InvokeService(uint capability, ReadOnlySpan<Value> args, ulong invocationId,
+        bool expression, ArgumentOrigins origins)
     {
         string? operation;
         (IAtomicHost Endpoint, bool CrossesBridge) service;
@@ -768,6 +779,8 @@ internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
                 ? display.Present(key, execution.EffectSource(capability), execution.FrameOwner(capability).Activation, args)
                 : service.Endpoint is IPinnedEffect pin && !pin.Allows(execution.EffectSource(capability))
                 ? new(1, default, "CAPABILITY_DENIED")
+                : expression && service.Endpoint is IExpressionHost endpoint
+                ? endpoint.InvokeExpression(capability, args, invocationId, origins)
                 : service.Endpoint.Invoke(capability, args, invocationId);
             if (nativeRequest() != before || result.State > 2 || result.Code is "WAIT" or "INPUT")
                 result = new(2, default, Violation);
