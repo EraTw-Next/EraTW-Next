@@ -11,10 +11,14 @@ internal enum BackendTiming { Live, Restart, Session, ReadOnly, SaveBound }
 
 internal sealed record BackendRoute(string From, string To, string Prompt);
 
+internal sealed record BackendReview(BackendSetting Item, int Direction, object Before,
+    string Display, string Prompt, BackendRoute? Route);
+
 internal sealed record BackendSetting(int Page, string Group, string Id, string Title, string Note,
     BackendTiming Timing, Func<string> Read, Action<int>? Write = null, Func<bool>? Ready = null, bool IsSwitch = false,
     Func<string?>? ConfirmChange = null, Func<string?>? LockedReason = null)
 {
+    internal Func<object>? ReadStored { get; init; }
     internal Func<int, BackendRoute?>? Route { get; init; }
     internal Action<BackendRoute>? Connect { get; init; }
     internal Func<int, bool>? SelectIndex { get; init; }
@@ -28,7 +32,8 @@ internal sealed record BackendSetting(int Page, string Group, string Id, string 
 internal interface IBackendSettingsBridge
 {
     IReadOnlyList<BackendSetting> Items { get; }
-    bool Change(BackendSetting item, int step, BackendRoute? confirmed = null);
+    BackendReview? Review(BackendSetting item, int step);
+    bool Change(BackendSetting item, int step, BackendReview? confirmed = null);
     bool Select(BackendSetting item, int index);
     bool Reset(int page);
     Task<string> CheckDecoderFilesAsync();
@@ -152,7 +157,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         Func<string?>? confirmChange = null, Func<string?>? lockedReason = null, Func<string?>? stateLabel = null) =>
         _items.Add(new(page, group, id, title, note, timing, () => stateLabel?.Invoke() ?? (read() ? "已开启" : "已关闭"),
             step => { if (step != 0 || reset && initial != read()) apply(step == 0 ? initial : !read()); },
-            ready, true, confirmChange, lockedReason));
+            ready, true, confirmChange, lockedReason) { ReadStored = () => read() });
 
     public void Choice<T>(int page, string group, string id, string title, string note, Func<T> read, Action<T> apply,
         T[] choices, T initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
@@ -177,6 +182,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             if (!EqualityComparer<T>.Default.Equals(current, next)) apply(next);
         }, ready, ConfirmChange: confirmChange, LockedReason: lockedReason)
         {
+            ReadStored = () => read(),
             SelectIndex = index =>
             {
                 T[] choices = options();
@@ -189,6 +195,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
 
     public bool Select(BackendSetting item, int index)
     {
+        _pending = null;
         if (!_items.Exists(entry => ReferenceEquals(entry, item)) || !item.Editable ||
             item.ConfirmChange?.Invoke() != null || item.SelectIndex == null) return false;
         try { return item.SelectIndex(index); }
@@ -198,15 +205,35 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         }
     }
 
-    public bool Change(BackendSetting item, int step, BackendRoute? confirmed = null)
+    // Only the latest prompt can authorize a write. Paused switches can
+    // share a display label despite having different stored values.
+    private BackendReview? _pending;
+
+    private static BackendReview? Inspect(BackendSetting item, int step)
     {
-        if (!_items.Exists(entry => ReferenceEquals(entry, item)) || !item.Editable || step == 0 && item.ConfirmChange?.Invoke() != null) return false;
+        var route = item.Route?.Invoke(step);
+        string? prompt = route?.Prompt ?? item.ConfirmChange?.Invoke();
+        return prompt == null ? null : new(item, Math.Sign(step), item.ReadStored?.Invoke() ?? item.Value,
+            item.Value, prompt, route);
+    }
+
+    public BackendReview? Review(BackendSetting item, int step) =>
+        _pending = step != 0 && _items.Exists(entry => ReferenceEquals(entry, item)) && item.Editable
+            ? Inspect(item, step) : null;
+
+    public bool Change(BackendSetting item, int step, BackendReview? confirmed = null)
+    {
+        var pending = _pending;
+        _pending = null;
+        if (!_items.Exists(entry => ReferenceEquals(entry, item)) || !item.Editable) return false;
         try
         {
+            if (confirmed != null && (!ReferenceEquals(confirmed, pending) || !ReferenceEquals(confirmed.Item, item)) ||
+                Inspect(item, step) != confirmed) return false;
             if (item.Route != null)
             {
-                if (confirmed == null || item.Route(step) != confirmed || item.Connect == null) return false;
-                item.Connect(confirmed);
+                if (confirmed?.Route is not { } route || item.Connect == null) return false;
+                item.Connect(route);
             }
             else item.Write!(Math.Sign(step));
             return true;
@@ -219,6 +246,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
 
     public bool Reset(int page)
     {
+        _pending = null;
         bool success = true;
         foreach (var item in _items)
             // A page reset cannot consent to recording or loss of a live replay buffer.

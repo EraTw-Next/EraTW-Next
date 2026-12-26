@@ -132,24 +132,26 @@ internal static class SettingsBackendChecks
         var item = b.Items.Single();
         Check(!item.Editable && !b.Change(item, 1) && writes == 0, "Dummy exposed output routing");
         driver = "test";
-        var usb = item.Route!(1);
-        Check(item.Editable && usb?.To == "USB" && usb.Prompt.Contains("USB") &&
-            item.Route(-1)?.To == "HDMI", "Output confirmation omitted the destination");
+        var usb = b.Review(item, 1);
+        Check(item.Editable && usb?.Route?.To == "USB" && usb.Prompt.Contains("USB") &&
+            item.Route!(-1)?.To == "HDMI", "Output confirmation omitted the destination");
         Check(!b.Change(item, 1) && !b.Select(item, 1) && b.Reset(1) && writes == 0,
             "Unconfirmed audio output change");
+        usb = b.Review(item, 1);
         options = ["Default", "HDMI", "USB"];
         Check(!b.Change(item, 1, usb) && writes == 0, "Hotplug redirected a confirmed change");
         options = ["Default", "USB", "HDMI"];
+        usb = b.Review(item, 1);
         Check(b.Change(item, 1, usb) && active == "USB" && !muted && writes == 1 && !b.Change(item, 1, usb),
             "Output change lost its source identity");
         refuse = true;
-        Check(!b.Change(item, 1, item.Route(1)) && active == "USB" && writes == 3 && !muted,
+        Check(!b.Change(item, 1, b.Review(item, 1)) && active == "USB" && writes == 3 && !muted,
             "Rejected route failed to restore headphones");
         unplug = true;
-        Check(!b.Change(item, 1, item.Route(1)) && active == "Default" && writes == 4 && muted &&
+        Check(!b.Change(item, 1, b.Review(item, 1)) && active == "Default" && writes == 4 && muted &&
             b.Reset(1) && muted && !b.Change(item, 1, usb), "Unexpected fallback played on speakers");
-        var resume = item.Route(1);
-        Check(resume?.From == "Default" && resume.To == "Default" && b.Change(item, 1, resume) &&
+        var resume = b.Review(item, 1);
+        Check(resume?.Route?.From == "Default" && resume.Route.To == "Default" && b.Change(item, 1, resume) &&
             !muted && writes == 4, "Confirmed release switched devices");
         options = ["Default", "Default", ""];
         Check(!item.Editable && !b.Change(item, 1, usb) && writes == 4, "Single device offered a fake choice");

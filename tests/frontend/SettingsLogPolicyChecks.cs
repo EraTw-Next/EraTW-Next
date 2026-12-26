@@ -25,7 +25,18 @@ internal static class SettingsLogPolicyChecks
             "Reading confirmation text changed the setting");
         Check(bridge.Reset(4) && writes == 0 && count == 32 && stored, "Page reset bypassed a confirmation");
         Check(!bridge.Change(toggle, 0) && writes == 0, "Single reset bypassed a confirmation");
-        Check(bridge.Change(toggle, 1) && !stored && writes == 1, "Confirmed change touched an unrelated setting");
+        Check(!bridge.Change(toggle, 1) && !bridge.Change(capacity, -1) && writes == 0,
+            "An ordinary step bypassed recording consent.");
+        var stale = bridge.Review(toggle, 1);
+        stored = false;
+        Check(!bridge.Change(toggle, 1, stale) && writes == 0, "Paused label hid a changed stored value.");
+        stored = true;
+        Check(!bridge.Change(toggle, 1, stale), "A rejected review became valid again.");
+        Check(!bridge.Change(capacity, -1, bridge.Review(toggle, -1)) &&
+            !bridge.Change(toggle, -1, bridge.Review(toggle, 1)), "Consent crossed settings or directions.");
+        var approved = bridge.Review(toggle, 1);
+        Check(bridge.Change(toggle, 1, approved) && !stored && writes == 1 &&
+            !bridge.Change(toggle, 1, approved), "Confirmed change was replayed or touched an unrelated setting");
         confirm = paused = false;
         Check(bridge.Reset(4) && count == 16 && !stored && writes == 2, "Unprotected reset no longer works");
     }

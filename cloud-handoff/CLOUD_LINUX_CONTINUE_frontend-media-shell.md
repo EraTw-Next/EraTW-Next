@@ -84,3 +84,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - Linux 解码子进程 fork 后绑定 PR_SET_PDEATHSIG 并复查父 PID，八轮真实进程专项通过，含监护者被杀、宿主骤停与组长先退。监护者自身遭 SIGKILL 时此项仅保障直接解码进程，不能保证任意孙进程；Windows JobObject 仍待实机。
 - NPC 的 ERB 来源核验移到 inputGate 外，授权与入队核对同一发布对象，消费前最后验证原生计时、许可和计划截止，避免读文件期间跨过 80 ms 到期点。宿主构建、真实队列撤回与限时预览首轮通过，NPC 来源绑定由呈现专项覆盖。
 - 查找释放补验实时 ScrollTargets 与索引。提交和查找共用按压撤销，文字绑定按下时草稿，真实 Godot 预览首轮 guardedPress=true，拖出折返、按钮内长拖、双击、改词和改回均不消耗等待，随后键盘正常提交原文，CI 强制检查。
+- IBackendSettingsBridge 需要确认的写入仅接受最近一次对应的确认对象，复核保存值、显示值、方向、提示和音频目的地，拒绝跨控件、暂停同名异值、重复使用和未确认切换。七组专项及 Godot 组件构建过。上一版 30 组 dotnet test、慢启动组件、五轮真实预览、标准 W1、Python 56 项含 126 子测通过。

@@ -56,35 +56,33 @@ internal sealed partial class PresentationDrawer
                     Status(item.LockedReason?.Invoke() ?? "当前设置不可用");
                     return;
                 }
-                var before = item.Value;
-                var route = item.Route?.Invoke(step);
-                if (item.Route != null && route == null) { RefreshBackend(); return; }
-                var prompt = route?.Prompt ?? item.ConfirmChange?.Invoke();
-                if (string.IsNullOrWhiteSpace(prompt)) { Apply(step); return; }
+                var review = backend.Review(item, step);
+                if (item.Route != null && review?.Route == null) { RefreshBackend(); return; }
+                if (review == null) { Apply(step); return; }
                 // Godot toggles before Pressed. Restore the authoritative state
                 // before opening the confirmation so Cancel needs no write.
                 RefreshBackend();
                 int request = _positionRequest;
-                ConfirmRequested?.Invoke("更改「" + item.Title + "」？", prompt, "确认更改", () =>
+                ConfirmRequested?.Invoke("更改「" + item.Title + "」？", review.Prompt, "确认更改", () =>
                 {
                     if (!Visible || !_scrim.Visible || CurrentPage != item.Page || _directory.Visible) return;
-                    if (request != _positionRequest || !item.Editable || item.Value != before ||
-                        item.Route?.Invoke(step) != route || (route?.Prompt ?? item.ConfirmChange?.Invoke()) != prompt)
+                    if (request != _positionRequest || !item.Editable || item.Value != review.Display ||
+                        item.Route?.Invoke(step) != review.Route || (review.Route?.Prompt ?? item.ConfirmChange?.Invoke()) != review.Prompt)
                     {
                         RefreshBackend();
                         Status("设置状态已变化，请重新确认");
                         return;
                     }
-                    Apply(step, route);
+                    Apply(step, review);
                 });
             }
-            void Apply(int step, BackendRoute? route = null)
+            void Apply(int step, BackendReview? review = null)
             {
                 string previous = item.Value;
-                bool ok = backend.Change(item, step, route);
+                bool ok = backend.Change(item, step, review);
                 RefreshBackend();
                 if (item.Page == 0) ShowReading();
-                Status(!ok && route != null ? "未完成切换 · " + item.Value + " · 请重新确认" :
+                Status(!ok && review?.Route != null ? "未完成切换 · " + item.Value + " · 请重新确认" :
                     !ok ? (previous != item.Value ? Unsaved : "设置未能保存") : item.Title + "  " + item.Value +
                     (item.Timing == BackendTiming.Restart ? " · 重启生效" : ""));
             }
