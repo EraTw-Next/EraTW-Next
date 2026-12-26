@@ -190,7 +190,13 @@ internal sealed partial class HotkeyLayer : Node
             _ when mods.CtrlPressed && pressed => Hotkey.Chord,
             _ => null
         };
-        if (hotkey == null) return Covered;
+        if (hotkey == null)
+        {
+            // After privacy is rebound the default menu shortcut must not
+            // displace a focused editor. Leave modified keys to the editor.
+            return Covered || code == Key.F10 && !modified && !mods.AltPressed &&
+                (child ?? GetViewport()).GuiGetFocusOwner() is LineEdit or TextEdit;
+        }
         var owner = (child ?? GetViewport()).GuiGetFocusOwner();
         var focus = Covered ? HotkeyFocus.Curtain : owner is LineEdit or TextEdit ? HotkeyFocus.Editing :
             dialog ? HotkeyFocus.Overlay : _context(owner, input);

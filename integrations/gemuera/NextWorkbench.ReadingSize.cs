@@ -221,6 +221,7 @@ public partial class NextWorkbench
         int direction = wheel.ButtonIndex == MouseButton.WheelUp ? 1 : -1;
         if (scroll != null)
         {
+            scroll.CancelPagePress();
             scroll.ZoomReading(direction);
             if (ReadingHistory) ApplyHistoryTypography();
         }

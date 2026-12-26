@@ -17,7 +17,8 @@ public partial class NextWorkbench
         header.AddChild(_backlog);
         layout.AddChild(_backlog.Result);
         _backlog.Attach(_historyText, () => ReadingHistory && !_historyLoading &&
-            (_historyOpened is null || SameHistoryBranch(_historyOpened, NextBridge.Latest)),
+            (_historyOpened is null || SameHistoryBranch(_historyOpened, NextBridge.Latest) &&
+                (!_playerHistory || _paragraphs.Count > 0 || NextBridge.Latest?.SameInput(_historyOpened) == true)),
             line => _writeHistoryLine(line));
         _backlog.Query.FocusEntered += () =>
         {
@@ -31,10 +32,10 @@ public partial class NextWorkbench
     {
         if (_paragraphs.Count > 0 || !ReadingHistory || !_playerHistory ||
             _historyOpened is not { Choices.Length: 0 } page || !ReferenceEquals(page, _shown) ||
-            !SameHistoryBranch(page, NextBridge.Latest) || _scroll is { Visible: true } ||
-            !_transcript.IsVisibleInTree() || _tail.CurrentText is not { Length: > 0 } text) return;
-        _backlog.Bind("仅查找当前正文", _ => new[] { text });
-        _historyLocation.Text = "回顾仅收录已完成的剧情片段。上方可查找当前正文。";
+            !ReferenceEquals(page, _boundScroll) || NextBridge.Latest?.SameInput(page) != true ||
+            _scroll?.CurrentSearchPage(page) is not { Length: > 0 } text) return;
+        _backlog.Bind("仅查找当前正文 · 最近 200 行", _ => new[] { text });
+        _historyLocation.Text = "回顾仅收录已完成的剧情片段。上方可查找当前正文的最近 200 行。";
     }
 
     private void BindPlayerBacklog()

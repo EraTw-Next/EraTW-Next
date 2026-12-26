@@ -235,7 +235,7 @@ public partial class NextWorkbench
                 return;
             }
             Refresh();
-            if (IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
+            if (!_owner.PresentationOwnsInput && IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {
                 if (_training && !sameWait && !_readingNotice && !_notice.Visible) _categories[0].GrabFocus();
                 else if (!sameWait || !_rows.Any(key => key.HasFocus())) FocusWait();

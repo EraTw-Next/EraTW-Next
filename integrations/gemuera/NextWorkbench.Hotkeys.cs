@@ -25,7 +25,12 @@ public partial class NextWorkbench
         _shortcuts.CancelPreview += CancelShortcut;
         _shortcuts.FocusLost += InterruptGesture;
         _shortcuts.Preview += PreviewShortcut;
-        _shortcuts.HoldStarted += () => { _waitPress = null; _scroll?.PauseForGesture(); };
+        _shortcuts.HoldStarted += () =>
+        {
+            _waitPress = null;
+            _scroll?.CancelPagePress();
+            _scroll?.PauseForGesture();
+        };
         AddChild(_shortcuts);
         _preferences.Changed += SyncCurtain;
         TreeExiting += () => _preferences.Changed -= SyncCurtain;
