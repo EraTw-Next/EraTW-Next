@@ -13,7 +13,7 @@ from .ref_rules import CELL_NAME, COMMAND_SELECTORS, LOCAL_BORROWS, ORDERED_ARIT
 from .dispatch_rules import OFFSET_BANKS, REQUIRED_FORMS
 from .timed_input import TIMED_INPUTS, parse_timed_input
 from .core_actions import CORE_ACTIONS, FORM_COMMANDS, parse_core_action
-from .builtin_rules import RESULT_QUERIES
+from .builtin_rules import INPUT_MACROS, MACRO_SOURCE, RESULT_QUERIES, macro_site
 from .expression_rules import BIT_OFFSET, INTEGER_ACTIONS, LIST_BANKS, POSTFIX_AXES
 from .symbol_rules import MASK_COUNT
 from .format_rules import MISSING_DISPLAY
@@ -6112,6 +6112,12 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or any(c in arg for c in ';\\%{}')):
                 raise Unsupported('bar-pattern')
             op = Op('custom-bar', formatted(arg, symbols), at)
+        elif boot22 and key in INPUT_MACROS:
+            if (method or arg.strip() or debug_statement or source_path != MACRO_SOURCE[0]
+                    or name != 'macro_preset_set' or header.line != 782 or not macro_site(INPUT_MACROS[key], at.line)
+                    or _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols)):
+                raise Unsupported('input-macro-site')
+            op = Op(INPUT_MACROS[key], None, at)
         elif (symbols.game and symbols.native and symbols.engine_ordered and not author
               and not aliases and key == 'GETKEYTRIGGERED'):
             if key not in symbols.builtins or _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):

@@ -1270,9 +1270,19 @@ public sealed class PackageSession : IDisposable
                 case 5:
                     uint capability = U();
                     if (capability != 0 && capability <= owner.bindings.Count)
-                        Check(!RefusalSite.Known(owner.Name(owner.bindings[(int)capability - 1])) &&
-                            owner.Name(owner.bindings[(int)capability - 1]) is not
+                    {
+                        string name = owner.Name(owner.bindings[(int)capability - 1]);
+                        Check(!RefusalSite.Known(name) && name is not
                             (RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or SharpSite.First or SharpSite.Second), "PACK_CAPABILITY");
+                        if (name is "system.disable-input-macro" or "system.enable-input-macro")
+                        {
+                            var origin = owner.ExecutedSource(origins[0]);
+                            Check(count == 1 && origin.Path == "ERB/DLC/实用设置补丁/实用设置.ERB" &&
+                                origin.Digest == "4c304a830000451fdf6d38f074e4989aed77be9d36931c2a8a894f4cd2955432" &&
+                                origin.First == origin.Last && origin.Occurrence == 1 && origin.First is > 782 and < 831 &&
+                                (origin.First == 823) == (name == "system.disable-input-macro"), "PACK_CAPABILITY");
+                        }
+                    }
                     node = new Effect(capability, Args(), U(), Edge()); break;
                 case 6: node = new Return(B(), Expression(), B()); break;
                 case 7: node = new Call(Edge(), Args(), U(), Edge()); break;

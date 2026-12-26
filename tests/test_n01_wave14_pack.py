@@ -3051,6 +3051,39 @@ class Stage14Wave1Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
             encode_programs([lower_unit(title)], {}, grants=grants)
 
+    def test_macro_switches_straddle_input_and_need_the_linked_original(self):
+        from hashlib import sha256
+        from tools.n01.batch import Source
+        from tools.n01.binary_pack import PUBLIC, full_layout, read_requirements
+        from tools.n01.builtin_rules import MACRO_SOURCE
+        from tools.n01.kojo_candidate import FullInventory
+        from tools.n01.kojo_core import lower_unit
+        from tools.n01.symbols import Symbols
+
+        path, _ = MACRO_SOURCE
+        text = ('\n' * 781 + '@MACRO_PRESET_SET\n' + '\n' * 40 +
+                'DISABLE_INPUT_MACRO\nINPUTS\nENABLE_INPUT_MACRO\nRETURN 1\n')
+        unit, = self.units(text, source_path=path)
+        self.assertFalse(unit.issues)
+        self.assertFalse(read_requirements([(1, unit)]))
+        grants = read_requirements([(1, unit)], system_requests={1: set()})
+        program = lower_unit(unit, bindings=grants)
+        self.assertEqual([n.tag for n in program.nodes], [5, 4, 5, 6])
+        self.assertEqual([(grants[n.value.capability-1].name, n.value.args) for n in program.nodes if n.tag == 5],
+                         [('system.disable-input-macro', ()), ('system.enable-input-macro', ())])
+        for changed in (text.replace('DISABLE_INPUT_MACRO', 'DISABLE_INPUT_MACRO 1'),
+                        text.replace('@MACRO_PRESET_SET', '@Other'), '\n' + text):
+            self.assertTrue(self.units(changed, source_path=path)[0].issues)
+        self.assertTrue(self.units(text, source_path='ERB/個人口上/Copy.ERB')[0].issues)
+        # A copied excerpt has the correct path and lines but a different digest.
+        src = Source(path, sha256(text.encode()).hexdigest(), 'utf-8')
+        loc = path, unit.header.line
+        inventory = FullInventory((src,), [(src, unit, None)], [], {}, {}, {}, {}, {}, True,
+                                  symbols=Symbols(native=True, game=True, engine_ordered=True, macro_names=set()),
+                                  scopes={loc: ('public', PUBLIC)}, public_actor_nos={loc: PUBLIC})
+        _, stats, _ = full_layout(inventory, {'op': {}})
+        self.assertEqual(stats['unitFailures'], {'CAPABILITY_DENIED: input macro source': 1})
+
     def _dispatch_layout(self, leaf):
         from hashlib import sha256
         from tools.n01.batch import Source

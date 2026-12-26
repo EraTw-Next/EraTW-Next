@@ -397,6 +397,18 @@ namespace MinorShift.Emuera.GameProc
                 var list = data.CharacterList;
                 if (pendingDrop || rebuild != null && name != "system.add-character")
                     throw new Core.CoreException("CAPABILITY_DENIED");
+                if (name is "system.disable-input-macro" or "system.enable-input-macro")
+                {
+                    string command = name == "system.disable-input-macro" ? "DISABLE_INPUT_MACRO" : "ENABLE_INPUT_MACRO";
+                    if (tail != null || restoringCsv || !args.IsEmpty ||
+                        !GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                            .TryGetValue(command, out var method) || method.ReturnType != EraType.Integer ||
+                        method.CheckArgumentType(command, []) != null)
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    // The native METHOD instruction both changes the process latch and writes RESULT.
+                    evaluator.RESULT = method.GetIntValue(GlobalStatic.EMediator, []);
+                    return default;
+                }
                 if (name is "system.chkdata" or "system.check-save" or "system.save-live" or "system.save-mark" or "system.save-global")
                 {
                     if (tail != null || restoringCsv) throw new Core.CoreException("CAPABILITY_DENIED");

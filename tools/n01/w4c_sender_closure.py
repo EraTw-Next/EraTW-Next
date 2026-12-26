@@ -3,6 +3,7 @@ from dataclasses import fields, is_dataclass, replace
 
 from . import terms as t
 from .binary_pack import system_port
+from .builtin_rules import MACRO_SOURCE
 from .w3_batch_caps_funcs import CSV_HASH
 
 MARK = ('ERB/口上・メッセージ関連/EVENT_MESSAGE_MARK.ERB', '4ba67647366fc6fb293576d26ee780302c6883f216526804a055020d0b0d75b4')
@@ -11,8 +12,7 @@ RESET = ('ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_SLOT.ERB', '32575487432ea3f60f1f62b623
 POSTURE = ('ERB/fromEN/SEX_CONSTANTS.ERH', '7a1bfd9708a7e7f9e633406da4e73f06727514a961fbd15baf9e24601e7b2130')
 EVENT = ('ERB/fromEN/TR_VARS.ERH', 'eaee7c861bacb6bf8ed8cf4e369b0c8239435014d19ced0ad2c5ab06fe365d4d')
 POSE_SITES = {
-    ('ERB/DLC/实用设置补丁/实用设置.ERB', '4c304a830000451fdf6d38f074e4989aed77be9d36931c2a8a894f4cd2955432'):
-        {667: 'POSE_TO_COMNO', 696: 'POSE_A_TO_COMNO'},
+    MACRO_SOURCE: {667: 'POSE_TO_COMNO', 696: 'POSE_A_TO_COMNO'},
     ('ERB/魔改内容/qol/qol_CLOTHES.ERB', 'a1c4c9255ba92d32562a570b4824b6b615d4039216186e21c8211416e6e141bd'):
         {504: 'POSE_TO_COMNO', 505: 'POSE_TO_COMNO'},
 }

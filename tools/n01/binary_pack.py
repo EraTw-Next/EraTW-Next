@@ -12,7 +12,7 @@ import zlib
 
 from dataclasses import dataclass, fields, is_dataclass, replace
 
-from .builtin_rules import IFRAND_EFFECTS, SYSTEM_EFFECTS, VARIABLE_READS
+from .builtin_rules import IFRAND_EFFECTS, INPUT_MACROS, MACRO_SOURCE, SYSTEM_EFFECTS, VARIABLE_READS, macro_site
 from .compiler import (BitWrite, Span, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
                        K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
 from .kojo_relink import SENDER, SENDER_SHA
@@ -3869,6 +3869,12 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             form_sites = {o.at for o in original.ops if o.routes is not None}
             form_sites.update(o.at for o in t.unit.ops if o.kind == 'select' and o.routes is not None)
             for op in t.unit.ops:
+                if op.kind in INPUT_MACROS.values() and (
+                        t.block not in system_requests or (owner_src.path, owner_src.digest) != MACRO_SOURCE
+                        or original.name != 'macro_preset_set' or original.header.line != 782 or original.method
+                        or not macro_site(op.kind, op.at.line) or op not in original.ops or op.value is not None
+                        or op.routes is not None or op.exact_target is not None):
+                    raise ValueError('CAPABILITY_DENIED: input macro source')
                 if op.kind == 'host.key_triggered' and (t.block not in host_bound or t.unit.author
                         or op.routes is not None or op.exact_target is not None or op.value is None
                         or type(op.value) is tuple or is_text(op.value)):

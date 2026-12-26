@@ -320,9 +320,13 @@ class _Graph:
                 if grant.name in SYSTEM_EFFECTS:
                     block, row = first_source
                     origin = tuple(records(self.view.block(block)))[row-1]
-                    path, _, first, last, occurrence, start, stop = SOURCE.unpack(origin)
+                    path, sha, first, last, occurrence, start, stop = SOURCE.unpack(origin)
                     _need(count == 1 and occurrence == 1 and first <= last and start < stop and
                           system_source(self.symbol(path, 7)), 'PACK_CAPABILITY', 'system source')
+                    if grant.name.endswith('-input-macro'):
+                        from .builtin_rules import MACRO_SOURCE, macro_site
+                        _need(first == last and (self.symbol(path, 7), sha.hex()) == MACRO_SOURCE
+                              and macro_site(grant.name[7:], first), 'PACK_CAPABILITY', 'input macro source')
             if grant and grant.name == 'host.bgi':
                 block, row = first_source
                 path, sha, first, last, occurrence, start, stop = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])

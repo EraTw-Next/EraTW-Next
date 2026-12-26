@@ -1766,7 +1766,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "system.check-save" or "system.add-character" or "system.delete-character" =>
                     sig.Result == 0 && sig.Parameters is [1],
                 "system.save-live" => sig.Result == 0 && sig.Parameters is [1, 2],
-                "system.save-global" or "system.add-void-character" => sig.Result == 0 && sig.Parameters.IsEmpty,
+                "system.save-global" or "system.add-void-character" or "system.disable-input-macro" or
+                    "system.enable-input-macro" => sig.Result == 0 && sig.Parameters.IsEmpty,
                 "system.copy-character" or "system.save-mark" or "system.character-no" =>
                     sig.Result == 0 && sig.Parameters is [1, 1],
                 _ => false
