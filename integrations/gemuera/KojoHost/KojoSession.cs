@@ -23,7 +23,7 @@ internal interface IHtmlTags
 
 // The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
 // A scheduler wait is outside IAtomicHost: it owns input presentation until Resume.
-internal sealed class KojoSession : IExpressionHost, ICorePorts, ICoreDispatch
+internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDispatch
 {
     private const string Violation = "BRIDGE_ATOMIC_VIOLATION";
     private readonly object gate = new();
@@ -98,15 +98,15 @@ internal sealed class KojoSession : IExpressionHost, ICorePorts, ICoreDispatch
     private sealed record CardLoan(long Number, bool Formal, uint Read, uint Write);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, CardLoan> cardLoans = new();
 
-    private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IExpressionHost
+    private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IAtomicHostWithOrigins
     {
         private readonly string action = name.Split('.')[3];
         private readonly byte kind = name.Split('.')[2] == "s" ? (byte)2 : (byte)1;
 
         public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId) =>
-            InvokeExpression(capability, args, invocationId, default);
+            InvokeWithOrigins(capability, args, invocationId, default);
 
-        public ServiceResult InvokeExpression(uint capability, ReadOnlySpan<Value> args, ulong invocationId,
+        public ServiceResult InvokeWithOrigins(uint capability, ReadOnlySpan<Value> args, ulong invocationId,
             ArgumentOrigins origins)
         {
             ServiceResult denied = new(1, default, "CAPABILITY_DENIED");
@@ -741,13 +741,9 @@ internal sealed class KojoSession : IExpressionHost, ICorePorts, ICoreDispatch
     }
 
     public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId) =>
-        InvokeService(capability, args, invocationId, false, default);
+        InvokeWithOrigins(capability, args, invocationId, default);
 
-    public ServiceResult InvokeExpression(uint capability, ReadOnlySpan<Value> args, ulong invocationId, ArgumentOrigins origins) =>
-        InvokeService(capability, args, invocationId, true, origins);
-
-    private ServiceResult InvokeService(uint capability, ReadOnlySpan<Value> args, ulong invocationId,
-        bool expression, ArgumentOrigins origins)
+    public ServiceResult InvokeWithOrigins(uint capability, ReadOnlySpan<Value> args, ulong invocationId, ArgumentOrigins origins)
     {
         string? operation;
         (IAtomicHost Endpoint, bool CrossesBridge) service;
@@ -779,8 +775,8 @@ internal sealed class KojoSession : IExpressionHost, ICorePorts, ICoreDispatch
                 ? display.Present(key, execution.EffectSource(capability), execution.FrameOwner(capability).Activation, args)
                 : service.Endpoint is IPinnedEffect pin && !pin.Allows(execution.EffectSource(capability))
                 ? new(1, default, "CAPABILITY_DENIED")
-                : expression && service.Endpoint is IExpressionHost endpoint
-                ? endpoint.InvokeExpression(capability, args, invocationId, origins)
+                : service.Endpoint is IAtomicHostWithOrigins endpoint
+                ? endpoint.InvokeWithOrigins(capability, args, invocationId, origins)
                 : service.Endpoint.Invoke(capability, args, invocationId);
             if (nativeRequest() != before || result.State > 2 || result.Code is "WAIT" or "INPUT")
                 result = new(2, default, Violation);

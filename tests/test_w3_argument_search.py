@@ -55,3 +55,24 @@ def test_argument_search_refuses_unproved_operands():
     for query in ('-1, 0, 201', '-1, LOCAL', 'ARG:1'):
         with pytest.raises(ValueError, match='unproved ARG search operands'):
             search('5', query)
+
+
+def test_private_regex_search_reports_real_operand_tags(tmp_path):
+    from tests.n01_linked import linked_public_package
+    blob, identity, grants = linked_public_package(tmp_path, b"""@SYSTEM_TITLE
+#DIMS DYNAMIC KEYS, 4
+KEYS:1 '= "snow"
+KEYS:3 '= "seven"
+LOCALS '= "^s"
+RETURN FINDELEMENT(KEYS, "^s") + FINDLASTELEMENT(KEYS, LOCALS)
+""")
+    assert {'frame.d.s.find', 'frame.d.s.last'} <= {b.name for b in grants}
+    path = tmp_path / 'patterns.etw'
+    path.write_bytes(blob)
+    root = Path(__file__).resolve().parents[1]
+    dotnet = root / '.local/win-wave1/sdk9/dotnet.exe'
+    run = subprocess.run([str(dotnet) if dotnet.is_file() else 'dotnet', 'run', '--project',
+                          str(root / 'tests/kojo-core-tests'), '--', '--frame-pattern',
+                          identity['hostAbiAndTablesSha256'], str(path)],
+                         capture_output=True, text=True, timeout=90)
+    assert run.returncode == 0, run.stdout + run.stderr

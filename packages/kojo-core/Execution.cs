@@ -244,13 +244,13 @@ public sealed class Execution : IKojoExecution
         };
     }
 
-    private Value Invoke(uint id, ReadOnlySpan<Value> args, bool effect, ReadOnlySpan<Expr> expressions = default)
+    private Value Invoke(uint id, ReadOnlySpan<Value> args, bool effect, ReadOnlySpan<Expr> expressions)
     {
         var token = ports.NextInvocationId();
         CheckOwner();
         Require(token != 0, "BRIDGE_ATOMIC_VIOLATION");
-        var reply = !effect && host is IExpressionHost endpoint
-            ? endpoint.InvokeExpression(id, args, token, new(expressions))
+        var reply = host is IAtomicHostWithOrigins endpoint
+            ? endpoint.InvokeWithOrigins(id, args, token, new(expressions))
             : host.Invoke(id, args, token);
         CheckOwner();
         if (reply.State > 2 || reply.Code is "WAIT" or "INPUT") throw new CoreException("BRIDGE_ATOMIC_VIOLATION");
@@ -346,7 +346,7 @@ public sealed class Execution : IKojoExecution
                             }
                         }
                         var ready = Open((Interact)program.Nodes[f.Cursor], operation);
-                        if (settings != null) Invoke(a.Capability, settings, true);
+                        if (settings != null) Invoke(a.Capability, settings, true, a.Args.AsSpan());
                         Waiting = ready;
                         return Suspended();
                     }
@@ -355,7 +355,7 @@ public sealed class Execution : IKojoExecution
                         Schedule(a, operation == CoreProgram.SchedulerOp.Try);
                         break;
                     }
-                    Value value = a.Capability == 0 ? Eval(a.Args[0]) : Invoke(a.Capability, Arguments(a.Args), true);
+                    Value value = a.Capability == 0 ? Eval(a.Args[0]) : Invoke(a.Capability, Arguments(a.Args), true, a.Args.AsSpan());
                     if (a.Destination != 0) f.Locals[a.Destination - 1] = value;
                     f.Cursor = a.Next;
                     break;

@@ -757,7 +757,7 @@ internal sealed partial class ErbLoader
         catch (System.IO.FileNotFoundException) { return null; }
     }
 
-    private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IExpressionHost
+    private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IAtomicHostWithOrigins
     {
         private readonly string name = wire.Split('.')[0];
 
@@ -826,9 +826,9 @@ internal sealed partial class ErbLoader
         }
 
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation) =>
-            InvokeExpression(id, args, invocation, default);
+            InvokeWithOrigins(id, args, invocation, default);
 
-        public EraTW.Next.KojoCore.ServiceResult InvokeExpression(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args,
+        public EraTW.Next.KojoCore.ServiceResult InvokeWithOrigins(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args,
             ulong invocation, EraTW.Next.KojoCore.ArgumentOrigins origins)
         {
             if (args.Length > 256) return new(1, default, "CAPABILITY_DENIED");

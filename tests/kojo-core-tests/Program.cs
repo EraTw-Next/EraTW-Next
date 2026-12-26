@@ -85,12 +85,12 @@ internal static class Program
         for (int i = 0; i < checks.Length; i++) Assert(host.Output[i].Value == checks[i].Expected, $"operator case {i}");
     }
 
-    private sealed class PatternProbe : IExpressionHost
+    private sealed class PatternProbe : IAtomicHostWithOrigins
     {
         public readonly PatternCache Cache = new();
         public ServiceResult Invoke(uint id, ReadOnlySpan<Value> args, ulong invocation) =>
             throw new InvalidOperationException("missing expression origins");
-        public ServiceResult InvokeExpression(uint id, ReadOnlySpan<Value> args, ulong invocation,
+        public ServiceResult InvokeWithOrigins(uint id, ReadOnlySpan<Value> args, ulong invocation,
             ArgumentOrigins origins)
         {
             Assert(args is [{ Kind: 2 }, { Kind: 2 }] && origins.IsLiteral(0) &&
@@ -537,6 +537,23 @@ internal static class Program
         {
             if (args is ["--probe"]) { Probe.Run(); return 0; }
             if (args is ["--wait-probe"]) { Probe.RunWait(); return 0; }
+            if (args is ["--frame-pattern", var cacheAbi, var path])
+            {
+                using var reader = PackageReader.Import(path, cacheAbi, CompatDispatch.Authorize);
+                using var session = reader.OpenSession();
+                var vm = new KojoSession(1, session.Enter(session.Title, out _), new RouteDispatch(session),
+                    new CompatDispatch([]), new TestHost(), [], () => 1);
+                for (int i = 0; i < 2; i++)
+                {
+                    var k = session.Title;
+                    var result = vm.Start(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+                    Assert(result.State == 2 && result.Result == Value.I64(4), "search result " + result.Code);
+                }
+                var cache = RegexRuntime.Cache.Snapshot();
+                Assert(cache is { ConstantRequests: 2, ConstantHits: 1, ConstantRegexConstructions: 1,
+                    DynamicRequests: 2, DynamicHits: 2, DynamicRegexConstructions: 0 }, cache.ToString());
+                return 0;
+            }
             if (args is ["--form-packs", var formAbi, ..] && args.Length > 2)
             {
                 foreach (string file in args.Skip(2))
