@@ -45,9 +45,14 @@ internal static class LinuxDecoderSupervisor
         poll.register(0, select.POLLIN | select.POLLHUP)
         if poll.poll(0):
             sys.exit(0)
+        owner = os.getpid()
         pid = os.fork()
         if not pid:
             try:
+                # If the supervisor itself dies, stop the direct decoder.
+                # Check ppid after prctl to cover death between fork and arm.
+                if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != owner:
+                    os._exit(125)  # PR_SET_PDEATHSIG
                 os.setsid()
                 os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
                 os.write(1, os.getpid().to_bytes(4, "little"))

@@ -149,6 +149,15 @@ internal static class DecoderProcessChecks
             int abandoned = int.Parse(ReadLine(pipe)!);
             Check(early.WaitForExit(3000) && early.ExitCode == 17 && !Directory.Exists($"/proc/{abandoned}"),
                 "Leader exit lost status or left an orphan.");
+            using (var decoder = DecoderProcess.Start(Executable, Arguments("sleep")))
+            using (var supervisor = Process.GetProcessById(decoder.SupervisorId!.Value))
+            {
+                supervisor.Kill();
+                int result = 0;
+                Check(decoder.WaitForExit(3000) &&
+                    SpinWait.SpinUntil(() => WaitChild(decoder.Id, out result, NoHang) == decoder.Id, 3000) &&
+                    (result & 127) == 9, "Direct decoder survived loss of its Linux supervisor.");
+            }
             using var host = Spawn("abandon");
             try
             {
