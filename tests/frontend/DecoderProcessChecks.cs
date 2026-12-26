@@ -135,6 +135,10 @@ internal static class DecoderProcessChecks
         int leaf = int.Parse(ReadLine(reader)!);
         Check(tree.Id != GetProcessGroup(Environment.ProcessId) && GetProcessGroup(tree.Id) == tree.Id &&
             GetProcessGroup(leaf) == tree.Id, "Decoder tree inherited the Linux host group.");
+        if (LinuxDecoderSupervisor.Supported)
+            Check(tree.SupervisorId is int owner && GetProcessGroup(owner) == owner &&
+                owner != GetProcessGroup(Environment.ProcessId) && owner != tree.Id,
+                "Linux supervisor must survive loss of the host process group.");
         tree.Dispose();
         if (LinuxDecoderSupervisor.Supported)
         {

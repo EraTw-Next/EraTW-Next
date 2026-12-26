@@ -35,6 +35,9 @@ internal static class LinuxDecoderSupervisor
     // exit, so the number cannot have been recycled by the kernel.
     private const string Watch = """
         import ctypes, os, select, signal, sys
+        # A terminal hangup can target the entire host group. Detach before
+        # forking so the owner survives long enough to observe pipe closure.
+        os.setsid()
         libc = ctypes.CDLL(None)
         if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
             sys.exit(125)
