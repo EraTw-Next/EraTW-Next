@@ -26,9 +26,14 @@ python -B -X utf8 tests/frontend/focus_windows.py --evidence-dir "$clips/focus"
 
 - `ERATW_TITLE_KEYS:PASS` 正反向各走 30 次 Tab，覆盖方向键、设置抽屉和被遮住的后层提交。跨进程的 `ERATW_COLD_PROFILE:PASS` 比较两次启动的完整显示偏好和阅读排版。
 - `ERATW_TIMED_MEDIA:PASS` 在同一条动画的 20 次短等待间检查单一代次、帧号与进程。下一条不同指令要清空旧流。
+- `MediaStreamChecks` 还覆盖声明了音轨却没有可解码音频包的 WebM。首帧交付前视频就绪、PCM 连续缺失 500 毫秒时只允许重试一次纯视频。播放设备暂停消费不会触发重试。
+- `DisplayAspectChecks` 核对 2∶1 非方形像素与四种转角的首尾颜色。`AudioTailChecks` 检查 1 秒图像、18 秒声音的 MP4 与 WebM 跨过视频尾部仍保持白色末帧、音频时钟与原进程，随后进入下一轮。`FrameQueueChecks` 覆盖解码迟到与上传中缓冲区的独占。
+- `ERATW_STACK:PASS` 在 244、300、360、400 像素宽的空间放置真实双窗，检查停靠方向、交叠和 12–17 行等宽拉丁字母文本的滚动条。其他字体、宽字符和更高内容允许正常滚动。
 - `ERATW_BOUNDARY:PASS` 校验独立探针 DLL 和运行中模块的版本 ID 一致，在引用表排除游戏程序集和常见 RNG 调用，用真实 GIF 走 40 次别名和显隐，检查设置事件、夹具目录与换代清理。这项检查覆盖独立前端组件，宿主薄挂点另由原生等待与回执测试覆盖。
 - `ERATW_TYPE_DIALOG:PASS` 在 640×360 打开 36 组排版设置并交替点击应用、取消，检查按钮全部可见。搜索结果页也可用 Ctrl+滚轮，保留命中顺序和草稿。
 - 按住 Ctrl 快进、编辑搜索框、打开设置或原生子窗时仍可用老板键隐藏画面。恢复需松开修饰键，再单独按一次老板键。
+- `ERATW_LIVE_REBIND:PASS` 检查按住旧键改绑后的 20 次首次切换，含新旧键同时按下和手动静音。`ERATW_INTERRUPTED:PASS` 覆盖 90 次按住选项跨设置、隐私和待机幕释放，核对焦点、回执、草稿及按压状态。
+- `ERATW_DENSE_HITS:PASS` 在普通窗口和 640×360 的 18、30、36 号字体下正反向预览、按下并拖出取消共 240 次，再用 27 跨页预览。
 
 ## 阅读与回顾
 

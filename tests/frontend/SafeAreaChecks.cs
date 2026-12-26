@@ -44,6 +44,18 @@ internal static class SafeAreaChecks
             full.Media.Width >= Media.Width && full.Media.Height >= Media.Height &&
             full.Media.Right == viewport.Right, "full windows should fit at preferred edge");
 
+        foreach (int width in new[] { 244, 300, 360, 400 })
+        foreach (int edge in new[] { 0, 1 })
+        {
+            var page = LayoutRequest.Art(1, .5f, edge);
+            var clip = LayoutRequest.Media(2, .5f, 1 - edge);
+            var pair = Solver.Solve(new(0, 0, width, 700), [], page, clip);
+            var a = pair.Art.Place(page);
+            var m = pair.Media.Place(clip);
+            Check(a.Height == 420 && m.Height == 40 + width * 9 / 16 && Overlap(a, m) == 0 &&
+                (edge == 0 ? a.Y == 0 && m.Bottom == 700 : m.Y == 0 && a.Bottom == 700),
+                $"Narrow stack cut or reversed at width {width}/{edge}");
+        }
         ResolutionMatrix();
         RandomLayouts();
     }

@@ -133,12 +133,12 @@ internal sealed partial class FloatingArtWindow : Control
         if (!IsInsideTree()) return;
         var bounds = new Rect2(Vector2.Zero, GetParentAreaSize());
         _area = _safe?.Intersection(bounds) ?? bounds;
-        if (!_presented || _area.Size.X < 200 || _area.Size.Y < 110)
+        if (!_presented || _area.Size.X < LayoutRequest.ArtMinWidth || _area.Size.Y < LayoutRequest.ArtMinHeight)
         {
             Hide();
             return;
         }
-        var rect = FloatingGeometry.Place(_area, new Vector2(640, 420) * _layout.Scale, _layout);
+        var rect = FloatingGeometry.Place(_area, FloatingGeometry.Art(_layout));
         Position = rect.Position;
         Size = rect.Size;
         Modulate = new Color(1, 1, 1, _layout.Opacity);

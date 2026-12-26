@@ -14,12 +14,24 @@ internal static class FloatingGeometry
         _ => new(layout.X, layout.Y)
     };
 
-    public static Rect2 Place(Rect2 area, Vector2 requested, WindowMediaLayout layout)
+    public static LayoutRequest Art(WindowMediaLayout layout)
+    {
+        var at = Anchor(layout);
+        return LayoutRequest.Art(layout.Scale, at.X, at.Y);
+    }
+
+    public static LayoutRequest Media(WindowMediaLayout layout)
+    {
+        var at = Anchor(layout);
+        return LayoutRequest.Media(layout.Scale, at.X, at.Y);
+    }
+
+    public static Rect2 Place(Rect2 area, LayoutRequest request)
     {
         // Adjacent panels may share a boundary. Keep offsets on the same
         // integral grid as the solver, including fractional DPI and wheel zoom.
-        var size = requested.Min(area.Size).Floor();
-        var at = area.Position + (area.Size - size) * Anchor(layout);
+        var size = new Vector2(request.Width, request.HeightAt((int)area.Size.X)).Min(area.Size).Floor();
+        var at = area.Position + (area.Size - size) * new Vector2(request.X, request.Y);
         return new(at.Round().Clamp(area.Position, area.End - size), size);
     }
 

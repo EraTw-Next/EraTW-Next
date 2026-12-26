@@ -156,6 +156,11 @@ internal static class HotkeyChecks
         r.Route(Privacy, Reading, 501, pressed: false);
         Check(r.Route(Privacy, Curtain, 502, modified: true) == HotkeyAction.Consume, "modified restore");
         r.Route(Privacy, Curtain, 503, pressed: false);
+        Check(r.Route(Privacy, Reading, 510, binding: 10) == HotkeyAction.Privacy &&
+            r.Route(Privacy, Curtain, 511, binding: 9) == HotkeyAction.Privacy, "overlapping privacy bindings");
+        r.Route(Privacy, Reading, 512, pressed: false, binding: 10);
+        Check(r.Route(Privacy, Reading, 513, binding: 9) == HotkeyAction.Consume, "other key released new binding");
+        r.Route(Privacy, Reading, 514, pressed: false, binding: 9);
     }
 
     private static void FocusAndGestures()

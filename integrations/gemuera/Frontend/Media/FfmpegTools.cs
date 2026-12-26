@@ -9,11 +9,13 @@ using System.Text.Json;
 
 namespace EraTW.Next.GEmuera;
 
-internal sealed record MediaInfo(int Width, int Height, double FramesPerSecond, bool HasAudio, string Format)
+internal sealed record MediaInfo(int Width, int Height, double FramesPerSecond, bool HasAudio, string Format,
+    double AudioTailSeconds = 0)
 {
     internal const int SampleRate = 48000;
     internal const int SamplesPerBlock = 512;
     internal int FrameBytes => checked(Width * Height * 4);
+    internal bool HasAudioTail => HasAudio && AudioTailSeconds > .25;
 }
 
 internal static class FfmpegTools
@@ -53,7 +55,9 @@ internal static class FfmpegTools
     internal static string[] ProbeArguments(string file) =>
     [
         "-v", "quiet", "-protocol_whitelist", "file,pipe", "-show_entries",
-        "format=format_name:stream=codec_type,width,height,avg_frame_rate,r_frame_rate", "-of", "json", "-i", file
+        "format=format_name:stream=codec_type,width,height,sample_aspect_ratio,avg_frame_rate,r_frame_rate," +
+        "start_time,duration:stream_tags=DURATION" +
+        ":stream_disposition=attached_pic:stream_side_data=rotation", "-of", "json", "-i", file
     ];
 
     internal static MediaInfo Probe(DecoderProcess probe)
@@ -71,17 +75,25 @@ internal static class FfmpegTools
             throw new InvalidDataException("无法探测媒体或文件已损坏。");
         using var doc = JsonDocument.Parse(bytes.AsMemory(0, used));
         var streams = doc.RootElement.GetProperty("streams").EnumerateArray();
-        var video = streams.First(s => s.GetProperty("codec_type").GetString() == "video");
-        bool audio = streams.Any(s => s.GetProperty("codec_type").GetString() == "audio");
+        var video = streams.FirstOrDefault(s => s.GetProperty("codec_type").GetString() == "video" &&
+            !(s.TryGetProperty("disposition", out var flags) && flags.TryGetProperty("attached_pic", out var cover)
+                && cover.GetInt32() == 1));
+        if (video.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("文件中没有可播放的视频轨。");
+        var sound = streams.FirstOrDefault(s => s.GetProperty("codec_type").GetString() == "audio");
+        bool audio = sound.ValueKind == JsonValueKind.Object;
+        double tail = audio && StreamEnd(sound) is double a && StreamEnd(video) is double v
+            ? Math.Max(0, a - v) : 0;
         int w = video.GetProperty("width").GetInt32(), h = video.GetProperty("height").GetInt32();
         if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || (long)w * h > 4096 * 2160)
             throw new InvalidDataException($"不支持的画面尺寸 {w}×{h}。");
+        (w, h) = DisplaySize(video, w, h);
         string format = doc.RootElement.GetProperty("format").GetProperty("format_name").GetString()!;
         double fps = Rate("avg_frame_rate");
         if (fps <= 0) fps = Rate("r_frame_rate");
         // The fps filter resamples by PTS. A finer grid preserves variable animation delays.
         if (format is "gif" or "apng" or "webp_anim") fps = 60;
-        return new MediaInfo(w, h, Math.Clamp(fps > 0 ? fps : 30, 1, 60), audio, format);
+        return new MediaInfo(w, h, Math.Clamp(fps > 0 ? fps : 30, 1, 60), audio, format, tail);
 
         double Rate(string field)
         {
@@ -90,6 +102,45 @@ internal static class FfmpegTools
             return int.TryParse(n, out int top) && int.TryParse(d, out int bottom) && bottom > 0
                 ? (double)top / bottom : 0;
         }
+    }
+
+    private static double? StreamEnd(JsonElement stream)
+    {
+        static bool Seconds(string? text, out double value) =>
+            double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+
+        if (stream.TryGetProperty("duration", out var duration) && Seconds(duration.GetString(), out double length)
+            && length > 0)
+            return length + (stream.TryGetProperty("start_time", out var start) &&
+                Seconds(start.GetString(), out double offset) ? offset : 0);
+        // Matroska/WebM usually reports the track end as HH:MM:SS.nnnnnnnnn.
+        if (stream.TryGetProperty("tags", out var tags) && tags.TryGetProperty("DURATION", out var tag)
+            && tag.GetString()?.Split(':') is [var h, var m, var s] && int.TryParse(h, out int hours) && hours >= 0
+            && int.TryParse(m, out int minutes) && minutes is >= 0 and < 60
+            && Seconds(s, out double seconds) && seconds is >= 0 and < 60)
+            return hours * 3600d + minutes * 60 + seconds;
+        return null;
+    }
+
+    // ImageTexture has square pixels and no container metadata. Match the
+    // display matrix applied by FFmpeg and bound even extreme pixel ratios.
+    private static (int, int) DisplaySize(JsonElement video, int w, int h)
+    {
+        if (video.TryGetProperty("sample_aspect_ratio", out var sar) &&
+            sar.GetString()?.Split(':') is [var a, var b] &&
+            int.TryParse(a, out int x) && int.TryParse(b, out int y) && x > 0 && y > 0 && x != y)
+        {
+            double width = w * (double)x / y;
+            double shrink = Math.Min(1, Math.Min(8192 / width, Math.Sqrt(4096d * 2160 / (width * h))));
+            w = Math.Max(1, (int)Math.Round(width * shrink));
+            h = Math.Max(1, (int)Math.Round(h * shrink));
+            if ((long)w * h > 4096 * 2160) w = 4096 * 2160 / h;
+        }
+        if (video.TryGetProperty("side_data_list", out var entries))
+            foreach (var entry in entries.EnumerateArray())
+                if (entry.TryGetProperty("rotation", out var degrees) && degrees.TryGetInt32(out int angle) &&
+                    Math.Abs(angle % 180) == 90) return (h, w);
+        return (w, h);
     }
 
     // FFmpeg 9's webp_anim stalls when -stream_loop seeks past a finite ANIM.
@@ -133,8 +184,16 @@ internal static class FfmpegTools
             args.AddRange(["-f", "webp_anim", "-ignore_loop", "0"]);
         }
         string rate = info.FramesPerSecond.ToString("0.########", CultureInfo.InvariantCulture);
-        args.AddRange(["-noautorotate", "-i", file, "-map", "0:v:0", "-an", "-vf", $"fps={rate}:start_time=0",
-            "-pix_fmt", "rgba", "-threads", "1", "-f", "rawvideo", "pipe:1"]);
+        // Keep the pipe geometry fixed even if a stream changes dimensions.
+        args.AddRange(["-i", file, "-map", "0:V:0", "-an", "-vf"]);
+        string geometry = $"scale={info.Width}:{info.Height},setsar=1";
+        // The fps filter needs a lookahead frame, which can arrive many
+        // seconds later for a cover or short video with a long soundtrack.
+        // Output-side CFR can emit the very last frame before filling the gap.
+        if (info.HasAudioTail)
+            args.AddRange([geometry, "-r", rate, "-fps_mode", "cfr"]);
+        else args.Add($"fps={rate}:start_time=0,{geometry}");
+        args.AddRange(["-pix_fmt", "rgba", "-threads", "1", "-f", "rawvideo", "pipe:1"]);
         if (info.HasAudio)
             args.AddRange(["-map", "0:a:0", "-vn", "-af", "aresample=48000:async=1:first_pts=0",
                 "-ar", "48000", "-ac", "2", "-f", "f32le", "pipe:2"]);

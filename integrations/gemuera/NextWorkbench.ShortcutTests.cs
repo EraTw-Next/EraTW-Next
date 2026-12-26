@@ -26,6 +26,48 @@ public partial class NextWorkbench
         for (int i = 0; i < frames; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
+    private async Task TestInterruptedPressAsync(NativeFrame frame)
+    {
+        var baseline = _preferences.Current;
+        string draft = _input.Text;
+        for (int repeat = 0; repeat < 10; repeat++)
+        foreach (Key overlay in new[] { Key.F2, Key.F10, Key.F8 })
+        {
+            _preferences.Update(baseline with { PrivacyKey = overlay == Key.F8 ? 8 : 10,
+                PrivacyCurtain = overlay == Key.F8 }, persist: false);
+            foreach (Key code in new[] { Key.Enter, Key.KpEnter, Key.None })
+            {
+                _actionHeading.GrabFocus();
+                TapShortcut(Key.Key1);
+                await WaitForLayout(2);
+                var target = _choiceButtons[0];
+                var hit = target.GetGlobalRect().Intersection(_choiceScroll.GetGlobalRect()).GetCenter();
+                void Activate(bool down)
+                {
+                    if (code != Key.None) { SendShortcut(code, down); return; }
+                    using var mouse = new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down,
+                        Position = hit, GlobalPosition = hit, ButtonMask = down ? MouseButtonMask.Left : 0 };
+                    GetViewport().PushInput(mouse, true);
+                }
+                Activate(true);
+                AssertNative(_pressedChoices[0] != null, $"No active press at {code}/{overlay}");
+                TapShortcut(overlay);
+                Activate(false);
+                TapShortcut(overlay);
+                await WaitForLayout(2);
+                var state = target.GetDrawMode();
+                AssertNative(target.HasFocus() && !_privacy && !DrawerOpen &&
+                    state is not (BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed) &&
+                    _pressedChoices.All(p => p == null) && _input.Text == draft &&
+                    NextBridge.Latest is { } end && end.SameInput(frame) && end.Receipt == frame.Receipt,
+                    $"Stale press at {code}/{overlay} draw={state} focus={target.HasFocus()} pending={_pressedChoices[0] != null}");
+                TapShortcut(Key.Escape);
+            }
+        }
+        _preferences.Update(baseline);
+        GD.Print("ERATW_INTERRUPTED:PASS keyboard=60 mouse=30 stale=0 sameWait=true");
+    }
+
     private async Task TestShortcutsAsync(NativeFrame current)
     {
         void Right(bool down)
@@ -103,6 +145,7 @@ public partial class NextWorkbench
             $"Missing choices: {dense.Choices.Length} mode={_surfaceMode} requires={dense.RequiresLegacy} " +
             $"type={dense.InputType} keys={dense.SceneMediaKeys?.Length}");
         await TestLayoutDialogAsync(dense);
+        await TestInterruptedPressAsync(dense);
         await TestFloatingAsync(dense);
         _actionHeading.GrabFocus();
         var before = NextBridge.Latest!;

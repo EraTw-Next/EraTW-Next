@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using Godot;
 
 namespace EraTW.Next.GEmuera;
@@ -13,11 +14,13 @@ internal sealed partial class HotkeyLayer : Node
     private Func<Control?, InputEvent, HotkeyFocus> _context = null!;
     private Func<Control?, int> _index = null!;
     private (Key Key, BaseButton Button)? _accept;
+    private readonly HashSet<Key> _privacyDown = [];
     private Window.ModeEnum _restore = Window.ModeEnum.Windowed;
     public event Action<bool>? Privacy;
     public event Action? Settings;
     public event Action? Preview;
     public event Action? CancelPreview;
+    public event Action? FocusLost;
     public event Action? HoldStarted;
     public event Action? FullscreenChanged;
     private bool _covered;
@@ -85,10 +88,23 @@ internal sealed partial class HotkeyLayer : Node
     {
         if (what == NotificationApplicationFocusOut && _router != null)
         {
+            _privacyDown.Clear();
             _router.Reset(true);
             _accept = null;
-            CancelPreview?.Invoke();
+            FocusLost?.Invoke();
         }
+    }
+
+    internal void CancelHeldButton()
+    {
+        _accept = null;
+        if (GetViewport().GuiGetFocusOwner() is not BaseButton { Disabled: false, ToggleMode: false } button ||
+            button.GetDrawMode() is not (BaseButton.DrawMode.Pressed or BaseButton.DrawMode.HoverPressed)) return;
+        // Godot cancels a held button when disabled. Returning its focus keeps
+        // the interrupted choice available without synthesizing a release.
+        button.Disabled = true;
+        button.Disabled = false;
+        if (button.IsVisibleInTree() && !button.HasFocus()) button.GrabFocus();
     }
 
     public override void _Input(InputEvent input)
@@ -108,6 +124,8 @@ internal sealed partial class HotkeyLayer : Node
         bool pressed = key?.Pressed ?? mouse!.Pressed;
         var code = key?.Keycode ?? Key.None;
         bool privacy = code == (Key)((long)Key.F1 + _settings.Current.PrivacyKey - 1);
+        if (privacy && pressed) _privacyDown.Add(code);
+        if (!pressed && _privacyDown.Remove(code)) privacy = true;
         if (Covered && !privacy && pressed) return true;
         if (dialog && !privacy && code is not (Key.F11 or Key.Enter or Key.KpEnter))
             return Covered;
@@ -129,7 +147,7 @@ internal sealed partial class HotkeyLayer : Node
         var owner = GetViewport().GuiGetFocusOwner();
         var focus = Covered ? HotkeyFocus.Curtain : dialog ? HotkeyFocus.Overlay : _context(owner, input);
         var action = _router.Route(hotkey.Value, focus, (long)Time.GetTicksMsec(), pressed,
-            key?.Echo == true, mods.AltPressed, modified, _index(owner));
+            key?.Echo == true, mods.AltPressed, modified, _index(owner), privacy ? (int)code : 0);
         if (!pressed && _accept is { } accept && code == accept.Key)
         {
             _accept = null;

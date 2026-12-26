@@ -7,6 +7,62 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task CheckDenseButtonsAsync(NativeFrame wait)
+    {
+        var old = GetWindow().Size;
+        int clicks = 0;
+        var small = new Vector2I(640, 360);
+        foreach (var (size, type) in new[] { (old, 18), (small, 18), (small, 30), (small, 36) })
+        {
+            GetWindow().Size = size;
+            SaveReadingLayout(type, 8, 24, 1);
+            await WaitForLayout(6);
+            _actionHeading.GrabFocus();
+            for (int step = 0; step < 60; ++step)
+            {
+                int i = step < 30 ? step : 59 - step;
+                // At the end of the list Down must stay on the last choice.
+                TapShortcut(step <= 30 ? Key.Down : Key.Up);
+                await WaitForLayout(3);
+                var button = _choiceButtons[i - _choiceOffset];
+                var row = button.GetGlobalRect();
+                var area = _choiceScroll.GetGlobalRect();
+                AssertNative(button.HasFocus() && area.Grow(1).Encloses(row),
+                    $"Choice {i + 1} clipped at {type}px {Size}, row={row} view={area}");
+                Vector2 p = row.GetCenter();
+                using var motion = new InputEventMouseMotion { Position = p, GlobalPosition = p };
+                GetViewport().PushInput(motion, true);
+                using var down = new InputEventMouseButton { Position = p, GlobalPosition = p, Pressed = true,
+                    ButtonIndex = MouseButton.Left, ButtonMask = MouseButtonMask.Left };
+                GetViewport().PushInput(down, true);
+                AssertNative(_pressedChoices[i - _choiceOffset]?.Value == wait.Choices[i].Value,
+                    $"Window intercepted choice {i + 1}");
+                ++clicks;
+                using var away = new InputEventMouseMotion { ButtonMask = MouseButtonMask.Left };
+                GetViewport().PushInput(away, true);
+                using var up = new InputEventMouseButton { ButtonIndex = MouseButton.Left };
+                GetViewport().PushInput(up, true);
+                AssertNative(_pressedChoices[i - _choiceOffset] == null && NextBridge.Latest?.SameInput(wait) == true,
+                    "A cancelled click left a stale intent");
+            }
+            TapShortcut(Key.Key2);
+            TapShortcut(Key.Key7);
+            await WaitForLayout(3);
+            var cross = _choiceButtons[26 - _choiceOffset];
+            AssertNative(_choiceOffset > 0 && cross.HasFocus() &&
+                _choiceScroll.GetGlobalRect().Grow(1).Encloses(cross.GetGlobalRect()) &&
+                NextBridge.Latest?.SameInput(wait) == true, $"Numeric preview clipped {type}px at {Size}");
+            PhysicalClick(_previousChoices);
+            await WaitForLayout();
+            AssertNative(_choiceOffset == 0, "Failed to return to the first page");
+        }
+        SaveReadingLayout(18, 4, 12, 0);
+        GetWindow().Size = old;
+        _input.GrabFocus();
+        await WaitForLayout(6);
+        GD.Print($"ERATW_DENSE_HITS:PASS buttons={clicks} clipped=0 leaked=0");
+    }
+
     private async Task TestFloatingAsync(NativeFrame dense)
     {
         var clip = _mediaWindow!;
@@ -34,6 +90,8 @@ public partial class NextWorkbench
         }
         CheckWindows();
         await TestDisplayAsync(dense, true);
+        await CheckDenseButtonsAsync(dense);
+        CheckWindows();
         _preferences.Update(prefs with { PrivacyKey = 8, PrivacyCurtain = true });
         bool muted = AudioServer.IsBusMute(0);
         TapShortcut(Key.F10);

@@ -198,11 +198,11 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer
         var bounds = new Rect2(Vector2.Zero, GetParentAreaSize());
         _area = _safe?.Intersection(bounds) ?? bounds;
         var area = _area;
-        _fits = area.Size.X >= 244 && area.Size.Y >= 144;
+        _fits = area.Size.X >= LayoutRequest.MediaMinWidth && area.Size.Y >= LayoutRequest.MediaMinHeight;
         if (_fits)
         {
-            float width = Math.Min(380 * _layout.Scale, area.Size.X);
-            var rect = FloatingGeometry.Place(area, new Vector2(width, width * .5625f + 40), _layout);
+            var rect = FloatingGeometry.Place(area, FloatingGeometry.Media(_layout));
+            float width = rect.Size.X;
             Position = rect.Position;
             Size = rect.Size;
             _surface.Size = Size - new Vector2(10, 41);

@@ -125,6 +125,46 @@ public partial class NextWorkbench
             $"Title click {label} was not handed off at {at}/{Size}, {_boot.Phase}.");
     }
 
+    private async Task TestPrivacyRebindAsync(SceneMediaWindow window, NativeFrame scene)
+    {
+        var original = _preferences.Current;
+        var focus = GetViewport().GuiGetFocusOwner();
+        for (int i = 0; i < 20; ++i)
+        {
+            bool hidden = i >= 10, manual = i % 5 == 4;
+            _mute.SetManual(manual);
+            TapShortcut(Key.F2);
+            await WaitForLayout(2);
+            ((Button)_drawer.FindChild("PrivacyPrev", true, false)!).GrabFocus();
+            if (!hidden) TapShortcut(Key.F10);
+            AssertNative(_privacy != hidden && AudioServer.IsBusMute(0) == (manual || !hidden),
+                "Original privacy shortcut failed");
+            SendShortcut(Key.F10, true);
+            TapShortcut(Key.Enter);
+            AssertNative(_privacy == hidden && _preferences.Current.PrivacyKey == 9, "Could not rebind while holding key");
+            if (i % 2 == 0) SendShortcut(Key.F10, false);
+            TapShortcut(Key.F2);
+            await WaitForLayout(2);
+            AssertNative(window.Visible != hidden && _privacy == hidden && AudioServer.IsBusMute(0) == (manual || hidden),
+                "Privacy changed while rebinding");
+            SendShortcut(Key.F9, true);
+            if (i % 2 != 0) SendShortcut(Key.F10, false);
+            SendShortcut(Key.F9, true, echo: true);
+            SendShortcut(Key.F9, false);
+            await WaitForLayout(1);
+            AssertNative(_privacy != hidden && window.Visible == hidden && AudioServer.IsBusMute(0) == (manual || !hidden) &&
+                NextBridge.Latest?.SameInput(scene) == true, $"First privacy press after live rebind failed at {i}");
+            if (!hidden) TapShortcut(Key.F9);
+            AssertNative(_mute.Manual == manual && AudioServer.IsBusMute(0) == manual, "Lost independent manual mute");
+            _mute.SetManual(false);
+            _preferences.Update(original);
+            await WaitForLayout(1);
+            AssertNative(!_privacy && window.Visible && ReferenceEquals(GetViewport().GuiGetFocusOwner(), focus),
+                "Rebind did not restore media or focus");
+        }
+        GD.Print("ERATW_LIVE_REBIND:PASS firstPress=20 overlap=10 manual=4 sameWait=true");
+    }
+
     private async Task TestTimedClipAsync(SceneMediaWindow window)
     {
         const string animation = "PRINT_IMAGE_ANIMATION";
@@ -224,6 +264,7 @@ public partial class NextWorkbench
                     ReferenceEquals(GetWindow().GuiGetFocusOwner(), focus) && NextBridge.Latest?.SameInput(scene) == true,
                     $"Window shortcut crossed focus or wait at {i}.");
             }
+            await TestPrivacyRebindAsync(window, scene);
             var cleared = await Act(scene, "", "FRONTEND_CLEAR");
             await WaitForPresentationAsync(cleared);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

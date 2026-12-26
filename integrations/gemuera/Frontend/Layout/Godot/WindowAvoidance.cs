@@ -35,18 +35,8 @@ internal sealed class WindowAvoidance
 
     public SafeAreas Solve(WindowMediaLayout? art, WindowMediaLayout? media)
     {
-        LayoutRequest? a = null, m = null;
-        if (art is { } page)
-        {
-            var pos = FloatingGeometry.Anchor(page);
-            a = new(Mathf.CeilToInt(640 * page.Scale), Mathf.CeilToInt(420 * page.Scale), pos.X, pos.Y);
-        }
-        if (media is { } clip)
-        {
-            var pos = FloatingGeometry.Anchor(clip);
-            float w = 380 * clip.Scale;
-            m = new(Mathf.CeilToInt(w), Mathf.CeilToInt(w * .5625f + 40), pos.X, pos.Y);
-        }
+        LayoutRequest? a = art is { } page ? FloatingGeometry.Art(page) : null;
+        LayoutRequest? m = media is { } clip ? FloatingGeometry.Media(clip) : null;
         return _layout.Solve(_viewport, _blocked.AsSpan(0, _count), a, m);
     }
 

@@ -79,6 +79,43 @@ internal static class MediaStreamChecks
             Console.WriteLine($"  {extension}: {fps:F3} fps, frames={sink.Frames}, PCM={sink.Sent}, managed={bytes} B");
         }
 
+        // A stream header can advertise audio even if no audio packet is decodable.
+        string silent = Path.Combine(fixture.Root, "empty.webm");
+        fixture.Generate(silent, "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=12:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-af", "aselect=0",
+            "-c:v", "libvpx", "-threads", "2", "-c:a", "libopus");
+        using (var stream = new FfmpegMediaStream(silent))
+        {
+            var sink = new Playback();
+            Until(stream, () => stream.DecoderId.HasValue, () => stream.Pump(sink, .016));
+            Check(stream.Info is { HasAudio: true }, "Fixture must advertise audio");
+            using var blocked = Process.GetProcessById(stream.DecoderId!.Value);
+            Until(stream, () => sink.Index >= 0, () => stream.Pump(sink, .016));
+            int? decoder = stream.DecoderId;
+            Until(stream, () => sink.Index >= 26, () => stream.Pump(sink, .016));
+            Check(stream.RecoveredVideoOnly && stream.Info is { HasAudio: false } &&
+                blocked.WaitForExit(1000) && decoder != null && stream.DecoderId == decoder &&
+                sink.Sent == 0 && sink.Changed, "An empty audio track froze or restarted visible playback");
+        }
+        using (var stream = new FfmpegMediaStream(fixture.Clip("mp4")))
+        {
+            var sink = new Playback();
+            Until(stream, () => sink.Index >= 0 && sink.Audible, () => stream.Pump(sink, .016));
+            var watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 1250)
+            {
+                stream.Pump(sink, .016);
+                Thread.Sleep(5);
+            }
+            Check(sink.Index == 0 && !stream.RecoveredVideoOnly,
+                "A full audio device must not switch to silent playback");
+            Until(stream, () => sink.Index >= 5, () =>
+            {
+                sink.PlayedFrames = Math.Min(sink.Sent, sink.PlayedFrames + 720);
+                stream.Pump(sink, .015);
+            });
+        }
+
         var finite = fixture.Clip("webp", "finite");
         byte[] original = File.ReadAllBytes(finite);
         using (var stream = new FfmpegMediaStream(finite))

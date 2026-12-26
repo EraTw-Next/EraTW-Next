@@ -10,6 +10,7 @@ public partial class NextWorkbench
     private HotkeyLayer _shortcuts = null!;
     private PrivacyShield _shield = null!;
     private NativeFrame? _choiceBinding;
+    private bool _choiceRevealPending;
 
     private void InstallShortcuts()
     {
@@ -21,6 +22,7 @@ public partial class NextWorkbench
         _shortcuts.Privacy += TogglePrivacy;
         _shortcuts.Settings += ToggleSettings;
         _shortcuts.CancelPreview += CancelShortcut;
+        _shortcuts.FocusLost += InterruptGesture;
         _shortcuts.Preview += PreviewShortcut;
         _shortcuts.HoldStarted += () => _scroll?.PauseForGesture();
         AddChild(_shortcuts);
@@ -39,7 +41,7 @@ public partial class NextWorkbench
     {
         if (_privacy && concealOnly) return;
         _privacy = !_privacy;
-        CancelShortcut();
+        InterruptGesture();
         _mute.SetPrivacy(_privacy);
         SyncCurtain(_preferences.Current);
         _boot.SetPrivacy(_privacy);
@@ -97,6 +99,15 @@ public partial class NextWorkbench
         _hotkeys.BindChoices(frame.Choices.Select(c => c.Value).ToArray(), start);
     }
 
+    private void InterruptGesture()
+    {
+        CancelShortcut();
+        Array.Clear(_pressedChoices);
+        _inlineActivation = null;
+        _scroll?.CancelGesture();
+        _shortcuts.CancelHeldButton();
+    }
+
     private void CancelShortcut()
     {
         _choiceBinding = null;
@@ -128,11 +139,33 @@ public partial class NextWorkbench
             var button = _choiceButtons[index - _choiceOffset];
             if (button.IsVisibleInTree() && !button.Disabled)
             {
+                // FollowFocus already scrolls this frame. Recycled rows can
+                // still have the previous page's geometry until layout runs.
                 button.GrabFocus();
-                _choiceScroll.EnsureControlVisible(button);
+                if (!_choiceRevealPending)
+                {
+                    _choiceRevealPending = true;
+                    GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(RevealFocusedChoice),
+                        (uint)ConnectFlags.OneShot);
+                }
             }
         }
         else _actionHeading.GrabFocus();
         UpdateChoiceReadHint();
+    }
+
+    private void RevealFocusedChoice()
+    {
+        _choiceRevealPending = false;
+        int slot = _hotkeys.PreviewIndex - _choiceOffset;
+        if (!IsInsideTree() || !ReferenceEquals(_choiceBinding, _shown) ||
+            (uint)slot >= _choiceButtons.Length) return;
+        var button = _choiceButtons[slot];
+        if (!button.HasFocus() || !button.IsVisibleInTree() || button.Disabled) return;
+        // Use page-local bounds. A rapid sequence of keys may have changed
+        // the scrollbar before Godot moved the container on screen.
+        var top = Mathf.RoundToInt(button.Position.Y);
+        var bottom = Mathf.CeilToInt(button.Position.Y + button.Size.Y - _choiceScroll.Size.Y);
+        _choiceScroll.ScrollVertical = Math.Clamp(_choiceScroll.ScrollVertical, Math.Min(top, bottom), top);
     }
 }

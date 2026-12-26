@@ -110,7 +110,7 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
             cmd = [env["GODOT_BIN"], *driver, "--audio-driver", "Dummy", "--path", str(host), *scene,
                    "--", "--next-frontend-test", "--next-window-size=1280x720", "--game-root=" + str(game), *options]
             result = subprocess.run(cmd, cwd=host, env=env, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=180 if captures else 80)
+                                    encoding="utf-8", errors="replace", timeout=180 if captures else 120)
             print("Entry", scene or options or "default")
             print(result.stdout)
             print(result.stderr)

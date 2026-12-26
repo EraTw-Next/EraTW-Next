@@ -317,6 +317,7 @@ public partial class NextWorkbench
             button.GuiInput += input => ScrollFocusedChoice(button, input);
             button.ButtonDown += () => _pressedChoices[slot] = _visibleChoices[slot];
             button.Pressed += () => ActivateChoice(slot);
+            button.ButtonUp += () => _pressedChoices[slot] = null;
         }
         _pager = new HBoxContainer();
         column.AddChild(_pager);

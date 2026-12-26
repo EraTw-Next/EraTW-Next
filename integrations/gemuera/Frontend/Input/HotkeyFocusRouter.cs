@@ -20,7 +20,7 @@ internal interface IHotkeyFocusRouter
     string Digits { get; }
     void BindChoices(IReadOnlyList<string> values, int pageStart = 0);
     HotkeyAction Route(Hotkey key, HotkeyFocus focus, long nowMs, bool pressed = true,
-        bool echo = false, bool alt = false, bool modified = false, int focusedIndex = -1);
+        bool echo = false, bool alt = false, bool modified = false, int focusedIndex = -1, int binding = 0);
     bool IsAccelerating(long nowMs);
     void Reset(bool lostFocus = false);
 }
@@ -29,7 +29,7 @@ internal interface IHotkeyFocusRouter
 // cancellation notice for copy, zoom, etc. The original event stays with the UI.
 internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
 {
-    private readonly Dictionary<Hotkey, (HotkeyFocus Focus, HotkeyAction Repeat)> _held = [];
+    private readonly Dictionary<(Hotkey Key, int Binding), (HotkeyFocus Focus, HotkeyAction Repeat)> _held = [];
     private IReadOnlyList<string> _values = Array.Empty<string>();
     private int _pageStart;
     private long? _heldSince;
@@ -56,15 +56,18 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
     public bool IsAccelerating(long nowMs) => _heldSince is long start && nowMs - start >= 180;
 
     public HotkeyAction Route(Hotkey key, HotkeyFocus focus, long nowMs, bool pressed = true,
-        bool echo = false, bool alt = false, bool modified = false, int focusedIndex = -1)
+        bool echo = false, bool alt = false, bool modified = false, int focusedIndex = -1, int binding = 0)
     {
         if (focus != HotkeyFocus.Choices) ResetPreview();
         if (focus != HotkeyFocus.Reading || key == Hotkey.Chord || modified || alt) _heldSince = null;
-        if (_held.TryGetValue(key, out var down))
+        // Two different physical bindings may overlap while the player
+        // changes a shortcut. Their release events must stay independent.
+        var identity = (key, binding);
+        if (_held.TryGetValue(identity, out var down))
         {
             if (!pressed)
             {
-                _held.Remove(key);
+                _held.Remove(identity);
                 if (key is Hotkey.Ctrl or Hotkey.RightMouse) _heldSince = null;
             }
             return down.Focus == focus ? down.Repeat : HotkeyAction.Consume;
@@ -75,7 +78,7 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
         // Preserve auto-repeat in the editor but never transfer an existing
         // press into a different surface. Chord is a notice without a key-up.
         if (!echo && key != Hotkey.Chord)
-            _held[key] = (focus, action == HotkeyAction.Pass ? HotkeyAction.Pass : HotkeyAction.Consume);
+            _held[identity] = (focus, action == HotkeyAction.Pass ? HotkeyAction.Pass : HotkeyAction.Consume);
         return action;
     }
 
@@ -100,7 +103,7 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
         {
             if (focus != HotkeyFocus.Reading) return HotkeyAction.Pass;
             if (!echo)
-                _heldSince = _held.ContainsKey(Hotkey.Ctrl) || _held.ContainsKey(Hotkey.RightMouse) ? null : nowMs;
+                _heldSince = _held.ContainsKey((Hotkey.Ctrl, 0)) || _held.ContainsKey((Hotkey.RightMouse, 0)) ? null : nowMs;
             return key == Hotkey.Ctrl ? HotkeyAction.Pass : HotkeyAction.Consume;
         }
         if (focus != HotkeyFocus.Choices) return HotkeyAction.Pass;

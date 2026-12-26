@@ -43,6 +43,37 @@ public partial class FrontendProbe
         }
     }
 
+    private async Task ProbeNarrowStack(Control root, SceneMediaWindow panel)
+    {
+        var placement = new WindowAvoidance(new LayoutSafeAreaCoordinator());
+        var art = new FloatingArtWindow();
+        root.AddChild(art);
+        var page = new WindowMediaLayout(.5f, 0, 1, 1, DockEdge.Top);
+        var movie = new WindowMediaLayout(.5f, 1, 2, 1, DockEdge.Bottom);
+        art.SetLayout(page);
+        panel.SetLayout(movie);
+        art.SetPresented(true);
+        foreach (int width in new[] { 244, 300, 360, 400 })
+        for (int lines = 12; lines <= 17; lines++)
+        {
+            art.Content.Text = string.Join("\n", Enumerable.Repeat("Art", lines));
+            root.Size = new(width, 700);
+            placement.Begin(root);
+            var areas = placement.Solve(page, movie);
+            art.SetSafeArea(WindowAvoidance.Bounds(areas.Art));
+            panel.SetSafeArea(WindowAvoidance.Bounds(areas.Media));
+            for (int i = 0; i < 4; i++) await Frame();
+            var scroll = art.Content.GetParent<ScrollContainer>();
+            Require(art.Visible && panel.Visible && art.Size.Y == 420 && art.Position.Y == 0 &&
+                panel.GetRect().End.Y == 700 && panel.Size.Y == MathF.Floor(width * .5625f + 40) &&
+                !art.GetRect().Intersects(panel.GetRect()) && !scroll.GetVScrollBar().Visible,
+                $"Narrow stack {width}/{lines}: art={art.GetRect()} clip={panel.GetRect()} " +
+                $"content={art.Content.Size} area={scroll.Size} scroll={scroll.GetVScrollBar().Visible}");
+        }
+        GD.Print("ERATW_STACK:PASS widths=4 lines=12..17 pairs=24 overlap=0 scrollbars=0");
+        art.QueueFree();
+    }
+
     private async Task ProbePresentationBoundary(string root)
     {
         CheckPresentationReferences();
@@ -50,7 +81,9 @@ public partial class FrontendProbe
         var viewport = new SubViewport { Size = new Vector2I(1024, 720) };
         AddChild(viewport);
         var panel = new SceneMediaWindow();
-        viewport.AddChild(panel);
+        var host = new Control { Size = viewport.Size };
+        viewport.AddChild(host);
+        host.AddChild(panel);
         string prefs = Path.Combine(folder.FullName, "preferences.json");
         string asset = Path.Combine(folder.FullName, "visible.gif");
         File.Copy(Path.Combine(root, "sample.gif"), asset);
@@ -77,6 +110,7 @@ public partial class FrontendProbe
                 await Frame();
                 Require(panel.Epoch == 0 && surface.DecoderId == decoder.Id, "Visibility or alias restarted decoder");
             }
+            await ProbeNarrowStack(host, panel);
             session.Observe(current with { Load = 1, Revision = 42 }, null);
             session.Observe(current, ["visible_0"]);
             await Frame();

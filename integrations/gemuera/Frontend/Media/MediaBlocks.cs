@@ -11,8 +11,8 @@ internal sealed class MediaBlocks(int capacity, int bytes)
     private readonly object _gate = new();
     private readonly byte[][] _blocks = Allocate(capacity, bytes);
     private int _head, _count;
-    private bool _closed;
-    private long _produced, _wanted;
+    private bool _closed, _uploading;
+    private long _produced, _wanted = -1;
     private readonly long[] _timestamps = new long[capacity];
 
     private static byte[][] Allocate(int capacity, int bytes)
@@ -35,14 +35,12 @@ internal sealed class MediaBlocks(int capacity, int bytes)
         lock (_gate)
         {
             if (_closed) return false;
-            // A late decoder may drain obsolete frames at pipe speed instead of
-            // taking a display tick per skipped frame.
+            // Catch up at pipe speed, retaining the newest due frame even
+            // if a burst ends here. The UI may still own the previous bytes.
             long index = _produced++;
-            if (index >= _wanted)
-            {
-                _timestamps[(_head + _count) % _blocks.Length] = index;
-                _count++;
-            }
+            if (index <= _wanted && _count > 0 && !_uploading) Release();
+            _timestamps[(_head + _count) % _blocks.Length] = index;
+            _count++;
             return true;
         }
     }
@@ -60,7 +58,9 @@ internal sealed class MediaBlocks(int capacity, int bytes)
             while (_count > 1 && _timestamps[(_head + 1) % _blocks.Length] <= wanted)
                 Release();
             index = _timestamps[_head];
-            return _closed || _count == 0 || index > wanted ? null : _blocks[_head];
+            if (_closed || _count == 0 || index > wanted) return null;
+            _uploading = true;
+            return _blocks[_head];
         }
     }
 
@@ -68,6 +68,7 @@ internal sealed class MediaBlocks(int capacity, int bytes)
     {
         lock (_gate)
         {
+            _uploading = false;
             _head = (_head + 1) % _blocks.Length;
             _count--;
             Monitor.Pulse(_gate);

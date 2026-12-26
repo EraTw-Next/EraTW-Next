@@ -16,6 +16,40 @@ internal interface IMediaSink
 /// <summary>Single-use playback. The owner pumps and disposes on the UI thread.</summary>
 internal sealed class FfmpegMediaStream : IDisposable
 {
+    private readonly string _path;
+    private readonly string? _tools;
+    private DecoderRun _run;
+
+    public FfmpegMediaStream(string path, string? toolsDirectory = null)
+    {
+        _path = path;
+        _tools = toolsDirectory;
+        _run = new DecoderRun(path, toolsDirectory, false);
+    }
+
+    public MediaInfo? Info => _run.Info;
+    public string? Failure => _run.Failure;
+    public int? DecoderId => _run.DecoderId;
+    public bool RecoveredVideoOnly { get; private set; }
+
+    public void Pump(IMediaSink sink, double delta)
+    {
+        _run.Pump(sink, delta);
+        if (!_run.MissingAudio || RecoveredVideoOnly) return;
+        // A decoder with a missing audio stream can block both pipes. Its
+        // readers and watchdog belong to that attempt alone. Dispose before
+        // retrying once, before any texture or PCM reached the surface.
+        RecoveredVideoOnly = true;
+        _run.Dispose();
+        _run = new DecoderRun(_path, _tools, true);
+    }
+
+    public void Dispose() => _run.Dispose();
+}
+
+internal sealed class DecoderRun : IDisposable
+{
+    private readonly bool _videoOnly;
     private readonly object _gate = new();
     private readonly string _path;
     private readonly string? _tools;
@@ -28,16 +62,19 @@ internal sealed class FfmpegMediaStream : IDisposable
     private MediaBlocks? _video, _audio;
     private long _lastRead = Stopwatch.GetTimestamp();
     private double _time;
-    private bool _started;
+    private bool _started, _audioStarted;
+    private long _waitingForPcm, _lastAudio;
+    public bool MissingAudio { get; private set; }
 
     public MediaInfo? Info => _info;
     public string? Failure => _failure;
     public int? DecoderId { get { lock (_gate) return _decoding ? _child?.Id : null; } }
 
-    public FfmpegMediaStream(string path, string? toolsDirectory = null)
+    public DecoderRun(string path, string? toolsDirectory, bool videoOnly)
     {
         _path = path;
         _tools = toolsDirectory;
+        _videoOnly = videoOnly;
         _watch = new Timer(CheckProgress, null, 1000, 1000);
         new Thread(Open) { IsBackground = true, Name = "Media / RGBA" }.Start();
     }
@@ -64,6 +101,7 @@ internal sealed class FfmpegMediaStream : IDisposable
             var probe = Start(probeTool, FfmpegTools.ProbeArguments(_path));
             if (probe is null) return;
             var info = FfmpegTools.Probe(probe);
+            if (_videoOnly) info = info with { HasAudio = false };
             lock (_gate)
             {
                 if (_closed) return;
@@ -103,19 +141,42 @@ internal sealed class FfmpegMediaStream : IDisposable
             if (_closed) return;
             if (_decoding && _child!.WaitForExit(0))
                 Stop($"FFmpeg 已停止（{_child.ExitCode}）。");
-            else if (_video?.Peek() is null && Stopwatch.GetElapsedTime(Volatile.Read(ref _lastRead)).TotalSeconds > 8)
-                Stop("媒体探测或解码超时。");
+            else if (_video?.Peek() is null)
+            {
+                double idle = Stopwatch.GetElapsedTime(Volatile.Read(ref _lastRead)).TotalSeconds;
+                // Only tolerate a known gap after a real frame while PCM
+                // keeps flowing. No extra grace for startup or a frozen pipe.
+                long audio = Volatile.Read(ref _lastAudio);
+                double gap = audio != 0 && Stopwatch.GetElapsedTime(audio).TotalSeconds < 8
+                    ? _info?.AudioTailSeconds ?? 0 : 0;
+                if (idle > 8 + gap) Stop("媒体探测或解码超时。");
+            }
         }
     }
 
-    /// <summary>Use consumed samples, never wall time, when the file has sound.</summary>
+    /// <summary>Use consumed samples once a real audio clock is available.</summary>
     public void Pump(IMediaSink sink, double delta)
     {
         if (_closed || _info is not { } info || _video is not { } video) return;
         if (_audio is { } audio)
         {
             for (int i = 0; i < 16 && audio.Peek() is { } pcm && sink.PushPcm(pcm); i++)
+            {
+                _audioStarted = true;
+                if (_started && info.HasAudioTail)
+                    Volatile.Write(ref _lastAudio, Stopwatch.GetTimestamp());
                 audio.Release();
+            }
+            if (!_audioStarted)
+            {
+                // PCM blocked by the device is valid. Only retry if video is
+                // ready and no audio block (including silence) ever arrived.
+                if (audio.Peek() != null || video.Peek() == null) _waitingForPcm = 0;
+                else if (_waitingForPcm == 0) _waitingForPcm = Stopwatch.GetTimestamp();
+                else if (Stopwatch.GetElapsedTime(_waitingForPcm).TotalMilliseconds >= 500)
+                    MissingAudio = true;
+                return;
+            }
             _time = Math.Max(_time, (double)sink.PlayedFrames / MediaInfo.SampleRate);
         }
         else if (_started) _time += Math.Max(delta, 0);

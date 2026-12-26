@@ -12,14 +12,32 @@ internal readonly record struct LayoutRect(int X, int Y, int Width, int Height)
 
     public LayoutRect Place(LayoutRequest request)
     {
-        int w = Math.Min(request.Width, Width), h = Math.Min(request.Height, Height);
+        int w = Math.Min(request.Width, Width), h = Math.Min(request.HeightAt(Width), Height);
         return new(X + (int)MathF.Round((Width - w) * Math.Clamp(request.X, 0, 1)),
             Y + (int)MathF.Round((Height - h) * Math.Clamp(request.Y, 0, 1)), w, h);
     }
 }
 
 // X and Y are fractions of available travel after applying any dock preference.
-internal readonly record struct LayoutRequest(int Width, int Height, float X, float Y);
+internal readonly record struct LayoutRequest(int Width, int Height, float X, float Y)
+{
+    public const int ArtMinWidth = 200, ArtMinHeight = 110, MediaMinWidth = 244, MediaMinHeight = 144;
+    private bool FitVideo { get; init; }
+
+    public static LayoutRequest Art(float scale, float x, float y) =>
+        new((int)(640 * scale), (int)(420 * scale), x, y);
+
+    public static LayoutRequest Media(float scale, float x, float y)
+    {
+        int width = (int)(380 * scale);
+        return new(width, ClipHeight(width), x, y) { FitVideo = true };
+    }
+
+    private static int ClipHeight(int width) => 40 + width * 9 / 16;
+
+    public int HeightAt(int availableWidth) =>
+        FitVideo ? ClipHeight(Math.Min(Width, availableWidth)) : Height;
+}
 internal readonly record struct SafeAreas(LayoutRect Art, LayoutRect Media);
 
 internal interface ILayoutSafeAreaCoordinator
@@ -31,7 +49,8 @@ internal interface ILayoutSafeAreaCoordinator
 
 internal sealed class LayoutSafeAreaCoordinator : ILayoutSafeAreaCoordinator
 {
-    private const int ArtWidth = 200, ArtHeight = 110, MediaWidth = 244, MediaHeight = 144;
+    private const int ArtWidth = LayoutRequest.ArtMinWidth, ArtHeight = LayoutRequest.ArtMinHeight;
+    private const int MediaWidth = LayoutRequest.MediaMinWidth, MediaHeight = LayoutRequest.MediaMinHeight;
     // One coordinator per UI thread. Reuse both buffers across frames.
     private List<LayoutRect> _free = new(), _next = new();
 
@@ -105,7 +124,8 @@ internal sealed class LayoutSafeAreaCoordinator : ILayoutSafeAreaCoordinator
             }
             if (second.Bottom - first.Y >= ArtHeight + MediaHeight)
             {
-                int y = Cut(first.Y, second.Bottom, f.Height, s.Height, artFirst ? ArtHeight : MediaHeight,
+                int y = Cut(first.Y, second.Bottom, f.HeightAt(first.Width), s.HeightAt(second.Width),
+                    artFirst ? ArtHeight : MediaHeight,
                     artFirst ? MediaHeight : ArtHeight);
                 var top = first with { Height = Math.Min(first.Bottom, y) - first.Y };
                 int bottomY = Math.Max(second.Y, y);
@@ -136,9 +156,12 @@ internal sealed class LayoutSafeAreaCoordinator : ILayoutSafeAreaCoordinator
         start + Math.Clamp((int)((long)(end - start) * first / ((long)first + second)),
             minFirst, end - start - minSecond);
 
-    private static double Fit(LayoutRect rect, LayoutRequest request) =>
-        (double)Math.Min(rect.Width, request.Width) / request.Width *
-            Math.Min(rect.Height, request.Height) / request.Height;
+    private static double Fit(LayoutRect rect, LayoutRequest request)
+    {
+        int height = request.HeightAt(rect.Width);
+        return (double)Math.Min(rect.Width, request.Width) / request.Width *
+            Math.Min(rect.Height, height) / height;
+    }
 
     // Compare corresponding anchors, even when the requested size exceeds the space.
     private static float Distance(LayoutRect area, LayoutRect viewport, LayoutRequest request) =>

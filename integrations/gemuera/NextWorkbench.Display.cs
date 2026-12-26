@@ -28,7 +28,7 @@ public partial class NextWorkbench
     private void OnDrawerChanged(bool open)
     {
         _boot.SetDrawerOpen(open);
-        CancelShortcut();
+        InterruptGesture();
         if (open) _scroll?.PauseForGesture();
         else _scroll?.RefreshVolumeLabel();
         if (_nativeMain == null) return;
