@@ -113,9 +113,10 @@ def execute(executable: str, project: Path, game: Path, expected: str,
         ], cwd=project, env=environment, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=150)
     print(result.stdout)
     print(result.stderr)
-    smoke = validate_run(result)
-    if smoke.get('expectedWelcome') != expected or smoke.get('projectionSampleCount', 0) <= 0:
-        raise RuntimeError('The edited welcome or measured presentation evidence is missing.')
+    return validate_preview(result, expected, appearance_mode)
+
+
+def required_scroll_markers(appearance_mode: str) -> list[str]:
     markers = [
         f'ERATW_APPEARANCE_DEFAULT:PASS mode={appearance_mode} sameVM=true',
         'ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true',
@@ -139,8 +140,16 @@ def execute(executable: str, project: Path, game: Path, expected: str,
         markers.append(f'ERATW_SCROLL_CAPTION:PASS px={size} tab=true fullText=true scroll=true sameVM=true')
     for portrait in ('false', 'true'):
         markers.append(f'ERATW_BACKDROP_COMPOSITION:PASS portrait={portrait} sameVM=true')
+    return markers
+
+
+def validate_preview(result: subprocess.CompletedProcess[str], expected: str, appearance_mode: str) -> dict:
+    """Check one native preview, including the mode and exact modern UI evidence."""
+    smoke = validate_run(result)
+    if smoke.get('expectedWelcome') != expected or smoke.get('projectionSampleCount', 0) <= 0:
+        raise RuntimeError('The edited welcome or measured presentation evidence is missing.')
     lines = result.stdout.splitlines()
-    for marker in markers:
+    for marker in required_scroll_markers(appearance_mode):
         if lines.count(marker) != 1:
             raise RuntimeError('Expected one exact scroll acceptance marker: ' + marker)
     journal = json.loads(next(line.removeprefix('ERATW_NATIVE_JOURNAL:PASS ') for line in lines

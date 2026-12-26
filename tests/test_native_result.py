@@ -3,11 +3,11 @@ import json
 import subprocess
 import unittest
 
-from tools.ci.native import validate_run
+from tools.ci.native import required_scroll_markers, validate_preview, validate_run
 
 
 class NativeResultTests(unittest.TestCase):
-    def result(self, *, stdout=None, stderr="", code=0):
+    def result(self, *, stdout=None, stderr="", code=0, preview=False):
         records = {
             "JOURNAL": {"burst": 1024},
             "SMOKE": {"expectedWelcome": "NEXT_READY"},
@@ -15,6 +15,9 @@ class NativeResultTests(unittest.TestCase):
                 "nativeStopped": True, "processingStopped": True, "readerReleased": True
             },
         }
+        if preview:
+            records["JOURNAL"].update(intermediate=2, nativeRestarts=2)
+            records["SMOKE"]["projectionSampleCount"] = 1
         if stdout is None:
             stdout = "\n".join(f"ERATW_NATIVE_{stage}:PASS {json.dumps(data)}"
                                for stage, data in records.items())
@@ -24,6 +27,8 @@ class NativeResultTests(unittest.TestCase):
                 "\nERATW_HISTORY_VIEWS:PASS narrative=true fullTrace=true samePage=true sameVM=true"
                 "\nERATW_INPUT_CONTEXT:PASS continue=true text=true number=true sameVM=true"
             )
+            if preview:
+                stdout += "\n" + "\n".join(required_scroll_markers("write"))
         return subprocess.CompletedProcess(["godot"], code, stdout, stderr)
 
     def test_clean_run(self):
@@ -50,13 +55,36 @@ class NativeResultTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaises(RuntimeError):
                 validate_run(self.result(stderr=error))
 
+    def test_scroll_marker_coverage(self):
+        # Keep the required stages independent of the generated success fixture.
+        names = [line.partition(":")[0].removeprefix("ERATW_") for line in required_scroll_markers("write")]
+        self.assertCountEqual(names, """
+            APPEARANCE_DEFAULT APPEARANCE_KEYS READING_TOOLBAR SCROLL_THEME ACTION_CONTINUATION
+            WIDE_MEASURE SCROLL_REFRESH TIMED_CUE COMPACT_HISTORY CONTROLLER_RETURN HISTORY_LATEST
+            INPUT_DRAFT INLINE_AUTO WORKBENCH_NAV LOCAL_BACKDROP SCROLL_FALLBACK SHARED_BACKDROP
+            SCROLL_CAPTION SCROLL_CAPTION BACKDROP_COMPOSITION BACKDROP_COMPOSITION
+        """.split())
+
     def test_each_stage_required_and_unique(self):
-        lines = self.result().stdout.splitlines()
-        for index in range(len(lines)):
-            for output in ("\n".join(lines[:index] + lines[index + 1:]),
-                           "\n".join(lines + [lines[index]])):
-                with self.subTest(index=index, output=output), self.assertRaises(RuntimeError):
-                    validate_run(self.result(stdout=output))
+        result = self.result(preview=True)
+        validate_preview(result, "NEXT_READY", "write")
+        lines = result.stdout.splitlines()
+        for index, marker in enumerate(lines):
+            for mutation, changed in (("missing", lines[:index] + lines[index + 1:]),
+                                      ("duplicate", lines + [marker])):
+                with self.subTest(marker=marker, mutation=mutation), self.assertRaises(RuntimeError):
+                    validate_preview(self.result(stdout="\n".join(changed)), "NEXT_READY", "write")
+
+    def test_preview_rejects_changed_evidence(self):
+        output = self.result(preview=True).stdout
+        for witness, alternative in (("mode=write", "mode=read"), ("stableFocus=true", "stableFocus=false"),
+                                     ("modernOnly=true", "modernOnly=false"), ("selected=131", "selected=130"),
+                                     ('"nativeRestarts": 2', '"nativeRestarts": 1'),
+                                     ('"intermediate": 2', '"intermediate": 1'),
+                                     ('"projectionSampleCount": 1', '"projectionSampleCount": 0')):
+            changed = output.replace(witness, alternative)
+            with self.subTest(witness=witness), self.assertRaises(RuntimeError):
+                validate_preview(self.result(stdout=changed), "NEXT_READY", "write")
 
     def test_malformed_payload(self):
         for payload in ("not-json", "[]", "null"):
