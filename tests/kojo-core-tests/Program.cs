@@ -537,6 +537,29 @@ internal static class Program
         {
             if (args is ["--probe"]) { Probe.Run(); return 0; }
             if (args is ["--wait-probe"]) { Probe.RunWait(); return 0; }
+            if (args is ["--form-packs", var formAbi, ..] && args.Length > 2)
+            {
+                foreach (string file in args.Skip(2))
+                {
+                    using var reader = PackageReader.Import(file, formAbi, CompatDispatch.Authorize);
+                    using var session = reader.OpenSession();
+                    var program = session.Enter(session.Title, out var entry);
+                    var host = new TestHost();
+                    host.Service = (id, values, _) => session.Name(session.Grants[(int)id - 1]) switch
+                    {
+                        "TOSTR" when values is [{ Kind: 1 }] =>
+                            new(0, Value.String(values[0].Scalar.ToString()), "OK"),
+                        "TOUPPER" when values is [{ Kind: 2 }] =>
+                            new(0, Value.String(values[0].Text!.ToUpper()), "OK"),
+                        _ => throw new InvalidOperationException("unexpected FORM service")
+                    };
+                    var step = new Execution(program, host, host).Advance(1, entry);
+                    Assert(step.State == 2, step.Code);
+                    Console.WriteLine("FORM " + string.Concat(host.Output.Select(v => v.Value.Kind == 1
+                        ? v.Value.Scalar.ToString() : v.Value.Text)));
+                }
+                return 0;
+            }
             if (args is ["--integer-packs", var abi, ..] && args.Length > 2)
             {
                 foreach (string file in args.Skip(2))

@@ -16,6 +16,7 @@ import re
 
 from . import kojo_calls as kc, kojo_common, kojo_indices, kojo_output, kojo_routes, kojo_slots, kojo_state
 from . import kojo_support, kojo_touch, kojo_wardrobe
+from .w3_f0d1 import CounterArm, counter_arm
 from . import kojo_dialect
 from . import kojo_expressions
 from . import kojo_finish_c, kojo_public_events, kojo_public_status, kojo_counter
@@ -1695,6 +1696,7 @@ class FullInventory:
     table_pages: dict = field(default_factory=dict)
     scene_order: tuple = ()
     frozen_targets: dict = field(default_factory=dict)
+    counter_arm: CounterArm | None = None
 
     def get_owner(self, block):
         src, unit, _ = self.units[block-1]
@@ -1733,6 +1735,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
         if digests.get(r['source_path']) != r['source_sha256']:
             raise ValueError(f"W1 source drift: {r['function_id']} {r['source_path']}")
     books, meta = read_tree(root)
+    selected_counter = counter_arm(books, digests, build.inactive_paths | set(build.inert)) if build else None
     owners, event_keys, blocked = {}, {}, []
     scopes, public_actor_nos = {}, {}
     shared_rows = [dict(f, status='added', book_type=book.category)
@@ -2050,6 +2053,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                 db.close()
     return FullInventory(
         manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys, frozen_targets=frozen_targets,
+        counter_arm=selected_counter,
         gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
         ordered_winners=winners, verified_sites=frozenset(verified_sites),
         scene_order=tuple(build.engine_order or ()) if build is not None else (),

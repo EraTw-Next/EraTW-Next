@@ -3959,7 +3959,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         raise ValueError('CAPABILITY_DENIED: missing frozen arm')
             form_sites = {o.at for o in original.ops if o.routes is not None}
             form_sites.update(o.at for o in t.unit.ops if o.kind == 'select' and o.routes is not None)
-            for op in t.unit.ops:
+            for op_index, op in enumerate(t.unit.ops):
                 if op.kind in INPUT_MACROS.values() and (
                         t.block not in system_requests or (owner_src.path, owner_src.digest) != MACRO_SOURCE
                         or original.name != 'macro_preset_set' or original.header.line != 782 or original.method
@@ -4155,6 +4155,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             phase_sites[t.block][op.at] = wire
                     caller_scope = scope_by_block[t.block]
                     candidates = scoped.get((caller_scope, name), ())
+                    counter = None
+                    if (op.at.line == 1244 and owner_src.path == SENDER and op.at in form_sites
+                            and call is op.value and getattr(inventory, 'counter_arm', None)
+                            and not candidates and t.block in system_requests and t.block not in origins
+                            and names[original.name] == names[name] == 1):
+                        from .w3_f0d1 import K49, counter_target
+                        if unique_paths[K49.casefold()] == 1 and manifest.get(K49) == inventory.counter_arm.digest:
+                            counter = counter_target(owner_src, original, t.unit.ops, op_index,
+                                                     inventory, targets, declarations[name])
+                            if counter is not None:
+                                candidates = (counter,)
                     if not candidates and scope_by_loc is not None:
                         candidates = scoped.get((('public', PUBLIC), name), ())
                         if not candidates and isinstance(shared_edges, dict):
@@ -4178,7 +4189,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         raise ValueError(f'SPEC_CONFLICT: ambiguous or foreign static target {name}')
                     child = candidates[0]
                     declaration = physical[child-1][1]
-                    if (op.at in form_sites and type(call) is Call and (declaration.author or not (
+                    if (child != counter and op.at in form_sites and type(call) is Call and (declaration.author or not (
                             scope_by_block[child] == caller_scope and books[child] == books[t.block]
                             or books[child] is None and scope_by_block[child] in (None, ('public', PUBLIC))))):
                         raise ValueError(f'SPEC_CONFLICT: foreign procedure form {name}')
