@@ -321,9 +321,14 @@ public partial class NextWorkbench
             if (!IsVisibleInTree() || OutsideDialog) return false;
             if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true, DoubleClick: true } &&
                 HomeMenu(_frame) && _atlas.IsVisibleInTree()) return true;
-            if (!_owner.ScrollReady()) return false;
+            // A timed question can remain visible across transport requests.
+            // Only its search shortcut may browse before the next UI bind.
+            bool browse = _question is { TimeoutMs: > 0 } &&
+                input is InputEventKey { CtrlPressed: true, Keycode: Key.F, ShiftPressed: false };
+            if (!browse && !_owner.ScrollReady()) return false;
             var focus = GetViewport().GuiGetFocusOwner();
             if (RouteModernHud(input, focus)) return true;
+            if (browse) return false;
             if (focus is not null && _settings.IsVisibleInTree() && _settings.IsAncestorOf(focus) && input is InputEventKey shortcut)
             {
                 if (focus is LineEdit editor &&

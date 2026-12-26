@@ -58,9 +58,21 @@ public partial class NextWorkbench
         !AtlasMenu(frame) && !HomeMenu(frame) && ScrollView.IsNativeConfirmation(frame) &&
         frame.Choices.Any(c => TextChoiceAllowed(frame, c));
 
+    // Browsing an unchanged timed question never queues an input. The action
+    // still has to resolve its index and a live WaitKey on release.
+    private bool CanBrowseQuestion(NativeFrame frame)
+    {
+        if (frame.TimeoutMs <= 0) return ScrollReady() && CurrentCommandWait() == KeyOf(frame);
+        return !PresentationOwnsInput && _scroll is { Visible: true } && ReferenceEquals(_boundScroll, frame) &&
+            NextBridge.Latest is { ScrollTargets: true, Primitive: null, ButtonSurface: null } live &&
+            live.TimeoutMs == frame.TimeoutMs && KeyOf(frame).SameDecision(KeyOf(live)) &&
+            frame.Choices.SequenceEqual(live.Choices) && CurrentCommandWait() == KeyOf(live) &&
+            ScrollSafe(live) && NextBridge.CanSubmitPlayer(live);
+    }
+
     private void FindAction()
     {
-        if (!ScrollReady() || _shown is not { } frame || !Searchable(frame) || CurrentCommandWait() != KeyOf(frame) ||
+        if (_shown is not { } frame || !Searchable(frame) || !CanBrowseQuestion(frame) ||
             !OpenPanel(UiLayer.Search, DismissSearch)) return;
         _searchWait = frame;
         var context = ScrollView.ReadChoiceSwitchContext(frame);

@@ -230,16 +230,46 @@ public partial class NextWorkbench
         // The transcript marker can be published before TINPUT owns a wait.
         // Start from a bound player choice, not a transitional display frame.
         var original = await WaitFor(f => f.SessionId == frame.SessionId && f.FunctionName == "NEXT_REFRESH_MENU" &&
-            f.Choices is [{ Value: "81" }] && _shown?.SameInput(f) == true && ScrollReady());
+            f.Choices is [{ Value: "81" }] && _shown?.SameInput(f) == true && ScrollReady() &&
+            TimedInputWindow.Fresh(f.TimeoutMs, NextBridge.RemainingMs(f)));
         var choice = ScrollAnswerButtons(original).Single();
         AssertNative(choice.AccessibilityName.EndsWith("再看看对岸的灯。", StringComparison.Ordinal) && !choice.Disabled,
             "Original refresh choice is unavailable.");
         // This command sheet owns a semantic intent while the script repeats TINPUT.
         choice.GrabFocus();
+        var before = NextBridge.RemainingMs(original);
         TapShortcut(Key.F, ctrl: true);
+        var opened = _overlays.Top;
+        var after = NextBridge.RemainingMs(original);
         await WaitForLayout();
         var route = _tools.FindChild("FindAction0", true, false) as Button;
-        AssertNative(route is { Disabled: false } && route.IsVisibleInTree(), "No live action for redisplay.");
+        AssertNative(route is { Disabled: false } && route.IsVisibleInTree(),
+            $"No live action for redisplay. original={original.Revision} ms={before}/{after}/{NextBridge.RemainingMs(original)} " +
+            $"overlay={opened}/{_overlays.Top} search={_searchWait?.Revision} shown={_shown?.Revision} " +
+            $"live={NextBridge.Latest?.Revision} same={original.DecisionId == NextBridge.Latest?.DecisionId} focus={FocusOwner?.GetPath()}");
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        var bound = await WaitFor(f => f.DecisionId == original.DecisionId &&
+            _shown?.SameInput(f) == true && ScrollReady());
+        ScrollAnswerButtons(bound).Single().GrabFocus();
+        // Stop only the presentation cursor. The real VM must advance once
+        // before the shortcut, so a fast render cannot hide the race.
+        SetProcess(false);
+        try
+        {
+            var ahead = await WaitFor(f => f.RequestId > bound.RequestId && f.DecisionId == bound.DecisionId &&
+                TimedInputWindow.Fresh(f.TimeoutMs, NextBridge.RemainingMs(f)));
+            AssertNative(_shown?.SameInput(bound) == true && !ScrollReady() &&
+                !NextBridge.Submit(bound.SessionId, bound.RequestId, bound.Revision, "81"),
+                "A previous raw wait remained actionable across the presentation gap.");
+            TapShortcut(Key.F, ctrl: true);
+            AssertNative(_overlays.Top == UiLayer.Search && _searchWait?.SameInput(bound) == true,
+                $"Lost search while the cursor was behind: shown={_shown?.Revision} live={ahead.Revision}.");
+        }
+        finally { SetProcess(true); }
+        await WaitForLayout();
+        route = _tools.FindChild("FindAction0", true, false) as Button;
+        AssertNative(route is { Disabled: false } && route.IsVisibleInTree(), "Search was lost after cursor catch-up.");
         route!.GrabFocus();
         foreach (var size in new Vector2I[] { new(720, 600), new(1280, 720) })
         {
@@ -277,7 +307,7 @@ public partial class NextWorkbench
         SendShortcut(Key.Enter, false);
         await ToSignal(GetTree().CreateTimer(.12), SceneTreeTimer.SignalName.Timeout);
         AssertPendingScroll(next);
-        GD.Print("ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true");
+        GD.Print("ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true delayedCursor=true");
         return next;
     }
 }

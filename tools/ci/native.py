@@ -135,7 +135,7 @@ def required_scroll_markers(appearance_mode: str) -> list[str]:
         'ERATW_WIDE_MEASURE:PASS normal=true large=true restore=true sameVM=true',
         'ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true',
         'ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true',
-        'ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true',
+        'ERATW_SCROLL_REFRESH:PASS wide=1280 narrow=720 sameVM=true stableFocus=true guardedChoice=true delayedCursor=true',
         'ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true modernOnly=true',
         'ERATW_COMPACT_HISTORY:PASS fits=true escape=true return=true sameVM=true',
         'ERATW_CONTROLLER_RETURN:PASS history=true appearance=true sameVM=true',
