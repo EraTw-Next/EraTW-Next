@@ -35,10 +35,12 @@ MANIFEST = "RELEASE_MANIFEST.json"
 NATIVE = "mount/n01/native.etw"
 ARCHIVE = "mount/resources.pak"
 PYTHON = "runtime/python/python.exe"
+LINUX_PYTHON = "runtime/python/bin/python3"
+LINUX_ENGINES = ("engine/Godot_v4.7-stable_mono_linux.x86_64", "engine/Godot_v4.7-stable_mono_linux.arm64")
 HOST = "host/.godot/mono/temp/bin/Debug/gemuera-c#.dll"
 ENGINE = "engine/Godot_v4.7-stable_mono_win64.exe"
 REQUIRED = ("host/project.godot", "host/main.tscn", "host/Next/NextWorkbench.tscn", HOST,
-            HOST[:-4] + ".deps.json", HOST[:-4] + ".runtimeconfig.json", ENGINE)
+            HOST[:-4] + ".deps.json", HOST[:-4] + ".runtimeconfig.json")
 HOST_ITEMS = ("project.godot", "main.tscn", "first_window.tscn", "main.jpg", "main.jpg.import",
               "config.toml", "config.toml.import", "Scripts", "assets", "src", "addons", "Next",
               ".next-overlay.json", ".godot/imported", ".godot/uid_cache.bin",
@@ -147,21 +149,35 @@ def write_manifest(root, external):
         size = len(raw)
 
 
+def engine_path(root):
+    """Select by target layout, including when inspecting a foreign RC in CI."""
+    choices = (ENGINE, *LINUX_ENGINES) if os.name == "nt" else (*LINUX_ENGINES, ENGINE)
+    return next((root / item for item in choices if (root / item).is_file()), root / choices[0])
+
+
 def binaries(root):
     from tools.n01 import launch
 
-    for name in REQUIRED:
+    engine = engine_path(root).relative_to(root).as_posix()
+    linux = engine in LINUX_ENGINES
+    for name in (*REQUIRED, engine):
         path = launch._local(root / name)
         require(path.is_file() and path.stat().st_size, f"missing runtime file: {name}")
+    if linux:
+        require(os.access(root / engine, os.X_OK), "Godot is not executable")
+    fxr, clr = ("libhostfxr.so", "libcoreclr.so") if linux else ("hostfxr.dll", "coreclr.dll")
     for pattern in ("host/.godot/imported/*", "engine/GodotSharp/**/*.dll",
-                    "runtime/dotnet/host/fxr/*/hostfxr.dll",
-                    "runtime/dotnet/shared/Microsoft.NETCore.App/*/coreclr.dll"):
+                    f"runtime/dotnet/host/fxr/*/{fxr}",
+                    f"runtime/dotnet/shared/Microsoft.NETCore.App/*/{clr}"):
         require(any(p.is_file() and p.stat().st_size for p in root.glob(pattern)), f"missing {pattern}")
-    return {"host_sha256": sha256(root / HOST), "engine_sha256": sha256(root / ENGINE)}
+    return {"host_sha256": sha256(root / HOST), "engine_sha256": sha256(root / engine), "engine": engine}
 
 
-def check_portable(root, files):
-    for pth in (root / "runtime/python").glob("*._pth"):
+def check_portable(root, files, linux):
+    if linux:
+        for entry in ("Play", LINUX_PYTHON):
+            require(os.access(root / entry, os.X_OK), f"not executable: {entry}")
+    for pth in (root / "runtime/python").rglob("*._pth"):
         for line in pth.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or line == "import site":
@@ -169,8 +185,10 @@ def check_portable(root, files):
             path = PureWindowsPath(line)
             require(not path.anchor and ".." not in path.parts, f"non-portable Python search path in {pth.name}")
     if any(name.lower().startswith("mount/media/") and name.lower().endswith(VIDEO) for name in files):
-        for tool in ("ffmpeg.exe", "ffprobe.exe"):
+        for tool in (("ffmpeg", "ffprobe") if linux else ("ffmpeg.exe", "ffprobe.exe")):
             require(files.get(f"runtime/ffmpeg/{tool}", {}).get("bytes"), f"missing media decoder: {tool}")
+            if linux:
+                require(os.access(root / "runtime/ffmpeg" / tool, os.X_OK), f"not executable: {tool}")
 
 
 def verify_rc(root):
@@ -183,12 +201,14 @@ def verify_rc(root):
     require(totals == doc.get("layers") and sum(totals.values()) == doc.get("total_bytes"),
             "release accounting mismatch")
     external = doc["external_runtime"]
-    required = ("candidate.json", "EXTERNAL_ASSETS.json", "Play.py", "Play.cmd", NATIVE,
+    stamp = read_object(root / "candidate.json")
+    linux = stamp.get("engine") in LINUX_ENGINES
+    required = ("candidate.json", "EXTERNAL_ASSETS.json", "Play.py", "Play" if linux else "Play.cmd", NATIVE,
                 "mount/n01/native.identity", "runtime/tools/run_mounted_trial.py", "runtime/tools/n01/launch.py")
-    for name in required + (() if external else (ARCHIVE, PYTHON)):
+    for name in required + (() if external else (ARCHIVE, LINUX_PYTHON if linux else PYTHON)):
         require(name in files, f"missing RC file: {name}")
     if not external:
-        check_portable(root, files)
+        check_portable(root, files, linux)
     # Do not import bundled code until the installed inventory has been checked.
     from tools.n01 import launch
 
@@ -199,7 +219,6 @@ def verify_rc(root):
         runtime = launch._local(Path(approved))
         require(not runtime.is_relative_to(root) and not root.is_relative_to(runtime),
                 "external runtime must be separate from the RC")
-    stamp = read_object(root / "candidate.json")
     require(stamp.get("pack_format") == "ETWKJ001" and stamp.get("pack_sha256") == files[NATIVE]["sha256"],
             "candidate identity mismatch")
     for key, value in binaries(runtime).items():
@@ -270,7 +289,7 @@ def runtime_files(stage):
 def copy_shell(stage, build, source, media, resources):
     from tools.n01 import launch
 
-    for name in (*("host/" + item for item in HOST_ITEMS), ENGINE, "engine/GodotSharp",
+    for name in (*("host/" + item for item in HOST_ITEMS), engine_path(build).relative_to(build), "engine/GodotSharp",
                  "runtime/python", "runtime/dotnet", "runtime/ffmpeg"):
         src = launch._local(build / name)
         if src.exists():
@@ -287,7 +306,7 @@ def copy_shell(stage, build, source, media, resources):
 
 
 def preflight(stage, build, external):
-    interpreter = sys.executable if external else stage / PYTHON
+    interpreter = sys.executable if external else stage / (PYTHON if (stage / ENGINE).is_file() else LINUX_PYTHON)
     env = dict(os.environ, PA_RUNTIME=str(build))
     result = subprocess.run([str(interpreter), "-I", "-B", "-X", "utf8", str(stage / "Play.py"), "--check"],
                             cwd=stage, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -339,9 +358,16 @@ def assemble(args):
             copy_shell(stage, build, source, media, resources)
         runtime_files(stage)
         copy_input(HERE, stage / "Play.py")
-        cmd = "python" if external else r'"%~dp0runtime\python\python.exe"'
-        (stage / "Play.cmd").write_text(f'@echo off\n{cmd} -I -B -X utf8 "%~dp0Play.py" %*\n',
-                                        encoding="ascii", newline="\r\n")
+        if pins["engine"] in LINUX_ENGINES:
+            cmd = "python3" if external else '"$dir/runtime/python/bin/python3"'
+            launcher = stage / "Play"
+            launcher.write_text('#!/bin/sh\ndir=${0%/*}\n' + f'exec {cmd} -I -B -X utf8 "$dir/Play.py" "$@"\n',
+                                encoding="utf-8", newline="\n")
+            launcher.chmod(0o755)
+        else:
+            cmd = "python" if external else r'"%~dp0runtime\python\python.exe"'
+            (stage / "Play.cmd").write_text(f'@echo off\n{cmd} -I -B -X utf8 "%~dp0Play.py" %*\n',
+                                            encoding="ascii", newline="\r\n")
         (stage / "candidate.json").write_bytes(encode({**stamp, **pins}))
         (stage / "EXTERNAL_ASSETS.json").write_bytes(encode({
             "mode": "external" if external else "bundled",
@@ -384,7 +410,7 @@ def run_host(root, runtime, data, home, session):
     if (runtime / "runtime/ffmpeg").is_dir():
         env["ERATW_FFMPEG_DIR"] = str(launch._local(runtime / "runtime/ffmpeg"))
     host = runtime / "host"
-    cmd = [str(runtime / ENGINE), "--path", str(host), "res://Next/NextWorkbench.tscn", "--",
+    cmd = [str(engine_path(runtime)), "--path", str(host), "res://Next/NextWorkbench.tscn", "--",
            f"--game-root={session.game}", f"--next-n01-checkpoint-root={data / 'n01-checkpoints'}"]
     # The native loader opens resources.pak relative to its private game snapshot.
     # Keep it out of failed recovery snapshots as well as the user's save files.

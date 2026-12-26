@@ -5,7 +5,7 @@ The authorized W3 observer sees benchmark REQUEST lines live on stderr. On its b
 samples attach coldPrivate={unvisitedBytes,firstTouchBytes,revisitMatched} for each entry.
 On one full sample attach badPackages=[{mutation,motherSha256,firstError,runtimeWrites}, ...] from
 actual imports of that mother (mutation names in BAD). Alternatively --loader-probe accepts a trusted
-local .exe/.py: argv --package PATH --expected-sha256 PIN, stdout JSON {status,packageSha256,
+local executable or .py: argv --package PATH --expected-sha256 PIN, stdout JSON {status,packageSha256,
 coldPrivate:{developer:{...},mounted:{...}},badPackages:[...]}. No receipt -> UNVERIFIED.
 --out sets the report directory (default PA_OUT/W5/signoff for a real run).
 An explicit PA_OUT remains the W1/W3/W5 workspace. JSON is also printed to stdout.
@@ -26,6 +26,7 @@ from tools.benchmark_kojo import _hot
 from tools.n01.scan_routes import DENOMINATOR, _W3_PARAMETER_ROOT_IDS
 from tools.phase_a_e2e import ACTIONS, SEEDS
 from tools.signoff.asset_budget_audit import LIMIT
+from tools.signoff.probe_env import is_launcher
 
 ENV_PATHS = {"reference": "PA_REF", "bundle": "PA_BUNDLE", "game": "PA_GAME", "host": "PA_NEXT",
              "godot": "GODOT_BIN", "rev23": "PA_REV23", "ref_driver": "PA_REF_DRIVER",
@@ -271,7 +272,7 @@ def sign(a, run=execute):
         if rows[0]["status"] == P:
             probe = None
             if a.loader_probe:
-                probe = invoke("loader") if a.loader_probe.is_file() and a.loader_probe.suffix.lower() in (".py",".exe") else (2, {"missing":"authorized loader probe"})
+                probe = invoke("loader") if is_launcher(a.loader_probe) else (2, {"missing":"authorized loader probe"})
             base = invoke("baseline") if probe is None or probe[0] == 0 else (2, [])
             rows[3] = check("routes")
             final = invoke("final") if rows[3]["status"] == P and base[0] == 0 else (2, [])
@@ -311,7 +312,7 @@ def main(argv=None):
         if isinstance(v, Path):
             # Keep executable symlink checks meaningful in the benchmark and live bridge.
             path = v.expanduser()
-            setattr(a, k, path.absolute() if k in ("reference", "rev23", "package") else path.resolve())
+            setattr(a, k, path.absolute() if k in ("reference", "rev23", "package", "loader_probe") else path.resolve())
     a.extra_assets = [v.expanduser().resolve() for v in a.extra_assets]
     if a.source and (a.out and a.out.is_relative_to(a.source) or
                      os.getenv("PA_OUT") and root.resolve().is_relative_to(a.source)):

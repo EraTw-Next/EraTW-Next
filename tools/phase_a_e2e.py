@@ -235,10 +235,16 @@ def main(argv=None):
     if argv is None and sys.argv[1:2] == ["--native-instance"]:
         from tools.n01.launch import prepare
         from tools.run_player import host_command
-        host, game, package, store = map(Path, sys.argv[2:])
-        with prepare(game, package, store/"saves") as session:
-            options = ["--next-control=" + str(store/"control"), "--next-trial-acceptance"]
-            return session.run(host_command(host, os.environ["GODOT_BIN"], session.game, [], options), cwd=host, env=session.env)
+        try:
+            godot = os.getenv("GODOT_BIN")
+            need(godot, "GODOT_BIN is required for --native-instance")
+            host, game, package, store = map(Path, sys.argv[2:])
+            with prepare(game, package, store/"saves") as session:
+                options = ["--next-control=" + str(store/"control"), "--next-trial-acceptance"]
+                return session.run(host_command(host, godot, session.game, [], options), cwd=host, env=session.env)
+        except (OSError, ValueError, AuthoringError) as exc:
+            print(json.dumps(_status("UNVERIFIED", str(exc))))
+            return 2
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--live" in argv:
         from tools.signoff import live_bridge

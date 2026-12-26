@@ -339,3 +339,42 @@ def test_actual_csv_mount_and_external_host_pin(inputs, tmp_path, monkeypatch):
     assert rc.main(["--verify", str(out)]) != 0
     monkeypatch.delenv("PA_RUNTIME")
     assert play_check(out, tmp_path / "data").returncode != 0
+
+
+def test_linux_shell_layout_and_portable_launcher(inputs, tmp_path, monkeypatch):
+    from tools.signoff import package_rc as rc
+
+    build = tmp_path / "built shell"
+    for old, new in ((rc.ENGINE, "engine/Godot_v4.7-stable_mono_linux.x86_64"),
+                     (rc.PYTHON, "runtime/python/bin/python3"),
+                     ("runtime/dotnet/host/fxr/9.0.0/hostfxr.dll", "runtime/dotnet/host/fxr/9.0.0/libhostfxr.so"),
+                     ("runtime/dotnet/shared/Microsoft.NETCore.App/9.0.0/coreclr.dll",
+                      "runtime/dotnet/shared/Microsoft.NETCore.App/9.0.0/libcoreclr.so"),
+                     ("runtime/ffmpeg/ffmpeg.exe", "runtime/ffmpeg/ffmpeg"),
+                     ("runtime/ffmpeg/ffprobe.exe", "runtime/ffmpeg/ffprobe")):
+        dst = build / new
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        (build / old).rename(dst)
+        dst.chmod(0o755)
+    if sys.platform == "win32":
+        # PE interpreter used only as a native child fixture on Windows.
+        for p in (build / "runtime/python").glob("*.*"):
+            if p.is_file():
+                p.rename(p.parent / "bin" / p.name)
+    out = tmp_path / "release-candidate"
+    assert rc.main(inputs) == 0
+    assert (out / "Play").stat().st_mode & 0o111 or sys.platform == "win32"
+    assert not (out / "Play.cmd").exists()
+    assert (out / "engine/Godot_v4.7-stable_mono_linux.x86_64").is_file()
+    assert rc.main(["--verify", str(out)]) == 0
+    if sys.platform.startswith("linux"):
+        check = subprocess.run([str(out / "Play"), "--check"], cwd=out.parent,
+                               capture_output=True, text=True, timeout=60)
+        assert check.returncode == 0 and rc.CHECKED in check.stdout, check.stderr
+    # A mode change leaves the SHA-256 intact. This must still fail before starting a host.
+    if sys.platform.startswith("linux"):
+        (out / "engine/Godot_v4.7-stable_mono_linux.x86_64").chmod(0o644)
+    else:
+        access = rc.os.access
+        monkeypatch.setattr(rc.os, "access", lambda p, mode: False if mode == rc.os.X_OK else access(p, mode))
+    assert rc.main(["--verify", str(out)]) != 0

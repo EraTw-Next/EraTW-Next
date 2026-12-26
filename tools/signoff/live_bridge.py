@@ -5,13 +5,14 @@ state, complete RNG and presentation events. A signoff frame must identify its
 live engine in evidence.enginePid (scripted REF launchers set PA_REF_IMAGE).
 """
 from __future__ import annotations
-import argparse, ctypes, itertools, json, math, os, shutil, signal, subprocess, sys, tempfile, time
+import argparse, itertools, json, math, os, shutil, signal, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 if not __package__: sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools import phase_a_e2e as w5
+from tools.signoff.package_rc import engine_path
 SIDES = ("REF", "NEXT")
 AUTHORS = ("120/default", "120/overseas", "97/1", "72/0")
 GUI = "menu enter dispatch body-or-silence return exit cold-read public-callback mod-A mod-B"
@@ -24,14 +25,15 @@ def _tree(command, cwd, env):
     job = proc = None
     assigned = False
     if win:
+        import ctypes
         k = ctypes.WinDLL("kernel32", use_last_error=True)
         k.CreateJobObjectW.restype = ctypes.c_void_p
         job = ctypes.c_void_p(k.CreateJobObjectW(None, None))
         if not job: raise ctypes.WinError(ctypes.get_last_error())
     try:
+        flags = {"creationflags": 0x4 | subprocess.CREATE_NO_WINDOW} if win else {"start_new_session": True}
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                text=True, encoding="utf-8", start_new_session=not win,
-                                creationflags=(0x4 | subprocess.CREATE_NO_WINDOW) if win else 0)
+                                text=True, encoding="utf-8", **flags)
         if win:
             handle = ctypes.c_void_p(int(proc._handle))
             if not k.AssignProcessToJobObject(job, handle): raise ctypes.WinError(ctypes.get_last_error())
@@ -57,9 +59,10 @@ def _live_image(frame, req, proc, job):
     e = frame.get("evidence")
     pid = e.get("enginePid") if isinstance(e, dict) else None
     label = req["side"] + ": missing live engine PID/image evidence"
-    w5.need(type(pid) is int and pid > 0, label)
+    w5.need(type(pid) is int and 0 < pid < 2**31, label)
     expected = Path(req["godot"] if req["side"] == "NEXT" else os.getenv("PA_REF_IMAGE", req["entry"]))
     if os.name == "nt":
+        import ctypes
         k = ctypes.WinDLL("kernel32", use_last_error=True)
         k.OpenProcess.restype = ctypes.c_void_p
         h = ctypes.c_void_p(k.OpenProcess(0x1000, False, pid))
@@ -110,7 +113,7 @@ def paired(requests, drivers, folder, identity, preset_hash, pools, actors, ran,
             if req.get("preset"): req["preset"] = str(shutil.copyfile(req["preset"], store / "initial.sav"))
             env = dict(os.environ)
             if side == "NEXT":
-                env["GODOT_BIN"] = req.get("godot") or env.get("GODOT_BIN") or str(Path(req["bundle"]) / "engine/Godot_v4.7-stable_mono_win64.exe")
+                env["GODOT_BIN"] = req.get("godot") or env.get("GODOT_BIN") or str(engine_path(Path(req["bundle"])))
                 req["launch"] = [sys.executable, "-B", str(Path(w5.__file__).resolve()), "--native-instance",
                                  req["entry"], req["game"], req["package"], req["store"]]
             driver = Path(drivers[side]).resolve()
@@ -150,7 +153,7 @@ def paths(args):
     mounted = bundle / "mount/n01/native.etw" if bundle else None
     package = args.package or (Path(os.environ["PA_OUT"]) / "W4/native.etw" if os.getenv("PA_OUT") else mounted)
     host = args.host or (bundle / "host" if bundle else None)
-    engine = bundle / "engine/Godot_v4.7-stable_mono_win64.exe" if bundle else None
+    engine = engine_path(bundle) if bundle else None
     if bundle and args.godot and (bundle / "engine" / args.godot.name).is_file():
         engine = bundle / "engine" / args.godot.name
     godot = args.godot or engine

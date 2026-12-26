@@ -9,11 +9,26 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from tools.signoff.package_rc import engine_path
+
+POSIX = os.name == "posix"
 SOURCE_NAME = "eraTW4.981-261127-SHISHASOSEI-ref"
 HOST_DLL = ".godot/mono/temp/bin/Debug/gemuera-c#.dll"
+
+
+def is_launcher(path):
+    """Recognize reference/loader entries, without attempting execution."""
+    if not path or not path.is_file() or path.is_symlink():
+        return False
+    suffix = path.suffix.lower()
+    return suffix in (".exe", ".py") or (
+        POSIX and suffix in ("", ".sh", ".x86_64", ".arm64") and os.access(path, os.X_OK))
 
 
 def probe(source, roots):
@@ -29,9 +44,6 @@ def probe(source, roots):
             for pattern in patterns:
                 yield from sorted(directory.glob(pattern))
 
-    def launcher(p):
-        return p.suffix.lower() in (".exe", ".py") and p.is_file()
-
     bundle = locate("PA_BUNDLE", [*roots, *candidates("bundle", "release-candidate", "W3/bundle", "W4/bundle")],
                     lambda p: (p / "mount/n01/native.etw").is_file())
     winget = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Microsoft/WinGet/Packages"
@@ -40,17 +52,22 @@ def probe(source, roots):
                *sorted(winget.glob("GodotEngine*/*/Godot*mono*.exe")),
                *(sorted(Path(os.environ["TEMP"]).glob("eratw-godot-*/Godot*/Godot*mono*.exe"))
                  if os.getenv("TEMP") else [])]
+    if POSIX:
+        engines[:0] = candidates("engine/Godot*mono*linux*", "engine/Godot*/Godot*mono*linux*",
+                                 "Godot*mono*linux*", "bin/godot4", "bin/godot", "godot4", "godot")
     if bundle:
-        engines.insert(0, Path(bundle) / "engine/Godot_v4.7-stable_mono_win64.exe")
+        engines.insert(0, engine_path(Path(bundle)))
     ffmpeg_dir = os.getenv("ERATW_FFMPEG_DIR")
     result = {
         "PA_SOURCE": str(source.resolve()) if source.is_dir() else None,
         "GODOT_BIN": locate("GODOT_BIN", [*engines, shutil.which("godot4"), shutil.which("godot")]),
-        "PA_REF": locate("PA_REF", sorted(source.glob("Emuera*.exe")), launcher),
+        "PA_REF": locate("PA_REF", sorted(source.glob("Emuera*")), is_launcher),
         "PA_BUNDLE": bundle,
-        "PA_REV23": locate("PA_REV23", candidates("rev23/launch.py", "rev23/*.exe", "rev23.py", "rev23.exe"), launcher),
-        "ffmpeg": locate("FFMPEG_BIN", [Path(ffmpeg_dir) / "ffmpeg.exe" if ffmpeg_dir else None,
-                                       shutil.which("ffmpeg"), *candidates("ffmpeg.exe", "bin/ffmpeg.exe"),
+        "PA_REV23": locate("PA_REV23", candidates("rev23/launch.py", "rev23/launch", "rev23/*.exe",
+                                                 "rev23.py", "rev23", "rev23.exe"), is_launcher),
+        "ffmpeg": locate("FFMPEG_BIN", [Path(ffmpeg_dir) / "ffmpeg" if POSIX and ffmpeg_dir else None,
+                                       Path(ffmpeg_dir) / "ffmpeg.exe" if ffmpeg_dir else None,
+                                       shutil.which("ffmpeg"), *candidates("ffmpeg", "bin/ffmpeg", "ffmpeg.exe", "bin/ffmpeg.exe"),
                                        *sorted(winget.glob("Gyan.FFmpeg*/ffmpeg*/bin/ffmpeg.exe"))]),
         "PA_NEXT": locate("PA_NEXT", [*roots, *candidates("host", "W3/host")],
                           lambda p: (p / "project.godot").is_file() and (p / HOST_DLL).is_file()),

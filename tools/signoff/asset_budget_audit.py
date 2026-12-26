@@ -12,6 +12,8 @@ import zlib
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from tools.signoff.probe_env import is_launcher
+
 LIMIT = 171_000_000
 PARTS = ("coreBytes", "compatBytes", "textBytes", "indexBytes", "metadataBytes")
 TYPES = {"image": ".png .jpg .jpeg .webp .bmp .gif .svg .avif .tif .tiff .ico",
@@ -119,7 +121,7 @@ def audit(source=None, pack=None, extras=(), bundle=None, reference=None):
     rows, side = inventory(source, [*extras, *installed, *registration], excluded, gaps)
     complete = not gaps
     size = upper = lower = None
-    if not reference or not reference.is_file() or reference.suffix.lower() not in (".exe", ".py"):
+    if not is_launcher(reference):
         gaps.append("PA_REF entry missing")
     if not mounted or not mounted.is_file():
         gaps.append("PA_BUNDLE mounted native.etw missing")
