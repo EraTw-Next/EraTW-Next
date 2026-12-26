@@ -1,5 +1,10 @@
 """Drive W3 cold pairs and report measured evidence (0 pass, 1 fail, 2 incomplete).
 
+--host-only runs five independent foreground launches of an imported, controlled
+PA_NEXT with GODOT_BIN, a CSV-only PA_GAME and PA_OUT. It requires the same
+observer (packageSha256=null) but no package. These diagnostic samples never
+replace the host side of the paired benchmark.
+
 PA_REF and PA_REV23 must be authorized, isolated local test launchers (absolute
 .exe or .py; check <name>_SHA256 when configured). No command lines from data files.
 Controlled builds must implement ERATW_W3_MODE=host/full (same launch except
@@ -24,6 +29,13 @@ import tempfile
 import time
 from fractions import Fraction
 from math import ceil
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.n01 import launch
+from tools.run_player import host_command
+
+_HOST_INPUTS = ('PA_GAME', 'PA_NEXT', 'GODOT_BIN', 'PA_OUT')
 
 _BASELINE = ('title', 'interactive', 'authors', 'reload', 'rotation')
 _FINAL = ('title', 'W1', 'W2', 'authors', 'reload', 'rotation', 'day', 'slots')
@@ -163,8 +175,12 @@ def _run(command, cwd, data, entry, mode, number, stage, cases, digest):
         _need(_digest(Path(command[-1])) == os.environ[entry+'_SHA256'].lower(), 'reference changed')
     data.mkdir()
     request = dict(entry=entry, mode=mode, round=number, stage=stage, cases=cases, packageSha256=digest)
-    env = dict(os.environ, ERATW_W3_MEASURE='1', ERATW_W3_DATA=str(data), ERATW_W3_MODE=mode,
+    env = dict(launch.clean_environment(), ERATW_W3_MEASURE='1', ERATW_W3_DATA=str(data), ERATW_W3_MODE=mode,
                ERATW_W3_REQUEST=json.dumps(request), ERATW_W3_SEED=str(4981 if number % 2 else 261127))
+    if digest is None:
+        for key in ('APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):
+            (data / key).mkdir()
+            env[key] = str(data / key)
     # No launch unless a controlled local observer has prepared this exact
     # isolated run. Its reply can never specify an executable or arguments.
     _emit('REQUEST', 'awaiting isolated control', command=command, data=str(data), request=request)
@@ -173,7 +189,7 @@ def _run(command, cwd, data, entry, mode, number, stage, cases, digest):
     while not ready.is_file() and time.monotonic() < deadline:
         time.sleep(.1)
     _need(ready.is_file(), f'missing controlled {entry}/{mode} observer: {ready}')
-    ack = json.loads(ready.read_text(encoding='utf-8'))
+    ack = json.loads(ready.read_text(encoding='utf-8-sig'))
     _need(ack['request'] == request and ack['isolated'] is True, 'unconfirmed isolated entry')
     if mode != 'reference':
         _need(ack['kojoEnabled'] is (mode == 'full') and ack['coldId'], 'missing controlled host or cold setup')
@@ -183,12 +199,12 @@ def _run(command, cwd, data, entry, mode, number, stage, cases, digest):
     with (data / 'stdout.log').open('xb') as stdout, (data / 'stderr.log').open('xb') as stderr:
         proc = subprocess.run(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, timeout=300, check=False)
     _need(proc.returncode == 0, f'{entry}/{mode} exit={proc.returncode}; see {data}')
-    row = json.loads((data / 'observation.json').read_text(encoding='utf-8'))
-    _emit('RAW', 'observer', sample=row)
+    row = json.loads((data / 'observation.json').read_text(encoding='utf-8-sig'))
     _need(row['schema'] == 'w3-launch-v1' and all(row[k] == v for k, v in request.items()) and
           row['isolated'] is True and row['lost'] == 0, 'missing/misbound observation')
     if mode != 'reference':
         _need(row['coldId'] == ack['coldId'] and row['kojoEnabled'] is ack['kojoEnabled'], 'control mismatch')
+    _emit('RAW', 'observer', sample=row)
     if mode == 'full':
         samples = []
         for line in (data / 'stdout.log').read_text(encoding='utf-8', errors='replace').splitlines():
@@ -206,6 +222,44 @@ def _run(command, cwd, data, entry, mode, number, stage, cases, digest):
     return row
 
 
+def _host_only(paths, output):
+    project = paths['PA_NEXT']
+    for name in ('project.godot', 'Next/NextWorkbench.tscn', '.godot/mono/temp/bin/Debug/gemuera-c#.dll'):
+        _need((project / name).is_file(), f'missing prebuilt PA_NEXT/{name}')
+    _need((project / '.godot/imported').is_dir(), 'missing Godot import cache in PA_NEXT')
+    tables = launch._csv(launch._local(paths['PA_GAME']))
+    output.mkdir(parents=True, exist_ok=True)
+    run = Path(tempfile.mkdtemp(prefix='host-', dir=output))
+    times, slow, cold_ids = [], [], set()
+    machine = None
+    for number in range(1, 6):
+        data = run / f'host-{number}'
+        # Match the normal session layout without staging a package or loading ERB.
+        game = run / f'game-{number}'
+        (game / 'ERB').mkdir(parents=True)
+        for name, content in tables.items():
+            path = game / 'CSV' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        command = host_command(project, str(paths['GODOT_BIN']), game, [], ['--next-control=' + str(data / 'control')])
+        row = _run(command, project, data, 'developer', 'host', number, 'baseline', ['title'], None)
+        _need(row['kojoEnabled'] is False, 'expected empty host')
+        _need(row['coldId'] and row['coldId'] not in cold_ids, 'missing or repeated cold proof')
+        cold_ids.add(row['coldId'])
+        identity = (row['machine'], row['configuration'], row['clockHz'], row['clockId'])
+        _need(all(identity) and machine in (None, identity), 'machine, configuration or clock drift')
+        machine = identity
+        elapsed, _ = _startup(row, base=True)
+        times.append(elapsed)
+        _emit('HOST', f'developer-{number}', T_host=elapsed, over650=elapsed > 650)
+        if elapsed > 650:
+            slow.append(number)
+            _emit('OPTIMIZE_HOST', f'developer-{number}', stages=row['ticks'], cause=row.get('hostCause'),
+                  rerun=[sys.executable, '-B', '-X', 'utf8', str(Path(__file__).resolve()), '--host-only'])
+    _emit('HOST_ONLY', 'unpaired diagnostic', paired='UNVERIFIED', T_host=times, over650=slow, data=str(run))
+    return 0
+
+
 def _measure(root, paths, package, stage, cases, output):
     game, bundle, project = (paths[k] for k in ('PA_GAME', 'PA_BUNDLE', 'PA_NEXT'))
     mounted = bundle / 'mount/n01/native.etw'
@@ -213,7 +267,7 @@ def _measure(root, paths, package, stage, cases, output):
     _need(_digest(project / dll) == _digest(bundle / 'host' / dll), 'different prebuilt hosts')
     _need(_digest(paths['GODOT_BIN']) == _digest(bundle / 'engine/Godot_v4.7-stable_mono_win64.exe'),
           'different Godot builds')
-    _need((game / 'CSV').is_dir() and set(game.iterdir()) == {game / 'CSV'}, 'PA_GAME must be CSV only')
+    launch._csv(launch._local(game))
     _need(package.suffix.lower() == '.etw', 'not a binary candidate')
     with package.open('rb') as stream:
         _need(stream.read(8) == b'ETWKJ001', 'not ETWKJ001')
@@ -222,7 +276,10 @@ def _measure(root, paths, package, stage, cases, output):
     if _digest(mounted) != digest or size > _LIMIT:
         _emit('FAIL', 'candidate mismatch or package over limit', fileBytes=size)
         return 1
-    report = json.loads(package.with_name(package.name + '.report.json').read_text(encoding='utf-8'))
+    report = json.loads(package.with_name(package.name + '.report.json').read_text(encoding='utf-8-sig'))
+    if report.get('packageSha256', digest) != digest:
+        _emit('FAIL', 'package report SHA-256 mismatch')
+        return 1
     parts = {k: _ticks(report[k]) for k in ('coreBytes', 'compatBytes', 'textBytes', 'indexBytes', 'metadataBytes')}
     _need(report['fileBytes'] == size == sum(parts.values()) and report['bootable'] is True, 'layout mismatch')
     _emit('RAW', 'layout', **parts, fileBytes=size, pendingRouteRawBudget=report['pendingRouteRawBudget'],
@@ -254,11 +311,11 @@ def _measure(root, paths, package, stage, cases, output):
             for mode in ('host', 'full'):
                 data = run / f'{entry}-{number}-{mode}'
                 if entry == 'developer':
-                    command = [sys.executable, str(root / 'tools/run_player.py'), '--upstream', str(project),
+                    command = [sys.executable, '-B', '-X', 'utf8', str(root / 'tools/run_player.py'), '--upstream', str(project),
                                '--game', str(game), '--n01-pack', str(package), '--n01-save-root', str(data/'saves'),
                                '--control', str(data/'control')]
                 else:
-                    command = [sys.executable, str(root / 'tools/run_mounted_trial.py'), '--bundle', str(bundle),
+                    command = [sys.executable, '-B', '-X', 'utf8', str(root / 'tools/run_mounted_trial.py'), '--bundle', str(bundle),
                                '--data-root', str(data/'player')]
                 row = _run(command, root, data, entry, mode, number, stage, cases, digest)
                 _need(row['coldId'] and row['coldId'] not in cold_ids, 'missing or repeated cold proof')
@@ -330,32 +387,46 @@ def _measure(root, paths, package, stage, cases, output):
     return code
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--package', type=Path, required=True)
-    parser.add_argument('--stage', choices=('baseline', 'final'), required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument('--package', type=Path)
+    selection.add_argument('--host-only', action='store_true', help='five unpaired controlled T_host samples')
+    parser.add_argument('--stage', choices=('baseline', 'final'))
     parser.add_argument('--case', action='append')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.host_only:
+        if args.stage == 'final' or args.case:
+            parser.error('--host-only accepts only the baseline stage without --case')
+        args.stage = 'baseline'
+    elif not args.stage:
+        parser.error('--package requires --stage')
     cases = list(_BASELINE if args.stage == 'baseline' else _FINAL)
     if args.case:
         if args.stage != 'final' or len(set(args.case)) != 8 or len(args.case) != 8 or not all(c.strip() for c in args.case):
             parser.error('only final accepts eight distinct cases')
         cases = args.case
-    missing = [k for k in _REQUIRED if not os.environ.get(k)]
-    if not args.package.is_file():
+    required = _HOST_INPUTS if args.host_only else _REQUIRED
+    missing = [k for k in required if not os.environ.get(k)]
+    if args.package and not args.package.is_file():
         missing.append(str(args.package))
     if missing:
         _emit('MEASURE_INVALID', 'missing authorized local inputs', missing=missing)
         return 2
     try:
-        paths = {k: Path(os.environ[k]).expanduser() for k in _REQUIRED}
+        paths = {k: Path(os.environ[k]).expanduser() for k in required}
         for name, path in paths.items():
             _need(path.is_absolute() and not str(path).startswith(('\\\\', '//')), 'absolute local path required: '+name)
             if name != 'PA_OUT':
                 _need(path.is_file() if name in ('GODOT_BIN', 'PA_REF', 'PA_REV23') else path.is_dir(), 'missing '+name)
         out = paths['PA_OUT'] / ('W3' if args.stage == 'baseline' else 'W5/final')
+        for name in ('PA_GAME', 'PA_NEXT', 'PA_BUNDLE', 'PA_SOURCE'):
+            if os.getenv(name):
+                _need(not out.resolve().is_relative_to(Path(os.environ[name]).resolve()), 'output inside ' + name)
+        if args.host_only:
+            return _host_only(paths, out)
         return _measure(Path(__file__).resolve().parents[1], paths, args.package.resolve(strict=True), args.stage, cases, out)
-    except (ValueError, TypeError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
         _emit('MEASURE_INVALID', 'missing or invalid observation; do not replace this round', detail=str(exc))
         return 2
 
