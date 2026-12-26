@@ -224,10 +224,10 @@ internal static class FfmpegTools
         // padding at EOF even if most of the AAC/Opus packets failed.
         if (shortLoop) args.AddRange(["-max_error_rate", "1", "-protocol_whitelist", "file,pipe",
             "-threads", "1", "-i", file]);
-        // When video ends first, a full PCM pipe can stall the shared
-        // demuxer with the last video packets still queued. Read PCM
-        // independently in the same child, with the same seek policy.
-        else if (info.HasAudioTail)
+        // Sparse audio can leave the next PCM packet many seconds beyond
+        // the two-frame video queue. Give audio an independent demux cursor
+        // in the same process so neither pipe can starve the other's clock.
+        else if (info.HasAudio)
             args.AddRange(["-protocol_whitelist", "file,pipe", "-threads", "1", "-stream_loop", "-1", "-i", file]);
         args.AddRange(["-map", "0:V:0", "-an", "-vf"]);
         string geometry = $"scale={info.Width}:{info.Height},setsar=1";
@@ -261,13 +261,18 @@ internal static class FfmpegTools
                 : "aresample=48000:async=1500:first_pts=0";
             // Reserve bounded packet space for silence emitted in a burst when
             // the next audio packet follows a long hole in the timestamps.
-            args.AddRange(["-map", shortLoop || info.HasAudioTail ? "1:a:0" : "0:a:0", "-vn", "-af", audio,
+            args.AddRange(["-map", "1:a:0", "-vn", "-af", audio,
                 "-ar", "48000", "-ac", "2", "-thread_queue_size", "192", "-f", "f32le", "pipe:2"]);
             // Keep input 0's full loop duration. Dropping its audio altogether
             // would restart the picture as soon as the shorter video ends.
             // The null muxer discards these compressed packets without I/O.
             if (info.HasAudioTail)
                 args.AddRange(["-map", "0:a:0", "-vn", "-c:a", "copy", "-f", "null", "-"]);
+            // Conversely the PCM cursor needs the picture's timeline when
+            // the sound ends first. A header-only WebM audio stream has no
+            // timestamps to seek at all until a real packet is mapped.
+            else if (!shortLoop)
+                args.AddRange(["-map", "1:V:0", "-an", "-c:v", "copy", "-f", "null", "-"]);
         }
         return args.ToArray();
     }

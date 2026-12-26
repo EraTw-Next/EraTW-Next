@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
@@ -93,6 +94,7 @@ internal static class DecoderProcessChecks
                 CheckMissing();
                 CheckPipes();
                 CheckDispose();
+                if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid")) CheckLinuxGroup();
                 if (!OperatingSystem.IsWindows()) { Console.WriteLine("ok"); return; }
                 using (var tree = DecoderProcess.Start(Executable, Arguments("tree")))
                 using (var reader = new StreamReader(tree.Output))
@@ -103,6 +105,30 @@ internal static class DecoderProcessChecks
                 break;
             default: throw new InvalidOperationException("Unknown decoder test role.");
         }
+    }
+
+    [DllImport("libc", EntryPoint = "getpgid")]
+    private static extern int GetProcessGroup(int pid);
+    [DllImport("libc", EntryPoint = "prctl", SetLastError = true)]
+    private static extern int SetProcessOption(int option, nuint value, nuint a, nuint b, nuint c);
+    [DllImport("libc", EntryPoint = "waitpid")]
+    private static extern int WaitChild(int pid, out int status, int options);
+
+    private static void CheckLinuxGroup()
+    {
+        // Only the disposable test host adopts grandchildren. Reap the leaf
+        // here even in containers whose PID 1 never waits for orphans.
+        const int SetChildSubreaper = 36, NoHang = 1;
+        if (SetProcessOption(SetChildSubreaper, 1, 0, 0, 0) != 0) throw new Win32Exception();
+        using var tree = DecoderProcess.Start(Executable, Arguments("tree"));
+        using var reader = new StreamReader(tree.Output);
+        int leaf = int.Parse(ReadLine(reader)!);
+        Check(tree.Id != GetProcessGroup(Environment.ProcessId) && GetProcessGroup(tree.Id) == tree.Id &&
+            GetProcessGroup(leaf) == tree.Id, "Decoder tree inherited the Linux host group.");
+        tree.Dispose();
+        int status = 0;
+        Check(SpinWait.SpinUntil(() => WaitChild(leaf, out status, NoHang) == leaf, 3000) &&
+            (status & 127) == 9, "Linux decoder descendant survived disposal.");
     }
 
     private static void CheckMissing()

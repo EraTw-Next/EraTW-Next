@@ -44,11 +44,21 @@ internal sealed class DecoderProcess : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         if (OperatingSystem.IsWindows()) return StartWindows(executable, arguments);
 
-        var request = new ProcessStartInfo(executable)
+        // setsid execs the decoder in place. Until it has created its own
+        // group, cancellation must never signal the inherited host group.
+        const string setsid = "/usr/bin/setsid";
+        bool isolate = OperatingSystem.IsLinux() && File.Exists(setsid) &&
+            Path.IsPathFullyQualified(executable) && File.Exists(executable);
+        var request = new ProcessStartInfo(isolate ? setsid : executable)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
             RedirectStandardOutput = true, RedirectStandardError = true
         };
+        if (isolate)
+        {
+            request.ArgumentList.Add("--");
+            request.ArgumentList.Add(executable);
+        }
         foreach (string arg in arguments) request.ArgumentList.Add(arg);
         var child = Process.Start(request)!;
         try
@@ -111,10 +121,25 @@ internal sealed class DecoderProcess : IDisposable
 
     private static void Stop(Process child)
     {
-        try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+        try
+        {
+            if (child.HasExited) return;
+            // Avoid a /proc traversal race with a helper fork. Fall back for
+            // early cancellation, hosts without setsid, and other Unix systems.
+            const int SigKill = 9;
+            if (!OperatingSystem.IsLinux() || child.Id <= 1 || GetProcessGroup(child.Id) != child.Id ||
+                Signal(-child.Id, SigKill) != 0)
+                child.Kill(entireProcessTree: true);
+            child.WaitForExit(50);
+        }
         catch (InvalidOperationException) { } // Exited between HasExited and Kill.
         finally { child.Dispose(); }
     }
+
+    [DllImport("libc", EntryPoint = "getpgid")]
+    private static extern int GetProcessGroup(int pid);
+    [DllImport("libc", EntryPoint = "kill")]
+    private static extern int Signal(int pid, int signal);
 
     private static DecoderProcess StartWindows(string executable, string[] arguments)
     {

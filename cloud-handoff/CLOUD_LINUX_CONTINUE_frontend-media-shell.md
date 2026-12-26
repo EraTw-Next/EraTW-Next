@@ -59,3 +59,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - .NET 10.0.100 构建锁定宿主通过（既有 CS9107），TimedInput、MapNavigation、Command 专项通过。Linux Python 基线 42 项及 96 个子测试通过。完整媒体回归在 AudioGap 停滞，继续排查。真机项目仍待 Windows。
 - 启动器、预制宿主、发行与探针共用入口检查，正式入口移除 --demo。Python 扩展 53 项与 110 子测试通过。PRO05 分批 45 通过、4 跳过。
 - 设置桥报告拒写和解码工具文件检测结果，退栈起点过期时恢复当前卷轴焦点。作者帮助避开 F6 老板键冲突。专项与完整宿主编译通过，实际拒写待验。
+- Linux 30 组前端测试全过（独立 FFmpeg master，系统 7.1 不支持动画 WebP）。修复稀疏音轨第 48 帧互锁及空音轨 EOF。Linux setsid 分组清理通过，Windows JobObject 与强杀宿主仍待验。
