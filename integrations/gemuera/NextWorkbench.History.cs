@@ -29,6 +29,8 @@ public partial class NextWorkbench
     private long _historyOffset;
     private int _historyPageOrigin;
     private long _historyRequest;
+    // Journal reads and developer navigation use record offsets. The player
+    // sees completed paragraphs, whose batch size is a presentation preference.
     private const int HistoryPageSize = 64;
 
     private void BuildHistory()
@@ -229,7 +231,7 @@ public partial class NextWorkbench
     {
         SyncInlinePlaceStrip();
         Array.Clear(_pressedChoices);
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         RenderChoices();
         RenderInput();
     }
@@ -1054,6 +1056,7 @@ public partial class NextWorkbench
         double height = _historyText.GetContentHeight();
         _historyOffset = first;
         _historyPrevious.Disabled = first == 0;
+        _historyPrevious.TooltipText = first == 0 ? "已到最早记录" : $"再读取 {Math.Min(first, DrawerHistoryRows)} 段";
         _historyText.Text = _paragraphs.Count == 0 ? "还没有可回顾的内容" :
             string.Join("\n\n", _paragraphs.Skip(first).Select((p, i) =>
                 p.Role is { } role && (i == 0 || _paragraphs[first + i - 1].Role != role)
@@ -1069,7 +1072,7 @@ public partial class NextWorkbench
         if (_historyLoading || _historyOffset <= 0 || !_playerHistory || !ReadingHistory || !_historyText.Visible ||
             _historyText.GetSelectedText().Length != 0) return;
         _historyLoading = true;
-        try { ShowParagraphs((int)Math.Max(0, _historyOffset - HistoryPageSize), true); }
+        try { ShowParagraphs(PlayerHistoryPaging.Start((int)_historyOffset, DrawerHistoryRows), true); }
         finally { _historyLoading = false; }
     }
 
@@ -1105,13 +1108,8 @@ public partial class NextWorkbench
             _historyDispatch = dispatch;
             _historyTurns.RemoveRange(0, turns.Length);
         }
-        int first = Math.Max(0, _paragraphs.Count - HistoryPageSize);
-        if (bookmark is { } offset)
-        {
-            int index = _paragraphs.FindIndex(p => p.Sequence > offset);
-            if (index >= 0) first = Math.Min(first, index);
-        }
-        ShowParagraphs(first, false);
+        int anchor = bookmark is { } offset ? _paragraphs.FindIndex(p => p.Sequence > offset) : -1;
+        ShowParagraphs(PlayerHistoryPaging.Start(_paragraphs.Count, DrawerHistoryRows, anchor), false);
         BindPlayerBacklog();
     }
 
@@ -1133,7 +1131,7 @@ public partial class NextWorkbench
                 if (request != _historyRequest || !IsInsideTree()) return;
                 if (SameHistoryBranch(_historyOpened, NextBridge.Latest))
                 {
-                    ShowParagraphs(Math.Max(0, _paragraphs.Count - HistoryPageSize), false);
+                    ShowParagraphs(PlayerHistoryPaging.Start(_paragraphs.Count, DrawerHistoryRows), false);
                     BindPlayerBacklog();
                 }
                 _historyLocation.Text = "回顾暂时无法读取 · 返回游戏";

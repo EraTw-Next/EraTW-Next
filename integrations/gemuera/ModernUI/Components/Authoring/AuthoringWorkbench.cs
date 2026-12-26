@@ -1,0 +1,600 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+
+namespace EraTW.Next.GEmuera;
+
+/// <summary>The tab owns its editor and its local connection, never the game session.</summary>
+internal sealed partial class AuthoringWorkbench : PanelContainer
+{
+    private IAuthoringWorkbenchHost _host = null!;
+    private AuthorProject? _project;
+    private AuthorStory? _story;
+    private AuthorAnalysis? _analysis;
+    private readonly Dictionary<string, TreeItem> _leaves = new(StringComparer.Ordinal);
+    private readonly HashSet<int> _marked = [];
+    private Action? _confirmed;
+    private FileDialog? _picker;
+    private bool _dirty, _busy, _checking, _filling, _saveWanted;
+    private bool _saving;
+    private string _observedText = "";
+    private int _visit, _version;
+    private double _debounce = -1;
+
+    public event Action? CloseRequested;
+
+    public AuthoringWorkbench()
+    {
+        Name = "AuthoringWorkbench";
+        MouseFilter = MouseFilterEnum.Stop;
+        MouseForcePassScrollEvents = false;
+        BuildView();
+        _browse.Pressed += Browse;
+        _connect.Pressed += Connect;
+        _path.TextSubmitted += _ => Connect();
+        _filter.TextChanged += _ => PopulateTree();
+        _files.ItemSelected += SelectFile;
+        _editor.TextChanged += Edited;
+        _editor.LinesEditedFrom += (from, to) =>
+        {
+            if (from != to && _marked.Count != 0) ClearMarks((int)(to - from));
+        };
+        _editor.CaretChanged += UpdatePosition;
+        _save.Pressed += RequestSave;
+        _close.Pressed += RequestClose;
+        _disconnect.Pressed += DisconnectProject;
+        _cancel.Pressed += () => FinishQuestion(false);
+        _confirm.Pressed += () => FinishQuestion(true);
+        _issues.ItemClicked += (i, _, button) => { if (button == (int)MouseButton.Left) GoToIssue(i); };
+        _issues.ItemActivated += GoToIssue;
+        _outline.ItemClicked += (i, _, button) => { if (button == (int)MouseButton.Left) GoToScene(i); };
+        _outline.ItemActivated += GoToScene;
+        SetProcess(false);
+    }
+
+    public void Bind(IAuthoringWorkbenchHost host, string? projectPath = null)
+    {
+        _host = host;
+        _path.Text = projectPath ?? System.Environment.GetEnvironmentVariable("ERATW_AUTHOR_PROJECT") ?? "";
+        ResetWorkspace();
+    }
+
+    // TextChanged can arrive after a save, switch or exit request in the same frame.
+    public bool HasDraft => _story != null && _editor.Text != _story.Text;
+    public bool Saving => _saving;
+
+    public void Activate(bool fromTitle = false)
+    {
+        _close.Text = fromTitle ? "返回标题" : "返回游玩";
+        Show();
+        SetProcessInput(true);
+        SetProcess(true);
+        Arrange();
+        if (_question.Visible) _cancel.GrabFocus();
+        else if (_story != null) _editor.GrabFocus();
+        else if (_path.Text.Length == 0) _path.GrabFocus();
+        else _connect.GrabFocus();
+    }
+
+    public void RequestClose()
+    {
+        if (_picker is { Visible: true }) { _picker.Hide(); return; }
+        if (_question.Visible) { FinishQuestion(false); return; }
+        if (_saving) return;
+        Suspend();
+        CloseRequested?.Invoke();
+    }
+
+    public void Suspend()
+    {
+        _saveWanted = false;
+        SetProcess(false);
+        SetProcessInput(false);
+        _picker?.Hide();
+        Hide();
+    }
+
+    public void ConfirmExit(Action exit)
+    {
+        if (_busy || _question.Visible || _picker is { Visible: true }) return;
+        Ask("退出并放弃未保存的文稿？", "取消可继续编辑，按 Ctrl + S 核对后保存。\n\n" +
+            _story?.Root + "\n" + _story?.Path, "放弃并退出", exit);
+    }
+
+    private void DisconnectProject()
+    {
+        if (_busy || _question.Visible) return;
+        GuardDraft(() =>
+        {
+            _visit++;
+            _host.Disconnect();
+            ResetWorkspace();
+            _path.GrabFocus();
+        });
+    }
+
+    public Task ShutdownAsync()
+    {
+        Shutdown();
+        return _host.DrainAsync();
+    }
+
+    public void Shutdown()
+    {
+        _visit++;
+        SetProcess(false);
+        SetProcessInput(false);
+        Hide();
+        _picker?.Hide();
+        _host?.Disconnect();
+        _confirmed = null;
+        _question.Hide();
+        _body.Show();
+        ResetWorkspace();
+    }
+
+    public override void _ExitTree()
+    {
+        Shutdown();
+        _host?.Dispose();
+    }
+
+    private void ResetWorkspace()
+    {
+        _project = null;
+        _saving = _busy = false;
+        _filter.Text = "";
+        PopulateTree();
+        Display(null);
+        Status("选择独立作者工程。未标记的目录将以只读方式打开。");
+    }
+
+    private void Browse()
+    {
+        if (_busy) return;
+        if (_picker == null)
+        {
+            _picker = new FileDialog
+            {
+                Title = "选择作者工程", FileMode = FileDialog.FileModeEnum.OpenDir,
+                Access = FileDialog.AccessEnum.Filesystem, UseNativeDialog = false
+            };
+            _picker.DirSelected += directory =>
+            {
+                if (_busy || _question.Visible || !IsVisibleInTree()) return;
+                // A candidate is never the active path until the draft guard accepts it.
+                GuardDraft(() => { _path.Text = directory; LoadStory(null); });
+            };
+            AddChild(_picker);
+        }
+        _picker.PopupCenteredRatio(.8f);
+    }
+
+    private void Connect()
+    {
+        if (_busy || _question.Visible) return;
+        Edited();
+        if (string.IsNullOrWhiteSpace(_path.Text)) { Browse(); return; }
+        if (_story is { } current && current.Root == _path.Text.Trim())
+        {
+            if (HasDraft) ReconnectDraft(current);
+            else LoadStory(null, _editor.GetCaretLine() + 1, current.Path);
+            return;
+        }
+        GuardDraft(() => LoadStory(null));
+    }
+
+    // Reopen the exact baseline before asking a fresh process for a proposal.
+    // The live editor text and its undo stack survive failed or conflicting reconnects.
+    private async void ReconnectDraft(AuthorStory baseline)
+    {
+        int visit = ++_visit;
+        _busy = true;
+        _checking = _saveWanted = false;
+        _debounce = -1;
+        _project = null;
+        RenderAnalysis(null);
+        Refresh();
+        Status("正在重新连接并核对磁盘版本…");
+        try
+        {
+            var project = await _host.ConnectAsync(baseline.Root);
+            if (visit != _visit) return;
+            if (project.Root != baseline.Root || !project.Files.Contains(baseline.Path))
+                throw new InvalidOperationException("原工程或文稿不可用。草稿已保留，可复制到安全位置。");
+            var disk = await _host.OpenAsync(baseline.Path);
+            if (visit != _visit) return;
+            if (disk.Root != baseline.Root || disk.Path != baseline.Path || disk.Revision != baseline.Revision)
+                throw new InvalidOperationException("磁盘版本已变化。请先复制草稿，断开工程后重新打开核对。");
+            _project = project;
+            _story = disk;
+            PopulateTree();
+            if (project.Writable)
+            {
+                _debounce = 0;
+                Status("已恢复草稿，正在重新检查…");
+            }
+            else Status("工程目前只读。草稿已保留，可复制到安全位置。", true);
+        }
+        catch (Exception e)
+        {
+            if (visit != _visit) return;
+            _host.Disconnect();
+            Error(e);
+        }
+        finally
+        {
+            if (visit == _visit)
+            {
+                _busy = false;
+                Refresh();
+                if (IsVisibleInTree()) _editor.GrabFocus();
+            }
+        }
+    }
+
+    private void SelectFile()
+    {
+        if (_project == null || _filling || _busy || _question.Visible || _files.GetSelected() is not { } item) return;
+        var path = item.GetMetadata(0).AsString();
+        if (path.Length == 0 || path == _story?.Path) return;
+        GuardDraft(() => LoadStory(path));
+    }
+
+    private void PopulateTree()
+    {
+        _filling = true;
+        _files.Clear();
+        _leaves.Clear();
+        var folders = new Dictionary<string, TreeItem> { [""] = _files.CreateItem() };
+        foreach (string path in _project?.Files ?? [])
+        {
+            if (!path.Contains(_filter.Text, StringComparison.OrdinalIgnoreCase)) continue;
+            var parts = path.Split('/');
+            string folder = "";
+            var parent = folders[""];
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                folder += parts[i] + "/";
+                if (!folders.TryGetValue(folder, out var section))
+                {
+                    section = folders[folder] = _files.CreateItem(parent);
+                    section.SetText(0, parts[i]);
+                    section.SetCustomColor(0, Jade);
+                    section.SetSelectable(0, false);
+                }
+                parent = section;
+            }
+            var leaf = _leaves[path] = _files.CreateItem(parent);
+            leaf.SetText(0, parts[^1]);
+            leaf.SetTooltipText(0, path);
+            leaf.SetMetadata(0, path);
+        }
+        _count.Text = _leaves.Count.ToString();
+        _empty.Text = _project == null ? "尚未连接工程" :
+            _project.Files.Length == 0 ? "暂无 .story 文稿" : "没有匹配的文稿";
+        _empty.Visible = _leaves.Count == 0;
+        _files.Visible = !_empty.Visible;
+        _filling = false;
+        SelectCurrent();
+    }
+
+    private void SelectCurrent()
+    {
+        if (_story == null || !_leaves.TryGetValue(_story.Path, out var item)) return;
+        _filling = true;
+        item.Select(0);
+        _files.ScrollToItem(item);
+        _filling = false;
+    }
+
+    private async void LoadStory(string? path, int targetLine = 1, string? reopen = null)
+    {
+        int visit = ++_visit;
+        _busy = true;
+        _checking = _saveWanted = false;
+        _debounce = -1;
+        try
+        {
+            if (path == null)
+            {
+                _project = null;
+                _filter.Text = "";
+                PopulateTree();
+                Display(null);
+                Status("正在启动本地编辑服务并读取工程…");
+                var project = await _host.ConnectAsync(_path.Text.Trim());
+                if (visit != _visit) return;
+                _project = project;
+                PopulateTree();
+                if (reopen != null && project.Files.Contains(reopen)) path = reopen;
+                else
+                {
+                    path = project.Files.FirstOrDefault();
+                    targetLine = 1;
+                }
+                if (path == null)
+                {
+                    if (project.Errors.Length > 0) Status(string.Join("\n", project.Errors), true);
+                    else Status("已连接。工程内没有 .story 文稿。");
+                    return;
+                }
+            }
+            Refresh();
+            Status("正在读取 " + path);
+            var story = await _host.OpenAsync(path);
+            if (visit != _visit) return;
+            Display(story);
+            if (targetLine > 1) Jump(targetLine);
+            if (_project is { Writable: false })
+                Status("只读工程。要编辑和保存，请打开由作者编辑器创建的独立工程。");
+        }
+        catch (Exception e)
+        {
+            if (visit == _visit)
+            {
+                if (_project == null) _host.Disconnect();
+                if (_dirty && _analysis == null) _debounce = .32;
+                SelectCurrent();
+                Error(e);
+            }
+        }
+        finally
+        {
+            if (visit == _visit) { _busy = false; Refresh(); }
+        }
+    }
+
+    private void Display(AuthorStory? story)
+    {
+        _story = story;
+        _dirty = _saveWanted = _checking = false;
+        _debounce = -1;
+        _version++;
+        _filling = true;
+        _editor.PlaceholderText = story != null ? "" : _project != null ? "工程中没有可显示的 .story 文稿。" :
+            "选择工程目录，打开 .story 文稿。\n编辑后将自动检查语法、符号与分支。";
+        _editor.Text = _observedText = story?.Text ?? "";
+        _editor.ClearUndoHistory();
+        _filling = false;
+        SelectCurrent();
+        RenderAnalysis(story?.Analysis);
+        UpdatePosition();
+        Refresh();
+    }
+
+    private void Edited()
+    {
+        if (_filling || _story == null || _busy) return;
+        string text = _editor.Text;
+        if (text == _observedText)
+        {
+            // Insert and undo can share a frame and still move the line backgrounds.
+            if (_marked.Count == 0 && _analysis is { Diagnostics.Length: > 0 }) RenderAnalysis(_analysis);
+            return;
+        }
+        _observedText = text;
+        _dirty = text != _story.Text;
+        _version++;
+        _saveWanted = false;
+        _debounce = _dirty ? .32 : -1;
+        RenderAnalysis(_dirty ? null : _story.Analysis);
+        if (_dirty) Status("草稿已修改，正在等待检查…");
+        Refresh();
+    }
+
+    public override void _Process(double delta)
+    {
+        if (!IsVisibleInTree() || _busy || _question.Visible || _project == null) return;
+        if (!_host.Connected)
+        {
+            _project = null;
+            _debounce = -1;
+            _visit++;
+            _checking = _saveWanted = false;
+            RenderAnalysis(null);
+            Status(_dirty ? "服务已断开。重新连接原工程可恢复当前草稿。" : "服务已断开，请重新连接。", true);
+            Refresh();
+            return;
+        }
+        if (_debounce < 0 || _checking) return;
+        _debounce -= delta;
+        if (_debounce <= 0) Review();
+    }
+
+    private async void Review()
+    {
+        if (_story == null) return;
+        int visit = _visit, version = _version;
+        _checking = true;
+        _debounce = -1;
+        Status("正在检查语法、符号和分支…");
+        try
+        {
+            var result = await _host.ReviewAsync(_story, _editor.Text);
+            if (visit != _visit || version != _version || _observedText != _editor.Text) return;
+            RenderAnalysis(result);
+            if (_saveWanted && !_question.Visible)
+            {
+                _saveWanted = false;
+                if (result.Proposal != null) RequestSave();
+                else Status("服务未返回可保存的差异。请检查诊断后重试。", true);
+            }
+        }
+        catch (Exception e)
+        {
+            if (visit == _visit && version == _version) { _saveWanted = false; Error(e); }
+        }
+        finally { if (visit == _visit) _checking = false; }
+    }
+
+    // TextEdit moves line backgrounds with inserted/deleted lines before TextChanged.
+    // Clear the old and shifted rows immediately, without scanning an entire long story.
+    private void ClearMarks(int shift = 0)
+    {
+        int count = _editor.GetLineCount();
+        foreach (int line in _marked)
+        {
+            if (line < count) _editor.SetLineBackgroundColor(line, Colors.Transparent);
+            int moved = line + shift;
+            if (shift != 0 && moved >= 0 && moved < count)
+                _editor.SetLineBackgroundColor(moved, Colors.Transparent);
+        }
+        _marked.Clear();
+    }
+
+    private void RenderAnalysis(AuthorAnalysis? analysis)
+    {
+        _analysis = analysis;
+        _issues.Clear();
+        _outline.Clear();
+        int lineCount = _editor.GetLineCount();
+        ClearMarks();
+        foreach (var issue in analysis?.Diagnostics ?? [])
+        {
+            bool here = issue.Path == _story?.Path;
+            string where = here ? "" : issue.Path + "  ";
+            string severity = issue.Severity == "warning" ? "警告" : "错误";
+            string explanation = string.IsNullOrWhiteSpace(issue.Hint) ? issue.Message : issue.Hint;
+            int row = _issues.AddItem($"{severity}    {where}第 {issue.Line} 行    {explanation}    ·    {issue.Code}");
+            _issues.SetItemCustomFgColor(row, issue.Severity == "warning" ? Gold : Rose);
+            _issues.SetItemTooltip(row, issue.Message + "\n" + issue.Hint);
+            int line = issue.Line - 1;
+            if (here && line >= 0 && line < lineCount && _marked.Add(line))
+                _editor.SetLineBackgroundColor(line, new Color("c3313042"));
+        }
+        foreach (var scene in analysis?.Scenes ?? [])
+            _outline.AddItem($"第 {scene.Line} 行    {scene.Name}");
+        _preview.Text = analysis?.Preview ?? "";
+        _preview.PlaceholderText = _story == null ? "打开文稿后可预览字面对白。" :
+            analysis == null ? "完成检查后将更新预览。" : "当前文稿没有字面对白。";
+        _tabs.SetTabTitle(0, $"诊断  {_issues.ItemCount}");
+        _tabs.SetTabTitle(1, $"结构  {_outline.ItemCount}");
+        if (analysis == null) return;
+        if (_issues.ItemCount == 0)
+        {
+            _issues.AddItem("当前文稿未发现诊断", null, false);
+            Status("检查通过。对白预览仅展示字面内容。");
+        }
+        else Status($"发现 {_issues.ItemCount} 条诊断，单击或按 Enter 定位。", true);
+    }
+
+    private void GoToIssue(long index)
+    {
+        if (_analysis == null || index < 0 || index >= _analysis.Diagnostics.Length || _busy || _question.Visible) return;
+        var issue = _analysis.Diagnostics[index];
+        if (issue.Path == _story?.Path)
+        {
+            Jump(issue.Line);
+            Status($"第 {issue.Line} 行   {issue.Message}  {issue.Hint}", true);
+        }
+        else if (_project?.Files.Contains(issue.Path) == true)
+            GuardDraft(() => LoadStory(issue.Path, issue.Line));
+        else Status(issue.Message + "  " + issue.Hint, true);
+    }
+
+    private void GoToScene(long index)
+    {
+        if (!_busy && !_question.Visible && _analysis != null && index >= 0 && index < _analysis.Scenes.Length)
+            Jump(_analysis.Scenes[index].Line);
+    }
+
+    private void Jump(int line)
+    {
+        if (_editor.IsVisibleInTree()) _editor.GrabFocus();
+        _editor.SetCaretLine(Math.Clamp(line - 1, 0, _editor.GetLineCount() - 1));
+        _editor.SetCaretColumn(0);
+        _editor.CenterViewportToCaret();
+    }
+
+    private void RequestSave()
+    {
+        Edited();
+        if (_busy || !_dirty || _story == null || _project?.Writable != true || _question.Visible ||
+            !IsVisibleInTree()) return;
+        if (_project.Root != _story.Root || _path.Text != _project.Root)
+        {
+            Refresh();
+            Status("工程路径已变化，已恢复连接目录。请核对文稿后重新保存。", true);
+            return;
+        }
+        if (_analysis?.Proposal is not { } proposal)
+        {
+            _saveWanted = true;
+            if (!_checking) _debounce = 0;
+            return;
+        }
+        _saveWanted = false;
+        string text = _editor.Text;
+        var original = _story;
+        int count = _analysis.Diagnostics.Length;
+        string title = count > 0 ? $"保存草稿   ·   仍有 {count} 条诊断" : "保存草稿   ·   核对差异";
+        string target = System.IO.Path.Combine(original.Root,
+            original.Path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+        string details = $"写入文稿   {target}\n\n" + _analysis.Diff;
+        Ask(title, details, "确认保存", () => Save(original, text, proposal));
+    }
+
+    private async void Save(AuthorStory original, string text, string proposal)
+    {
+        int visit = ++_visit;
+        _saving = _busy = true;
+        Refresh();
+        Status("正在保存并回读文稿…");
+        try
+        {
+            var saved = await _host.SaveAsync(original, text, proposal);
+            if (visit != _visit) return;
+            int line = _editor.GetCaretLine(), column = _editor.GetCaretColumn();
+            Display(saved);
+            _editor.SetCaretLine(line);
+            _editor.SetCaretColumn(column);
+            Status(saved.Analysis.Diagnostics.Length == 0 ? "草稿已保存并回读。" : "草稿已保存，仍有诊断。");
+        }
+        catch (Exception e) { if (visit == _visit) Error(e); }
+        finally { if (visit == _visit) { _saving = _busy = false; Refresh(); } }
+    }
+
+    private void GuardDraft(Action action)
+    {
+        if (HasDraft) Ask("文稿尚未保存", "继续将放弃当前文稿的未保存修改。\n\n" +
+            _story?.Root + "\n" + _story?.Path,
+            "放弃修改", action);
+        else action();
+    }
+
+    private void Ask(string heading, string details, string approve, Action action)
+    {
+        _saveWanted = false;
+        _questionTitle.Text = heading;
+        _details.Text = details;
+        _details.ScrollVertical = 0;
+        int lines = _details.GetLineCount();
+        for (int line = 0; line < lines; line++)
+        {
+            string row = _details.GetLine(line);
+            var ink = row.StartsWith('+') ? new Color("d8eadc") :
+                row.StartsWith('-') ? new Color("f6d9d2") : Colors.Transparent;
+            _details.SetLineBackgroundColor(line, ink);
+        }
+        _confirm.Text = approve;
+        _confirmed = action;
+        _body.Hide();
+        _question.Show();
+        _cancel.GrabFocus();
+    }
+
+    private void FinishQuestion(bool approve)
+    {
+        var action = _confirmed;
+        _confirmed = null;
+        _question.Hide();
+        _body.Show();
+        if (approve) action?.Invoke();
+        else SelectCurrent();
+        if (IsVisibleInTree() && _story != null) _editor.GrabFocus();
+    }
+}

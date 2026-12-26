@@ -31,6 +31,7 @@ HOST = "Scripts/EmueraMain.cs"
 LAUNCHER = "Scripts/FirstWindow.cs"
 SURFACE = "Scripts/EmueraContent.cs"
 CANVAS = "Scripts/EmueraContent.Canvas.cs"
+ENGINE_UI = "Scripts/GenericUtils.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
 SAVE = "Scripts/Emuera/GameData/Variable/VariableEvaluator.cs"
@@ -145,24 +146,56 @@ def patch_thread(text: str) -> str:
     return text
 
 
-def patch_canvas(text: str) -> str:
-    # Keep the pinned renderer's per-cell advance, including the low surrogate.
-    text = replace_once(text, "char value = Text[index];\n\t\t\t\treturn GridGlyphTexts[value] ??= value.ToString();",
-                        "return global::EraTW.Next.GEmuera.GridGlyphs.At(Text, index, GridGlyphTexts);")
-    anchor = "if (TryGetSolidBlockElementRect(value, cellWidth, owner.EffectiveLineHeight,"
-    return replace_once(text, anchor, "if (glyph.Length == 0) return;\n\t\t\t" + anchor)
+def session_host(text: str) -> str:
+    """Retain the pinned session lifecycle. No console, overlays, or UI event sink."""
+    for statement in ("RuntimeDiagnosticsPanel.AttachFloatingTo(this);",
+                      "EmueraDebugDialogPanel.AttachTo(this);", "CreateStartupOverlay();",
+                      "ResolutionHelper.Apply();", "HideStartupOverlay();"):
+        text = replace_once(text, statement, "")
+    text = replace_between(text, "\t\t// Sprite debug viewer", '\t\tUpdateStartupStatus("Starting game...");', "")
+    text = replace_once(text, "ApplyLauncherDebugSettings();",
+                        "ApplyLauncherDebugSettings();\n\t\tdebugShowWindowOverride = false;")
+    return replace_once(text, "if (startupStatusLabel != null)\n\t\t\tstartupStatusLabel.Text = status;",
+                        "NextStartupStatus = status;")
+
+
+def game_audio(text: str) -> str:
+    """Reuse the pinned host's audio code, including channel notification semantics.
+
+    Extract only the nonvisual sound service into a Node. The old console cannot
+    be used as a sound player, even if its viewport is invisible.
+    """
+    def section(begin: str, end: str) -> str:
+        if text.count(begin) != 1 or text.count(end) != 1 or text.index(end) <= text.index(begin):
+            raise ValueError("Upstream audio service boundaries changed")
+        return text[text.index(begin):text.index(end)]
+
+    fields = section("\tAudioStreamPlayer bgmPlayer;", "\t// Rendered line indexes.")
+    reset = section("\tvoid ClearSessionAudioState()", "\tvoid ClearHtmlIslandControls()")
+    play = section("\tpublic void PlaySoundFile(string path, bool loop, int channel)", "\t// Drop unused CBG nodes")
+    play = replace_once(play, "StopContentInertia();", "")
+    play = replace_once(play, "bgmPlayer = new AudioStreamPlayer();",
+                        "bgmPlayer = new AudioStreamPlayer { Bus = EraTW.Next.GEmuera.PresentationBuses.Music };")
+    play = replace_once(play, "ResourceLoader.LoadThreadedRequest(resolved);",
+                        "ResourceLoader.LoadThreadedRequest(resolved, cacheMode: ResourceLoader.CacheMode.Ignore);")
+    publish = section("\tvoid PublishAudioPlaybackPositions()", "\t// Continue pointer tracking outside")
+    return ("using System;\nusing System.Collections.Generic;\nusing Godot;\nusing MinorShift.Emuera;\n"
+            "internal sealed partial class ModernGameAudio : Node\n{\n"
+            + fields + reset + play + publish + "}\n")
+
+
+def route_audio(text: str) -> str:
+    for method in ("PlaySoundFile", "StopSounds", "PlayBgmFile", "StopBgm", "SetSoundVolume",
+                   "SetBgmVolume", "PauseSoundChannel", "StopSoundChannel", "SetSoundChannelSpeed",
+                   "PauseBgm", "SetBgmSpeed"):
+        site = "EmueraContent.instance?." + method + "("
+        if site not in text:
+            raise ValueError("Upstream audio dispatch changed: " + method)
+        text = text.replace(site, "ModernGameAudio.Current?." + method + "(")
+    return text
 
 
 def patch_surface(text: str) -> str:
-    text = replace_once(text, "DrawGridChar(text[i], drawX,", "DrawGridChar(text[i], i, drawX,")
-    text = replace_once(text, "void DrawGridChar(char value, float x,", "void DrawGridChar(char value, int index, float x,")
-    text = replace_once(text, "string glyph = GridGlyphTexts[value] ??= value.ToString();",
-                        "string glyph = global::EraTW.Next.GEmuera.GridGlyphs.At(text, index, GridGlyphTexts);\n"
-                        "\t\t\tif (glyph.Length == 0) return;")
-    # The host already caches live streams. A second cache can resurrect a
-    # finalizing C# resource between the threaded request and get on restart.
-    text = replace_once(text, "ResourceLoader.LoadThreadedRequest(resolved);",
-                        "ResourceLoader.LoadThreadedRequest(resolved, cacheMode: ResourceLoader.CacheMode.Ignore);")
     marker = ("void OnButtonPressed(string input, long generation, bool skip = false, int mouseVk = 0x01)\n"
               "\t{\n\t\tRememberCurrentContentScroll();")
     return replace_once(text, marker, marker +
@@ -490,7 +523,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, CONTENT, VARIABLE, UTILS, READER, SURFACE, CANVAS, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, ENGINE_UI, CONTENT, VARIABLE, UTILS, READER, SURFACE, CANVAS, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -534,9 +567,12 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == PRINT:
             text = patch_print(text)
         elif path == SURFACE:
+            desired["Next/ModernUI/Host/ModernGameAudio.Code.g.cs"] = game_audio(text).encode("utf-8")
             text = patch_surface(text)
         elif path == CANVAS:
-            text = patch_canvas(text)
+            pass  # Restore any previously composed grid changes.
+        elif path == ENGINE_UI:
+            text = route_audio(text)
         elif path == CONTENT:
             text = patch_content(text)
         elif path == SAVE:
@@ -572,10 +608,9 @@ def compose(upstream: Path, own: Path) -> None:
                                 'installMods();\n            EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);')
             text = text[:start] + body + text[end:]
         elif path == LAUNCHER:
-            text = replace_once(text, "BuildLauncherUi();", "if (NextDirectLaunch()) return;\n\t\tBuildLauncherUi();")
-            text = replace_once(text, "var background = GEmueraTheme.CreateBackground();",
-                                "var background = NextLauncherBackground();")
-            text = replace_once(text, 'GetTree().ChangeSceneToFile("res://main.tscn");', "NextLaunchWorkbench(entry.GameRoot);")
+            # Keep only the upstream session configuration API. The launcher is
+            # not patched or mounted, including when an old scene URL is used.
+            pass
         elif path == VARIABLE:
             text = patch_variable(text)
         elif path == UTILS:
@@ -593,6 +628,7 @@ def compose(upstream: Path, own: Path) -> None:
                 "stream = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);",
                 "stream = new FileStream(uEmuera.Utils.ResolveExistingFilePath(filepath), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);")
         else:
+            text = session_host(text)
             marker = "bool useSessionIsolation = GenericUtils.GetRuntimeDiagnosticsConfig()?.MigrationSessionIsolationEnabled == true;"
             text = replace_once(text, marker,
                 "bool useSessionIsolation = EraTW.Next.GEmuera.NextBridge.Enabled || "
@@ -603,6 +639,16 @@ def compose(upstream: Path, own: Path) -> None:
             fence = "\t\tvoid setWait()\n\t\t{\n\t\t\tconsole.ReadAnyKey();"
             text = replace_once(text, fence, fence + "\n\t\t\tconsole.NextMarkActionEnd();")
         desired[path] = text.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
+    # Every supported route and both historic scene URLs resolve to a single
+    # workbench. Do not mount an upstream scene even for the initial frame.
+    for scene in ("project.godot", "first_window.tscn", "main.tscn"):
+        originals[scene] = subprocess.check_output(["git", "show", f"{PIN}:{scene}"], cwd=upstream)
+        if scene == "project.godot":
+            desired[scene] = replace_once(originals[scene].decode("utf-8"),
+                'run/main_scene="res://first_window.tscn"',
+                'run/main_scene="res://Next/NextWorkbench.tscn"').encode("utf-8")
+        else:
+            desired[scene] = (own / "integrations/gemuera/NextWorkbench.tscn").read_bytes()
     project = 'gemuera-c#.csproj'
     originals[project] = subprocess.check_output(['git', 'show', f'{PIN}:{project}'], cwd=upstream)
     host = originals[project].decode('utf-8')

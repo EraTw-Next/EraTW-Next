@@ -17,7 +17,7 @@ public partial class NextWorkbench
         _transitioning = true;
         EndTitle();
         ObserveSceneMedia();
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         RenderChoices(); RenderInput();
         try
         {
@@ -35,7 +35,7 @@ public partial class NextWorkbench
         finally
         {
             _transitioning = false;
-            ApplyNativeInputOwner();
+            SyncPanelInput();
             RenderChoices(); RenderInput();
             _lifecycle.Release();
         }
@@ -53,8 +53,9 @@ public partial class NextWorkbench
 
     private async Task CloseStartupAsync(int code)
     {
-        if (_closing) return;
+        if (_closing || !AllowAuthorExit(code)) return;
         _closing = true;
+        if (_workbench != null) await _workbench.ShutdownAsync();
         if (_boot != null) await _boot.ShutdownAsync();
         while (_openingBinary) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         GetTree().Quit(code);
@@ -62,18 +63,19 @@ public partial class NextWorkbench
 
     private async Task CloseAsync(int code)
     {
-        if (_closing) return;
+        if (_closing || !AllowAuthorExit(code)) return;
         _closing = true;
         EndTitle();
         ObserveSceneMedia();
         await _lifecycle.WaitAsync();
         _transitioning = true;
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         try
         {
             // No new preset checks can start while closing. Finish their native
             // image decoding before Godot tears down its runtime.
             await Task.WhenAll(DrainMediaPresetChecksAsync(), _boot.ShutdownAsync(),
+                _workbench?.ShutdownAsync() ?? Task.CompletedTask,
                 _mediaWindow?.ShutdownAsync() ?? Task.CompletedTask);
             await _nativeMain.NextStopAsync();
             // Quit is deferred until the iteration ends. Stop the owner before

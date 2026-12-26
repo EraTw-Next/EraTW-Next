@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../integrations/gemuera/Frontend/**/*.cs" />
+    <Compile Include="../../integrations/gemuera/ModernUI/Components/**/*.cs" />
   </ItemGroup>
 </Project>

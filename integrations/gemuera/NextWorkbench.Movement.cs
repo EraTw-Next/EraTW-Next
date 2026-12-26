@@ -112,7 +112,7 @@ public partial class NextWorkbench
         // before SyncScrollView binds it. Do not synthesize a travel receipt.
         if (Exploring && !_originalWorld && frame is { TimeoutMs: > 0, Ended: false,
             Error: null, RequestId: >= 0 } && MountedScroll(frame) &&
-            (frame.TrialScrollInput || frame.InputType == "Void") && !NeedsNativePresentation(frame))
+            (frame.TrialScrollInput || frame.InputType == "Void"))
         {
             _worldSubmission = null;
             _explorationReturn = null;
@@ -131,12 +131,6 @@ public partial class NextWorkbench
                     ack.Revision == before.Revision && ack.DecisionId == before.DecisionId && ack.Value == pending.Value))
             {
                 _worldSubmission = null;
-                if (NeedsNativePresentation(frame) || frame.TimeoutMs > 0 && !MountedScroll(frame))
-                {
-                    _explorationReturn = new(_worldPage, before.SessionId, before.RequestId, before.DecisionId);
-                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
-                    return;
-                }
                 if (!IsObservedExitExpired(frame) && !IsObservedConversationExpired(frame))
                 {
                     GoToWorld(WorldPage.Reading, true);
@@ -330,7 +324,7 @@ public partial class NextWorkbench
                 // A rebuilt list can reuse the same choice index for a
                 // different route. Hand keyboard focus to stable map chrome,
                 // never to an uninspected replacement row.
-                if (_worldPage == WorldPage.Atlas && !NativeSurfaceActive &&
+                if (_worldPage == WorldPage.Atlas &&
                     oldAtlas.IsVisibleInTree() && _worldHeading.IsVisibleInTree() &&
                     GetViewport().GuiGetFocusOwner() is { } owner && oldAtlas.IsAncestorOf(owner))
                     _worldHeading.GrabFocus();
@@ -349,7 +343,7 @@ public partial class NextWorkbench
             atlas.ReturnToGameRequested += entry =>
             {
                 if (!ReferenceEquals(atlas, _worldAtlas) || _worldPage != WorldPage.Atlas ||
-                    !entry.IsVisibleInTree() || entry.Disabled || NativeSurfaceActive ||
+                    !entry.IsVisibleInTree() || entry.Disabled ||
                     _shown is not { Ended: false, RequestId: >= 0,
                         Region: { Status: "observed", Current: not null } } shown ||
                     NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
@@ -434,7 +428,7 @@ public partial class NextWorkbench
     private bool CancelObservedExit()
     {
         if (_originalWorld || _worldPage != WorldPage.Atlas || _exitIntent is not { } inspected ||
-            NativeSurfaceActive || ReadingHistory || EditingPalette || _transitioning || _closing)
+            ReadingHistory || EditingPalette || _transitioning || _closing)
             return false;
 
         ClearExitInspection();
@@ -477,7 +471,7 @@ public partial class NextWorkbench
     {
         if (PresentationOwnsInput || _worldSubmission is not null || _worldPage != WorldPage.Atlas ||
             _exitIntent is not { } intent || _submittedExit == intent.Decision ||
-            ReadingHistory || EditingPalette || NativeSurfaceActive || _transitioning || _closing) return;
+            ReadingHistory || EditingPalette || _transitioning || _closing) return;
 
         var latest = NextBridge.Latest;
         if (latest is not { Ended: false, RequestId: >= 0, Region: { Status: "observed", Current: { } from } data } ||

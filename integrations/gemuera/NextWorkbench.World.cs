@@ -18,11 +18,6 @@ public partial class NextWorkbench
     private AtlasBrowseReturn? _atlasBrowseReturn;
     private long _worldNavigationVersion;
     private bool Exploring => _worldPage != WorldPage.Reading;
-    // Only explicit, source-bound automated fixtures may exercise the internal original renderer.
-    private bool NativeMenuFixture => _test || (_shown?.Region?.ProfileId == "original-neutral-W1" &&
-        OS.GetCmdlineUserArgs().Any(arg => arg == "--next-w1-movement-test" ||
-            arg.StartsWith("--next-w1-reload-test=", StringComparison.Ordinal)));
-
     // A title function can also initialize or call into other gameplay.
     // Label only its own observed input before any characters are admitted.
     private static bool IsNativeOpening(NativeFrame? frame) =>
@@ -33,7 +28,7 @@ public partial class NextWorkbench
     private void RefreshExploreEntry()
     {
         bool opening = OpeningWait;
-        UiButtons.Availability(_worldOpen, !opening && !NativeSurfaceActive && !Exploring, "查看地点与同场人物",
+        UiButtons.Availability(_worldOpen, !opening && !Exploring, "查看地点与同场人物",
             opening ? "完成开场后即可查看地图。" : Exploring ? "已在探索视图" : "请先完成当前独占交互");
     }
     private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
@@ -79,7 +74,7 @@ public partial class NextWorkbench
             FocusMode = FocusModeEnum.All };
         _worldHeading.AddThemeColorOverride("font_color", new Color("#e6b87c"));
         tabs.AddChild(_worldHeading);
-        var originalMenu = _worldOriginalMenu = new Button { Name = "WorldOriginal", Text = "原生菜单" };
+        var originalMenu = _worldOriginalMenu = new Button { Name = "WorldOriginal", Text = "返回游玩", Visible = false };
         originalMenu.Pressed += () => OpenOriginalFromExploration(originalMenu);
         tabs.AddChild(originalMenu);
         _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
@@ -122,15 +117,15 @@ public partial class NextWorkbench
 
     private void RefreshWorldFallback()
     {
-        bool missing = !_originalWorld && Exploring && !NativeSurfaceActive &&
+        bool missing = !_originalWorld && Exploring &&
             _shown is { Ended: false, RequestId: >= 0 } shown &&
             shown.Region is not { Status: "observed", Current: not null };
-        if (!missing && _worldFallbackNative.HasFocus() && Exploring && !NativeSurfaceActive)
+        if (!missing && _worldFallbackNative.HasFocus() && Exploring)
             _worldHeading.GrabFocus();
         _worldFallback.Visible = missing;
         _worldScroll.Visible = !missing;
         _worldStatus.Visible = !missing;
-        _worldOriginalMenu.Visible = NativeMenuFixture && !missing;
+        _worldOriginalMenu.Visible = false;
         if (!missing) return;
         bool people = _worldPage == WorldPage.People;
         _worldFallbackTitle.Text = people ? "尚未取得人物资料" : "尚未取得地图和出口资料";
@@ -205,96 +200,45 @@ public partial class NextWorkbench
 
     private void OpenOriginalFromExploration(Button? returnFocus)
     {
-        if (!Exploring || _shown is not { Ended: false } frame || _transitioning || _closing ||
-            ReadingHistory || EditingPalette) return;
-        if (!NativeMenuFixture)
-        {
-            // A read-only preview cannot grant extra input authority.
-            GoToWorld(WorldPage.Reading, true);
-            return;
-        }
-        _explorationReturn = new(_worldPage, frame.SessionId, frame.RequestId, frame.DecisionId,
-            ReturnFocus: returnFocus);
-        SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
-    }
-
-    private bool CanReturnToExploration(ExplorationReturn origin)
-    {
-        // Receipt progress is not a game phase. Wait for the current native
-        // request to be projected; never cover a forced or timed native wait.
-        return _shown is { Ended: false, TimeoutMs: <= 0, RequestId: >= 0 } shown &&
-            NextBridge.Latest is { Ended: false, TimeoutMs: <= 0 } latest &&
-            !NeedsNativePresentation(shown) && !NeedsNativePresentation(latest) &&
-            latest.SessionId == origin.Session && shown.SessionId == origin.Session &&
-            shown.RequestId == latest.RequestId && shown.DecisionId == latest.DecisionId;
+        if (Exploring) GoToWorld(WorldPage.Reading, true);
     }
 
     private void UpdateExplorationReturn()
     {
-        if (_explorationReturn is { } saved &&
-            (_shown is null || _shown.Ended || _shown.SessionId != saved.Session))
+        if (_explorationReturn is { } saved && (_shown is null || _shown.Ended || _shown.SessionId != saved.Session))
             _explorationReturn = null;
-        var origin = _surfaceMode == SurfaceMode.InlineNative ? _explorationReturn : null;
-        _inlineToggle.Text = origin?.Page switch
-        {
-            WorldPage.Atlas => "返回地图",
-            WorldPage.People => "返回人物",
-            _ => "返回阅读"
-        };
-        _inlineToggle.Disabled = _surfaceMode == SurfaceMode.InlineNative && (origin is null
-            ? MustKeepNativeVisible() : !CanReturnToExploration(origin));
-        _inlineToggle.TooltipText = _inlineToggle.Disabled ? "请先完成当前操作。" : "";
-    }
-
-    private void ToggleInlineNative()
-    {
-        if (_surfaceMode != SurfaceMode.InlineNative)
-        {
-            SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
-            return;
-        }
-        if (_explorationReturn is not { } origin)
-        {
-            SetSurfaceMode(SurfaceMode.Reading);
-            return;
-        }
-        if (_transitioning || _closing || ReadingHistory || EditingPalette || !CanReturnToExploration(origin)) return;
-        bool sameWait = _shown!.RequestId == origin.Request && _shown.DecisionId == origin.Decision;
-        if (!sameWait)
-        {
-            _worldSession = Guid.Empty;
-            _worldRoster?.ResetInspection();
-        }
-        SetSurfaceMode(SurfaceMode.Reading);
-        GoToWorld(origin.Page, true);
-        // Never restore an entry from a previous decision or a node removed
-        // by a projection refresh. Native handoffs still own their focus.
-        if (sameWait && _worldPage == origin.Page && !NativeSurfaceActive &&
-            _shown is { } shown && NextBridge.Latest is { Ended: false } live &&
-            live.SessionId == origin.Session && live.RequestId == origin.Request &&
-            live.DecisionId == origin.Decision && live.Revision == shown.Revision &&
-            origin.ReturnFocus is { } entry && GodotObject.IsInstanceValid(entry) &&
-            entry.IsInsideTree() && entry.IsVisibleInTree() && !entry.Disabled &&
-            entry.FocusMode != FocusModeEnum.None)
-            entry.GrabFocus();
-        FocusReturnedConversation(origin);
     }
 
     private bool _peopleFromScroll;
 
-    private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People && !_peopleFromScroll
-        ? WorldPage.Atlas : WorldPage.Reading, true);
+    private sealed record ReadingReturn(PresentationWaitKey Wait, string Person);
+    private ReadingReturn? _fromReading;
+
+    private void BackFromWorld()
+    {
+        var origin = _fromReading;
+        GoToWorld(_worldPage == WorldPage.People && !_peopleFromScroll && origin == null
+            ? WorldPage.Atlas : WorldPage.Reading, true);
+        if (origin == null || _worldPage != WorldPage.Reading) return;
+        long version = _worldNavigationVersion;
+        Callable.From(() =>
+        {
+            if (_worldNavigationVersion != version || !FloatingAllowed || CurrentCommandWait() != origin.Wait) return;
+            UpdateReadingContextBar();
+            if (_readingContextBar?.Entry(origin.Person) is { } entry) ReturnFocus(entry);
+        }).CallDeferred();
+    }
 
     private void OpenAtlasPerson(NextRegionMap atlas, string id, Button entry)
     {
         if (_worldPage != WorldPage.Atlas || _originalWorld || !ReferenceEquals(atlas, _worldAtlas) ||
-            !entry.IsVisibleInTree() || OpeningWait || NativeSurfaceActive || ReadingHistory || EditingPalette ||
+            !entry.IsVisibleInTree() || OpeningWait || ReadingHistory || EditingPalette ||
             _transitioning || _closing ||
             _shown is not { Ended: false, RequestId: >= 0,
                 Region: { Status: "observed", Current: not null } } shown ||
             NextBridge.Latest is not { Ended: false, TimeoutMs: <= 0,
                 Region: { Status: "observed", Current: not null } region } live ||
-            NeedsNativePresentation(live) || live.SessionId != shown.SessionId || live.RequestId != shown.RequestId ||
+            live.SessionId != shown.SessionId || live.RequestId != shown.RequestId ||
             live.DecisionId != shown.DecisionId || live.Revision != shown.Revision ||
             region.People.Count(person => person.Id == id) != 1 ||
             _worldRoster?.ObservedDisplayName(id) is null)
@@ -322,7 +266,7 @@ public partial class NextWorkbench
         // The shared scroll container must first size its newly visible atlas.
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if (_closing || _transitioning || NativeSurfaceActive || ReadingHistory || EditingPalette ||
+        if (_closing || _transitioning || ReadingHistory || EditingPalette ||
             _worldNavigationVersion != navigation || _worldPage != WorldPage.Atlas ||
             !ReferenceEquals(_worldAtlas, saved.Atlas) || !saved.Atlas.IsVisibleInTree() ||
             GetWindow().Size != saved.Window || _worldScroll.ScrollVertical != 0 ||
@@ -332,15 +276,17 @@ public partial class NextWorkbench
         _worldScroll.ScrollVertical = saved.Scroll;
     }
 
-    private void GoToWorld(WorldPage page, bool focus, Button? atlasReturnFocus = null)
+    private void GoToWorld(WorldPage page, bool focus, Button? atlasReturnFocus = null,
+        ReadingReturn? fromReading = null)
     {
-        if (page != WorldPage.Reading && (OpeningWait || NativeSurfaceActive || ReadingHistory || EditingPalette ||
+        if (page != WorldPage.Reading && (OpeningWait || ReadingHistory || EditingPalette ||
             _transitioning || _closing || _shown is not { Ended: false })) return;
         var previous = _worldPage;
         var browse = previous == WorldPage.People && page == WorldPage.Atlas ? _atlasBrowseReturn : null;
         if (previous != page)
         {
             _worldNavigationVersion++;
+            _fromReading = page == WorldPage.People && previous == WorldPage.Reading ? fromReading : null;
             _atlasBrowseReturn = previous == WorldPage.Atlas && page == WorldPage.People
                 ? RememberAtlasScroll(atlasReturnFocus) : null;
         }
@@ -355,7 +301,8 @@ public partial class NextWorkbench
             if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);
             else PresentObservedWorld(_shown!);
             _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
-            _worldBack.Text = _peopleFromScroll ? "返回绘卷" : page == WorldPage.People ? "返回地图" : "返回阅读";
+            _worldBack.Text = _peopleFromScroll ? "返回绘卷" :
+                page == WorldPage.People && _fromReading == null ? "返回地图" : "返回阅读";
             _worldPeople.Visible = page == WorldPage.Atlas;
             _worldStatus.Text = _originalWorld ? "原创联验样例 · 仅查看；不代表游戏当前地点或人物。"
                 : TargetSelectionNotice() ?? ObservedWorldStatus(_shown?.Region, page);
@@ -366,7 +313,7 @@ public partial class NextWorkbench
         UpdateDepartureControl();
         UpdateTargetAction();
         Array.Clear(_pressedChoices);
-        ApplyNativeSurface();
+        ApplyModernCanvas();
         RefreshWorldFallback();
         RenderChoices();
         RenderInput();

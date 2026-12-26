@@ -102,7 +102,7 @@ public partial class NextWorkbench
         // This focuses only a read-only shortcut after the player returns.
         // Opening the original menu manually or reviewing a later wait must
         // not pick up an old conversation merely because it is still visible.
-        if (!origin.ReviewConversation || _worldPage != WorldPage.People || NativeSurfaceActive ||
+        if (!origin.ReviewConversation || _worldPage != WorldPage.People ||
             !_conversationHistory.IsVisibleInTree() ||
             _conversationBookmark is not { Ready: true, Request: { } request, ObservationWait: { } wait } mark ||
             mark.Session != origin.Session || request != origin.Request || mark.Decision != origin.Decision ||
@@ -118,7 +118,7 @@ public partial class NextWorkbench
 
     private void JumpToConversationHistory()
     {
-        if (!_conversationHistory.Visible || ReadingHistory || EditingPalette || NativeSurfaceActive ||
+        if (!_conversationHistory.Visible || ReadingHistory || EditingPalette ||
             _conversationBookmark is not { Ready: true } mark || !ReferenceEquals(mark.Journal, NextBridge.Journal) ||
             mark.Session != _shown?.SessionId || mark.Session != NextBridge.Latest?.SessionId) return;
         int index = _historyPaths.IndexOf(mark.Journal.Path);

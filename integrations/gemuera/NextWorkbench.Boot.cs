@@ -14,7 +14,6 @@ public partial class NextWorkbench
     private string _profile = "snake";
     private bool _openingBinary;
     private string? _hostStage;
-    internal bool BehindLauncher { get; init; }
     private bool BootOwnsInput => _boot is { Phase: BootPhase.Booting or BootPhase.TitleOverlay or BootPhase.Failed };
 
     private void BeginPresentation()
@@ -28,7 +27,7 @@ public partial class NextWorkbench
             LegacyMasterLevel());
         settings.SaveFailed += error => GD.PushWarning("显示偏好仅应用到本次会话 · " + error);
         _preferences = settings;
-        _commands = new HostCommandProxy(CurrentCommandWait);
+        InstallModernSlots();
         _mute = new PresentationMute();
         var mixer = new PresentationMixer { Name = "PresentationMixer" };
         AddChild(mixer);
@@ -37,26 +36,14 @@ public partial class NextWorkbench
         AddChild(_boot);
         _boot.HintChanged += show => _preferences.Update(_preferences.Current with { ShowBootHint = show });
         _boot.Chosen += ChooseTitle;
-        _boot.Skipped += () => { if (_native != null) ApplyNativeInputOwner(); };
+        _boot.Skipped += SyncPanelInput;
         InstallDisplayControls();
         InstallShortcuts();
         BuildMapNavigation();
         BeginClip();
-        if (BehindLauncher)
-        {
-            _boot.DisplayBehindLauncher(true);
-            return;
-        }
         var arg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root=", StringComparison.Ordinal));
         string requested = arg == null ? ProjectSettings.GlobalizePath("res://Next/fixture") : arg["--game-root=".Length..];
         _ = PrepareWorkbenchAsync(requested, arg != null);
-    }
-
-    internal void LaunchSelected(string path, string profile)
-    {
-        _boot.DisplayBehindLauncher(false);
-        _profile = profile;
-        _ = PrepareWorkbenchAsync(path, true);
     }
 
     private string? _referenceMedia;
@@ -148,8 +135,12 @@ public partial class NextWorkbench
         var frame = NextBridge.Latest;
         if (_presentationFailure != null || frame is { Ended: true } or { Error: not null })
         {
-            // Reveal the original error or end-of-session diagnostics.
-            EndTitle();
+            if (_boot.Phase != BootPhase.Failed)
+            {
+                _title = null;
+                string? reason = _presentationFailure?.Message ?? frame?.Error;
+                _boot.ShowFailure(string.IsNullOrWhiteSpace(reason) ? "本次游玩已结束" : "无法继续 · " + reason);
+            }
             return;
         }
         if (frame == null || frame.RequestId < 0) { UpdateLoadingStatus(); return; }
@@ -171,7 +162,7 @@ public partial class NextWorkbench
         else { EndTitle(); return; }
         _title = (frame.SessionId, frame.Revision);
         _boot.ShowTitle(menu, frame.Revision);
-        ApplyNativeInputOwner();
+        SyncPanelInput();
     }
 
     private void ChooseTitle(long revision, string value)
@@ -197,6 +188,6 @@ public partial class NextWorkbench
         if (_title == null && _boot.Phase == BootPhase.InGame) return;
         _title = null;
         _boot.Leave();
-        ApplyNativeInputOwner();
+        SyncPanelInput();
     }
 }

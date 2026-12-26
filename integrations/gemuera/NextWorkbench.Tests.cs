@@ -80,13 +80,15 @@ public partial class NextWorkbench
             frame.Receipt.FollowingRequestId == frame.RequestId,
             "Native UI input lost its original identity or authoritative following wait.");
         var waiting = frame;
-        EmueraContent.instance.TestNextNativeButton("60", waiting.ButtonGeneration - 1);
+        await WaitForPresentationAsync(waiting);
+        AssertNative(!DispatchPresented(waiting with { ButtonGeneration = waiting.ButtonGeneration - 1 }, "60", _ => true),
+            "A stale generation reached command transport.");
         for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
             "A stale native button advanced the following WAIT.");
         // A CURRENT native button can still advance WAIT; no blanket ban on
         // button input or special waits is used to fix the old-generation case.
-        EmueraContent.instance.TestNextNativeButton("", waiting.ButtonGeneration);
+        AssertNative(Submit(waiting, ""), "A live wait was rejected.");
         frame = await WaitFor(f => f.RequestId != waiting.RequestId && Transcript(f).Contains("NEXT_TRANSIENT_CONTINUED"));
         AssertNative(!Transcript(frame).Contains("NEXT_TRANSIENT_A") &&
             !Transcript(frame).Contains("NEXT_TRANSIENT_B"), "CLEARLINE did not execute natively.");
@@ -157,10 +159,7 @@ public partial class NextWorkbench
 
     private async Task<NativeFrame> TestAutomaticNativeAsync(NativeFrame frame)
     {
-        AssertNative(FindChild("InlineNativeNotice", true, false) is Label,
-            "Inline native is missing a visible input-ownership cue.");
-        var notice = (Label)FindChild("InlineNativeNotice", true, false)!;
-        AssertNative(!notice.IsVisibleInTree(), "Native cue appeared in reading mode.");
+        AssertModernTree();
         var blocked = await Act(frame, "83", "NEXT_PRIMITIVE_WAIT");
         await WaitForPresentationAsync(blocked);
         bool fallback = blocked.Primitive is null;
@@ -168,44 +167,21 @@ public partial class NextWorkbench
             NextBridge.Latest is { } owned && owned.SessionId == blocked.SessionId &&
             owned.RequestId == blocked.RequestId && owned.Receipt == blocked.Receipt,
             "The primitive wait did not retain its authoritative input identity.");
-        if (fallback)
-        {
-            AssertNative(NeedsNativePresentation(blocked) && _modern.IsVisibleInTree() && _native.IsVisibleInTree() &&
-                notice.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
-                !_choiceScroll.IsVisibleInTree() && Math.Abs(_native.Size.X - _sceneStage.Size.X) <= 1,
-                "An unprojectable primitive request did not give exclusive focus to the embedded host.");
-            _historyWindow.Show();
-            AssertNative(_viewport.GuiDisableInput, "Opening history did not suspend native input.");
-            _historyWindow.Hide();
-            AssertNative(!_viewport.GuiDisableInput, "Closing history did not restore eligible native input.");
-        }
-        else
-        {
-            AssertNative(!NeedsNativePresentation(blocked) && _primitivePanel.IsVisibleInTree() &&
-                _primitiveArea.HasFocus() && !_native.IsVisibleInTree() && _viewport.GuiDisableInput &&
-                !_choiceScroll.IsVisibleInTree() && !notice.IsVisibleInTree(),
-                "A witnessed primitive request did not give exclusive focus to the modern board.");
-            _historyWindow.Show();
-            AssertNative(PrimitiveBlocked(), "Opening history did not suspend primitive input.");
-            _historyWindow.Hide();
-            AssertNative(!PrimitiveBlocked(), "Closing history did not restore eligible primitive input.");
-        }
+        AssertNative(!fallback && _primitivePanel.IsVisibleInTree() &&
+            _primitiveArea.HasFocus() && !_choiceScroll.IsVisibleInTree(),
+            "A witnessed primitive request did not give exclusive focus to the modern board.");
+        _historyWindow.Show();
+        AssertNative(PrimitiveBlocked(), "Opening history did not suspend primitive input.");
+        _historyWindow.Hide();
+        AssertNative(!PrimitiveBlocked(), "Closing history did not restore eligible primitive input.");
         var resumed = await WaitFor(f => f.SessionId == frame.SessionId &&
             f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
         await WaitForPresentationAsync(resumed);
-        if (fallback && _native.IsVisibleInTree())
-        {
-            AssertNative(!NeedsNativePresentation(resumed) && _inlineToggle.IsVisibleInTree() && !_inlineToggle.Disabled,
-                "The resolved primitive wait did not expose the actual Return control.");
-            _inlineToggle.GrabFocus();
-            PushEnter();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-        AssertNative(!notice.IsVisibleInTree() && !_primitivePanel.IsVisibleInTree() &&
-            _modern.IsVisibleInTree() && !_native.IsVisibleInTree() && !_inlineToggle.IsVisibleInTree() &&
+        AssertModernTree();
+        AssertNative(!_primitivePanel.IsVisibleInTree() && _scroll!.IsVisibleInTree() &&
             NextBridge.Latest?.RequestId == resumed.RequestId && NextBridge.Latest?.Receipt == resumed.Receipt,
-            "Primitive completion did not restore reading or consumed another decision.");
-        GD.Print($"ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true route={(fallback ? "embedded" : "modernBoard")}");
+            "Primitive completion did not restore the scroll or consumed another decision.");
+        GD.Print("ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true route=modernBoard");
         return resumed;
     }
 
@@ -324,12 +300,12 @@ public partial class NextWorkbench
         AssertNative(stage is { Visible: false }, "Unbound person inherited the previous portrait.");
         Activate(roster.Entry("keeper"));
         AssertNative(stage is { Visible: true }, "Returning to the bound person did not restore the portrait.");
-        AssertNative(Page("WorldPeopleView").IsVisibleInTree() && !_native.IsVisibleInTree() &&
+        AssertNative(Page("WorldPeopleView").IsVisibleInTree() &&
             roster.InspectedId == "keeper", "The modern people page did not retain its inspected person.");
         Activate(Named("WorldBack"));
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldPeople").HasFocus(),
             "Return from people did not restore the map and focus.");
-        AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_native.IsVisibleInTree(),
+        AssertNative(Page("WorldAtlas").IsVisibleInTree(),
             "The modern atlas was not available.");
         Activate(Named("WorldBack"));
         AssertNative(_modern.IsVisibleInTree(), "Returning to reading hid the story.");
@@ -494,7 +470,7 @@ public partial class NextWorkbench
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
             frame = await TestInputContextAsync(frame);
             frame = await TestAutomaticNativeAsync(frame);
-            AssertNative(_modern.Visible && !_native.Visible, "The player did not return to modern projection.");
+            AssertNative(_scroll!.IsVisibleInTree(), "The player did not return to modern projection.");
             AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, "90"), "Final command not queued.");
             var finished = await WaitFor(f => Transcript(f).Contains("NEXT_FINISHED:10:访客🙂"));
             await WaitForPresentationAsync(finished);

@@ -48,5 +48,23 @@ internal static class AuthoringHostChecks
         host.Disconnect();
         Check(!host.Connected, "subprocess still attached");
         Check((await host.ConnectAsync(fixture.Root)).Files.SequenceEqual([path]), "connection cannot restart");
+        using var other = new MediaFixtures();
+        var otherFile = Path.Combine(other.Root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(otherFile)!);
+        File.WriteAllBytes(otherFile, original);
+        await host.ConnectAsync(other.Root);
+        try { await host.ReviewAsync(story, edited); throw new Exception("wrong workspace accepted"); }
+        catch (InvalidOperationException e) { Check(e.Message.Contains("conflict"), "wrong session refusal"); }
+        Check(File.ReadAllBytes(otherFile).SequenceEqual(original), "second project changed");
+        await host.DrainAsync();
+        Check(!host.Connected, "shutdown did not detach author process");
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            var connecting = host.ConnectAsync(fixture.Root);
+            await host.DrainAsync();
+            try { await connecting; }
+            catch (OperationCanceledException) { }
+            Check(!host.Connected, "late startup survived shutdown");
+        }
     }
 }

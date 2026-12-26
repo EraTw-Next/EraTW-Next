@@ -11,6 +11,7 @@ public partial class NextWorkbench
     private async Task TestPresentationUiAsync(NativeFrame title)
     {
         await WaitForPresentationAsync(title);
+        AssertModernTree();
         await UiWait(() => _boot.OriginalPlaying && _boot.FrameIndex >= 55, "Missing original character sequence");
         var menu = _boot.GetNode<Control>("TitleNavigation");
         var track = _boot.GetNode<AudioStreamPlayer>("BadApplePlayer/BadAppleSound");
@@ -19,6 +20,11 @@ public partial class NextWorkbench
         foreach (var size in UiSizes)
         {
             await UiResize(size);
+            var port = menu.FindChildren("*", "ScrollContainer", true, false).OfType<ScrollContainer>().Single();
+            var actions = UiControl<HBoxContainer>(menu, "TitleTools");
+            AssertNative(!port.GetVScrollBar().Visible &&
+                Math.Abs(UiControl<Button>(menu, "TitleChoice0").Size.X - actions.Size.X) <= 1,
+                $"Unexpected title scrollbar or misaligned menu at {size}");
             await UiShot($"title-{size.X}", UiLeaves(_boot));
         }
         var index = _boot.FrameIndex;
@@ -50,7 +56,7 @@ public partial class NextWorkbench
         var seen = new HashSet<long>();
         var timed = await WaitFor(f => f.FunctionName == "PRINT_IMAGE_ANIMATION" && f.TimeoutMs > 0);
         await WaitForPresentationAsync(timed);
-        GD.Print($"ERATW_GRID mode={_surfaceMode} type={timed.InputType} keys={string.Join("/",timed.SceneMediaKeys ?? [])} complete={timed.TrialTextInputComplete} surface={timed.ButtonSurface?.Targets.Length} primitive={timed.Primitive != null} count={timed.Choices.Length} ready={MediaOnlyWait(timed)}");
+        GD.Print($"ERATW_GRID mode=scroll type={timed.InputType} keys={string.Join("/",timed.SceneMediaKeys ?? [])} complete={timed.TrialTextInputComplete} surface={timed.ButtonSurface?.Targets.Length} primitive={timed.Primitive != null} count={timed.Choices.Length} ready={MediaOnlyWait(timed)}");
         await WaitForLayout(3);
         await CaptureDisplay(CapturePath!, "atlas-start");
         long epoch = -1;
@@ -66,7 +72,7 @@ public partial class NextWorkbench
             }
             await WaitForLayout(1);
         }
-        AssertNative(seen.Count >= 7, $"Only {seen.Count} observed atlas frames, mode={_surfaceMode} claimed={window.IsPlaying}");
+        AssertNative(seen.Count >= 7, $"Only {seen.Count} observed atlas frames, mode=scroll claimed={window.IsPlaying}");
         var cue = await WaitFor(f => f.FunctionName == "UI_VISIT" && f.InputType is "EnterKey" or "AnyKey");
         await WaitForPresentationAsync(cue);
         await UiWait(() => window.Visible && window.Epoch > epoch && surface.DecoderId.HasValue,
@@ -88,6 +94,24 @@ public partial class NextWorkbench
         TapShortcut(Key.F10);
         await UiResize(UiSizes[0]);
         AssertNative(window.Visible && window.Epoch == gif, "Lost GIF after privacy");
+        _send.GrabFocus();
+        SendShortcut(Key.V, true, alt: true);
+        SendShortcut(Key.V, false, alt: true);
+        await WaitForLayout(2);
+        var smaller = UiControl<Button>(window, "Shrink");
+        AssertNative(smaller.HasFocus(), "Alt+V did not focus media tools");
+        float scale = _preferences.Current.MediaLayout.Scale;
+        TapShortcut(Key.Enter);
+        await WaitForLayout(2);
+        AssertNative(_preferences.Current.MediaLayout.Scale < scale, "Keyboard zoom failed");
+        TapShortcut(Key.Tab);
+        await WaitForLayout(2);
+        AssertNative(UiControl<Button>(window, "Grow").HasFocus(), "Keyboard media cycle failed");
+        TapShortcut(Key.Space);
+        await WaitForLayout(2);
+        TapShortcut(Key.Escape);
+        AssertNative(_send.HasFocus() && Math.Abs(_preferences.Current.MediaLayout.Scale - scale) < .01f &&
+            NextBridge.Latest!.SameInput(cue), "Floating focus or wait was lost");
         bool audio = AudioServer.IsBusMute(0);
         PhysicalClick(_readingMute);
         AssertNative(AudioServer.IsBusMute(0) != audio && _readingMute.ButtonPressed, "Mute did not reach master");

@@ -63,7 +63,7 @@ public partial class NextWorkbench
         if (_nativeMain == null) return;
         ObserveSceneMedia();
         RenderCharacterArt();
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         PlaceFloatingWindows();
     }
 
@@ -72,7 +72,7 @@ public partial class NextWorkbench
 
     private bool ShortcutBlocked => _nativeMain == null || _closing || _transitioning || PresentationOwnsInput ||
         ReadingHistory || EditingPalette || MediaPanelOpen || _readingDialog.Visible || _checkpointPanel.Visible ||
-        _playerInfo.Dialog.Visible || _targetInfo.Dialog.Visible || NativeSurfaceActive || Exploring ||
+        _playerInfo.Dialog.Visible || _targetInfo.Dialog.Visible || Exploring ||
         _presentationFailure != null;
 
     private bool Accelerating => _hotkeys.IsAccelerating((long)Time.GetTicksMsec()) && !ShortcutBlocked &&
@@ -88,7 +88,7 @@ public partial class NextWorkbench
 
     private HotkeyFocus ShortcutFocus(Control? owner, InputEvent input)
     {
-        if (ShortcutBlocked) return HotkeyFocus.Overlay;
+        if (ShortcutBlocked || IsFloatingKey(owner)) return HotkeyFocus.Overlay;
         if (owner is LineEdit or TextEdit) return HotkeyFocus.Editing;
         if (input is InputEventMouseButton mouse &&
             (_mediaWindow is { Visible: true } clip && clip.GetGlobalRect().HasPoint(mouse.Position) ||
@@ -127,6 +127,8 @@ public partial class NextWorkbench
         CancelPrimitive();
         _scroll?.CancelGesture();
         _drawer.InterruptDrag();
+        _mediaWindow?.CancelDrag();
+        _artPanel?.CancelDrag();
         _shortcuts.CancelHeldButton();
     }
 

@@ -52,6 +52,7 @@ public partial class FrontendProbe
             var point = target.GetGlobalRect().GetCenter();
             Mouse(point, button, true);
             Mouse(point, button, false);
+            Require(draft.HasFocus(), $"Draft focus after {target.Name} was {viewport.GuiGetFocusOwner()?.Name}");
         }
 
         await Frame();
@@ -84,6 +85,19 @@ public partial class FrontendProbe
         }) viewport.PushInput(move, true);
         Mouse(start + shift, MouseButton.Left, false);
         Require(window.Position.X == area.Position.X && saved?.Dock == DockEdge.Left, "drag to left edge");
+        var docked = window.GetRect();
+        var old = saved;
+        var grip = surface.GetGlobalRect().GetCenter();
+        Mouse(grip, MouseButton.Left, true);
+        using (var held = new InputEventMouseMotion { Position = grip + new Vector2(90, 23),
+            GlobalPosition = grip + new Vector2(90, 23), Relative = new(90, 23), ButtonMask = MouseButtonMask.Left })
+            viewport.PushInput(held, true);
+        Require(window.GetRect() != docked, "focus-loss drag fixture remained stationary");
+        window.CancelDrag();
+        using (var loose = new InputEventMouseMotion { Position = grip, GlobalPosition = grip, Relative = new(-90, -23) })
+            viewport.PushInput(loose, true);
+        Mouse(grip, MouseButton.Left, false);
+        Require(window.GetRect() == docked && saved == old, "lost media grab committed a new dock");
         Click(window.GetNode<Button>("Opacity"));
         Require(saved?.Opacity < WindowMediaLayout.Default.Opacity && surface.Modulate.A < 1, "opacity");
         var frame = window.GetNode<Panel>("Frame");

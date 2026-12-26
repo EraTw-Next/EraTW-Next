@@ -195,7 +195,7 @@ public partial class NextWorkbench
                 await AdvanceReadingTestAsync(current, target, i % 2 == 1 ? Key.Enter : Key.KpEnter);
             await WaitForPresentationAsync(current);
             await WaitForLayout();
-            if (NativeSurfaceActive && !MustKeepNativeVisible()) SetSurfaceMode(SurfaceMode.Reading);
+        AssertModernTree();
             _transcript.GrabFocus();
             var start = NextBridge.Latest!;
             AssertNative(start.RequestId >= 0 && start.InputType is "AnyKey" or "EnterKey" && start.SameInput(current),
@@ -218,7 +218,7 @@ public partial class NextWorkbench
             else Right(true);
             var clock = Stopwatch.StartNew();
             while (!Accelerating && clock.Elapsed.TotalSeconds < .6) await WaitForLayout(1);
-            AssertNative(Accelerating, $"No hold at {i}, mode={_surfaceMode} focus={GetViewport().GuiGetFocusOwner()?.Name}");
+            AssertNative(Accelerating, $"No hold at {i}, mode=scroll focus={GetViewport().GuiGetFocusOwner()?.Name}");
             await WaitForLayout();
             if (i % 2 == 0)
             {
@@ -255,15 +255,16 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(graphic);
         var timer = Stopwatch.StartNew();
         while (!_mediaWindow!.IsPlaying && timer.Elapsed.TotalSeconds < 5) await WaitForLayout(1);
-        AssertNative(NativeSurfaceActive && graphic.Choices.Length == 30 && _mediaWindow.Visible &&
-            !_mediaWindow.GetGlobalRect().Intersects(_native.GetGlobalRect()), "Decorative media covered the native owner");
-        GD.Print("ERATW_IMAGE_MENU:PASS originalOwner=true choices=30 protected=true");
+        AssertNative(_scroll!.IsVisibleInTree() && graphic.Choices.Length == 30 &&
+            (!_mediaWindow.Visible || !_mediaWindow.GetGlobalRect().Intersects(_scroll.Passage.GetGlobalRect())),
+            "Decorative media covered the scroll passage");
+        GD.Print("ERATW_IMAGE_MENU:PASS modernOwner=true choices=30 protected=true");
         var dense = await Act(graphic, "1", "FRONTEND_DENSE");
         await WaitForPresentationAsync(dense);
-        if (NativeSurfaceActive && !MustKeepNativeVisible()) SetSurfaceMode(SurfaceMode.Reading);
+        AssertModernTree();
         await WaitForLayout(6);
-        AssertNative(!NativeSurfaceActive && dense.Choices.Length == 30 && _choiceScroll.IsVisibleInTree(),
-            $"Missing choices: {dense.Choices.Length} mode={_surfaceMode} requires={dense.RequiresLegacy} " +
+        AssertNative(dense.Choices.Length == 30 && _choiceScroll.IsVisibleInTree(),
+            $"Missing choices: {dense.Choices.Length} mode=scroll requires={dense.RequiresLegacy} " +
             $"type={dense.InputType} keys={dense.SceneMediaKeys?.Length}");
         await TestLayoutDialogAsync(dense);
         await TestDrawerVisibilityAsync(dense);

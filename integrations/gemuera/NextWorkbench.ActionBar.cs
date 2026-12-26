@@ -11,7 +11,7 @@ public partial class NextWorkbench
     private Button _authorKey = null!, _systemKey = null!, _privacyKey = null!;
     private HBoxContainer _readingActions = null!;
     private BoxContainer _footer = null!;
-    private Button _findCommand = null!;
+    private Button _findCommand = null!, _travel = null!;
     private Label _playLabel = null!;
 
     private void BuildModeStrip(HBoxContainer toolbar)
@@ -73,6 +73,7 @@ public partial class NextWorkbench
         _readingActions.AddSpacer(false);
         _autoRead = Tool("AutoRead", "自动", "每 2.8 秒继续，选项处停止", () => CyclePace(ReadingSpeed.Auto));
         _fastRead = Tool("FastRead", "快进", "快速阅读，遇到分支立即停止", () => CyclePace(ReadingSpeed.Fast));
+        _travel = Tool("Travel", "选地点", "按地点或人物查找目的地", () => OpenMapNavigation(_travel), false);
         _findCommand = Tool("FindCommand", "查找行动", "搜索所有页的动作、类别或编号", FindAction, false);
         Tool("Review", "回顾", "浏览历史与搜索", ShowHistory, false);
         _readingMute = Tool("ReadingMute", "静音", "切换本局声音", ChangeMute);
@@ -85,7 +86,7 @@ public partial class NextWorkbench
         SyncReadingActions();
     }
 
-    private bool CanAutoplay => _surfaceMode == SurfaceMode.Reading && _scroll is not { Visible: true } &&
+    private bool CanAutoplay => _scroll is not { Visible: true } &&
         _shown is { InputType: "EnterKey" or "AnyKey", Choices.Length: 0, TimeoutMs: <= 0,
             Ended: false, RequestId: >= 0, Error: null, Primitive: null, ButtonSurface: null };
 
@@ -93,7 +94,9 @@ public partial class NextWorkbench
     {
         if (_readingActions == null) return;
         _footer.Vertical = _input.Visible;
-        _findCommand.Visible = _shown is { Choices.Length: >= 7 };
+        _travel.Visible = _shown is { } frame && IsTravelPicker(frame) &&
+            ProjectMap(frame) is { Nodes.Length: > 0 };
+        _findCommand.Visible = !_travel.Visible && _shown is { Choices.Length: >= 7 };
         _autoRead.Visible = _fastRead.Visible = _shown is { Choices.Length: 0 };
         _pin.SetPressedNoSignal(_tail.Following);
         _readingMute.SetPressedNoSignal(_mute.Manual == true);
@@ -113,7 +116,8 @@ public partial class NextWorkbench
         {
             bool pause = ShortcutBlocked || _overlays.BlocksFloating || _privacy || !_playerCanSubmit ||
                 !_tail.Following || _tail.Restoring || _transcript.GetSelectionFrom() >= 0 ||
-                !GetWindow().HasFocus() || FocusOwner is TextEdit or LineEdit || !_readingActions.IsVisibleInTree();
+                !GetWindow().HasFocus() || IsFloatingKey(FocusOwner) || FocusOwner is TextEdit or LineEdit ||
+                !_readingActions.IsVisibleInTree();
             if (_pace.Advance(CanAutoplay ? KeyOf(_shown!) : null, Math.Min(delta, .1), pause))
                 TryContinueReading();
         }

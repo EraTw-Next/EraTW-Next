@@ -11,9 +11,7 @@ using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench : Control
 {
-    private NextNativeSurface _native = null!;
     private Control _hostArea = null!;
-    private SubViewport _viewport = null!;
     private EmueraMain _nativeMain = null!;
     private PanelContainer _modern = null!;
     private RichTextLabel _transcript = null!;
@@ -37,15 +35,7 @@ public partial class NextWorkbench : Control
     private long _cursor, _submittedRevision = -1;
     private string _gameRoot = "";
     private bool _test;
-    private enum SurfaceMode { Reading, InlineNative, FullNative }
-    private SurfaceMode _surfaceMode;
-    private bool _automaticNativeSurface;
-    private bool _legacy => NativeSurfaceActive;
     private readonly Dictionary<long, StageTextRole> _screenRoles = new();
-    private bool NativeSurfaceActive => _surfaceMode != SurfaceMode.Reading;
-    private Window.ContentScaleModeEnum _legacyScaleMode;
-    private Window.ContentScaleAspectEnum _legacyScaleAspect;
-    private Vector2I _legacyScaleSize;
     private bool _fixedCanvasPreview;
     private static readonly Vector2I ModernCanvasSize = new(1920, 1080);
     private readonly System.Diagnostics.Stopwatch _elapsed = new();
@@ -57,7 +47,7 @@ public partial class NextWorkbench : Control
     public override void _Ready()
     {
         _test = OS.GetCmdlineUserArgs().Contains("--next-self-test");
-        _fixedCanvasPreview = OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas");
+        _fixedCanvasPreview = true;
         _previewOriginalW1Portrait = OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
         _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
         BeginPresentation();
@@ -123,9 +113,8 @@ public partial class NextWorkbench : Control
         const string mediaPrefix = "--next-media=";
         if (OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(mediaPrefix, StringComparison.Ordinal)) is { } mediaArg)
             ConfigureMedia(mediaArg[mediaPrefix.Length..]);
-        // Optional atlas art alone must not replace the original inline dialogue rail.
-        else if (OS.GetCmdlineUserArgs().Contains("--next-scroll") && Directory.Exists(GensokyoArtRoot))
-            ConfigureMedia(GensokyoArtRoot);
+        else if (Directory.Exists(GensokyoArtRoot)) ConfigureMedia(GensokyoArtRoot);
+        layout.Visible = false;
         BuildSceneToolbar(layout);
         BuildCheckpointPanel(_sceneToolbar);
         BuildInfoPanels(_sceneToolbar);
@@ -141,17 +130,6 @@ public partial class NextWorkbench : Control
 
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
         layout.AddChild(_hostArea);
-        _native = new NextNativeSurface
-        {
-            Name = "NativeSurface", Stretch = true, Visible = false, FocusMode = FocusModeEnum.All,
-            AccessibilityName = "原生游戏交互"
-        };
-        _viewport = new SubViewport
-        {
-            Size = new Vector2I(1280, 720), HandleInputLocally = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled
-        };
-        _native.AddChild(_viewport);
         BuildReadingScene(_hostArea);
         BindReadingClicks();
         BuildPortrait(_readingColumn);
@@ -161,19 +139,10 @@ public partial class NextWorkbench : Control
             ?[backgroundArg.Length..]);
         BuildWorldNavigation(_hostArea,
             _test || (!explicitGameRoot && OS.GetCmdlineUserArgs().Contains("--next-w1-original")));
-        // Keep the same parent and same subtree for the lifespan of the VM.
-        // Later sibling order also makes the native overlay receive the hit.
-        _hostArea.AddChild(_native);
-        _hostArea.Resized += SyncNativeRect;
-        _sceneStage.ItemRectChanged += SyncNativeRect;
         BuildHistory();
         BuildReadingSize();
         _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
-        var window = GetWindow();
-        _legacyScaleMode = window.ContentScaleMode;
-        _legacyScaleAspect = window.ContentScaleAspect;
-        _legacyScaleSize = window.ContentScaleSize;
-        ApplyNativeSurface();
+        ApplyModernCanvas();
         BuildScrollView();
         BuildCharacterArt();
         BuildReadingContextBar();
@@ -214,8 +183,7 @@ public partial class NextWorkbench : Control
             GD.PushError("Local control could not start: " + failure.Message);
             await CloseStartupAsync(2); return;
         }
-        _nativeMain = ResourceLoader.Load<PackedScene>("res://main.tscn").Instantiate<EmueraMain>();
-        _viewport.AddChild(_nativeMain);
+        StartSessionServices();
         SetProcess(true);
         SetProcessInput(true);
         SetProcessUnhandledKeyInput(true);
@@ -223,7 +191,8 @@ public partial class NextWorkbench : Control
         if (OS.GetCmdlineUserArgs().Contains("--next-w1-gpu-baseline"))
             _ = PrintGraphicsBaselineAsync();
         _elapsed.Start();
-        if (OS.GetCmdlineUserArgs().Contains("--next-frontend-test")) _ = TestFrontendAsync();
+        if (OS.GetCmdlineUserArgs().Contains("--next-modern-entry-test")) _ = CheckModernEntryAsync();
+        else if (OS.GetCmdlineUserArgs().Contains("--next-frontend-test")) _ = TestFrontendAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas-test")) _ = TestFixedCanvasAsync();
         else if (_test) _ = SelfTestAsync();
         else if (OS.GetCmdlineUserArgs().Contains("--next-w1-world-fallback-test")) _ = TestW1WorldFallbackAsync();
@@ -241,98 +210,6 @@ public partial class NextWorkbench : Control
         _control?.Dispose(); _control = null;
         _reader?.Dispose();
         PrintW3Measurement();
-    }
-
-    private bool NeedsNativePresentation(NativeFrame frame)
-    {
-        if (ModernInputSurface(frame) || MediaOnlyWait(frame)) return false;
-        if (MountedScroll(frame) && frame is { Ended: false, RequestId: >= 0 })
-        {
-            if (frame.InputType != "Void") return !frame.TrialScrollInput;
-            // Forced TWAIT has no input target. Earlier graphics must not
-            // displace the read-only scroll while the native timer runs.
-            if (frame.TimeoutMs > 0 && frame.Error is null) return false;
-        }
-        return frame.RequiresLegacy && !(MediaEnabled && frame.TrialTextInputComplete && frame.TimeoutMs <= 0 &&
-            frame.Region is { Status: "observed", ProfileId: "n01-tw-a-4910" });
-    }
-
-    private bool MustKeepNativeVisible()
-    {
-        var frame = NextBridge.Latest ?? _shown;
-        return frame is { Ended: false, RequestId: >= 0 } &&
-            (NeedsNativePresentation(frame) || (_explorationReturn?.Session == frame.SessionId && frame.TimeoutMs > 0));
-    }
-
-    private void SetSurfaceMode(SurfaceMode mode, bool focusNative = false, bool automatic = false)
-    {
-        // Never return to reading while the current wait requires the native surface.
-        if (mode == SurfaceMode.Reading && MustKeepNativeVisible())
-        {
-            mode = SurfaceMode.InlineNative;
-            focusNative = true;
-        }
-        if (_surfaceMode == mode) return;
-        if (mode != SurfaceMode.Reading && Exploring) GoToWorld(WorldPage.Reading, false);
-        if (mode == SurfaceMode.Reading) _explorationReturn = null;
-        bool hadNativeFocus = _native.HasFocus();
-        _surfaceMode = mode;
-        _automaticNativeSurface = automatic && mode == SurfaceMode.InlineNative;
-        Array.Clear(_pressedChoices);
-        ApplyNativeSurface();
-        RenderChoices();
-        RenderScreen();
-        RenderInput();
-        if (focusNative && !MediaPanelOpen && NativeSurfaceActive && !_native.InputSuspended)
-            _native.GrabFocus();
-        else if (hadNativeFocus && !NativeSurfaceActive)
-            (_actionHeading.IsVisibleInTree() ? (Control)_actionHeading : _historyOpen).GrabFocus();
-    }
-
-    // Internal fixture access; ordinary play has no full-view switch.
-    private void SetLegacy(bool enabled) =>
-        SetSurfaceMode(enabled ? SurfaceMode.FullNative : SurfaceMode.Reading);
-
-    private void ApplyNativeSurface()
-    {
-        bool full = _surfaceMode == SurfaceMode.FullNative;
-        var window = GetWindow();
-        bool fixedCanvas = !full && _fixedCanvasPreview;
-        window.ContentScaleSize = fixedCanvas ? ModernCanvasSize : _legacyScaleSize;
-        window.ContentScaleAspect = fixedCanvas ? Window.ContentScaleAspectEnum.Keep : _legacyScaleAspect;
-        window.ContentScaleMode = full ? _legacyScaleMode
-            : fixedCanvas ? Window.ContentScaleModeEnum.CanvasItems : Window.ContentScaleModeEnum.Disabled;
-        _scaling.UseNativeCoordinates(full || fixedCanvas);
-        ReflowHistory();
-        ReflowAppearancePreview();
-        _modern.Visible = !full && !Exploring;
-        _worldShell.Visible = Exploring && !NativeSurfaceActive;
-        RefreshExploreEntry();
-        _inlineNativeNotice.Visible = _surfaceMode == SurfaceMode.InlineNative;
-        UpdateExplorationReturn();
-        ReflowReadingScene();
-        SyncNativeRect();
-        _native.Visible = NativeSurfaceActive;
-        ApplyNativeInputOwner();
-    }
-
-    private void SyncNativeRect()
-    {
-        if (!NativeSurfaceActive || !_native.IsInsideTree()) return;
-        Rect2 target = _surfaceMode == SurfaceMode.InlineNative
-            ? _sceneStage.GetGlobalRect()
-            : _hostArea.GetGlobalRect();
-        _native.GlobalPosition = target.Position;
-        _native.Size = target.Size;
-    }
-
-    private void ApplyNativeInputOwner()
-    {
-        bool allowed = NativeSurfaceActive && !PresentationOwnsInput && !_privacy &&
-            !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
-        _native.InputSuspended = !allowed;
-        _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
-        _viewport.GuiDisableInput = !allowed;
     }
 
     public override void _Process(double delta)
@@ -548,12 +425,6 @@ public partial class NextWorkbench : Control
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();
                 RenderInput();
-                if (NeedsNativePresentation(frame) && _surfaceMode == SurfaceMode.Reading)
-                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
-                else if (_automaticNativeSurface &&
-                         (frame.Region?.ProfileId == "n01-tw-a-4910" || ModernInputSurface(frame) || MediaOnlyWait(frame)) &&
-                         _surfaceMode == SurfaceMode.InlineNative && !MustKeepNativeVisible())
-                    SetSurfaceMode(SurfaceMode.Reading);
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;
@@ -613,7 +484,7 @@ public partial class NextWorkbench : Control
     private void RenderInput()
     {
         UpdateStoryKeyCue();
-        bool waiting = _playerCanSubmit && !MediaPanelOpen && !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
+        bool waiting = _playerCanSubmit && !MediaPanelOpen && !EditingPalette && !ReadingHistory && !Exploring && _presentationFailure is null && !_transitioning && !_closing && _shown is { RequestId: >= 0, Ended: false } frame &&
             frame.InputType != "Void" && _submittedRevision != frame.Revision;
         string? type = _shown?.InputType;
         string kind = type switch
@@ -644,7 +515,7 @@ public partial class NextWorkbench : Control
     private void RenderChoices()
     {
         var frame = _shown;
-        bool canChoose = !MediaPanelOpen && !EditingPalette && !ReadingHistory && !NativeSurfaceActive && !Exploring && !_transitioning && !_closing &&
+        bool canChoose = !MediaPanelOpen && !EditingPalette && !ReadingHistory && !Exploring && !_transitioning && !_closing &&
             _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
             _submittedRevision != frame.Revision;
         int count = frame?.Choices.Length ?? 0;
@@ -683,7 +554,7 @@ public partial class NextWorkbench : Control
         }
         // The native pane already presents this decision. Keep its companion
         // prose and guidance, not a second disabled copy of its action controls.
-        bool showChoices = !NativeSurfaceActive && count > 0;
+        bool showChoices = count > 0;
         _choiceScroll.Visible = showChoices;
         ReflowCompactStage();
         _actionHeading.Visible = showChoices;
@@ -698,7 +569,7 @@ public partial class NextWorkbench : Control
     private bool Submit(NativeFrame frame, string value)
     {
         if (PresentationOwnsInput || MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory ||
-            NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing ||
+            Exploring || _presentationFailure is not null || _transitioning || _closing ||
             frame.Revision == _submittedRevision) return false;
         return QueuePlayerChoice(frame, value);
     }

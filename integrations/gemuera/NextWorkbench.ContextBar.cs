@@ -24,17 +24,25 @@ public partial class NextWorkbench
             AtScriptedTitle: false, Region: { Status: "observed", Current: { } here } region }) return null;
         string clock = ReadingContext.Moment(here.Day, here.Time);
         long? player = NativeStatus.ReadNumber(frame, "master");
-        var actors = region.People.Where(p => p.Index != player && !string.IsNullOrWhiteSpace(p.Id) &&
+        var actors = region.People.Where(p => !string.IsNullOrWhiteSpace(p.Id) &&
             p.Name != null && SafeTravelLabel(p.Name.Trim()) && region.People.Count(a => a.Id == p.Id) == 1)
-            .OrderByDescending(p => p.IsTarget).Select(person =>
+            .OrderByDescending(p => p.IsTarget).ThenBy(p => p.Index == player).Select(person =>
             {
                 var target = BindObservedTarget(frame, person.Id)?.Choice;
                 bool canSelect = target != null && (uint)target.ChoiceIndex < (uint)frame.Choices.Length &&
                     frame.Choices[target.ChoiceIndex].Value == target.Value &&
                     frame.Choices[target.ChoiceIndex].Label == target.Label &&
                     frame.Choices.Count(c => c.Value == target.Value) == 1;
-                return new ReadingActor(person.Id, person.Name!.Trim(), person.IsTarget,
-                    ProjectObservedRelationships(person)?.Affection, canSelect);
+                string display = person.Name!.Trim();
+                if (person.Index == player) display += " · 自己";
+                else
+                {
+                    var same = region.People.Where(p => p.Index != player && p.Name?.Trim() == display)
+                        .OrderBy(p => p.Index).ToArray();
+                    if (same.Length > 1) display += " · 同名 " + (Array.FindIndex(same, p => p.Id == person.Id) + 1);
+                }
+                return new ReadingActor(person.Id, display, person.IsTarget,
+                    person.Index == player ? null : ProjectObservedRelationships(person)?.Affection, canSelect);
             }).ToArray();
         return actors.Length == 0 && clock.Length == 0 ? null : new ReadingContext(clock, actors, frame.TimeoutMs > 0);
     }
@@ -42,7 +50,7 @@ public partial class NextWorkbench
     private void UpdateReadingContextBar()
     {
         if (_readingContextBar is not { } bar) return;
-        if (_closing || _transitioning || _privacy || !FloatingAllowed || NativeSurfaceActive ||
+        if (_closing || _transitioning || _privacy || !FloatingAllowed ||
             _scroll is { Visible: true } || _originalWorld || !_sceneStage.IsVisibleInTree() ||
             !_stageCaption.IsVisibleInTree() || _shown is not { } frame || OpeningWait ||
             CurrentCommandWait() != KeyOf(frame))
@@ -105,6 +113,18 @@ public partial class NextWorkbench
                 await UiShot($"context-neutral-{size.X}", UiLeaves(card).Append(card)
                     .Append(_stageCaption).Append(_dialoguePaper).ToArray());
             }
+            await UiResize(UiSizes[0]);
+            var group = context! with { People = [.. context!.People,
+                new("p3", "岚", false, null, false), new("p4", "初雪", false, null, false)] };
+            string? id = null;
+            card.InspectRequested += (_, key) => id = key;
+            PositionReadingContext(card, group);
+            await WaitForLayout(3);
+            await UiShot("context-roster", [card, .. UiLeaves(card)]);
+            PhysicalClick(card.Entry("")!);
+            AssertNative(id == "", "More than three people lost their roster entry");
+            PhysicalClick(card.Entry("p1")!);
+            AssertNative(id == "p1" && card.Entry("p4") == null, "Actor row rebound to a hidden person");
         }
         finally { card.Hide(); card.QueueFree(); }
         await UiResize(UiSizes[0]);
@@ -116,11 +136,11 @@ public partial class NextWorkbench
     {
         if (!ReferenceEquals(_readingContext, data) || _readingContextBar is not { Visible: true } ||
             !FloatingAllowed || _originalWorld || OpeningWait || _scroll is { Visible: true } ||
-            NativeSurfaceActive || MustKeepNativeVisible() || _shown is not { TimeoutMs: <= 0 } frame ||
+            _shown is not { TimeoutMs: <= 0 } frame ||
             !ReferenceEquals(_readingContextFrame, frame) || CurrentCommandWait() != KeyOf(frame) ||
-            frame.Region?.People.Count(p => p.Id == id) != 1) return;
-        GoToWorld(WorldPage.People, focus: false);
-        if (_worldPage == WorldPage.People && _worldRoster?.Inspect(id, focus: true) != true)
-            GoToWorld(WorldPage.Reading, focus: true);
+            frame.Region == null || id.Length != 0 && frame.Region.People.Count(p => p.Id == id) != 1) return;
+        GoToWorld(WorldPage.People, focus: id.Length == 0, fromReading: new(KeyOf(frame), id));
+        if (id.Length > 0 && _worldPage == WorldPage.People && _worldRoster?.Inspect(id, focus: true) != true)
+            BackFromWorld();
     }
 }

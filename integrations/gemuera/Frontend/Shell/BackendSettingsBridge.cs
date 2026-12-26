@@ -9,10 +9,12 @@ namespace EraTW.Next.GEmuera;
 internal enum BackendTiming { Live, Restart, Session, ReadOnly, SaveBound }
 
 internal sealed record BackendSetting(int Page, string Group, string Id, string Title, string Note,
-    BackendTiming Timing, Func<string> Read, Action<int>? Write = null, Func<bool>? Ready = null, bool IsSwitch = false)
+    BackendTiming Timing, Func<string> Read, Action<int>? Write = null, Func<bool>? Ready = null, bool IsSwitch = false,
+    Func<string?>? ConfirmChange = null, Func<string?>? LockedReason = null)
 {
     public bool Available => Ready?.Invoke() != false;
-    public bool Editable => Available && Write != null && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound);
+    public bool Editable => Available && Write != null && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound)
+        && LockedReason?.Invoke() == null;
     public string Value => Available ? Read() : "未启用";
 }
 
@@ -42,18 +44,20 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         BackendTiming timing = BackendTiming.ReadOnly) => _items.Add(new(page, group, id, title, note, timing, read));
 
     public void Switch(int page, string group, string id, string title, string note, Func<bool> read, Action<bool> apply,
-        bool initial, BackendTiming timing = BackendTiming.Live, Func<bool>? ready = null, bool reset = true) =>
-        _items.Add(new(page, group, id, title, note, timing, () => read() ? "已开启" : "已关闭",
-            step => { if (step != 0 || reset && initial != read()) apply(step == 0 ? initial : !read()); }, ready, true));
+        bool initial, BackendTiming timing = BackendTiming.Live, Func<bool>? ready = null, bool reset = true,
+        Func<string?>? confirmChange = null, Func<string?>? lockedReason = null, Func<string?>? stateLabel = null) =>
+        _items.Add(new(page, group, id, title, note, timing, () => stateLabel?.Invoke() ?? (read() ? "已开启" : "已关闭"),
+            step => { if (step != 0 || reset && initial != read()) apply(step == 0 ? initial : !read()); },
+            ready, true, confirmChange, lockedReason));
 
     public void Choice<T>(int page, string group, string id, string title, string note, Func<T> read, Action<T> apply,
         T[] choices, T initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
-        Func<bool>? ready = null) where T : notnull =>
-        DynamicChoice(page, group, id, title, note, read, apply, () => choices, () => initial, label, timing, ready);
+        Func<bool>? ready = null, Func<string?>? confirmChange = null, Func<string?>? lockedReason = null) where T : notnull =>
+        DynamicChoice(page, group, id, title, note, read, apply, () => choices, () => initial, label, timing, ready, confirmChange, lockedReason);
 
     public void DynamicChoice<T>(int page, string group, string id, string title, string note, Func<T> read, Action<T> apply,
         Func<T[]> options, Func<T> initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
-        Func<bool>? ready = null) where T : notnull
+        Func<bool>? ready = null, Func<string?>? confirmChange = null, Func<string?>? lockedReason = null) where T : notnull
     {
         _items.Add(new(page, group, id, title, note, timing, () => label?.Invoke(read()) ?? read().ToString()!, step =>
         {
@@ -67,12 +71,12 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
                 candidate = ~Array.BinarySearch(choices, current) + (step < 0 ? -1 : 0);
             T next = step == 0 ? initial() : choices[(candidate + choices.Length) % choices.Length];
             if (!EqualityComparer<T>.Default.Equals(current, next)) apply(next);
-        }, ready));
+        }, ready, ConfirmChange: confirmChange, LockedReason: lockedReason));
     }
 
     public bool Change(BackendSetting item, int step)
     {
-        if (!_items.Contains(item) || !item.Editable) return false;
+        if (!_items.Contains(item) || !item.Editable || step == 0 && item.ConfirmChange?.Invoke() != null) return false;
         try { item.Write!(Math.Sign(step)); return true; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -84,7 +88,8 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
     {
         bool success = true;
         foreach (var item in _items)
-            if (item.Page == page && item.Editable) success &= Change(item, 0);
+            // A page reset cannot consent to recording or loss of a live replay buffer.
+            if (item.Page == page && item.Editable && item.ConfirmChange?.Invoke() == null) success &= Change(item, 0);
         return success;
     }
 }

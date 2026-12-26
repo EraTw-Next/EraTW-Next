@@ -15,7 +15,7 @@ public partial class NextWorkbench
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 if (_transcript.IsFinished() && !_tail.Restoring && i > 4) return;
             }
-            throw new TimeoutException($"Reading layout at {_surfaceMode} {_transcript.Size}");
+            throw new TimeoutException($"Reading layout at scroll {_transcript.Size}");
         }
 
         void Wheel(MouseButton wheel)
@@ -37,7 +37,7 @@ public partial class NextWorkbench
         }
         AssertNative(_input.Editable && reading.InputType == "StrValue" && _transcript.Text.Contains("段落499") &&
             _transcript.Text.Contains("FRONTEND_MARKER") && _screen.Count >= 500,
-            $"No 500-line input: {_surfaceMode} {reading.InputType} {_screen.Count} {_input.Editable} " +
+            $"No 500-line input: scroll {reading.InputType} {_screen.Count} {_input.Editable} " +
             $"legacy={reading.RequiresLegacy} {_inlineToggle.Visible}/{_inlineToggle.Disabled}");
         _input.Text = "未提交的草稿";
         _input.GrabFocus();

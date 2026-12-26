@@ -1,0 +1,32 @@
+using System;
+using System.Linq;
+using EraTW.Next.GEmuera;
+using static Program;
+
+internal static class SettingsLogPolicyChecks
+{
+    public static void Run()
+    {
+        bool locked = true, paused = true, stored = true, confirm = true;
+        int writes = 0, count = 32;
+        var bridge = new BackendSettingsBridge();
+        bridge.Switch(4, "Log", "Replay", "Replay", "", () => stored, v => { stored = v; ++writes; }, false,
+            confirmChange: () => confirm ? "clear replay" : null,
+            lockedReason: () => locked ? "linked" : null, stateLabel: () => paused ? "已暂停" : null);
+        bridge.Choice(4, "Log", "Count", "Count", "", () => count, v => { count = v; ++writes; }, [16, 32], 16,
+            confirmChange: () => confirm ? "clear replay" : null, lockedReason: () => locked ? "linked" : null);
+        var toggle = bridge.Items.First();
+        var capacity = bridge.Items.Last();
+        Check(!toggle.Editable && toggle.Value == "已暂停" && toggle.LockedReason?.Invoke() == "linked",
+            "A locked switch lost its saved value");
+        Check(!bridge.Change(toggle, 1) && !bridge.Change(capacity, -1) && writes == 0, "Locked setting was changed");
+        locked = false;
+        Check(toggle.Editable && capacity.Editable && toggle.ConfirmChange?.Invoke() == "clear replay" && writes == 0,
+            "Reading confirmation text changed the setting");
+        Check(bridge.Reset(4) && writes == 0 && count == 32 && stored, "Page reset bypassed a confirmation");
+        Check(!bridge.Change(toggle, 0) && writes == 0, "Single reset bypassed a confirmation");
+        Check(bridge.Change(toggle, 1) && !stored && writes == 1, "Confirmed change touched an unrelated setting");
+        confirm = paused = false;
+        Check(bridge.Reset(4) && count == 16 && !stored && writes == 2, "Unprotected reset no longer works");
+    }
+}

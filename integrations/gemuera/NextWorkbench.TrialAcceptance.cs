@@ -87,6 +87,7 @@ public partial class NextWorkbench
             if (_trialTiming?.Expired == true) StopTrialTiming();
             return _trialTiming?.Read() ?? (object)new { ok = false, reason = "no sample armed" };
         }
+        Control? actionOwner = MapNavigationOpen ? _mapNavigation : _scroll;
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
                 noticeSegment = _scroll?.NoticeSnapshot(),
@@ -105,12 +106,12 @@ public partial class NextWorkbench
                 actorInfo = _targetInfo.Dialog.Visible, playerInfo = _playerInfo.Dialog.Visible,
                 savePanel = _checkpointPanel.Visible, audio = AudioServer.GetOutputDevice() != "Dummy",
                 sceneAudio = _stagePlaying.Count, muted = ReadGameMute(),
-                actions = _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
+                actions = actionOwner?.FindChildren("*", "Button", true, false).OfType<Button>()
                     .Where(b => Visible(b) && !b.Disabled && b.HasMeta("native_value"))
                     .Select(b => b.GetMeta("native_value").AsString()).Distinct().ToArray(),
                 markup = Visible(_scroll?.Passage) && _scroll!.Passage.Text.Contains("<img", StringComparison.OrdinalIgnoreCase),
-                page = _worldPage.ToString(), mode = _surfaceMode.ToString(), purpose = _worldStatus?.Text,
-                scroll = Visible(_scroll), atlas = Visible(_scroll?.AtlasPanel),
+                page = _worldPage.ToString(), mode = "Scroll", purpose = _worldStatus?.Text,
+                scroll = Visible(_scroll), atlas = MapNavigationOpen || Visible(_scroll?.AtlasPanel),
                 atlasArt = Texture(mapArt), mapSource = Texture(mapArt) ? mapArt!.GetMeta("map_source").AsString() : "",
                 dialogueInput = Visible(dialogue), size = _scroll?.Passage.GetThemeFontSize("normal_font_size"),
                 noticeHeight = _scroll?.FindChild("NoticeGrip", true, false)?.GetParent<Control>().Size.Y,
@@ -216,7 +217,8 @@ public partial class NextWorkbench
             case "key" when ScrollReady():
                 return new { ok = Click(Key(command.GetProperty("text").GetString()!)) };
             case "dismiss":
-                if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
+                if (MapNavigationOpen && _overlays.Top == UiLayer.Map) CloseMapNavigation();
+                else if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
                 else if (ReadingHistory) CloseHistory();
                 else if (_checkpointPanel.Visible) _checkpointPanel.Hide();
                 else if (_playerInfo.Dialog.Visible) _playerInfo.Dialog.Hide();
@@ -246,6 +248,18 @@ public partial class NextWorkbench
                 return new { ok = _worldPage == WorldPage.Reading };
             case "move":
                 int index = command.GetProperty("index").GetInt32();
+                if (MapNavigationOpen && _overlays.Top == UiLayer.Map)
+                {
+                    var destination = _mapNavigation.FindChild($"MapDestination_{index}", true, false) as Button;
+                    if (destination == null || !destination.IsVisibleInTree() || destination.Disabled)
+                        return new { ok = false };
+                    destination.GrabFocus();
+                    await WaitForLayout(3);
+                    if (!MapNavigationOpen || !ReferenceEquals(frame, _shown) || !IsInstanceValid(destination) ||
+                        !destination.HasFocus()) return new { ok = false };
+                    destination.EmitSignal(BaseButton.SignalName.ButtonDown);
+                    return new { ok = Click(destination) && _submittedRevision == frame.Revision };
+                }
                 if (_scroll is { } scroll && Visible(scroll.AtlasPanel))
                     return new { ok = Click(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
                         && _submittedRevision == frame.Revision };

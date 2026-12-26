@@ -1,0 +1,383 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+namespace EraTW.Next.GEmuera;
+
+/// <summary>Transient map. Each action belongs to one presentation, including across timed redraws.</summary>
+internal sealed partial class MapNavigationOverlay : Control
+{
+    private static readonly Color Gold = new("f4d49b"), Mist = new("b2c9bf"), White = new("fff4dc");
+    private static readonly Color Jade = new("a8edd1"), Border = new("507368"), Paper = new("122827");
+    internal IMapNavigationPresenter Presenter { private get; init; } = null!;
+    private readonly Panel _paper = new() { Name = "MapPanel" };
+    private readonly Label _heading, _location, _selected, _detail, _seal, _summary;
+    private readonly LineEdit _search = new() { Name = "MapSearch", PlaceholderText = "搜索地点或人物    Ctrl + F",
+        ClearButtonEnabled = true, ExpandToTextLength = false };
+    private readonly Button _close, _people, _pinned, _switch, _favorite;
+    private readonly ScrollContainer _scroll = new() { Name = "MapViewport", FollowFocus = true,
+        MouseForcePassScrollEvents = false };
+    private readonly Control _board = new() { Name = "MapBoard", MouseFilter = MouseFilterEnum.Pass };
+    private readonly Dictionary<Button, MapNode> _cards = new();
+    private readonly List<(Label Label, int Start)> _groups = [];
+    private readonly List<Button> _tools = [];
+    private MapNavigationPage _page = new(MapMode.List, [], []);
+    private MapNode? _preview;
+    private bool _list;
+    private bool _small;
+    private int _generation;
+
+    internal MapNavigationData? Data { get; private set; }
+    internal event Action<MapNavigationData, MapNode>? Navigate;
+    internal event Action? CloseRequested;
+
+    public MapNavigationOverlay()
+    {
+        Name = "MapNavigationOverlay";
+        Visible = false;
+        MouseFilter = MouseFilterEnum.Stop;
+        MouseForcePassScrollEvents = false;
+        Theme = new Theme { DefaultFont = new SystemFont
+            { FontNames = ["Noto Sans CJK SC", "Microsoft YaHei UI", "PingFang SC", "sans-serif"] } };
+        AddChild(new ColorRect { Name = "MapShade", Color = new Color("071717bb"), MouseFilter = MouseFilterEnum.Ignore });
+        GetChild<Control>(0).SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        AddChild(_paper);
+        _paper.AddThemeStyleboxOverride("panel", Box(Paper, new("ad9466"), 6));
+        _paper.Draw += DrawScrollFrame;
+        _seal = Caption(_paper, "MapSeal", 19, White);
+        _seal.Text = "行";
+        _seal.HorizontalAlignment = HorizontalAlignment.Center;
+        _summary = Caption(_paper, "MapSummary", 14, Mist);
+        _summary.HorizontalAlignment = HorizontalAlignment.Right;
+        _heading = Caption(_paper, "MapHeading", 23, Gold);
+        _location = Caption(_paper, "MapLocation", 15, Mist);
+        _close = Tool(_paper, "MapClose", "收起", () => CloseRequested?.Invoke());
+        _close.TooltipText = "收起地图   Esc";
+        _paper.AddChild(_search);
+        _search.AddThemeFontSizeOverride("font_size", 16);
+        _search.AddThemeColorOverride("font_color", White);
+        _search.AddThemeColorOverride("font_placeholder_color", Mist);
+        _search.AddThemeStyleboxOverride("normal", Box(new("0a1c1d"), Border));
+        _search.AddThemeStyleboxOverride("focus", Box(new("132e2e"), Jade));
+        _search.TextChanged += _ => Refresh();
+        _search.TextSubmitted += _ => _cards.Keys.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
+        _people = Tool(_paper, "MapPeople", "有人", Refresh, true);
+        _people.TooltipText = "只看已显示人物的地点";
+        _pinned = Tool(_paper, "MapPinned", "收藏", Refresh, true);
+        _pinned.TooltipText = "只看已收藏的地点";
+        _switch = Tool(_paper, "MapView", "列表", () => { _list = !_list; Refresh(); });
+        _paper.AddChild(_scroll);
+        _scroll.AddChild(_board);
+        _board.Draw += DrawBoard;
+        _selected = Caption(_paper, "MapSelection", 18, Jade);
+        _detail = Caption(_paper, "MapDetail", 15, Mist);
+        _favorite = Tool(_paper, "MapFavorite", "收藏", ToggleFavorite);
+        _favorite.TooltipText = "收藏的地点在列表中置顶    F";
+        Resized += LayoutControls;
+    }
+
+    private static StyleBoxFlat Box(Color background, Color edge, int radius = 4)
+    {
+        var box = new StyleBoxFlat { BgColor = background, BorderColor = edge };
+        box.SetCornerRadiusAll(radius);
+        box.SetBorderWidthAll(1);
+        box.SetContentMarginAll(5);
+        return box;
+    }
+
+    private static Label Caption(Control parent, string name, int size, Color color)
+    {
+        var text = new Label { Name = name, ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+            VerticalAlignment = VerticalAlignment.Center, MouseFilter = MouseFilterEnum.Ignore };
+        text.AddThemeFontSizeOverride("font_size", size);
+        text.AddThemeColorOverride("font_color", color);
+        parent.AddChild(text);
+        return text;
+    }
+
+    private static Button Tool(Control parent, string name, string text, Action action, bool toggle = false)
+    {
+        var button = new Button { Name = name, Text = text, ToggleMode = toggle, FocusMode = FocusModeEnum.All,
+            MouseDefaultCursorShape = CursorShape.PointingHand };
+        button.AddThemeFontSizeOverride("font_size", 15);
+        button.AddThemeColorOverride("font_color", White);
+        button.AddThemeColorOverride("font_hover_color", Jade);
+        button.AddThemeColorOverride("font_pressed_color", Gold);
+        button.AddThemeColorOverride("font_disabled_color", Mist);
+        button.AddThemeStyleboxOverride("normal", Box(new("1c3936"), Border));
+        button.AddThemeStyleboxOverride("hover", Box(new("27524a"), Jade));
+        button.AddThemeStyleboxOverride("focus", Box(Colors.Transparent, Gold));
+        button.AddThemeStyleboxOverride("pressed", Box(new("6c3430"), Gold));
+        button.AddThemeStyleboxOverride("disabled", Box(new("192d2c"), Border));
+        parent.AddChild(button);
+        button.Pressed += () => { if (button.IsVisibleInTree() && !button.Disabled) action(); };
+        return button;
+    }
+
+    internal void Bind(MapNavigationData data, bool retainView = false)
+    {
+        if (!retainView)
+        {
+            _search.Text = "";
+            _people.SetPressedNoSignal(false);
+            _pinned.SetPressedNoSignal(false);
+            _preview = null;
+            _list = false;
+        }
+        Data = data;
+        _heading.Text = data.Title;
+        _location.Text = data.Location;
+        Show();
+        Refresh();
+        if (!retainView)
+        {
+            var first = _cards.Keys.Concat(_tools).FirstOrDefault(b => !b.Disabled);
+            (first ?? _close).GrabFocus();
+        }
+    }
+
+    internal void Dismiss()
+    {
+        Hide();
+        Data = null;
+        _preview = null;
+        ClearBoard();
+    }
+
+    private void ClearBoard()
+    {
+        _generation++;
+        _cards.Clear();
+        _groups.Clear();
+        _tools.Clear();
+        foreach (var child in _board.GetChildren())
+        {
+            _board.RemoveChild(child);
+            child.QueueFree();
+        }
+    }
+
+    private void Refresh()
+    {
+        if (Data is not { } data) return;
+        var focus = GetViewport().GuiGetFocusOwner() as Button;
+        string? previous = focus != null && _cards.TryGetValue(focus, out var item) ? item.Id : null;
+        ClearBoard();
+        _page = Presenter.Present(data, new(_search.Text, _people.ButtonPressed, _pinned.ButtonPressed));
+        UiButtons.Availability(_switch, _page.Mode != MapMode.List, "切换空间图与分组列表", "当前资料仅适合分组列表");
+        if (_switch.Disabled) _list = false;
+        if (_list) _page = _page with { Mode = MapMode.List, Connections = [] };
+        string view = _page.Mode switch
+        {
+            MapMode.Local => $"直通 {_page.Connections.Length} 处",
+            MapMode.Regions => "跨区行程",
+            _ => "分组列表"
+        };
+        _summary.Text = $"{view}    ·    可选 {_page.Nodes.Count(n => n.CanChoose)} / {_page.Nodes.Length}";
+        _location.Text = data.Location + (_switch.Disabled ? "    ·    暂无完整方位，按地点列出" : "");
+        _switch.Text = _list ? "地图" : "列表";
+        if (_page.Mode == MapMode.List)
+        {
+            foreach (var group in _page.Nodes.GroupBy(n => Presenter.IsFavorite(n) ? "已收藏" : n.Access switch
+            {
+                MapAccess.Current => "当前位置",
+                MapAccess.Offered => "可选地点",
+                MapAccess.Denied => "禁止通行",
+                _ => "未确认"
+            }))
+            {
+                Group(group.Key);
+                foreach (var node in group) AddCard(data, node);
+            }
+        }
+        else foreach (var node in _page.Nodes) AddCard(data, node);
+        if (_cards.Count == 0) Group(data.Nodes.All(n => n.Access == MapAccess.Tool)
+            ? "可用出行指令" : "未找到地点，请更换关键词或取消筛选");
+        foreach (var node in data.Nodes.Where(n => n.Access == MapAccess.Tool))
+        {
+            var button = ActionKey("MapTool_" + node.ChoiceIndex, node.Name, data, node);
+            button.ClipText = true;
+            button.AccessibilityName = node.Name;
+            if (node.CanChoose)
+            {
+                button.SetMeta("native_index", node.ChoiceIndex!.Value);
+                button.SetMeta("native_value", node.Value!);
+            }
+            button.TooltipText = node.CanChoose ? node.Name : node.Name + " · 没有唯一的可用操作";
+            _tools.Add(button);
+        }
+        LayoutControls();
+        var chosen = _cards.FirstOrDefault(p => p.Value.Id == _preview?.Id);
+        if (chosen.Key == null) chosen = _cards.FirstOrDefault();
+        Preview(chosen.Value);
+        if (previous != null)
+            (_cards.FirstOrDefault(p => p.Value.Id == previous && !p.Key.Disabled).Key ?? _close).GrabFocus();
+        if (_page.Mode == MapMode.Local && previous == null && !_cards.Keys.Any(b => b.HasFocus()))
+        {
+            int generation = _generation;
+            var here = _cards.FirstOrDefault(p => p.Value.Access == MapAccess.Current).Key;
+            if (here != null) Callable.From(() => {
+                if (generation == _generation && IsVisibleInTree() && !_cards.Keys.Any(b => b.HasFocus()))
+                    _scroll.EnsureControlVisible(here);
+            }).CallDeferred();
+        }
+    }
+
+    private void Group(string name)
+    {
+        var label = Caption(_board, "MapGroup_" + _groups.Count, 15, Gold);
+        label.Text = name;
+        _groups.Add((label, _cards.Count));
+    }
+
+    private void ToggleFavorite()
+    {
+        if (_preview == null) return;
+        Presenter.ToggleFavorite(_preview);
+        Refresh();
+    }
+
+    private static string People(MapNode node) => node.People is { Length: > 0 } people
+        ? string.Join("、", people) : "";
+
+    private static string Cost(MapNode node) => node.Access == MapAccess.Current ? "此处" :
+        node.Cost == null ? "耗时未显示" : "单程 " + node.Cost;
+
+    // The viewport may scroll on both axes. Reject a release if the last draw
+    // or the pending scrollbar offset has already clipped the action.
+    private bool MapReadable(Button key)
+    {
+        if (!ChoiceVisibility.Readable(_scroll, key)) return false;
+        var rect = key.GetGlobalRect();
+        var view = _scroll.GetGlobalRect();
+        var vertical = _scroll.GetVScrollBar();
+        var horizontal = _scroll.GetHScrollBar();
+        float right = vertical.Visible ? vertical.GetGlobalRect().Position.X : view.End.X;
+        float bottom = horizontal.Visible ? horizontal.GetGlobalRect().Position.Y : view.End.Y;
+        float x = key.Position.X - _scroll.ScrollHorizontal;
+        float y = key.Position.Y - _scroll.ScrollVertical;
+        return rect.Position.X >= view.Position.X - 1 && rect.End.X <= right + 1 &&
+            rect.End.Y <= bottom + 1 && x >= -1 && y >= -1 &&
+            x + key.Size.X <= _scroll.Size.X - (vertical.Visible ? vertical.Size.X : 0) + 1 &&
+            y + key.Size.Y <= _scroll.Size.Y - (horizontal.Visible ? horizontal.Size.Y : 0) + 1;
+    }
+
+    private Button ActionKey(string key, string caption, MapNavigationData data, MapNode node)
+    {
+        Button? armed = null;
+        var button = Tool(_board, key, caption, () =>
+        {
+            var held = armed;
+            armed = null;
+            if (held != null && held.HasFocus() && ReferenceEquals(data, Data) &&
+                (node.Access == MapAccess.Tool || ReferenceEquals(node, _preview)) &&
+                MapReadable(held))
+                Navigate?.Invoke(data, node);
+        });
+        button.Disabled = !node.CanChoose;
+        button.ButtonDown += () =>
+        {
+            armed = null;
+            if (button.Disabled || !ReferenceEquals(data, Data)) return;
+            if (!MapReadable(button))
+            {
+                _scroll.EnsureControlVisible(button);
+                return;
+            }
+            button.GrabFocus();
+            armed = button;
+        };
+        button.ButtonUp += () => armed = null;
+        button.FocusExited += () => armed = null;
+        return button;
+    }
+
+    private void AddCard(MapNavigationData data, MapNode node)
+    {
+        bool current = node.Access == MapAccess.Current;
+        bool pinned = Presenter.IsFavorite(node);
+        var key = node.CanChoose ? "MapDestination_" + node.ChoiceIndex : "MapPlace_" + _cards.Count;
+        var button = ActionKey(key, "", data, node);
+        button.MouseDefaultCursorShape = button.Disabled ? CursorShape.Arrow : CursorShape.PointingHand;
+        button.MouseForcePassScrollEvents = true;
+        var face = Box(current ? new("225448") : node.CanChoose ? new("1c403d") : new("172f2e"),
+            current ? Jade : pinned ? Gold : Border, 5);
+        button.AddThemeStyleboxOverride(button.Disabled ? "disabled" : "normal", face);
+        if (node.CanChoose)
+        {
+            button.SetMeta("native_index", node.ChoiceIndex!.Value);
+            button.SetMeta("native_value", node.Value!);
+        }
+        var title = Caption(button, "PlaceName", 17, current ? Jade : node.CanChoose ? White : Mist);
+        title.Text = (pinned ? "★ " : "") + node.Name;
+        var status = Caption(button, "PlaceStatus", 14,
+            node.Access == MapAccess.Denied ? new("e7a694") : current || node.Connected ? Jade : Mist);
+        status.Text = current || node.Cost == null ? node.Status :
+            node.CanChoose && _page.Mode == MapMode.Regions ? Cost(node) : node.Status + "  ·  " + Cost(node);
+        var people = Caption(button, "PeopleBadge", 14, Gold);
+        if (node.People is { Length: > 0 } names)
+            people.Text = "● " + names[0] + (names.Length > 1 ? $"  +{names.Length - 1}" : "");
+        else people.Hide();
+        button.TooltipText = node.Name + " · " + status.Text + (people.Visible ? "\n" + People(node) : "");
+        button.AccessibilityName = button.TooltipText;
+        _cards.Add(button, node);
+        button.GuiInput += input =>
+        {
+            // Only real pointer motion changes modality. A layout pass, wheel or
+            // keyboard reveal under a stationary pointer cannot retarget Enter.
+            if (input is not InputEventMouseMotion motion || motion.Relative.IsZeroApprox() ||
+                !_cards.ContainsKey(button) || !MapReadable(button)) return;
+            if (!button.Disabled && !_search.HasFocus()) button.GrabFocus();
+            else if (GetViewport().GuiGetFocusOwner() is Button prior && _cards.ContainsKey(prior))
+                prior.ReleaseFocus();
+            Preview(node);
+        };
+        button.FocusEntered += () => { if (_cards.ContainsKey(button)) Preview(node); };
+    }
+
+    private void Preview(MapNode? node)
+    {
+        _preview = node;
+        _favorite.Disabled = node == null;
+        _favorite.Text = node != null && Presenter.IsFavorite(node) ? "取消收藏" : "收藏地点";
+        _selected.Text = node == null ? _tools.Count > 0 ? "出行指令" : "没有匹配的地点" :
+            node.Name + "   ·   " + node.Status;
+        _detail.Text = node == null ? _tools.Count > 0 ? "请选择当前可用的指令" : "请更换搜索词或筛选条件" :
+            (node.Access == MapAccess.Current ? "当前位置" : Cost(node)) +
+            (node.People is { Length: > 0 } ? "    在场  " + People(node) : "") +
+            (node.CanChoose && GetViewport().GuiGetFocusOwner() is Button focus &&
+                _cards.TryGetValue(focus, out var active) && ReferenceEquals(active, node)
+                ? "    Enter 前往" : node.CanChoose ? "    点击地点前往" : "");
+        _detail.TooltipText = _detail.Text;
+        _board.QueueRedraw();
+    }
+
+    public override void _Input(InputEvent input)
+    {
+        if (!IsVisibleInTree() || VisibilityLayer == 0 ||
+            input is not InputEventKey { Pressed: true, Echo: false, AltPressed: false, MetaPressed: false } key) return;
+        var focus = GetViewport().GuiGetFocusOwner();
+        if (key.Keycode == Key.Escape && !_search.HasImeText()) CloseRequested?.Invoke();
+        else if (key.Keycode == Key.F && key.CtrlPressed)
+        {
+            _search.GrabFocus();
+            _search.SelectAll();
+        }
+        else if (key.Keycode == Key.F && focus != _search) ToggleFavorite();
+        else if (key.Keycode == Key.Tab)
+        {
+            var order = new List<Control> { _search, _people, _pinned, _switch };
+            order.AddRange(_cards.Keys);
+            order.AddRange(_tools);
+            order.Add(_favorite);
+            order.Add(_close);
+            order.RemoveAll(c => c is Button { Disabled: true });
+            int index = order.IndexOf(focus);
+            order[(index + (key.ShiftPressed ? -1 : 1) + order.Count) % order.Count].GrabFocus();
+        }
+        else return;
+        GetViewport().SetInputAsHandled();
+    }
+}

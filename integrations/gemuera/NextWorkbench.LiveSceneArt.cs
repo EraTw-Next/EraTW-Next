@@ -227,7 +227,7 @@ public partial class NextWorkbench
                 latest.SessionId == shown.SessionId && latest.ContentEpoch == shown.ContentEpoch &&
                 latest.RequestId == shown.RequestId;
             bool narrow = _sceneLayout.Vertical;
-            bool display = current && _surfaceMode == SurfaceMode.InlineNative &&
+            bool display = current && _scroll is { Visible: true } &&
                 _modern.Size.Y >= (narrow ? 510 : 400) && _mediaBackground?.Texture is not null;
             _inlinePlaceArtwork.Texture = display ? _mediaBackground!.Texture : null;
             _inlineTargetArt.Texture = display ? _mediaPortrait?.Texture : null;
@@ -250,7 +250,7 @@ public partial class NextWorkbench
             _readingType <= NormalType && !ReadingHistory && !EditingPalette &&
             shown is { FunctionName: "COM300", InputType: "EnterKey", Kojo.Status: "observed",
                 Region.Action.Function: "COM300" } && latest?.Revision == shown.Revision;
-        bool hasArt = _surfaceMode == SurfaceMode.InlineNative &&
+        bool hasArt = _scroll is { Visible: true } &&
             (compact ? compactDialogue : _modern.Size.Y >= 480) &&
             shown is { Ended: false, RequestId: >= 0,
                 Region: { Status: "observed", Current: { Room: not null, Area: not null } } } &&

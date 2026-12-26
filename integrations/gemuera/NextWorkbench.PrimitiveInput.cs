@@ -5,56 +5,9 @@ using System.Collections.Immutable;
 using Godot;
 using EraTW.Next.GEmuera;
 
-// Read the pinned host's committed render entries, never its input surface.
-// No texture path, private resource resolver or guessed clickable rectangle.
-public partial class EmueraContent
-{
-    internal bool NextAnswerIcon(object token, out Texture2D? texture)
-    {
-        texture = null;
-        if (token is not MinorShift.Emuera.Content.ASpriteSingle sprite ||
-            GetAnimatedWebpSourcePath(sprite) is not null) return false;
-        texture = GetSpriteTexture(sprite, out _);
-        return true;
-    }
-
-    // Read only the committed renderer nodes. No second animation clock,
-    // scroll model, sprite lookup, or independent source of click geometry.
-    internal bool NextDrawBoard(NativePrimitiveSurface board, Control surface, out bool moved)
-    {
-        moved = false;
-        int count = board.Layers.Length;
-        if (count != renderedCbgLayers.Count || cbgNodes.Count < count) return false;
-        for (int i = 0; i < count; ++i)
-            if (!ReferenceEquals(board.Layers[i], renderedCbgLayers[i]) || !cbgNodes[i].Visible ||
-                cbgNodes[i].SourceTexture is null) return false;
-        bool create = surface.GetChildCount() == 0;
-        for (int i = 0; i < count; ++i)
-        {
-            var image = cbgNodes[i];
-            var copy = create ? new EmueraImage { MouseFilter = MouseFilterEnum.Ignore } :
-                surface.GetChild<EmueraImage>(i);
-            if (create) surface.AddChild(copy);
-            moved |= copy.Position != image.Position || copy.Size != image.Size ||
-                copy.DrawOffset != image.DrawOffset || copy.DrawSize != image.DrawSize ||
-                copy.FlipX != image.FlipX || copy.FlipY != image.FlipY;
-            copy.Position = image.Position;
-            copy.Size = image.Size;
-            copy.DrawOffset = image.DrawOffset;
-            copy.DrawSize = image.DrawSize;
-            copy.FlipX = image.FlipX;
-            copy.FlipY = image.FlipY;
-            copy.SourceTexture = image.SourceTexture;
-            copy.SourceRegion = image.SourceRegion;
-            copy.Material = image.Material;
-            copy.Modulate = image.Modulate;
-        }
-        return true;
-    }
-}
-
 public partial class NextWorkbench
 {
+    private readonly WorldSprites _sprites = new();
     private PanelContainer _primitivePanel = null!;
     private Control _primitiveArea = null!;
     private ColorRect _board = null!;
@@ -75,6 +28,7 @@ public partial class NextWorkbench
     private NativeEvent ProjectInputSurface(NativeEvent entry)
     {
         if (entry.State is not { } frame) return entry;
+        _sprites.Dispose();
         _answerIcons = _answerFocus = [];
         _iconsLoading = false;
         if (NextBridge.SurfaceFor(frame) is not { } live) return entry;
@@ -94,10 +48,9 @@ public partial class NextWorkbench
         for (int i = 0; i < icons.Length; ++i)
         {
             if (buttons.Targets[i].Sprite is not { } sprite) continue;
-            if (EmueraContent.instance is not { } renderer || renderer.GetViewport() != _viewport ||
-                !renderer.NextAnswerIcon(sprite, out icons[i])) return entry;
+            if (!_sprites.TryIcon(sprite, out icons[i])) return entry;
             if (buttons.Targets[i].FocusSprite is { } selected &&
-                !renderer.NextAnswerIcon(selected, out focus[i])) return entry;
+                !_sprites.TryIcon(selected, out focus[i])) return entry;
             _iconsLoading |= icons[i] is null || buttons.Targets[i].FocusSprite is not null && focus[i] is null;
         }
         _answerIcons = icons;
@@ -113,6 +66,7 @@ public partial class NextWorkbench
 
     private void BuildPrimitiveInput()
     {
+        TreeExiting += _sprites.Dispose;
         _primitivePanel = new PanelContainer { Name = "GameInteraction", Visible = false,
             MouseFilter = MouseFilterEnum.Stop, MouseForcePassScrollEvents = false };
         AddChild(_primitivePanel);
@@ -152,8 +106,7 @@ public partial class NextWorkbench
     private bool SyncPrimitiveInput()
     {
         if (_iconsLoading && _shown is { ButtonSurface: { } targets } current && _scroll is { } ui &&
-            ScrollReady() && targets.Targets.Length == _answerIcons.Length &&
-            EmueraContent.instance is { } renderer && renderer.GetViewport() == _viewport)
+            ScrollReady() && targets.Targets.Length == _answerIcons.Length )
         {
             _iconsLoading = false;
             for (int i = 0; i < targets.Targets.Length; ++i)
@@ -162,19 +115,19 @@ public partial class NextWorkbench
                 if (target.Sprite is not { } sprite) continue;
                 if (_answerIcons[i] is null)
                 {
-                    renderer.NextAnswerIcon(sprite, out _answerIcons[i]);
+                    _sprites.TryIcon(sprite, out _answerIcons[i]);
                     if (_answerIcons[i] is { } icon) ui.ShowReadyIcon(current, i, icon);
                     else _iconsLoading = true;
                 }
                 if (target.FocusSprite is { } selected && _answerFocus[i] is null)
                 {
-                    renderer.NextAnswerIcon(selected, out _answerFocus[i]);
+                    _sprites.TryIcon(selected, out _answerFocus[i]);
                     if (_answerFocus[i] is null) _iconsLoading = true;
                     else ui.RefreshAnswerIcon(current, i);
                 }
             }
         }
-        if (_shown is not { Primitive: { } board } frame || NativeSurfaceActive || Exploring || _closing ||
+        if (_shown is not { Primitive: { } board } frame || Exploring || _closing ||
             _transitioning || _presentationFailure is not null || NextBridge.Latest is not { } live ||
             !live.SameInput(frame) || !ReferenceEquals(board, live.Primitive))
         {
@@ -183,7 +136,7 @@ public partial class NextWorkbench
                 CancelPrimitive();
                 _boardFrame = null;
                 _primitivePanel.Hide();
-                _hostArea.GetParent<Control>().Show();
+                _hostArea.GetParent<Control>().Visible = Exploring;
                 foreach (var child in _board.GetChildren()) child.Free();
             }
             return false;
@@ -228,8 +181,7 @@ public partial class NextWorkbench
     {
         bool moved = false;
         _boardReady = board.Layers.IsEmpty ||
-            EmueraContent.instance is { } host && host.GetViewport() == _viewport &&
-            host.NextDrawBoard(board, _board, out moved);
+            _sprites.Draw(board, _board, out moved);
         if (moved || !_boardReady) { _mouseDown = null; _wheelAmount = 0; }
         _board.Visible = _boardReady;
         return _boardReady && !moved;
@@ -244,7 +196,7 @@ public partial class NextWorkbench
         _keyDown = null;
         _mouseDown = null;
         _wheelAmount = 0;
-        if (_primitiveIntent is { } intent) NextBridge.CancelGesture(intent);
+        if (_primitiveIntent is { } intent) CancelPresentedGesture(intent);
         _primitiveIntent = null;
     }
 
@@ -271,7 +223,7 @@ public partial class NextWorkbench
             {
                 _keyDown = null;
                 if (ReferenceEquals(frame, down.Frame) && down.Access == access)
-                    _primitiveIntent = NextBridge.SubmitPrimitive(frame, access, down.Gesture, 0, 0);
+                    _primitiveIntent = DispatchPrimitive(frame, access, down.Gesture, 0, 0);
             }
             return;
         }
@@ -301,7 +253,7 @@ public partial class NextWorkbench
             _wheelAmount += sign * (mouse.Factor > 0 ? mouse.Factor : 1);
             if (Math.Abs(_wheelAmount) < 1) return;
             _wheelAmount = 0;
-            _primitiveIntent = NextBridge.SubmitPrimitive(frame, access, new(0, 0, point.X, point.Y, sign * 120), point.X, point.Y);
+            _primitiveIntent = DispatchPrimitive(frame, access, new(0, 0, point.X, point.Y, sign * 120), point.X, point.Y);
             return;
         }
         _wheelAmount = 0;
@@ -316,7 +268,7 @@ public partial class NextWorkbench
             hit.Access == access && hit.Button == mouse.ButtonIndex && hit.Position.DistanceTo(mouse.Position) <= 8)
         {
             var start = Client(hit.Position);
-            _primitiveIntent = NextBridge.SubmitPrimitive(frame, access, new(0, vk, point.X, point.Y), start.X, start.Y);
+            _primitiveIntent = DispatchPrimitive(frame, access, new(0, vk, point.X, point.Y), start.X, start.Y);
         }
     }
 

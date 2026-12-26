@@ -97,16 +97,67 @@ public partial class NextWorkbench
             await WaitForLayout(3);
             var confirm = UiControl<Button>(panel, "AuthorConfirm");
             AssertNative(confirm.IsVisibleInTree(), "No review before save");
+            var path = UiControl<LineEdit>(panel, "AuthorProject");
+            var details = UiControl<TextEdit>(panel, "AuthorReview");
+            AssertNative(!path.Editable && details.Text.Contains(path.Text) && details.Text.Contains("01_晨间.story"),
+                "Review missing the connected target");
             await UiShot("author-review", UiLeaves(panel));
             TapShortcut(Key.Escape);
             await WaitForLayout(2);
             AssertNative(AuthorOpen && !confirm.IsVisibleInTree() && editor.Text.StartsWith('\n'), "Lost author draft");
+            string active = path.Text;
+            PhysicalClick(UiControl<Button>(panel, "AuthorBrowse"));
+            await WaitForLayout(3);
+            var picker = panel.FindChildren("*", "FileDialog", true, false).OfType<FileDialog>().Single();
+            picker.Hide();
+            picker.EmitSignal(FileDialog.SignalName.DirSelected, active + "_other");
+            await WaitForLayout(3);
+            AssertNative(confirm.IsVisibleInTree(), "Changing the project dropped draft protection");
+            TapShortcut(Key.Escape);
+            await WaitForLayout(3);
+            AssertNative(path.Text == active && !path.Editable && editor.Text.StartsWith('\n'),
+                "Cancelled switch showed the wrong project");
+            editor.SetCaretLine(5);
+            editor.SetCaretColumn(2);
+            TapShortcut(Key.Escape);
+            await WaitForLayout(3);
+            AssertNative(!AuthorOpen && key.HasFocus() && !panel.IsProcessingInput() &&
+                NextBridge.Latest?.SameInput(waiting) == true, "Switching to play did not suspend the editor");
+            AssertNative(!AllowAuthorExit(0), "Dirty draft allowed silent game exit");
+            await WaitForLayout(3);
+            AssertNative(AuthorOpen && confirm.IsVisibleInTree(), "Hidden draft did not prompt on game exit");
+            TapShortcut(Key.Escape);
+            await WaitForLayout(3);
+            AssertNative(editor.Editable && editor.Text.StartsWith('\n') && editor.HasFocus() &&
+                editor.GetCaretLine() == 5 && editor.GetCaretColumn() == 2, "Tab lost draft, caret or connection");
+            TapShortcut(Key.Escape);
+            await WaitForLayout(3);
+            PhysicalClick(key);
+            await WaitForLayout(3);
+            AssertNative(editor.Editable && editor.Text.StartsWith('\n') && editor.HasFocus() &&
+                editor.GetCaretLine() == 5 && editor.GetCaretColumn() == 2, "Tab lost the suspended draft");
+            PhysicalClick(UiControl<Button>(panel, "AuthorDisconnect"));
+            await WaitForLayout(3);
+            AssertNative(confirm.IsVisibleInTree(), "Dirty disconnect missing confirmation");
             TapShortcut(Key.Escape);
             await WaitForLayout(2);
-            AssertNative(AuthorOpen && confirm.IsVisibleInTree(), "Dirty exit missing confirmation");
-            PhysicalClick(confirm);
+            AssertNative(editor.Editable && editor.Text.StartsWith('\n'), "Disconnect cancellation lost draft");
+            TapShortcut(Key.Escape);
         }
-        else TapShortcut(Key.Escape);
+        else
+        {
+            AssertNative(editor.Editable && editor.Text.StartsWith('\n') && editor.GetCaretLine() == 5,
+                "Author draft lost between title and game");
+            var confirm = UiControl<Button>(panel, "AuthorConfirm");
+            PhysicalClick(UiControl<Button>(panel, "AuthorDisconnect"));
+            await WaitForLayout(3);
+            AssertNative(confirm.IsVisibleInTree(), "Dirty disconnect did not ask");
+            PhysicalClick(confirm);
+            await WaitForLayout(3);
+            AssertNative(AuthorOpen && !editor.Editable && UiControl<LineEdit>(panel, "AuthorProject").Editable,
+                "Disconnect failed");
+            TapShortcut(Key.Escape);
+        }
         await WaitForLayout(4);
         AssertNative(!AuthorOpen && key.HasFocus() && NextBridge.Latest?.SameInput(waiting) == true &&
             NextBridge.Latest.Receipt == waiting.Receipt, "Tab exit lost focus or changed the host decision");

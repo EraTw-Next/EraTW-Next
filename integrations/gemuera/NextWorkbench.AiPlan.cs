@@ -497,7 +497,7 @@ public partial class NextWorkbench
             _planBody.Text = "";
             if (p is null || npc) return;
             _planHeading.Text = $"行动计划 · 第 {p.Index + 1}/{p.Choices.Length} 步 · 目标 {NativeStatus.ReadNumber(p.Wait, "target")?.ToString() ?? "未指定"} · " +
-                (!pending && _planConfirm.Disabled ? "仅建议，请回原生菜单操作" : status);
+                (!pending && _planConfirm.Disabled ? "仅建议，请从当前行动中选择" : status);
             _planBody.Text = string.Join("\n", p.Choices.Select((choice, i) =>
                 $"{(i < p.Index ? "已回执" : i == p.Index ? "▶ 当前" : "待复核")}  {i + 1}.  {choice.Label}"));
             _planBody.ScrollToLine(p.Index);

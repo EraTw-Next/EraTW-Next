@@ -47,7 +47,7 @@ public partial class NextWorkbench
         bool lostConversationFocus = _shownConversation is null && _confirmConversation.HasFocus();
         _confirmConversation.Visible = _shownConversation is not null;
         if (lostConversationFocus && _worldPage == WorldPage.People && _worldHeading.IsVisibleInTree() &&
-            !ReadingHistory && !EditingPalette && !NativeSurfaceActive)
+            !ReadingHistory && !EditingPalette)
             _worldHeading.GrabFocus();
         _confirmConversation.Disabled = _shownConversation is null ||
             _shownConversation.Decision == _submittedConversation?.Decision ||
@@ -74,7 +74,7 @@ public partial class NextWorkbench
     {
         if (PresentationOwnsInput || _worldSubmission is not null || _worldPage != WorldPage.People || _shownConversation is not { } intent ||
             _submittedConversation?.Decision == intent.Decision || _submittedTarget?.Decision == intent.Decision ||
-            NativeSurfaceActive || ReadingHistory || EditingPalette || _closing || _transitioning) return;
+            ReadingHistory || EditingPalette || _closing || _transitioning) return;
 
         var latest = NextBridge.Latest;
         var journal = NextBridge.Journal;

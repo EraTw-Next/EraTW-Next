@@ -42,7 +42,7 @@ public partial class NextWorkbench
         if (open) _scroll?.PauseForGesture();
         else _scroll?.RefreshVolumeLabel();
         if (_nativeMain == null) return;
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         ObserveSceneMedia();
         PlaceFloatingWindows();
     }

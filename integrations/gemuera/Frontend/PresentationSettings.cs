@@ -2,6 +2,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace EraTW.Next.GEmuera;
 
@@ -39,6 +40,7 @@ internal sealed record PresentationPreferences
 internal interface IPresentationSettings
 {
     PresentationPreferences Current { get; }
+    bool SavePending { get; }
     event Action<PresentationPreferences>? Changed;
     void Update(PresentationPreferences value, bool persist = true);
     void Flush();
@@ -48,6 +50,9 @@ internal interface IPresentationSettings
 internal sealed class PresentationSettings : IPresentationSettings
 {
     private readonly string _path;
+    private string? _original;
+    private bool _damaged;
+    public bool SavePending => _pending;
     public PresentationPreferences Current { get; private set; } = new();
     public event Action<PresentationPreferences>? Changed;
     public event Action<string>? SaveFailed;
@@ -60,9 +65,9 @@ internal sealed class PresentationSettings : IPresentationSettings
         {
             if (File.Exists(_path))
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(_path));
-                var value = doc.RootElement.Deserialize<PresentationPreferences>();
-                if (value == null) return;
+                _original = File.ReadAllText(_path);
+                using var doc = JsonDocument.Parse(_original);
+                var value = doc.RootElement.Deserialize<PresentationPreferences>() ?? throw new JsonException();
                 if (!doc.RootElement.TryGetProperty(nameof(value.MasterVolume), out _))
                     value = value with { MasterVolume = Current.MasterVolume };
                 Current = value.Normalized();
@@ -70,7 +75,8 @@ internal sealed class PresentationSettings : IPresentationSettings
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            // Keep defaults in memory. Do not replace a damaged profile until a deliberate change.
+            // Tab changes are auto-saved too. Never overwrite a recoverable profile.
+            _damaged = true;
         }
     }
 
@@ -86,18 +92,38 @@ internal sealed class PresentationSettings : IPresentationSettings
         if (changed) Changed?.Invoke(next);
     }
 
+    private static void Merge(JsonObject target, JsonObject patch)
+    {
+        foreach (var (name, value) in patch)
+        {
+            if (target[name] is JsonObject existing && value is JsonObject nested) Merge(existing, nested);
+            else target[name] = value?.DeepClone();
+        }
+    }
+
     public void Flush()
     {
         if (!_pending) return;
         try
         {
+            if (_damaged || new FileInfo(_path).LinkTarget != null ||
+                (File.Exists(_path) ? File.ReadAllText(_path) : null) != _original)
+                throw new IOException("偏好文件已损坏、被替换或由其他窗口更新，本次改动仅在内存中生效。");
+            var doc = _original == null ? new JsonObject() : JsonNode.Parse(_original)!.AsObject();
+            Merge(doc, JsonSerializer.SerializeToNode(Current)!.AsObject());
+            string output = doc.ToJsonString();
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            string temp = _path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(Current));
-            File.Move(temp, _path, true);
-            _pending = false;
+            string temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, output);
+                File.Move(temp, _path, _original != null);
+                _original = output;
+                _pending = false;
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             SaveFailed?.Invoke(ex.Message);
         }

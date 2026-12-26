@@ -9,14 +9,14 @@ using HostLoader = MinorShift.Emuera.GameProc.ErbLoader;
 public partial class NextWorkbench
 {
     private readonly Dictionary<string, HSlider> _drawerStageLevels = [];
-    private int DrawerHistoryRows { get; set; } = 200;
+    private int DrawerHistoryRows { get; set; } = PlayerHistoryPaging.DefaultSize;
 
     private void BindBackendSettings()
     {
-        var bridge = new BackendSettingsBridge();
+        var bridge = (BackendSettingsBridge)_modernSlots.Settings();
         string path = PlayerSettingPath("next-backend.cfg");
         int[] budgets = [16, 32, 64, 128, 256];
-        int[] windows = [100, 200, 300, 500];
+        int[] batches = PlayerHistoryPaging.Sizes;
         int image, texture, vsync;
         bool measure;
         using (var profile = new ConfigFile())
@@ -30,7 +30,7 @@ public partial class NextWorkbench
                     raw.AsInt64() == raw.AsInt32()) return raw.AsInt32();
                 return initial;
             }
-            DrawerHistoryRows = Read("visible_rows", 200, windows);
+            DrawerHistoryRows = Read("visible_rows", PlayerHistoryPaging.DefaultSize, batches);
             image = Read("image_mib", 64, budgets);
             texture = Read("texture_mib", 64, budgets);
             vsync = Read("vsync", -1, [-1, 0, 1, 2, 3]);
@@ -40,13 +40,12 @@ public partial class NextWorkbench
         string? requested = System.Environment.GetEnvironmentVariable("ERATW_W3_MEASURE");
         _w3MeasurementEnabled = requested == null ? measure : requested == "1";
 
-        bridge.Choice(0, "显示与性能", "HistoryRows", "正文显示行数", "仅限制当前排版，完整回顾仍保留",
+        bridge.Choice(0, "显示与性能", "HistoryRows", "回顾每批段数", "打开回顾或向上翻阅时分批载入，完整记录仍保留",
             () => DrawerHistoryRows, rows =>
             {
                 SaveField(path, "frontend", "visible_rows", rows);
                 DrawerHistoryRows = rows;
-                if (_tail != null) RenderScreen();
-            }, windows, 200, n => n + " 行");
+            }, batches, PlayerHistoryPaging.DefaultSize, n => n + " 段");
         if (DisplayServer.GetName() != "headless" &&
             RenderingServer.GetCurrentRenderingMethod() is "forward_plus" or "mobile")
         {

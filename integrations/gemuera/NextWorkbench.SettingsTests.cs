@@ -43,6 +43,78 @@ public partial class NextWorkbench
                 }
                 UiGeometry(name + "-shell", panel, port);
                 await UiShot(name, VisibleRows());
+                if (p == 1)
+                {
+                    var master = UiControl<HSlider>(_drawer, "MasterLevel");
+                    var mute = UiControl<Button>(_drawer, "BackendMute");
+                    AssertNative(ChoiceVisibility.Readable(port, mute) &&
+                        Math.Abs(master.GetGlobalRect().GetCenter().Y - mute.GetGlobalRect().GetCenter().Y) < 2,
+                        "Mute not next to master " + name);
+                    TapShortcut(Key.Right);
+                    TapShortcut(Key.Tab);
+                    AssertNative(mute.HasFocus(), "Mute not next in focus order " + name);
+                    PhysicalClick(tab);
+                    await WaitForLayout(3);
+                }
+                if (p == 4)
+                {
+                    TapShortcut(Key.Right);
+                    await WaitForLayout(3);
+                    AssertNative(UiControl<Button>(_drawer, "SettingsCheck").HasFocus(), "Missing first action " + name);
+                    TapShortcut(Key.Tab);
+                    await WaitForLayout(3);
+                    AssertNative(UiControl<Button>(_drawer, "BackendImageCachePrev").HasFocus(), "Reset interrupted Tab " + name);
+                    TapShortcut(Key.Pagedown);
+                    await WaitForLayout(3);
+                    AssertNative(FocusOwner is { } landed && (landed == port || port.IsAncestorOf(landed) &&
+                        ChoiceVisibility.Readable(port, landed)), "Paging lost focus " + name);
+                    int scroll = port.ScrollVertical;
+                    TapShortcut(Key.Tab);
+                    await WaitForLayout(3);
+                    AssertNative(port.ScrollVertical >= scroll && FocusOwner != null && port.IsAncestorOf(FocusOwner),
+                        "Tab returned to a previous page " + name);
+                    int afterTab = port.ScrollVertical;
+                    TapShortcut(Key.Pageup);
+                    await WaitForLayout(3);
+                    AssertNative(port.ScrollVertical < afterTab && FocusOwner is { } previous &&
+                        (previous == port || ChoiceVisibility.Readable(port, previous)), "PageUp lost focus " + name);
+                    TapShortcut(Key.G, ctrl: true);
+                    await WaitForLayout(4);
+                    var destination = UiControl<Button>(_drawer, "SettingsJumpLogging");
+                    AssertNative(destination.IsVisibleInTree(), "No logging shortcut " + name);
+                    await UiShot(name + "-directory", VisibleRows());
+                    var origin = FocusOwner!;
+                    TapShortcut(Key.Down);
+                    await WaitForLayout(2);
+                    AssertNative(FocusOwner is { } below && below != origin &&
+                        Math.Abs(below.GetGlobalRect().Position.X - origin.GetGlobalRect().Position.X) < 1,
+                        "Directory arrow crossed columns " + name);
+                    TapShortcut(Key.End);
+                    await WaitForLayout(3);
+                    AssertNative(FocusOwner is { } last && ChoiceVisibility.Readable(port, last) &&
+                        last.Name.ToString().StartsWith("SettingsJump"), "Directory end not visible " + name);
+                    TapShortcut(Key.Home);
+                    await WaitForLayout(3);
+                    AssertNative(origin.HasFocus() && ChoiceVisibility.Readable(port, origin), "Directory home " + name);
+                    for (int i = 0; !destination.HasFocus() && i < 32; i++) TapShortcut(Key.Tab);
+                    await WaitForLayout(4);
+                    AssertNative(destination.HasFocus() && ChoiceVisibility.Readable(port, destination),
+                        "Directory unreachable by keyboard " + name);
+                    TapShortcut(Key.Enter);
+                    await WaitForLayout(6);
+                    var logging = UiControl<Button>(_drawer, "BackendLogging");
+                    AssertNative(logging.HasFocus() && ChoiceVisibility.Readable(port, logging),
+                        "Logging jump missed " + name);
+                    await UiShot(name + "-logging", VisibleRows());
+                    PhysicalClick(UiControl<Button>(_drawer, "SettingsDirectory"));
+                    await WaitForLayout(3);
+                    TapShortcut(Key.Escape);
+                    await WaitForLayout(4);
+                    AssertNative(DrawerOpen && logging.HasFocus() && ChoiceVisibility.Readable(port, logging),
+                        "Directory back lost position " + name);
+                    PhysicalClick(tab);
+                    await WaitForLayout(4);
+                }
                 foreach (var group in UiLeaves(port).OfType<Button>()
                     .Where(b => b.Name.ToString().StartsWith("SettingsGroup") && !b.ButtonPressed))
                 {
@@ -99,6 +171,7 @@ public partial class NextWorkbench
 
     private async Task TestLiveSettings(NativeFrame title, ScrollContainer port, PanelContainer panel)
     {
+        PlayerHistoryPagingTests.Run();
         async Task<T> Focus<T>(string id) where T : Control
         {
             var control = UiControl<T>(_drawer, id);
@@ -122,12 +195,12 @@ public partial class NextWorkbench
             "Master slider did not reach the audio mixer");
         _drawer.SelectPage(0);
         await WaitForLayout(4);
-        int type = _readingPoints, theme = _readingLayoutTheme, historyRows = DrawerHistoryRows;
+        int type = _scroll!.DrawerSize, theme = _readingLayoutTheme, historyRows = DrawerHistoryRows;
         PhysicalClick(await Focus<Button>("ReadingPointsNext"));
         await WaitForLayout(3);
         var preview = UiControl<RichTextLabel>(_drawer, "ReadingPreview");
-        AssertNative(_readingPoints > type && _transcript.GetThemeFontSize("normal_font_size") == _readingPoints &&
-            preview.GetThemeFontSize("normal_font_size") == _readingPoints, "Reading preview desynchronised");
+        AssertNative(_scroll.DrawerSize > type && _scroll.Passage.GetThemeFontSize("normal_font_size") == _scroll.DrawerSize &&
+            preview.GetThemeFontSize("normal_font_size") == _scroll.DrawerSize, "Reading preview desynchronised");
         PhysicalClick(await Focus<Button>("ReadingThemeNext"));
         await WaitForLayout(4);
         AssertNative(_readingLayoutTheme != theme, "Reading theme did not change");
@@ -144,17 +217,17 @@ public partial class NextWorkbench
         var reset = UiControl<Button>(_drawer, "SettingsReset");
         PhysicalClick(reset);
         await WaitForLayout(4);
-        AssertNative(_overlays.Top == UiLayer.Confirmation && DrawerOpen && _readingPoints != type, "Premature reset");
+        AssertNative(_overlays.Top == UiLayer.Confirmation && DrawerOpen && _scroll.DrawerSize != type, "Premature reset");
         await UiShot("settings-reset", UiLeaves(_confirm));
         TapShortcut(Key.Escape);
         await WaitForLayout(3);
-        AssertNative(_overlays.Top == UiLayer.Settings && _readingPoints != type && reset.HasFocus(),
+        AssertNative(_overlays.Top == UiLayer.Settings && _scroll.DrawerSize != type && reset.HasFocus(),
             "Cancel reset lost page or focus");
         PhysicalClick(reset);
         await WaitForLayout(3);
         PhysicalClick(UiControl<Button>(_confirm, "ConfirmAction"));
         await WaitForLayout(6);
-        AssertNative(DrawerOpen && !_confirm.Visible && _readingPoints == 18 && _readingLayoutTheme == 0 &&
+        AssertNative(DrawerOpen && !_confirm.Visible && _scroll.DrawerSize == 21 && _readingLayoutTheme == 0 &&
             DrawerHistoryRows == 200 && _preferences.Current.MasterVolume == volume &&
             NextBridge.Latest?.SameInput(title) == true, "Reset was not scoped to appearance");
     }

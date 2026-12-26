@@ -39,6 +39,8 @@ public partial class NextWorkbench
                 if (!profile.HasSection(section)) continue;
                 foreach (string key in profile.GetSectionKeys(section))
                 {
+                    // Retired display controls must not return through an earlier profile.
+                    if (section == "logging" && key == "panel_visible") continue;
                     var raw = profile.GetValue(section, key);
                     if (raw.VariantType == Variant.Type.String && BackendLogField.Accepts(section, key, raw.AsString()))
                         logs.Add((section, key, raw.AsString()));
@@ -83,13 +85,6 @@ public partial class NextWorkbench
         {
             "FrameRateIndex" => Range(0, 5),
             "ResolutionHeight" => Range(360, 4320) && FitsDisplay(value.AsInt32()),
-            "QuickButtonWidth" => Range(48, 220),
-            "QuickButtonFontSize" => Range(8, 32),
-            "MaxVisibleLines" => Range(120, 3000),
-            "ContentDragSensitivity" => value.VariantType == Variant.Type.Float && value.AsDouble() is >= .5 and <= 2,
-            "ContentPinchZoomEnabled" => value.VariantType == Variant.Type.Bool,
-            "ConsoleRenderBackend" => value.VariantType == Variant.Type.String && value.AsString() is "canvas" or "controls",
-            "Language" => value.VariantType == Variant.Type.String && value.AsString() is "default" or "zh_cn" or "en_us" or "jp",
             _ => false
         };
     }

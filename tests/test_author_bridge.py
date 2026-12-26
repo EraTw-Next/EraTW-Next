@@ -27,7 +27,7 @@ class AuthorBridgeTests(unittest.TestCase):
 
     def send(self, action, text, **kwargs):
         return self.bridge.call(dict(action=action, path=self.path, revision=self.doc["revision"],
-                                     text=text, **kwargs))
+                                     text=text, root=kwargs.pop("root", self.doc["root"]), **kwargs))
 
     def test_project_tree_outline_and_preview(self):
         project = self.bridge.call({"action": "list"})
@@ -65,6 +65,24 @@ class AuthorBridgeTests(unittest.TestCase):
         self.assertNotEqual(saved["revision"], self.doc["revision"])
         self.assertEqual(saved["text"], updated)
         self.assertEqual(saved["analysis"]["preview"], "秋🙂")
+
+    def test_session_root_identifies_target_and_rejects_other_project(self):
+        other = self.root.parent / "other"
+        EditorService.create_project(other)
+        candidate = other / self.path
+        candidate.parent.mkdir()
+        candidate.write_bytes(self.raw)
+        self.assertEqual(self.doc.get("root"), str(self.root.resolve()))
+        updated = self.doc["text"].replace("春", "秋")
+        with self.assertRaises(AuthoringError):
+            self.bridge.call(dict(action="review", path=self.path, revision=self.doc["revision"], text=updated))
+        with self.assertRaises(AuthoringError):
+            self.send("review", updated, root=str(other))
+        proposal = self.send("review", updated, root=self.doc["root"])["proposal"]
+        with self.assertRaises(AuthoringError):
+            self.send("apply", updated, proposal=proposal, root=str(other))
+        self.assertEqual(self.source.read_bytes(), self.raw)
+        self.assertEqual(candidate.read_bytes(), self.raw)
 
     def test_stale_revision_does_not_overwrite_external_edit(self):
         updated = self.doc["text"].replace("春", "秋")

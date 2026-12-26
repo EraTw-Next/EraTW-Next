@@ -106,6 +106,10 @@ class Workbench:
         path = request["path"]
         if action not in ("open", "review", "apply") or not isinstance(path, str) or not path.lower().endswith(".story"):
             raise AuthoringError("operation", "仅支持本工程内的 .story 文稿。")
+        # A same-named document can have exactly the same bytes in another project.
+        # Require the root returned by open before resolving a review or save.
+        if action != "open" and request.get("root") != str(self.editor.root):
+            raise AuthoringError("conflict", "当前工程与打开文稿的工程不一致，请核对保存目标。")
         doc = self.editor.call("read", path=path)
         args = dict(path=path, expected_revision=doc["revision"], encoding=doc["encoding"])
         if action == "open":
@@ -125,7 +129,7 @@ class Workbench:
             if result["revision"] != doc["revision"]:
                 raise AuthoringError("conflict", "保存后的文稿已被修改，请重新核对。")
         normalized = _lf(doc["text"])
-        return dict(path=path, revision=doc["revision"], encoding=doc["encoding"],
+        return dict(root=str(self.editor.root), path=path, revision=doc["revision"], encoding=doc["encoding"],
                     text=normalized, analysis=_analysis(normalized, result))
 
 

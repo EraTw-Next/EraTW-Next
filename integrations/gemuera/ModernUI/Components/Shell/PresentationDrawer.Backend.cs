@@ -1,0 +1,177 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+namespace EraTW.Next.GEmuera;
+
+internal sealed partial class PresentationDrawer
+{
+    private IBackendSettingsBridge? _backend;
+    private event Action<int>? SyncBackend;
+
+    internal void BindBackend(IBackendSettingsBridge backend, Func<long> reclaimable, Func<bool> clearIdle)
+    {
+        _backend = backend;
+        var groups = new Dictionary<(int Page, string Group), VBoxContainer>();
+        foreach (var item in backend.Items)
+        {
+            var key = (item.Page, item.Group);
+            if (!groups.TryGetValue(key, out var card))
+            {
+                var entries = backend.Items.Where(i => i.Page == item.Page && i.Group == item.Group).ToArray();
+                groups[key] = card = BackendCard(item, entries);
+            }
+            string note = item.Timing switch
+            {
+                BackendTiming.Restart => "重启生效 · ",
+                BackendTiming.Session => "本次有效 · ",
+                BackendTiming.SaveBound => "局内只读 · ",
+                BackendTiming.ReadOnly => "只读 · ",
+                _ => "即时 · "
+            } + item.Note;
+            string id = "Backend" + item.Id;
+            string? Restriction()
+            {
+                if (item.LockedReason?.Invoke() is { } reason) return reason;
+                if (item.Available) return null;
+                return item.Id switch
+                {
+                    "SceneMusic" => "当前没有可切换的场景配乐",
+                    "Resolution" => "请切回横向窗口模式，并检查显示器可用空间",
+                    "Mute" => "当前没有可调节的主声道",
+                    "ScrollMute" or "TextRate" or "AutoPace" or "Intent" or "RightClick"
+                        or "ScrollTheme" or "ScrollTypeface" or "ScrollStill" => "进入绘卷后可调整",
+                    "Stagevoice" or "Stagemusic" or "Stageambience" or "Stageeffect" => "本次会话未挂载演出分轨",
+                    _ => item.Note
+                };
+            }
+            void Adjust(int step)
+            {
+                if (!item.Editable)
+                {
+                    RefreshBackend();
+                    Status(item.LockedReason?.Invoke() ?? "当前设置不可用");
+                    return;
+                }
+                var before = item.Value;
+                var prompt = item.ConfirmChange?.Invoke();
+                if (string.IsNullOrWhiteSpace(prompt)) { Apply(step); return; }
+                // Godot toggles before Pressed. Restore the authoritative state
+                // before opening the confirmation so Cancel needs no write.
+                RefreshBackend();
+                int request = _positionRequest;
+                ConfirmRequested?.Invoke("更改「" + item.Title + "」？", prompt, "确认更改", () =>
+                {
+                    if (!Visible || !_scrim.Visible || CurrentPage != item.Page || _directory.Visible) return;
+                    if (request != _positionRequest || !item.Editable || item.Value != before ||
+                        item.ConfirmChange?.Invoke() != prompt)
+                    {
+                        RefreshBackend();
+                        Status("设置状态已变化，请重新确认");
+                        return;
+                    }
+                    Apply(step);
+                });
+            }
+            void Apply(int step)
+            {
+                bool ok = backend.Change(item, step);
+                RefreshBackend();
+                if (item.Page == 0) ShowReading();
+                Status(!ok ? "设置未能保存" : item.Title + "  " + item.Value +
+                    (item.Timing == BackendTiming.Restart ? " · 重启生效" : ""));
+            }
+            if (item.IsSwitch)
+            {
+                bool mute = item.Page == 1 && item.Id == "Mute";
+                var row = mute ? _masterRow : Field(card, item.Title, note, Restriction);
+                var toggle = ActionButton(row, id, "", () => Adjust(1), toggle: true);
+                toggle.AccessibilityName = item.Title;
+                toggle.CustomMinimumSize = new(mute ? 76 : 100, 36);
+                SyncBackend += page =>
+                {
+                    if (item.Page != page) return;
+                    var current = item.Value;
+                    toggle.Text = mute ? current switch { "已开启" => "已静音", "已关闭" => "静音", _ => current } : current;
+                    toggle.SetPressedNoSignal(current == "已开启");
+                    UiButtons.Availability(toggle, item.Editable, note, Restriction() ?? note);
+                };
+            }
+            else if (item.Write != null)
+            {
+                int start = _order.Count;
+                var value = Selector(card, id, item.Title, note, Adjust, Restriction);
+                var buttons = _order.Skip(start).OfType<Button>().ToArray();
+                SyncBackend += page =>
+                {
+                    if (item.Page != page) return;
+                    value.Text = item.Value;
+                    foreach (var button in buttons)
+                        UiButtons.Availability(button, item.Editable, button.AccessibilityName + " · " + item.Value,
+                            Restriction() ?? note);
+                };
+            }
+            else
+            {
+                var label = Badge(Field(card, item.Title, note), "", 150);
+                label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                SyncBackend += page => { if (item.Page == page) label.Text = item.Value; };
+            }
+        }
+        void ConfirmCleanup()
+        {
+            int request = _positionRequest;
+            ConfirmRequested?.Invoke("清理闲置背景缓存？",
+                "仅释放内存中的闲置图片与纹理。下次访问时将重新加载。", "清理缓存", () =>
+                {
+                    if (!Visible || !_scrim.Visible || CurrentPage != 4 || _directory.Visible ||
+                        request != _positionRequest) return;
+                    Status(reclaimable() > 0 && clearIdle() ? "已清理闲置背景" : "当前没有可清理的背景");
+                    RefreshBackend();
+                });
+        }
+        var remove = ActionButton(Field(Card(4, "内存维护"), "闲置背景缓存", "保留正在显示的画面，不删除本地文件"),
+            "ClearIdleCache", "清理缓存", ConfirmCleanup);
+        UiButtons.Style(remove, danger: true);
+        SyncBackend += page =>
+        {
+            if (page == 4)
+                UiButtons.Availability(remove, reclaimable() > 0, "释放闲置的背景图像与纹理", "没有闲置背景，或正在加载");
+        };
+        Fit?.Invoke(_compact == true);
+        UseTreeOrder();
+    }
+
+    private VBoxContainer BackendCard(BackendSetting first, BackendSetting[] entries)
+    {
+        var card = Card(first.Page, first.Group, first.Id);
+        // Keep unavailable groups in the directory. Their rows explain the missing capability.
+        if (first.Page != 4 || entries.Length < 9) return card;
+        bool expanded = false;
+        _expand[card.GetParentControl()] = () => expanded = true;
+        var button = ActionButton(card.GetChild<Container>(0), "SettingsGroup" + first.Id, "", () =>
+        {
+            expanded = !expanded;
+            RefreshBackend();
+        }, toggle: true);
+        SyncBackend += page =>
+        {
+            if (page != first.Page) return;
+            button.Text = expanded ? "收起" : $"展开 {entries.Length} 项";
+            button.AccessibilityName = first.Group + " · " + button.Text;
+            button.SetPressedNoSignal(expanded);
+            for (int i = 1; i < card.GetChildCount(); ++i) card.GetChild<Control>(i).Visible = expanded;
+        };
+        return card;
+    }
+
+    private void RefreshBackend()
+    {
+        SyncBackend?.Invoke(CurrentPage);
+        RefreshInspector();
+        _reset.Visible = !_directory.Visible && (CurrentPage < 3 ||
+            _backend?.Items.Any(i => i.Page == CurrentPage && i.Editable) == true);
+    }
+}

@@ -75,6 +75,14 @@ public partial class FrontendProbe
         Mouse(end, MouseButton.Left, false);
         Require(changes == 4 && saved.Dock == DockEdge.Left && art.Position.X == area.Position.X &&
             Mathf.IsEqualApprox(art.Position.Y, area.Position.Y + 75), "art drag or edge snap");
+        var anchor = art.Position + handle;
+        var beforeLost = art.Position;
+        Mouse(anchor, MouseButton.Left, true);
+        using (var motion = new InputEventMouseMotion { Position = anchor + new Vector2(40, 55),
+            GlobalPosition = anchor + new Vector2(40, 55), Relative = new Vector2(40, 55) })
+            viewport.PushInput(motion, true);
+        Mouse(anchor, MouseButton.Left, false);
+        Require(art.Position == beforeLost && changes == 4, "lost character-window grab was saved");
         for (int i = 0; i < 3; i++)
         {
             host.Size = area.Position + new Vector2(199, 110);

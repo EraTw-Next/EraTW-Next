@@ -32,4 +32,21 @@ public partial class NextWorkbench
 
     private bool DispatchPresented(NativeFrame frame, string value, Func<string, bool> submit) =>
         _commands.TryDispatch(KeyOf(frame), value, submit);
+
+    // The immutable input permit and geometry are checked again by the engine.
+    // The presentation proxy guards the wait, including release after a resize.
+    private Guid? DispatchGesture(NativeFrame frame, string value, Func<Guid?> send)
+    {
+        Guid? receipt = null;
+        return DispatchPresented(frame, value, _ => (receipt = send()).HasValue) ? receipt : null;
+    }
+
+    private Guid? DispatchPrimitive(NativeFrame frame, NativeInputAccess access, NativeGesture gesture, int x, int y) =>
+        DispatchGesture(frame, "", () => NextBridge.SubmitPrimitive(frame, access, gesture, x, y));
+
+    private Guid? DispatchButton(NativeFrame frame, NativeInputAccess access, int index, int vk) =>
+        DispatchGesture(frame, index < 0 ? "" : frame.ButtonSurface!.Targets[index].Choice.Value,
+            () => NextBridge.SubmitButton(frame, access, index, vk));
+
+    private static void CancelPresentedGesture(Guid intent) => NextBridge.CancelGesture(intent);
 }

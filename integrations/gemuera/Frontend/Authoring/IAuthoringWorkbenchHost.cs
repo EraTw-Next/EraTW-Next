@@ -9,7 +9,7 @@ internal sealed record AuthorIssue(string Path, int Line, string Severity, strin
 internal sealed record AuthorScene(string Name, int Line);
 internal sealed record AuthorAnalysis(string Status, AuthorIssue[] Diagnostics, AuthorScene[] Scenes,
     string Preview, string Diff, string? Proposal);
-internal sealed record AuthorStory(string Path, string Revision, string Encoding, string Text, AuthorAnalysis Analysis);
+internal sealed record AuthorStory(string Root, string Path, string Revision, string Encoding, string Text, AuthorAnalysis Analysis);
 
 /// <summary>One independent, explicitly selected author workspace. No game or native session access.</summary>
 internal interface IAuthoringWorkbenchHost : IDisposable
@@ -20,4 +20,5 @@ internal interface IAuthoringWorkbenchHost : IDisposable
     Task<AuthorAnalysis> ReviewAsync(AuthorStory baseline, string text);
     Task<AuthorStory> SaveAsync(AuthorStory baseline, string text, string proposal);
     void Disconnect();
+    Task DrainAsync();
 }

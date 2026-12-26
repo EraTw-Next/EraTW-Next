@@ -16,6 +16,7 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
     private const string Bridge = "tools/authoring/workbench_bridge.py";
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     private Session? _session;
+    private Task _retiring = Task.CompletedTask;
     public bool Connected => _session?.Online == true;
 
     public Task<AuthorProject> ConnectAsync(string workspace)
@@ -23,7 +24,7 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
         Disconnect();
         var session = new Session();
         _session = session;
-        return session.Call<AuthorProject>(new { action = "list" }, () => Start(repoRoot, workspace));
+        return session.Call<AuthorProject>(new { action = "list" }, token => Start(repoRoot, workspace, token));
     }
 
     private Session Current => _session ?? throw new InvalidOperationException("请先连接本地作者服务。");
@@ -32,14 +33,26 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
         Current.Call<AuthorStory>(new { action = "open", path });
 
     public Task<AuthorAnalysis> ReviewAsync(AuthorStory baseline, string text) =>
-        Current.Call<AuthorAnalysis>(new { action = "review", path = baseline.Path, revision = baseline.Revision, text });
+        Current.Call<AuthorAnalysis>(new { action = "review", root = baseline.Root, path = baseline.Path, revision = baseline.Revision, text });
 
     public Task<AuthorStory> SaveAsync(AuthorStory baseline, string text, string proposal) =>
-        Current.Call<AuthorStory>(new { action = "apply", path = baseline.Path, revision = baseline.Revision, text, proposal },
+        Current.Call<AuthorStory>(new { action = "apply", root = baseline.Root, path = baseline.Path, revision = baseline.Revision, text, proposal },
             writing: true);
 
-    public void Disconnect() => Interlocked.Exchange(ref _session, null)?.Close();
-    public void Dispose() => Disconnect();
+    public void Disconnect()
+    {
+        if (Interlocked.Exchange(ref _session, null) is not { } session) return;
+        var closing = session.CloseAsync();
+        _retiring = _retiring.IsCompletedSuccessfully ? closing : Task.WhenAll(_retiring, closing);
+    }
+
+    public Task DrainAsync()
+    {
+        Disconnect();
+        return _retiring;
+    }
+
+    public void Dispose() => DrainAsync().GetAwaiter().GetResult();
 
     private static string Local(string value)
     {
@@ -55,7 +68,7 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private static void IndependentProject(string workspace)
+    private static void IndependentProject(string workspace, CancellationToken token)
     {
         static void Check(FileSystemInfo entry)
         {
@@ -85,15 +98,16 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
         while (pending.TryPop(out var directory))
             foreach (var item in directory.EnumerateFileSystemInfos())
             {
+                token.ThrowIfCancellationRequested();
                 Check(item);
                 if (item is DirectoryInfo folder) pending.Push(folder);
             }
     }
 
-    private static Process Start(string? root, string workspace)
+    private static Process Start(string? root, string workspace, CancellationToken token)
     {
         workspace = Local(workspace);
-        IndependentProject(workspace);
+        IndependentProject(workspace, token);
         root ??= Environment.GetEnvironmentVariable("ERATW_AUTHORING_ROOT");
         if (string.IsNullOrWhiteSpace(root))
         {
@@ -114,6 +128,7 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
         foreach (string arg in new[] { "-I", "-B", "-X", "utf8", Path.Combine(root, Bridge),
             "--workspace", workspace, "--allow-write" })
             start.ArgumentList.Add(arg);
+        token.ThrowIfCancellationRequested();
         try { return Process.Start(start) ?? throw new IOException("本地编辑服务未启动。"); }
         catch (System.ComponentModel.Win32Exception ex)
         {
@@ -125,21 +140,24 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
     {
         private readonly SemaphoreSlim _serial = new(1);
         private readonly CancellationTokenSource _closing = new();
+        // A queued request may first run after CloseAsync has disposed its source.
+        private readonly CancellationToken _stop;
+        public Session() => _stop = _closing.Token;
         private Process? _process;
         private Task<string>? _error;
         public bool Online => _process is { HasExited: false };
 
         // Serialize request/reply pairs off the UI thread. Reconnecting detaches this
         // session immediately, without routing a late response into the new child.
-        public Task<T> Call<T>(object payload, Func<Process>? launch = null, bool writing = false) => Task.Run(async () =>
+        public Task<T> Call<T>(object payload, Func<CancellationToken, Process>? launch = null, bool writing = false) => Task.Run(async () =>
         {
-            await _serial.WaitAsync(_closing.Token);
+            await _serial.WaitAsync(_stop);
             try
             {
-                _closing.Token.ThrowIfCancellationRequested();
+                _stop.ThrowIfCancellationRequested();
                 if (launch != null)
                 {
-                    _process = launch();
+                    _process = launch(_stop);
                     _error = _process.StandardError.ReadToEndAsync();
                 }
                 var child = _process ?? throw new IOException("编辑服务已断开，请重新连接。");
@@ -147,7 +165,7 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
                 await child.StandardInput.WriteLineAsync(input);
                 await child.StandardInput.FlushAsync();
                 // Do not interrupt workspace publication after a reviewed save.
-                var token = writing ? CancellationToken.None : _closing.Token;
+                var token = writing ? CancellationToken.None : _stop;
                 var line = await child.StandardOutput.ReadLineAsync(token);
                 if (line == null)
                 {
@@ -164,19 +182,24 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
             finally { _serial.Release(); }
         });
 
-        public void Close()
+        public Task CloseAsync()
         {
             _closing.Cancel();
-            _ = Task.Run(async () =>
+            return Task.Run(async () =>
             {
                 await _serial.WaitAsync();
                 try
                 {
                     using var child = _process;
                     if (child == null || child.HasExited) return;
-                    child.StandardInput.Close();
+                    try { child.StandardInput.Close(); }
+                    catch (IOException) { /* Still wait for the child after a broken pipe. */ }
                     try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
-                    catch (TimeoutException) { child.Kill(entireProcessTree: true); }
+                    catch (TimeoutException)
+                    {
+                        child.Kill(entireProcessTree: true);
+                        await child.WaitForExitAsync();
+                    }
                 }
                 catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 { /* Child already exited or closed its pipes. */ }

@@ -40,8 +40,14 @@ public partial class NextWorkbench
                 Button { AutowrapMode: TextServer.AutowrapMode.Off } && caption.Length != 0)
             {
                 var font = c.GetThemeFont("font");
-                var text = font.GetStringSize(caption, fontSize: c.GetThemeFontSize("font_size"));
+                var lines = (c is Label label ? label.Text : ((Button)c).Text).Split('\n');
+                var glyphs = lines.Select(line => font.GetStringSize(line, fontSize: c.GetThemeFontSize("font_size"))).ToArray();
+                var text = new Vector2(glyphs.Max(m => m.X), glyphs.Sum(m => m.Y) +
+                    Math.Max(0, glyphs.Length - 1) * c.GetThemeConstant("line_spacing"));
                 var inset = c is Button ? c.GetThemeStylebox("normal").GetMinimumSize() : Vector2.Zero;
+                var scale = c.GetGlobalTransform().Scale.Abs();
+                inset *= scale;
+                text *= scale;
                 AssertNative(text.X + inset.X <= r.Size.X + 1 && text.Y + inset.Y <= r.Size.Y + 1,
                     $"Text clip {key} {text} + {inset} in {r}");
             }

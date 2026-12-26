@@ -15,25 +15,15 @@ public partial class NextWorkbench
             () => DisplayServer.GetName() == "headless" ? "无显示器" : RenderingServer.GetCurrentRenderingDriverName());
         b.Info(4, group, "Profile", "兼容配置", "由启动入口选择，与检查点身份关联",
             () => Ready() ? HostProgram.CoreProfile.ToString() : "未初始化");
-        b.Info(4, group, "EngineLog", "原生历史上限", "独立于正文显示行数和诊断日志",
+        b.Info(4, group, "EngineLog", "脚本历史上限", "独立于正文显示行数和诊断日志",
             () => Ready() ? HostConfig.MaxLog + " 行" : "未初始化");
-        b.Info(4, group, "Font", "原生字体", "原生固定画布使用的字形与字号",
-            () => Ready() ? $"{HostConfig.FontName} · {HostConfig.FontSize}" : "未初始化");
-        b.Info(4, group, "LineHeight", "原生行高", "由脚本控制台的布局配置决定",
-            () => Ready() ? HostConfig.LineHeight + " px" : "未初始化");
         b.Info(4, group, "Random", "随机数实现", "与检查点中的随机状态绑定",
             () => !Ready() ? "未初始化" : HostConfig.UseNewRandom ? "新版" : "传统");
-        b.Info(4, group, "ButtonColor", "按钮焦点底色", "沿用原生绘制器的交互样式",
-            () => Ready() ? OnOff(HostConfig.UseButtonFocusBackgroundColor) : "未初始化");
         b.Info(4, "口上与演出", "Kojo", "多作者默认选择", "请在游戏内的口上选择菜单里查看或更改",
             () => _shown is { Ended: false, FunctionName: "QOL_KOJO_SELECTION" } ? "选择菜单中" :
                 _shown is { Ended: false } ? "由游戏管理" : "未进入游戏", BackendTiming.SaveBound);
         b.Info(4, "口上与演出", "KojoStatus", "口上观测", "当前会话是否提供演出来源",
             () => _shown?.Kojo is { Error: not null } ? "不可用" : LiveRolesAvailable ? "已接入" : "未接入");
-        b.Switch(4, "口上与演出", "KojoPreview", "演出预览", "仅显示已确认的角色演出，不推进剧情",
-            () => _showLiveRoles, v => _liveRoleToggle.ButtonPressed = v, false, BackendTiming.Session,
-            () => LiveRolesAvailable && _liveRoleToggle != null);
-
         // These flags change interpretation or persistence. Their authority is the
         // native profile, never a player-facing frontend preference.
         void Flag(string id, string name, Func<bool> value) =>
@@ -54,7 +44,7 @@ public partial class NextWorkbench
         Flag("Lazy", "延迟加载", () => HostConfig.UseLazyLoading);
         Flag("AllowOverload", "允许函数重载", () => HostConfig.AllowFunctionOverloading);
         Flag("DebugCommand", "调试指令", () => HostConfig.UseDebugCommand);
-        Flag("AutoSave", "原生自动存档", () => HostConfig.AutoSave);
+        Flag("AutoSave", "自动存档", () => HostConfig.AutoSave);
         Flag("Binary", "二进制存档", () => HostConfig.SystemSaveInBinary);
         Flag("Zip", "存档压缩", () => HostConfig.ZipSaveData);
     }

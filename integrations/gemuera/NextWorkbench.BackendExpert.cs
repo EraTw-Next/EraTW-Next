@@ -7,7 +7,7 @@ using static EraTW.Next.GEmuera.BackendExpertFields;
 
 public partial class NextWorkbench
 {
-    private static void RegisterExpert(BackendSettingsBridge b, Func<RuntimeDiagnosticsConfig> log)
+    private static void RegisterExpert(BackendSettingsBridge b, Func<RuntimeDiagnosticsConfig> log, Func<string?> replayLoss)
     {
         const string limits = "日志限流与采集范围", metrics = "性能采样明细", privacy = "脱敏与保留状态";
         static string State(bool enabled) => enabled ? "已开启" : "已关闭";
@@ -18,7 +18,7 @@ public partial class NextWorkbench
             Func<RuntimeDiagnosticsConfig, int> read, Func<bool> ready) =>
             b.Choice(4, section == Sample ? metrics : limits, "Expert_" + key, title, note,
                 () => read(log()), v => SetLog(key, v.ToString(CultureInfo.InvariantCulture), section),
-                Options(section, key), initial, v => v + unit, ready: ready);
+                Options(section, key), initial, v => v + unit, ready: ready, confirmChange: replayLoss);
 
         b.Info(4, limits, "ExpertRate", "宿主限流", "日志总开关开启时由宿主强制启用", () => State(Throttled()));
         Number(Rate, "default_per_second", "每秒总量", "超过限额的日志会被丢弃", " 条", 240,
@@ -30,7 +30,7 @@ public partial class NextWorkbench
             c => c.RateLimitPerEventPerSecond, Throttled);
         b.Switch(4, limits, "ExpertDrops", "统计丢弃数量", "只统计限流丢弃的数量",
             () => log().RateLimitRecordDroppedCount,
-            v => SetLog("record_dropped_count", v ? "true" : "false", Rate), true, ready: Throttled);
+            v => SetLog("record_dropped_count", v ? "true" : "false", Rate), true, ready: Throttled, confirmChange: replayLoss);
         b.Info(4, limits, "ExpertDropped", "累计丢弃", "本次运行中已计数的丢弃日志",
             () => DiagnosticLogRouter.GetDroppedTotal() + " 条");
         Number(Layout, "mismatch_threshold_px", "布局偏差阈值", "界面布局诊断使用，需允许界面调试日志", " px", 2,
@@ -47,7 +47,7 @@ public partial class NextWorkbench
             c => c.PerformanceSamplingIntervalMs, Sampling);
         void Metric(string key, string name, string detail, Func<RuntimeDiagnosticsConfig, bool> read) =>
             b.Switch(4, metrics, "Expert_" + key, name, detail, () => read(log()),
-                v => SetLog(key, v ? "true" : "false", Sample), true, ready: Sampling);
+                v => SetLog(key, v ? "true" : "false", Sample), true, ready: Sampling, confirmChange: replayLoss);
         Metric("include_fps", "帧率", "记录本次采样的帧率", c => c.PerformanceSamplingIncludeFps);
         Metric("include_frame_ms", "帧耗时", "记录平均耗时、最大耗时及已选队列峰值", c => c.PerformanceSamplingIncludeFrameMs);
         Metric("include_ui_queue", "界面队列", "记录等待处理的界面任务", c => c.PerformanceSamplingIncludeUiQueue);

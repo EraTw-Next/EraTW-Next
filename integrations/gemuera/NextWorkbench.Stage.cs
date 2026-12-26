@@ -150,7 +150,7 @@ public partial class NextWorkbench
 
     private void ObserveStageBoundary(NativeFrame frame)
     {
-        if (_stageScore is null || _stream is null || _legacy) return;
+        if (_stageScore is null || _stream is null ) return;
         var tail = _stageTail.ToArray();
         foreach (var (sequence, role) in _stageScore.BindText(tail)) _screenRoles[sequence] = role;
         if (_stageScore.Cues.Length == 0) return;
@@ -166,7 +166,7 @@ public partial class NextWorkbench
     private void RenderStage(bool skip = false)
     {
         if (_stageTimeline is null || _stageSubtitle is null || _stageSkip is null) return;
-        bool stageVisible = !_legacy && !_transitioning && !_closing && !_historyWindow.Visible;
+        bool stageVisible = !_transitioning && !_closing && !_historyWindow.Visible;
         var current = stageVisible ? NextBridge.Latest : null;
         if (!stageVisible) _stageTimeline.Offer(null);
         if (_stageTimeline.StartPublished(current))

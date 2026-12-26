@@ -33,7 +33,23 @@ internal static class PresentationChecks
         Check(new PresentationSettings(file, .56f).Current is { MasterVolume: .56f, PrivacyKey: 8 },
             "legacy scroll audio did not migrate");
         File.WriteAllText(file, "broken");
-        Check(new PresentationSettings(file).Current == new PresentationPreferences(), "broken preference fallback");
+        var broken = new PresentationSettings(file);
+        Check(broken.Current == new PresentationPreferences(), "broken preference fallback");
+        broken.Update(broken.Current with { SettingsPage = 2 });
+        Check(broken.SavePending && File.ReadAllText(file) == "broken", "Page change overwrote damaged settings");
+        File.WriteAllText(file, """{"Addon":{"enabled":true},"MediaLayout":{"Other":123}}""");
+        var future = new PresentationSettings(file);
+        future.Update(future.Current with { SettingsPage = 3, MediaVolume = .4f });
+        using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file)))
+            Check(!future.SavePending && doc.RootElement.GetProperty("Addon").GetProperty("enabled").GetBoolean() &&
+                doc.RootElement.GetProperty("MediaLayout").GetProperty("Other").GetInt32() == 123 &&
+                new PresentationSettings(file).Current.SettingsPage == 3, "Unknown preference was lost");
+        File.WriteAllText(file, "{}");
+        future.Update(future.Current with { SettingsPage = 4 });
+        Check(future.SavePending && File.ReadAllText(file) == "{}", "Concurrent profile edit was lost");
+        var inaccessible = new PresentationSettings(Path.Combine(file, "nested.json"));
+        inaccessible.Update(inaccessible.Current with { PanelOpacity = 80 });
+        Check(inaccessible.SavePending && inaccessible.Current.PanelOpacity == 80, "Write failure reported success");
         var gate = new SceneMediaEpoch();
         var a = new MediaBoundary(Guid.NewGuid(), 1, 10, 0, 0, "ANIMATION.ERB", "PRINT_IMAGE_ANIMATION", true);
         Check(gate.Observe(a, "x.gif") && gate.Epoch == 0, "first request");

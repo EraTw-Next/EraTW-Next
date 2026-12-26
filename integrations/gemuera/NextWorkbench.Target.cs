@@ -43,7 +43,7 @@ public partial class NextWorkbench
         bool lostTargetFocus = _shownTargetIntent is null && _confirmTarget.HasFocus();
         _confirmTarget.Visible = _shownTargetIntent is not null;
         if (lostTargetFocus && _worldPage == WorldPage.People && _worldHeading.IsVisibleInTree() &&
-            !ReadingHistory && !EditingPalette && !NativeSurfaceActive)
+            !ReadingHistory && !EditingPalette)
             _worldHeading.GrabFocus();
         _confirmTarget.Disabled = _shownTargetIntent is null || _shownTargetIntent.Decision == _submittedTarget?.Decision;
         _confirmTarget.AccessibilityDescription = _shownTargetIntent is null ? "" :
@@ -118,7 +118,7 @@ public partial class NextWorkbench
     private void ConfirmWorldTarget()
     {
         if (PresentationOwnsInput || _worldPage != WorldPage.People || _shownTargetIntent is not { } intent ||
-            _submittedTarget?.Decision == intent.Decision || NativeSurfaceActive || ReadingHistory || EditingPalette ||
+            _submittedTarget?.Decision == intent.Decision || ReadingHistory || EditingPalette ||
             _closing || _transitioning) return;
 
         // A view row uses the observed person ID; it is never a transport
@@ -129,7 +129,7 @@ public partial class NextWorkbench
         {
             _shownTargetIntent = null;
             _confirmTarget.Disabled = true;
-            _worldStatus.Text = "目标未提交；请重新查看当前人物或使用原生菜单。";
+            _worldStatus.Text = "未选择目标，请在同场人物或行动列表中重新选择。";
             _worldHeading.GrabFocus();
             return;
         }

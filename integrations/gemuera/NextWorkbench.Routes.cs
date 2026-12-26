@@ -27,7 +27,7 @@ public partial class NextWorkbench
 
     private void RenderRoutePanel()
     {
-        bool offered = !_legacy && (_localRoutes != null || _shown?.Region != null) &&
+        bool offered = (_localRoutes != null || _shown?.Region != null) &&
             _shown?.FunctionName is not ("COM400" or "OTHERREGIONS");
         bool active = offered && _playerCanSubmit && !_transitioning && !_closing &&
             _presentationFailure is null && _shown is { } current && _submittedRevision != current.Revision;

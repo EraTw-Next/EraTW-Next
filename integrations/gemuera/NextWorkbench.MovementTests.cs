@@ -170,7 +170,7 @@ public partial class NextWorkbench
 
     private async Task TestW1NativeMenuScopeAsync(NativeFrame frame, string inspectedId)
     {
-        AssertNative(_worldPage == WorldPage.People && !NativeSurfaceActive &&
+        AssertNative(_worldPage == WorldPage.People &&
             _worldRoster?.InspectedId == inspectedId && NextBridge.Latest?.RequestId == frame.RequestId &&
             NextBridge.Latest?.Receipt == frame.Receipt,
             "The modern people page lost the same-wait inspected person.");
@@ -271,7 +271,7 @@ public partial class NextWorkbench
         PressW1Button(load);
         await CaptureW1SurfaceAsync(capture, "options", load, _worldScroll);
         PressW1Button(W1Button("OpenObservedNativeOptions"));
-        AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() && !NativeSurfaceActive &&
+        AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() &&
             _worldOpen.HasFocus() && NextBridge.Latest?.SessionId == frame.SessionId &&
             NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
             "Returning to actual game actions must not send a command.");
@@ -455,14 +455,14 @@ public partial class NextWorkbench
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             bool compact = size == new Vector2I(720, 600);
             bool showArtwork = (size.X == 1280 || compact) && riverArt is not null;
-            AssertNative(band!.IsVisibleInTree() == showArtwork && _native.IsVisibleInTree() &&
-                _native.HasFocus() && NextBridge.Latest?.RequestId == pause.RequestId &&
+            AssertNative(band!.IsVisibleInTree() == showArtwork && _scroll!.IsVisibleInTree() &&
+                _scroll!.HasFocus() && NextBridge.Latest?.RequestId == pause.RequestId &&
                 NextBridge.Latest?.Receipt == pause.Receipt,
                 $"The dialogue strip changed compact space or original input at {size}.");
             if (!showArtwork) continue;
             var rail = _readingRail.GetGlobalRect();
             var bounds = band.GetGlobalRect();
-            var native = _native.GetGlobalRect();
+            var native = _scroll!.GetGlobalRect();
             AssertNative(ReferenceEquals(artwork!.Texture, riverArt) && title!.Text == "Riverside" &&
                 WorkbenchSurface.Contrast(title.GetThemeColor("font_color"), new Color("#182828")) >= 4.5 &&
                 rail.Grow(1).Encloses(bounds) && !bounds.Intersects(native) && _transcript.Size.Y >= 100 &&
@@ -473,8 +473,8 @@ public partial class NextWorkbench
             {
                 SetReadingType(LargeType);
                 for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-                AssertNative(!band.IsVisibleInTree() && _native.GetGlobalRect().IsEqualApprox(native) &&
-                    _native.HasFocus() && NextBridge.Latest?.RequestId == pause.RequestId,
+                AssertNative(!band.IsVisibleInTree() && _scroll!.GetGlobalRect().IsEqualApprox(native) &&
+                    _scroll!.HasFocus() && NextBridge.Latest?.RequestId == pause.RequestId,
                     "Compact art did not release its space for larger story text.");
                 SetReadingType(NormalType);
                 for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -483,7 +483,7 @@ public partial class NextWorkbench
             }
             band.Hide();
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            AssertNative(_native.GetGlobalRect().IsEqualApprox(native) && _native.HasFocus(),
+            AssertNative(_scroll!.GetGlobalRect().IsEqualApprox(native) && _scroll!.HasFocus(),
                 "Showing artwork changed the original input hit area.");
             band.Show();
         }
@@ -505,32 +505,33 @@ public partial class NextWorkbench
             paper.GetThemeStylebox("panel") is StyleBoxFlat { BorderWidthTop: > 0, CornerRadiusTopLeft: > 0 } &&
             speakerSeal is { Visible: false },
             "W1_DIALOGUE_PAPER: visible dialogue needs a framed paper surface but no unproven speaker seal.");
-        var originalNativeRect = _native.GetGlobalRect();
+        var originalNativeRect = _scroll!.GetGlobalRect();
         var location = (Label)FindChild("InlinePlaceTitle", true, false)!;
         var caption = (Control)location.GetParent();
         var band = (Control)FindChild("InlinePlaceStrip", true, false)!;
         AssertNative(firstWait.Region?.People.Any(person => person.Number == 2) != true &&
             !_transcript.Text.Contains("〔角色发言 · "),
             "An offstage authored speaker was mislabeled with the current target's name.");
-        _native.GrabFocus();
+        _scroll!.GrabFocus();
         PushEnter();
         var second = await WaitFor(f => f.SessionId == firstWait.SessionId && f.RequestId >= 0 &&
             f.RequestId != firstWait.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
         await WaitForPresentationAsync(second);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(portrait?.IsVisibleInTree() == true && _transcript.Text.Contains("keep the lantern lit") &&
-            _transcript.Size.Y >= 100 && _native.HasFocus() && NextBridge.Latest?.RequestId == second.RequestId &&
-            !portrait!.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
+            _transcript.Size.Y >= 100 && _scroll!.HasFocus() && NextBridge.Latest?.RequestId == second.RequestId &&
+            !portrait!.GetGlobalRect().Intersects(_scroll!.GetGlobalRect()) &&
             portrait.MouseFilter == MouseFilterEnum.Ignore, "The verified original speaker did not receive a safe, unobstructed stage.");
         AssertNative(_worldRoster?.FindChild("PortraitStage", true, false) is NextPortraitStage dossier &&
             portrait!.SharesLoadedOriginalWith(dossier) && NextBridge.Latest?.RequestId == second.RequestId,
             "W1_PORTRAIT_DUPLICATE_PACKAGE: dossier and speaking stage did not reuse verified frames.");
         GD.Print("ERATW_W1_PORTRAIT_SHARED:PASS onePackage=true sameWait=true");
         AssertNative(portrait!.Size.Y >= 164 && portrait.Size.X >= 160 && _transcript.Size.Y >= 150 &&
-            _native.GetGlobalRect().IsEqualApprox(originalNativeRect) &&
+            _scroll!.GetGlobalRect().IsEqualApprox(originalNativeRect) &&
             band.GetGlobalRect().Grow(1).Encloses(portrait.GetGlobalRect()) &&
             !portrait.GetGlobalRect().Intersects(caption.GetGlobalRect()),
-            $"Wide speaker composition must prioritize the portrait without using the native hit area or transcript budget: {portrait.Size}, {_transcript.Size}.");
+            $"Wide speaker composition: portrait={portrait.GetGlobalRect()} caption={caption.GetGlobalRect()} " +
+            $"band={band.GetGlobalRect()} transcript={_transcript.Size} native={_scroll!.GetGlobalRect()} was={originalNativeRect}.");
         AssertNative(speakerSeal!.IsVisibleInTree() && speakerSeal.Text == "Gardener" &&
             speakerSeal.MouseFilter == MouseFilterEnum.Ignore &&
             band.GetGlobalRect().Encloses(speakerSeal.GetGlobalRect()) &&
@@ -541,8 +542,8 @@ public partial class NextWorkbench
         GetWindow().Size = new Vector2I(1440, 900);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(portrait.Size.Y > widePortraitHeight && portrait.Size.Y <= 250 &&
-            _transcript.Size.Y >= 150 && !portrait.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
-            !portrait.GetGlobalRect().Intersects(caption.GetGlobalRect()) && _native.HasFocus() &&
+            _transcript.Size.Y >= 150 && !portrait.GetGlobalRect().Intersects(_scroll!.GetGlobalRect()) &&
+            !portrait.GetGlobalRect().Intersects(caption.GetGlobalRect()) && _scroll!.HasFocus() &&
             NextBridge.Latest?.RequestId == second.RequestId && NextBridge.Latest?.Receipt == second.Receipt,
             "The roomy speaker composition did not grow within its safe layout or altered original input.");
         GetWindow().Size = new Vector2I(1280, 720);
@@ -550,7 +551,7 @@ public partial class NextWorkbench
         SetReadingType(LargeType);
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(portrait.IsVisibleInTree() && portrait.Size.Y < widePortraitHeight &&
-            _transcript.Size.Y >= 150 && _native.GetGlobalRect().IsEqualApprox(originalNativeRect) && _native.HasFocus(),
+            _transcript.Size.Y >= 150 && _scroll!.GetGlobalRect().IsEqualApprox(originalNativeRect) && _scroll!.HasFocus(),
             "Enlarging text did not release stage space without altering the native hit area.");
         SetReadingType(NormalType);
         const string namedLine = "〔角色发言 · Gardener〕\nI will keep the lantern lit by the river.";
@@ -717,7 +718,7 @@ public partial class NextWorkbench
             var startSize = GetWindow().Size;
             GetWindow().Size = new Vector2I(1280, 720);
             for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            AssertNative(_choiceScroll.IsVisibleInTree() && !_native.IsVisibleInTree(),
+            AssertNative(_choiceScroll.IsVisibleInTree() && !_scroll!.IsVisibleInTree(),
                 "W1_READING_MENU_FIXTURE: a modern action list must be present at the initial wait.");
             AssertNative(_transcript.IsVisibleInTree() && _choiceButtons.Any(b => b.IsVisibleInTree() && !b.Disabled) &&
                 NextBridge.Latest is { } unchanged && unchanged.SessionId == first.SessionId &&
@@ -787,10 +788,8 @@ public partial class NextWorkbench
                 AssertNative(after.SessionId == before.SessionId && after.DecisionId == before.DecisionId &&
                     after.Receipt == before.Receipt && after.Region?.Current?.Room == before.Region?.Current?.Room,
                     "W1_AMBIGUOUS_EXIT_HANDOFF: handoff consumed the timed route.");
-                AssertNative(_worldPage == WorldPage.Reading && (NativeSurfaceActive
-                        ? NeedsNativePresentation(after) && _native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended
-                        : _modern.IsVisibleInTree() && _worldOpen.HasFocus()),
-                    "W1_AMBIGUOUS_EXIT_HANDOFF: handoff did not return to the current game input surface.");
+                AssertNative(_worldPage == WorldPage.Reading && _scroll!.IsVisibleInTree(),
+                    "Ambiguous exit did not return to the current scroll.");
                 var currentWait = await WaitForFreshW1TimedMapAsync(mixed);
                 AssertNative(currentWait.DecisionId is { } decision &&
                     NativeDecision.Allows(currentWait, decision, "100"), "Explicit Back was no longer advertised.");
@@ -892,7 +891,7 @@ public partial class NextWorkbench
                     "A selected destination loaded while the original encounter still awaited input.");
             await TestW1EncounterRouteAsync(encounter);
             await CaptureW1SurfaceAsync(capture, "encounter",
-                NeedsNativePresentation(encounter) ? _inlineNativeNotice : _sceneStage);
+                _scroll!);
             await PressW1BoundChoiceAsync(encounter, "1");
             var arrived = await WaitFor(f => f.Region?.Movement?.Progress == "arrived" && f.Region.Current?.Room == 22);
             await WaitForPresentationAsync(arrived);
@@ -1093,18 +1092,14 @@ public partial class NextWorkbench
                 refusedTalk.Region?.People.Any(person => person.Id == gardener.Id && person.IsTarget) == true &&
                 !summary!.Visible && FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
                 "A rejected dialogue must remain in the unchanged native wait without a fabricated journal entry.");
-            AssertNative(NativeSurfaceActive
-                    ? _native.IsVisibleInTree() && _native.HasFocus() &&
-                        _inlineNativeNotice.Text.Contains("对话未开始", StringComparison.Ordinal)
-                    : _worldPage == WorldPage.People && _worldStatus.IsVisibleInTree() &&
+            AssertNative(_worldPage == WorldPage.People && _worldStatus.IsVisibleInTree() &&
                         _worldStatus.Text.Contains("互动未受理", StringComparison.Ordinal),
                 "The actual interaction surface did not explain the observed dialogue refusal.");
             for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(NextBridge.Latest?.RequestId == refusedTalk.RequestId &&
                 NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
                 "The displayed refusal submitted another native command automatically.");
-            if (NativeSurfaceActive) PressW1Button(W1Button("InlineNativeToggle"));
-            AssertNative(_worldPage == WorldPage.People && !NativeSurfaceActive &&
+            AssertNative(_worldPage == WorldPage.People &&
                 NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
                 "Returning to the people page after a refusal consumed a choice.");
             PressW1Button(_worldRoster!.Entry(gardener.Id));
@@ -1127,19 +1122,11 @@ public partial class NextWorkbench
                     GetTree().Quit(0);
                     return;
                 }
-                // These explicit H07/portrait fixtures still exercise the original compatibility renderer.
-                // First verify the actual modern wait when the original pane is unnecessary.
-                if (!NativeSurfaceActive)
-                {
-                    AssertNative(_modern.IsVisibleInTree() && _send.IsVisibleInTree() && !_send.Disabled &&
-                        NextBridge.Matches(pause.SessionId, pause.RequestId, pause.Revision),
-                        "The actual modern dialogue wait did not offer Continue.");
-                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true);
-                    AssertNative(NextBridge.Latest?.RequestId == pause.RequestId &&
-                        NextBridge.Latest?.Receipt == pause.Receipt, "Previewing original compatibility changed the wait.");
-                }
+                AssertModernTree();
+                AssertNative(_scroll!.IsVisibleInTree() && NextBridge.Matches(pause.SessionId, pause.RequestId, pause.Revision),
+                    "No projected conversation.");
                 await TestW1LiveSceneRailAsync(pause, riverArt);
-                AssertNative(_native.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
+                AssertNative(_scroll!.IsVisibleInTree() && _transcript.IsVisibleInTree() &&
                     _transcript.Text.Contains("〔角色发言〕\n[枝声🌿]\n〔旁白〕\n[薄雾]", StringComparison.Ordinal) &&
                     _transcript.Text.Contains("[known fragment][unknown fragment]", StringComparison.Ordinal) &&
                     NextBridge.Latest?.RequestId == pause.RequestId,
@@ -1167,7 +1154,7 @@ public partial class NextWorkbench
                 if (OS.GetCmdlineUserArgs().Contains("--next-w1-speaker-portrait-test"))
                 {
                     var previous = pause;
-                    _native.GrabFocus();
+                    _scroll!.GrabFocus();
                     PushEnter();
                     pause = await WaitFor(f => f.SessionId == previous.SessionId && f.RequestId >= 0 &&
                         f.RequestId != previous.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
@@ -1182,7 +1169,7 @@ public partial class NextWorkbench
                     GD.Print("ERATW_W1_SPEAKER_NO_REPLAY:PASS newWait=true oldTextOnly=true");
                 }
                 liveRequest = pause.RequestId;
-                _native.GrabFocus();
+                _scroll!.GrabFocus();
                 PushEnter();
             }
             var talked = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
@@ -1209,22 +1196,17 @@ public partial class NextWorkbench
                     e.Source?.Function == completedCommand.Function &&
                     e.Line is { PlainText: true, CommandRequest: { } request } && request == completedCommand.RequestId),
                 "The actual conversation append is missing its source-bound command request.");
-            var conversationReturn = W1Button("InlineNativeToggle");
             var jump = W1Button("RecentConversationHistory");
-            bool reviewReturn = NativeSurfaceActive && _explorationReturn?.ReviewConversation == true;
-            if (reviewReturn) AssertNative(conversationReturn.Text == "返回人物", "The compatibility return did not identify people.");
-            if (NativeSurfaceActive) PressW1Button(conversationReturn);
             if (_worldPage == WorldPage.Reading)
             {
                 PressW1Button(_worldOpen);
                 PressW1Button(_worldPeople);
             }
             AssertNative(_worldPage == WorldPage.People && jump.IsVisibleInTree() && !jump.Disabled &&
-                !NativeSurfaceActive && NextBridge.Latest?.RequestId == talked.RequestId &&
+                NextBridge.Latest?.RequestId == talked.RequestId &&
                 NextBridge.Latest?.Receipt == talked.Receipt,
                 "Reopening the people page after the conversation did not preserve the review and wait.");
-            if (reviewReturn) AssertNative(jump.HasFocus(), "The explicit compatibility return lost review focus.");
-            else jump.GrabFocus();
+            jump.GrabFocus();
             AssertNative(FindChild("InlinePlaceStrip", true, false) is not Control { Visible: true },
                 "A previous native scene still occupied the rail after returning to exploration.");
             AssertNative(!_worldStatus.Text.Contains(confirmedTarget, StringComparison.Ordinal),

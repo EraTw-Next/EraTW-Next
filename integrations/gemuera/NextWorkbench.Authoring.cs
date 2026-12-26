@@ -22,7 +22,7 @@ public partial class NextWorkbench
             _workbench = new();
             _authorLayer.AddChild(_workbench);
             _workbench.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-            _workbench.Bind(new PythonAuthoringWorkbenchHost());
+            _workbench.Bind(_modernSlots.Authoring());
             _workbench.CloseRequested += () =>
             {
                 DismissAuthoring();
@@ -32,11 +32,30 @@ public partial class NextWorkbench
         _authorLayer.Show();
         _scroll?.PauseForGesture();
         OnSheetChanged();
-        _workbench.Activate();
+        _workbench.Activate(BootOwnsInput);
+    }
+
+    // Tab switches keep the draft. Closing the application must account for it
+    // even if the last surface was the title or a live game.
+    private bool AllowAuthorExit(int code)
+    {
+        if (code != 0 || _workbench is not { } panel) return true;
+        if (panel.Saving) return false;
+        if (!panel.HasDraft) return true;
+        if (_privacy) return false;
+        if (!AuthorOpen) OpenAuthoring();
+        if (AuthorOpen)
+            panel.ConfirmExit(() =>
+            {
+                panel.Shutdown();
+                _ = _nativeMain == null ? CloseStartupAsync(0) : CloseAsync(0);
+            });
+        return false;
     }
 
     private void DismissAuthoring()
     {
+        _workbench?.Suspend();
         _authorLayer.Hide();
         OnSheetChanged();
     }

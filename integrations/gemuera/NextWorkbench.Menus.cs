@@ -27,7 +27,7 @@ public partial class NextWorkbench
         _tools.SetProcessInput(!_confirm.Visible && !_privacy);
         _boot.SetDrawerOpen(DrawerOpen || SheetOpen || AuthorOpen);
         if (_nativeMain == null) return;
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         ObserveSceneMedia();
         RenderCharacterArt();
         PlaceFloatingWindows();

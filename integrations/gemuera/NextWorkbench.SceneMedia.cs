@@ -17,11 +17,12 @@ public partial class NextWorkbench
             ProjectSettings.GlobalizePath("user://media/snake");
         var window = _mediaWindow = new SceneMediaWindow { ZIndex = 29 };
         window.SetSafeArea(default);
-        AddChild(window);
+        _modernSlots.Media.AddChild(window);
+        window.GetNode<Button>("Close").Pressed += FloatingClosed;
         window.PlaybackFailed += error => GD.PushWarning("场景媒体不可用 · " + error);
         string? archive = _referenceMedia == null ? null : _referenceMedia.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)
             ? _referenceMedia : System.IO.Path.Combine(_referenceMedia, "resources.pak");
-        _sceneMedia = new SceneMediaSession(window, token => SnakeMediaCatalog.Load(root, archive, token), _preferences);
+        _sceneMedia = new SceneMediaSession((ISceneMediaPlayer)_modernSlots.Movie()!, token => SnakeMediaCatalog.Load(root, archive, token), _preferences);
         TreeExiting += _sceneMedia.Dispose;
     }
 

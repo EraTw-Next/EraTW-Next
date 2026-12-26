@@ -271,18 +271,17 @@ public partial class NextWorkbench
             if (_closing || !IsInsideTree()) return;
             Array.Clear(_pressedChoices);
             SyncInlinePlaceStrip();
-            RefreshPaletteInput(); // ApplyNativeInputOwner, RenderChoices and RenderInput on both edges.
+            RefreshPaletteInput(); // SyncPanelInput, RenderChoices and RenderInput on both edges.
             if (MediaPanelOpen) watch.Start();
             else
             {
                 watch.Stop();
                 Preview();
                 preview.Texture = target.Texture = null;
-                if (_native.IsVisibleInTree() && !_native.InputSuspended) _native.GrabFocus();
-                else if (open.IsVisibleInTree()) open.GrabFocus();
+                if (open.IsVisibleInTree()) open.GrabFocus();
             }
         };
-        open.Pressed += () =>
+        open.Pressed += _showArt = () =>
         {
             if (!MediaEnabled || MediaPanelOpen || picking || EditingPalette || ReadingHistory || _transitioning || _closing) return;
             context = (_shown?.SessionId, _shown?.ContentEpoch);

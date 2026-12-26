@@ -70,8 +70,8 @@ public partial class NextWorkbench
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(_boot.Phase == BootPhase.TitleOverlay && _boot.FrameIndex >= 1 && frame.AtScriptedTitle,
             $"No title at {frame.FunctionName} phase={_boot.Phase} scripted={frame.AtScriptedTitle} " +
-            $"choices={frame.Choices.Length} legacy={NativeSurfaceActive} enabled={_playerCanSubmit} error={_boot.MediaError}");
-        var bgm = EmueraContent.instance.GetChildren().OfType<AudioStreamPlayer>().SingleOrDefault(p => p.Playing);
+            $"choices={frame.Choices.Length} scroll={_scroll?.Visible} enabled={_playerCanSubmit} error={_boot.MediaError}");
+        var bgm = ModernGameAudio.Current!.GetChildren().OfType<AudioStreamPlayer>().SingleOrDefault(p => p.Playing);
         var film = _boot.GetNode<AudioStreamPlayer>("MediaSurface/MediaSound");
         AssertNative(bgm?.Bus == "NextBgm" && film.Playing && film.Bus == "NextMedia",
             $"Invalid native audio routes: BGM={bgm?.Bus} media={film.Bus} playing={film.Playing}");
@@ -258,7 +258,7 @@ public partial class NextWorkbench
                 GD.Print("ERATW_COLD_PROFILE:PASS type=true layout=true privacy=true volume=true focus=true scale=true");
             }
             await PickFrontendTitle(title, "Begin");
-            var window = GetNode<SceneMediaWindow>("SceneMediaWindow");
+            var window = _mediaWindow!;
             await TestTimedClipAsync(window);
             var scene = await WaitFor(f => f.RequestId >= 0 && Transcript(f).Contains("FRONTEND_CUE"));
             if (_shown?.Revision != scene.Revision)

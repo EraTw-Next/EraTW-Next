@@ -15,7 +15,7 @@ public partial class NextWorkbench
     private int PresentedEcho()
     {
         if (_shown is not { Ended: false, Choices.Length: >= 2 } frame ||
-            !_choiceScroll.Visible || NativeSurfaceActive || NextBridge.Latest?.SameInput(frame) != true)
+            !_choiceScroll.Visible || NextBridge.Latest?.SameInput(frame) != true)
             return 0;
         return CommandEcho.Count(Newest(), frame.Choices.Select(c => c.Label).ToArray());
 

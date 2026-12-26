@@ -16,7 +16,7 @@ public partial class NextWorkbench
     private const int LargeType = 23;
     private BoxContainer _sceneLayout = null!;
     private Control _artFirstPlane = null!;
-    private bool ArtFirstReading => _fixedCanvasPreview && _surfaceMode == SurfaceMode.Reading;
+    private bool ArtFirstReading => _fixedCanvasPreview;
     private PanelContainer _sceneStage = null!, _readingRail = null!;
     private ColorRect _sceneAccent = null!;
     private Label _stageEyebrow = null!, _timedInputNotice = null!, _readingInputKind = null!;
@@ -41,7 +41,7 @@ public partial class NextWorkbench
 
     // A shared pixel budget for padding and choices, released one pixel at a time.
     // A binary short/tall switch would steal space back from the passage as the window grows.
-    private int WideReadingTrim => !_sceneLayout.Vertical && _surfaceMode == SurfaceMode.Reading
+    private int WideReadingTrim => !_sceneLayout.Vertical
         ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _hostArea.Size.Y), 0, WideReadingMaxTrim) : 0;
     private static int WideRailInsetTrim(int totalTrim) => totalTrim / 4;
 
@@ -68,15 +68,14 @@ public partial class NextWorkbench
         layout.AddThemeConstantOverride("separation", 0);
         _toolbarShell = new PanelContainer { Theme = _readingTheme };
         layout.AddChild(_toolbarShell);
-        var toolbar = _sceneToolbar = new HBoxContainer();
+        // Reserve a 35 px hit row even when context-sensitive tools disappear.
+        // Otherwise a speaker change shifts the native pointer surface mid-wait.
+        var toolbar = _sceneToolbar = new HBoxContainer { CustomMinimumSize = new(0, 35) };
         toolbar.AddThemeConstantOverride("separation", 10);
         _toolbarShell.AddChild(toolbar);
         BuildModeStrip(toolbar);
         _worldOpen = new Button { Name = "WorldOpen", Text = "地图" };
-        _worldOpen.Pressed += () =>
-        {
-            if (!OpenMapNavigation(_worldOpen)) GoToWorld(WorldPage.Atlas, true);
-        };
+        _worldOpen.Pressed += () => GoToWorld(WorldPage.Atlas, true);
         toolbar.AddChild(_worldOpen);
         _timedInputNotice = new Label
         {
@@ -103,12 +102,7 @@ public partial class NextWorkbench
         var utilities = new HBoxContainer { Name = "ReadingUtilities" };
         utilities.AddThemeConstantOverride("separation", 6);
         toolbar.AddChild(utilities);
-        _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "返回阅读", Flat = true, Visible = false };
-        _inlineToggle.Pressed += () =>
-        {
-            if (_surfaceMode == SurfaceMode.InlineNative)
-                ToggleInlineNative();
-        };
+        _inlineToggle = new Button { Text = "返回阅读", Flat = true, Visible = false };
         utilities.AddChild(_inlineToggle);
         BuildUtilities(utilities);
 
@@ -283,12 +277,7 @@ public partial class NextWorkbench
         _transcript.FocusExited += () => SetStoryKeyCue(false);
         _transcript.GetVScrollBar().Changed += UpdateStoryKeyCue;
 
-        _inlineNativeNotice = new Label
-        {
-            Name = "InlineNativeNotice", Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            Text = "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。"
-        };
-        _railAccentLabels.Add(_inlineNativeNotice);
+        _inlineNativeNotice = new Label { Visible = false };
         column.AddChild(_inlineNativeNotice);
 
         // Keep the baseline stable when a pointer cancels a digit preview:
@@ -377,8 +366,7 @@ public partial class NextWorkbench
         bool available = LiveRolesAvailable;
         if (!available && _liveRoleToggle.HasFocus())
         {
-            if (_native.IsVisibleInTree() && !_native.InputSuspended) _native.GrabFocus();
-            else _transcript.GrabFocus();
+            _transcript.GrabFocus();
         }
         _liveRoleToggle.Visible = available;
         _liveRoleToggle.SetPressedNoSignal(available && _showLiveRoles);
@@ -470,7 +458,7 @@ public partial class NextWorkbench
     private void ReflowReadingScene()
     {
         PlaceReadingSurfaces();
-        _inlineToggle.Visible = _surfaceMode == SurfaceMode.InlineNative;
+
         FitSettingsButton();
         bool narrow = _hostArea.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
@@ -502,7 +490,7 @@ public partial class NextWorkbench
     {
         const int fullStage = 118, regularChoices = 112, compactChoices = 82;
         bool narrow = _sceneLayout.Vertical;
-        bool reading = _surfaceMode == SurfaceMode.Reading && !ArtFirstReading;
+        bool reading = !ArtFirstReading;
         // The panel can grow beyond its clipped parent under minimum-size pressure.
         // Only the parent's allocation is spendable, even on the first frame of a shrink.
         int height = Mathf.FloorToInt(_hostArea.Size.Y);
@@ -510,8 +498,7 @@ public partial class NextWorkbench
         ArrangeDecisionGrid();
         bool compact = narrow && reading && height < ShortReadingHeight;
         bool tight = compact && _readingType >= 2 * NormalType;
-        float stage = _surfaceMode == SurfaceMode.InlineNative ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) :
-            tight ? 44 : compact ? 62 : fullStage;
+        float stage = tight ? 44 : compact ? 62 : fullStage;
         int trim = WideReadingTrim;
         int choices = narrow ? regularChoices : 152 - trim + 2 * WideRailInsetTrim(trim);
         if (reading && _choiceScroll.Visible && _tail is not null)
@@ -565,7 +552,7 @@ public partial class NextWorkbench
         // Use only the in-process flag from the matching currently presented
         // request. TimeoutMs is the configured duration, not a clock.
         var live = NextBridge.Latest;
-        bool visible = !NativeSurfaceActive && !_transitioning && !_closing &&
+        bool visible = !_transitioning && !_closing &&
             _presentationFailure is null &&
             live is { Ended: false, RequestId: >= 0, AuthorShowsTimer: true } &&
             live.InputType is not ("Void" or "PrimitiveMouseKey") &&
@@ -610,7 +597,7 @@ public partial class NextWorkbench
     {
         if (_transcript is null || _storyHeading is null) return;
         var scroll = _transcript.GetVScrollBar();
-        SetStoryKeyCue(_surfaceMode == SurfaceMode.Reading && !EditingPalette && !ReadingHistory &&
+        SetStoryKeyCue(!EditingPalette && !ReadingHistory &&
             _transcript.IsVisibleInTree() && _transcript.HasFocus() &&
             scroll.MaxValue - scroll.MinValue > scroll.Page + 1);
     }
@@ -625,7 +612,7 @@ public partial class NextWorkbench
     }
 
     private bool IsTallFocusedChoice(Button button) =>
-        _surfaceMode == SurfaceMode.Reading && !EditingPalette && !ReadingHistory &&
+        !EditingPalette && !ReadingHistory &&
         button.HasFocus() && button.IsVisibleInTree() && !button.Disabled &&
         _choiceScroll.Size.Y > 1 && button.Size.Y > _choiceScroll.Size.Y + 1;
 
@@ -693,7 +680,7 @@ public partial class NextWorkbench
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
         if (intent is null || PresentationOwnsInput || MediaPanelOpen || EditingPalette || ReadingHistory ||
-            NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null ||
+            Exploring || _transitioning || _closing || _presentationFailure is not null ||
             !ChoiceInView(_choiceButtons[slot])) return;
         ActivatePresented(intent);
     }

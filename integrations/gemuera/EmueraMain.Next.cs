@@ -6,7 +6,7 @@ using EraTW.Next.GEmuera;
 // Reuse upstream's canary lifecycle and cleanup; do not copy its reset list.
 public partial class EmueraMain
 {
-    internal string? NextStartupStatus => startupStatusLabel?.Text;
+    internal string? NextStartupStatus { get; private set; }
 
     internal async Task NextStopAsync()
     {
@@ -22,6 +22,7 @@ public partial class EmueraMain
         else if (legacySessionBackend is not null)
             await legacySessionBackend.StopLegacyBaselineAsync();
         legacySessionBackend = null;
+        ModernGameAudio.Current?.Reset();
         working = false;
     }
 

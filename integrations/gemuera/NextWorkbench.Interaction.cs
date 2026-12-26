@@ -26,6 +26,9 @@ public partial class NextWorkbench
     private void BindOverlayInput()
     {
         _shortcuts.Back = BackFromPresentation;
+        _shortcuts.FocusFloating = FocusFloating;
+        GetViewport().GuiFocusChanged += TrackFloatingFocus;
+        TreeExiting += () => GetViewport().GuiFocusChanged -= TrackFloatingFocus;
         // Embedded popups own their own viewport and receive Escape first.
         // If a peer replaces their owner, the same stack closes them before it.
         _shortcuts.PopupChanged += (popup, visible) =>
@@ -45,7 +48,9 @@ public partial class NextWorkbench
         if (FocusOwner is TextEdit text && text.HasImeText()) { text.CancelIme(); return; }
         if (_overlays.Top == UiLayer.Menu && _scroll?.CloseQuestPage() == true) return;
         if (_overlays.Top == UiLayer.Authoring) { _workbench?.RequestClose(); return; }
+        if (_overlays.Top == UiLayer.Settings && _drawer.CloseDirectory()) return;
         if (_overlays.Back()) return;
+        if (IsFloatingKey(FocusOwner)) { LeaveFloating(); return; }
         if (BootOwnsInput) { _boot.Skip(); return; }
         if (_nativeMain == null || _closing) return;
         if (_hotkeys.PreviewIndex >= 0 || _hotkeys.Digits.Length > 0) { CancelShortcut(); return; }

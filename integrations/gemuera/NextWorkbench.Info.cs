@@ -32,10 +32,10 @@ public partial class NextWorkbench
 
     private void RenderInfo(NativeFrame? frame)
     {
-        bool active = !_legacy && frame is { Ended: false, Error: null, World.CharacterCount: > 0 };
+        bool active = frame is { Ended: false, Error: null, World.CharacterCount: > 0 };
         _playerInfo.Button.Visible = active;
         _targetInfo.Button.Visible = active;
-        if (_legacy || frame is not { Ended: false, Error: null, World.CharacterCount: int count } || count <= 0)
+        if (frame is not { Ended: false, Error: null, World.CharacterCount: int count } || count <= 0)
         {
             _playerInfo.Dialog.Hide();
             _targetInfo.Dialog.Hide();

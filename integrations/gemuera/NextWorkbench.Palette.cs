@@ -226,7 +226,7 @@ public partial class NextWorkbench
 
     private void RefreshPaletteInput()
     {
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         RenderChoices();
         RenderInput();
     }
@@ -293,7 +293,7 @@ public partial class NextWorkbench
         int side = narrow || ShortModernReading ? 22 : 34;
         int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 :
             26 - WideRailInsetTrim(WideReadingTrim);
-        if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600 && !ArtFirstReading)
+        if (!narrow && _modern.Size.X >= 1600 && !ArtFirstReading)
         {
             var font = _transcript.GetThemeFont("normal_font");
             if (font is not null)

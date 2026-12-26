@@ -10,20 +10,20 @@ public partial class NextWorkbench
 {
     private async Task TestArtReviewAsync(NativeFrame first)
     {
-        _native.GrabFocus();
+        _scroll!.GrabFocus();
         PushEnter();
         var frame = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.RequestId != first.RequestId && f.FunctionName == "COM300" && f.InputType == "EnterKey");
         await WaitForPresentationAsync(frame);
-        AssertNative(!MustKeepNativeVisible() && CanStageOriginalSpeaker(frame),
+        AssertNative(CanStageOriginalSpeaker(frame),
             "Review must use a source-bound speaker and a non-mandatory native wait.");
         _fixedCanvasPreview = true;
         SetReadingType(NormalType);
-        SetSurfaceMode(SurfaceMode.Reading);
+        AssertModernTree();
         for (int i = 0; i < 4; ++i) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         var portrait = FindChild("ArtFirstSpeaker", true, false) as Control;
         AssertNative(portrait is not null && portrait.IsVisibleInTree() && portrait.Size.Y >= 650 &&
-            portrait.MouseFilter == MouseFilterEnum.Ignore && !_native.Visible,
+            portrait.MouseFilter == MouseFilterEnum.Ignore,
             "W1_ART_REVIEW: the proven speaker needs the full noninteractive primary scene.");
         const string capture = "--next-art-review-dir=";
         var directory = OS.GetCmdlineUserArgs().FirstOrDefault(arg => arg.StartsWith(capture, StringComparison.Ordinal))

@@ -28,7 +28,7 @@ public partial class NextWorkbench
 
     private SettingsReading ReadDrawerLayout()
     {
-        if (_scroll is { Visible: true } scroll)
+        if (_scroll is { } scroll)
             return new(scroll.DrawerSize, _readingSpacing, _readingGutter, _readingLayoutTheme, true);
         if (_readingDialog != null)
             return new(_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme);
@@ -43,10 +43,11 @@ public partial class NextWorkbench
 
     private void ApplyDrawerLayout(SettingsReading next)
     {
+        if (next.Scroll && _scroll != null) _scroll.DrawerSize = next.Points;
         if (_readingDialog == null)
         {
             (_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme) =
-                (next.Points, next.Spacing, next.Gutter, next.Theme);
+                (next.Scroll ? _readingPoints : next.Points, next.Spacing, next.Gutter, next.Theme);
             using var prefs = new ConfigFile();
             string path = PlayerSettingPath("next-reading.cfg");
             prefs.Load(path);
@@ -55,7 +56,6 @@ public partial class NextWorkbench
             return;
         }
         // Mounted scroll owns its own 16–42 range. Never write those sizes into next-reading.cfg.
-        if (next.Scroll && _scroll != null) _scroll.DrawerSize = next.Points;
         SaveReadingLayout(next.Scroll ? _readingPoints : next.Points, next.Spacing, next.Gutter, next.Theme);
     }
 

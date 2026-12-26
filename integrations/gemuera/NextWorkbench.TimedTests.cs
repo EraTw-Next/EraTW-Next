@@ -24,10 +24,10 @@ public partial class NextWorkbench
         AssertNative(visible.SessionId == frame.SessionId && visible.RequestId == NextBridge.Latest?.RequestId &&
             NextBridge.Latest?.Receipt == visible.Receipt && !cue!.HasFocus(),
             "Timed indicator focused itself or changed the native request.");
-        SetLegacy(true);
+        ToggleSettings();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(!cue!.IsVisibleInTree(), "Cue duplicated the native full view.");
-        SetLegacy(false);
+        AssertNative(!cue!.IsVisibleInTree(), "Cue duplicated the settings drawer.");
+        ToggleSettings();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(cue!.IsVisibleInTree() && NextBridge.Latest?.RequestId == visible.RequestId,
@@ -43,7 +43,7 @@ public partial class NextWorkbench
         AssertNative(result.SessionId == frame.SessionId && result.TimeoutMs <= 0 && !cue.IsVisibleInTree(),
             "Cue leaked past the timer or the native choice did not finish.");
         await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
-        GD.Print("ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true nativeFallback=true");
+        GD.Print("ERATW_TIMED_CUE:PASS visible=true hidden=true sameVM=true modernOnly=true");
         return result;
     }
 }

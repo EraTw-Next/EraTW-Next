@@ -30,7 +30,7 @@ public partial class NextWorkbench
                     GetViewportRect().Grow(1).Encloses(native.GetGlobalRect()) && _worldAtlas is null,
                     "A real game without map projection did not offer an honest fallback.");
                 PressW1Button(native);
-                AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() && !NativeSurfaceActive &&
+                AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() &&
                     _worldOpen.HasFocus() && NextBridge.Latest?.RequestId == original.RequestId &&
                     NextBridge.Latest?.Receipt == original.Receipt,
                     "Returning from missing map projection consumed an original choice.");
@@ -44,7 +44,7 @@ public partial class NextWorkbench
                     _worldRoster is null && NextBridge.Latest?.SessionId == original.SessionId,
                     "Missing projection was misrepresented as a real empty roster.");
                 PressW1Button(native);
-                AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() && !NativeSurfaceActive &&
+                AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() &&
                     _worldOpen.HasFocus() && NextBridge.Latest?.RequestId == original.RequestId &&
                     NextBridge.Latest?.DecisionId == original.DecisionId && NextBridge.Latest?.Receipt == original.Receipt,
                     "Returning from missing people projection did not preserve its native wait.");
@@ -79,7 +79,7 @@ public partial class NextWorkbench
             AssertNative(_stageEyebrow.IsVisibleInTree() && _stageEyebrow.Text.StartsWith("原生商店", StringComparison.Ordinal) &&
                 _stageTitle.Text == "Lantern room" && _transcript.Text.Contains("原创摊位 · 河灯陈列", StringComparison.Ordinal) &&
                 FindChild("AuthoredShopNote", true, false) is Label { } note && note.IsVisibleInTree() &&
-                !_native.IsVisibleInTree() && _readingRail.GetGlobalRect().Grow(1).Encloses(note.GetGlobalRect()) &&
+                _readingRail.GetGlobalRect().Grow(1).Encloses(note.GetGlobalRect()) &&
                 NextBridge.Latest?.RequestId == opened.RequestId && NextBridge.Latest?.Receipt == opened.Receipt,
                 $"The actual authored shop wait did not show its original scene context at {size}.");
         }
@@ -154,12 +154,8 @@ public partial class NextWorkbench
             NativeDecision.Allows(encounter, decision, "1") && NativeDecision.Allows(encounter, decision, "2") &&
             NextBridge.Matches(encounter.SessionId, encounter.RequestId, encounter.Revision),
             "The real encounter did not expose its current Continue and Stop choices.");
-        if (NeedsNativePresentation(encounter))
-            AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended,
-                "Required original encounter input is not available.");
-        else
         {
-            AssertNative(!NativeSurfaceActive && _modern.IsVisibleInTree() && _worldPage == WorldPage.Reading,
+            AssertNative(_modern.IsVisibleInTree() && _worldPage == WorldPage.Reading,
                 "The encounter did not return to modern reading.");
             W1BoundButton(encounter, "1");
             W1BoundButton(encounter, "2");
@@ -168,13 +164,6 @@ public partial class NextWorkbench
 
     private async Task PressW1BoundChoiceAsync(NativeFrame encounter, string value)
     {
-        if (NeedsNativePresentation(encounter))
-        {
-            AssertNative(_native.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended,
-                "Required original encounter input lost ownership.");
-            EmueraThread.instance.Input(value, true);
-        }
-        else
         {
             // Reach the option as a player would. GrabFocus and Enter in the
             // same frame can target a row still clipped by the scroll area.
@@ -194,7 +183,7 @@ public partial class NextWorkbench
         var before = NextBridge.Latest!;
         if (_worldPage == WorldPage.People) PressW1Button(_worldBack);
         if (_worldPage == WorldPage.Atlas) PressW1Button(_worldBack);
-        AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() && !NativeSurfaceActive &&
+        AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() &&
             NextBridge.Latest?.SessionId == before.SessionId && NextBridge.Latest?.DecisionId == before.DecisionId &&
             NextBridge.Latest?.Receipt == before.Receipt, "Returning to modern reading consumed a choice.");
     }
@@ -206,22 +195,16 @@ public partial class NextWorkbench
             ReturnW1ToAtlas(wait);
             PressW1Button(_worldPeople);
         }
-        AssertNative(_worldPage == WorldPage.People && !NativeSurfaceActive &&
+        AssertNative(_worldPage == WorldPage.People &&
             NextBridge.Latest?.SessionId == wait.SessionId && NextBridge.Latest?.RequestId == wait.RequestId &&
             NextBridge.Latest?.Receipt == wait.Receipt, "Reopening people changed the native wait.");
     }
 
     private void ReturnW1ToAtlas(NativeFrame wait)
     {
-        if (NativeSurfaceActive)
-        {
-            AssertNative(_inlineToggle.Text == (_explorationReturn?.Page == WorldPage.Atlas ? "返回地图" : "返回阅读"),
-                "The original return did not identify its actual destination.");
-            PressW1Button(_inlineToggle);
-        }
         if (_worldPage == WorldPage.Reading) PressW1Button(_worldOpen);
         AssertNative(_worldPage == WorldPage.Atlas && _worldAtlas is { Visible: true } &&
-            !NativeSurfaceActive && NextBridge.Latest?.SessionId == wait.SessionId &&
+            NextBridge.Latest?.SessionId == wait.SessionId &&
             NextBridge.Latest?.RequestId == wait.RequestId && NextBridge.Latest?.Receipt == wait.Receipt,
             "Opening the atlas did not preserve the native wait.");
     }
@@ -242,15 +225,8 @@ public partial class NextWorkbench
                 _stageTitle.Text == "Lantern room" &&
                 NextBridge.Latest?.RequestId == encounter.RequestId && NextBridge.Latest?.Receipt == encounter.Receipt,
                 $"The encounter lost source-bound route context or native input at {size}.");
-            if (NeedsNativePresentation(encounter))
-                AssertNative(_inlineNativeNotice.IsVisibleInTree() &&
-                    !_inlineNativeNotice.GetGlobalRect().Intersects(_native.GetGlobalRect()) &&
-                    _readingRail.GetGlobalRect().Grow(1).Encloses(_inlineNativeNotice.GetGlobalRect()) &&
-                    _native.HasFocus() && !_native.InputSuspended,
-                    $"Required original encounter layout lost native ownership at {size}.");
-            else
-            {
-                AssertNative(!NativeSurfaceActive && _modern.IsVisibleInTree() &&
+        {
+                AssertNative(_modern.IsVisibleInTree() &&
                     !_inlineNativeNotice.IsVisibleInTree() && _stageTitle.IsVisibleInTree() &&
                     _stageEyebrow.Text.Contains("途中", StringComparison.Ordinal),
                     $"Modern encounter lost its observed current-place context at {size}.");
@@ -354,7 +330,7 @@ public partial class NextWorkbench
                 f.RequestId > map.RequestId && f.Region is { } region && region.Candidates.All(c => c.Value != "22"));
             await WaitForPresentationAsync(refreshed);
             AssertNative(!ReferenceEquals(atlas, _worldAtlas) && _worldPage == WorldPage.Atlas &&
-                !NativeSurfaceActive && refreshed.DecisionId != map.DecisionId &&
+                refreshed.DecisionId != map.DecisionId &&
                 refreshed.Region!.Current!.Room == map.Region.Current?.Room &&
                 refreshed.Region.Current.Time == map.Region.Current?.Time + 1 &&
                 refreshed.Receipt == map.Receipt && _exitIntent is null &&
@@ -393,9 +369,7 @@ public partial class NextWorkbench
         AssertNative(refused.Receipt is { Outcome: "stale-before-consumption", Value: "22" } &&
             refused.Region?.Current == map.Region.Current && refused.Region?.Movement?.Progress != "in-progress",
             "An actual stale native exit changed location or began movement.");
-        AssertNative(NativeSurfaceActive
-                ? _native.IsVisibleInTree() && _inlineNativeNotice.Text.Contains("出发未开始", StringComparison.Ordinal)
-                : _worldPage == WorldPage.Atlas && _worldStatus.IsVisibleInTree() &&
+        AssertNative(_worldPage == WorldPage.Atlas && _worldStatus.IsVisibleInTree() &&
                     _worldStatus.Text.Contains("出发未受理", StringComparison.Ordinal),
             "The current player surface did not explain the refused departure.");
         var refreshed = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
@@ -440,6 +414,29 @@ public partial class NextWorkbench
         var shared = await WaitFor(f => f.SessionId == session && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.Region is { } region && region.People.Count(p => p.Name == "Gardener") == 2);
         await WaitForPresentationAsync(shared);
+        var baseSize = GetWindow().Size;
+        GetWindow().Size = new Vector2I(1280, 720);
+        await WaitForLayout(6);
+        UpdateReadingContextBar();
+        var actors = ProjectReadingContext(shared)?.People;
+        AssertNative(actors is { Length: >= 2 }, "Missing observed HUD actors");
+        foreach (var actor in actors!.Take(2))
+        {
+            var entry = _readingContextBar?.Entry(actor.Id);
+            AssertNative(entry is { Disabled: false } && entry.IsVisibleInTree(),
+                $"Missing HUD actor {actor.Name}, world={_worldPage}, card={_readingContextBar?.GetRect()}");
+            PhysicalClick(entry!);
+            await WaitForLayout(4);
+            AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId == actor.Id &&
+                _worldBack.Text == "返回阅读", "HUD opened a different person or lost its return origin");
+            TapShortcut(Key.Escape);
+            await WaitForLayout(4);
+            AssertNative(_worldPage == WorldPage.Reading && entry!.HasFocus() &&
+                NextBridge.Latest?.SameInput(shared) == true, "Person return consumed a wait or lost focus");
+        }
+        GetWindow().Size = baseSize;
+        await WaitForLayout(4);
+        GD.Print("ERATW_HUD_ROSTER:PASS namesakes=2 return=1 sameWait=true");
         PressW1Button(W1Button("WorldOpen"));
         var preview = FindChild("AtlasPeopleEntries", true, false);
         var entries = preview?.GetChildren().OfType<Button>().ToArray() ?? [];
@@ -566,7 +563,7 @@ public partial class NextWorkbench
                 $"side {sideEntry?.GetGlobalRect()}, scroll {_worldScroll.GetGlobalRect()}, guide={guide?.Text}, " +
                 $"exitCandidates={untouched.Region?.Candidates.Count(c => c.Kind == "exit")}, depart={_depart.IsVisibleInTree()}.");
             PressW1Button(sideEntry!);
-            AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() && !NativeSurfaceActive &&
+            AssertNative(_worldPage == WorldPage.Reading && _modern.IsVisibleInTree() &&
                 _worldOpen.HasFocus() && NextBridge.Latest?.SessionId == untouched.SessionId &&
                 NextBridge.Latest?.RequestId == untouched.RequestId &&
                 NextBridge.Latest?.DecisionId == untouched.DecisionId && NextBridge.Latest?.Receipt == untouched.Receipt,
@@ -611,8 +608,7 @@ public partial class NextWorkbench
                 _inlineNativeNotice.Text.Contains("部分路线无法在地图区分，请在场景中选择", StringComparison.Ordinal) &&
                 NextBridge.Latest?.DecisionId == originalMap.DecisionId && NextBridge.Latest?.Receipt == originalMap.Receipt,
                 $"Timed route context or unchanged wait was lost at {size}.");
-            AssertNative(NativeSurfaceActive ? NeedsNativePresentation(NextBridge.Latest!) :
-                _modern.IsVisibleInTree() && _choiceScroll.IsVisibleInTree(),
+            AssertNative(_scroll!.IsVisibleInTree(),
                 $"The actual game input surface was missing at {size}.");
         }
         GetWindow().Size = oldSize;
@@ -630,7 +626,7 @@ public partial class NextWorkbench
         AssertNative(denied.Region?.Current?.Room == 53 &&
             denied.Region.Movement is null && denied.Region.Gates.Any(g => g.Kind == "MAP_CAN_MOVE" && g.Result == 0),
             "The real gate denial did not preserve the location.");
-        AssertNative(NativeSurfaceActive ? NeedsNativePresentation(denied) : _modern.IsVisibleInTree(),
+        AssertNative(_scroll!.IsVisibleInTree(),
             "The denied route did not retain the actual game input surface.");
         AssertNative(!_inlineNativeNotice.Text.Contains("个出口选项", StringComparison.Ordinal),
             "The native refusal wait retained the previous map menu context.");

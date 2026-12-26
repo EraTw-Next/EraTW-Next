@@ -17,6 +17,11 @@ public partial class NextWorkbench
         var before = _shown!;
         var local = NeutralMapFrame();
         var projection = ProjectMap(local)!;
+        AssertNative(PreferMapPanel(local, true) && !PreferMapPanel(local, false) &&
+            !PreferMapPanel(local with { FunctionName = "SKIP_MOVE" }, true) &&
+            !PreferMapPanel(local with { FunctionName = "SET_MAINHOME" }, true) &&
+            ProjectMap(local with { FunctionName = "SHOW_USERCOM" }) is null,
+            "Chart fallback swallowed an unrelated or unbound action.");
         AssertNative(projection.Mode == MapMode.Local && projection.Nodes.Count(n => n.CanChoose) == 3 &&
             projection.Nodes.Count(n => n.Access == MapAccess.Denied && !n.CanChoose) == 1 &&
             projection.Nodes.Single(n => n.Access == MapAccess.Current).People?.Length == 2,
@@ -45,6 +50,7 @@ public partial class NextWorkbench
         _mapNavigation.Bind(mod);
         await WaitForLayout(4);
         await UiShot("map-custom-list", UiLeaves(_mapNavigation));
+        await TestMapFocusAsync(projection);
         PhysicalClick((Button)_mapNavigation.FindChild("MapClose", true, false));
         await WaitForLayout(3);
         AssertNative(!MapNavigationOpen && ReferenceEquals(_shown, before) && _submittedRevision != before.Revision,
@@ -53,7 +59,7 @@ public partial class NextWorkbench
         var cross = await WaitFor(f => f.FunctionName == "OTHERREGIONS" && f.Choices.Length == 6);
         await WaitForPresentationAsync(cross);
         await WaitForLayout(4);
-        GD.Print($"ERATW_MAP_TRACE mode={_surfaceMode} active={MapNavigationOpen} locked={MustKeepNativeVisible()} title={cross.AtScriptedTitle} projected={ProjectMap(_shown!)?.Nodes.Length} input={cross.InputType} region={cross.Region?.Status} decision={cross.DecisionId != null} can={_playerCanSubmit} match={CurrentCommandWait() == KeyOf(cross)} top={_overlays.Top} source={cross.SourceFile} / {_shown!.Choices[0].Source} / {_shown.Choices[0].Label}");
+        GD.Print($"ERATW_MAP_TRACE mode=scroll active={MapNavigationOpen} locked={PresentationOwnsInput} title={cross.AtScriptedTitle} projected={ProjectMap(_shown!)?.Nodes.Length} input={cross.InputType} region={cross.Region?.Status} decision={cross.DecisionId != null} can={_playerCanSubmit} match={CurrentCommandWait() == KeyOf(cross)} top={_overlays.Top} source={cross.SourceFile} / {_shown!.Choices[0].Source} / {_shown.Choices[0].Label}");
         AssertNative(MapNavigationOpen, "No live cross-region projection.");
         foreach (var size in UiSizes)
         {
@@ -65,6 +71,17 @@ public partial class NextWorkbench
         AssertNative(!destination.Disabled && destination.GetMeta("native_value").AsString() == "23" &&
             destination.GetNode<Label>("PlaceName").Text == "松林渡口" &&
             destination.GetNode<Label>("PlaceStatus").Text.Contains("18 分"), "Wrong original destination.");
+        AssertNative(PreferMapPanel(cross, true) && destination.HasFocus(), "Map did not focus first enabled region");
+        TapShortcut(Key.Escape);
+        await WaitForLayout(5);
+        AssertNative(!MapNavigationOpen && !_overlays.BlocksFloating && NextBridge.Latest!.SameInput(cross),
+            "Dismissed map reopened, left an atlas behind or consumed its wait");
+        AssertNative(_travel.IsVisibleInTree() && _travel.HasFocus(), "Map did not restore the destination shortcut");
+        await TestMountedMapAsync(cross);
+        await WaitForLayout(2);
+        PhysicalClick(_travel);
+        await WaitForLayout(5);
+        destination = UiControl<Button>(_mapNavigation, "MapDestination_0");
         PhysicalClick(destination);
         var arrived = await WaitFor(f => f.FunctionName == "OTHERREGIONS" &&
             f.RequestId != cross.RequestId && f.InputType is "EnterKey" or "AnyKey");
@@ -72,6 +89,49 @@ public partial class NextWorkbench
         AssertNative(!MapNavigationOpen && Transcript(arrived).Contains("已选择 23"),
             "One cross-region click did not submit the original value.");
         GD.Print("ERATW_MAP:PASS projectedLocal=5 people=2 denied=1 customList=true liveOtherRegions=23");
+    }
+
+    private async Task TestMapFocusAsync(MapNavigationData original)
+    {
+        // Record a navigation signal on a projected (never submitted) wait.
+        int count = 0;
+        MapNode? chosen = null;
+        void Observe(MapNavigationData _, MapNode node) { count++; chosen = node; }
+        _mapNavigation.Navigate += Observe;
+        try
+        {
+            _mapNavigation.Bind(original);
+            await WaitForLayout(4);
+            var first = UiControl<Button>(_mapNavigation, "MapDestination_0");
+            var next = UiControl<Button>(_mapNavigation, "MapDestination_1");
+            AssertNative(first.HasFocus(), "Map has no actionable default");
+            TapShortcut(Key.Enter);
+            await WaitForLayout(3);
+            AssertNative(count == 1 && chosen?.Value == "22", "Enter did not choose the previewed first node");
+            var pos = next.GetGlobalRect().GetCenter() * GetWindow().ContentScaleFactor;
+            using var move = new InputEventMouseMotion { Position = pos, GlobalPosition = pos, Relative = Vector2.Right };
+            GetViewport().PushInput(move, false);
+            await WaitForLayout(2);
+            AssertNative(next.HasFocus() && UiControl<Label>(_mapNavigation, "MapSelection").Text.StartsWith("山岚亭"),
+                "Pointer preview did not transfer the keyboard target");
+            TapShortcut(Key.Enter);
+            await WaitForLayout(3);
+            AssertNative(count == 2 && chosen?.Value == "65", "Mouse to keyboard submitted a hidden target");
+            var rows = Enumerable.Range(0, 40).Select(i =>
+                new MapNode("sample" + i, "候选地点 " + i, MapAccess.Offered, i, i.ToString())).ToArray();
+            _mapNavigation.Bind(original with { Mode = MapMode.List, Nodes = rows });
+            await WaitForLayout(4);
+            first = UiControl<Button>(_mapNavigation, "MapDestination_0");
+            var port = UiControl<ScrollContainer>(_mapNavigation, "MapViewport");
+            first.EmitSignal(BaseButton.SignalName.ButtonDown);
+            port.ScrollVertical = 440;
+            await WaitForLayout(3);
+            AssertNative(!ChoiceVisibility.Readable(port, first), "Map scroll fixture still fully visible");
+            first.EmitSignal(BaseButton.SignalName.Pressed);
+            AssertNative(count == 2, "Offscreen map release was accepted");
+            GD.Print("ERATW_MAP_INPUT:PASS initial=22 hoverEnter=65 clipped=0");
+        }
+        finally { _mapNavigation.Navigate -= Observe; }
     }
 
     private static NativeFrame NeutralMapFrame()
