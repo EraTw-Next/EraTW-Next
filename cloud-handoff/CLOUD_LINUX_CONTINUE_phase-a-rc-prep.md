@@ -9,10 +9,10 @@
 - 主线 d330595、前端 b8a0414、RC ba4d1ac 两种顺序同树，零同改路径与冲突。临时合流副本 70 通过，16 子测试通过。分支变化须重测。
 - 正式 native.etw、PA_BUNDLE、PA_REV23 和合格导入宿主仍缺。T_host 0/5，650 ms 判定未知。微型链路只过身份和体积门禁。
 ## 云端优先级
-1. 最新决定尚未实现。将 PA_SOURCE/bad/bad_apple1.txt 至 bad_apple6572.txt 压缩只读打包，计入 script_payload。音视频和 resources.pak 仍属 media_assets。
-2. 对齐 tools/signoff/package_rc.py 与 asset_budget_audit.py。复用 tools/n01/character_art.py 帧契约，防缺帧、篡改、重复计费与越界。
-3. 对接前端 integrations/gemuera/Frontend/Shell/BadAppleSource.cs。隔离 ERATW_MEDIA_ROOT，保证离线读取首末帧、音频和场景归档。仅提交微型夹具。
-4. 加回归覆盖审计、签收、迁移预检和临界字节数。真实输出放仓库外，禁止暂存媒体或 .planning/。
+1. 已推 b14ee07。6,572 帧实测 44,939,336 B 压至 3,966,628 B，全量逐帧相同。仅压缩文本计入 script_payload，音轨 3,507,650 B 和视频计入 media_assets。
+2. 已推 7ea4208。Play.py --check 验证私有挂载，隔离 ERATW_MEDIA_ROOT 与 PA_SOURCE。前端 800f378 的 C# 读取器已验证首、中、末帧、MP3 和 BGI.csv。
+3. Linux 独立虚拟机已通过 15 项帧与审计测试。接续时先跑以下全链路回归，再核对 .NET 测试，避免重复实现第 1、2 项。
+4. Draft PR #265 保持草稿。仅向 feat/phase-a-rc-prep 推送，每项测绿单独提交。真实输出放仓库外，禁止暂存媒体或 .planning/。
 5. 另有主线遗留 tests/test_n01_launch.py:123。原始 ERB 齐全时 test_same_candidate 因 dispatch.try 缺已链接清单而报 PACK_CAPABILITY，98faebe 也复现。仅获准修的 CSV 用例已在 05fbc2a 单独提交，不改其他 W3 用例。
 ## Linux 仓库根执行
 使用 Python 3.12+、pytest、.NET SDK 10 和 .NET 9 目标包及运行时。下面是续跑命令，迁云时未重跑构建。
