@@ -16,7 +16,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
     private string? _clip;
     private float _volume, _fade, _opacity;
-    private bool _hidden, _muted, _hint;
+    private bool _hidden, _muted, _hint, _drawerOpen;
     private double _elapsed;
     public BootPhase Phase => _flow.Phase;
     public long FrameIndex => _film.FrameIndex;
@@ -194,10 +194,17 @@ internal sealed partial class BootTitleMediaShell : Control
         SetProcess(true);
     }
 
+    public void SetDrawerOpen(bool open)
+    {
+        _drawerOpen = open;
+        _menu.Suspend(open || _hidden);
+    }
+
     public void SetPrivacy(bool hidden)
     {
         _hidden = hidden;
         Visible = !hidden && (Phase != BootPhase.InGame || _fade > 0);
+        _menu.Suspend(_drawerOpen || hidden);
         _film.SetGain(_volume * _opacity, _muted || _hidden);
     }
 
@@ -218,13 +225,21 @@ internal sealed partial class BootTitleMediaShell : Control
 
     public override void _Input(InputEvent input)
     {
-        if (!IsVisibleInTree() || Phase is BootPhase.InGame or BootPhase.Failed) return;
-        if (input is not InputEventKey { AltPressed: false, CtrlPressed: false } key) return;
-        if (key.Keycode != Key.Escape && !(key.Keycode == Key.H && Phase == BootPhase.Booting)) return;
-        GetViewport().SetInputAsHandled();
-        if (!key.Pressed || key.Echo) return;
-        if (key.Keycode == Key.Escape) Skip();
-        else ToggleHint();
+        if (_drawerOpen || Phase == BootPhase.InGame) return;
+        if (_hidden) { GetViewport().SetInputAsHandled(); return; }
+        if (!IsVisibleInTree()) return;
+        if (input is InputEventKey { AltPressed: false, CtrlPressed: false, MetaPressed: false } key &&
+            (key.Keycode == Key.Escape || key.Keycode == Key.H && Phase == BootPhase.Booting))
+        {
+            GetViewport().SetInputAsHandled();
+            if (!key.Pressed || key.Echo) return;
+            if (key.Keycode == Key.Escape) Skip();
+            else ToggleHint();
+            return;
+        }
+        if (input is InputEventKey or InputEventJoypadButton or InputEventJoypadMotion or InputEventAction &&
+            (Phase != BootPhase.TitleOverlay || _menu.Capture(input)))
+            GetViewport().SetInputAsHandled();
     }
 
     public override void _Process(double delta)

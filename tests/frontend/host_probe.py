@@ -21,7 +21,25 @@ IF RESULT == 711
     LOADGAME
     RETURN
 ENDIF
+CALL PRINT_IMAGE_ANIMATION
 CALL FRONTEND_MOVIE
+RETURN
+
+@PRINT_IMAGE_ANIMATION
+REPEAT 5
+    HTML_PRINT "<img src='TEST_ANIM_0'>"
+    TWAIT 110, 0
+    CLEARLINE LINECOUNT
+    HTML_PRINT "<img src='TEST_ANIM_1'>"
+    TWAIT 110, 0
+    CLEARLINE LINECOUNT
+    HTML_PRINT "<img src='TEST_ANIM_2'>"
+    TWAIT 110, 0
+    CLEARLINE LINECOUNT
+    HTML_PRINT "<img src='TEST_ANIM_3'>"
+    TWAIT 110, 0
+    CLEARLINE LINECOUNT
+REND
 RETURN
 
 @FRONTEND_MOVIE
@@ -72,12 +90,16 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
         snake = root / "snake"
         snake.mkdir()
         shutil.copyfile(clips / "sample.gif", snake / "NEXT_STATIC.gif")
+        shutil.copyfile(clips / "sample.gif", snake / "TEST_ANIM.gif")
+        (game / "resources" / "TIMED.csv").write_text(
+            "".join(f"TEST_ANIM_{i},probe.png,0,0,2,2\n" for i in range(4)), encoding="utf-8-sig")
         prefs = root / "prefs"
         prefs.mkdir()
         env = dict(os.environ, ERATW_SCENE_MEDIA=str(snake), ERATW_N01_PREFERENCES=str(prefs),
                    ERATW_BOOT_MEDIA=str(clips / "sample.mp4"), APPDATA=str(root / "appdata"),
                    LOCALAPPDATA=str(root / "localappdata"))
-        entries = [(["res://Next/NextWorkbench.tscn"], []), ([], []), ([], ["--next-probe-selector"])]
+        entries = [(["res://Next/NextWorkbench.tscn"], ["--next-write-profile"]),
+                   ([], ["--next-check-profile"]), ([], ["--next-probe-selector"])]
         driver = ["--headless"]
         if captures:
             captures = captures.resolve()
@@ -93,6 +115,8 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
             print(result.stdout)
             print(result.stderr)
             result.check_returncode()
+            if "--next-check-profile" in options and "ERATW_COLD_PROFILE:PASS" not in result.stdout:
+                raise RuntimeError("Preference restore failed.")
             if "--next-probe-selector" in options and "ERATW_SELECTOR:PASS" not in result.stdout:
                 raise RuntimeError("Launcher handoff failed.")
             if captures and "ERATW_DISPLAY:PASS" not in result.stdout:

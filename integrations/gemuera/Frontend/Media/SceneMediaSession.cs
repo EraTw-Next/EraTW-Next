@@ -12,20 +12,26 @@ internal sealed class SceneMediaEpoch
     public long Epoch { get; private set; } = -1;
     public MediaBoundary? Last { get; private set; }
 
+    // The native worker can publish a TWAIT before its display event reaches
+    // the UI. A matching alias can preserve an existing stream, never open one.
+    public bool ContinuesAnimation(MediaBoundary current, string? clip) =>
+        clip != null && _clip == clip && Last is { Timed: true } previous && current.Timed &&
+        current.Function == "PRINT_IMAGE_ANIMATION" && current.Function == previous.Function &&
+        current.Session == previous.Session && current.Revision > previous.Revision &&
+        current.Load == previous.Load && current.Content == previous.Content && current.File == previous.File;
+
     public bool Observe(MediaBoundary current, string? clip)
     {
         if (Last is { } previous && previous.Session == current.Session)
         {
             if (current.Revision <= previous.Revision) return false;
-            Last = current;
-            if (previous.Load == current.Load && previous.Content == current.Content &&
-                previous.File == current.File && previous.Function == current.Function)
+            bool refresh = previous.Load == current.Load && previous.Content == current.Content &&
+                previous.File == current.File && previous.Function == current.Function &&
+                current.Request == previous.Request && (clip == null || clip == _clip);
+            if (refresh || ContinuesAnimation(current, clip))
             {
-                if (current.Request == previous.Request && (clip == null || clip == _clip)) return false;
-                // One animation issues many TWAITs. Only its own consecutive timed
-                // frame aliases may keep a stream across different request IDs.
-                if (current.Timed && previous.Timed && current.Function == "PRINT_IMAGE_ANIMATION" &&
-                    clip != null && clip == _clip) return false;
+                Last = current;
+                return false;
             }
         }
         Last = current;
@@ -69,13 +75,21 @@ internal sealed class SceneMediaSession : IDisposable
         // Global gain belongs to the media bus. The window owns only its local mute and opacity.
     }
 
+    private string? Resolve(string[]? keys)
+    {
+        if (keys != null)
+            for (int i = keys.Length - 1; i >= 0; i--)
+                if (_catalog.TryResolve(keys[i], out string path)) return path;
+        return null;
+    }
+
+    public bool ContinuesAnimation(MediaBoundary current, string[]? keys) =>
+        current.Timed && !_catalog.IsEmpty && _gate.ContinuesAnimation(current, Resolve(keys));
+
     public void Observe(MediaBoundary current, string[]? keys)
     {
         if (_catalog.IsEmpty) return;
-        string? clip = null;
-        if (keys is not null)
-            for (int i = keys.Length - 1; i >= 0; i--)
-                if (_catalog.TryResolve(keys[i], out string path)) { clip = path; break; }
+        string? clip = Resolve(keys);
         if (!_gate.Observe(current, clip)) return;
         _player.InvalidateEpoch(_gate.Epoch);
         if (clip != null) _player.Play(clip, _gate.Epoch);

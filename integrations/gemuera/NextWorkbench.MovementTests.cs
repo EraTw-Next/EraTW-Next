@@ -644,7 +644,13 @@ public partial class NextWorkbench
         {
             int index = Array.FindIndex(_choiceLabels, control => control.Text == label);
             if (index < 0) throw new InvalidOperationException("Missing literal author title choice " + label);
-            return _choiceButtons[index];
+            AssertNative(_boot.Phase == BootPhase.TitleOverlay, "Missing active author title");
+            // The same label exists behind the shell. This stale focus must be inert.
+            PressW1Button(_choiceButtons[index]);
+            AssertNative(_submittedRevision != _shown?.Revision && _boot.Phase == BootPhase.TitleOverlay,
+                "A hidden workbench button bypassed the author title.");
+            return _boot.GetNode<Control>("TitleNavigation").FindChildren("*", "Button", true, false)
+                .OfType<Button>().Single(button => button.Text == label);
         }
 
         PressW1Button(AuthorChoice("留在标题"));

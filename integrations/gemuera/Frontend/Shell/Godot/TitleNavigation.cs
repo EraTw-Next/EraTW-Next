@@ -16,6 +16,8 @@ internal sealed partial class TitleNavigation : Control
     private readonly List<Button> _buttons = new();
     private long _revision = -1;
     private Button? _held;
+    private int _selected;
+    private bool _suspended;
     public event Action<long, string>? Chosen;
 
     public TitleNavigation()
@@ -45,6 +47,7 @@ internal sealed partial class TitleNavigation : Control
     {
         if (_revision == revision && Visible) return;
         _revision = revision;
+        _selected = 0;
         _held = null;
         foreach (var old in _buttons) { _list.RemoveChild(old); old.QueueFree(); }
         _buttons.Clear();
@@ -60,7 +63,9 @@ internal sealed partial class TitleNavigation : Control
             button.AddThemeStyleboxOverride("hover", Ink("303c4afa", "ffe3af"));
             button.AddThemeStyleboxOverride("pressed", Ink("67342d", "ffc790"));
             button.AddThemeStyleboxOverride("focus", Ink("00000000", "f9ca85"));
-            button.ButtonDown += () => _held = button;
+            int index = _buttons.Count;
+            button.FocusEntered += () => _selected = index;
+            button.ButtonDown += () => _held = _suspended ? null : button;
             button.Pressed += () =>
             {
                 if (_held != button || !IsVisibleInTree() || _revision != revision) return;
@@ -73,7 +78,42 @@ internal sealed partial class TitleNavigation : Control
         Show();
         Arrange();
         _port.ScrollVertical = 0;
-        if (_buttons.Count != 0) _buttons[0].GrabFocus();
+        RestoreFocus();
+    }
+
+    internal void Suspend(bool suspended)
+    {
+        _suspended = suspended;
+        _held = null;
+        if (!suspended) RestoreFocus();
+    }
+
+    private void RestoreFocus()
+    {
+        if (!_suspended && IsVisibleInTree() && _buttons.Count != 0) _buttons[_selected].GrabFocus();
+    }
+
+    // Keep keyboard and controller navigation within the displayed native menu.
+    // Only its own focused button can receive the original ui_accept pair.
+    internal bool Capture(InputEvent input)
+    {
+        if (_suspended || !IsVisibleInTree() || _buttons.Count == 0) return true;
+        var current = _buttons[_selected];
+        if (!current.HasFocus())
+        {
+            RestoreFocus();
+            return true;
+        }
+        if (input.IsAction("ui_accept", true)) return input.IsEcho();
+        bool previous = input.IsActionPressed("ui_focus_prev", true) ||
+            input.IsActionPressed("ui_up", true) || input.IsActionPressed("ui_left", true);
+        if (previous || input.IsActionPressed("ui_focus_next", true) ||
+            input.IsActionPressed("ui_down", true) || input.IsActionPressed("ui_right", true))
+        {
+            _held = null;
+            _buttons[(_selected + (previous ? -1 : 1) + _buttons.Count) % _buttons.Count].GrabFocus();
+        }
+        return true;
     }
 
     public void Reset()

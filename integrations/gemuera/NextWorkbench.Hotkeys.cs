@@ -24,15 +24,24 @@ public partial class NextWorkbench
         _shortcuts.Preview += PreviewShortcut;
         _shortcuts.HoldStarted += () => _scroll?.PauseForGesture();
         AddChild(_shortcuts);
+        _preferences.Changed += SyncCurtain;
+        TreeExiting += () => _preferences.Changed -= SyncCurtain;
     }
 
-    private void TogglePrivacy()
+    private void SyncCurtain(PresentationPreferences prefs)
     {
+        bool solid = _privacy && prefs.PrivacyCurtain;
+        if (_shortcuts.Covered != solid) _shortcuts.Covered = solid;
+        _shield.Apply(_privacy, solid);
+    }
+
+    private void TogglePrivacy(bool concealOnly)
+    {
+        if (_privacy && concealOnly) return;
         _privacy = !_privacy;
         CancelShortcut();
         _mute.SetPrivacy(_privacy);
-        _shortcuts.Covered = _privacy && _preferences.Current.PrivacyCurtain;
-        _shield.Apply(_privacy, _shortcuts.Covered);
+        SyncCurtain(_preferences.Current);
         _boot.SetPrivacy(_privacy);
         if (_nativeMain == null) return;
         ObserveSceneMedia();

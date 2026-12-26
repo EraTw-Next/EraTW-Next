@@ -31,16 +31,27 @@ public partial class NextWorkbench
         if (_transitioning || _closing || _presentationFailure != null || frame is null or { Ended: true }
             or { Error: not null } or { AtBuiltInTitle: true } or { AtScriptedTitle: true } ||
             frame.LoadEpoch != _shown?.LoadEpoch ||
-            frame.SessionId != _shown.SessionId || frame.Revision != _shown.Revision ||
-            frame.Revision == _submittedRevision)
+            frame.SessionId != _shown.SessionId || frame.Revision == _submittedRevision)
         {
-            if (_sceneObservation != null) _sceneMedia.Invalidate();
-            _sceneObservation = null;
+            EndSceneMedia();
             return;
         }
         if (_sceneObservation == (frame.SessionId, frame.Revision)) return;
+        var boundary = new MediaBoundary(frame.SessionId, frame.Revision, frame.RequestId, frame.LoadEpoch,
+            frame.ContentEpoch, frame.SourceFile, frame.FunctionName, frame.TimeoutMs > 0);
+        if (frame.Revision != _shown.Revision)
+        {
+            if (_sceneObservation != null && !_sceneMedia.ContinuesAnimation(boundary, frame.SceneMediaKeys))
+                EndSceneMedia();
+            return;
+        }
         _sceneObservation = (frame.SessionId, frame.Revision);
-        _sceneMedia.Observe(new MediaBoundary(frame.SessionId, frame.Revision, frame.RequestId, frame.LoadEpoch,
-            frame.ContentEpoch, frame.SourceFile, frame.FunctionName, frame.TimeoutMs > 0), frame.SceneMediaKeys);
+        _sceneMedia.Observe(boundary, frame.SceneMediaKeys);
+    }
+
+    private void EndSceneMedia()
+    {
+        if (_sceneObservation != null) _sceneMedia?.Invalidate();
+        _sceneObservation = null;
     }
 }

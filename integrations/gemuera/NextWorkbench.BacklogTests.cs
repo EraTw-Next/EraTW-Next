@@ -79,9 +79,41 @@ public partial class NextWorkbench
                 foreach (char c in "FRONTEND_MARKER") Press((Key)c, code: c);
                 await Wait(() => _backlog.Count == 3 && _backlog.Result.Text.Contains("FRONTEND_MARKER first"),
                     "Expected three matching lines including a duplicate.");
-                Press(Key.F10);
-                AssertNative(_privacy && _backlog.Query.HasFocus() && AudioServer.IsBusMute(0), "Search intercepted privacy");
-                Press(Key.F10);
+                var profile = _preferences.Current;
+                foreach (Key key in new[] { Key.F10, Key.F8 })
+                {
+                    if (key == Key.F8) _preferences.Update(profile with { PrivacyKey = 8 }, persist: false);
+                    for (int i = 0; i < 10; i++)
+                    {
+                        Press(key, ctrl: true);
+                        AssertNative(_privacy && _backlog.Query.HasFocus() && AudioServer.IsBusMute(0), "Search intercepted privacy");
+                        Press(key);
+                    }
+                }
+                _preferences.Update(profile, persist: false);
+                for (int i = 1; i <= 3; i++)
+                {
+                    await WaitForLayout(2);
+                    var match = _backlog.Result.Text;
+                    foreach (var direction in new[] { MouseButton.WheelUp, MouseButton.WheelDown })
+                    {
+                        Vector2 center = _backlog.Result.GetGlobalRect().GetCenter();
+                        foreach (bool down in new[] { true, false })
+                        {
+                            using var wheel = new InputEventMouseButton { Position = center, GlobalPosition = center,
+                                CtrlPressed = true, ButtonIndex = direction, Pressed = down };
+                            GetViewport().PushInput(wheel, true);
+                        }
+                        await WaitForLayout(1);
+                        int points = direction == MouseButton.WheelUp ? 20 : 18;
+                        AssertNative(_backlog.Result.GetThemeFontSize("normal_font_size") == points &&
+                            _historyText.GetThemeFontSize("normal_font_size") == points && _backlog.Count == 3 &&
+                            _backlog.MatchNumber == i && _backlog.Query.HasFocus() && _backlog.Result.Text == match &&
+                            _backlog.Query.Text == "FRONTEND_MARKER", $"Search zoom or match changed at {i}/{points}");
+                        CheckDraft();
+                    }
+                    Press(Key.Enter);
+                }
                 CheckDraft();
                 Press(Key.Enter);
                 AssertNative(_backlog.Result.Text == "FRONTEND_MARKER second" && copied.Count == 0,
@@ -110,6 +142,6 @@ public partial class NextWorkbench
             });
         }
         finally { _writeHistoryLine = writer; }
-        GD.Print("ERATW_BACKLOG:PASS hits=3 absent=0 duplicate=true copy=1 draft=true sameWait=true");
+        GD.Print("ERATW_BACKLOG:PASS hits=3 zoom=3 absent=0 duplicate=true copy=1 draft=true sameWait=true");
     }
 }

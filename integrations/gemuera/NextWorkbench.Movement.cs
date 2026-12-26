@@ -475,7 +475,7 @@ public partial class NextWorkbench
 
     private void ConfirmObservedExit()
     {
-        if (_worldSubmission is not null || _worldPage != WorldPage.Atlas ||
+        if (PresentationOwnsInput || _worldSubmission is not null || _worldPage != WorldPage.Atlas ||
             _exitIntent is not { } intent || _submittedExit == intent.Decision ||
             ReadingHistory || EditingPalette || NativeSurfaceActive || _transitioning || _closing) return;
 

@@ -72,7 +72,7 @@ public partial class NextWorkbench
 
     private void ConfirmObservedConversation()
     {
-        if (_worldSubmission is not null || _worldPage != WorldPage.People || _shownConversation is not { } intent ||
+        if (PresentationOwnsInput || _worldSubmission is not null || _worldPage != WorldPage.People || _shownConversation is not { } intent ||
             _submittedConversation?.Decision == intent.Decision || _submittedTarget?.Decision == intent.Decision ||
             NativeSurfaceActive || ReadingHistory || EditingPalette || _closing || _transitioning) return;
 

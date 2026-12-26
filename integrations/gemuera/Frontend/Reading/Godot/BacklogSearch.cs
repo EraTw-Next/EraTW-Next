@@ -26,6 +26,8 @@ internal sealed partial class BacklogSearch : HBoxContainer
     private Func<bool> _valid = null!;
     private Action<string> _copy = null!;
     internal int Count => _view.Count;
+    internal int MatchNumber => _view.Position;
+    internal RichTextLabel VisibleText => Result.Visible ? Result : _body;
     internal Control[] Tabs => [Query, Previous, _next, CopyLine];
 
     internal void Attach(RichTextLabel body, Func<bool> valid, Action<string> copy)
@@ -129,12 +131,18 @@ internal sealed partial class BacklogSearch : HBoxContainer
         _count.Text = matched ? $"{_view.Position} / {Count}" : "";
         Result.Text = text ?? "";
         if (!active) return;
+        RefreshTypography();
+        Result.ScrollToLine(0);
+    }
+
+    internal void RefreshTypography()
+    {
+        if (!Result.Visible) return;
         Result.AddThemeFontOverride("normal_font", _body.GetThemeFont("normal_font"));
         Result.AddThemeStyleboxOverride("normal", _body.GetThemeStylebox("normal"));
         Result.AddThemeColorOverride("default_color", _body.GetThemeColor("default_color"));
         Result.AddThemeColorOverride("font_shadow_color", _body.GetThemeColor("font_shadow_color"));
         Result.AddThemeFontSizeOverride("normal_font_size", _body.GetThemeFontSize("normal_font_size"));
         Result.AddThemeConstantOverride("line_separation", _body.GetThemeConstant("line_separation"));
-        Result.ScrollToLine(0);
     }
 }

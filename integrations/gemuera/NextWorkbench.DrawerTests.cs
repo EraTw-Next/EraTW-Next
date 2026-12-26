@@ -19,9 +19,24 @@ public partial class NextWorkbench
             AssertNative(DrawerOpen && _drawer.FindChild("MasterLevel", true, false) is HSlider { } master && master.HasFocus(),
                 $"F2 did not open on Master at {i}, focus={GetWindow().GuiGetFocusOwner()?.Name}");
             TapShortcut(Key.Key1);
-            TapShortcut(Key.F10);
-            AssertNative(_privacy && AudioServer.IsBusMute(0), "Privacy key unavailable in settings");
-            TapShortcut(Key.F10);
+            for (int j = 0; j < 4; j++)
+            {
+                Key code = j < 2 ? Key.F10 : Key.F8;
+                _preferences.Update(_preferences.Current with { PrivacyKey = j < 2 ? 10 : 8 });
+                TapShortcut(code, ctrl: true);
+                AssertNative(_privacy && AudioServer.IsBusMute(0), "Privacy key unavailable in settings");
+                var curtain = (Button)_drawer.FindChild("Curtain", true, false)!;
+                curtain.GrabFocus();
+                TapShortcut(Key.Enter);
+                await WaitForLayout(1);
+                AssertNative(_privacy && _preferences.Current.PrivacyCurtain && _shield.Solid && _shortcuts.Covered,
+                    "Enabling the curtain during privacy did not cover the next draw");
+                TapShortcut(code, ctrl: true);
+                AssertNative(_privacy && _shield.Solid, "Modified shortcut uncovered a solid curtain");
+                TapShortcut(code);
+                _preferences.Update(_preferences.Current with { PrivacyCurtain = original.PrivacyCurtain,
+                    PrivacyKey = original.PrivacyKey });
+            }
             for (int t = 0; t < 14; t++)
             {
                 TapShortcut(Key.Tab);
@@ -46,6 +61,6 @@ public partial class NextWorkbench
             AssertNative(Mathf.IsEqualApprox(loaded.Current.MasterVolume, .99f), "Final slider position was not saved");
         }
         _preferences.Update(original);
-        GD.Print("ERATW_DRAWER:PASS cycles=5 privacy=true tab=true persisted=true draft=true sameWait=true");
+        GD.Print("ERATW_DRAWER:PASS cycles=5 curtainDuringPrivacy=20 tab=true persisted=true draft=true sameWait=true");
     }
 }

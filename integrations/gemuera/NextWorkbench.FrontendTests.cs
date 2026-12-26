@@ -8,6 +8,59 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task CheckTitleKeysAsync(NativeFrame frame)
+    {
+        var menu = _boot.GetNode<Control>("TitleNavigation");
+        void WithinMenu(string step)
+        {
+            var focus = GetViewport().GuiGetFocusOwner();
+            AssertNative(focus is Button && menu.IsAncestorOf(focus) && focus.IsVisibleInTree(),
+                $"Title focus escaped at {step}: {focus?.Name}");
+        }
+        WithinMenu("bind");
+        foreach (bool reverse in new[] { false, true })
+        {
+            for (int i = 0; i < 30; ++i)
+            {
+                var before = GetViewport().GuiGetFocusOwner();
+                foreach (bool pressed in new[] { true, false })
+                {
+                    using var tab = new InputEventKey { Keycode = Key.Tab, ShiftPressed = reverse, Pressed = pressed };
+                    GetViewport().PushInput(tab, true);
+                }
+                WithinMenu($"Tab {reverse}/{i}");
+                AssertNative(before != GetViewport().GuiGetFocusOwner(), "Tab did not advance");
+            }
+        }
+        foreach (Key key in new[] { Key.Up, Key.Down, Key.Left, Key.Right })
+        {
+            TapShortcut(key);
+            WithinMenu(key.ToString());
+        }
+        TapShortcut(Key.F2);
+        await WaitForLayout();
+        var slider = (HSlider)_drawer.FindChild("MasterLevel", true, false)!;
+        AssertNative(slider.HasFocus(), "Title blocked drawer input");
+        TapShortcut(Key.Tab);
+        TapShortcut(Key.Escape);
+        await WaitForLayout(1);
+        WithinMenu("drawer close");
+        var hidden = _choiceButtons[0];
+        if (hidden.IsVisibleInTree() && !hidden.Disabled)
+        {
+            hidden.GrabFocus();
+            TapShortcut(Key.Enter);
+            hidden.EmitSignal(BaseButton.SignalName.ButtonDown);
+            hidden.EmitSignal(BaseButton.SignalName.Pressed);
+            TapShortcut(Key.Tab);
+            WithinMenu("stale focus");
+        }
+        AssertNative(!Submit(frame, "710") && _submittedRevision != frame.Revision &&
+            _boot.Phase == BootPhase.TitleOverlay && NextBridge.Latest?.SameInput(frame) == true,
+            "Behind-title action or text was submitted");
+        GD.Print("ERATW_TITLE_KEYS:PASS forward=30 reverse=30 arrows=4 drawer=true hiddenSubmit=0");
+    }
+
     private async Task PickFrontendTitle(NativeFrame frame, string label)
     {
         await WaitForPresentationAsync(frame);
@@ -56,6 +109,7 @@ public partial class NextWorkbench
             AudioServer.RemoveBusEffect(media, j);
         }
         using var process = Process.GetProcessById(_boot.DecoderId!.Value);
+        await CheckTitleKeysAsync(frame);
         var button = _boot.GetNode<Control>("TitleNavigation").FindChildren("*", "Button", true, false)
             .OfType<Button>().Single(b => b.Text.Contains(label, StringComparison.Ordinal));
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -71,13 +125,75 @@ public partial class NextWorkbench
             $"Title click {label} was not handed off at {at}/{Size}, {_boot.Phase}.");
     }
 
+    private async Task TestTimedClipAsync(SceneMediaWindow window)
+    {
+        const string animation = "PRINT_IMAGE_ANIMATION";
+        var surface = window.GetNode<MediaSurface>("MediaSurface");
+        var first = await WaitFor(f => f.FunctionName == animation && f.TimeoutMs > 0);
+        await WaitForPresentationAsync(first);
+        var clock = Stopwatch.StartNew();
+        long epoch = -1, last = -1;
+        int visible = 0;
+        Process? decoder = null;
+        try
+        {
+            while (NextBridge.Latest?.FunctionName == animation)
+            {
+                AssertNative(clock.Elapsed.TotalSeconds < 12, "Animation did not finish its TWAITs");
+                if (surface.DecoderId is int id)
+                {
+                    decoder ??= Process.GetProcessById(id);
+                    AssertNative(id == decoder.Id, "Animation opened another FFmpeg process");
+                }
+                if (window.Visible)
+                {
+                    if (epoch == -1) epoch = window.Epoch;
+                    AssertNative(window.Epoch == epoch && surface.FrameIndex >= last, "Animation restarted between aliases");
+                    last = surface.FrameIndex;
+                    ++visible;
+                }
+                else AssertNative(visible == 0, "A pending frame erased the running animation");
+                await WaitForLayout(1);
+            }
+            await WaitForLayout(1);
+            AssertNative(decoder != null && decoder.WaitForExit(1000) && last >= 60 && visible >= 12 &&
+                window.Epoch > epoch, $"Broken animation: last={last} visible={visible} epoch={epoch}/{window.Epoch}");
+            GD.Print($"ERATW_TIMED_MEDIA:PASS waits=20 pid={decoder!.Id} last={last} renders={visible} oneEpoch=true");
+        }
+        finally { decoder?.Dispose(); }
+    }
+
+    private static PresentationPreferences TestProfile() => new()
+    {
+        ArtLayout = new(.17f, .65f, .8f, .88f, DockEdge.Left),
+        MediaLayout = new(.78f, .12f, 1.13f, .75f, DockEdge.Top),
+        PrivacyKey = 8, PrivacyCurtain = true, ClipMuted = true, ShowBootHint = false,
+        MasterVolume = .84f, BackgroundVolume = .9f, MediaVolume = .57f,
+        MuteInBackground = true, ScalePercent = 125
+    };
+
     private async Task TestFrontendAsync()
     {
         try
         {
             var title = await WaitFor(f => f.RequestId >= 0 && Transcript(f).Contains("FRONTEND_TITLE"));
+            var args = OS.GetCmdlineUserArgs();
+            if (args.Contains("--next-check-profile"))
+            {
+                await WaitForPresentationAsync(title);
+                AssertNative(_preferences.Current == TestProfile() &&
+                    (_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme) == (24, 8, 24, 3) &&
+                    _transcript.GetThemeFontSize("normal_font_size") == 24, "Lost cold presentation settings");
+                var defaults = new PresentationPreferences();
+                _preferences.Update(defaults);
+                _artPanel!.SetLayout(defaults.ArtLayout);
+                SaveReadingLayout(18, 4, 12, 0);
+                await WaitForLayout(16);
+                GD.Print("ERATW_COLD_PROFILE:PASS type=true layout=true privacy=true volume=true focus=true scale=true");
+            }
             await PickFrontendTitle(title, "Begin");
             var window = GetNode<SceneMediaWindow>("SceneMediaWindow");
+            await TestTimedClipAsync(window);
             var scene = await WaitFor(f => f.RequestId >= 0 && Transcript(f).Contains("FRONTEND_CUE"));
             if (_shown?.Revision != scene.Revision)
                 AssertNative(!window.Visible && !window.IsPlaying, "Audio/video overtook a pending display event.");
@@ -93,11 +209,16 @@ public partial class NextWorkbench
             var focus = GetWindow().GuiGetFocusOwner();
             for (int i = 0; i < 10; i++)
             {
-                foreach (var down in new[] { true, false })
+                if (i % 2 == 0)
                 {
-                    using var key = new InputEventKey { Keycode = Key.F10, Pressed = down };
-                    GetViewport().PushInput(key);
+                    SendShortcut(Key.Ctrl, true, ctrl: true);
+                    TapShortcut(Key.F10, ctrl: true);
+                    AssertNative(_privacy && AudioServer.IsBusMute(0) && !window.Visible, "Ctrl+F10 missed active media");
+                    TapShortcut(Key.F10, ctrl: true);
+                    AssertNative(_privacy && AudioServer.IsBusMute(0), "Modified key exposed private media");
+                    SendShortcut(Key.Ctrl, false);
                 }
+                else TapShortcut(Key.F10);
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 AssertNative(window.Visible == (i % 2 == 1) && window.Epoch == epoch &&
                     ReferenceEquals(GetWindow().GuiGetFocusOwner(), focus) && NextBridge.Latest?.SameInput(scene) == true,
@@ -124,6 +245,11 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(loading);
             AssertNative(!loading.AtScriptedTitle && _boot.Phase == BootPhase.InGame &&
                 !Transcript(loading).Contains("FRONTEND_CUE"), "Load path reopened the title or began a game.");
+            if (args.Contains("--next-write-profile"))
+            {
+                _preferences.Update(TestProfile());
+                SaveReadingLayout(24, 8, 24, 3);
+            }
             GD.Print("ERATW_FRONTEND_HOST:PASS menu=710/711 replay=true load=true key=NEXT_STATIC toggles=10 focus=true sameWait=true cleared=true");
             await CloseAsync(0);
         }

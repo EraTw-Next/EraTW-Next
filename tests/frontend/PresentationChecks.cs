@@ -38,7 +38,14 @@ internal static class PresentationChecks
         var a = new MediaBoundary(Guid.NewGuid(), 1, 10, 0, 0, "ANIMATION.ERB", "PRINT_IMAGE_ANIMATION", true);
         Check(gate.Observe(a, "x.gif") && gate.Epoch == 0, "first request");
         Check(!gate.Observe(a with { Revision = 2 }, null), "same-request transport refresh");
-        Check(!gate.Observe(a with { Revision = 3, Request = 11 }, "x.gif"), "timed image sequence must coalesce");
+        var pending = a with { Revision = 3, Request = 11 };
+        Check(gate.ContinuesAnimation(pending, "x.gif") && !gate.ContinuesAnimation(pending, "y.gif") &&
+            !gate.ContinuesAnimation(pending with { Load = 2 }, "x.gif") &&
+            !gate.ContinuesAnimation(pending with { Session = Guid.NewGuid() }, "x.gif") &&
+            !gate.ContinuesAnimation(pending with { File = "OTHER.ERB" }, "x.gif") &&
+            !gate.ContinuesAnimation(pending with { Timed = false }, "x.gif") && gate.Last?.Revision == 2 &&
+            gate.Epoch == 0, "pending work advanced or crossed animation identity");
+        Check(!gate.Observe(pending, "x.gif"), "timed image sequence must coalesce");
         Check(gate.Observe(a with { Revision = 4, Request = 12, Timed = false }, "x.gif"), "new command");
         Check(gate.Observe(a with { Revision = 5, Load = 1 }, "x.gif"), "new load");
         Check(gate.Observe(a with { Revision = 6, Load = 1, Content = 1 }, "x.gif"), "new content");

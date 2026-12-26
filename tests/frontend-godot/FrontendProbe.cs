@@ -46,6 +46,7 @@ public partial class FrontendProbe : Control
             if (OS.GetCmdlineUserArgs().Contains("--slow-boot"))
                 await ProbeSlowBoot(root);
             await ProbePlayback(root);
+            await ProbePresentationBoundary(root);
             await ProbeWindow(root);
             await ProbeArtWindow();
             await ProbePrivacy();

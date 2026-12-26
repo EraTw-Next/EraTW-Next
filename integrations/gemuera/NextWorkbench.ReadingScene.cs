@@ -610,7 +610,8 @@ public partial class NextWorkbench
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
-        if (intent is null || MediaPanelOpen || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null) return;
+        if (intent is null || PresentationOwnsInput || MediaPanelOpen || EditingPalette || ReadingHistory ||
+            NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null) return;
         var frame = intent.Frame;
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {

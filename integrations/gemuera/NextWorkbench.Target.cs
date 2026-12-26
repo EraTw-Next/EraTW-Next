@@ -117,7 +117,7 @@ public partial class NextWorkbench
 
     private void ConfirmWorldTarget()
     {
-        if (_worldPage != WorldPage.People || _shownTargetIntent is not { } intent ||
+        if (PresentationOwnsInput || _worldPage != WorldPage.People || _shownTargetIntent is not { } intent ||
             _submittedTarget?.Decision == intent.Decision || NativeSurfaceActive || ReadingHistory || EditingPalette ||
             _closing || _transitioning) return;
 

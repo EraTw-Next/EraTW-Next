@@ -83,10 +83,13 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
         bool modified, int focusedIndex)
     {
         bool enter = key is Hotkey.Enter or Hotkey.KpEnter;
-        if (key == Hotkey.Privacy && !alt && !modified)
+        if (key == Hotkey.Privacy)
         {
             Reset();
-            return echo ? HotkeyAction.Consume : HotkeyAction.Privacy;
+            // A held reading gesture must never block concealment. Only an
+            // unmodified new press is allowed to uncover the curtain.
+            return echo || focus == HotkeyFocus.Curtain && (modified || alt)
+                ? HotkeyAction.Consume : HotkeyAction.Privacy;
         }
         if (focus == HotkeyFocus.Curtain) return HotkeyAction.Consume;
         if (!modified && (key == Hotkey.F11 && !alt || alt && enter))

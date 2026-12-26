@@ -684,7 +684,7 @@ public partial class NextWorkbench : Control
 
     private bool Submit(NativeFrame frame, string value)
     {
-        if (DrawerOpen || MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory ||
+        if (PresentationOwnsInput || MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory ||
             NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing ||
             frame.Revision == _submittedRevision) return false;
         return QueuePlayerChoice(frame, value);
@@ -709,7 +709,7 @@ public partial class NextWorkbench : Control
 
     public override void _UnhandledKeyInput(InputEvent @event)
     {
-        if (BootOwnsInput || DrawerOpen || _shortcuts.Covered) return;
+        if (PresentationOwnsInput) return;
         if (@event is InputEventKey { Pressed: true, Echo: false, AltPressed: false, CtrlPressed: false,
             MetaPressed: false, Keycode: Key.Enter or Key.KpEnter } &&
             GetViewport().GuiGetFocusOwner() is not (BaseButton or LineEdit) && TryContinueReading())

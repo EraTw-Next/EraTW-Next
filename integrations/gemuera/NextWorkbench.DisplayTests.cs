@@ -55,6 +55,86 @@ public partial class NextWorkbench
         }
     }
 
+    private async Task TestLayoutDialogAsync(NativeFrame wait)
+    {
+        var start = GetWindow().Size;
+        string draft = _input.Text;
+        var small = new Vector2I(640, 360);
+        var original = (_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme);
+        void CheckFooter()
+        {
+            AssertNative(_readingDialog.Visible, "Reading dialog not opened");
+            var client = new Rect2(Vector2.Zero, _readingDialog.Size);
+            foreach (var item in new[] { _readingDialog.GetOkButton(), _readingDialog.GetCancelButton() })
+            {
+                var at = item.GetGlobalRect();
+                AssertNative(at.HasArea() && item.IsVisibleInTree() && client.Encloses(at),
+                    $"Reading footer clipped in dialog: {at}, {client}");
+                if (!_readingDialog.IsEmbedded()) continue;
+                at.Position += _readingDialog.Position;
+                AssertNative(GetViewportRect().Encloses(at), $"Reading footer outside viewport: {at}, {Size}");
+            }
+        }
+        GetWindow().Size = small;
+        await WaitForLayout(6);
+        PhysicalClick(_themeOpen);
+        await WaitForLayout();
+        int cases = 0;
+        foreach (int px in new[] { 18, 24, 30, 36 })
+        {
+            foreach (int spacing in ReadingSpacings)
+            {
+                foreach (int gutter in ReadingGutters)
+                {
+                    SaveReadingLayout(px, spacing, gutter, 1);
+                    await WaitForLayout(2);
+                    PhysicalClick(_readingSize);
+                    await WaitForLayout(3);
+                    CheckFooter();
+                    if (px == 36 && spacing == 8 && gutter == 24)
+                    {
+                        for (int j = 0; j < 3; ++j)
+                        {
+                            GetWindow().Size = start;
+                            await WaitForLayout(5);
+                            CheckFooter();
+                            GetWindow().Size = small;
+                            await WaitForLayout(5);
+                            CheckFooter();
+                        }
+                        if (CapturePath is { } dir) await CaptureDisplay(dir, "compact-type");
+                    }
+                    var target = (++cases & 1) == 0 ? _readingDialog.GetOkButton() : _readingDialog.GetCancelButton();
+                    Vector2 point = target.GetGlobalRect().GetCenter();
+                    Viewport port = _readingDialog;
+                    if (_readingDialog.IsEmbedded())
+                    {
+                        point += _readingDialog.Position;
+                        port = GetViewport();
+                    }
+                    foreach (bool press in new[] { true, false })
+                    {
+                        using var click = new InputEventMouseButton { Position = point, GlobalPosition = point,
+                            ButtonIndex = MouseButton.Left, Pressed = press, ButtonMask = press ? MouseButtonMask.Left : 0 };
+                        port.PushInput(click, true);
+                    }
+                    await WaitForLayout(2);
+                    AssertNative(!_readingDialog.Visible && _input.Text == draft && NextBridge.Latest?.SameInput(wait) == true,
+                        $"Reading footer at {px}/{spacing}/{gutter} pos={point} open={_readingDialog.Visible} " +
+                        $"draft={_input.Text == draft} wait={NextBridge.Latest?.SameInput(wait)}");
+                }
+            }
+        }
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        SaveReadingLayout(original._readingPoints, original._readingSpacing, original._readingGutter, original._readingLayoutTheme);
+        GetWindow().Size = start;
+        await WaitForLayout(6);
+        AssertNative(!EditingPalette && _input.Text == draft && NextBridge.Latest?.SameInput(wait) == true,
+            "Settings changed an action or a draft");
+        GD.Print($"ERATW_TYPE_DIALOG:PASS combinations={cases} resize=3 sameWait=true");
+    }
+
     private async Task TestDisplayAsync(NativeFrame wait, bool floating)
     {
         if (CapturePath is not { } directory) return;

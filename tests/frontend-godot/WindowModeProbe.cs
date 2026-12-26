@@ -70,8 +70,9 @@ public partial class FrontendProbe
         }
         Require(window.Size == oldSize, $"round trip resized {oldSize} to {window.Size}");
         int toggles = 0;
-        input.Privacy += () =>
+        input.Privacy += concealOnly =>
         {
+            if (concealOnly && input.Covered) return;
             toggles++;
             input.Covered = !input.Covered;
             shield.Apply(input.Covered, true);
@@ -81,22 +82,29 @@ public partial class FrontendProbe
         dialog.AddChild(new ColorRect { Color = Colors.Orange, Size = dialog.Size });
         dialog.Show();
         await Paint();
-        for (int i = 0; i < 2; i++)
+        foreach (Key code in new[] { Key.F10, Key.F8 })
         {
-            foreach (bool down in new[] { true, false })
+            prefs.Update(prefs.Current with { PrivacyKey = code == Key.F8 ? 8 : 10 }, persist: false);
+            int before = toggles;
+            for (int i = 0; i < 20; i++)
             {
-                using var key = new InputEventKey { Keycode = Key.F10, Pressed = down };
-                dialog.PushInput(key, true);
+                bool conceal = i % 2 == 0;
+                foreach (bool down in new[] { true, false })
+                {
+                    using var key = new InputEventKey { Keycode = code, CtrlPressed = conceal, Pressed = down };
+                    dialog.PushInput(key, true);
+                }
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                using var shot = dialog.GetTexture().GetImage();
+                var color = shot.GetPixel(95, 95);
+                Require(toggles == before + i + 1 && (color.R < .2f) == conceal,
+                    $"Child window leaked: {code} {i} {toggles} {color}");
             }
-            await Paint();
-            using var shot = dialog.GetTexture().GetImage();
-            var color = shot.GetPixel(95, 95);
-            Require(toggles == i + 1 && (color.R < .2f) == (i == 0), $"Child window leaked: {i} {toggles} {color}");
         }
         dialog.Hide();
         dialog.QueueFree();
         await Paint();
-        GD.Print($"ERATW_WINDOW_MODES:PASS fullscreen=12 exactRestore={oldSize} maskPixels=true solidPixels=true dialog=true");
+        GD.Print($"ERATW_WINDOW_MODES:PASS fullscreen=12 exactRestore={oldSize} maskPixels=true solidPixels=true dialog=20");
         app.QueueFree();
         await Frame();
     }

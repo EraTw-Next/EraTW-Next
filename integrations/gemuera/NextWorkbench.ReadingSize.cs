@@ -29,8 +29,17 @@ public partial class NextWorkbench
         {
             if (!_readingDialog.Visible && _readingSize.IsVisibleInTree()) _readingSize.GrabFocus();
         };
-        var controls = new VBoxContainer();
-        _readingDialog.AddChild(controls);
+        // Keep the platform's Apply/Cancel row outside the scrollable preview.
+        var port = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, FollowFocus = true
+        };
+        _readingDialog.AddChild(port);
+        var controls = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        controls.AddThemeConstantOverride("separation", 8);
+        port.AddChild(controls);
+        _readingDialog.AboutToPopup += () => port.ScrollVertical = 0;
+        Resized += FitReadingDialog;
         _readingPicker = AddReadingPicker(controls, "字号", ReadingSizes);
         _spacingPicker = AddReadingPicker(controls, "行距", ReadingSpacings);
         _gutterPicker = AddReadingPicker(controls, "页边距", ReadingGutters);
@@ -138,7 +147,17 @@ public partial class NextWorkbench
         _gutterPicker.Select(System.Array.IndexOf(ReadingGutters, _readingGutter));
         _themePicker.Select(_readingLayoutTheme);
         ShowReadingSizePreview();
-        _readingDialog.PopupCentered();
+        _readingDialog.PopupCenteredClamped(ReadingDialogSize());
+    }
+
+    private Vector2I ReadingDialogSize() => new(
+        System.Math.Clamp((int)Size.X - 40, 360, 440), System.Math.Clamp((int)Size.Y - 72, 180, 480));
+
+    private void FitReadingDialog()
+    {
+        if (!_readingDialog.Visible || !_readingDialog.IsEmbedded()) return;
+        _readingDialog.Size = ReadingDialogSize();
+        _readingDialog.Position = ((Vector2I)Size - _readingDialog.Size) / 2;
     }
 
     private void ShowReadingSizePreview()
@@ -178,6 +197,7 @@ public partial class NextWorkbench
             _readingType, _readingSpacing);
         ReadingPaper.Apply(_historyText, _readingLayoutTheme, _readingGutter,
             mounted ? _scroll!.Passage.GetThemeColor("default_color") : null);
+        _backlog.RefreshTypography();
     }
 
     private void StyleScrollPassage(RichTextLabel passage)
@@ -193,7 +213,7 @@ public partial class NextWorkbench
             EditingPalette || _checkpointPanel.Visible || _playerInfo.Dialog.Visible || _targetInfo.Dialog.Visible)
             return false;
         var scroll = _scroll is { Visible: true } ? _scroll : null;
-        Control target = ReadingHistory ? _historyText : scroll != null ? scroll.Passage : _transcript;
+        Control target = ReadingHistory ? _backlog.VisibleText : scroll != null ? scroll.Passage : _transcript;
         if (!target.IsVisibleInTree() || !target.GetGlobalRect().HasPoint(wheel.Position)) return false;
         if (!ReadingHistory && (Exploring || scroll?.BetaBlocked == true ||
             _mediaWindow is { Visible: true } media && media.GetGlobalRect().HasPoint(wheel.Position))) return false;

@@ -234,7 +234,7 @@ public partial class NextWorkbench
         return _boardReady && !moved;
     }
 
-    private bool PrimitiveBlocked() => !GetWindow().HasFocus() || _checkpointPanel.Visible || ReadingHistory ||
+    private bool PrimitiveBlocked() => PresentationOwnsInput || !GetWindow().HasFocus() || _checkpointPanel.Visible || ReadingHistory ||
         MediaPanelOpen || EditingPalette || _readingDialog.Visible || _playerInfo.Dialog.Visible ||
         _targetInfo.Dialog.Visible || _checkpointAction is { IsCompleted: false } || _closing || _transitioning;
 

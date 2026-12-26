@@ -145,6 +145,10 @@ def patch_thread(text: str) -> str:
 
 
 def patch_surface(text: str) -> str:
+    # The host already caches live streams. A second cache can resurrect a
+    # finalizing C# resource between the threaded request and get on restart.
+    text = replace_once(text, "ResourceLoader.LoadThreadedRequest(resolved);",
+                        "ResourceLoader.LoadThreadedRequest(resolved, cacheMode: ResourceLoader.CacheMode.Ignore);")
     marker = ("void OnButtonPressed(string input, long generation, bool skip = false, int mouseVk = 0x01)\n"
               "\t{\n\t\tRememberCurrentContentScroll();")
     return replace_once(text, marker, marker +

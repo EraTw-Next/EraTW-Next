@@ -14,7 +14,7 @@ internal sealed partial class HotkeyLayer : Node
     private Func<Control?, int> _index = null!;
     private (Key Key, BaseButton Button)? _accept;
     private Window.ModeEnum _restore = Window.ModeEnum.Windowed;
-    public event Action? Privacy;
+    public event Action<bool>? Privacy;
     public event Action? Settings;
     public event Action? Preview;
     public event Action? CancelPreview;
@@ -141,7 +141,7 @@ internal sealed partial class HotkeyLayer : Node
         {
             case HotkeyAction.Privacy:
                 _accept = null;
-                Privacy?.Invoke();
+                Privacy?.Invoke(modified || mods.AltPressed);
                 return true;
             case HotkeyAction.Settings:
                 _accept = null;

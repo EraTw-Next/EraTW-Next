@@ -151,7 +151,11 @@ internal static class HotkeyChecks
         Check(r.Route(D1, Choices, 3, modified: true) == HotkeyAction.Pass && r.Digits == "1", "Ctrl+digit leaked");
         r.Route(D1, Choices, 4, pressed: false);
         r.Route(Ctrl, Reading, 5);
-        Check(r.Route(Privacy, Reading, 200) == HotkeyAction.Privacy && !r.IsAccelerating(500), "privacy left acceleration armed");
+        Check(r.Route(Privacy, Reading, 200, modified: true) == HotkeyAction.Privacy &&
+            !r.IsAccelerating(500), "Ctrl+privacy did not interrupt acceleration");
+        r.Route(Privacy, Reading, 501, pressed: false);
+        Check(r.Route(Privacy, Curtain, 502, modified: true) == HotkeyAction.Consume, "modified restore");
+        r.Route(Privacy, Curtain, 503, pressed: false);
     }
 
     private static void FocusAndGestures()

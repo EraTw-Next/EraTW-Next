@@ -61,7 +61,26 @@ public partial class NextWorkbench
             while (!Accelerating && clock.Elapsed.TotalSeconds < .6) await WaitForLayout(1);
             AssertNative(Accelerating, $"No hold at {i}, mode={_surfaceMode} focus={GetViewport().GuiGetFocusOwner()?.Name}");
             await WaitForLayout();
-            if (i % 2 == 0) SendShortcut(Key.Ctrl, false);
+            if (i % 2 == 0)
+            {
+                var saved = _preferences.Current;
+                foreach (Key code in new[] { Key.F10, Key.F8 })
+                {
+                    if (code == Key.F8)
+                    {
+                        _preferences.Update(saved with { PrivacyKey = 8 }, persist: false);
+                        SendShortcut(Key.Ctrl, true, true);
+                        clock.Restart();
+                        while (!Accelerating && clock.Elapsed.TotalSeconds < .6) await WaitForLayout(1);
+                        AssertNative(Accelerating, "No hold for remapped shortcut");
+                    }
+                    TapShortcut(code, ctrl: true);
+                    AssertNative(_privacy && !Accelerating && AudioServer.IsBusMute(0), "Ctrl acceleration suppressed privacy");
+                    SendShortcut(Key.Ctrl, false);
+                    TapShortcut(code);
+                }
+                _preferences.Update(saved, persist: false);
+            }
             else Right(false);
             await WaitForLayout();
             AssertNative(!Accelerating && NextBridge.Latest is { } end && end.SameInput(start) &&
@@ -83,6 +102,7 @@ public partial class NextWorkbench
         AssertNative(!NativeSurfaceActive && dense.Choices.Length == 30 && _choiceScroll.IsVisibleInTree(),
             $"Missing choices: {dense.Choices.Length} mode={_surfaceMode} requires={dense.RequiresLegacy} " +
             $"type={dense.InputType} keys={dense.SceneMediaKeys?.Length}");
+        await TestLayoutDialogAsync(dense);
         await TestFloatingAsync(dense);
         _actionHeading.GrabFocus();
         var before = NextBridge.Latest!;

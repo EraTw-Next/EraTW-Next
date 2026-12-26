@@ -8,6 +8,7 @@ public partial class NextWorkbench
     private readonly WindowScaling _scaling = new();
     private Button _openSettings = null!;
     private bool DrawerOpen => _drawer.Visible;
+    private bool PresentationOwnsInput => BootOwnsInput || DrawerOpen || _shortcuts.Covered;
 
     private void InstallDisplayControls()
     {
@@ -26,6 +27,7 @@ public partial class NextWorkbench
 
     private void OnDrawerChanged(bool open)
     {
+        _boot.SetDrawerOpen(open);
         CancelShortcut();
         if (open) _scroll?.PauseForGesture();
         else _scroll?.RefreshVolumeLabel();

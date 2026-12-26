@@ -559,7 +559,7 @@ public partial class NextWorkbench
         !NeedsNativePresentation(f) && !MustKeepNativeVisible() &&
         _submittedRevision != f.Revision && NextBridge.Matches(f.SessionId, f.RequestId, f.Revision);
 
-    private bool ScrollReady() => _scroll is { Visible: true } && _shown is { } f &&
+    private bool ScrollReady() => !PresentationOwnsInput && _scroll is { Visible: true } && _shown is { } f &&
         ReferenceEquals(_boundScroll, f) && ScrollSafe(f) && f.InputType != "Void" &&
         NextBridge.RemainingMs(f) != 0 && _playerCanSubmit && NextBridge.CanSubmitPlayer(f);
 
