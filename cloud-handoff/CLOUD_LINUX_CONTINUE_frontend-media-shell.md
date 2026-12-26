@@ -13,6 +13,13 @@
 - 此前底座 29 组通过。GPU 已跑标题、设置 5 页 × 5 尺寸、作者、原始 GIF 与图集。整套游玩回归尚未通过。
 - 未合入的隔离试验与截图不随 Git 迁移。不要把旧版截图、单项通过或演示程序当作整机验收。
 
+## 关机前增量
+- `452cf8a` 与 `800f378` 完成绘卷主题直选。标题和游戏共用五套主题，纸色独立，分组、滑块和确认框已联动。
+- Windows AMD 真机设置专项通过 5 种窗口 × 5 页，62 张实图，7489 个矩形、162551 对检查，重叠与裁切均为 0。
+- `33fe397` 修正按下后右击、缩放、拖出再返回误提交，刷新抢焦及重绑后的 F10 编辑器失焦。查找仅取可见正文最近 200 行。
+- 这批工作实际在 Windows 完成。组件构建 0 错误，前端 29 组、Python 40 项与 47 个子测试通过。尚待 Linux 复验。
+- 真机只跑设置可用 `ERATW_UI_SCOPE=settings python3 tests/frontend/ui_probe.py .local/host .local/evidence/settings`，需 GODOT_BIN 和只读资源。
+
 ## Linux 先跑
 从仓库根目录执行。需 Python 3.11+、pytest、符合 `global.json` 的 .NET 10 SDK、net8.0 运行时及目标包。
 ```bash
@@ -26,10 +33,8 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 上述只覆盖纯逻辑及组件。完整宿主需另备锁定上游、Godot 4.7 .NET 和 .NET 9，参见 `tools/offline_build.py`。
 
 ## 云端编码顺序
-1. 最新优先项为撤掉设置页固定青灰样式。复用 `integrations/gemuera/NextWorkbench.BetaTables.cs` 的五套 BetaThemes。
-   在 `ModernUI/Components/Shell/PresentationDrawer*.cs`、`CommandSheet.cs` 统一面板、焦点、滑块、目录与确认框。
-   在 `NextWorkbench.BackendMedia.cs` 解开标题页主题只读限制，同步绘卷主题与预览，保留独立纸色设置。换肤尚未实现。
-2. `ModernUI/Scroll/NextWorkbench.ScrollReading.cs` 复测左键按下后右键、拖出再返回或缩放误提交，取消过期手势。
+1. 继续核对在游戏内快速换肤、标题重入、最大字号、小窗与目录弹窗。主题取自 `NextWorkbench.BetaTables.cs` 的 BetaThemes。
+2. 继续查找与手势对抗，特别是答案按钮按下后拖出再移回和 80ms 重绘。保留真实 WaitKey 与不提交断言。
 3. 将 `NextWorkbench.UiTests.cs`、`NextWorkbench.MapNavigationTests.cs`、`tests/frontend/host_probe.py` 的旧控件断言迁移到真实卷轴。
    继续验证键盘、Esc、编辑态、隐私键、当前页查找、翻页、限时输入和原值回执。禁止启动旧界面做测试。
 4. W1 检查 `NextWorkbench.Movement.cs` 的 COM400 重绘退出地图、SKIP_MOVE、人物与场景提示、原生商店正文和冷恢复。
