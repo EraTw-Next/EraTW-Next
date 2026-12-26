@@ -24,10 +24,13 @@ public partial class NextWorkbench
     {
         if (CurrentCommandWait() is not { } wait) return null;
         var original = KeyOf(intent.Frame);
-        if (wait == original) return intent.Frame;
-        if (!original.SameDecision(wait) || NextBridge.Latest is not { } live || KeyOf(live) != wait ||
-            !NativeDecision.Allows(live, original.Decision!, intent.Value)) return null;
-        return live;
+        if (NextBridge.Latest is not { } live || KeyOf(live) != wait) return null;
+        if (wait != original && (!original.SameDecision(wait) ||
+            !NativeDecision.Allows(live, original.Decision!, intent.Value))) return null;
+        if (intent.SearchIndex is int index && ((uint)index >= (uint)live.Choices.Length ||
+            live.Choices[index] != intent.Frame.Choices[index] || !TextChoiceAllowed(live, live.Choices[index])))
+            return null;
+        return wait == original ? intent.Frame : live;
     }
 
     private bool DispatchPresented(NativeFrame frame, string value, Func<string, bool> submit) =>

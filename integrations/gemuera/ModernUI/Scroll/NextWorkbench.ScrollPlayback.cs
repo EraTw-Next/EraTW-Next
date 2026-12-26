@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 using System;
 using System.Linq;
 using EraTW.Next.GEmuera;
@@ -88,6 +89,13 @@ public partial class NextWorkbench
                 DialogueInput.GrabFocus();
             }
             else if (IsVisibleInTree()) GrabFocus();
+        }
+
+        private IEnumerable<Button> QuestionNavigation()
+        {
+            if (_question is not { TimeoutMs: <= 0 }) yield break;
+            foreach (var key in new[] { _hudSettings, _hudAuthor, _hudSystem, _hudPrivacy })
+                if (!key.Disabled && key.IsVisibleInTree() && key.FocusMode == FocusModeEnum.All) yield return key;
         }
 
         private bool RevealPassage()
@@ -351,7 +359,7 @@ public partial class NextWorkbench
                     int count = _question.Choices.Length;
                     Control[] order = [_confirmTitle, .. _confirmButtons.Take(count).Where(b => !b.Disabled),
                         .. editor, _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible),
-                        .. _confirmButtons.Skip(count).Where(b => b != _sendAnswer && !b.Disabled)];
+                        .. _confirmButtons.Skip(count).Where(b => b != _sendAnswer && !b.Disabled), .. QuestionNavigation()];
                     int at = System.Array.IndexOf(order, focus);
                     order[(Math.Max(0, at) + (key.ShiftPressed ? order.Length - 1 : 1)) % order.Length].GrabFocus();
                 }
@@ -385,7 +393,7 @@ public partial class NextWorkbench
             }
             if (_question is not null && !_veil.Visible)
                 return focus is not Button { Disabled: false } answer ||
-                    answer != _latestNotice && !_confirmButtons.Contains(answer) &&
+                    answer != _latestNotice && !_confirmButtons.Contains(answer) && !QuestionNavigation().Contains(answer) &&
                     !(answer == _sendAnswer && _answerRow.IsVisibleInTree() && FreeAnswer(_question));
             if (_veil.Visible || !_reading.Visible)
             {

@@ -214,6 +214,7 @@ public partial class NextWorkbench
             bool repeatPrompt = sameWait && _question is { TimeoutMs: > 0, ButtonSurface: null } previous &&
                 frame is { TimeoutMs: > 0, ButtonSurface: null } && KeyOf(previous).SameDecision(KeyOf(frame)) &&
                 IsNativeConfirmation(frame) && !AtlasMenu(frame) && !HomeMenu(frame);
+            int previousStart = _answerStart;
             int focusedAnswer = repeatPrompt ? _confirmButtons.FindIndex(b => b.HasFocus()) : -1;
             if (HomeMenu(frame)) PrepareHomeStep(frame);
             ObserveChoice(frame);
@@ -243,7 +244,11 @@ public partial class NextWorkbench
                 return;
             }
             if (repeatPrompt && ReferenceEquals(_question, frame))
+            {
+                if (previousStart > 0 && previousStart < frame.Choices.Length)
+                    LayoutAnswers(previousStart / _answerCapacity * _answerCapacity);
                 StyleActionButtons(_rows.Concat(_confirmButtons));
+            }
             else if (!sameWait || !RefreshTimedWorldRows()) Refresh();
             if (!_owner.PresentationOwnsInput && IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {

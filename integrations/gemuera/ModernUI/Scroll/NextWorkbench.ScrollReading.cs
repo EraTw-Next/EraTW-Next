@@ -372,7 +372,7 @@ public partial class NextWorkbench
             foreach (var key in _mapKeys) key.Disabled = true;
             _sendAnswer.Disabled = true;
             _mode.Text = "等待处理…";
-            if (ReferenceEquals(_question, frame))
+            if (_question is { } prompt && (ReferenceEquals(prompt, frame) || KeyOf(prompt).SameDecision(KeyOf(frame))))
             {
                 _answer.Editable = false;
                 foreach (var answer in _confirmButtons) answer.Disabled = true;

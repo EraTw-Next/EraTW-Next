@@ -889,6 +889,10 @@ public partial class NextWorkbench
             // The persistent editor owns its submit button across redraws.
             // Only generated choices and page controls are disposable.
             if (_confirmButtons.Remove(_sendAnswer)) _buttons.Add(_sendAnswer);
+            // QueueFree defers removal. Release the stable lookup name before
+            // a theme or size change builds a replacement in the same frame.
+            foreach (var button in _confirmButtons)
+                if (button.Name == "ScrollFindAction") button.Name = $"RetiredFind{button.GetInstanceId()}";
             ClearButtons(_confirmButtons);
             _question = IsNativeConfirmation(frame) ? frame : null;
             bool interaction = _question is not null && ReferenceEquals(frame, _owner._characterPrompt);
@@ -992,8 +996,8 @@ public partial class NextWorkbench
                     else DispatchCardTarget(frame, index, held, vk);
                     if (_submittedChoice is { } sent && ReferenceEquals(sent.Frame, frame)) key.Text = "等待回应…";
                 }, font + 2, _confirmButtons);
-                key.Disabled = unlabeled || frame.Choices.Count(c => c.Value == choice.Value) != 1 ||
-                    !CardTargetAllowed(frame, index);
+                key.Disabled = unlabeled || (surface is null ? !TextChoiceAllowed(frame, choice) :
+                    frame.Choices.Count(c => c.Value == choice.Value) != 1 || !CardTargetAllowed(frame, index));
                 if (surface is not null)
                 {
                     key.ButtonMask = MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle;

@@ -45,7 +45,7 @@ public partial class NextWorkbench
         ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _hostArea.Size.Y), 0, WideReadingMaxTrim) : 0;
     private static int WideRailInsetTrim(int totalTrim) => totalTrim / 4;
 
-    private sealed record ChoiceIntent(NativeFrame Frame, string Value, PresentedCommand Command);
+    private sealed record ChoiceIntent(NativeFrame Frame, string Value, PresentedCommand Command, int? SearchIndex = null);
 
     private static bool SameVisibleDecision(NativeFrame? old, NativeFrame next) =>
         old is not null && old.SessionId == next.SessionId &&
@@ -686,7 +686,17 @@ public partial class NextWorkbench
 
     private void SubmitIntent(ChoiceIntent intent)
     {
-        if (PresentationOwnsInput || ResolveChoice(intent) is not { } frame) return;
+        if (PresentationOwnsInput) return;
+        if (ResolveChoice(intent) is not { } frame)
+        {
+            if (intent.SearchIndex.HasValue) _scroll?.ShowBetaMessage("行动已变化，请重新选择。");
+            return;
+        }
+        if (intent.SearchIndex is int index)
+        {
+            _scroll?.SubmitChoice(frame, intent.Value, command: frame.Choices[index]);
+            return;
+        }
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {
             var active = _shown;

@@ -86,9 +86,9 @@ internal sealed partial class CommandSheet : CanvasLayer
             if (old != _back) { old.GetParent().RemoveChild(old); old.QueueFree(); }
         _keys.Clear();
         _confirmed = confirm;
-        _empty.Hide();
         _search.Hide();
         _search.Text = "";
+        _empty.Hide();
         _port.Visible = !confirm;
         _name.Text = title;
         _detail.Text = hint;
@@ -105,7 +105,28 @@ internal sealed partial class CommandSheet : CanvasLayer
             b.SizeFlagsHorizontal = confirm ? Control.SizeFlags.ShrinkEnd : Control.SizeFlags.ExpandFill;
             b.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             UiButtons.Availability(b, item.Disabled == null, item.Hint, item.Disabled ?? "");
-            b.ButtonDown += () => _action = confirm || ChoiceVisibility.EnsureReadable(_port, b) ? b : null;
+            Vector2? origin = null;
+            bool cancelled = false;
+            b.GuiInput += input =>
+            {
+                if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } down)
+                {
+                    origin = down.Position;
+                    cancelled = down.Canceled || down.DoubleClick;
+                }
+                else if (input is InputEventKey { Pressed: true, Echo: false } or InputEventJoypadButton { Pressed: true })
+                {
+                    origin = null;
+                    cancelled = false;
+                }
+                if (origin is { } start && input is InputEventMouse mouse &&
+                    (mouse.Position.DistanceTo(start) > 8 || !new Rect2(Vector2.Zero, b.Size).HasPoint(mouse.Position) ||
+                     mouse is InputEventMouseButton { Canceled: true } or InputEventMouseButton { ButtonIndex: not MouseButton.Left }))
+                    cancelled = true;
+                if (cancelled && _action == b) _action = null;
+            };
+            b.MouseExited += () => { if (origin.HasValue && _action == b) _action = null; };
+            b.ButtonDown += () => _action = !cancelled && (confirm || ChoiceVisibility.EnsureReadable(_port, b)) ? b : null;
             b.Pressed += () =>
             {
                 if (!Visible || b.Disabled || _action != b || !b.IsVisibleInTree()) return;
@@ -162,12 +183,13 @@ internal sealed partial class CommandSheet : CanvasLayer
     {
         if (!Visible || !_veil.Visible || input is not InputEventKey key) return;
         var view = GetViewport();
+        if (_search.HasFocus() && _search.HasImeText()) return;
         if (_search.HasFocus() && key.Keycode is not (Key.Tab or Key.Down or Key.Up or Key.Enter or Key.KpEnter)) return;
         if (_search.HasFocus() && key.Keycode is Key.Enter or Key.KpEnter)
         {
             view.SetInputAsHandled();
             if (key.Pressed && !key.Echo)
-                _keys.First(k => k.Visible && !k.Disabled).GrabFocus();
+                _keys.FirstOrDefault(k => k != _back && k.Visible && !k.Disabled)?.GrabFocus();
             return;
         }
         if (key.Keycode is Key.Enter or Key.KpEnter or Key.Space && !key.Echo &&

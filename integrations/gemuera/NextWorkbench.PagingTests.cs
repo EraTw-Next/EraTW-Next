@@ -21,6 +21,9 @@ public partial class NextWorkbench
         AssertNative(menu.Lines.Count(line => line.Length > 0 && fullLabel.Contains(line, StringComparison.Ordinal)) > 1,
             "Fixture did not exercise a real native line split.");
         var view = _scroll!;
+        AssertNative(TextChoiceAllowed(menu, menu.Choices[0]) &&
+            !TextChoiceAllowed(menu, menu.Choices[1]) && !TextChoiceAllowed(menu, menu.Choices[2]),
+            "Search exposed an ambiguous action.");
         int original = view.DrawerSize;
         foreach (int type in new[] { 23, 36 })
         {
@@ -130,6 +133,41 @@ public partial class NextWorkbench
             AssertPendingScroll(menu);
         }
         Verify(0);
+        var find = items.Single(b => b.Name == "ScrollFindAction");
+        OnScreen(heading, find, previous, next);
+        find.GrabFocus();
+        PushEnter();
+        await WaitForLayout();
+        var search = UiControl<LineEdit>(_tools, "CommandSearch");
+        AssertNative(_overlays.Top == UiLayer.Search && search.HasFocus(), "Search did not acquire focus.");
+        void Filter(string term)
+        {
+            search.Text = term;
+            search.EmitSignal(LineEdit.SignalName.TextChanged, term);
+        }
+        Filter("no-match-000");
+        PushEnter();
+        AssertNative(search.HasFocus(), "No-result Enter moved focus to an unrelated command.");
+        Filter("117");
+        await WaitForLayout();
+        TapShortcut(Key.Down);
+        AssertNative(UiControl<Button>(_tools, "FindAction16").HasFocus(), "Search lost the source index.");
+        var hit = UiControl<Button>(_tools, "FindAction16").GetGlobalRect().GetCenter();
+        ReadingPointer(hit, true);
+        foreach (var point in new[] { Vector2.Zero, hit })
+        {
+            using var motion = new InputEventMouseMotion {
+                Position = point, GlobalPosition = point, ButtonMask = MouseButtonMask.Left };
+            GetViewport().PushInput(motion, true);
+        }
+        ReadingPointer(hit, false);
+        AssertNative(_overlays.Top == UiLayer.Search, "Returning drag submitted a search result.");
+        AssertPendingScroll(menu);
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(find.HasFocus() && !_tools.Visible, "Search lost the page control on return.");
+        Verify(0);
+        GD.Print("ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true");
         keys[0].GrabFocus();
         keys[0].EmitSignal(BaseButton.SignalName.ButtonDown);
         TapShortcut(Key.Pagedown);
