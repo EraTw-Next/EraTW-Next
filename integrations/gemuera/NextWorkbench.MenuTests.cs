@@ -78,12 +78,39 @@ public partial class NextWorkbench
             editor.Text == document && !panel.HasDraft, "Lost project focus or changed document.");
         TapShortcut(Key.Tab);
         AssertNative(UiControl<Button>(panel, "AuthorBrowse").HasFocus(), "Path Tab skipped browse.");
-        UiControl<Button>(panel, "AuthorDisconnect").EmitSignal(BaseButton.SignalName.Pressed);
+        var disconnect = UiControl<Button>(panel, "AuthorDisconnect");
+        var approve = UiControl<Button>(panel, "AuthorConfirm");
+        editor.Text = "\n" + document;
+        editor.EmitSignal(TextEdit.SignalName.TextChanged);
+        editor.SetCaretLine(1);
+        editor.SetCaretColumn(2);
+        disconnect.EmitSignal(BaseButton.SignalName.Pressed);
+        await WaitForLayout();
+        AssertNative(approve.IsVisibleInTree() && UiControl<Button>(panel, "AuthorCancel").HasFocus(),
+            "Discarding a draft did not start on Cancel.");
+        var hit = approve.GetGlobalRect().GetCenter();
+        ReadingPointer(hit, true);
+        foreach (var point in new[] { Vector2.Zero, hit })
+        {
+            using var move = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                ButtonMask = MouseButtonMask.Left, Relative = point - hit };
+            GetViewport().PushInput(move, true);
+        }
+        ReadingPointer(hit, false);
+        await WaitForLayout();
+        AssertNative(approve.HasFocus() && approve.IsVisibleInTree() && panel.HasDraft &&
+            editor.Text == "\n" + document && editor.GetCaretLine() == 1 && editor.GetCaretColumn() == 2,
+            "A returning drag discarded an author draft or lost its caret.");
+        AssertPendingScroll(waiting);
+        PhysicalClick(approve);
+        await WaitForLayout();
+        AssertNative(!approve.IsVisibleInTree() && !panel.HasDraft && path.Editable && !editor.Editable,
+            "A fresh approval did not disconnect the temporary project.");
         TapShortcut(Key.Escape);
         await WaitForLayout();
         AssertNative(!AuthorOpen && origin.HasFocus() && NextBridge.Latest?.SameInput(waiting) == true,
             "Closing the author tab lost the original wait or focus.");
-        GD.Print("ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true");
+        GD.Print("ERATW_AUTHOR_FOCUS:PASS readOnly=true privacy=true tab=true sameWait=true draftGuard=true");
     }
 
     private async Task TestAuthorUiAsync(Button key, NativeFrame waiting, bool connect)

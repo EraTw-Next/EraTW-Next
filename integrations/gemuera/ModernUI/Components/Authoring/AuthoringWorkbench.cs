@@ -16,7 +16,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     private AuthorAnalysis? _analysis;
     private readonly Dictionary<string, TreeItem> _leaves = new(StringComparer.Ordinal);
     private readonly HashSet<int> _marked = [];
-    private Action? _confirmed;
+    private Action? _confirmed, _approvalPress;
     private FileDialog? _picker;
     private bool _dirty, _busy, _checking, _filling, _saveWanted;
     private bool _saving;
@@ -47,7 +47,13 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _close.Pressed += RequestClose;
         _disconnect.Pressed += DisconnectProject;
         _cancel.Pressed += () => FinishQuestion(false);
-        _confirm.Pressed += () => FinishQuestion(true);
+        UiButtons.GuardPress(_confirm, () => _approvalPress = _confirmed, () => _approvalPress = null);
+        _confirm.VisibilityChanged += () => _approvalPress = null;
+        _confirm.Pressed += () =>
+        {
+            if (_approvalPress != null && ReferenceEquals(_approvalPress, _confirmed) &&
+                _confirm.IsVisibleInTree() && !_confirm.Disabled) FinishQuestion(true);
+        };
         _issues.ItemClicked += (i, _, button) => { if (button == (int)MouseButton.Left) GoToIssue(i); };
         _issues.ItemActivated += GoToIssue;
         _outline.ItemClicked += (i, _, button) => { if (button == (int)MouseButton.Left) GoToScene(i); };
@@ -130,7 +136,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         Hide();
         _picker?.Hide();
         _host?.Disconnect();
-        _confirmed = null;
+        _confirmed = _approvalPress = null;
         _question.Hide();
         _body.Show();
         ResetWorkspace();
@@ -598,7 +604,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     private void FinishQuestion(bool approve)
     {
         var action = _confirmed;
-        _confirmed = null;
+        _confirmed = _approvalPress = null;
         _question.Hide();
         _body.Show();
         if (approve) action?.Invoke();
