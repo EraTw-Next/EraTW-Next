@@ -83,10 +83,20 @@ internal static class DecoderProcessChecks
             case "sleep":
                 Thread.Sleep(30000);
                 break;
+            case "abandon":
+                using (var tree = DecoderProcess.Start(Executable, Arguments("tree")))
+                using (var reader = new StreamReader(tree.Output))
+                {
+                    Console.WriteLine($"{tree.SupervisorId} {tree.Id} {ReadLine(reader)}");
+                    Thread.Sleep(30000);
+                }
+                break;
+            case "leave":
             case "tree":
                 using (var leaf = Spawn("sleep"))
                 {
                     Console.WriteLine(leaf.Id);
+                    if (args[1] == "leave") Environment.Exit(17);
                     Thread.Sleep(30000);
                 }
                 break;
@@ -94,7 +104,7 @@ internal static class DecoderProcessChecks
                 CheckMissing();
                 CheckPipes();
                 CheckDispose();
-                if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid")) CheckLinuxGroup();
+                if (OperatingSystem.IsLinux() && (File.Exists("/usr/bin/setsid") || LinuxDecoderSupervisor.Supported)) CheckLinuxGroup();
                 if (!OperatingSystem.IsWindows()) { Console.WriteLine("ok"); return; }
                 using (var tree = DecoderProcess.Start(Executable, Arguments("tree")))
                 using (var reader = new StreamReader(tree.Output))
@@ -126,6 +136,29 @@ internal static class DecoderProcessChecks
         Check(tree.Id != GetProcessGroup(Environment.ProcessId) && GetProcessGroup(tree.Id) == tree.Id &&
             GetProcessGroup(leaf) == tree.Id, "Decoder tree inherited the Linux host group.");
         tree.Dispose();
+        if (LinuxDecoderSupervisor.Supported)
+        {
+            Check(SpinWait.SpinUntil(() => !Directory.Exists($"/proc/{leaf}"), 3000),
+                "Supervisor failed to reap the leaf on dispose.");
+            using var early = DecoderProcess.Start(Executable, Arguments("leave"));
+            using var pipe = new StreamReader(early.Output);
+            int abandoned = int.Parse(ReadLine(pipe)!);
+            Check(early.WaitForExit(3000) && early.ExitCode == 17 && !Directory.Exists($"/proc/{abandoned}"),
+                "Leader exit lost status or left an orphan.");
+            using var host = Spawn("abandon");
+            try
+            {
+                var ids = Array.ConvertAll(ReadLine(host.StandardOutput)!.Split(' '), int.Parse);
+                Check(ids.Length == 3 && GetProcessGroup(ids[2]) == ids[1], "Invalid supervised group.");
+                host.Kill();
+                Check(host.WaitForExit(3000) &&
+                    SpinWait.SpinUntil(() => WaitChild(ids[0], out _, NoHang) == ids[0], 3000) &&
+                    !Directory.Exists($"/proc/{ids[1]}") && !Directory.Exists($"/proc/{ids[2]}"),
+                    "Decoder tree survived abrupt Linux host termination.");
+            }
+            finally { StopTestProcess(host); }
+            return;
+        }
         int status = 0;
         Check(SpinWait.SpinUntil(() => WaitChild(leaf, out status, NoHang) == leaf, 3000) &&
             (status & 127) == 9, "Linux decoder descendant survived disposal.");

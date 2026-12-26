@@ -81,11 +81,16 @@ internal sealed class DecoderRun : IDisposable
 
     private DecoderProcess? Start(string executable, string[] arguments)
     {
+        // Startup includes a Linux identity handshake. Never hold the UI's
+        // cancellation gate while waiting for a newly scheduled process.
+        if (_closed) return null;
+        var child = DecoderProcess.Start(executable, arguments);
         lock (_gate)
         {
-            if (_closed) return null;
-            return _child = DecoderProcess.Start(executable, arguments);
+            if (!_closed) return _child = child;
         }
+        child.Dispose();
+        return null;
     }
 
     private void Open()

@@ -17,15 +17,17 @@ internal sealed class DecoderProcess : IDisposable
     private readonly SafeFileHandle? _job;
     private readonly SafeProcessHandle? _handle;
     private int _disposed;
+    internal int? SupervisorId { get; }
 
     public int Id { get; }
     public Stream Output { get; }
     public Stream Error { get; }
 
-    private DecoderProcess(Process child)
+    private DecoderProcess(Process child, int? decoderId = null)
     {
         _child = child;
-        Id = child.Id;
+        Id = decoderId ?? child.Id;
+        SupervisorId = decoderId.HasValue ? child.Id : null;
         Output = child.StandardOutput.BaseStream;
         Error = child.StandardError.BaseStream;
     }
@@ -44,16 +46,15 @@ internal sealed class DecoderProcess : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         if (OperatingSystem.IsWindows()) return StartWindows(executable, arguments);
 
-        // setsid execs the decoder in place. Until it has created its own
-        // group, cancellation must never signal the inherited host group.
+        bool local = Path.IsPathFullyQualified(executable) && File.Exists(executable);
+        bool supervise = local && LinuxDecoderSupervisor.Supported;
         const string setsid = "/usr/bin/setsid";
-        bool isolate = OperatingSystem.IsLinux() && File.Exists(setsid) &&
-            Path.IsPathFullyQualified(executable) && File.Exists(executable);
-        var request = new ProcessStartInfo(isolate ? setsid : executable)
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
+        bool isolate = !supervise && local && OperatingSystem.IsLinux() && File.Exists(setsid);
+        var request = supervise ? LinuxDecoderSupervisor.Request(executable) :
+            new ProcessStartInfo(isolate ? setsid : executable);
+        request.UseShellExecute = false;
+        request.CreateNoWindow = true;
+        request.RedirectStandardInput = request.RedirectStandardOutput = request.RedirectStandardError = true;
         if (isolate)
         {
             request.ArgumentList.Add("--");
@@ -63,12 +64,14 @@ internal sealed class DecoderProcess : IDisposable
         var child = Process.Start(request)!;
         try
         {
+            if (supervise)
+                return new DecoderProcess(child, LinuxDecoderSupervisor.ReadIdentity(child.StandardOutput.BaseStream));
             child.StandardInput.Close();
             return new DecoderProcess(child);
         }
         catch
         {
-            Stop(child);
+            Stop(child, supervise);
             throw;
         }
     }
@@ -110,7 +113,7 @@ internal sealed class DecoderProcess : IDisposable
                 WaitForSingleObject(_handle, 50);
                 _handle.Dispose();
             }
-            if (_child != null) Stop(_child);
+            if (_child != null) Stop(_child, SupervisorId.HasValue);
         }
         finally
         {
@@ -119,10 +122,16 @@ internal sealed class DecoderProcess : IDisposable
         }
     }
 
-    private static void Stop(Process child)
+    private static void Stop(Process child, bool supervised)
     {
         try
         {
+            if (supervised)
+            {
+                child.StandardInput.Close();
+                child.WaitForExit(50);
+                return;
+            }
             if (child.HasExited) return;
             // Avoid a /proc traversal race with a helper fork. Fall back for
             // early cancellation, hosts without setsid, and other Unix systems.

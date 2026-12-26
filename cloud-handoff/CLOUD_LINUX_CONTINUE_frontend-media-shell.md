@@ -26,7 +26,7 @@
 - 最后一次 Windows 宿主增量构建 0 错误，1 条既有 W3GfxExpr.cs 的 CS9107 警告。未修改冻结文件。
 - 远端分支 `feat/frontend-media-shell`，Draft PR #266 指向 `dev`。只在该功能分支续作，不启动或依赖原本机进程。
 
-## Linux 先跑
+## Linux 基线命令
 从仓库根目录执行。需 Python 3.11+、pytest、符合 `global.json` 的 .NET 10 SDK、net8.0 运行时及目标包。
 ```bash
 export PYTHONPATH=".:tests"
@@ -40,9 +40,9 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 
 ## 云端继续顺序
 1. 先核对 `git status -sb` 和 `git log -1 --oneline`，运行以上命令。所有路径相对仓库根目录，宿主路径按实际准备位置替换。
-2. 复测 `tests/frontend/host_probe.py` 最后新增的编辑器、主题和 640×360 密集选项页焦点断言。核查一次偏好写入拒绝访问。
-3. 将 `integrations/gemuera/NextWorkbench.UiTests.cs` 和 `NextWorkbench.MapNavigationTests.cs` 后半段改为真实卷轴控件。
-   当前设置专项可独立通过。完整实图脚本仍有隐藏的 _send、_choiceButtons、_travel 等旧引用，需替换后跑全程。
+2. 持续复测 `tests/frontend/host_probe.py` 的编辑器、主题和 640×360 密集选项页焦点断言，保留偏好拒写用例。
+3. 真实卷轴探针已改用可见控件。复查 `NextWorkbench.UiTests.cs` 和 `NextWorkbench.MapNavigationTests.cs`。
+   已移除两处脚本中的 _send、_choiceButtons、_travel 隐藏控件引用，完整实图仍须回程验收。
 4. 检查快速换肤、标题重入、最大字号与确认框，保留独立纸色和键盘焦点。清理探索路径的隐藏工具栏依赖。
 5. 用真实等待复测 COM400、SKIP_MOVE、角色和商店提示。保留原值回执、过期拒绝与只读断言。作者校验仍走 Python。
 6. 完整已导入宿主可运行 `python3 -B tools/ci/native.py .local/host --prepared-host` 以及 `python3 -B tools/ci/world_movement.py .local/host`。
@@ -73,3 +73,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 浮窗首帧失败已定位为组件探针未提供安全区。补测获准前已解码仍不可见且静音，获准后可见并恢复音量。窗口 10 次切换、字符画滚动缩放、老板键 10 轮均过，未放宽生产路径。
 - 现代标题的跳过只终止影片并保留原等待，修正过期的淡出断言。两次跳过只发一次事件，不自动提交，点选仍为 revision 9、值 710。无窗口完整组件 ERATW_FRONTEND:PASS，另跑过慢启动缺片、坏片、正常片三组。
 - 第四轮红队修复设备拒切。切换和回滚期间独立保护静音，回滚失败保留静音，确认实际设备后才解除。假驱动测拒切和拔出，Godot Dummy 真实混音切换保护 -200 dB，手动、失焦和老板键静音仍有效。锁定宿主构建通过，物理缓冲尾音待验。
+- Linux 有 /usr/bin/python3 时使用隔离监护进程，以宿主管道 EOF 和进程退出触发组清理，保留实际解码 PID 和退出码。无此路径时使用 setsid 或进程树主动清理，不保证异常断电式退出。自有进程骤停、组长先退、管道与参数专项连过 8 轮，前端 30 组全过。Win32 仍走 JobObject，待实机验收。
