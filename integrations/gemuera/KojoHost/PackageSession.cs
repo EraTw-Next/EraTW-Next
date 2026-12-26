@@ -60,7 +60,7 @@ internal readonly record struct SenderSite(uint Line, string Path, uint Header)
     }
 }
 
-internal readonly record struct SenderRoot(PackageKey Key, NodeRef Entry, SenderSite Site,
+internal readonly record struct SenderRoot(PackageKey Key, NodeRef Entry, NodeRef Child, SenderSite Site,
     ulong Start, ulong Stop, RootInputs Inputs);
 public readonly record struct LegacySite(LegacyRoute Route, uint Binding, int Index, int Count,
     string Path, string Digest, uint Line, ulong Start, ulong Stop);
@@ -726,7 +726,7 @@ public sealed partial class PackageSession : IDisposable
                   tail.Value is Local result && result.Slot == call.Destination), "PACK_CAPABILITY");
         for (int i = 0; i < types.Length; i++)
             Check(call.Args[i] is Local local && local.Slot == i + 1, "PACK_CAPABILITY");
-        return new(key, root, site, source.Start, source.Stop, new(root, types));
+        return new(key, root, call.Target, site, source.Start, source.Stop, new(root, types));
     }
 
     // Resolve only a cursor already returned by the live verified title graph.

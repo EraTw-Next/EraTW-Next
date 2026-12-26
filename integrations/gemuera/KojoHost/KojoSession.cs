@@ -491,6 +491,30 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
     }
     internal ulong Epoch { get { lock (gate) return epoch; } }
 
+    // Only for a selected call arriving from the host. Calls in this VM
+    // already carry their operands and continue on the same execution stack.
+    internal W4Sender? SelectSender(in KojoRoute route, NodeRef child,
+        (string Path, string Digest, uint First, uint Last, uint Occurrence, ulong Start, ulong Stop) source,
+        Func<int, long> arg, Func<int, string> args)
+    {
+        lock (gate)
+        {
+            if (!IsOwner || running || atomicDepth != 0 || nativeParent != null || Depth != 0 ||
+                !routes.Prepare(route, out var call) || routes.Package?.SenderAt(call.Key) is not { } arm) return null;
+            return W4Sender.FromSender(this, epoch, call, child, arm, source, arg, args);
+        }
+    }
+
+    internal Step StartSender(W4Sender sender)
+    {
+        var call = sender.Route;
+        if (!IsOwner || !sender.Current(this, Epoch) || routes.Package is not { } package ||
+            call.IsService || package.SenderAt(call.Key) == null ||
+            !package.Index.Resolve(call.Key, out var root) || root != call.Entry)
+            return new(3, default, default, default, "CAPABILITY_DENIED");
+        return Run(root, null, true, call.Key, System.Diagnostics.Stopwatch.GetTimestamp(), sender);
+    }
+
     internal Step Start(in KojoRoute route) => Start(route, out _);
     internal Step Start(in KojoRoute route, out bool service)
     {
@@ -745,8 +769,11 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
     internal Step Resume(in Answer answer) => Waiting?.WaitId is RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait
         ? new(3, default, default, default, "INPUT_STALE") : Run(default, answer, false);
 
-    private Step Run(NodeRef cursor, Answer? input, bool start, PackageKey route = default, long started = 0)
+    private Step Run(NodeRef cursor, Answer? input, bool start, PackageKey route = default, long started = 0,
+        W4Sender? sender = null)
     {
+        Value[]? values = null;
+        RootInputs? inputs = null;
         lock (gate)
         {
             if (atomicDepth != 0 || running)
@@ -758,6 +785,23 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 (!start && parents > executionParents) ||
                 (input is { } answer && Waiting?.Key != answer.Key))
                 return new(3, cursor, default, default, "INPUT_STALE");
+            if (sender != null)
+            {
+                // The staged graph owns independent leases until all identity
+                // and argument checks finish. Rejection must preserve the live root.
+                if (!start || routes.Package is not { } mounted)
+                    return new(3, cursor, default, default, "CAPABILITY_DENIED");
+                using var staged = mounted.Stage();
+                var verified = staged.EnterResolved(route, cursor, started);
+                if (staged.ActiveSender is not { } root || sender.Take(this, epoch, root) is not { } copied)
+                    return new(3, cursor, default, default, "CAPABILITY_DENIED");
+                values = copied;
+                inputs = root.Inputs;
+                mounted.InstallGraph(staged);
+                program = verified;
+                activeRoute = route;
+                graphReady = true;
+            }
             if (start) { art?.Clear(); executionParents = parents; }
             running = true;
             violated = false;
@@ -765,7 +809,9 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
         }
         try
         {
-            if (start && routes.Package is { } package && (!graphReady || route != activeRoute))
+            if (inputs != null)
+                execution = new(program, this, this, epoch);
+            else if (start && routes.Package is { } package && (!graphReady || route != activeRoute))
             {
                 // Start requires zero core depth; foreign parents remain tracked for capture.
                 package.ReleaseGraph();
@@ -775,7 +821,8 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 activeRoute = route;
                 graphReady = true;
             }
-            var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
+            var step = inputs != null ? inputs.Start(execution, session, values) :
+                input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
             if (step.State == 1 && Waiting is { WaitId: >= RefusalSite.First and <= RefusalSite.Last })
             {
                 // No prompt, UI response, phase transfer or continuation. The

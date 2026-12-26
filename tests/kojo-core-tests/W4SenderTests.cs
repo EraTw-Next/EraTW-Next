@@ -9,13 +9,14 @@ internal static partial class Program
         using var reader = PackageReader.Import(path, abi);
         using var package = reader.OpenSession();
         using var live = reader.OpenSession();
+        var ports = new TestHost();
         var session = new KojoSession(12, live.Enter(live.Title, out _), new RouteDispatch(live),
-            new CompatDispatch([]), new TestHost(), [], () => 1);
-        ulong epoch = session.Epoch;
+            new CompatDispatch([]), ports, [], () => 1);
         int pairs = 0, mixed = 0, relocated = 0;
         package.Index.Walk((key, target) =>
         {
             if (key == package.Title) return;
+            ulong epoch = session.Epoch;
             var route = new KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
             Assert(session.Start(route).Code == "CAPABILITY_DENIED" && session.Epoch == epoch &&
                 session.Depth == 0 && live.ActiveSender == null, "frontend route mutated the live session");
@@ -42,6 +43,7 @@ internal static partial class Program
             var done = vm.Resume(new(step.Key, 0, default, 1));
             Assert(done.State == 2 && done.Result == values[^1] &&
                 host.Output.Select(v => v.Value).SequenceEqual(values), "wrong sender arguments");
+            ExerciseSelected(reader, route, session, ports, sender, values);
             package.ReleaseGraph();
             Assert(package.ActiveSender == null, "sender outlived graph");
         });
@@ -53,6 +55,63 @@ internal static partial class Program
             throw new InvalidOperationException("unverified sender accepted: " + Path.GetFileName(file));
         }
         Console.WriteLine($"W4: {pairs + mixed} typed sender routes, {bad.Length} malformed packages refused");
+    }
+
+    private static void ExerciseSelected(PackageReader reader, KojoRoute route, KojoSession session,
+        TestHost ports, SenderRoot sender, Value[] expected)
+    {
+        long a = -17, b = 219;
+        string text = "春雪";
+        var site = sender.Site;
+        long Arg(int i) => i == 3 ? a : i == 4 ? b : throw new Exception("unrelated ARG");
+        string Args(int i) => site.Line == 194 && i == 2 ? text : throw new Exception("unrelated ARGS");
+        W4Sender? Select(NodeRef? child = null, ulong? start = null, string sha = SenderSite.Digest,
+                         uint occurrence = 1, uint? line = null) => session.SelectSender(route, child ?? sender.Child,
+            (SenderSite.Sender, sha, line ?? site.Line, line ?? site.Line, occurrence, start ?? sender.Start, sender.Stop),
+            Arg, Args);
+        ports.Output.Clear();
+        ulong before = session.Epoch;
+        Assert(Select(sha: "bad") == null && Select(occurrence: 2) == null && Select(line: 498) == null,
+               "unverified sender source");
+        if (site.Line == 194)
+        {
+            text = "\ud800";
+            Assert(Select() == null, "invalid sender text");
+            text = "春雪";
+        }
+        Assert(session.StartSender(Select(sender.Entry)!).Code == "CAPABILITY_DENIED" &&
+               session.StartSender(Select(start: sender.Start + 1)!).Code == "CAPABILITY_DENIED" &&
+               session.Epoch == before && session.Depth == 0 && ports.Output.Count == 0,
+               "bad target or range changed session");
+        var stale = Select()!;
+        using (session.EnterCompat()) { }
+        Assert(session.StartSender(stale).Code == "CAPABILITY_DENIED", "stale sender accepted");
+        using var other = reader.OpenSession();
+        var restoredPorts = new TestHost();
+        var otherSession = new KojoSession(98, other.Enter(other.Title, out _), new RouteDispatch(other),
+            new CompatDispatch([]), restoredPorts, [], () => 1);
+        var ticket = Select()!;
+        Assert(otherSession.StartSender(ticket).Code == "CAPABILITY_DENIED", "foreign sender accepted");
+        a = b = 0;
+        text = "changed";
+        var wait = session.StartSender(ticket);
+        Assert(wait.State == 1 && session.Depth == 2 && Select() == null && ports.Output.Count == 0,
+               "depth or wait mismatch");
+        Assert(session.Continue(wait.Cursor).Key == wait.Key && session.StartSender(ticket).State == 3,
+               "continue injected a second sender");
+        var stack = session.Stack(0, false, false, true);
+        var saved = session.Capture(stack, [42]);
+        Assert(saved.Route == sender.Key, "wrong saved sender");
+        using (var stage = otherSession.StagePackage()) otherSession.PrepareRestore(saved, stage)();
+        var fresh = otherSession.Waiting!.Key;
+        Assert(otherSession.Resume(new(wait.Key, 0, default, 1)).Code == "INPUT_STALE" &&
+            otherSession.Resume(new(fresh, 0, default, 1)).Result == expected[^1] &&
+            restoredPorts.Output.Select(v => v.Value).SequenceEqual(expected), "lost cold sender locals");
+        using (session.EnterCompat())
+            Rejected(() => session.Capture(stack, [42]), "CHECKPOINT_MIXED_STACK");
+        Assert(session.Resume(new(wait.Key, 0, default, 1)).Result == expected[^1] &&
+               ports.Output.Select(v => v.Value).SequenceEqual(expected) &&
+               session.StartSender(ticket).Code == "CAPABILITY_DENIED", "sender replay or argument drift");
     }
 
     private static CoreProgram Adapter(RootInputs gate, ImmutableArray<byte> types, bool swapped = false)
