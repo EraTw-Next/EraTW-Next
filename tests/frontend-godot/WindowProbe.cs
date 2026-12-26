@@ -62,6 +62,9 @@ public partial class FrontendProbe
         Require(!window.Visible && !player.IsPlaying, "pre-roll was exposed");
         await Until(() => player.IsPlaying && surface.PlayedFrames > 0);
         var sound = surface.GetNode<AudioStreamPlayer>("MediaSound");
+        Require(!window.Visible && surface.Texture != null && sound.VolumeLinear == 0,
+            "Decoded frame covered the scroll or played audio before receiving a safe area");
+        window.SetSafeArea(new Rect2(Vector2.Zero, host.Size));
         Require(window.Visible && surface.Texture != null && Mathf.IsEqualApprox(sound.VolumeLinear, .4f), "first frame");
         host.Hide();
         Require(sound.VolumeLinear == 0, "hidden parent leaks audio");
