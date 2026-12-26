@@ -14,7 +14,7 @@ internal sealed partial class BadApplePlayer : Control
     private BadAppleReader? _reader;
     private BadAppleClock _clock;
     private AudioStreamMP3? _track;
-    private double _latency, _duration;
+    private double _duration;
     private bool _paused;
     private Task _retiring = Task.CompletedTask;
     private string[]? _rows;
@@ -72,7 +72,6 @@ internal sealed partial class BadApplePlayer : Control
                 _track.Loop = true;
                 _sound.Stream = _track;
                 if (AudioServer.GetBusIndex(PresentationBuses.Media) >= 0) _sound.Bus = PresentationBuses.Media;
-                _latency = AudioServer.GetOutputLatency();
                 _sound.Play();
                 return;
             }
@@ -86,7 +85,7 @@ internal sealed partial class BadApplePlayer : Control
     {
         if (_paused || _reader == null) return;
         int next = _track != null
-            ? _clock.Audio(_sound.GetPlaybackPosition(), _duration, AudioServer.GetTimeSinceLastMix() - _latency)
+            ? _clock.Audio(_sound.GetPlaybackPosition(), _duration, AudioServer.GetTimeSinceLastMix() - AudioOutput.LatencySeconds)
             : BadAppleClock.Silent(_silent.Elapsed.TotalSeconds);
         if (next == FrameIndex) return;
         if (_reader.Poll(next) is { } lines)

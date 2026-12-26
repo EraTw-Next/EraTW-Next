@@ -57,7 +57,9 @@ internal sealed partial class PresentationDrawer
                     return;
                 }
                 var before = item.Value;
-                var prompt = item.ConfirmChange?.Invoke();
+                var route = item.Route?.Invoke(step);
+                if (item.Route != null && route == null) { RefreshBackend(); return; }
+                var prompt = route?.Prompt ?? item.ConfirmChange?.Invoke();
                 if (string.IsNullOrWhiteSpace(prompt)) { Apply(step); return; }
                 // Godot toggles before Pressed. Restore the authoritative state
                 // before opening the confirmation so Cancel needs no write.
@@ -67,22 +69,23 @@ internal sealed partial class PresentationDrawer
                 {
                     if (!Visible || !_scrim.Visible || CurrentPage != item.Page || _directory.Visible) return;
                     if (request != _positionRequest || !item.Editable || item.Value != before ||
-                        item.ConfirmChange?.Invoke() != prompt)
+                        item.Route?.Invoke(step) != route || (route?.Prompt ?? item.ConfirmChange?.Invoke()) != prompt)
                     {
                         RefreshBackend();
                         Status("设置状态已变化，请重新确认");
                         return;
                     }
-                    Apply(step);
+                    Apply(step, route);
                 });
             }
-            void Apply(int step)
+            void Apply(int step, BackendRoute? route = null)
             {
                 string previous = item.Value;
-                bool ok = backend.Change(item, step);
+                bool ok = backend.Change(item, step, route);
                 RefreshBackend();
                 if (item.Page == 0) ShowReading();
-                Status(!ok ? (previous != item.Value ? Unsaved : "设置未能保存") : item.Title + "  " + item.Value +
+                Status(!ok && route != null ? "输出设备已变化，请重新选择" :
+                    !ok ? (previous != item.Value ? Unsaved : "设置未能保存") : item.Title + "  " + item.Value +
                     (item.Timing == BackendTiming.Restart ? " · 重启生效" : ""));
             }
             if (item.IsSwitch)
@@ -101,19 +104,33 @@ internal sealed partial class PresentationDrawer
                     UiButtons.Availability(toggle, item.Editable, note, Restriction() ?? note);
                 };
             }
-            else if (item.Write != null)
+            else if (item.Write != null || item.Route != null)
             {
                 int start = _order.Count;
                 var value = Selector(card, id, item.Title, note, Adjust, Restriction);
                 var buttons = _order.Skip(start).OfType<Button>().ToArray();
-                SyncBackend += page =>
+                void SyncValue()
                 {
-                    if (item.Page != page) return;
-                    value.Text = item.Value;
+                    string current = item.Value;
+                    value.Text = current;
+                    bool editable = item.Editable;
+                    string reason = editable ? note : Restriction() ?? note;
                     foreach (var button in buttons)
-                        UiButtons.Availability(button, item.Editable, button.AccessibilityName + " · " + item.Value,
-                            Restriction() ?? note);
-                };
+                        UiButtons.Availability(button, editable, button.AccessibilityName + " · " + current, reason);
+                }
+                SyncBackend += page => { if (item.Page == page) SyncValue(); };
+                if (item.Route != null)
+                {
+                    // Device hotplug has no Godot signal. Poll only the visible selector.
+                    var poll = new Godot.Timer { WaitTime = 2 };
+                    value.AddChild(poll);
+                    poll.Timeout += SyncValue;
+                    value.VisibilityChanged += () =>
+                    {
+                        if (value.IsVisibleInTree()) poll.Start();
+                        else poll.Stop();
+                    };
+                }
             }
             else
             {

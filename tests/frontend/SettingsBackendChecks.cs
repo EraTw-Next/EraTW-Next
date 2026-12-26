@@ -5,6 +5,7 @@ internal static class SettingsBackendChecks
 {
     public static void Run()
     {
+        CheckOutputRoutes();
         const string profile = "[logging]\r\n  level = \"warn\" # keep\r\n[logging.categories]\r\ninput = false\r\n";
         string revised = BackendLogField.Edit(profile, "logging", "level", "\"debug\"");
         Check(revised == profile.Replace("\"warn\"", "\"debug\""), "Diagnostics update rewrote an unrelated line");
@@ -111,5 +112,34 @@ internal static class SettingsBackendChecks
             Check(Status() == "缺 FFprobe", "Missing probe was not detected on refresh");
         }
         finally { tools.Delete(true); }
+    }
+
+    private static void CheckOutputRoutes()
+    {
+        var b = new BackendSettingsBridge();
+        string driver = "Dummy", active = "Default";
+        string[] options = ["Default", "USB", "HDMI"];
+        int writes = 0;
+        bool refuse = false;
+        b.AudioOutput(() => driver, () => options, () => active,
+            name => { writes++; active = refuse ? "Default" : name; });
+        var item = b.Items.Single();
+        Check(!item.Editable && !b.Change(item, 1) && writes == 0, "Dummy exposed output routing");
+        driver = "test";
+        var usb = item.Route!(1);
+        Check(item.Editable && usb?.To == "USB" && usb.Prompt.Contains("USB") &&
+            item.Route(-1)?.To == "HDMI", "Output confirmation omitted the destination");
+        Check(!b.Change(item, 1) && !b.Select(item, 1) && b.Reset(1) && writes == 0,
+            "Unconfirmed audio output change");
+        options = ["Default", "HDMI", "USB"];
+        Check(!b.Change(item, 1, usb) && writes == 0, "Hotplug redirected a confirmed change");
+        options = ["Default", "USB", "HDMI"];
+        Check(b.Change(item, 1, usb) && active == "USB" && writes == 1 && !b.Change(item, 1, usb),
+            "Output change lost its source identity");
+        refuse = true;
+        Check(!b.Change(item, 1, item.Route(1)) && active == "Default" && writes == 2,
+            "Engine rejected device but setting reported success");
+        options = ["Default", "Default", ""];
+        Check(!item.Editable && !b.Change(item, 1, usb) && writes == 2, "Single device offered a fake choice");
     }
 }

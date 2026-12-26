@@ -9,13 +9,17 @@ namespace EraTW.Next.GEmuera;
 
 internal enum BackendTiming { Live, Restart, Session, ReadOnly, SaveBound }
 
+internal sealed record BackendRoute(string From, string To, string Prompt);
+
 internal sealed record BackendSetting(int Page, string Group, string Id, string Title, string Note,
     BackendTiming Timing, Func<string> Read, Action<int>? Write = null, Func<bool>? Ready = null, bool IsSwitch = false,
     Func<string?>? ConfirmChange = null, Func<string?>? LockedReason = null)
 {
+    internal Func<int, BackendRoute?>? Route { get; init; }
+    internal Action<string>? Connect { get; init; }
     internal Func<int, bool>? SelectIndex { get; init; }
     public bool Available => Ready?.Invoke() != false;
-    public bool Editable => Available && Write != null && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound)
+    public bool Editable => Available && (Write != null || Route != null) && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound)
         && LockedReason?.Invoke() == null;
     public string Value => Available ? Read() : "未启用";
 }
@@ -24,7 +28,7 @@ internal sealed record BackendSetting(int Page, string Group, string Id, string 
 internal interface IBackendSettingsBridge
 {
     IReadOnlyList<BackendSetting> Items { get; }
-    bool Change(BackendSetting item, int step);
+    bool Change(BackendSetting item, int step, BackendRoute? confirmed = null);
     bool Select(BackendSetting item, int index);
     bool Reset(int page);
     Task<string> CheckDecoderFilesAsync();
@@ -84,6 +88,36 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             (long)h * width <= (long)height * maxWidth).Distinct().Order().ToArray();
     }
 
+    // A device index is unstable across hotplug. Confirm the exact named
+    // destination and never reroute audio as a side effect of resetting a page.
+    internal void AudioOutput(Func<string> driver, Func<string[]> devices, Func<string> current,
+        Action<string> connect)
+    {
+        string[] Options() => driver() == "Dummy" ? [] :
+            devices().Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
+        static string Label(string name) => name == "Default" ? "系统默认" : name;
+        BackendRoute? Next(int step)
+        {
+            var names = Options();
+            string from = current();
+            int index = Array.IndexOf(names, from);
+            if (step == 0 || index < 0 || names.Length < 2) return null;
+            string to = names[(index + Math.Sign(step) + names.Length) % names.Length];
+            return new(from, to, $"将本次游戏的声音切换到「{Label(to)}」？请先确认设备音量。");
+        }
+        _items.Add(new BackendSetting(1, "音频与解码", "OutputDevice", "输出设备", "切换前核对目标设备与音量",
+            BackendTiming.Session, () => driver() == "Dummy" ? "无物理输出" : Label(current()),
+            LockedReason: () => Next(1) == null ? "当前没有其他可用的音频输出" : null)
+        {
+            Route = Next,
+            Connect = name =>
+            {
+                connect(name);
+                if (current() != name) throw new IOException("Audio output unavailable.");
+            }
+        });
+    }
+
     public void Info(int page, string group, string id, string title, string note, Func<string> read,
         BackendTiming timing = BackendTiming.ReadOnly) => _items.Add(new(page, group, id, title, note, timing, read));
 
@@ -138,10 +172,19 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         }
     }
 
-    public bool Change(BackendSetting item, int step)
+    public bool Change(BackendSetting item, int step, BackendRoute? confirmed = null)
     {
         if (!_items.Exists(entry => ReferenceEquals(entry, item)) || !item.Editable || step == 0 && item.ConfirmChange?.Invoke() != null) return false;
-        try { item.Write!(Math.Sign(step)); return true; }
+        try
+        {
+            if (item.Route != null)
+            {
+                if (confirmed == null || item.Route(step) != confirmed || item.Connect == null) return false;
+                item.Connect(confirmed.To);
+            }
+            else item.Write!(Math.Sign(step));
+            return true;
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return false;
@@ -153,7 +196,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         bool success = true;
         foreach (var item in _items)
             // A page reset cannot consent to recording or loss of a live replay buffer.
-            if (item.Page == page && item.Editable && item.ConfirmChange?.Invoke() == null) success &= Change(item, 0);
+            if (item.Page == page && item.Route == null && item.Editable && item.ConfirmChange?.Invoke() == null) success &= Change(item, 0);
         return success;
     }
 }

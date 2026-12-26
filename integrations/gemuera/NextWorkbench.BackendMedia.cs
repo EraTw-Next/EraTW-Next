@@ -17,6 +17,7 @@ public partial class NextWorkbench
             n => n switch { 1 => "热闹", 2 => "紧张", _ => "按时段" }, BackendTiming.Session,
             () => !_closing && !_transitioning && MediaEnabled && !MediaPanelOpen &&
                 MediaSceneKey.Length != 0 && _sceneMusic?.Stream != null);
+        AudioOutput.Register(b);
         b.Info(1, media, "AudioDriver", "音频后端", "启动时由引擎选择", AudioServer.GetDriverName);
         b.Info(1, media, "MixRate", "混音采样率", "当前输出设备的混音频率", () => $"{AudioServer.GetMixRate():0} Hz");
         b.Info(1, media, "Decoder", "视频解码", "仅检查 FFmpeg 与 FFprobe 程序文件，不启动播放",

@@ -23,6 +23,13 @@ public partial class FrontendProbe
     private async Task ProbeMixer(string root)
     {
         Require(AudioServer.GetDriverName() == "Dummy", "run with --headless --audio-driver Dummy");
+        var output = new BackendSettingsBridge();
+        AudioOutput.Register(output);
+        var device = output.Items.Single();
+        string initial = AudioServer.OutputDevice;
+        Require(!device.Editable && !output.Change(device, 1) && output.Reset(1) &&
+            AudioServer.OutputDevice == initial && double.IsFinite(AudioOutput.LatencySeconds),
+            "Dummy output must remain read-only");
         int master = AudioServer.GetBusIndex("Master"), before = AudioServer.BusCount;
         int slot = AudioServer.GetBusEffectCount(master), rate = (int)AudioServer.GetMixRate();
         float original = AudioServer.GetBusVolumeDb(master);

@@ -6,6 +6,31 @@ using Godot;
 
 namespace EraTW.Next.GEmuera;
 
+// Main thread only. Changing devices invalidates both media clocks. Also
+// sample periodically because the OS can reroute "Default" without renaming it.
+internal static class AudioOutput
+{
+    private static ulong _next;
+    private static double _seconds;
+    internal static void Register(BackendSettingsBridge bridge) =>
+        bridge.AudioOutput(AudioServer.GetDriverName, AudioServer.GetOutputDeviceList, () => AudioServer.OutputDevice,
+            name => { AudioServer.OutputDevice = name; _next = 0; });
+
+    public static double LatencySeconds
+    {
+        get
+        {
+            ulong now = Time.GetTicksMsec();
+            if (now >= _next)
+            {
+                _seconds = AudioServer.GetOutputLatency();
+                _next = now + 2000;
+            }
+            return _seconds;
+        }
+    }
+}
+
 /// <summary>Godot owns the texture and generator. The decoder never touches a node.</summary>
 internal sealed partial class MediaSurface : TextureRect, IMediaSink
 {
@@ -16,7 +41,6 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     private AudioStreamGenerator? _generator;
     private AudioStreamGeneratorPlayback? _playback;
     private int _capacity;
-    private double _latency;
     private PcmPlaybackClock _clock;
     private long _submitted;
     private Task _retiring = Task.CompletedTask;
@@ -105,7 +129,6 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
             using var owner = Variant.From(_generator);
             _playback.SetMeta("_next_generator", owner);
             _capacity = _playback.GetFramesAvailable();
-            _latency = AudioServer.GetOutputLatency();
         }
         var frames = MemoryMarshal.Cast<byte, Vector2>(pcm);
         if (!_playback.CanPushBuffer(frames.Length) || !_playback.PushBuffer(frames)) return false;
@@ -120,7 +143,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
         {
             if (_playback is null) return 0;
             long mixed = _submitted - (_capacity - _playback.GetFramesAvailable());
-            return _clock.Update(mixed, AudioServer.GetTimeSinceLastMix(), AudioServer.GetTimeToNextMix(), _latency);
+            return _clock.Update(mixed, AudioServer.GetTimeSinceLastMix(), AudioServer.GetTimeToNextMix(), AudioOutput.LatencySeconds);
         }
     }
 
