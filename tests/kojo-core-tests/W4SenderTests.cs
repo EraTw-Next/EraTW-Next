@@ -12,6 +12,14 @@ internal static partial class Program
         var ports = new TestHost();
         var session = new KojoSession(12, live.Enter(live.Title, out _), new RouteDispatch(live),
             new CompatDispatch([]), ports, [], () => 1);
+        var title = live.Title;
+        var inStack = session.Start(new(title.Domain, title.ActorNo, title.Author, title.EventClass,
+            title.EventKey, title.Variant));
+        Assert(inStack.State == 1 && session.Depth == 3 && live.ActiveSender == null &&
+            ports.Output.Count == 0, "in-stack sender started a second root");
+        Assert(session.Resume(new(inStack.Key, 0, default, 1)).State == 2 &&
+            ports.Output.Select(x => x.Value).SequenceEqual([Value.String("春雪"), Value.I64(-17), Value.I64(219)]),
+            "selector fell through, replayed or lost operands");
         int pairs = 0, mixed = 0, relocated = 0;
         package.Index.Walk((key, target) =>
         {

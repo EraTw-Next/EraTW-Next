@@ -28,6 +28,15 @@ internal readonly record struct SenderSite(uint Line, string Path, uint Header)
     private const string Personal = "ERB/口上・メッセージ関連/個人口上/";
     private const string Book = Personal + "049 Satori [さとり]/天空录觉/M_KOJO_K49_";
     internal ImmutableArray<byte> Types => Line == 194 ? [2, 1, 1] : [1, 1];
+    // The two EVENT sites also share the frozen-arm table. SPEVENT is
+    // matched against the selected physical CALL at full import.
+    internal bool Covers(ulong start, ulong stop) => Line switch
+    {
+        194 => (start, stop) == (6974UL, 7053UL),
+        196 => (start, stop) == (7064UL, 7135UL),
+        106 => start < stop,
+        _ => false
+    };
 
     internal static SenderSite? Find(LegacyRoute route)
     {
@@ -711,7 +720,7 @@ public sealed partial class PackageSession : IDisposable
         // Source pools are page-local. A separately encoded body and adapter
         // can refer to the same authenticated span through different DataRefs.
         Check(source.Path == SenderSite.Sender && source.Digest == SenderSite.Digest && source.First == site.Line &&
-            source.Last == site.Line && source.Occurrence == 1 && header.Path == site.Path &&
+            source.Last == site.Line && site.Covers(source.Start, source.Stop) && source.Occurrence == 1 && header.Path == site.Path &&
             header.First == site.Header && header.Last == site.Header && header.Occurrence == 1 &&
             first.Path == site.Path && first.Digest == header.Digest && first.First >= site.Header &&
             first.Start >= header.Start && first.Occurrence == 1 && ExecutedSource(body.Sources[0]) == first &&
@@ -727,6 +736,38 @@ public sealed partial class PackageSession : IDisposable
         for (int i = 0; i < types.Length; i++)
             Check(call.Args[i] is Local local && local.Slot == i + 1, "PACK_CAPABILITY");
         return new(key, root, call.Target, site, source.Start, source.Stop, new(root, types));
+    }
+
+    // Full import has all physical entries. Require the original selected
+    // edge for every adapter and reject disagreement between arms. A cold
+    // entry reads only its own graph after the package identity is pinned.
+    private void CheckSenderCalls(Dictionary<NodeRef, Node> nodes, Dictionary<NodeRef, SenderRoot> children,
+        Dictionary<NodeRef, PackageKey> adapters)
+    {
+        var reached = new HashSet<NodeRef>();
+        uint arg3 = 0, arg4 = 0, args2 = 0;
+        foreach (var (cursor, node) in nodes)
+        {
+            if (node is not Call call) continue;
+            Check(!adapters.ContainsKey(call.Target), "PACK_CAPABILITY");
+            if (adapters.ContainsKey(cursor) || !children.TryGetValue(call.Target, out var root)) continue;
+            var site = ExecutedSource(call.Sources[0]);
+            if (site.Path != SenderSite.Sender || site.First != root.Site.Line) continue;
+            if (site != (SenderSite.Sender, SenderSite.Digest, root.Site.Line, root.Site.Line, 1u, root.Start, root.Stop) ||
+                call.Args.Length != (root.Site.Line == 194 ? 3 : 2) || !reached.Add(call.Target) ||
+                call.Args[^2] is not Local { Slot: > 0 and <= 10 } a || call.Args[^1] is not Local { Slot: > 0 and <= 10 } b ||
+                a.Slot == b.Slot || arg3 != 0 && (arg3 != a.Slot || arg4 != b.Slot))
+                throw new PackageException("PACK_CAPABILITY", "sender integer operands");
+            (arg3, arg4) = (a.Slot, b.Slot);
+            if (root.Site.Line == 194)
+            {
+                if (call.Args[0] is not Local { Slot: > 0 and <= 10 } text ||
+                    text.Slot == arg3 || text.Slot == arg4 || args2 != 0 && args2 != text.Slot)
+                    throw new PackageException("PACK_CAPABILITY", "sender string operand");
+                args2 = text.Slot;
+            }
+        }
+        Check(reached.Count == children.Count, "PACK_CAPABILITY");
     }
 
     // Resolve only a cursor already returned by the live verified title graph.
@@ -1007,13 +1048,14 @@ public sealed partial class PackageSession : IDisposable
         SenderRoot? selected = null;
         if (senders is { Count: > 0 })
         {
+            var children = new Dictionary<NodeRef, SenderRoot>();
             foreach (var (root, key) in senders)
             {
                 var verified = CheckSender(nodes, key, root, SenderAt(key)!.Value);
+                Check(children.TryAdd(verified.Child, verified), "PACK_CAPABILITY");
                 if (dynamicRoots == null) selected = verified;
             }
-            foreach (var node in nodes.Values)
-                if (node is Call call) Check(!senders.ContainsKey(call.Target), "PACK_CAPABILITY");
+            if (dynamicRoots != null) CheckSenderCalls(nodes, children, senders);
         }
         if (title && bindings.Any(b => Name(b) == TitleLoadSite.Name))
         {

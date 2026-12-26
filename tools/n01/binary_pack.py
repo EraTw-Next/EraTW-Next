@@ -3599,7 +3599,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     """Use W2's linker primitives so a failed unit taints its callers, not unrelated books."""
     from collections import Counter, defaultdict, deque
     from .w4c_sender_closure import prepare_sender
-    from .w4_abcd_facade import encode_layout
+    from .w4_abcd_facade import encode_layout, sender_call
     from .kojo_core import _bindings, _Target, _compile, link_purity, I64, TEXT, VOID
     from .terms import Counted, Method, _index_shadowed, calls, is_text
     from .pack import _anchor_projected_spans
@@ -4253,7 +4253,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     if (child != counter and op.at in form_sites and type(call) is Call and (declaration.author or not (
                             scope_by_block[child] == caller_scope and books[child] == books[t.block]
                             or books[child] is None and scope_by_block[child] in (None, ('public', PUBLIC))))):
-                        raise ValueError(f'SPEC_CONFLICT: foreign procedure form {name}')
+                        if (call is not op.value or t.block not in system_requests or names[name] != 1
+                                or not sender_call(inventory, t.block, child, t.unit.ops, op_index)):
+                            raise ValueError(f'SPEC_CONFLICT: foreign procedure form {name}')
                     if name == 'load_mobgirl':
                         # The two modes lead to the same real menu. DIM.ERH
                         # pins both MAXMOB and the 20-element place vector.

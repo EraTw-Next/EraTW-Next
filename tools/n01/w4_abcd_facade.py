@@ -10,7 +10,7 @@ from . import binary_pack as wire, kojo_dispatch as dispatch, kojo_relink as c, 
 from .kojo_calls import auxiliary_frame
 from .kojo_candidate import FullInventory
 from .kojo_slots import aunn_com300_sources
-from .terms import Call, Literal
+from .terms import Builtin, Call, FormCall, Literal, Slot
 
 __all__ = ['prepare_inventory', 'project_command', 'encode_layout', 'publish']
 
@@ -126,27 +126,107 @@ def project_command(row, scope, present, peer, declared, paint, *, templates=Non
     return _Command(tuple(entry), spec, calls)
 
 
+def sender_call(inv, caller, child, ops, index):
+    """A shared name alone cannot authorize a foreign dynamic call."""
+    from .batch import _try_steps
+    if (not isinstance(inv, _Inventory) or not inv.linked or not inv.w4_links or not inv.scopes
+            or caller > inv.physical_count or child > inv.physical_count or not index):
+        return False
+    source, unit, cause = inv.units[caller-1]
+    target, body, blocked = inv.units[child-1]
+    op, case = ops[index], ops[index-1]
+    line, loc = op.at.line, (target.path, body.header.line)
+    public = ('public', 0xffffffff)
+    provider = c.book(target.path)
+    if (cause or blocked or source.kind != 'erb' or target.kind != 'erb'
+            or (source.path, source.digest, unit.source_name, unit.header.line) !=
+               (c.SENDER, c.SENDER_SHA, 'KOJO_MESSAGE_SEND', 17)
+            or unit.method or unit.author or unit.issues or body.author or body.method or body.issues
+            or inv.scopes.get((source.path, 17)) != public or not provider or inv.scopes.get(loc) != provider
+            or inv.owners.get(loc) != provider[:2] or inv.shared_edges.get((public, body.name)) != provider
+            or op.kind != 'call' or type(op.value) is not Call or op.value.name != body.name
+            or case.at != op.at or case.kind != 'case' or case.value != (Builtin('TOUPPER', (Literal(body.name),)),)):
+        return False
+    sites = [s for s in unit.ops if s.at == op.at and s.routes is not None and
+             s.kind in ('try-form','try-form-args','try-catch-form','try-catch-form-args')]
+    if len(sites) != 1:
+        return False
+    site = sites[0]
+    args = site.value.args if type(site.value) is FormCall else ()
+    steps = _try_steps(args, body.params)
+    if (steps is None or [p for n, p in site.routes if n == body.name] != [steps]
+            or op.value.args != wire._form_values(args, steps)):
+        return False
+    daily = getattr(inv.w4_links, 'w4_d', {}).get(loc)
+    if daily:
+        return (daily.site == line and daily.digest == target.digest and daily.key[1:3] == provider[:2]
+                and daily.key[4].casefold() == body.name and args == d._ARGS.get(line))
+    key = next((k for k, target_loc in inv.w4_sender_keys.items() if target_loc == loc), None)
+    return (key is not None and inv.w4_sender_sites.get((c.SENDER, line, key)) == loc
+            and inv.w4_links.bind(source.path, line, key, args, target, body) is not None)
+
+
+def _host_frame(inv, sender, site, target, key, loc, name):
+    """Require the live typed CALL at the original selector, before publishing its host entry."""
+    from .compiler import TIER_SEND
+    from .kojo_core import CoreExpr, I64, TEXT, NodeRef
+    from .scan_routes import _W3_PARAMETER_ROOT_IDS
+    source, unit, _ = inv.units[sender.block-1]
+    row, role = inv.w4_links.rows[loc]
+    line = site.at.line
+    if (line not in (106, 194, 196) or line != 106 and site.at not in TIER_SEND
+            or role != 'event' or unit.header.line != 17 or len(unit.params) != 10
+            or row.get('function_id') not in _W3_PARAMETER_ROOT_IDS or row.get('coverage_kind') != 'ORIGINAL_AUTHOR'
+            or site.kind != 'try-form-args' or not isinstance(site.value, FormCall)
+            or not inv.scopes or inv.scopes.get((source.path, 17)) != ('public', 0xffffffff)):
+        return None
+    layout = c.INPUTS[line]
+    actual = tuple(Slot(bank, (index,)) for bank, index in layout)
+    if site.value.args != actual or dict(site.routes).get(name) != ('pass',) * len(actual):
+        return None
+    formals = tuple(p.dest for p in unit.params)
+    if len(sender.parameters) != len(formals) or any(formals.count(cell) != 1 for cell in actual):
+        return None
+    expected = tuple(CoreExpr(5, formals.index(cell)+1, (), TEXT if cell.bank == 'ARGS' else I64) for cell in actual)
+    if target.parameters != tuple(e.type for e in expected) or any(
+            sender.parameters[e.value-1] != e.type for e in expected):
+        return None
+    # An arm can survive the source pass but lose its body in the final graph.
+    # The selected call must still forward those exact slots, once, to that entry.
+    dest = NodeRef(target.block, target.entry)
+    calls = [n.value for n in sender.nodes if n.tag == 7 and n.sources == (site.at,) and n.value.target == dest]
+    if len(calls) != 1 or calls[0].args != expected:
+        return None
+    return key, c.SENDER_SHA, line, layout
+
+
 def _frame_layout(inv, programs, provenance, routes):
     # Only surviving original sender arms qualify. A clone at the same coordinate is not the original.
     physical = [p for p in programs if p.block <= inv.physical_count]
     counts = Counter(inv.events.values())
     live = {(inv.units[p.block-1][0].path, inv.units[p.block-1][1].header.line): p.block for p in physical}
-    sites, calls = {}, set()
+    sites, calls, senders = {}, set(), []
     for p in physical:
         src, u, cause = inv.units[p.block-1]
         if not cause and (src.path, src.digest, u.name) == (c.SENDER, c.SENDER_SHA, 'kojo_message_send'):
+            senders.append(p)
             calls.update((span.line, n.value.target.block) for n in p.nodes if n.tag == 7 for span in n.sources)
-            sites.update((op.at.line, dict(op.routes)) for op in u.ops if op.routes is not None
+            sites.update((op.at.line, op) for op in u.ops if op.routes is not None
                          and op.kind in ('try-form', 'try-form-args') and op.at.line in c.INPUTS)
     eligible = {}
+    by_block = {p.block: p for p in physical}
+    host_frames = set()
     for key, loc in inv.w4_sender_keys.items():
         ln = inv.w4_links.senders[key][0]
         name = inv.w4_links.rows[loc][0]['entry'].casefold()
-        if (key[3] == 'event' and counts[key] == 1 and inv.events.get(loc) == key
+        if (len(senders) == 1 and key[3] == 'event' and counts[key] == 1 and inv.events.get(loc) == key
                 and inv.owners.get(loc) == key[1:3] and inv.w4_sender_sites.get((c.SENDER, ln, key)) == loc
-                and (ln, live.get(loc)) in calls and sites.get(ln, {}).get(name) is not None
+                and (ln, live.get(loc)) in calls and ln in sites and dict(sites[ln].routes).get(name) is not None
                 and inv.shared_edges.get((('public', 0xffffffff), name)) == c.book(loc[0])):
             eligible[key] = loc
+            proof = _host_frame(inv, senders[0], sites[ln], by_block[live[loc]], key, loc, name)
+            if proof is not None:
+                host_frames.add(proof)
     view = replace(inv, w4_sender_keys=eligible)
     cut = len(routes)
     # A specialized clone must not accidentally publish an unseeded or foreign frontend entry.
@@ -158,8 +238,7 @@ def _frame_layout(inv, programs, provenance, routes):
                    for p in physical):
             routes[:] = [(k, v) for k, v in routes if k not in inv.aunn_keys]
     after_a = len(routes)
-    # Current external Start(route) cannot seed typed locals. Nonempty layouts stay pending.
-    view, emitted, provenance = c.register_frame_routes(view, physical, provenance, routes, host_frames=())
+    view, emitted, provenance = c.register_frame_routes(view, physical, provenance, routes, host_frames=host_frames)
     appended = routes[after_a:]
     done = {(*eligible[k], 'ambiguous author/event or parameterized route') for k, _ in appended}
     inv.blocked[:] = [item for item in inv.blocked if item not in done]
