@@ -1,0 +1,139 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using EraTW.Next.GEmuera;
+using static Program;
+
+internal static class MediaStreamChecks
+{
+    private sealed class Playback : IMediaSink
+    {
+        internal long Sent, Index = -1, Frames;
+        public long PlayedFrames { get; set; }
+        internal bool Audible, Changed;
+        internal readonly HashSet<byte[]> Buffers = new();
+        private uint _start;
+        public bool PushPcm(ReadOnlySpan<byte> pcm)
+        {
+            if (Sent - PlayedFrames >= 4800) return false;
+            foreach (var sample in MemoryMarshal.Cast<byte, float>(pcm))
+            {
+                Check(float.IsFinite(sample) && Math.Abs(sample) <= 1.2, "invalid PCM");
+                Audible |= Math.Abs(sample) > .001;
+            }
+            Sent += pcm.Length / 8;
+            return true;
+        }
+        public void Present(MediaInfo info, byte[] pixels, long index)
+        {
+            Check(pixels.Length == 96 * 64 * 4 && index > Index, "geometry/PTS order");
+            uint hash = 1;
+            foreach (byte b in pixels) hash = unchecked(hash * 31 + b);
+            if (Index == -1) _start = hash;
+            Changed |= hash != _start;
+            Index = index;
+            Frames++;
+            Buffers.Add(pixels);
+        }
+    }
+
+    public static void Run()
+    {
+        using var fixture = new MediaFixtures();
+        var owned = new List<Process>();
+        foreach (string extension in new[] { "gif", "mp4", "webm", "apng", "webp" })
+        {
+            using var stream = new FfmpegMediaStream(fixture.Clip(extension));
+            var sink = new Playback();
+            bool audio = extension is "mp4" or "webm";
+            Until(stream, () => sink.Index >= 0 && (!audio || sink.Audible), () => stream.Pump(sink, .01));
+            Check(stream.Info is { Width: 96, Height: 64, FramesPerSecond: > 0 } info &&
+                info.HasAudio == audio, "incorrect ffprobe facts");
+            owned.Add(Process.GetProcessById(stream.DecoderId!.Value));
+            var fps = stream.Info!.FramesPerSecond;
+            if (audio)
+            {
+                for (int i = 0; i < 30; i++) stream.Pump(sink, .1);
+                Check(sink.Index == 0, "video advanced with a stopped audio device");
+            }
+            Until(stream, () => sink.Index >= fps * 2.3, () =>
+            {
+                if (audio) sink.PlayedFrames = Math.Min(sink.Sent, sink.PlayedFrames + 720);
+                stream.Pump(sink, .015);
+                if (audio) Check(sink.Index <= sink.PlayedFrames * fps / 48000 + .001, "video led audio");
+            });
+            Check(sink.Changed && sink.Buffers.Count == 2 && sink.Frames > 3, "expected animated double buffering");
+            Check(!audio || sink.Sent > 96000, "audio did not loop");
+            long bytes = 0;
+            int uploaded = 0;
+            for (int i = 0; i < 500 && uploaded < 18; i++)
+            {
+                if (audio) sink.PlayedFrames = Math.Min(sink.Sent, sink.PlayedFrames + 960);
+                var prev = sink.Index;
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                stream.Pump(sink, .02);
+                bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                if (sink.Index > prev) uploaded++;
+                Thread.Sleep(1);
+            }
+            Check(uploaded == 18 && bytes == 0, $"hot path: {bytes} bytes for {uploaded} uploads");
+            Console.WriteLine($"  {extension}: {fps:F3} fps, frames={sink.Frames}, PCM={sink.Sent}, managed={bytes} B");
+        }
+
+        var finite = fixture.Clip("webp", "finite");
+        byte[] original = File.ReadAllBytes(finite);
+        using (var stream = new FfmpegMediaStream(finite))
+        {
+            var sink = new Playback();
+            Until(stream, () => sink.Index > 150, () => stream.Pump(sink, .015));
+            Check(sink.Changed && File.ReadAllBytes(finite).SequenceEqual(original), "finite WebP must loop without edits");
+        }
+        string bad = Path.Combine(fixture.Root, "bad.mp4");
+        File.WriteAllText(bad, "not a movie");
+        foreach (var stream in new[] { new FfmpegMediaStream(bad),
+            new FfmpegMediaStream(fixture.Clip("gif"), fixture.Root),
+            new FfmpegMediaStream(Path.Combine(fixture.Root, "missing.mp4")) })
+        {
+            using (stream)
+            {
+                Until(stream, () => stream.Failure != null, () => { }, true);
+                Check(stream.DecoderId is null && stream.Info is null, "invalid input started playback");
+            }
+        }
+        for (int i = 0; i < 10; i++)
+        {
+            using var stream = new FfmpegMediaStream(fixture.Clip(i % 2 == 0 ? "gif" : "mp4"));
+            var sink = new Playback();
+            Until(stream, () => sink.Index >= 0, () => stream.Pump(sink, .016));
+            var proc = Process.GetProcessById(stream.DecoderId!.Value);
+            owned.Add(proc);
+            if (i == 4)
+            {
+                proc.Kill();
+                Until(stream, () => stream.Failure != null, () => stream.Pump(sink, .05), true);
+            }
+            stream.Dispose();
+            stream.Dispose();
+            var last = sink.Index;
+            stream.Pump(sink, 1);
+            Check(sink.Index == last && stream.DecoderId == null, "stale frame/process after dispose");
+        }
+        for (int i = 0; i < 10; i++) new FfmpegMediaStream(fixture.Clip("gif")).Dispose();
+        foreach (var proc in owned)
+        {
+            Check(proc.WaitForExit(2000), "surviving decoder");
+            proc.Dispose();
+        }
+    }
+
+    private static void Until(FfmpegMediaStream stream, Func<bool> ready, Action poll, bool allowFailure = false)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (!allowFailure && stream.Failure is { } error) throw new InvalidOperationException(error);
+            if (clock.Elapsed.TotalSeconds > 8) throw new TimeoutException($"no media progress: {stream.Info}, {stream.Failure}");
+            poll();
+            Thread.Sleep(2);
+        }
+    }
+}

@@ -1,0 +1,164 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using EraTW.Next.GEmuera;
+
+internal static class DecoderProcessChecks
+{
+    private const string TestHost = "ERATW_DECODER_TEST_HOST";
+    private const string TrickyArgument = "\u97f3 \u753b \\\"end\\";
+    private static readonly string Executable = Environment.ProcessPath!;
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+
+    // Support both a self-contained apphost and "dotnet checks.dll".
+    private static string[] Arguments(params string[] args) =>
+        Path.GetFileNameWithoutExtension(Executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+            ? [Assembly.GetEntryAssembly()!.Location, .. args] : args;
+
+    private static Process Spawn(string role)
+    {
+        var info = new ProcessStartInfo(Executable)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+        };
+        info.Environment[TestHost] = "1";
+        foreach (var argument in Arguments(role)) info.ArgumentList.Add(argument);
+        return Process.Start(info)!;
+    }
+
+    public static void Run()
+    {
+        if (Environment.GetEnvironmentVariable(TestHost) == "1")
+        {
+            RunChild(Environment.GetCommandLineArgs());
+            Environment.Exit(0);
+        }
+
+        using var host = Spawn("host");
+        try
+        {
+            string? ready = ReadLine(host.StandardOutput);
+            if (!OperatingSystem.IsWindows())
+            {
+                Check(ready == "ok" && host.WaitForExit(3000) && host.ExitCode == 0, "Decoder process checks failed.");
+                return;
+            }
+
+            Check(ready != null, "Decoder test host exited before creating its tree.");
+            string[] ids = ready!.Split(' ');
+            using var decoder = Process.GetProcessById(int.Parse(ids[0]));
+            using var descendant = Process.GetProcessById(int.Parse(ids[1]));
+            try
+            {
+                Check(!decoder.HasExited && !descendant.HasExited, "Test tree exited early.");
+                host.Kill(); // Deliberately leave its entire child tree to JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+                Check(host.WaitForExit(3000) && decoder.WaitForExit(3000) && descendant.WaitForExit(3000),
+                    "Decoder or descendant survived abrupt host termination.");
+            }
+            finally
+            {
+                StopTestProcess(descendant);
+                StopTestProcess(decoder);
+            }
+        }
+        finally { StopTestProcess(host); }
+    }
+
+    private static void RunChild(string[] args)
+    {
+        switch (args[1])
+        {
+            case "pipes":
+                Check(args.Length == 4 && args[2] == TrickyArgument && args[3] == "", "Argument corruption.");
+                Check(Console.OpenStandardInput().ReadByte() == -1, "Decoder stdin must be closed.");
+                Console.OpenStandardOutput().Write([0, 255, 13, 10]);
+                Console.OpenStandardError().Write([254, 0, 10, 13]);
+                Environment.Exit(23);
+                break;
+            case "sleep":
+                Thread.Sleep(30000);
+                break;
+            case "tree":
+                using (var leaf = Spawn("sleep"))
+                {
+                    Console.WriteLine(leaf.Id);
+                    Thread.Sleep(30000);
+                }
+                break;
+            case "host":
+                CheckMissing();
+                CheckPipes();
+                CheckDispose();
+                if (!OperatingSystem.IsWindows()) { Console.WriteLine("ok"); return; }
+                using (var tree = DecoderProcess.Start(Executable, Arguments("tree")))
+                using (var reader = new StreamReader(tree.Output))
+                {
+                    Console.WriteLine($"{tree.Id} {ReadLine(reader)}");
+                    Thread.Sleep(30000);
+                }
+                break;
+            default: throw new InvalidOperationException("Unknown decoder test role.");
+        }
+    }
+
+    private static void CheckMissing()
+    {
+        string file = Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N") + ".exe");
+        try { using var process = DecoderProcess.Start(file); }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 2) { return; }
+        throw new InvalidOperationException("Missing decoder must report file not found.");
+    }
+
+    private static void CheckPipes()
+    {
+        using var child = DecoderProcess.Start(Executable, Arguments("pipes", TrickyArgument, ""));
+        Check(child.WaitForExit(5000) && child.ExitCode == 23, "Decoder arguments, stdin or exit code failed.");
+        Span<byte> bytes = stackalloc byte[4];
+        child.Output.ReadExactly(bytes);
+        Check(bytes.SequenceEqual(new byte[] { 0, 255, 13, 10 }) && child.Output.ReadByte() == -1, "Invalid stdout.");
+        child.Error.ReadExactly(bytes);
+        Check(bytes.SequenceEqual(new byte[] { 254, 0, 10, 13 }) && child.Error.ReadByte() == -1, "Invalid stderr.");
+    }
+
+    private static void CheckDispose()
+    {
+        using var child = DecoderProcess.Start(Executable, Arguments("sleep"));
+        using var observer = Process.GetProcessById(child.Id);
+        using var readers = new CountdownEvent(2);
+        var output = Task.Run(() => ReadUntilStopped(child.Output, readers));
+        var error = Task.Run(() => ReadUntilStopped(child.Error, readers));
+        Check(readers.Wait(3000), "Pipe readers did not start.");
+        Check(!child.WaitForExit(50), "Decoder exited before cancellation.");
+        var elapsed = Stopwatch.StartNew();
+        child.Dispose();
+        Check(elapsed.ElapsedMilliseconds < 1000, "Dispose blocked on readers.");
+        Check(observer.WaitForExit(3000) && Task.WaitAll([output, error], 3000), "Decoder or pipe reader leaked.");
+    }
+
+    private static void ReadUntilStopped(Stream pipe, CountdownEvent readers)
+    {
+        readers.Signal();
+        try { Check(pipe.ReadByte() == -1, "Unexpected output while idle."); }
+        catch (ObjectDisposedException) { }
+        catch (IOException) { }
+    }
+
+    private static void StopTestProcess(Process process)
+    {
+        if (process.HasExited) return;
+        process.Kill(entireProcessTree: true);
+        process.WaitForExit(3000);
+    }
+
+    private static string? ReadLine(StreamReader reader) =>
+        reader.ReadLineAsync().WaitAsync(Timeout).GetAwaiter().GetResult();
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

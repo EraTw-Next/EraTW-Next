@@ -1,0 +1,129 @@
+#nullable enable
+using System;
+using System.Runtime.InteropServices;
+using Godot;
+
+namespace EraTW.Next.GEmuera;
+
+/// <summary>Godot owns the texture and generator. The decoder never touches a node.</summary>
+internal sealed partial class MediaSurface : TextureRect, IMediaSink
+{
+    private FfmpegMediaStream? _stream;
+    private Image? _image;
+    private ImageTexture? _texture;
+    private AudioStreamPlayer? _player;
+    private AudioStreamGenerator? _generator;
+    private AudioStreamGeneratorPlayback? _playback;
+    private int _capacity, _latency;
+    private long _submitted;
+    private float _gain = 1;
+    private bool _muted;
+
+    public string? Failure { get; private set; }
+    public int? DecoderId => _stream?.DecoderId;
+    public long FrameIndex { get; private set; } = -1;
+    public event Action<string>? Failed;
+
+    public MediaSurface()
+    {
+        Name = "MediaSurface";
+        ExpandMode = ExpandModeEnum.IgnoreSize;
+        StretchMode = StretchModeEnum.KeepAspectCentered;
+        MouseFilter = MouseFilterEnum.Ignore;
+        FocusMode = FocusModeEnum.None;
+        SetProcess(false);
+    }
+
+    public void Play(string path)
+    {
+        Stop();
+        Failure = null;
+        _stream = new FfmpegMediaStream(path);
+        SetProcess(true);
+    }
+
+    public void SetGain(float volume, bool muted)
+    {
+        _gain = Math.Clamp(volume, 0, 1);
+        _muted = muted;
+        if (_player is not null) _player.VolumeLinear = muted ? 0 : _gain;
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_stream is not { } stream) return;
+        stream.Pump(this, delta);
+        if (stream.Failure is not { } error) return;
+        Stop();
+        Failure = error;
+        Failed?.Invoke(error);
+    }
+
+    // The first upload owns all Godot wrappers. Update the same RID and Image in steady state.
+    void IMediaSink.Present(MediaInfo info, byte[] pixels, long index)
+    {
+        if (_image == null)
+        {
+            _image = Image.CreateFromData(info.Width, info.Height, false, Image.Format.Rgba8, pixels);
+            Texture = _texture = ImageTexture.CreateFromImage(_image);
+        }
+        else
+        {
+            _image.SetData(info.Width, info.Height, false, Image.Format.Rgba8, pixels);
+            _texture!.Update(_image);
+        }
+        FrameIndex = index;
+    }
+
+    bool IMediaSink.PushPcm(ReadOnlySpan<byte> pcm)
+    {
+        if (_playback is null)
+        {
+            if (_player == null)
+            {
+                _player = new AudioStreamPlayer { Name = "MediaSound" };
+                AddChild(_player);
+            }
+            _player.Stream = _generator = new AudioStreamGenerator
+                { MixRate = MediaInfo.SampleRate, BufferLength = .12f };
+            _player.VolumeLinear = _muted ? 0 : _gain;
+            _player.Play();
+            _playback = (AudioStreamGeneratorPlayback)_player.GetStreamPlayback();
+            _capacity = _playback.GetFramesAvailable();
+            _latency = (int)Math.Round(AudioServer.GetOutputLatency() * MediaInfo.SampleRate);
+        }
+        var frames = MemoryMarshal.Cast<byte, Vector2>(pcm);
+        if (!_playback.CanPushBuffer(frames.Length) || !_playback.PushBuffer(frames)) return false;
+        _submitted += frames.Length;
+        return true;
+    }
+
+    // The available count is free capacity, not queued PCM. Underruns add no playback time.
+    public long PlayedFrames => _playback is null ? 0 :
+        Math.Max(0, _submitted - (_capacity - _playback.GetFramesAvailable()) - _latency);
+
+    public void Stop()
+    {
+        SetProcess(false);
+        _stream?.Dispose();
+        _stream = null;
+        FrameIndex = -1;
+        Texture = null;
+        _texture?.Dispose();
+        _texture = null;
+        _image?.Dispose();
+        _image = null;
+        if (_player != null)
+        {
+            _player.Stop();
+            _player.Stream = null;
+        }
+        _playback?.Dispose();
+        _playback = null;
+        _generator?.Dispose();
+        _generator = null;
+        _submitted = 0;
+    }
+
+    public override void _ExitTree() => Stop();
+}

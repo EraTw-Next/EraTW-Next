@@ -1,0 +1,265 @@
+#nullable enable
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+namespace EraTW.Next.GEmuera;
+
+internal sealed class DecoderProcess : IDisposable
+{
+    private readonly Process? _child;
+    private readonly SafeFileHandle? _job;
+    private readonly SafeProcessHandle? _handle;
+    private int _disposed;
+
+    public int Id { get; }
+    public Stream Output { get; }
+    public Stream Error { get; }
+
+    private DecoderProcess(Process child)
+    {
+        _child = child;
+        Id = child.Id;
+        Output = child.StandardOutput.BaseStream;
+        Error = child.StandardError.BaseStream;
+    }
+
+    private DecoderProcess(SafeFileHandle job, ProcessInfo info, Stream output, Stream error)
+    {
+        _job = job;
+        _handle = new SafeProcessHandle(info.Process, ownsHandle: true);
+        Id = info.ProcessId;
+        Output = output;
+        Error = error;
+    }
+
+    public static DecoderProcess Start(string executable, params string[] arguments)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executable);
+        if (OperatingSystem.IsWindows()) return StartWindows(executable, arguments);
+
+        var request = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (string arg in arguments) request.ArgumentList.Add(arg);
+        var child = Process.Start(request)!;
+        try
+        {
+            child.StandardInput.Close();
+            return new DecoderProcess(child);
+        }
+        catch
+        {
+            Stop(child);
+            throw;
+        }
+    }
+
+    public bool WaitForExit(int milliseconds)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(milliseconds, -1);
+        if (_child != null) return _child.WaitForExit(milliseconds);
+        return WaitForSingleObject(_handle!, milliseconds) switch
+        {
+            0 => true,
+            258 => false, // WAIT_TIMEOUT
+            _ => throw new Win32Exception()
+        };
+    }
+
+    public int ExitCode
+    {
+        get
+        {
+            if (_child != null) return _child.ExitCode;
+            if (!WaitForExit(0)) throw new InvalidOperationException("Decoder is still running.");
+            if (!GetExitCodeProcess(_handle!, out int code)) throw new Win32Exception();
+            return code;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        // Release writers first. A worker may be blocked in either synchronous pipe read.
+        try
+        {
+            _job?.Dispose();
+            // Closing the job requests termination. Give Windows a bounded chance to
+            // release the source handle before the user reopens or replaces the clip.
+            if (_handle != null)
+            {
+                WaitForSingleObject(_handle, 50);
+                _handle.Dispose();
+            }
+            if (_child != null) Stop(_child);
+        }
+        finally
+        {
+            Output.Dispose();
+            Error.Dispose();
+        }
+    }
+
+    private static void Stop(Process child)
+    {
+        try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { } // Exited between HasExited and Kill.
+        finally { child.Dispose(); }
+    }
+
+    private static DecoderProcess StartWindows(string executable, string[] arguments)
+    {
+        var command = BuildCommandLine(executable, arguments);
+        var job = CreateJobObjectW(0, 0);
+        if (job.IsInvalid) throw new Win32Exception();
+        AnonymousPipeServerStream? output = null, error = null;
+        try
+        {
+            const int JobObjectExtendedLimitInformation = 9;
+            const uint KillOnJobClose = 0x2000;
+            var limits = new JobLimits { Flags = KillOnJobClose };
+            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf<JobLimits>()))
+                throw new Win32Exception();
+
+            using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+            output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            // Close all local copies of the client ends immediately after CreateProcess, even on failure.
+            using var stdin = input.ClientSafePipeHandle;
+            using var stdout = output.ClientSafePipeHandle;
+            using var stderr = error.ClientSafePipeHandle;
+            var startup = new StartupInfoEx
+            {
+                Size = Marshal.SizeOf<StartupInfoEx>(), Flags = 0x100, // STARTF_USESTDHANDLES
+                Input = stdin.DangerousGetHandle(), Output = stdout.DangerousGetHandle(),
+                Error = stderr.DangerousGetHandle()
+            };
+            var info = Launch(command, job, ref startup);
+            using var thread = new SafeWaitHandle(info.Thread, ownsHandle: true);
+            return new DecoderProcess(job, info, output, error);
+        }
+        catch
+        {
+            job.Dispose();
+            output?.Dispose();
+            error?.Dispose();
+            throw;
+        }
+    }
+
+    // Associate the job at creation, before the decoder can spawn anything or the host can die.
+    // Only the three pipe ends are inherited, even when other media streams start concurrently.
+    private static ProcessInfo Launch(StringBuilder command, SafeFileHandle job, ref StartupInfoEx startup)
+    {
+        const int HandleList = 0x20002, JobList = 0x2000D;
+        const int ExtendedStartupInfoPresent = 0x80000, CreateNoWindow = 0x8000000;
+        nuint size = 0;
+        InitializeProcThreadAttributeList(0, 2, 0, ref size);
+        if (size == 0) throw new Win32Exception();
+
+        // Attribute values must outlive the list. Store both arrays directly after its buffer.
+        int bytes = checked((int)size);
+        nint list = Marshal.AllocHGlobal(checked(bytes + 4 * IntPtr.Size));
+        try
+        {
+            if (!InitializeProcThreadAttributeList(list, 2, 0, ref size)) throw new Win32Exception();
+            try
+            {
+                startup.Attributes = list;
+                nint pipes = list + bytes, jobs = pipes + 3 * IntPtr.Size;
+                Marshal.WriteIntPtr(pipes, startup.Input);
+                Marshal.WriteIntPtr(pipes, IntPtr.Size, startup.Output);
+                Marshal.WriteIntPtr(pipes, 2 * IntPtr.Size, startup.Error);
+                Marshal.WriteIntPtr(jobs, job.DangerousGetHandle());
+                if (!UpdateProcThreadAttribute(list, 0, HandleList, pipes, 3 * IntPtr.Size, 0, 0) ||
+                    !UpdateProcThreadAttribute(list, 0, JobList, jobs, IntPtr.Size, 0, 0) ||
+                    !CreateProcessW(0, command, 0, 0, true, ExtendedStartupInfoPresent | CreateNoWindow,
+                        0, 0, ref startup, out var info))
+                    throw new Win32Exception();
+                return info;
+            }
+            finally { DeleteProcThreadAttributeList(list); }
+        }
+        finally { Marshal.FreeHGlobal(list); }
+    }
+
+    // Quote each argv element per the Windows C runtime, including empty args and trailing backslashes.
+    private static StringBuilder BuildCommandLine(string executable, string[] arguments)
+    {
+        if (executable.Contains('"') || executable.Contains('\0')) throw new ArgumentException(nameof(executable));
+        var command = new StringBuilder().Append('"').Append(executable).Append('"');
+        foreach (string arg in arguments)
+        {
+            command.Append(" \"");
+            int slashes = 0;
+            foreach (char c in arg)
+            {
+                if (c == '\0') throw new ArgumentException(nameof(arguments));
+                if (c == '\\') { slashes++; continue; }
+                command.Append('\\', c == '"' ? slashes * 2 + 1 : slashes).Append(c);
+                slashes = 0;
+            }
+            command.Append('\\', slashes * 2).Append('"');
+        }
+        return command;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobLimits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public nuint MinimumSet, MaximumSet;
+        public uint ActiveProcesses;
+        public nuint Affinity;
+        public uint Priority, Scheduling;
+        public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+        public nuint ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx
+    {
+        public int Size;
+        public nint Reserved, Desktop, Title;
+        public uint X, Y, Width, Height, XChars, YChars, Fill, Flags;
+        public ushort Show, ReservedSize;
+        public nint ReservedData, Input, Output, Error, Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo
+    {
+        public nint Process, Thread;
+        public int ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle CreateJobObjectW(nint attributes, nint name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref JobLimits limits, int size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool InitializeProcThreadAttributeList(nint list, int count, int flags, ref nuint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool UpdateProcThreadAttribute(nint list, int flags, nint attribute, nint value,
+        nint size, nint previous, nint returned);
+    [DllImport("kernel32.dll")]
+    private static extern void DeleteProcThreadAttributeList(nint list);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool CreateProcessW(nint application, StringBuilder command, nint processAttributes,
+        nint threadAttributes, bool inherit, int flags, nint environment, nint directory,
+        ref StartupInfoEx startup, out ProcessInfo info);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern int WaitForSingleObject(SafeProcessHandle handle, int milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(SafeProcessHandle handle, out int exitCode);
+}
