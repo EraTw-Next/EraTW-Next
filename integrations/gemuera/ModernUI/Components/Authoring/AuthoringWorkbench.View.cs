@@ -30,6 +30,7 @@ internal sealed partial class AuthoringWorkbench
         Name = "AuthorFiles", HideRoot = true, ScrollHorizontalEnabled = false, SizeFlagsVertical = SizeFlags.ExpandFill
     };
     private readonly Button _connect = Button("AuthorConnect", "启动并连接", true),
+        _stopRead = Button("AuthorCancelRead", "取消读取"),
         _disconnect = Button("AuthorDisconnect", "断开工程"),
         _close = Button("AuthorClose", "返回游玩"), _browse = Button("AuthorBrowse", "选择目录"),
         _save = Button("AuthorSave", "保存草稿", true), _confirm = Button("AuthorConfirm", "确认", true),
@@ -113,11 +114,12 @@ internal sealed partial class AuthoringWorkbench
         _position.AddThemeColorOverride("font_color", Soft);
         _encoding.AddThemeColorOverride("font_color", Soft);
         _close.TooltipText = "切换视图，保留工程、草稿和光标   Esc";
+        _stopRead.TooltipText = "停止连接或读取，保留当前文稿";
         _disconnect.TooltipText = "断开本地服务并关闭文稿";
         _browse.TooltipText = "选择其他工程目录，取消时保留当前工程   Ctrl+O";
         _save.TooltipText = "核对差异后保存   Ctrl+S";
         _filter.TooltipText = "按相对路径筛选文稿   Ctrl+F";
-        Row(_body, _seal, _title, _service, Spacer(), _disconnect, _close);
+        Row(_body, _seal, _title, _service, Spacer(), _stopRead, _disconnect, _close);
         _body.AddChild(Rule());
         Row(_body, _path, _browse, _connect);
         _body.AddChild(_panes);
@@ -202,7 +204,7 @@ internal sealed partial class AuthoringWorkbench
         _editor.AddThemeColorOverride("line_number_color", new Color("866e59"));
         _editor.AddThemeColorOverride("current_line_color", new Color("bb914e23"));
         _order = [_path, _browse, _connect, _filter, _files, _editor, _save, bar,
-            _issues, _outline, _preview, _disconnect, _close, _details, _cancel, _confirm];
+            _issues, _outline, _preview, _stopRead, _disconnect, _close, _details, _cancel, _confirm];
         var focus = Box("00000000", "27766d", 3);
         focus.SetBorderWidthAll(2);
         foreach (var item in _order)
@@ -263,7 +265,8 @@ internal sealed partial class AuthoringWorkbench
         _path.Editable = !_busy && !online;
         _path.TooltipText = online ? _project!.Root : "选择或输入作者工程目录";
         if (online && _path.Text != _project!.Root) _path.Text = _project.Root;
-        _disconnect.Visible = online || _story != null;
+        _stopRead.Visible = _busy && !_saving;
+        _disconnect.Visible = !_stopRead.Visible && (online || _story != null);
         _disconnect.Disabled = _busy;
         _close.Disabled = _saving;
         _connect.Disabled = _browse.Disabled = _busy;

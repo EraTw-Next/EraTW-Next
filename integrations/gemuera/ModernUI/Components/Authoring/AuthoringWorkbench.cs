@@ -46,6 +46,13 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _save.Pressed += RequestSave;
         _close.Pressed += RequestClose;
         _disconnect.Pressed += DisconnectProject;
+        int? readPress = null;
+        UiButtons.GuardPress(_stopRead, () => readPress = _visit, () => readPress = null);
+        _stopRead.VisibilityChanged += () => readPress = null;
+        _stopRead.Pressed += () =>
+        {
+            if (readPress == _visit && _stopRead.IsVisibleInTree()) CancelRead();
+        };
         _cancel.Pressed += () => FinishQuestion(false);
         UiButtons.GuardPress(_confirm, () => _approvalPress = _confirmed, () => _approvalPress = null);
         _confirm.VisibilityChanged += () => _approvalPress = null;
@@ -108,6 +115,24 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         if (_busy || _question.Visible || _picker is { Visible: true }) return;
         Ask("退出并放弃未保存的文稿？", "取消可继续编辑，按 Ctrl + S 核对后保存。\n\n" +
             _story?.Root + "\n" + _story?.Path, "放弃并退出", exit);
+    }
+
+    private void CancelRead()
+    {
+        if (!_busy || _saving) return;
+        // Invalidate replies before disconnecting. A late completion belongs
+        // to the old service even if the same project is immediately reopened.
+        ++_visit;
+        _host.Disconnect();
+        _busy = _checking = _saveWanted = false;
+        _debounce = -1;
+        _project = null;
+        if (_story != null) _path.Text = _story.Root;
+        PopulateTree();
+        RenderAnalysis(null);
+        Refresh();
+        Status(_story == null ? "已取消读取。" : "已取消读取，保留原文稿。重新连接后可继续编辑。");
+        _connect.GrabFocus();
     }
 
     private void DisconnectProject()
