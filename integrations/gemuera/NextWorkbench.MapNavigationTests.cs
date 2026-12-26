@@ -26,7 +26,9 @@ public partial class NextWorkbench
             projection.Nodes.Count(n => n.Access == MapAccess.Denied && !n.CanChoose) == 1 &&
             projection.Nodes.Single(n => n.Access == MapAccess.Current).People?.Length == 2,
             "A local marker, denial, or visible actor was lost.");
-        AssertNative(OpenPanel(UiLayer.Map, CloseMapNavigation, _choiceButtons[0]), "Map overlay declined.");
+        var openRegions = ScrollAnswerButtons(before)[0];
+        openRegions.GrabFocus();
+        AssertNative(OpenPanel(UiLayer.Map, CloseMapNavigation, openRegions), "Map overlay declined.");
         _mapFrame = before;
         _mapNavigation.Bind(projection);
         UpdateMapInput();
@@ -55,7 +57,8 @@ public partial class NextWorkbench
         await WaitForLayout(3);
         AssertNative(!MapNavigationOpen && ReferenceEquals(_shown, before) && _submittedRevision != before.Revision,
             "Map preview consumed an unrelated wait.");
-        PhysicalClick(_choiceButtons[0]);
+        AssertNative(openRegions.HasFocus() && ScrollReady(), "Preview did not return to the live scroll choice.");
+        PhysicalClick(openRegions);
         var cross = await WaitFor(f => f.FunctionName == "OTHERREGIONS" && f.Choices.Length == 6);
         await WaitForPresentationAsync(cross);
         await WaitForLayout(4);
@@ -76,10 +79,11 @@ public partial class NextWorkbench
         await WaitForLayout(5);
         AssertNative(!MapNavigationOpen && !_overlays.BlocksFloating && NextBridge.Latest!.SameInput(cross),
             "Dismissed map reopened, left an atlas behind or consumed its wait");
-        AssertNative(_travel.IsVisibleInTree() && _travel.HasFocus(), "Map did not restore the destination shortcut");
+        var travel = UiControl<Button>(_scroll!, "BetaAllActions");
+        AssertNative(travel.IsVisibleInTree() && travel.HasFocus(), "Map did not restore the scroll map shortcut");
         await TestMountedMapAsync(cross);
         await WaitForLayout(2);
-        PhysicalClick(_travel);
+        PhysicalClick(travel);
         await WaitForLayout(5);
         destination = UiControl<Button>(_mapNavigation, "MapDestination_0");
         PhysicalClick(destination);

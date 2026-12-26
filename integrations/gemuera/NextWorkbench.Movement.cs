@@ -483,7 +483,7 @@ public partial class NextWorkbench
             latest.RequestId != intent.Request || latest.Revision != intent.Revision ||
             !HasObservedExitChoice(latest, intent.Candidate) || from.Area != intent.Origin.Area || from.Room != intent.Origin.Room ||
             !data.Candidates.Contains(intent.Candidate) ||
-            !DispatchPresented(latest, intent.Candidate.Value, value => NextBridge.Choose(intent.Decision, value)))
+            !DispatchChoice(latest, intent.Decision, intent.Candidate.Value))
         {
             ClearExitInspection();
             UpdateDepartureControl();

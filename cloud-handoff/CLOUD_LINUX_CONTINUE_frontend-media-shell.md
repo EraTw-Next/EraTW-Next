@@ -52,3 +52,8 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 只读挂载 PA_SOURCE。Bad Apple!! 为 6572 个文本帧加 MP3，外部视频优先。包内 GIF 与拼图动画分别取证。
 - `tests/frontend/modern_routes.py`、`tests/frontend/ui_probe.py` 配合真实宿主重跑 720p、1080p、4K 和窗口缩放。
 - 按截图、控件 Rect、命令回执与源码做 2–3 轮红队。收口要求 P0/P1、耦合违规、重叠和裁切全部为零。
+
+## Linux 复验 · f8a6fc0 之后
+- 80 ms 等待按单调计时差处理 uint 回绕。入队和消费均拦截已过期输入，语义选项只解析一次，提交锁定完整等待，禁止重试。
+- W1 同决策且投影一致的限时重绘保留地图控件，释放仍校验实时请求。地图探针改用卷轴。
+- .NET 10.0.100 构建锁定宿主通过（既有 CS9107），TimedInput、MapNavigation、Command 专项通过。Linux Python 基线 42 项及 96 个子测试通过。完整媒体回归在 AudioGap 停滞，继续排查。真机项目仍待 Windows。

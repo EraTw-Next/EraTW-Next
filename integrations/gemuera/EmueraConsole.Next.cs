@@ -121,9 +121,16 @@ internal sealed partial class EmueraConsole
         IsWaitInputState && inputReq is not null && inputReq.ID == request;
 
     // Read on the owner only. Publishing the wait can precede NeedSetTimer.
-    internal long? NextTimerDeadline(long request) =>
+    internal long? NextTimerRemaining(long request, uint now) =>
         NextAccepts(request) && !need_settimer && timerID == request &&
-        !isTimeout && !wait_timeout && timer is { Enabled: true } ? timer_endTime : null;
+        !isTimeout && !wait_timeout && timer is { Enabled: true } ?
+            TimedInputWindow.Remaining(timer_startTime, timer_endTime, now) : null;
+
+    // The input mailbox can outlive the timer even before its callback runs.
+    // A native timer may still be awaiting activation at publication.
+    internal bool NextTimerExpired(long request, uint now) =>
+        inputReq is { Timelimit: > 0 } && !need_settimer &&
+        NextTimerRemaining(request, now) is null or 0;
 
     // Called on the VM owner. The saved interval is relative, never the old
     // process deadline. An expired or superseded timer cannot yield a checkpoint.
@@ -134,7 +141,7 @@ internal sealed partial class EmueraConsole
         var saved = GameProc.NativeWaitRequest.Capture(request);
         if (request.Timelimit <= 0 || need_settimer) return saved;
         if (isTimeout || wait_timeout || timerID != request.ID || timer is not { Enabled: true }) return null;
-        long remaining = timer_endTime - timer_startTime - unchecked(now - (uint)timer_startTime);
+        long remaining = TimedInputWindow.Remaining(timer_startTime, timer_endTime, now);
         return remaining > 0 ? saved with { Timelimit = remaining } : null;
     }
 

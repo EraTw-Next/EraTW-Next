@@ -24,7 +24,25 @@ internal sealed record MapNode(string Id, string Name, MapAccess Access, int? Ch
     };
 }
 
-internal sealed record MapNavigationData(string Title, string Location, MapMode Mode, MapNode[] Nodes);
+internal sealed record MapNavigationData(string Title, string Location, MapMode Mode, MapNode[] Nodes)
+{
+    // A timed redraw may replace the transport permit while a destination is held.
+    // The fingerprint alone does not cover tooltip badges from the button surface.
+    internal bool CanKeepControls(PresentationWaitKey previous, PresentationWaitKey current, MapNavigationData next)
+    {
+        if (!previous.SameDecision(current) || current.Request <= previous.Request ||
+            current.Revision <= previous.Revision || Mode != next.Mode || Title != next.Title ||
+            Location != next.Location || Nodes.Length != next.Nodes.Length) return false;
+        for (int i = 0; i < Nodes.Length; ++i)
+        {
+            var before = Nodes[i];
+            var after = next.Nodes[i];
+            if (before with { People = after.People } != after ||
+                !(before.People ?? []).SequenceEqual(after.People ?? [])) return false;
+        }
+        return true;
+    }
+}
 internal readonly record struct MapFilter(string Query = "", bool PeopleOnly = false, bool FavoritesOnly = false);
 internal readonly record struct MapConnection(string From, string To);
 internal sealed record MapNavigationPage(MapMode Mode, MapNode[] Nodes, MapConnection[] Connections);

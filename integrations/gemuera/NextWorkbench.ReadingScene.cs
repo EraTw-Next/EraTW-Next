@@ -691,7 +691,7 @@ public partial class NextWorkbench
         {
             var active = _shown;
             if (active is not null && active.SessionId == frame.SessionId && _submittedRevision != active.Revision &&
-                DispatchPresented(frame, intent.Value, original => NextBridge.Choose(frame.DecisionId, original)))
+                DispatchChoice(frame, frame.DecisionId, intent.Value))
             {
                 _submittedRevision = frame.Revision;
                 RenderChoices();

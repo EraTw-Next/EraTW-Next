@@ -80,7 +80,7 @@ public partial class NextWorkbench
         var journal = NextBridge.Journal;
         long offset = journal?.Count ?? 0;
         if (latest is null || BindObservedConversation(latest, _worldRoster?.InspectedId) != intent ||
-            !DispatchPresented(latest, intent.Choice.Value, value => NextBridge.Choose(intent.Decision, value)))
+            !DispatchChoice(latest, intent.Decision, intent.Choice.Value))
         {
             _shownConversation = null;
             _confirmConversation.Disabled = true;

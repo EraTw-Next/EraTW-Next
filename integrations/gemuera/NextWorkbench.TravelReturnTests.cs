@@ -549,16 +549,16 @@ public partial class NextWorkbench
     {
         AssertModernTree(); // Check before taking the short timed input permit.
         var anchor = NextBridge.Latest;
-        if (anchor is not { Ended: false, FunctionName: "COM400", TimeoutMs: > 0, DecisionId: not null } ||
-            anchor.SessionId != opened.SessionId || anchor.DecisionId != opened.DecisionId)
+        if (anchor is not { Ended: false, Error: null, FunctionName: "COM400", TimeoutMs: > 0 } ||
+            !KeyOf(opened).SameDecision(KeyOf(anchor)))
             throw new InvalidOperationException("A timed map action needs the original displayed decision.");
-        var ready = await WaitFor(f => f.SessionId == anchor.SessionId &&
-            f.DecisionId == anchor.DecisionId && f.RequestId > anchor.RequestId && f.Revision > anchor.Revision &&
-            f is { Ended: false, FunctionName: "COM400", TimeoutMs: > 0 } &&
-            _shown is { } shown && shown.SessionId == f.SessionId &&
-            shown.RequestId == f.RequestId && shown.Revision == f.Revision &&
-            (Exploring || W1Reading && ReferenceEquals(_boundScroll, shown)) &&
-            NextBridge.RemainingMs(f) is > 24);
+        var key = KeyOf(anchor);
+        var ready = await WaitFor(f => f is { Ended: false, FunctionName: "COM400", TimeoutMs: > 0 } &&
+            f.RequestId > anchor.RequestId && f.Revision > anchor.Revision && key.SameDecision(KeyOf(f)) &&
+            _shown is { } shown && shown.SameInput(f) && CurrentCommandWait() == KeyOf(f) &&
+            (Exploring || W1Reading && (!MapNavigationOpen || ReferenceEquals(_mapFrame, shown))) &&
+            _playerCanSubmit && NextBridge.CanSubmitPlayer(f) &&
+            TimedInputWindow.Fresh(f.TimeoutMs, NextBridge.RemainingMs(f)));
         return ready;
     }
 

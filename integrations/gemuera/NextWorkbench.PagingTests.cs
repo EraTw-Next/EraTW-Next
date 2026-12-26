@@ -216,7 +216,7 @@ public partial class NextWorkbench
         // alone may expire in the last millisecond of the previous 80 ms wait.
         var last = NextBridge.Latest!;
         var redisplay = await WaitFor(f => f.RequestId != last.RequestId && f.FunctionName == "NEXT_REFRESH_MENU" &&
-            NextBridge.RemainingMs(f) >= 40);
+            TimedInputWindow.Fresh(f.TimeoutMs, NextBridge.RemainingMs(f)));
         AssertNative(route.HasFocus() && _overlays.Top == UiLayer.Search &&
             redisplay.DecisionId == original.DecisionId && CurrentCommandWait() == KeyOf(redisplay) &&
             !NextBridge.Submit(original.SessionId, original.RequestId, original.Revision, "81"),

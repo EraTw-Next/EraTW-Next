@@ -88,7 +88,7 @@ public partial class EmueraThread
         {
             var frame = NextBridge.Latest;
             if (NextMailboxBusy || !NextBridge.Matches(session, request, revision) ||
-                !_nextAuthority.PlayerMaySubmit(frame)) return false;
+                !_nextAuthority.PlayerMaySubmit(frame) || NextBridge.RemainingMs(frame!) == 0) return false;
             pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame!, "external");
             TrialInteractionTiming.Queued(frame!, pendingInput.NextIntent, value);
         }
@@ -204,7 +204,9 @@ public partial class EmueraThread
             if (!NextBridge.Enabled) return input.NextAccess is null;
             if (!ReferenceEquals(pendingInput, input) || input.NextFrame is not { } frame ||
                 !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
-                !console.NextAccepts(frame.RequestId)) return false;
+                !console.NextAccepts(frame.RequestId) ||
+                (frame.TimeoutMs > 0 && (NextBridge.RemainingMs(frame) == 0 ||
+                    console.NextTimerExpired(frame.RequestId, MinorShift._Library.WinmmTimer.TickCount)))) return false;
             // This is the final authorization point, on the VM owner thread.
             // After it returns true the operation has begun; revocation cannot
             // retroactively roll back game rules or authorize a resend.
@@ -215,9 +217,7 @@ public partial class EmueraThread
                     console.LastButtonGeneration != frame.ButtonGeneration ||
                     (input.NextPrimitive is { } g
                         ? !console.NextGestureCurrent(frame, g, input.NextStart.X, input.NextStart.Y)
-                        : !console.NextTargetCurrent(frame, input.NextButtonIndex, input.MouseButton)) ||
-                    (frame.TimeoutMs > 0 && console.NextCaptureCheckpointWait(
-                        MinorShift._Library.WinmmTimer.TickCount) is null)) return false;
+                        : !console.NextTargetCurrent(frame, input.NextButtonIndex, input.MouseButton))) return false;
                 input.NextStarted = true;
                 return true;
             }

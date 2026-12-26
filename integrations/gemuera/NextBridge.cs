@@ -111,9 +111,8 @@ internal static class NextBridge
     {
         var wait = MinorShift.Emuera.GlobalStatic.Process?.NextOwnedWait(frame.RequestId);
         long now = Environment.TickCount64;
-        long? native = console.NextTimerDeadline(frame.RequestId);
-        _clock.Bind(Stamp(frame), now,
-            native is long due ? now + (due - MinorShift._Library.WinmmTimer.TickCount) : null, wait);
+        long? remaining = console.NextTimerRemaining(frame.RequestId, MinorShift._Library.WinmmTimer.TickCount);
+        _clock.Bind(Stamp(frame), now, now + remaining, wait);
     }
 
     internal static long? RefreshRevision(NativeFrame shown) =>

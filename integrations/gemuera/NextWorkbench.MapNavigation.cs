@@ -7,6 +7,11 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private sealed partial class ScrollView
+    {
+        internal Control MapReturnTarget => _allActions.IsVisibleInTree() && !_allActions.Disabled ? _allActions : this;
+    }
+
     private MapNavigationOverlay _mapNavigation = null!;
     private NativeFrame? _mapFrame;
     private bool MapNavigationOpen => _mapNavigation is { Visible: true };
@@ -32,7 +37,13 @@ public partial class NextWorkbench
         bool keep = MapNavigationOpen && SameMapWait(_mapFrame, frame);
         if (!MapNavigationOpen && !OpenPanel(UiLayer.Map, CloseMapNavigation, origin)) return false;
         if (IsTravelPicker(frame)) _offeredMap = KeyOf(frame);
+        // Keep the live button and its press only across an unchanged timed map.
+        // The button owns a projection, never a permit. Release still validates
+        // the new frame against the bound scroll, live host and current gate.
+        bool redraw = keep && _mapFrame is { TimeoutMs: > 0 } previous && frame.TimeoutMs > 0 &&
+            _mapNavigation.Data?.CanKeepControls(KeyOf(previous), KeyOf(frame), data) == true;
         _mapFrame = frame;
+        if (redraw) return true;
         _mapNavigation.Bind(data, keep);
         _scroll?.PauseForGesture();
         UpdateMapInput();
@@ -86,7 +97,8 @@ public partial class NextWorkbench
                 !PresentationOwnsInput && !Exploring && _playerCanSubmit && !MediaPanelOpen)
             {
                 if (_scroll is { Visible: true } && ReferenceEquals(_boundScroll, pending) &&
-                    PreferMapPanel(pending, TravelReady(pending))) OpenMapNavigation();
+                    PreferMapPanel(pending, TravelReady(pending)))
+                    OpenMapNavigation(AtlasMenu(pending) ? _scroll.MapReturnTarget : _scroll);
             }
             return;
         }
@@ -114,6 +126,10 @@ public partial class NextWorkbench
         var choice = frame.Choices[index];
         var tile = frame.Region?.Tiles.FirstOrDefault(t => t.Area == frame.Region.Current?.Area &&
             node.Column == t.Column && node.Row == t.Row);
+        // A timer can expire during projection. Keep the map open if the
+        // authority has already moved on, without replaying the click.
+        if (CurrentCommandWait() != KeyOf(frame) || !NextBridge.CanSubmitPlayer(frame) ||
+            frame.TimeoutMs > 0 && NextBridge.RemainingMs(frame) is not > 0) return;
         CloseMapNavigation();
         if (!ScrollReady() || !ReferenceEquals(frame, _shown) || !ReferenceEquals(frame, _boundScroll)) return;
         // SubmitChoice records the pending travel receipt and uses the host command proxy.

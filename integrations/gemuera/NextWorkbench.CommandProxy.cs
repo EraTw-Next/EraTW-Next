@@ -33,6 +33,13 @@ public partial class NextWorkbench
     private bool DispatchPresented(NativeFrame frame, string value, Func<string, bool> submit) =>
         _commands.TryDispatch(KeyOf(frame), value, submit);
 
+    // Resolve semantic redisplays once. Neither the mailbox nor the receipt
+    // may silently move to another request after the proxy checks this key.
+    private bool DispatchChoice(NativeFrame frame, string decision, string value) =>
+        NativeDecision.Allows(frame, decision, value) &&
+        DispatchPresented(frame, value, original =>
+            NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, original));
+
     // The immutable input permit and geometry are checked again by the engine.
     // The presentation proxy guards the wait, including release after a resize.
     private Guid? DispatchGesture(NativeFrame frame, string value, Func<Guid?> send)
