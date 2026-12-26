@@ -387,9 +387,13 @@ public partial class NextWorkbench
             if (key.Keycode is not (Key.Enter or Key.KpEnter or Key.Space)) return false;
             if (_answer.HasFocus() || DialogueInput.HasFocus())
             {
+                if (_answer.HasFocus() && key.Keycode != Key.Space && !_answer.HasImeText())
+                {
+                    LookupKey(key);
+                    return true;
+                }
                 CancelGesture();
-                // Space and IME composition belong to the editor; Enter never submits a native answer.
-                return _answer.HasFocus() && key.Keycode != Key.Space && !_answer.HasImeText();
+                return false;
             }
             if (_question is not null && !_veil.Visible)
                 return focus is not Button { Disabled: false } answer ||

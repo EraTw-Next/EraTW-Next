@@ -15,6 +15,7 @@ public partial class NextWorkbench
         private Label _recipientName = null!;
         private Button _sendAnswer = null!, DialogueSend = null!, _commandSearch = null!, _returnStory = null!, _answerToggle = null!;
         private bool _manualAnswerExpanded;
+        private (Key Key, NativeFrame Frame, string Query)? _lookupPress;
         private string _original = "", _localWords = "", _storyMode = "", _storyHint = "";
         private NativeFrame? _armed, _answerPress;
         private Control _answerRow = null!;
@@ -59,7 +60,9 @@ public partial class NextWorkbench
             _answerToggle = KeyButton(this, "查找", 491, 1024, 76, 36,
                 () => SetLookup(!_manualAnswerExpanded));
             _answerToggle.Name = "BetaAnswerToggle";
-            _answerToggle.TooltipText = "按名称或编号定位选项    Ctrl+F";
+            _answerToggle.TooltipText = "Ctrl+F 查找名称或编号，回车只定位";
+            _answer.FocusExited += () => _lookupPress = null;
+            _answer.TextChanged += _ => _lookupPress = null;
             _answerToggle.Hide();
 
             DialogueInput = At(_intent, new LineEdit { Name = "DialogueInput", MaxLength = 220, ClearButtonEnabled = true,
@@ -139,6 +142,7 @@ public partial class NextWorkbench
         {
             _pressedAnswer = null;
             _answerPress = null;
+            _lookupPress = null;
             _padPress = null;
             _pressedAccess = null;
         }
@@ -150,6 +154,36 @@ public partial class NextWorkbench
             SameBetaWait(frame, live) && live.ButtonGeneration == frame.ButtonGeneration &&
             live.InputType == frame.InputType ? access : null;
 
+        // Move focus only on release. Holding Enter must not activate
+        // the newly focused card, even when the query is a native value.
+        private void LookupKey(InputEventKey key)
+        {
+            if (key.Echo) return;
+            var held = _lookupPress;
+            CancelGesture();
+            if (key.CtrlPressed || key.AltPressed || key.MetaPressed || key.ShiftPressed ||
+                !_manualAnswerExpanded || !_answer.IsVisibleInTree() || _question != null ||
+                FreeAnswer(_frame) || AnswerAccess(_frame) == null) return;
+            if (key.Pressed) _lookupPress = (key.Keycode, _frame, _answer.Text);
+            else if (held is { } press && press.Key == key.Keycode &&
+                ReferenceEquals(press.Frame, _frame) && press.Query == _answer.Text)
+                LocateQuery(_frame, press.Query);
+        }
+
+        private void LocateQuery(NativeFrame frame, string value)
+        {
+            // Lookup never calls Submit, even when the query is an exact input value.
+            if (IsNativeConfirmation(frame) || !_answerToggle.Visible) return;
+            string query = value.Trim();
+            if (query.Length == 0) { _answer.GrabFocus(); return; }
+            var matches = _options.Where(o => o.Choice.Value == query).Take(2).ToArray();
+            if (matches.Length == 0)
+                matches = _options.Where(o => o.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (matches is [var option] && ScrollOptionAllowed(frame, option.Choice))
+                LocateAction(frame, option);
+            else ShowBetaMessage(matches.Length > 1 ? "有多个匹配项，请输入更完整的名称" : "没有匹配的可用选项");
+        }
+
         private void SendAnswer()
         {
             var frame = _answerPress;
@@ -160,16 +194,7 @@ public partial class NextWorkbench
             string value = _answer.Text;
             if (!FreeAnswer(frame))
             {
-                // Lookup never calls Submit, even when the query is an exact input value.
-                if (IsNativeConfirmation(frame) || !_answerToggle.Visible) return;
-                string query = value.Trim();
-                if (query.Length == 0) { _answer.GrabFocus(); return; }
-                var matches = _options.Where(o => o.Choice.Value == query).Take(2).ToArray();
-                if (matches.Length == 0)
-                    matches = _options.Where(o => o.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-                if (matches is [var option] && ScrollOptionAllowed(frame, option.Choice))
-                    LocateAction(frame, option);
-                else ShowBetaMessage(matches.Length > 1 ? "有多个匹配项，请输入更完整的名称" : "没有匹配的可用选项");
+                LocateQuery(frame, value);
                 return;
             }
             if (!ReferenceEquals(frame, _question) || !_answers.IsVisibleInTree() ||

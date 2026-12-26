@@ -26,22 +26,45 @@ public partial class NextWorkbench
         await WaitForLayout();
         var query = UiControl<LineEdit>(W1Scroll, "ScrollInput");
         AssertNative(query.HasFocus() && W1InView(query), "Ctrl+F did not focus the scroll lookup.");
+        async Task CheckFocusAsync()
+        {
+            await WaitForLayout();
+            AssertNative(FocusOwner is Button card && W1InView(card) && !card.Disabled &&
+                card.HasMeta("native_value") && card.GetMeta("native_value").AsString() == "1001" &&
+                _overlays.Top == UiLayer.Menu && NextBridge.Latest?.SameInput(menu) == true &&
+                NextBridge.Latest.Receipt == menu.Receipt, "Lookup did not focus the live target without submission.");
+            W1Key(Key.Escape);
+            await WaitForLayout();
+            AssertNative(FocusOwner is Button origin && origin.Text == "切换对象" && W1InView(origin) &&
+                NextBridge.Latest?.SameInput(menu) == true && NextBridge.Latest.Receipt == menu.Receipt,
+                "Target group lost focus or changed the pending choice.");
+        }
+        query.Text = "1001";
+        SendShortcut(Key.Enter, true);
+        query.Text = "Gardener";
+        SendShortcut(Key.Enter, false);
+        AssertNative(query.HasFocus() && NextBridge.Latest?.SameInput(menu) == true,
+            "Changing query during Enter moved focus.");
+        SendShortcut(Key.Enter, true);
+        SendShortcut(Key.Enter, true, echo: true);
+        AssertNative(query.HasFocus(), "Holding Enter focused the result before release.");
+        SendShortcut(Key.Enter, false);
+        await CheckFocusAsync();
+        TapShortcut(Key.F, ctrl: true);
+        await WaitForLayout();
         query.Text = "1001";
         PressW1Button(W1Scroll.FindChildren("*", "Button", true, false).OfType<Button>()
             .Single(b => b.IsVisibleInTree() && b.AccessibilityName == "定位选项"));
-        await WaitForLayout();
-        AssertNative(FocusOwner is Button card && W1InView(card) && !card.Disabled &&
-            card.HasMeta("native_value") && card.GetMeta("native_value").AsString() == "1001" &&
-            _overlays.Top == UiLayer.Menu && NextBridge.Latest?.SameInput(menu) == true &&
-            NextBridge.Latest.Receipt == menu.Receipt, "Lookup did not focus the live target without submission.");
-        W1Key(Key.Escape);
-        await WaitForLayout();
-        AssertNative(FocusOwner is Button origin && origin.Text == "切换对象" && W1InView(origin) &&
-            NextBridge.Latest?.SameInput(menu) == true && NextBridge.Latest.Receipt == menu.Receipt,
-            "Target group lost focus or changed the pending choice.");
+        await CheckFocusAsync();
         PressW1Button(W1Button("BetaAnswerToggle"));
         await WaitForLayout();
-        GD.Print("ERATW_W1_TARGET_LOOKUP:PASS exact=true sameWait=true returnFocus=true");
+        PressW1Button(W1Scroll.W1Directory!);
+        await WaitForLayout();
+        var link = W1Scroll.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.IsVisibleInTree() && b.Text.StartsWith("前往切换对象", StringComparison.Ordinal));
+        PressW1Button(link);
+        await CheckFocusAsync();
+        GD.Print("ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true");
     }
 
     private static string? W1CaptureDirectory()
