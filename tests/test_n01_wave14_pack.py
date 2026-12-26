@@ -2888,6 +2888,16 @@ class Stage13Wave2Tests(unittest.TestCase):
             ('SUMCARRAY(CFLAG:TARGET:3, 1, CHARANUM)', 'SUMCARRAY.CFLAG.2',
              (1, Slot('CHARANUM', ()), Slot('TARGET', (0,)), 3)),
             ('SUMCARRAY(TALENT:0:1)', 'SUMCARRAY.TALENT.0', (0, 1)),
+            ('SUMCARRAY(CFLAG:0:3,,CHARANUM)', 'SUMCARRAY.CFLAG.2', (0, Slot('CHARANUM', ()), 0, 3)),
+            ('SUMCARRAY(CFLAG:0:3,,)', 'SUMCARRAY.CFLAG.1', (0, 0, 3)),
+            ('MAXCARRAY(ABL:0:3,,2,)', 'MAXCARRAY.ABL.2', (0, 2, 0, 3)),
+            ('CMATCH(EXP:0:1,3,,CHARANUM)', 'CMATCH.EXP.2', (0, Slot('CHARANUM', ()), 0, 1, 3)),
+            ('MATCH(FLAG,3,,9)', 'MATCH.FLAG.2', (0, 9, 0, 3)),
+            ('FINDCHARA(CFLAG:0:1,3,,5)', 'FINDCHARA.CFLAG.2', (0, 5, 0, 1, 3)),
+            ('FINDELEMENT(CFLAG:0:1,3,,8)', 'FINDELEMENT.CFLAG.2', (0, 8, 0, 1, 3)),
+            ('INRANGECARRAY(TALENT:0:1,1,2,,CHARANUM)', 'INRANGECARRAY.TALENT.2',
+             (0, Slot('CHARANUM', ()), 0, 1, 1, 2)),
+            ('INRANGEARRAY(NOWEX:0:0,1,50,,4)', 'INRANGEARRAY.NOWEX.2', (0, 4, 0, 0, 1, 50)),
             ('MAXCARRAY(ABL:TARGET:3, 2)', 'MAXCARRAY.ABL.1', (2, Slot('TARGET', (0,)), 3)),
             ('INRANGECARRAY(TALENT:1,1,CHARANUM,1,CHARANUM)', 'INRANGECARRAY.TALENT.2',
              (1, Slot('CHARANUM', ()), Slot('TARGET', (0,)), 1, 1, Slot('CHARANUM', ()))),
@@ -2911,6 +2921,24 @@ class Stage13Wave2Tests(unittest.TestCase):
         for suffix in ('SUMCARRAY.FLAG.0', 'MAXCARRAY.CSTR.0', 'SUMCARRAY.Custom.1',
                        'INRANGECARRAY.TALENT.3', 'SQL_P_EXECUTE_SCALAR_STRING.CFLAG.0'):
             self.assertIsNone(query_signature('query.' + suffix))
+
+    def test_range_defaults_do_not_supply_needles_thresholds_or_other_banks(self):
+        from tools.n01.symbols import BUILTINS, Symbols
+        from tools.n01.terms import Invalid, Method, Unsupported, expression
+        for expr in ('INRANGECARRAY(TALENT:0:1,,1,2,3)', 'INRANGEARRAY(NOWEX:0:0,1,,3)',
+                     'CMATCH(ABL:1:2,,3)', 'FINDCHARA(CFLAG:0:1,,3,5)', 'SUMCARRAY(FLAG,,9)',
+                     'SUMCARRAY(CFLAG:0:0,,ARGS)'):
+            with self.subTest(expr=expr):
+                unit, = self.units(f'@SYSTEM_TITLE\nRETURN {expr}\n')
+                self.assertTrue(unit.issues)
+        opts = dict(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+        call = 'SUMCARRAY(CFLAG:0:0,,CHARANUM)'
+        for shadow in ({'macro_names': {'CFLAG'}}, {'author_source': True}, {'private': {'CFLAG': 1}}):
+            with self.assertRaises((Invalid, Unsupported)):
+                expression(call, Symbols(**(opts | shadow)))
+        method = expression(call, Symbols(**opts, methods={'sumcarray'}))
+        self.assertIsInstance(method, Method)
+        self.assertIsNone(method.args[1])
 
     def test_timed_modes_and_settings_survive_v1(self):
         from dataclasses import replace

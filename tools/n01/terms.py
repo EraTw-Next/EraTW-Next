@@ -435,6 +435,11 @@ CSV_NAME_BANKS = _SEARCH_NAMES | {'ABLNAME', 'BASENAME'}
 # supplies only values, never a variable name or a writable reference.
 _QUERY_ARRAYS = frozenset('ITEM TARGET FLAG TFLAG GLOBAL RESULT UP DOWN'.split())
 _QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | CSV_NAME_BANKS | {'STR', 'TSTR', 'SAVESTR'}
+_QUERY_START = {
+    'SUMCARRAY': 1, 'MAXCARRAY': 1,
+    'MATCH': 2, 'CMATCH': 2, 'FINDCHARA': 2, 'FINDELEMENT': 2,
+    'INRANGEARRAY': 3, 'INRANGECARRAY': 3,
+}
 
 
 def query_signature(wire):
@@ -461,6 +466,13 @@ def query_signature(wire):
         axes = (1, 1) if bank in CHAR_ARRAYS else (1,)
         return (*bounds, *axes, *((1,) if op != 'SUMARRAY' else ())), 1
     return None
+
+
+def _native_range(name, args, symbols):
+    if (name not in _QUERY_START or symbols.author_source or not args or type(args[0]) is not Slot
+            or _index_shadowed(name, symbols) or _index_shadowed(args[0].bank, symbols)):
+        return False
+    return query_signature(f'query.{name}.{args[0].bank}.2') is not None
 
 
 # A bounded postfix shape, not expression text. Leaves are v1 values;
@@ -2595,6 +2607,12 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             actual.append(Literal(''))  # absent filter or sort, never the destination
                         elif tokens[pos] == ',' and ordered and pure and builtin in ('SUBSTRING', 'SUBSTRINGU') and len(actual) == 1:
                             actual.append(0)
+                        elif (tokens[pos] == ',' and ordered and symbols.game and pure
+                              and len(actual) == _QUERY_START.get(builtin) and tokens[pos + 1] != ','
+                              and _native_range(builtin, actual, symbols)):
+                            # E defaults only the omitted lower endpoint to zero.
+                            # A missing end still uses the live length or CHARANUM.
+                            actual.append(0)
                         elif tokens[pos] == ',' and pure and builtin == 'SUMARRAY' and len(actual) == 1:
                             # SumArrayMethod: an omitted start is zero. Require an explicit end.
                             if tokens[pos + 1] in (',', ')'):
@@ -2707,6 +2725,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                         if (ordered and symbols.game and tokens[pos] == ')' and
                                 (user_method and not symbols.author_source or
                                  pure and builtin == 'DT_SELECT' and not symbols.author_source or
+                                 pure and _native_range(builtin, actual, symbols) or
                                  pure and builtin in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT', 'STRJOIN'))):
                             break
                         if (symbols.native and tokens[pos] == ')' and (not pure or token == 'GROUPMATCH' or ordered and builtin in _PURE_SHAPES)
