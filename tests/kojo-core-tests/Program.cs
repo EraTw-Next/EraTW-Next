@@ -29,7 +29,7 @@ internal sealed class TestHost : IAtomicHost, ICorePorts, ICoreDispatch
     public void Accept(in Answer answer) => Accepted.Add(answer);
 }
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly NodeRef Root = new(1, 1);
     private static NodeRef At(uint n, uint block = 1) => new(block, n);
@@ -663,6 +663,7 @@ internal static class Program
         {
             if (args is ["--probe"]) { Probe.Run(); return 0; }
             if (args is ["--wait-probe"]) { Probe.RunWait(); return 0; }
+            if (args is ["--w4-sender"]) { SenderRoots(); return 0; }
             if (args is ["--reject-site", var rejectAbi, var rejectedPath])
             {
                 try { using var rejected = PackageReader.Import(rejectedPath, rejectAbi, CompatDispatch.Authorize); }
@@ -751,6 +752,7 @@ internal static class Program
             Operators();
             PatternOrigins();
             ButtonSources();
+            SenderRoots();
             FrameJoin();
             QolSort();
             DepthLimit();

@@ -101,6 +101,9 @@ public sealed class Execution : IKojoExecution
             var key = new WaitKey(session, epoch, checked(Math.Max(request, previous.Request) + 1),
                                   checked(previous.Revision + 1));
             var wait = snapshot.Wait with { Key = key };
+            // The snapshot already contains the complete local prefix. A
+            // successful cold load cannot leave another fresh start available.
+            program.Inputs?.Retire();
             this.session = session;
             currentEpoch = epoch;
             request = key.Request;
@@ -117,8 +120,11 @@ public sealed class Execution : IKojoExecution
 
     public Step Advance(ulong session, NodeRef entry) => Dispatch(session, entry, null);
     public Step Resume(in Answer answer) => Dispatch(answer.Key.Session, default, answer);
+    internal Step StartRoot(ulong session, RootInputs inputs, ReadOnlySpan<Value> values) =>
+        Dispatch(session, inputs.Entry, null, inputs, values);
 
-    private Step Dispatch(ulong id, NodeRef entry, Answer? answer)
+    private Step Dispatch(ulong id, NodeRef entry, Answer? answer,
+        RootInputs? inputs = null, ReadOnlySpan<Value> values = default)
     {
         if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
         {
@@ -128,17 +134,23 @@ public sealed class Execution : IKojoExecution
         try
         {
             violation = false;
+            if (inputs != null && (Depth != 0 || answer != null || !ReferenceEquals(rootProgram.Inputs, inputs)))
+                return Fault("CAPABILITY_DENIED", entry);
             if (answer is { } input)
             {
                 if (!Accept(input)) return Fault("INPUT_STALE");
             }
             else if (Depth == 0)
             {
-                if (!program.IsRoot(entry)) return Fault("CAPABILITY_DENIED", entry);
+                if (!program.IsRoot(entry) || !ReferenceEquals(program.Inputs, inputs))
+                    return Fault("CAPABILITY_DENIED", entry);
+                var root = Frame.Create(program, entry, []);
+                if (inputs != null && !inputs.Initialize(root.Locals, values))
+                    return Fault("CAPABILITY_DENIED", entry);
                 session = id;
                 LastError = null;
                 Disposition = 255;
-                frames.Add(Frame.Create(program, entry, []));
+                frames.Add(root);
             }
             else if (id != session || entry != Current.Cursor) return Fault("INPUT_STALE");
             else if (Waiting != null) return Suspended();

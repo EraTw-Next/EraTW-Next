@@ -1,0 +1,72 @@
+using System.Collections.Immutable;
+using EraTW.Next.KojoCore;
+
+internal static partial class Program
+{
+    private static CoreProgram Adapter(RootInputs gate, ImmutableArray<byte> types, bool swapped = false)
+    {
+        var args = types.Select((_, i) => (Expr)new Local((uint)(i + 1))).ToImmutableArray();
+        if (swapped) args = args.SetItem(0, new Local(2));
+        uint dest = (uint)types.Length + 1;
+        var nodes = new Dictionary<NodeRef, Node>
+        {
+            [Root] = new Call(At(1, 2), args, dest, At(2)) { Entry = new(1, 1, types.Add(1)) },
+            [At(2)] = new Return(1, new Local(dest)),
+            [At(1, 2)] = new Interact(1, 1, 0, Template.Empty, new Literal(default), new Literal(default),
+                [], At(2, 2), default) { Entry = new(1, 2, types) },
+            [At(2, 2)] = new Say(new([.. args.Select(a => new Insert(a))]), 0, 0, At(3, 2)),
+            [At(3, 2)] = new Return(1, Op(1, args[^2], args[^1]))
+        };
+        return new(new("adapter", "tables", 3),
+            nodes.Select(p => KeyValuePair.Create(p.Key, p.Value with { Sources = [new(10, p.Key.Node)] })),
+            [Root], [new(1, [], 1), new(2, types, 1)], [], null, null, null, [], gate);
+    }
+
+    private static void SenderRoots()
+    {
+        foreach (ImmutableArray<byte> types in new ImmutableArray<byte>[] { [1, 1], [2, 1, 1] })
+        {
+            var host = new TestHost();
+            Value[] actual = types.Length == 2
+                ? [Value.I64(-17), Value.I64(42)] : [Value.String("食事"), Value.I64(-17), Value.I64(42)];
+            var gate = new RootInputs(Root, types);
+            var program = Adapter(gate, types);
+            var vm = new Execution(program, host, host);
+            Assert(vm.Advance(7, Root).Code == "CAPABILITY_DENIED" && !program.IsDispatchTarget(Root) &&
+                new RootInputs(Root, types).Start(vm, 7, actual).Code == "CAPABILITY_DENIED" &&
+                vm.Depth == 0, "unprotected route or foreign gate");
+            var expected = actual.ToArray();
+            var held = gate.Start(vm, 7, actual);
+            Array.Clear(actual);
+            Assert(held.State == 1 && vm.Depth == 2 && host.Output.Count == 0 &&
+                gate.Start(vm, 7, expected).Code == "CAPABILITY_DENIED", "root initialization at nonzero depth");
+            var stack = new StackState(2, 0, 0, false, false, false, true);
+            Rejected(() => vm.Capture(stack with { CompatDepth = 1 }, []), "CHECKPOINT_MIXED_STACK");
+            var snapshot = vm.Capture(stack, [4]);
+            Assert(snapshot.Frames[0].Locals.Take(types.Length).SequenceEqual(expected) &&
+                   snapshot.Frames[1].Locals.SequenceEqual(expected), "sender to child lost values");
+            var coldGate = new RootInputs(Root, types);
+            var cold = new Execution(Adapter(coldGate, types), host, host);
+            var fresh = cold.Restore(snapshot, 7, 2);
+            Assert(fresh.State == 1 && fresh.Key != held.Key &&
+                cold.Resume(new(held.Key, 0, default, 1)).Code == "INPUT_STALE", "stale sender generation");
+            var done = cold.Resume(new(fresh.Key, 0, default, 1));
+            Assert(done.State == 2 && done.Result == Value.I64(25) &&
+                   coldGate.Start(cold, 7, expected).Code == "CAPABILITY_DENIED" &&
+                   host.Output.Select(x => x.Value).SequenceEqual(expected), "cold sender value replay");
+            Assert(vm.Resume(new(held.Key, 0, default, 1)).Result == Value.I64(25) &&
+                   gate.Start(vm, 7, expected).Code == "CAPABILITY_DENIED", "reused sender");
+            foreach (var invalid in new[] { expected[1..], actual, expected.Append(Value.I64(0)).ToArray() })
+            {
+                var other = new RootInputs(Root, types);
+                var target = new Execution(Adapter(other, types), host, host);
+                Assert(other.Start(target, 7, invalid).Code == "CAPABILITY_DENIED" && target.Depth == 0 &&
+                       other.Start(target, 7, expected).Code == "CAPABILITY_DENIED",
+                       "invalid sender argument count or type");
+            }
+            Rejected(() => Adapter(new RootInputs(Root, types), types, true), "PACK_DECODE");
+            Rejected(() => Adapter(new RootInputs(Root, [1, 2]), types), "PACK_DECODE");
+        }
+        Console.WriteLine("W4: typed root inputs, argument copy, mixed capture and cold return passed");
+    }
+}

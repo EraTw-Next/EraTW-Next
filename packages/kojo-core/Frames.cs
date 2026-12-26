@@ -10,6 +10,29 @@ public sealed record FrameSnapshot(NodeRef Entry, NodeRef Cursor, NodeRef Contin
 public sealed record CoreSnapshot(ProgramIdentity Identity, ImmutableArray<FrameSnapshot> Frames,
     PendingWait Wait, ImmutableArray<long> RandomState);
 
+// The trusted loader keeps the only reference to this one-shot handle. There
+// is no operand, route flag or serialized field that can supply a handle.
+public sealed class RootInputs(NodeRef entry, ImmutableArray<byte> types)
+{
+    internal NodeRef Entry { get; } = entry;
+    internal ImmutableArray<byte> Types { get; } = types;
+    private int consumed;
+
+    public Step Start(Execution execution, ulong session, ReadOnlySpan<Value> values) =>
+        execution.StartRoot(session, this, values);
+
+    internal bool Retire() => Interlocked.Exchange(ref consumed, 1) == 0;
+
+    internal bool Initialize(Span<Value> locals, ReadOnlySpan<Value> values)
+    {
+        if (!Retire() || values.Length != Types.Length || locals.Length < values.Length) return false;
+        values.CopyTo(locals);
+        for (int i = 0; i < Types.Length; i++)
+            if (locals[i].Kind != Types[i] || !CoreProgram.Valid(locals[i])) return false;
+        return true;
+    }
+}
+
 internal sealed class Frame(CoreProgram program, NodeRef entry, NodeRef cursor, NodeRef continuation,
     uint destination, byte returnType, uint signatureId, Value[] locals)
 {

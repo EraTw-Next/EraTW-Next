@@ -12,6 +12,7 @@ public sealed class CoreProgram
     private readonly Dictionary<uint, Signature> signatures = [];
     private readonly Dictionary<uint, Binding> bindings = [];
     private readonly HashSet<NodeRef> roots = [];
+    internal RootInputs? Inputs { get; }
     private readonly Dictionary<uint, string> frameServices = [];
     // Only contiguous entry declarations establish lendable storage. A Call's
     // literal selector is checked against its own entry, never an ancestor ID.
@@ -32,7 +33,7 @@ public sealed class CoreProgram
         waitModes.TryGetValue((entry, cursor), out var mode) &&
         wait.NoFocus == (mode == SchedulerOp.NoFocus) && wait.ExpiryOnly == (mode == SchedulerOp.ExpiryOnly) &&
         wait.OneInput == (mode == SchedulerOp.OneText);
-    public bool IsDispatchTarget(NodeRef key) => (dispatchRoots.Contains(key) || roots.Contains(key)) &&
+    public bool IsDispatchTarget(NodeRef key) => Inputs?.Entry != key && (dispatchRoots.Contains(key) || roots.Contains(key)) &&
         !methods.Contains(key) && Nodes[key].Entry is { Flags: 1 } e && signatures[e.SignatureId].Parameters.IsEmpty;
 
     // A dispatcher is always an effect, even if the resolved method is pure.
@@ -77,6 +78,12 @@ public sealed class CoreProgram
         IEnumerable<NodeRef> routes, IEnumerable<Signature> signatures, IEnumerable<Binding> bindings,
         Func<Binding, Signature, bool>? authorize, IEnumerable<uint>? formatSymbols, Func<Binding, string>? bindingName,
         IEnumerable<NodeRef> dispatchTargets)
+        : this(identity, nodes, routes, signatures, bindings, authorize, formatSymbols, bindingName, dispatchTargets, null) { }
+
+    public CoreProgram(ProgramIdentity identity, IEnumerable<KeyValuePair<NodeRef, Node>> nodes,
+        IEnumerable<NodeRef> routes, IEnumerable<Signature> signatures, IEnumerable<Binding> bindings,
+        Func<Binding, Signature, bool>? authorize, IEnumerable<uint>? formatSymbols, Func<Binding, string>? bindingName,
+        IEnumerable<NodeRef> dispatchTargets, RootInputs? inputs)
     {
         Check(!string.IsNullOrEmpty(identity.Package) && !string.IsNullOrEmpty(identity.Tables));
         Identity = identity;
@@ -147,6 +154,27 @@ public sealed class CoreProgram
         }
         foreach (var key in dispatchTargets)
             Check(!roots.Contains(key) && Nodes.TryGetValue(key, out var target) && target.Entry != null && dispatchRoots.Add(key));
+        if (inputs != null)
+        {
+            Inputs = inputs;
+            // A protected root is a zero-parameter adapter. Its local prefix is
+            // forwarded once in order and its only other slot is the result.
+            var types = inputs.Types;
+            if (roots.Count != 1 || !roots.Contains(inputs.Entry) || types.IsDefaultOrEmpty ||
+                Nodes[inputs.Entry] is not Call { Entry: { Flags: 1 } layout } call)
+                throw new CoreException("PACK_DECODE");
+            var signature = this.signatures[layout.SignatureId];
+            Check(signature.Parameters.IsEmpty && signature.Result <= 1 &&
+                  layout.LocalTypes.Length == types.Length + signature.Result &&
+                  layout.LocalTypes.AsSpan().StartsWith(types.AsSpan()) && types.All(t => t is 1 or 2) &&
+                  call.Destination == (signature.Result == 0 ? 0 : types.Length + 1) &&
+                  (signature.Result == 0 || layout.LocalTypes[^1] == 1) && !call.Args.IsDefault &&
+                  call.Args.Length >= types.Length && Nodes.GetValueOrDefault(call.Next) is Return tail &&
+                  (signature.Result == 0 ? tail.Value is Literal { Value.Kind: 0 } :
+                      tail.Value is Local result && result.Slot == call.Destination));
+            for (int i = 0; i < call.Args.Length; i++)
+                Check(i < types.Length ? call.Args[i] is Local slot && slot.Slot == i + 1 : call.Args[i] is Literal);
+        }
         // Verify every entry, not only the routed ones. A pure-to-pure cycle is
         // safe iff each member's full CFG satisfies the same local restrictions.
         var covered = new HashSet<NodeRef>();
@@ -192,7 +220,7 @@ public sealed class CoreProgram
 
     private Signature Target(NodeRef key, bool pure)
     {
-        if (!Nodes.TryGetValue(key, out var node) || node.Entry is not { } e || (pure && e.Flags != 3))
+        if (Inputs?.Entry == key || !Nodes.TryGetValue(key, out var node) || node.Entry is not { } e || (pure && e.Flags != 3))
             throw new CoreException("PACK_DECODE");
         return signatures[e.SignatureId];
     }
