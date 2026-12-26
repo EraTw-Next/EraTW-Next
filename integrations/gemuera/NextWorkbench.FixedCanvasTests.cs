@@ -59,6 +59,22 @@ public partial class NextWorkbench
         File.CreateSymbolicLink(path, copy);
         AssertNative(!bridge.Change(voice, -1) && voice.Value == "90%" && _stageMix.Voice == .9f,
             "A refused write was reported as saved or lost the session value.");
+        RegisterNativeDisplay(bridge);
+        var fps = Find("Fps");
+        int before = FrameRateHelper.CurrentFrameRate;
+        AssertNative(bridge.Change(fps, 1) && FrameRateHelper.CurrentFrameRate != before &&
+            Engine.MaxFps == FrameRateHelper.CurrentFrameRate, "Frame rate change missed the real host.");
+        string displayPath = ProjectSettings.GlobalizePath("user://settings.cfg");
+        int applied = Engine.MaxFps;
+        using (var settings = new ConfigFile())
+            AssertNative(settings.Load(displayPath) == Error.Ok &&
+                settings.GetValue("Display", "FrameRateIndex").AsInt32() == FrameRateHelper.FrameRates.IndexOf(applied),
+                "Frame rate was not saved.");
+        File.Move(displayPath, displayPath + ".original");
+        File.CreateSymbolicLink(displayPath, displayPath + ".original");
+        AssertNative(!bridge.Change(fps, -1) && FrameRateHelper.CurrentFrameRate == applied &&
+            Engine.MaxFps == applied, "Frame rate followed a redirected preferences file.");
+        GD.Print("ERATW_FPS_SETTINGS:PASS applied=true persisted=true redirectRefused=true");
         GD.Print("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true");
     }
 

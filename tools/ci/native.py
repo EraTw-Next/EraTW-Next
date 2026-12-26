@@ -199,6 +199,8 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
     lines = result.stdout.splitlines()
     if args and lines.count("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true") != 1:
         raise RuntimeError("Missing stage settings checks.")
+    if args and lines.count("ERATW_FPS_SETTINGS:PASS applied=true persisted=true redirectRefused=true") != 1:
+        raise RuntimeError("Missing frame rate settings checks.")
     markers = [line for line in lines if line.startswith('ERATW_FIXED_CANVAS:PASS ')]
     for size in ('1920, 1080', '1280, 720', '1280, 800', '3840, 2160', '1920, 800'):
         count = sum(f'physical=({size}) logical=(1920, 1080)' in line for line in markers)

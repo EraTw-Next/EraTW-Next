@@ -13,9 +13,19 @@ public partial class NextWorkbench
         b.Choice(0, display, "Fps", "帧率上限", "垂直同步和设备性能会限制实际帧率",
             () => FrameRateHelper.CurrentFrameRate, fps =>
             {
-                FrameRateHelper.frame_rate_index = FrameRateHelper.FrameRates.IndexOf(fps);
+                // The host setter updates its cache even when ConfigFile.Save fails.
+                // Reject unsafe inputs before calling it and verify the actual file afterwards.
+                const string path = "user://settings.cfg";
+                using var settings = new ConfigFile();
+                if (new FileInfo(ProjectSettings.GlobalizePath(path)).LinkTarget != null ||
+                    settings.Load(path) is not (Error.Ok or Error.FileNotFound)) throw new IOException();
+                int index = FrameRateHelper.FrameRates.IndexOf(fps);
+                FrameRateHelper.frame_rate_index = index;
                 FrameRateHelper.Apply();
-                KeepNative("FrameRateIndex", FrameRateHelper.frame_rate_index);
+                using var saved = new ConfigFile();
+                if (saved.Load(path) != Error.Ok || saved.GetValue("Display", "FrameRateIndex", -1) is not
+                    { VariantType: Variant.Type.Int } stored || stored.AsInt64() != index) throw new IOException();
+                KeepNative("FrameRateIndex", index);
             }, FrameRateHelper.FrameRates.ToArray(), 60, fps => fps + " FPS");
         if (DisplayServer.GetName() != "headless" && !OS.HasFeature("mobile"))
         {
