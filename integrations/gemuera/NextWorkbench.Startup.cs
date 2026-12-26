@@ -16,22 +16,7 @@ public partial class NextWorkbench
         try
         {
             string path = Path.GetFullPath(requested);
-            if (MinorShift.Emuera.GameProc.ErbLoader.BinarySelected)
-            {
-                try
-                {
-                    var mount = MinorShift.Emuera.GameProc.ErbLoader.OpenBinary(path, CompatDispatch.NativeSites());
-                    EmueraThread.instance.NextBindKojoProfile(mount);
-                    TreeExited += MinorShift.Emuera.GameProc.ErbLoader.CloseBinary;
-                }
-                catch (Exception e)
-                {
-                    MinorShift.Emuera.GameProc.ErbLoader.CloseBinary();
-                    reason = $"{(e is PackageException ? "" : "PACK_DECODE ")}file={System.Environment.GetEnvironmentVariable("ERATW_N01_PACK")} phase=startup cause={e.Message}";
-                    return false;
-                }
-            }
-            if (!FirstWindow.ConfigureLegacyRunnerSession(path, "snake", out reason)) return false;
+            if (!FirstWindow.ConfigureLegacyRunnerSession(path, _profile, out reason)) return false;
             _gameRoot = path;
             return true;
         }
@@ -48,9 +33,11 @@ public partial class NextWorkbench
         if (MinorShift.Emuera.GameProc.ErbLoader.BinarySelected)
         {
             Console.Error.WriteLine($"Native player could not start: {reason} {detailText}");
-            GetTree().Quit(1);
+            _boot.ShowFailure("游戏包无法启动 · " + reason);
+            if (DisplayServer.GetName() == "headless") GetTree().Quit(1);
             return;
         }
+        _boot.Leave();
         const string probePrefix = "--next-startup-recovery-test=";
         string[] args = OS.GetCmdlineUserArgs();
         bool headless = DisplayServer.GetName() == "headless";
@@ -114,9 +101,8 @@ public partial class NextWorkbench
                 _startupPicker = null;
                 recovery.Hide();
                 recovery.QueueFree();
-                StartWorkbench(explicitGameRoot: true);
-                SetProcess(true);
-                SetProcessInput(true);
+                BeginClip();
+                _ = PrepareWorkbenchAsync(_gameRoot, true);
             };
             pick = new Button { Name = "StartupChooseGame", Text = "选择游戏目录…" };
             pick.Pressed += () => dialog.PopupCenteredRatio(.72f);

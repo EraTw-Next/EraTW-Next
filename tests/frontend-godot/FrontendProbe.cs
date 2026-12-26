@@ -16,8 +16,14 @@ public partial class FrontendProbe : Control
         try
         {
             var root = OS.GetCmdlineUserArgs().Single(a => a.StartsWith("--media-root="))["--media-root=".Length..];
+            if (OS.GetCmdlineUserArgs().Contains("--slow-boot"))
+                await ProbeSlowBoot(root);
             await ProbePlayback(root);
             await ProbeWindow(root);
+            await ProbeShell(root);
+            await ProbeShellAudio(root);
+            // Wait for the final generator to retire on the mix thread before engine teardown.
+            await ToSignal(GetTree().CreateTimer(.2), SceneTreeTimer.SignalName.Timeout);
             GD.Print("ERATW_FRONTEND:PASS");
             GetTree().Quit();
         }

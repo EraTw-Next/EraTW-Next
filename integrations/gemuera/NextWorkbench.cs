@@ -6,6 +6,7 @@ using System.IO;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 
 public partial class NextWorkbench : Control
@@ -59,18 +60,10 @@ public partial class NextWorkbench : Control
         _fixedCanvasPreview = OS.GetCmdlineUserArgs().Contains("--next-fixed-canvas");
         _previewOriginalW1Portrait = OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
         _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
-        var rootArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root=", StringComparison.Ordinal));
-        string requested = rootArg is null
-            ? ProjectSettings.GlobalizePath("res://Next/fixture") : rootArg["--game-root=".Length..];
-        if (!TryConfigureGameDirectory(requested, out string reason))
-        {
-            ShowStartupRecovery(reason);
-            return;
-        }
-        StartWorkbench(rootArg is not null);
+        BeginPresentation();
     }
 
-    private void StartWorkbench(bool explicitGameRoot)
+    private async Task StartWorkbenchAsync(bool explicitGameRoot)
     {
         var watchArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-watch="));
         if (watchArg is not null)
@@ -144,6 +137,7 @@ public partial class NextWorkbench : Control
         _sceneToolbar.AddChild(_newGame);
         _sceneToolbar.AddChild(_legacyLoad);
         BuildStage(layout);
+        if (!await LoadingStep("正在准备阅读界面")) return;
 
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
         layout.AddChild(_hostArea);
@@ -186,6 +180,8 @@ public partial class NextWorkbench : Control
         BuildCharacterArt();
         BuildSceneMedia();
         BuildPrimitiveInput();
+        MoveChild(_boot, -1);
+        if (!await LoadingStep("正在连接原生宿主")) return;
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
         try
@@ -218,6 +214,9 @@ public partial class NextWorkbench : Control
         }
         _nativeMain = ResourceLoader.Load<PackedScene>("res://main.tscn").Instantiate<EmueraMain>();
         _viewport.AddChild(_nativeMain);
+        SetProcess(true);
+        SetProcessInput(true);
+        SetProcessUnhandledKeyInput(true);
         ApplyRequestedWindowSize();
         if (OS.GetCmdlineUserArgs().Contains("--next-w1-gpu-baseline"))
             _ = PrintGraphicsBaselineAsync();
@@ -369,7 +368,7 @@ public partial class NextWorkbench : Control
 
     private void ApplyNativeInputOwner()
     {
-        bool allowed = NativeSurfaceActive && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
+        bool allowed = NativeSurfaceActive && !BootOwnsInput && !_transitioning && !_closing && !_historyWindow.Visible && !EditingPalette && !MediaPanelOpen;
         _native.InputSuspended = !allowed;
         _native.MouseFilter = allowed ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
         _viewport.GuiDisableInput = !allowed;
@@ -393,6 +392,7 @@ public partial class NextWorkbench : Control
         var journal = NextBridge.Journal;
         if (journal is null)
         {
+            UpdateLoadingStatus();
             _timedInputNotice.Hide();
             return;
         }
@@ -478,6 +478,7 @@ public partial class NextWorkbench : Control
         }
         finally
         {
+            SyncTitle();
             ObserveSceneMedia();
             RenderTimedInputNotice();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -710,6 +711,11 @@ public partial class NextWorkbench : Control
     private bool Submit(NativeFrame frame, string value)
     {
         if (MediaPanelOpen || _checkpointPanel.Visible || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _presentationFailure is not null || _transitioning || _closing || frame.Revision == _submittedRevision) return false;
+        return QueuePlayerChoice(frame, value);
+    }
+
+    private bool QueuePlayerChoice(NativeFrame frame, string value)
+    {
         bool queued = NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, value);
         if (queued)
         {
@@ -727,6 +733,7 @@ public partial class NextWorkbench : Control
 
     public override void _UnhandledKeyInput(InputEvent @event)
     {
+        if (BootOwnsInput) return;
         if (@event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Enter or Key.KpEnter } &&
             GetViewport().GuiGetFocusOwner() is not (BaseButton or LineEdit) && TryContinueReading())
             GetViewport().SetInputAsHandled();

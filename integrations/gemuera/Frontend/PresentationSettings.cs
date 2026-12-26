@@ -9,6 +9,8 @@ internal sealed record PresentationPreferences
 {
     public WindowMediaLayout MediaLayout { get; init; } = WindowMediaLayout.Default;
     public bool ClipMuted { get; init; }
+    public string? BootVideo { get; init; }
+    public bool ShowBootHint { get; init; } = true;
     public float MediaVolume { get; init; } = .7f;
 
     internal PresentationPreferences Normalized() => this with

@@ -102,11 +102,19 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     public long PlayedFrames => _playback is null ? 0 :
         Math.Max(0, _submitted - (_capacity - _playback.GetFramesAvailable()) - _latency);
 
-    public void Stop()
+    // Stop decoding immediately. A short fade may still use the last uploaded
+    // texture and already buffered samples until Stop releases the Godot objects.
+    public void EndDecoding()
     {
         SetProcess(false);
         _stream?.Dispose();
         _stream = null;
+    }
+
+    public void Stop()
+    {
+        EndDecoding();
+        Failure = null;
         FrameIndex = -1;
         Texture = null;
         _texture?.Dispose();

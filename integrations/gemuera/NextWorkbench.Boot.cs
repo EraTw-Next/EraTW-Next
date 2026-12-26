@@ -1,0 +1,183 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Godot;
+using EraTW.Next.GEmuera;
+using Loader = MinorShift.Emuera.GameProc.ErbLoader;
+
+public partial class NextWorkbench
+{
+    private BootTitleMediaShell _boot = null!;
+    private (Guid Session, long Revision)? _title;
+    private string _profile = "snake";
+    private bool _openingBinary;
+    private string? _hostStage;
+    internal bool BehindLauncher { get; init; }
+    private bool BootOwnsInput => _boot is { Phase: BootPhase.Booting or BootPhase.TitleOverlay or BootPhase.Failed };
+
+    private void BeginPresentation()
+    {
+        SetProcess(false);
+        SetProcessInput(false);
+        SetProcessUnhandledKeyInput(false);
+        SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        var settings = new PresentationSettings(ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json")));
+        settings.SaveFailed += error => GD.PushWarning("显示偏好仅应用到本次会话 · " + error);
+        _preferences = settings;
+        _boot = new BootTitleMediaShell();
+        AddChild(_boot);
+        _boot.HintChanged += show => _preferences.Update(_preferences.Current with { ShowBootHint = show });
+        _boot.Chosen += ChooseTitle;
+        _boot.Skipped += () => { if (_native != null) ApplyNativeInputOwner(); };
+        BeginClip();
+        if (BehindLauncher)
+        {
+            _boot.DisplayBehindLauncher(true);
+            return;
+        }
+        var arg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root=", StringComparison.Ordinal));
+        string requested = arg == null ? ProjectSettings.GlobalizePath("res://Next/fixture") : arg["--game-root=".Length..];
+        _ = PrepareWorkbenchAsync(requested, arg != null);
+    }
+
+    internal void LaunchSelected(string path, string profile)
+    {
+        _boot.DisplayBehindLauncher(false);
+        _profile = profile;
+        _ = PrepareWorkbenchAsync(path, true);
+    }
+
+    private void BeginClip()
+    {
+        var prefs = _preferences.Current;
+        var clip = System.Environment.GetEnvironmentVariable("ERATW_BOOT_MEDIA") ?? prefs.BootVideo;
+        if (clip != null && (clip.StartsWith("res://", StringComparison.Ordinal) ||
+            clip.StartsWith("user://", StringComparison.Ordinal))) clip = ProjectSettings.GlobalizePath(clip);
+        _boot.Begin(BootMedia.Find(clip, ProjectSettings.GlobalizePath("user://media"),
+            ProjectSettings.GlobalizePath("res://assets/boot")), prefs.MediaVolume, prefs.ShowBootHint);
+    }
+
+    private async Task<bool> LoadingStep(string label)
+    {
+        _boot.Progress(label);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        return IsInsideTree() && !_closing;
+    }
+
+    private async Task PrepareWorkbenchAsync(string path, bool explicitRoot)
+    {
+        GetTree().AutoAcceptQuit = false;
+        try
+        {
+            if (!await LoadingStep("正在准备游戏目录") || !await LoadingStep("正在检查启动配置")) return;
+            if (Loader.BinarySelected && !await OpenPackageAsync(path)) return;
+            if (!TryConfigureGameDirectory(path, out var reason))
+            {
+                ShowStartupRecovery(reason);
+                return;
+            }
+            if (await LoadingStep("正在准备舞台")) await StartWorkbenchAsync(explicitRoot);
+        }
+        catch (Exception error)
+        {
+            GD.PushError(error.ToString());
+            _boot.ShowFailure("启动失败 · " + error.Message);
+            if (DisplayServer.GetName() == "headless") GetTree().Quit(1);
+        }
+    }
+
+    private async Task<bool> OpenPackageAsync(string path)
+    {
+        _openingBinary = true;
+        try
+        {
+            _boot.Progress("正在校验本地游戏包");
+            // No session exists yet. The original loader performs its checks on
+            // a worker. The Godot thread retains ownership of binding and teardown.
+            var mount = await Task.Run(() => Loader.OpenBinary(Path.GetFullPath(path), CompatDispatch.NativeSites()));
+            if (_closing) { Loader.CloseBinary(); return false; }
+            EmueraThread.instance.NextBindKojoProfile(mount);
+            TreeExited += Loader.CloseBinary;
+            return true;
+        }
+        catch (Exception e)
+        {
+            Loader.CloseBinary();
+            if (!_closing) ShowStartupRecovery($"{(e is PackageException ? "" : "PACK_DECODE ")}file={System.Environment.GetEnvironmentVariable("ERATW_N01_PACK")} phase=startup cause={e.Message}");
+            return false;
+        }
+        finally
+        {
+            _openingBinary = false;
+            if (_closing) GetTree().Quit();
+        }
+    }
+
+    private void UpdateLoadingStatus()
+    {
+        if (_boot.Phase != BootPhase.Booting) return;
+        string? stage = _nativeMain.NextStartupStatus;
+        if (_hostStage == stage) return;
+        _hostStage = stage;
+        if (stage is "Unable to start game." or "Unable to resolve compatibility profile.")
+            _boot.ShowFailure("原生宿主无法启动 · " + stage);
+        else _boot.Progress(stage switch {
+            "Loading config..." => "正在读取本地配置",
+            "Creating interface..." => "正在准备交互界面",
+            "Starting game..." => "正在启动游戏",
+            _ => "正在等待首屏"
+        });
+    }
+
+    private void SyncTitle()
+    {
+        if (_transitioning || _closing) return;
+        var frame = NextBridge.Latest;
+        if (_presentationFailure != null || frame is { Ended: true } or { Error: not null })
+        {
+            // Reveal the original error or end-of-session diagnostics.
+            EndTitle();
+            return;
+        }
+        if (frame == null || frame.RequestId < 0) { UpdateLoadingStatus(); return; }
+        if (_shown is not { } shown || shown.SessionId != frame.SessionId || shown.Revision != frame.Revision) return;
+        if (!(frame.AtBuiltInTitle || frame.AtScriptedTitle && frame.TrialTextInputComplete) || frame.TimeoutMs > 0 ||
+            _submittedRevision == frame.Revision)
+        {
+            EndTitle();
+            return;
+        }
+        if (_title == (frame.SessionId, frame.Revision)) return;
+        if (!_playerCanSubmit) { EndTitle(); return; }
+        TitleOption[] menu;
+        if (NativeDecision.BuiltInTitleInput(shown, false) is { } start &&
+            NativeDecision.BuiltInTitleInput(shown, true) is { } load)
+            menu = [new("开始新游戏", start), new("读取存档", load)];
+        else if (shown.Choices.Length > 0 && shown.Choices.All(c => !string.IsNullOrWhiteSpace(c.Label)))
+            menu = shown.Choices.Select(c => new TitleOption(c.Label, c.Value)).ToArray();
+        else { EndTitle(); return; }
+        _title = (frame.SessionId, frame.Revision);
+        _boot.ShowTitle(menu, frame.Revision);
+        ApplyNativeInputOwner();
+    }
+
+    private void ChooseTitle(long revision, string value)
+    {
+        if (_privacy || _boot.Phase != BootPhase.TitleOverlay || _shown is not { } current ||
+            _title != (current.SessionId, revision) || current.Revision != revision ||
+            !NextBridge.CanSubmitPlayer(current)) return;
+        // The background can be the native canvas solely due to decorative art.
+        // Only a complete, freshly bound title has an alternative input owner.
+        if (QueuePlayerChoice(current, value)) EndTitle();
+    }
+
+    private void EndTitle()
+    {
+        if (_title == null && _boot.Phase == BootPhase.InGame) return;
+        _title = null;
+        _boot.Leave();
+        ApplyNativeInputOwner();
+    }
+}

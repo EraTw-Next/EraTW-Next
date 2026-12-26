@@ -15,6 +15,8 @@ public partial class NextWorkbench
         if (_transitioning || _closing) return false;
         await _lifecycle.WaitAsync();
         _transitioning = true;
+        EndTitle();
+        ObserveSceneMedia();
         ApplyNativeInputOwner();
         RenderChoices(); RenderInput();
         try
@@ -45,7 +47,12 @@ public partial class NextWorkbench
     public override void _Notification(int what)
     {
         if (what != NotificationWMCloseRequest) return;
-        if (_startupRecovery is not null) GetTree().Quit(2);
+        if (_nativeMain is null)
+        {
+            _closing = true;
+            _boot?.Leave();
+            if (!_openingBinary) GetTree().Quit(_startupRecovery != null ? 2 : 0);
+        }
         else _ = CloseAsync(0);
     }
 
@@ -53,6 +60,8 @@ public partial class NextWorkbench
     {
         if (_closing) return;
         _closing = true;
+        EndTitle();
+        ObserveSceneMedia();
         await _lifecycle.WaitAsync();
         _transitioning = true;
         ApplyNativeInputOwner();

@@ -612,6 +612,9 @@ internal sealed partial class EmueraConsole
                     GameProc.InputType.IntValue or GameProc.InputType.StrValue or GameProc.InputType.AnyValue ||
                  (InputType is GameProc.InputType.IntButton or GameProc.InputType.StrButton) && choices.Count > 0) &&
                 choices.All(c => !string.IsNullOrWhiteSpace(c.Label)),
+            AtScriptedTitle = identity.RequestId >= 0 && (GameProc.ErbLoader.BinarySelected
+                ? GlobalStatic.Process?.NextKojo?.AtTitleInput == true
+                : process?.SystemState == GameProc.SystemStateCode.Normal && wait == "SYSTEM_TITLE"),
             AtBuiltInTitle = process?.SystemState == GameProc.SystemStateCode.Openning &&
                 identity.RequestId >= 0 && InputType == GameProc.InputType.IntValue,
             WaitCallPath = identity.RequestId >= 0 && NativeCallTrace.Enabled ? process?.CaptureNextWaitCallPath() : null,

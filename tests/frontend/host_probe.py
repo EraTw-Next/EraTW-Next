@@ -43,16 +43,22 @@ def main(host: Path, clips: Path) -> None:
         shutil.copyfile(clips / "sample.gif", snake / "NEXT_STATIC.gif")
         prefs = root / "prefs"
         prefs.mkdir()
-        env = dict(os.environ, ERATW_SCENE_MEDIA=str(snake), ERATW_N01_PREFERENCES=str(prefs))
-        cmd = [env["GODOT_BIN"], "--headless", "--path", str(host), "res://Next/NextWorkbench.tscn",
-               "--", "--next-frontend-test", "--next-window-size=1280x720", "--game-root=" + str(game)]
-        result = subprocess.run(cmd, cwd=host, env=env, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=70)
-        print(result.stdout)
-        print(result.stderr)
-        result.check_returncode()
-        if "ERATW_FRONTEND_HOST:PASS" not in result.stdout or "ERROR:" in result.stderr:
-            raise RuntimeError("The workbench did not complete the real presentation probe.")
+        env = dict(os.environ, ERATW_SCENE_MEDIA=str(snake), ERATW_N01_PREFERENCES=str(prefs),
+                   ERATW_BOOT_MEDIA=str(clips / "sample.mp4"), APPDATA=str(root / "appdata"),
+                   LOCALAPPDATA=str(root / "localappdata"))
+        for scene, options in ((["res://Next/NextWorkbench.tscn"], []), ([], []), ([], ["--next-probe-selector"])):
+            cmd = [env["GODOT_BIN"], "--headless", "--path", str(host), *scene,
+                   "--", "--next-frontend-test", "--next-window-size=1280x720", "--game-root=" + str(game), *options]
+            result = subprocess.run(cmd, cwd=host, env=env, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=70)
+            print("Entry", scene or options or "default")
+            print(result.stdout)
+            print(result.stderr)
+            result.check_returncode()
+            if options and "ERATW_SELECTOR:PASS" not in result.stdout:
+                raise RuntimeError("Launcher handoff failed.")
+            if "ERATW_FRONTEND_HOST:PASS" not in result.stdout or "ERROR:" in result.stderr:
+                raise RuntimeError("The workbench did not complete the real presentation probe.")
 
 
 if __name__ == "__main__":

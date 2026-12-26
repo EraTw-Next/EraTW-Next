@@ -1,0 +1,276 @@
+#nullable enable
+using System;
+using Godot;
+
+namespace EraTW.Next.GEmuera;
+
+/// <summary>One continuous external track from initial loading through the native title menu.</summary>
+internal sealed partial class BootTitleMediaShell : Control
+{
+    private readonly BootFlow _flow = new();
+    private readonly MediaSurface _film = new();
+    private readonly LoadingLandscape _landscape = new();
+    private readonly TitleNavigation _menu = new();
+    private readonly Button _status = new(), _skip = new();
+    private readonly ColorRect _pulse = new() { Color = new Color("f2c981"), MouseFilter = MouseFilterEnum.Ignore };
+    private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
+    private string? _clip;
+    private float _volume, _fade, _opacity;
+    private bool _hidden, _muted, _hint;
+    private double _elapsed;
+    public BootPhase Phase => _flow.Phase;
+    public long FrameIndex => _film.FrameIndex;
+    public int? DecoderId => _film.DecoderId;
+    public long PlayedFrames => _film.PlayedFrames;
+    public bool IsFallback => _landscape.Visible;
+    public string? MediaError => _film.Failure;
+    public event Action<long, string>? Chosen;
+    public event Action<bool>? HintChanged;
+    public event Action? Skipped;
+
+    public BootTitleMediaShell()
+    {
+        Name = "BootTitleMediaShell";
+        ZIndex = 80;
+        ClipContents = true;
+        SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        var black = new ColorRect { Color = Colors.Black, MouseFilter = MouseFilterEnum.Ignore };
+        AddChild(black);
+        black.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        AddChild(_landscape);
+        AddChild(_film);
+        _film.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        // Keep the wordmark legible against a full white frame without dimming
+        // the rest of a monochrome clip to the same degree.
+        _shade.Material = new ShaderMaterial { Shader = new Shader { Code = """
+            shader_type canvas_item;
+            void fragment() {
+                float veil = mix(.80, .12, smoothstep(.30, .87, UV.x));
+                COLOR = vec4(.018, .033, .065, veil);
+            }
+            """ } };
+        AddChild(_shade);
+        _shade.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        AddChild(_menu);
+        _menu.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _menu.Chosen += (revision, value) => Chosen?.Invoke(revision, value);
+        _film.Failed += message =>
+        {
+            _landscape.Show();
+            _status.TooltipText = message;
+            Progress("片头不可用 · 已切换背景");
+            GD.PushWarning("片头媒体 · " + message);
+        };
+        _status.Name = "LoadingStatus";
+        _pulse.Name = "LoadingPulse";
+        AddCorner(_status, "隐藏加载提示 · H", ToggleHint);
+        AddCorner(_skip, "跳过片头 · Esc", Skip);
+        _skip.Text = "跳过   Esc";
+        AddChild(_pulse);
+        Resized += Arrange;
+    }
+
+    private void AddCorner(Button button, string tooltip, Action action)
+    {
+        button.FocusMode = FocusModeEnum.None;
+        button.TooltipText = tooltip;
+        button.MouseDefaultCursorShape = CursorShape.PointingHand;
+        button.ClipText = true;
+        button.AddThemeColorOverride("font_color", new Color("fff3da"));
+        foreach (string state in new[] { "normal", "hover", "pressed" })
+        {
+            var box = new StyleBoxFlat { BgColor = new Color(state == "normal" ? "0b1422ee" : "293848f8") };
+            box.SetCornerRadiusAll(5);
+            button.AddThemeStyleboxOverride(state, box);
+        }
+        button.Pressed += action;
+        AddChild(button);
+    }
+
+    public void Begin(string? clip, float volume, bool hint)
+    {
+        _clip = clip;
+        _volume = volume;
+        _hint = hint;
+        _flow.Begin();
+        StartPlayback();
+        Progress("正在准备");
+    }
+
+    private void StartPlayback()
+    {
+        _film.Stop();
+        _menu.Reset();
+        _landscape.Show();
+        _elapsed = _fade = _opacity = 0;
+        Modulate = Colors.White;
+        _shade.Hide();
+        _skip.Visible = _clip != null;
+        _status.TooltipText = "隐藏加载提示 · H";
+        Visible = !_hidden;
+        MouseFilter = MouseFilterEnum.Stop;
+        SetProcess(true);
+        if (_clip != null)
+        {
+            _film.SetGain(0, _muted || _hidden);
+            _film.Play(_clip);
+        }
+        Arrange();
+    }
+
+    public void DisplayBehindLauncher(bool selecting)
+    {
+        ZIndex = selecting ? 0 : 80;
+        _skip.Visible = !selecting && _clip != null;
+        _status.Visible = _pulse.Visible = !selecting && _hint;
+        SetProcessInput(!selecting);
+        Arrange();
+    }
+
+    public void Progress(string stage)
+    {
+        if (Phase != BootPhase.Booting) return;
+        _status.Text = stage + "    H";
+        _status.Visible = _pulse.Visible = _hint;
+    }
+
+    public void ShowTitle(TitleOption[] options, long revision)
+    {
+        if (_flow.ShowTitle()) StartPlayback();
+        if (Phase != BootPhase.TitleOverlay) return;
+        _status.Hide();
+        _pulse.Hide();
+        _shade.Visible = !_landscape.Visible;
+        _menu.Bind(options, revision);
+    }
+
+    public void ShowFailure(string message)
+    {
+        _flow.Fail();
+        _fade = 0;
+        _film.Stop();
+        _landscape.Show();
+        _menu.Reset();
+        _status.Text = message;
+        _status.TooltipText = message;
+        _status.Show();
+        _pulse.Hide();
+        _skip.Hide();
+        Visible = !_hidden;
+        Modulate = Colors.White;
+        Arrange();
+    }
+
+    public void Skip()
+    {
+        if (Phase is not (BootPhase.Booting or BootPhase.TitleOverlay)) return;
+        _flow.Skip();
+        FadeOut();
+        Skipped?.Invoke();
+    }
+
+    public void Leave()
+    {
+        var previous = Phase;
+        _flow.Leave();
+        if (previous != BootPhase.InGame) FadeOut();
+    }
+
+    private void FadeOut()
+    {
+        _film.EndDecoding();
+        _menu.Reset();
+        _status.Hide();
+        _pulse.Hide();
+        _skip.Hide();
+        MouseFilter = MouseFilterEnum.Ignore;
+        _fade = .1f;
+        SetProcess(true);
+    }
+
+    public void SetPrivacy(bool hidden)
+    {
+        _hidden = hidden;
+        Visible = !hidden && (Phase != BootPhase.InGame || _fade > 0);
+        _film.SetGain(_volume * _opacity, _muted || _hidden);
+    }
+
+    public void SetAudio(float volume, bool muted)
+    {
+        _volume = volume;
+        _muted = muted;
+        _film.SetGain(_volume * _opacity, _muted || _hidden);
+    }
+
+    private void ToggleHint()
+    {
+        if (Phase != BootPhase.Booting) return;
+        _hint = !_hint;
+        _status.Visible = _pulse.Visible = _hint;
+        HintChanged?.Invoke(_hint);
+    }
+
+    public override void _Input(InputEvent input)
+    {
+        if (!IsVisibleInTree() || Phase is BootPhase.InGame or BootPhase.Failed) return;
+        if (input is not InputEventKey { AltPressed: false, CtrlPressed: false } key) return;
+        if (key.Keycode != Key.Escape && !(key.Keycode == Key.H && Phase == BootPhase.Booting)) return;
+        GetViewport().SetInputAsHandled();
+        if (!key.Pressed || key.Echo) return;
+        if (key.Keycode == Key.Escape) Skip();
+        else ToggleHint();
+    }
+
+    public override void _Process(double delta)
+    {
+        _elapsed += delta;
+        if (_fade > 0)
+        {
+            _fade = Math.Max(0, _fade - (float)delta);
+            _opacity = Math.Min(_opacity, _fade * 10);
+            Modulate = new Color(1, 1, 1, _fade * 10);
+            _film.SetGain(_volume * _opacity, _muted || _hidden);
+            if (_fade <= 0)
+            {
+                _film.Stop();
+                Hide();
+                SetProcess(false);
+            }
+            return;
+        }
+        if (_film.FrameIndex >= 0)
+        {
+            if (_landscape.Visible)
+            {
+                _landscape.Hide();
+                _shade.Visible = Phase == BootPhase.TitleOverlay;
+            }
+            if (_opacity < 1)
+            {
+                _opacity = Math.Min(1, _opacity + (float)delta * 6);
+                _film.SetGain(_volume * _opacity, _muted || _hidden);
+            }
+        }
+        if (_pulse.Visible)
+            _pulse.Position = _status.Position + new Vector2(
+                (_status.Size.X - _pulse.Size.X) * (.5f - .5f * (float)Math.Cos(_elapsed * 3)), _status.Size.Y - 2);
+    }
+
+    private void Arrange()
+    {
+        float scale = Math.Clamp(Math.Min(Size.X / 1280, Size.Y / 720), .8f, 3);
+        int font = (int)Math.Max(13, scale * 15);
+        float margin = 20 * scale, h = Math.Max(32, scale * 37);
+        _skip.AddThemeFontSizeOverride("font_size", font);
+        _status.AddThemeFontSizeOverride("font_size", font);
+        _skip.Size = new Vector2(105 * scale, h);
+        _skip.Position = new Vector2(Size.X - margin, Size.Y - margin) - _skip.Size;
+        _status.Size = new Vector2(Math.Max(0, Math.Min(Phase == BootPhase.Failed ? Size.X : 232 * scale,
+            Size.X - 2 * margin - (_skip.Visible ? _skip.Size.X + 8 : 0))), h);
+        _status.Position = new Vector2(Size.X - margin - _status.Size.X - (_skip.Visible ? _skip.Size.X + 8 : 0),
+            Size.Y - margin - h);
+        _pulse.Size = new Vector2(scale * 42, 2);
+    }
+
+    public override void _ExitTree() => _film.Stop();
+}

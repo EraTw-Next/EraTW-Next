@@ -16,8 +16,12 @@ internal sealed class MediaFixtures : IDisposable
             foreach (string option in options) start.ArgumentList.Add(option);
         }
         Add("-nostdin", "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
-            $"testsrc2=size=96x64:rate={rate}:duration=1");
-        if (extension is "mp4" or "webm")
+            name switch {
+                "bright" => "color=white:size=384x216:duration=1:rate=12",
+                "dark" => "color=black:size=384x216:duration=1:rate=12",
+                _ => $"testsrc2=size=96x64:rate={rate}:duration=1"
+            });
+        if ((extension is "mp4" or "webm") && name is not ("bright" or "dark"))
             Add("-f", "lavfi", "-i", "sine=frequency=660:duration=1:sample_rate=48000", "-shortest");
         if (extension == "webp") Add("-c:v", "libwebp_anim", "-loop", name == "finite" ? "1" : "0");
         Add(file);

@@ -6,6 +6,8 @@ using EraTW.Next.GEmuera;
 // Reuse upstream's canary lifecycle and cleanup; do not copy its reset list.
 public partial class EmueraMain
 {
+    internal string? NextStartupStatus => startupStatusLabel?.Text;
+
     internal async Task NextStopAsync()
     {
         NextBridge.SuspendInput();

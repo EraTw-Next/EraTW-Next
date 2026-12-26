@@ -36,6 +36,7 @@ internal sealed record NativeFrame(
     [JsonIgnore] internal ImmutableArray<NativeOwnedItem>? OwnedItems { get; init; }
     [JsonIgnore] internal NativePrimitiveSurface? Primitive { get; init; }
     [JsonIgnore] internal string[]? SceneMediaKeys { get; init; }
+    [JsonIgnore] internal bool AtScriptedTitle { get; init; }
     [JsonIgnore] internal NativeButtonSurface? ButtonSurface { get; init; }
     public NativeRegionFrame? Region { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

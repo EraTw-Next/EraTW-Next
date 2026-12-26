@@ -13,9 +13,6 @@ public partial class NextWorkbench
 
     private void BuildSceneMedia()
     {
-        var settings = new PresentationSettings(ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json")));
-        settings.SaveFailed += error => GD.PushWarning("显示偏好仅应用到本次会话 · " + error);
-        _preferences = settings;
         string root = System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") ??
             ProjectSettings.GlobalizePath("user://media/snake");
         var window = _mediaWindow = new SceneMediaWindow { ZIndex = 29 };
@@ -32,7 +29,8 @@ public partial class NextWorkbench
             !MediaPanelOpen && !Exploring);
         var frame = NextBridge.Latest;
         if (_transitioning || _closing || _presentationFailure != null || frame is null or { Ended: true }
-            or { Error: not null } or { AtBuiltInTitle: true } || frame.LoadEpoch != _shown?.LoadEpoch ||
+            or { Error: not null } or { AtBuiltInTitle: true } or { AtScriptedTitle: true } ||
+            frame.LoadEpoch != _shown?.LoadEpoch ||
             frame.SessionId != _shown.SessionId || frame.Revision != _shown.Revision ||
             frame.Revision == _submittedRevision)
         {
@@ -52,6 +50,7 @@ public partial class NextWorkbench
         if (key.Pressed && !key.Echo)
         {
             _privacy = !_privacy;
+            _boot.SetPrivacy(_privacy);
             ObserveSceneMedia();
             RenderCharacterArt();
         }

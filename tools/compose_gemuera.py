@@ -28,6 +28,7 @@ DISPLAY_IMAGE = "Scripts/Emuera/GameView/ConsoleImagePart.cs"
 DISPLAY_SHAPE = "Scripts/Emuera/GameView/ConsoleShapePart.cs"
 DISPLAY_BOX = "Scripts/Emuera/GameView/ConsoleDivPart.cs"
 HOST = "Scripts/EmueraMain.cs"
+LAUNCHER = "Scripts/FirstWindow.cs"
 SURFACE = "Scripts/EmueraContent.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
@@ -471,7 +472,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -550,6 +551,11 @@ def compose(upstream: Path, own: Path) -> None:
             body = replace_once(body, 'EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);',
                                 'installMods();\n            EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);')
             text = text[:start] + body + text[end:]
+        elif path == LAUNCHER:
+            text = replace_once(text, "BuildLauncherUi();", "if (NextDirectLaunch()) return;\n\t\tBuildLauncherUi();")
+            text = replace_once(text, "var background = GEmueraTheme.CreateBackground();",
+                                "var background = NextLauncherBackground();")
+            text = replace_once(text, 'GetTree().ChangeSceneToFile("res://main.tscn");', "NextLaunchWorkbench(entry.GameRoot);")
         elif path == VARIABLE:
             text = patch_variable(text)
         elif path == UTILS:

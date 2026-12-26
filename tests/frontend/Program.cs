@@ -12,6 +12,8 @@ internal static class Program
             Directory.CreateDirectory(folder);
             foreach (string format in FfmpegTools.Extensions)
                 File.Copy(fixture.Clip(format[1..]), Path.Combine(folder, "sample" + format));
+            foreach (string name in new[] { "bright", "dark" })
+                File.Copy(fixture.Clip("mp4", name), Path.Combine(folder, name + ".mp4"));
             return 0;
         }
         if (Environment.GetEnvironmentVariable("ERATW_DECODER_TEST_HOST") == "1")
