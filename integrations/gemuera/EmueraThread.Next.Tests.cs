@@ -15,6 +15,9 @@ public partial class EmueraThread
             var permission = GrantNextAgent(frame.DecisionId!, "player")
                 ?? throw new InvalidOperationException("Could not delegate test decision.");
             string value = frame.Choices[0].Value;
+            if (TrySubmitNextAgent(frame.DecisionId!, value, permission.Id, Environment.TickCount64) ||
+                pendingInput is not null || GrantNextAgent(frame.DecisionId!, "player") != permission)
+                throw new InvalidOperationException("Expired intent occupied the mailbox or consumed its permit.");
             if (!TrySubmitNextAgent(frame.DecisionId!, value, permission.Id) || pendingInput is null)
                 throw new InvalidOperationException("Could not queue test intent.");
             Guid intent = pendingInput.NextIntent;

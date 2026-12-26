@@ -11,9 +11,11 @@ internal static class TimedInputChecks
             {
                 long left = TimedInputWindow.Remaining(start, start + 80, unchecked((uint)(start + elapsed)));
                 Check(left == Math.Max(0, 80 - elapsed), $"80 ms deadline at {start}+{elapsed}");
+                Check(TimedInputWindow.Open(left) == (elapsed < 80), "mailbox admission at deadline");
                 Check(TimedInputWindow.Fresh(80, left) == (elapsed <= 40), "probe release window");
             }
         }
+        Check(TimedInputWindow.Open(null) && !TimedInputWindow.Open(-1), "unattached or expired timer");
         Check(!TimedInputWindow.Fresh(80, null) && !TimedInputWindow.Fresh(80, 81) &&
             !TimedInputWindow.Fresh(0, 0) && !TimedInputWindow.Fresh(81, 40), "invalid timer sample");
 

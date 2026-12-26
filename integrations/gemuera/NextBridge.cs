@@ -109,7 +109,7 @@ internal static class NextBridge
     internal static void ScheduleRefresh(long delay, long period) =>
         _clock.Schedule(Environment.TickCount64, delay, period);
 
-    private static void ObserveTimer(EmueraConsole console, NativeFrame frame)
+    internal static void ObserveTimer(EmueraConsole console, NativeFrame frame)
     {
         var wait = MinorShift.Emuera.GlobalStatic.Process?.NextOwnedWait(frame.RequestId);
         long now = Environment.TickCount64;
@@ -186,11 +186,10 @@ internal static class NextBridge
         {
             Record("state", state: frame with { Lines = ImmutableArray<string>.Empty },
                 kojo: NativeKojo.Boundary(frame), barrier: console.NextDisplayBarrier(frame));
-            global::EmueraThread.instance.PublishNextInput(frame);
+            global::EmueraThread.instance.PublishNextInput(frame, console);
             TrialInteractionTiming.Mark(frame, TrialInteractionTiming.Stage.Published);
         }
         finally { if (surface) Volatile.Write(ref _publishingSurface, null); }
-        ObserveTimer(console, frame);
     }
 
     // Runs on the VM owner after the original save reader returns successfully.

@@ -220,6 +220,21 @@ try
         authority.Observe(frame with { DecisionId = "following-wait" });
         Check(authority.PlayerMaySubmit(frame with { DecisionId = "following-wait" }), "Next native wait stayed locked.");
     });
+    Test("stale_envelope_releases_only_its_unstarted_permit", () =>
+    {
+        var authority = new NativeInputAuthority();
+        var first = ChoiceFrame() with { DecisionId = "repeated" };
+        var permit = authority.Grant(first, "repeated", "player")!;
+        authority.Submit(first, permit.Id);
+        var next = first with { RequestId = first.RequestId + 1, Revision = first.Revision + 1 };
+        authority.Observe(next);
+        Check(authority.Revoke(first.SessionId, permit.Id) && authority.PlayerMaySubmit(next),
+            "An expired queued intent kept the next player wait locked.");
+        var fresh = authority.Grant(next, "repeated", "player")!;
+        Check(!authority.Revoke(first.SessionId, permit.Id) && authority.Submit(next, fresh.Id) != null &&
+            authority.BeginConsume(next, fresh.Id, fresh.Epoch) && !authority.Revoke(next.SessionId, fresh.Id),
+            "Late completion revoked a newer or started intent.");
+    });
     Test("native_authority_revoke_and_restart_do_not_revive_pending_input", () =>
     {
         var authority = new NativeInputAuthority();

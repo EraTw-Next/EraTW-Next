@@ -8,11 +8,20 @@ public partial class EmueraThread
     private readonly NativeInputAuthority _nextAuthority = new();
     private bool NextMailboxBusy => pendingInput is not null || nextPendingCheckpoint is not null || nextPendingAgent is not null || nextModRequest is not null;
 
+    // Under inputGate, publication cannot replace Latest between the key
+    // check and the clock sample. A timer may still be awaiting attachment.
+    private static bool NextWindowOpen(NativeFrame frame) =>
+        NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) &&
+        TimedInputWindow.Open(NextBridge.RemainingMs(frame));
+
     internal void ResetNextAuthority() { lock (inputGate) _nextAuthority.Reset(); }
-    internal void PublishNextInput(NativeFrame? frame)
+    internal void PublishNextInput(NativeFrame? frame, EmueraConsole? console = null)
     {
         lock (inputGate)
         {
+            // Publish the clock before the matching frame becomes eligible
+            // for enqueue. Neither key may change under an in-flight sender.
+            if (console != null && frame != null) NextBridge.ObserveTimer(console, frame);
             _nextAuthority.Observe(frame);
             NextBridge.StoreLatest(frame);
         }
@@ -71,7 +80,7 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            return NextMailboxBusy || frame is null || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+            return NextMailboxBusy || frame is null || !NextWindowOpen(frame) ||
                 !NativeInputRoles.IsCurrent(frame) ? null : _nextAuthority.Grant(frame, context, role);
         }
     }
@@ -87,10 +96,10 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            if (NextMailboxBusy || !NextBridge.Matches(session, request, revision) ||
-                !_nextAuthority.PlayerMaySubmit(frame) || NextBridge.RemainingMs(frame!) == 0) return false;
-            pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame!, "external");
-            TrialInteractionTiming.Queued(frame!, pendingInput.NextIntent, value);
+            if (NextMailboxBusy || frame is null || frame.SessionId != session || frame.RequestId != request ||
+                frame.Revision != revision || !NextWindowOpen(frame) || !_nextAuthority.PlayerMaySubmit(frame)) return false;
+            pendingInput = BindNextInput(new PendingInput(value, false, 0, true), frame, "external");
+            TrialInteractionTiming.Queued(frame, pendingInput.NextIntent, value);
         }
         SignalInputEvent();
         return true;
@@ -104,7 +113,7 @@ public partial class EmueraThread
         {
             var live = NextBridge.Latest;
             if (NextMailboxBusy || live is null || !live.SameInput(displayed) ||
-                !NextBridge.Matches(displayed.SessionId, displayed.RequestId, displayed.Revision) ||
+                !NextWindowOpen(live) ||
                 !_nextAuthority.PlayerMaySubmit(live) || _nextAuthority.Access(live, false) != access) return null;
             PendingInput input;
             if (gesture is { } g)
@@ -154,8 +163,8 @@ public partial class EmueraThread
         lock (inputGate)
         {
             var frame = NextBridge.Latest;
-            if (NextMailboxBusy || !NativeDecision.Allows(frame, context, value) ||
-                !NextBridge.Matches(frame!.SessionId, frame.RequestId, frame.Revision) ||
+            if (NextMailboxBusy || frame is null || !NativeDecision.Allows(frame, context, value) ||
+                !NextWindowOpen(frame) || (deadline is long due && System.Environment.TickCount64 >= due) ||
                 !NativeInputRoles.IsCurrent(frame)) return false;
             var permission = _nextAuthority.Submit(frame, permit);
             if (permission is null) return false;
@@ -183,7 +192,8 @@ public partial class EmueraThread
     }
 
     // These two hooks are called inside the existing inputGate in native Input().
-    private bool NextPlayerMaySubmit() => !NextBridge.Enabled || nextPendingCheckpoint is null && nextPendingAgent is null && nextModRequest is null && _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+    private bool NextPlayerMaySubmit() => !NextBridge.Enabled || nextPendingCheckpoint is null && nextPendingAgent is null && nextModRequest is null &&
+        NextBridge.Latest is { } frame && NextWindowOpen(frame) && _nextAuthority.PlayerMaySubmit(frame);
     private void NextBindPlayerInput(PendingInput input)
     {
         if (NextBridge.Enabled && NextBridge.Latest is { } frame)
@@ -254,10 +264,14 @@ public partial class EmueraThread
         return true;
     }
 
-    private static void NextCompleteInput(PendingInput input, string outcome)
+    private void NextCompleteInput(PendingInput input, string outcome)
     {
         if (input.NextFrame is { } frame)
         {
+            // A timeout can advance to the same decision before consumption.
+            // Observe keeps that permit for that decision, so release only this
+            // unstarted envelope. Revoke refuses a started or newer permit.
+            if (input.NextPermit is { } permit) RevokeNextAgent(frame.SessionId, permit);
             NextBridge.InputCompleted(frame, input.NextIntent, input.Value, input.NextOrigin, outcome);
             TrialInteractionTiming.Receipt();
         }

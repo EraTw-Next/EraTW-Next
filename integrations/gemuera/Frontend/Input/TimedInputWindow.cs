@@ -10,6 +10,8 @@ internal static class TimedInputWindow
     internal static long Remaining(long start, long end, uint now) =>
         Math.Max(0, end - start - unchecked(now - (uint)start));
 
+    internal static bool Open(long? remaining) => remaining is null or > 0;
+
     // Probes need a fresh request for synthetic key release. Real players
     // retain the whole interval, including the last positive millisecond.
     internal static bool Fresh(long duration, long? remaining) =>
