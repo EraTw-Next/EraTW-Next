@@ -498,6 +498,9 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
         if (!IsOwner) return new(3, default, default, default, "INPUT_STALE");
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         if (!routes.Prepare(route, out var call)) return new(3, default, default, default, "CAPABILITY_DENIED");
+        // Reject bare frontend routes before changing the epoch, graph or art.
+        if (routes.Package?.SenderAt(call.Key) != null)
+            return new(3, default, default, default, "CAPABILITY_DENIED");
         if (!call.IsService) return Run(call.Entry, null, true, call.Key, started);
         service = true;
         return RunService(call);

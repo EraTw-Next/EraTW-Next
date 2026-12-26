@@ -664,6 +664,11 @@ internal static partial class Program
             if (args is ["--probe"]) { Probe.Run(); return 0; }
             if (args is ["--wait-probe"]) { Probe.RunWait(); return 0; }
             if (args is ["--w4-sender"]) { SenderRoots(); return 0; }
+            if (args is ["--w4-sender", var senderAbi, var senderPath, .. var invalidSenders])
+            {
+                SenderPackages(senderAbi, senderPath, invalidSenders);
+                return 0;
+            }
             if (args is ["--reject-site", var rejectAbi, var rejectedPath])
             {
                 try { using var rejected = PackageReader.Import(rejectedPath, rejectAbi, CompatDispatch.Authorize); }

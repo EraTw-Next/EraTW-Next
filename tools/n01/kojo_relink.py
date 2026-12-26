@@ -429,9 +429,20 @@ def register_frame_routes(inventory, programs, provenance, routes, host_frames=(
         block = len(inventory.units)+len(extra)+1
         adapter = frame_adapter(links,key,*source[:2],live[n],block,spans[ln])
         if adapter:
-            p, _ = adapter
+            p, layout = adapter
+            origins = [(SENDER, SENDER_SHA, spans[ln])]
+            if layout:
+                # Keep the exact child declaration and compiled first statement
+                # beside the selected physical arm, using only v1 source refs.
+                # Multiple logical programs can share one physical node page.
+                src, unit, _ = source
+                body = live[n].node(live[n].entry).sources[0]
+                first = provenance[n][body][0]
+                if first != (src.path, src.digest, body) or body.line < unit.header.line:
+                    continue
+                origins.extend(((src.path, src.digest, unit.header), first))
             programs.append(p)
             routes.append((key,p.block))
-            provenance[p.block] = {spans[ln]: [(SENDER,SENDER_SHA,spans[ln])]}
+            provenance[p.block] = {spans[ln]: origins}
             extra.append(source)  # layout-only owner for the new block; no extra W1 compilation unit
     return (replace(inventory, units=inventory.units+extra) if extra else inventory), programs, provenance

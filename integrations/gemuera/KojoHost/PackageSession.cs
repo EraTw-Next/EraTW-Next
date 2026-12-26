@@ -18,6 +18,50 @@ public sealed record LegacyValue(byte Tag, long Number = 0, string? Text = null,
     ImmutableArray<LegacyValue> Values = default, ImmutableArray<string> Fields = default);
 public readonly record struct LegacyRoute(string Domain, uint ActorNo, string Author, string EventClass,
     string EventKey, string Variant);
+
+// Independent W1 event identities. The sender can also choose other children
+// at these lines, so a path or a line alone never confers a root layout.
+internal readonly record struct SenderSite(uint Line, string Path, uint Header)
+{
+    internal const string Sender = "ERB/口上・メッセージ関連/KOJO_MESSAGE.ERB";
+    internal const string Digest = "a6c1adb407d491797540f31e75492b0e9ef141d61715c1e6087ffde3a18d59c5";
+    private const string Personal = "ERB/口上・メッセージ関連/個人口上/";
+    private const string Book = Personal + "049 Satori [さとり]/天空录觉/M_KOJO_K49_";
+    internal ImmutableArray<byte> Types => Line == 194 ? [2, 1, 1] : [1, 1];
+
+    internal static SenderSite? Find(LegacyRoute route)
+    {
+        if (route is not { Domain: "kojo", EventClass: "event", Variant: "" }) return null;
+        if (route is { ActorNo: 97, Author: "OwO自制正邪", EventKey: "M_KOJO_EVENT_K97_12" })
+            return new(196, Personal + "097 Seija [正邪]/OwO自制正邪/NO.1M_KOJO_K97_OwO_事件系.ERB", 1215);
+        if (route is not { ActorNo: 49, Author: "天空录觉" }) return null;
+        uint header = route.EventKey switch
+        {
+            "M_KOJO_SPEVENT_K49_1" => 380, "M_KOJO_SPEVENT_K49_2" => 418, "M_KOJO_SPEVENT_K49_3" => 613,
+            "M_KOJO_EVENT_K49_5" => 1513, "M_KOJO_EVENT_K49_6" => 1545, "M_KOJO_EVENT_K49_7" => 1712,
+            "M_KOJO_EVENT_K49_8" => 1917, "M_KOJO_EVENT_K49_11" => 2439, "M_KOJO_EVENT_K49_12" => 2525,
+            "M_KOJO_EVENT_K49_13" => 2732, "M_KOJO_EVENT_K49_14" => 2778, "M_KOJO_EVENT_K49_15" => 2852,
+            "M_KOJO_EVENT_K49_16" => 3189, "M_KOJO_EVENT_K49_18" => 4040, "M_KOJO_EVENT_K49_19" => 4263,
+            "M_KOJO_EVENT_K49_20" => 4429, "M_KOJO_EVENT_K49_21" => 4582, "M_KOJO_EVENT_K49_22" => 4770,
+            "M_KOJO_EVENT_K49_23" => 5605, "M_KOJO_EVENT_K49_24" => 5683, "M_KOJO_EVENT_K49_25" => 5736,
+            "M_KOJO_EVENT_K49_26" => 5784, "M_KOJO_EVENT_K49_27" => 6068, "M_KOJO_EVENT_K49_28" => 6213,
+            "M_KOJO_EVENT_K49_29" => 6512, "M_KOJO_EVENT_K49_30" => 6558,
+            _ => 0
+        };
+        if (header != 0) return new(header < 1513 ? 106u : 196u, Book + "イベント.ERB", header);
+        header = route.EventKey switch
+        {
+            "M_KOJO_EVENT_K49_CHILD_RAISING_登下校" => 126, "M_KOJO_EVENT_K49_CHILD_RAISING_食事" => 137,
+            "M_KOJO_EVENT_K49_CHILD_RAISING_BATH" => 150, "M_KOJO_EVENT_K49_CHILD_RAISING_SLEEPING" => 161,
+            "M_KOJO_EVENT_K49_CHILD_RAISING_OYASUMI" => 172, "M_KOJO_EVENT_K49_CHILD_RAISING_TOY" => 177,
+            "M_KOJO_EVENT_K49_CHILD_RAISING_OTHER" => 188, _ => 0
+        };
+        return header == 0 ? null : new(194, Book + "育児イベント.ERB", header);
+    }
+}
+
+internal readonly record struct SenderRoot(PackageKey Key, NodeRef Entry, SenderSite Site,
+    ulong Start, ulong Stop, RootInputs Inputs);
 public readonly record struct LegacySite(LegacyRoute Route, uint Binding, int Index, int Count,
     string Path, string Digest, uint Line, ulong Start, ulong Stop);
 public sealed record LegacyItem(ushort Operation, DataRef Source, LegacyValue Payload, LegacySite Site);
@@ -649,6 +693,42 @@ public sealed partial class PackageSession : IDisposable
         key.Author == 0 ? "" : Symbol(key.Author, 2), Symbol(key.EventClass, 3), Symbol(key.EventKey, 4),
         key.Variant == 0 ? "" : Symbol(key.Variant, 5));
 
+    internal SenderSite? SenderAt(PackageKey key) =>
+        key.ActorNo is 49 or 97 && key.Author != 0 && key.Variant == 0 ? SenderSite.Find(RouteIdentity(key)) : null;
+    internal SenderRoot? ActiveSender { get; private set; }
+
+    private SenderRoot CheckSender(Dictionary<NodeRef, Node> nodes, PackageKey key, NodeRef root, SenderSite site)
+    {
+        if (nodes.GetValueOrDefault(root) is not Call { Entry: { Flags: 1 } entry, Sources.Length: 3 } call ||
+            nodes.GetValueOrDefault(call.Next) is not Return { Entry: null, Disposition: 255 } tail ||
+            nodes.GetValueOrDefault(call.Target) is not { Entry: { Flags: 1 } child } body ||
+            !signatures.TryGetValue(entry.SignatureId, out var sig) ||
+            !signatures.TryGetValue(child.SignatureId, out var target))
+            throw new PackageException("PACK_CAPABILITY", "sender root shape");
+        var source = ExecutedSource(call.Sources[0]);
+        var header = ExecutedSource(call.Sources[1]);
+        var first = ExecutedSource(call.Sources[2]);
+        // Source pools are page-local. A separately encoded body and adapter
+        // can refer to the same authenticated span through different DataRefs.
+        Check(source.Path == SenderSite.Sender && source.Digest == SenderSite.Digest && source.First == site.Line &&
+            source.Last == site.Line && source.Occurrence == 1 && header.Path == site.Path &&
+            header.First == site.Header && header.Last == site.Header && header.Occurrence == 1 &&
+            first.Path == site.Path && first.Digest == header.Digest && first.First >= site.Header &&
+            first.Start >= header.Start && first.Occurrence == 1 && ExecutedSource(body.Sources[0]) == first &&
+            call.Sources.AsSpan().SequenceEqual(tail.Sources.AsSpan()), "PACK_CAPABILITY");
+        var types = site.Types;
+        Check(sig.Parameters.IsEmpty && sig.Result <= 1 && sig.Result == target.Result &&
+            target.Parameters.AsSpan().SequenceEqual(types.AsSpan()) &&
+            entry.LocalTypes.Length == types.Length + sig.Result && entry.LocalTypes.AsSpan().StartsWith(types.AsSpan()) &&
+            call.Args.Length == types.Length && (sig.Result == 0
+                ? call.Destination == 0 && tail.Value is Literal { Value.Kind: 0 }
+                : call.Destination == types.Length + 1 && entry.LocalTypes[^1] == 1 &&
+                  tail.Value is Local result && result.Slot == call.Destination), "PACK_CAPABILITY");
+        for (int i = 0; i < types.Length; i++)
+            Check(call.Args[i] is Local local && local.Slot == i + 1, "PACK_CAPABILITY");
+        return new(key, root, site, source.Start, source.Stop, new(root, types));
+    }
+
     // Resolve only a cursor already returned by the live verified title graph.
     // The CALL pin excludes indentation; core spans include the physical tabs.
     internal bool TitleWaitAt(NodeRef cursor, bool call)
@@ -803,6 +883,7 @@ public sealed partial class PackageSession : IDisposable
         }
         var roots = new HashSet<NodeRef>();
         var dynamicRoots = new HashSet<NodeRef>();
+        var senders = new Dictionary<NodeRef, PackageKey>();
         bool wide = bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal));
         var services = new Dictionary<NodeRef, PackageKey>();
         var admitted = new HashSet<uint>();
@@ -810,6 +891,9 @@ public sealed partial class PackageSession : IDisposable
         reader.Index.Walk((key, target) =>
         {
             Route(key, target);
+            if (SenderAt(key) != null)
+                Check(!IsCompat(target) && !roots.Contains(target) && senders.TryAdd(target, key), "PACK_CAPABILITY");
+            else Check(!senders.ContainsKey(target), "PACK_CAPABILITY");
             if (IsCompat(target)) Check(services.TryAdd(target, key), "PACK_CAPABILITY");
             else
             {
@@ -850,7 +934,7 @@ public sealed partial class PackageSession : IDisposable
             if (site.Binding <= bindings.Count && Name(bindings[(int)site.Binding - 1]) == site.Route.EventKey)
                 Check(timed.Contains(site), "PACK_CAPABILITY");
         roots.ExceptWith(dynamicRoots);
-        _ = Graph(roots, dynamicRoots);
+        _ = Graph(roots, dynamicRoots, senders: senders);
         return Hex(manifest.GetHashAndReset());
     }
     private LegacyEntry DecodeCompat(PackageKey key, NodeRef target, ReadOnlySpan<byte> bytes)
@@ -896,7 +980,8 @@ public sealed partial class PackageSession : IDisposable
         signatures = source.signatures; formats = source.formats;
     }
 
-    private CoreProgram Graph(IEnumerable<NodeRef> roots, HashSet<NodeRef>? dynamicRoots = null, bool title = false)
+    private CoreProgram Graph(IEnumerable<NodeRef> roots, HashSet<NodeRef>? dynamicRoots = null, bool title = false,
+        Dictionary<NodeRef, PackageKey>? senders = null)
     {
         var nodes = new Dictionary<NodeRef, Node>();
         while (pending.TryDequeue(out var key))
@@ -907,13 +992,28 @@ public sealed partial class PackageSession : IDisposable
             {
                 Check(reader.Kind(key.Block) == 1);
                 var cursor = new Cursor(Hold(key.Block).Record(key.Node), this);
-                nodes.Add(key, cursor.DecodeNode());
+                var node = cursor.DecodeNode(out bool sender);
+                // A source-marked adapter must be its own verified route. It
+                // cannot be entered through another name or a nested CALL.
+                Check(!sender || senders?.ContainsKey(key) == true, "PACK_CAPABILITY");
+                nodes.Add(key, node);
                 cursor.End();
             }
             catch (PackageException e)
             {
                 throw new PackageException(e.Code, $"block={key.Block} offset={reader.Offset(key.Block)} record={key.Node} {location}", e);
             }
+        }
+        SenderRoot? selected = null;
+        if (senders is { Count: > 0 })
+        {
+            foreach (var (root, key) in senders)
+            {
+                var verified = CheckSender(nodes, key, root, SenderAt(key)!.Value);
+                if (dynamicRoots == null) selected = verified;
+            }
+            foreach (var node in nodes.Values)
+                if (node is Call call) Check(!senders.ContainsKey(call.Target), "PACK_CAPABILITY");
         }
         if (title && bindings.Any(b => Name(b) == TitleLoadSite.Name))
         {
@@ -932,7 +1032,7 @@ public sealed partial class PackageSession : IDisposable
         {
             var program = new CoreProgram(new(Identity.PackageSha256, Identity.HostAbiAndTablesSha256, 0), nodes, roots,
                 signatures.Values, bindings, (b, sig) => b == bindings[(int)b.Id - 1] && sig == signatures[b.SignatureId],
-                formats, Name, dynamicRoots ?? []);
+                formats, Name, dynamicRoots ?? [], selected?.Inputs);
             // VerifyAll decodes the union of unrelated roots. Only a live
             // Enter/ResolveDispatch graph represents a single execution domain.
             if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
@@ -946,6 +1046,7 @@ public sealed partial class PackageSession : IDisposable
                 foreach (var root in dynamicRoots)
                     Check(permitted.Any(sig => program.MatchesDispatch(root, sig)), "PACK_CAPABILITY");
             }
+            if (dynamicRoots == null) ActiveSender = selected;
             return program;
         }
         catch (CoreException e)
@@ -979,7 +1080,8 @@ public sealed partial class PackageSession : IDisposable
                 foreach (uint id in reader.Boot) Hold(id);
             }
             pending.Enqueue(entry);
-            var program = Graph([entry], title: route == Title);
+            var program = Graph([entry], title: route == Title, senders: SenderAt(route) == null
+                ? null : new Dictionary<NodeRef, PackageKey> { [entry] = route });
             if (route.Domain == Title.Domain && route.ActorNo == uint.MaxValue && route.Author == 0 &&
                 route.EventClass == Title.EventClass && (wideEntries.Count != 0 || systemEffects.Count != 0 ||
                 bindings.Any(b => b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live)))
@@ -1025,6 +1127,8 @@ public sealed partial class PackageSession : IDisposable
         ReleaseGraph();
         foreach (var page in staged.held) held.Add(page.Key, page.Value);
         systemProgram = staged.systemProgram;
+        ActiveSender = staged.ActiveSender;
+        staged.ActiveSender = null;
         systemRoot = staged.systemRoot;
         mobGenerator = staged.mobGenerator;
         wideEntries.UnionWith(staged.wideEntries);
@@ -1037,6 +1141,7 @@ public sealed partial class PackageSession : IDisposable
     {
         foreach (var lease in held.Values) lease.Dispose();
         held.Clear(); pending.Clear(); paths.Clear(); dispatched.Clear();
+        ActiveSender = null;
         mobGenerator = default;
         systemProgram = null; wideEntries.Clear(); systemEffects.Clear(); systemWaits.Clear();
     }
@@ -1235,18 +1340,24 @@ public sealed partial class PackageSession : IDisposable
             }
         }
 
-        internal Node DecodeNode()
+        internal Node DecodeNode(out bool sender)
         {
             byte tag = B(), flags = B();
+            sender = false;
             int count = H();
             Check(tag is >= 1 and <= 7 && flags is 0 or 1 or 3 && count != 0 && count <= rest.Length / 8);
             var origins = ImmutableArray.CreateBuilder<DataRef>(count);
             while (origins.Count < count)
             {
                 var source = new DataRef(U(), U());
-                owner.Source(owner.Data(source, 7)); origins.Add(source);
+                var site = owner.Source(owner.Data(source, 7));
+                if (flags == 1 && tag == 7 && origins.Count == 0 &&
+                    site.Path == SenderSite.Sender && site.First is 106 or 194 or 196) sender = true;
+                origins.Add(source);
             }
             Entry? entry = flags == 0 ? null : new(flags, U(), [.. Take(Count())]);
+            if (sender && entry != null && owner.signatures.TryGetValue(entry.SignatureId, out var declared))
+                sender = declared.Parameters.IsEmpty;
             Node node;
             switch (tag)
             {

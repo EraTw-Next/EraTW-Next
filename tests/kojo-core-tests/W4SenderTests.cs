@@ -1,8 +1,60 @@
 using System.Collections.Immutable;
+using EraTW.Next.GEmuera;
 using EraTW.Next.KojoCore;
 
 internal static partial class Program
 {
+    private static void SenderPackages(string abi, string path, string[] bad)
+    {
+        using var reader = PackageReader.Import(path, abi);
+        using var package = reader.OpenSession();
+        using var live = reader.OpenSession();
+        var session = new KojoSession(12, live.Enter(live.Title, out _), new RouteDispatch(live),
+            new CompatDispatch([]), new TestHost(), [], () => 1);
+        ulong epoch = session.Epoch;
+        int pairs = 0, mixed = 0, relocated = 0;
+        package.Index.Walk((key, target) =>
+        {
+            if (key == package.Title) return;
+            var route = new KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
+            Assert(session.Start(route).Code == "CAPABILITY_DENIED" && session.Epoch == epoch &&
+                session.Depth == 0 && live.ActiveSender == null, "frontend route mutated the live session");
+            var program = package.Enter(key, out var entry);
+            var sender = package.ActiveSender ?? throw new InvalidOperationException("missing sender");
+            Assert(target == entry && sender.Entry == entry && sender.Key == key, "sender identity");
+            if (entry.Node != 1) relocated++;
+            var host = new TestHost();
+            var vm = new Execution(program, host, host);
+            Assert(vm.Advance(12, entry).Code == "CAPABILITY_DENIED" && vm.Depth == 0, "ordinary sender start");
+            Value[] values;
+            if (sender.Site.Line == 194)
+            {
+                values = [Value.String("春雪"), Value.I64(-17), Value.I64(219)];
+                mixed++;
+            }
+            else
+            {
+                values = [Value.I64(-17), Value.I64(219)];
+                pairs++;
+            }
+            var step = sender.Inputs.Start(vm, 12, values);
+            Assert(step.State == 1 && vm.Depth == 2, "sender wait");
+            var done = vm.Resume(new(step.Key, 0, default, 1));
+            Assert(done.State == 2 && done.Result == values[^1] &&
+                host.Output.Select(v => v.Value).SequenceEqual(values), "wrong sender arguments");
+            package.ReleaseGraph();
+            Assert(package.ActiveSender == null, "sender outlived graph");
+        });
+        Assert((pairs, mixed) == (27, 7) && relocated != 0, "missing relocated sender");
+        foreach (string file in bad)
+        {
+            try { using var wrong = PackageReader.Import(file, abi); }
+            catch (PackageException error) when (error.Code == "PACK_CAPABILITY") { continue; }
+            throw new InvalidOperationException("unverified sender accepted: " + Path.GetFileName(file));
+        }
+        Console.WriteLine($"W4: {pairs + mixed} typed sender routes, {bad.Length} malformed packages refused");
+    }
+
     private static CoreProgram Adapter(RootInputs gate, ImmutableArray<byte> types, bool swapped = false)
     {
         var args = types.Select((_, i) => (Expr)new Local((uint)(i + 1))).ToImmutableArray();
