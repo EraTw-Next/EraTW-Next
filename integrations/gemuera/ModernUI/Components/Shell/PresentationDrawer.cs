@@ -7,10 +7,10 @@ namespace EraTW.Next.GEmuera;
 /// <summary>One focus scope, one scroll port and five persistent pages. The host owns Back and focus return.</summary>
 internal sealed partial class PresentationDrawer : CanvasLayer
 {
-    private readonly ColorRect _scrim = new() { Color = new Color("030e14bd"), MouseForcePassScrollEvents = false };
+    private readonly ColorRect _scrim = new() { MouseForcePassScrollEvents = false };
     private readonly PanelContainer _panel = new() { Name = "SettingsPanel", MouseFilter = Control.MouseFilterEnum.Stop,
         MouseForcePassScrollEvents = false };
-    private readonly StyleBoxFlat _paper = Box("0d2026", "658788", 1, 14, 24, 20);
+    private readonly StyleBoxFlat _paper = new();
     private readonly ScrollContainer _port = new()
     {
         Name = "SettingsPort", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
@@ -18,8 +18,8 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     };
     private readonly VBoxContainer[] _pages = new VBoxContainer[SettingsPages.Titles.Length];
     private readonly Button[] _tabs = new Button[SettingsPages.Titles.Length];
-    private readonly Label _status = Text("", 15, "a5e6d7");
-    private readonly Label _keys = Text("", 14, "bfd5d8");
+    private readonly Label _status = Text("", 15, "FolioValue");
+    private readonly Label _keys = Text("", 14, "FolioNote");
     private IPresentationSettings _settings = null!;
     private Button _reset = null!;
     private Control? _resume;
@@ -33,34 +33,28 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     public event Action? BackRequested;
     public int CurrentPage { get; private set; }
 
-    public void Bind(IPresentationSettings settings)
+    internal void Bind(IPresentationSettings settings, FolioSkin[] skins, Func<int> readSkin)
     {
         Name = "PresentationDrawer";
         Layer = 90;
         Visible = false;
         SetProcess(false);
         _settings = settings;
+        _skins = skins;
+        _readSkin = readSkin;
         AddChild(_scrim);
         _scrim.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _scrim.AddChild(_panel);
         _panel.AddThemeStyleboxOverride("panel", _paper);
-        _paper.BorderWidthTop = 3;
-        _paper.ShadowColor = new Color("00060ac0");
-        _paper.ShadowSize = 16;
-        _panel.Theme = new Theme { DefaultFont = new SystemFont
-        {
-            FontNames = ["Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC", "sans-serif"],
-            AllowSystemFallback = true
-        }};
+        _paper.SetBorderWidthAll(1);
+        _paper.ShadowSize = 20;
+        _panel.Draw += DrawCorners;
+        _panel.Resized += _panel.QueueRedraw;
+        UpdateSkin();
         var stack = Column(_panel);
         var heading = Row(stack);
-        heading.AddChild(new ColorRect { Color = new Color("dfbe83"), CustomMinimumSize = new(3, 24),
-            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter });
-        var title = Text("偏好设置", 28, "fbefd7");
-        title.AddThemeFontOverride("font", new SystemFont
-        {
-            FontNames = ["STZhongsong", "Noto Serif CJK SC", "SimSun", "serif"], AllowSystemFallback = true
-        });
+        AddEmblem(heading);
+        var title = Text("偏好设置", 28, "FolioTitle");
         title.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         heading.AddChild(title);
         heading.AddChild(_chapter);
@@ -69,7 +63,8 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         var body = Row(stack);
         body.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
         var nav = Column(body);
-        var rule = new ColorRect { Color = new Color("35505a"), CustomMinimumSize = new(1, 1) };
+        var rule = new ColorRect { CustomMinimumSize = new(1, 1) };
+        _rules.Add(rule);
         body.AddChild(rule);
         body.AddChild(_port);
         var inset = new MarginContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -83,15 +78,13 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             tab.AccessibilityName = caption;
             tab.Alignment = HorizontalAlignment.Left;
             tab.TooltipText = $"{caption}   Ctrl + {index + 1}";
-            var active = Box("1d4847", "edca8f", 0, 6, 16, 6);
-            active.BorderWidthLeft = 4;
-            tab.AddThemeStyleboxOverride("pressed", active);
-            tab.AddThemeStyleboxOverride("normal", Box("142d34", "325158", 0, 6, 16, 6));
-            tab.AddThemeStyleboxOverride("hover", Box("203e47", "568584", 1, 6, 16, 6));
+            tab.ThemeTypeVariation = "FolioTab";
+            tab.Draw += () => DrawTab(tab, index);
             Fit += small =>
             {
-                tab.Text = small ? caption : $"{index + 1:00}     {caption}";
-                tab.CustomMinimumSize = small ? new(134, 36) : new(246, 48);
+                tab.Text = small ? caption : "　　  " + caption;
+                tab.AddThemeFontSizeOverride("font_size", small ? 15 : 20);
+                tab.CustomMinimumSize = small ? new(134, 36) : new(224, 52);
             };
             _pages[i] = Column(pages);
             _pages[i].Visible = false;
@@ -102,7 +95,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         Rule(stack);
         var footer = Row(stack);
         _reset = ActionButton(footer, "SettingsReset", "恢复本页默认", RequestReset);
-        UiButtons.Style(_reset, danger: true);
+        _reset.ThemeTypeVariation = "FolioDanger";
         _reset.TooltipText = "仅恢复当前分类，执行前会再次确认";
         _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         footer.AddChild(_status);
@@ -118,7 +111,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             nav.AddThemeConstantOverride("separation", small ? 5 : 9);
             body.AddThemeConstantOverride("separation", small ? 9 : 20);
             inset.AddThemeConstantOverride("margin_right", small ? 5 : 12);
-            _reset.CustomMinimumSize = new(small ? 134 : 246, small ? 34 : 40);
+            _reset.CustomMinimumSize = new(small ? 134 : 224, small ? 34 : 40);
         };
         _scrim.Resized += Arrange;
         _port.Resized += RevealFocus;
@@ -145,7 +138,8 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     private void Refresh(PresentationPreferences prefs)
     {
         if (!Visible) return;
-        _paper.BgColor = new Color("0d2026", prefs.PanelOpacity / 100f);
+        UpdateSkin();
+        _paper.BgColor = new Color(_skin.Paper, prefs.PanelOpacity / 100f);
         Sync?.Invoke(prefs);
         RefreshInspector();
     }
@@ -159,7 +153,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         _directory.Visible = false;
         UpdateDirectoryButton();
         CurrentPage = page;
-        _chapter.Text = "  /  " + SettingsPages.Titles[page];
+        _chapter.Text = "    ·    " + _skin.Name;
         for (int i = 0; i < _pages.Length; ++i)
         {
             _pages[i].Visible = page == i;

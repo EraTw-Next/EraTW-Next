@@ -17,6 +17,7 @@ internal sealed partial class PresentationDrawer
         var groups = new Dictionary<(int Page, string Group), VBoxContainer>();
         foreach (var item in backend.Items)
         {
+            if (item.Id == "ScrollTheme") { _skinSetting = item; continue; }
             var key = (item.Page, item.Group);
             if (!groups.TryGetValue(key, out var card))
             {
@@ -134,7 +135,7 @@ internal sealed partial class PresentationDrawer
         }
         var remove = ActionButton(Field(Card(4, "内存维护"), "闲置背景缓存", "保留正在显示的画面，不删除本地文件"),
             "ClearIdleCache", "清理缓存", ConfirmCleanup);
-        UiButtons.Style(remove, danger: true);
+        remove.ThemeTypeVariation = "FolioDanger";
         SyncBackend += page =>
         {
             if (page == 4)
@@ -169,6 +170,7 @@ internal sealed partial class PresentationDrawer
 
     private void RefreshBackend()
     {
+        UpdateSkin();
         SyncBackend?.Invoke(CurrentPage);
         RefreshInspector();
         _reset.Visible = !_directory.Visible && (CurrentPage < 3 ||

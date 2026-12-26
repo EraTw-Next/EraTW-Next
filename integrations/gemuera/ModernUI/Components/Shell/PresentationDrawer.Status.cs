@@ -17,7 +17,7 @@ internal sealed partial class PresentationDrawer
         _lastStatus = text;
         bool failed = _settings.SavePending && !IsProcessing();
         _status.Text = failed ? Unsaved : text;
-        _status.AddThemeColorOverride("font_color", new Color(failed ? "ffbeb0" : "a5e6d7"));
+        _status.ThemeTypeVariation = failed ? "FolioWarning" : "FolioValue";
     }
 
     // The overlay stack has already removed the drawer when Dismiss runs.
@@ -32,9 +32,9 @@ internal sealed partial class PresentationDrawer
             _notice.AddChild(dock);
             dock.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.TopWide);
             var box = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
-            box.AddThemeStyleboxOverride("panel", Box("38252b", "a46762", 1, 7, 16, 10));
+            box.AddThemeStyleboxOverride("panel", _skin.Plate(_skin.Solid, _skin.Warning, 1, 16, 10));
             dock.AddChild(box);
-            var message = Text(Unsaved, 17, "ffbeb0");
+            var message = Text(Unsaved, 17, "FolioWarning");
             message.MouseFilter = Control.MouseFilterEnum.Ignore;
             message.Theme = _panel.Theme;
             box.AddChild(message);

@@ -37,7 +37,7 @@ internal sealed partial class PresentationDrawer
     private void UpdateDirectoryButton()
     {
         _keys.Text = _directory.Visible ? "方向键选择    Enter 定位    Esc 返回" :
-            _compact == true ? "Tab 切换焦点" : "Ctrl + 1–5 切页     Tab 移动     左右调节     PgUp / PgDn 翻页";
+            _compact == true ? "Tab 切换焦点" : "Ctrl + 1–5 切页     Tab 移动     左右调节";
         _index.SetPressedNoSignal(_directory.Visible);
         _index.Text = _directory.Visible ? "返回列表" : _compact == true ? "分组直达" : "分组直达   Ctrl + G";
     }

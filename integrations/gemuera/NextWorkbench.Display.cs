@@ -16,7 +16,7 @@ public partial class NextWorkbench
         AddChild(_scaling);
         _scaling.Bind(_preferences);
         AddChild(_drawer);
-        _drawer.Bind(_preferences);
+        _drawer.Bind(_preferences, ScrollView.DrawerSkins, () => ScrollView.DrawerTheme(_scroll));
         BindSettingsPreview();
         _drawer.BackRequested += () => _overlays.Back();
         _drawer.ConfirmRequested += ConfirmUi;

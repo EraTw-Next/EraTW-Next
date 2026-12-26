@@ -21,7 +21,8 @@ internal sealed partial class CommandSheet : CanvasLayer
     private readonly LineEdit _search = new() { Name = "CommandSearch", Visible = false, ClearButtonEnabled = true,
         PlaceholderText = "搜索动作、分组或原始编号", AccessibilityName = "查找当前行动" };
     private readonly Label _empty = new() { Text = "没有匹配的行动，请更换关键词", Visible = false };
-    private readonly Button _back = UiButtons.Make("SheetBack", "返回    Esc", "返回上一级");
+    private readonly Button _back = new() { Name = "SheetBack", Text = "返回    Esc", TooltipText = "返回上一级",
+        MouseDefaultCursorShape = Control.CursorShape.PointingHand };
     private readonly HBoxContainer _footer = new();
     private Button? _action;
     private bool _confirmed;
@@ -43,14 +44,13 @@ internal sealed partial class CommandSheet : CanvasLayer
                 BackRequested?.Invoke();
         };
         _panel.MouseFilter = Control.MouseFilterEnum.Stop;
-        _panel.AddThemeStyleboxOverride("panel", UiButtons.Box("10232efc", "52737c", 24, 19, 14));
+        _name.ThemeTypeVariation = "FolioTitle";
+        _detail.ThemeTypeVariation = "FolioNote";
         var body = new VBoxContainer();
         _panel.AddChild(body);
         body.AddThemeConstantOverride("separation", 12);
         _name.AddThemeFontSizeOverride("font_size", 24);
-        _name.AddThemeColorOverride("font_color", new Color("fff0d1"));
         _detail.AddThemeFontSizeOverride("font_size", 15);
-        _detail.AddThemeColorOverride("font_color", new Color("bdd1d5"));
         _detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _port.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
         _rows.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -68,6 +68,16 @@ internal sealed partial class CommandSheet : CanvasLayer
         _footer.AddSpacer(false);
         _back.Pressed += () => BackRequested?.Invoke();
         _back.CustomMinimumSize = new(104,39);
+    }
+
+    private string? _themeId;
+    internal void SetSkin(FolioSkin skin)
+    {
+        if (_themeId == skin.Id) return;
+        _themeId = skin.Id;
+        _veil.Color = new Color(skin.Shade, .76f);
+        _panel.Theme = skin.Create(FolioSkin.Body(), FolioSkin.Heading());
+        _panel.AddThemeStyleboxOverride("panel", skin.Plate(skin.Solid, skin.Gold, 1, 24, 19));
     }
 
     public void Present(string title, string hint, bool confirm, params SheetAction[] actions)
@@ -88,7 +98,8 @@ internal sealed partial class CommandSheet : CanvasLayer
         _action = null;
         foreach (var item in actions)
         {
-            var b = UiButtons.Make(item.Id, item.Caption, item.Hint, item.Danger);
+            var b = new Button { Name = item.Id, Text = item.Caption, AccessibilityName = item.Caption,
+                ThemeTypeVariation = item.Danger ? "FolioDanger" : "" };
             b.CustomMinimumSize = new(106, 41);
             b.Alignment = confirm ? HorizontalAlignment.Center : HorizontalAlignment.Left;
             b.SizeFlagsHorizontal = confirm ? Control.SizeFlags.ShrinkEnd : Control.SizeFlags.ExpandFill;

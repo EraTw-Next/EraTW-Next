@@ -38,6 +38,35 @@ public partial class NextWorkbench
 
     private sealed partial class ScrollView
     {
+        private static FolioSkin[]? _skins;
+        internal static FolioSkin[] DrawerSkins => _skins ??= BetaThemes.Select(t => new FolioSkin(
+            t.Id, t.Name, new(t.Panel), new(t.Ink), new(t.Muted), new(t.Accent), new(t.Secondary),
+            new(t.Border), new(t.ScrimRgb), t.Radius, t.Pattern)).ToArray();
+
+        internal static int DrawerTheme(ScrollView? view)
+        {
+            if (view != null) return view._themeIndex;
+            using var prefs = new ConfigFile();
+            if (prefs.Load(ScrollPrefs) != Error.Ok) return 0;
+            var id = prefs.GetValue("appearance", "theme", "").AsString();
+            return Math.Max(0, Array.FindIndex(BetaThemes, theme => theme.Id == id));
+        }
+
+        private static void ChooseDrawerTheme(ScrollView? view, int index)
+        {
+            if (view != null)
+            {
+                view.ApplyScrollPreferences(index);
+                if (!view._savedAppearance) throw new System.IO.IOException("绘卷设置无法保存");
+                return;
+            }
+            using var prefs = new ConfigFile();
+            var result = prefs.Load(ScrollPrefs);
+            if (result != Error.Ok && result != Error.FileNotFound) throw new System.IO.IOException("无法读取绘卷设置");
+            prefs.SetValue("appearance", "theme", BetaThemes[index].Id);
+            if (prefs.Save(ScrollPrefs) != Error.Ok) throw new System.IO.IOException("绘卷设置无法保存");
+        }
+
         internal static void RegisterDrawerControls(BackendSettingsBridge b, Func<ScrollView?> get)
         {
             bool Ready() => get() is { Visible: true };
@@ -50,8 +79,8 @@ public partial class NextWorkbench
             }
             const string group = "绘卷";
             b.Choice(0, group, "ScrollTheme", "绘卷主题", "背景、文字与面板一起变化",
-                () => View()._themeIndex, i => View().ApplyScrollPreferences(i),
-                Enumerable.Range(0, BetaThemes.Length).ToArray(), 0, i => BetaThemes[i].Name, ready: Ready);
+                () => DrawerTheme(get()), i => ChooseDrawerTheme(get(), i),
+                Enumerable.Range(0, BetaThemes.Length).ToArray(), 0, i => BetaThemes[i].Name);
             b.Choice(0, group, "ScrollTypeface", "绘卷字体", "绘卷使用独立的正文样式",
                 () => View()._sansReading, f => Update(view => view._sansReading = f),
                 [false, true], false, sans => sans ? "黑体" : "宋体", ready: Ready);

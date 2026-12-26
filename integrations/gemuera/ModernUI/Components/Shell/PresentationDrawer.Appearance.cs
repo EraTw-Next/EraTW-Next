@@ -39,6 +39,7 @@ internal sealed partial class PresentationDrawer
 
     private void BuildAppearance()
     {
+        BuildThemeGallery();
         var reading = Card(0, "正文排版");
         void Reading(string id, string title, string note, Func<SettingsReading, string> value,
             Func<SettingsReading, int, SettingsReading> change)
@@ -57,7 +58,7 @@ internal sealed partial class PresentationDrawer
             (s, n) => s with { Points = s.StepSize(n) });
         Reading("ReadingSpacing", "行距", "每行下方的额外留白", s => s.Spacing + " px",
             (s, n) => s with { Spacing = Cycle([0, 4, 8], s.Spacing, n) });
-        Reading("ReadingTheme", "阅读主题", "纸色与字色一起变化",
+        Reading("ReadingTheme", "正文纸色", "独立于绘卷主题，可单独调整阅读对比度",
             s => s.Theme switch { 1 => "暖纸", 2 => "高对比", 3 => "深色", _ => "跟随界面" },
             (s, n) => s with { Theme = (s.Theme + n + 4) % 4 });
         Reading("ReadingGutter", "页边距", "正文左右两侧留白", s => s.Gutter + " px",

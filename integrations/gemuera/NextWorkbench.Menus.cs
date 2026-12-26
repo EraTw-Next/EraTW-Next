@@ -13,6 +13,9 @@ public partial class NextWorkbench
 
     private void BuildCommandSheets()
     {
+        var firstSkin = ScrollView.DrawerSkins[ScrollView.DrawerTheme(_scroll)];
+        _tools.SetSkin(firstSkin);
+        _confirm.SetSkin(firstSkin);
         AddChild(_tools);
         AddChild(_confirm);
         _tools.BackRequested += () => _overlays.Back();
@@ -42,6 +45,7 @@ public partial class NextWorkbench
             _overlays.Back();
             commit();
         });
+        _confirm.SetSkin(ScrollView.DrawerSkins[ScrollView.DrawerTheme(_scroll)]);
         _confirm.Present(title, details, true,
             new SheetAction("ConfirmAction", label, details, () => _intentGate.Accept(id), true));
         OnSheetChanged();
@@ -58,6 +62,7 @@ public partial class NextWorkbench
         if (!OpenPanel(UiLayer.Tools, () => { _tools.Hide(); OnSheetChanged(); })) return;
         bool game = !BootOwnsInput && _nativeMain != null;
         bool saves = game && _checkpoints is { Visible: true, Disabled: false };
+        _tools.SetSkin(ScrollView.DrawerSkins[ScrollView.DrawerTheme(_scroll)]);
         _tools.Present("系统", "本机偏好与本次会话", false,
             new("SystemSettings", "显示与交互", "打开设置", ToggleSettings),
             new("SystemMute", _mute.Manual == true ? "恢复声音" : "全局静音", "切换本次会话的声音",

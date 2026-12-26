@@ -50,6 +50,8 @@ public partial class NextWorkbench
             (_locale, _night) = (BetaThemes[_themeIndex].Locale, BetaThemes[_themeIndex].Night);
         }
 
+        private bool _savedAppearance = true;
+
         private void ApplyScrollPreferences(int index)
         {
             _owner._appliedReducedMotion = _still;
@@ -69,7 +71,8 @@ public partial class NextWorkbench
             prefs.SetValue("appearance", "pace", _autoPace);
             prefs.SetValue("sound", "volume", MasterLevel);
             if (_rememberedMute is bool mute) prefs.SetValue("sound", "mute", mute);
-            if (prefs.Save(ScrollPrefs) != Error.Ok) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
+            _savedAppearance = prefs.Save(ScrollPrefs) == Error.Ok;
+            if (!_savedAppearance) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
         }
 
         private RichTextLabel ScrollBody(Control parent, float x, float y, float w, float h)

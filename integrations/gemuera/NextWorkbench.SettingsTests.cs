@@ -41,6 +41,29 @@ public partial class NextWorkbench
                         .OfType<Control>().Where(c => c.IsVisibleInTree()))
                         .Where(c => !port.IsAncestorOf(c) || box.Encloses(c.GetGlobalRect())).ToArray();
                 }
+                if (p == 0)
+                {
+                    var choices = ScrollView.DrawerSkins;
+                    foreach (var skin in choices.Skip(1).Append(choices[0]))
+                    {
+                        var theme = UiControl<Button>(_drawer, "Theme_" + skin.Id);
+                        PhysicalClick(theme);
+                        await WaitForLayout(4);
+                        AssertNative(theme.ButtonPressed && !theme.Disabled && _scroll!.BetaThemeName == skin.Name &&
+                            panel.GetThemeStylebox("panel") is StyleBoxFlat sheet &&
+                            sheet.BgColor.IsEqualApprox(new Color(skin.Paper, _preferences.Current.PanelOpacity / 100f)) &&
+                            tab.GetThemeColor("font_color").IsEqualApprox(skin.Ink) &&
+                            UiControl<HSlider>(_drawer, "PanelOpacityLevel").GetThemeStylebox("grabber_area")
+                                is StyleBoxFlat track && track.BgColor.IsEqualApprox(skin.Gold) &&
+                            NextBridge.Latest?.SameInput(title) == true, "Stale theme " + skin.Id + " at " + name);
+                        using var selected = new ConfigFile();
+                        AssertNative(selected.Load(PlayerSettingPath("next-scroll.cfg")) == Error.Ok &&
+                            selected.GetValue("appearance", "theme", "").AsString() == skin.Id, "Theme not persisted");
+                        await UiShot($"theme-{size.X}-{skin.Id}", VisibleRows());
+                    }
+                    PhysicalClick(tab);
+                    await WaitForLayout(3);
+                }
                 UiGeometry(name + "-shell", panel, port);
                 await UiShot(name, VisibleRows());
                 if (p == 1)

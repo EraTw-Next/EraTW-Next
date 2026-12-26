@@ -120,6 +120,8 @@ RETURN
                "--log-file", str(captures / "godot.log"), "--path", str(host), "res://Next/NextWorkbench.tscn",
                "--", "--next-frontend-test", "--next-ui-test", "--next-window-size=1280x720",
                "--game-root=" + str(game), "--next-region=" + str(region), "--next-capture-dir=" + str(captures)]
+        if os.environ.get("ERATW_UI_SCOPE") == "settings":
+            cmd.append("--next-settings-ui-test")
         run = subprocess.run(cmd, cwd=host, env=env, capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=255)
         print(run.stdout)

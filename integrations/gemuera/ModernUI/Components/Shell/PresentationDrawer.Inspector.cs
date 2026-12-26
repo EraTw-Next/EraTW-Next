@@ -6,16 +6,16 @@ namespace EraTW.Next.GEmuera;
 
 internal sealed partial class PresentationDrawer
 {
-    private readonly Label _chapter = Text("", 16, "a8c7c7");
+    private readonly Label _chapter = Text("", 16, "FolioNote");
     private readonly PanelContainer _inspector = new() { Name = "SettingsOverview", Visible = false };
-    private readonly Label _inspectorTitle = Text("", 15, "f1d398");
-    private readonly Label _summary = Text("", 17, "d1eae4");
+    private readonly Label _inspectorTitle = Text("", 15, "FolioSection");
+    private readonly Label _summary = Text("", 17, "FolioNote");
     private VBoxContainer _readingCard = null!, _inspectorBody = null!;
 
     private void BuildInspector(Container rail)
     {
         rail.AddChild(_inspector);
-        _inspector.AddThemeStyleboxOverride("panel", Box("10272d", "36545a", 1, 8, 12, 12));
+        _inspector.ThemeTypeVariation = "FolioSample";
         _inspectorBody = Column(_inspector);
         _inspectorBody.AddThemeConstantOverride("separation", 8);
         _inspectorBody.AddChild(_inspectorTitle);

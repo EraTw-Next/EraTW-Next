@@ -13,6 +13,12 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(title);
         AssertModernTree();
         await UiWait(() => _boot.OriginalPlaying && _boot.FrameIndex >= 55, "Missing original character sequence");
+        if (OS.GetCmdlineUserArgs().Contains("--next-settings-ui-test"))
+        {
+            await TestSettingsScreens(title);
+            GD.Print($"ERATW_UI:PASS scope=settings shots={_uiImages} rects={_rectChecks} pairs={_pairs} overlap=0 clip=0");
+            return;
+        }
         var menu = _boot.GetNode<Control>("TitleNavigation");
         var track = _boot.GetNode<AudioStreamPlayer>("BadApplePlayer/BadAppleSound");
         AssertNative(track.Playing && track.Stream is AudioStreamMP3 && track.Bus == PresentationBuses.Media,
