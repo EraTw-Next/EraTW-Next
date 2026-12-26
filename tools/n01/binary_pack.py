@@ -1282,7 +1282,52 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     def query(v):
         head, *args = v.args
         key = canonical_key(head.bank)
-        if key in hosted and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'):
+        if key == 'ARG' and v.name == 'FINDELEMENT':
+            # ExecutionContext uses max(VariableSize, last declared ARG + 1).
+            # These are activation-local values, never a global host array.
+            size = defaults.get('ARG') if defaults is not None else None
+            if (not w3_boot22_arrays.native(symbols) or unit.author or type(size) is not int or size <= 0
+                    or type(head) is not Slot or head.indices != (0,) or not 1 <= len(args) <= 4):
+                raise ValueError('SPEC_CONFLICT: unproved ARG search')
+            positions = [p.dest.indices[0] for p in unit.params if p.dest.bank == 'ARG'
+                         and type(p.dest) is Slot and len(p.dest.indices) == 1 and type(p.dest.indices[0]) is int
+                         and type(p.default) is int]
+            if len(positions) != sum(p.dest.bank == 'ARG' for p in unit.params):
+                raise ValueError('SPEC_CONFLICT: unproved ARG parameters')
+            size = max(size, max(positions, default=-1) + 1)
+            if size > 1000:
+                raise ValueError('SPEC_CONFLICT: unbounded ARG search')
+            needle, *rest = args
+            if type(needle) is Expr and needle.op == '-' and len(needle.args) == 1 and type(needle.args[0]) is int:
+                needle = -needle.args[0]
+            start, end, exact = (rest[i] if i < len(rest) and rest[i] is not None else default
+                                 for i, default in enumerate((0, size, 0)))
+            if (not all(type(x) is int for x in (start, end, exact)) or not 0 <= start <= size
+                    or not 0 <= end <= size or type(needle) is not int):
+                raise ValueError('SPEC_CONFLICT: unproved ARG search operands')
+            if start >= end:
+                return -1  # E validates both endpoints, then returns a miss on the empty interval.
+            # Use every live destination, even out-of-order or missing formals.
+            # For a nonzero needle, the untouched zero-initialized suffix cannot
+            # match. All accepted dynamic ARG accesses are reads of proved formals.
+            for term in _private_terms(unit.ops):
+                if (isinstance(term, Slot) and term.bank == 'ARG' and len(term.indices) == 1
+                        and type(term.indices[0]) is int):
+                    positions.append(term.indices[0])
+            # For zero, include the first untouched slot in the interval.
+            last = max(positions, default=-1) + 1
+            end = min(end, last if needle else max(last, start) + 1)
+            if start >= end:
+                return -1
+            if end - start <= 16:
+                # Keep short argument lists as ordered, lazy local tests.
+                found = -1
+                for i in reversed(range(start, end)):
+                    found = Choice(Expr('==', (Slot('ARG', (i,)), needle)), i, found)
+                return found
+            cells = tuple(Slot('ARG', (i,)) for i in range(end))
+            args = [needle, start, end]
+        elif key in hosted and v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT'):
             cell = host_cell(key, head.indices)
             number, size, axis = cell.indices
             if (not 1 <= len(args) <= (3 if v.name == 'MATCH' else 4) or args[0] is None
@@ -1299,7 +1344,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             checked = Builtin(cell.bank + '.range', (number, size, start, end, exact, axis))
             action = {'MATCH': '.match', 'FINDELEMENT': '.find', 'FINDLASTELEMENT': '.last'}[v.name]
             return Builtin(cell.bank + action, (number, size, checked, rewrite(args[0])))
-        cells = vector(head.bank)
+        else:
+            cells = vector(head.bank)
         if head.indices != (0,) or is_text(head) != is_text(cells[0]):
             raise ValueError('SPEC_CONFLICT: frame query head')
         search = v.name in ('MATCH', 'FINDELEMENT', 'FINDLAST', 'FINDLASTELEMENT')
@@ -1735,6 +1781,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     return varsize(v.args)
                 if type(head) is Literal and canonical_key(head.text) in bound_names and v.args[1:] in ((), (0,)):
                     return len(vector(head.text))
+            if defaults is not None and not unit.author and v.name == 'FINDELEMENT' and type(head) is Slot and head.bank == 'ARG':
+                return query(v)
             if (v.name in ('SUMARRAY', 'MINARRAY', 'MAXARRAY', 'MATCH', 'FINDELEMENT', 'FINDLAST', 'FINDLASTELEMENT')
                     and isinstance(head, Slot) and canonical_key(head.bank) in bound_names):
                 return query(v)

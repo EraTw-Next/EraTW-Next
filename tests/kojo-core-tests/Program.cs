@@ -477,6 +477,20 @@ internal static class Program
         {
             if (args is ["--probe"]) { Probe.Run(); return 0; }
             if (args is ["--wait-probe"]) { Probe.RunWait(); return 0; }
+            if (args is ["--integer-packs", var abi, ..] && args.Length > 2)
+            {
+                foreach (string file in args.Skip(2))
+                {
+                    using var reader = PackageReader.Import(file, abi);
+                    using var session = reader.OpenSession();
+                    var program = session.Enter(session.Title, out var entry);
+                    var host = new TestHost();
+                    var step = new Execution(program, host, host).Advance(1, entry);
+                    Assert(step.State == 2 && step.Result.Kind == 1 && host.Invocations == 0, step.Code);
+                    Console.WriteLine($"I64 {step.Result.Scalar}");
+                }
+                return 0;
+            }
             Assert(args.Length == 0, "Unknown arguments");
             Operators();
             DepthLimit();
