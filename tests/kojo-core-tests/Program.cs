@@ -386,12 +386,8 @@ internal static partial class Program
             vm.Resume(old).Code == "INPUT_STALE", "expiry consumed twice");
     }
 
-    private static void ExerciseOwner(CoreProgram image, Interact node)
+    private static void CheckNativeClock(Binding grant, LegacyItem unrelated)
     {
-        var route = new KojoRoute(1, uint.MaxValue, 0, 2, 3, 0);
-        var host = new TestHost { Service = (_, _, _) => new(0, default, "OK") };
-        CompatDispatch.Continuation? parent = null;
-        var grant = new Binding(2, 2, 1, 5, 1, 4);
         var site = CompatDispatch.NativeSites().Single(p => p.Operation == 89 && p.Site.Binding == grant.Id).Site;
         var alias = site with { Route = site.Route with { EventKey = "clock" } };
         var item = new LegacyItem(89, new(3, 1), new(0), site);
@@ -402,6 +398,28 @@ internal static partial class Program
             !approve(grant, "get-millisecond", item with { Site = site with { Line = 3 } }) &&
             !approve(grant, "get-millisecond", item with { Operation = 56 }) &&
             !approve(grant, "get-millisecond", item with { Payload = new(1, 9) }), "service widened");
+        Assert(!approve(grant, "get-millisecond", unrelated), "fixture authorized by native site table");
+    }
+
+    private static void ExerciseOwner(CoreProgram image, Interact node)
+    {
+        var route = new KojoRoute(1, uint.MaxValue, 0, 2, 3, 0);
+        var host = new TestHost { Service = (_, _, _) => new(0, default, "OK") };
+        CompatDispatch.Continuation? parent = null;
+        var grant = new Binding(2, 2, 1, 5, 1, 4);
+        var site = new LegacySite(new("system", uint.MaxValue, "", "compat", "get-millisecond", "clock"),
+            grant.Id, 0, 1, "clock.erb", new string('a', 64), 2, 7, 21);
+        var item = new LegacyItem(89, new(3, 1), new(0), site);
+        // Even an explicitly listed site must match the requested service key.
+        var alias = site with { Route = site.Route with { EventKey = "clock" } };
+        var approve = CompatDispatch.Policy([new(site, 89), new(alias, 89)]);
+        Assert(CompatDispatch.Authorize(grant, "get-millisecond", new(1, [], 0)) &&
+            approve(grant, "get-millisecond", item) &&
+            !approve(grant, "get-millisecond", item with { Site = alias }) &&
+            !approve(grant, "get-millisecond", item with { Site = site with { Line = 3 } }) &&
+            !approve(grant, "get-millisecond", item with { Operation = 56 }) &&
+            !approve(grant, "get-millisecond", item with { Payload = new(1, 9) }), "service widened");
+        CheckNativeClock(grant, item);
         var compat = new CompatDispatch([new(grant, (_, lease) => parent = lease)]);
         KojoSession New(ulong id) => new(id, image, new RouteDispatch([new(route, Root)]), compat,
             host, [new(new(1, 1, 3, 4, 1, 4), host)], () => 71);
