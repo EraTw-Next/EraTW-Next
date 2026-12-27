@@ -8,6 +8,15 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private void SetFixtureMotion(bool reduced)
+    {
+        var bridge = new BackendSettingsBridge();
+        ScrollView.RegisterDrawerControls(bridge, () => _scroll);
+        var motion = bridge.Items.Single(item => item.Id == "ScrollStill");
+        AssertNative(_scroll!.W1Still != reduced && bridge.Change(motion, 1) &&
+            _scroll.W1Still == reduced && ReduceMotion == reduced, "Motion switch did not update the host");
+    }
+
     private async Task CheckTitleKeysAsync(NativeFrame frame)
     {
         var menu = _boot.GetNode<Control>("TitleNavigation");
@@ -322,12 +331,14 @@ public partial class NextWorkbench
             }
             if (args.Contains("--next-check-profile"))
             {
+                AssertNative(_scroll.W1Still && ReduceMotion, "Cold motion preference diverged from the host");
                 AssertNative(_preferences.Current == TestProfile() &&
                     (_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme) == (24, 8, 24, 3) &&
                     _scroll.DrawerSize == 24 && _scroll.Passage.GetThemeFontSize("normal_font_size") == 24, "Lost cold presentation settings");
                 var defaults = new PresentationPreferences();
                 _preferences.Update(defaults);
                 _artPanel!.SetLayout(defaults.ArtLayout);
+                SetFixtureMotion(false);
                 _scroll.DrawerSize = 21;
                 SaveReadingLayout(18, 4, 12, 0);
                 await WaitForLayout(16);
@@ -390,6 +401,7 @@ public partial class NextWorkbench
             if (args.Contains("--next-write-profile"))
             {
                 _preferences.Update(TestProfile());
+                SetFixtureMotion(true);
                 _scroll.DrawerSize = 24;
                 SaveReadingLayout(24, 8, 24, 3);
             }

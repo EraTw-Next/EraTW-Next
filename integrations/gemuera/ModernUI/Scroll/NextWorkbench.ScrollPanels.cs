@@ -47,15 +47,21 @@ public partial class NextWorkbench
                     _owner.TrySetGameMute(_rememberedMute.Value);
                 }
             }
+            SyncReducedMotion();
             (_locale, _night) = (BetaThemes[_themeIndex].Locale, BetaThemes[_themeIndex].Night);
         }
 
         private bool _savedAppearance = true;
 
-        private void ApplyScrollPreferences(int index)
+        private void SyncReducedMotion()
         {
             _owner._appliedReducedMotion = _still;
             _owner._worldRoster?.SetReducedMotion(_still);
+        }
+
+        private void ApplyScrollPreferences(int index)
+        {
+            SyncReducedMotion();
             _themeIndex = index;
             var theme = BetaThemes[index];
             (_locale, _night) = (theme.Locale, theme.Night);
