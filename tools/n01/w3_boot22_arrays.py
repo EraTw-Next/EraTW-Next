@@ -261,6 +261,13 @@ def const_operand(value, declarations, rewrite, fresh, checked_erh=None, symbols
     return Choice(_AxisTest(rewrite(needle), temp, result.test), result.yes, result.no)
 
 
+def swap_cells(left, right, save, put):
+    """Both addresses are fixed. Check both reads before changing either cell."""
+    a, b = save(left), save(right)
+    put(left, b)
+    put(right, a)
+
+
 def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrite, save, fresh, put, ops):
     """_frame_unit op loop, native system units only. No package-originated grants."""
     if not native(sym) or defaults is None:
@@ -299,17 +306,21 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         checked = _private_selector(Expr('&', (rewrite(start), 0xffffffff)), shape[0])
         ops.append(Op(bank + '.remove', (number, shape[0], Builtin('TOINT', (checked,)), 1), op.at))
         return True
-    if op.kind == 'swap-int' and len(v) == 2 and all(type(x) is Slot and len(x.indices) == 1 for x in v):
+    if op.kind in ('swap-int', 'swap-text') and len(v) == 2 and all(type(x) is Slot and len(x.indices) == 1 for x in v):
         name = v[0].bank
+        if op.kind == 'swap-text':
+            size = defaults.get('RESULTS')
+            if (size != 200 or private('RESULTS') or _index_shadowed('RESULTS', sym)
+                    or any(x.bank != 'RESULTS' or type(x.indices[0]) is not int or not 0 <= x.indices[0] < size
+                           for x in v)):
+                return False
+            swap_cells(*v, save, put)
+            return True
         if (v[1] == Slot('RESULT', (0,)) and v[0].indices == (0,) and name in hosted
                 and name in declarations and type(declarations[name][0]) is Private
                 and hosted[name][0] == 'frame.s.i' and hosted[name][2] == (1,)
                 and not private('RESULT') and not _index_shadowed('RESULT', sym)):
-            # Both addresses are fixed. Read the old scalar before restoring RESULT:0.
-            left, right = rewrite(v[0]), v[1]
-            a, b = save(left), save(right)
-            put(left, b)
-            put(right, a)
+            swap_cells(rewrite(v[0]), v[1], save, put)
             return True
         if (v[1].bank != name or not all(stable_index(x) for x in v)
                 or not (owner := shared_vector(name, 'int'))):
@@ -321,10 +332,7 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
             if type(axis) is not int:
                 axis = Index(save(rewrite(Slot(axis, (0,)) if isinstance(axis, str) else axis.value)))
             pair.append(Slot(wire, (axis,)))
-        left, right = pair
-        a, b = save(left), save(right)
-        put(left, b)
-        put(right, a)
+        swap_cells(*pair, save, put)
         return True
     if isinstance(v, CopyArray):
         if 'nTempScoreInfo' in v and any(private(n) or n == 'LOCAL' for n in v):

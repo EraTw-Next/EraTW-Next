@@ -2204,7 +2204,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 raise ValueError('SPEC_CONFLICT: list REF shift')
             v = (head._replace(bank=banks[op.at.line - 978]), *v[1:])
             op = op._replace(value=v)
-        if (boot22 and op.kind in ('array-shift', 'swap-int', 'copy-array', 'split-text')
+        if (boot22 and op.kind in ('array-shift', 'swap-int', 'swap-text', 'copy-array', 'split-text')
                 and w3_boot22_arrays.emit(op, sym=symbols, defaults=array_sizes, declarations=declarations,
                     hosted=hosted, vector=vector, checked_erh=checked_erh, rewrite=rewrite, save=save,
                     fresh=lambda: take('LOCAL'), put=put, ops=ops)):
@@ -2278,10 +2278,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 if isinstance(axis, Index):
                     bound = bound._replace(indices=(number, size, Index(save(axis.value))))
                 pair.append(bound)
-            left, right = pair
-            old_left, old_right = save(left), save(right)
-            put(left, old_right)
-            put(right, old_left)
+            w3_boot22_arrays.swap_cells(*pair, save, put)
             continue
         if op.kind == 'integer-list-store' and hosted and not unit.author:
             dest, values = v

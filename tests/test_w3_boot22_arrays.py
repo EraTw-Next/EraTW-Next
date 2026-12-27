@@ -148,6 +148,22 @@ def test_copy_preserves_destination_tail_and_swap_pins_both_addresses():
     assert {'erh.局_庄家道具','write.erh.局_庄家道具'} <= compile_ops(ops)[1]
 
 
+def test_results_swap_captures_both_text_cells_before_either_write():
+    left, right = Slot('RESULTS', (0,)), Slot('RESULTS', (199,))
+    swap = Op('swap-text', (left, right), AT)
+    ok, ops = lower_op(swap, syms())
+    assert ok and all(op.kind == 'string-store' and op.at == AT for op in ops)
+    a, b, write_left, write_right = [op.value for op in ops]
+    assert (a.value, b.value) == (left, right) and a.dest != b.dest
+    assert (write_left, write_right) == (TextStore(left, b.dest), TextStore(right, a.dest))
+    assert compile_ops(ops)[1] == {'RESULTS', 'write.RESULTS'}
+    for cell in (Slot('LOCALS', (0,)), Slot('RESULTS', (200,)), Slot('RESULTS', (-1,)),
+                 Slot('RESULTS', (Index(Slot('LOCAL', (0,))),))):
+        assert lower_op(swap._replace(value=(left, cell)), syms()) == (False, [])
+    assert lower_op(swap, syms(private={'RESULTS': 1})) == (False, [])
+    assert lower_op(swap, syms(author_source=True)) == (False, [])
+
+
 def test_split_results_keeps_full_count_and_writes_only_bounded_prefix():
     # COOKING_UI.ERB:383, DISHDATA.ERB:1791. Empty interior fields are not dropped.
     sym = syms()
