@@ -226,7 +226,7 @@ class _Target:
 
 
 _METHOD_OPS = {'store', 'text-store', 'string-store', 'append-text', 'call-method', 'dispatch-method', 'select', 'case',
-               'local-goto', 'local-edge', 'while', 'wend', 'loop', 'continue', 'break', 'for', 'next'}
+               'local-goto', 'local-edge', 'continue', 'break', *LOOP_PAIRS, *LOOP_PAIRS.values()}
 # Static/dynamic storage is never a pure expression. The host supplies the
 # entry or activation; the two leading literals are varId and extent only.
 @dataclass(frozen=True)
@@ -318,6 +318,9 @@ def link_purity(targets, resolved, grants):
             if op.kind not in _METHOD_OPS | _IF | _RETURNS | _MARKERS:
                 break
             if isinstance(op.value, (Store, TextStore)) and op.value.dest.bank not in _FRAME:
+                break
+            # FOR and REPEAT write their counter even when the body never runs.
+            if isinstance(op.value, Counted) and op.value.counter.bank not in _FRAME:
                 break
             todo.append(op.value)
         else:

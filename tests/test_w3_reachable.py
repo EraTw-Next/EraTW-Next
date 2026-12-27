@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from tests.n01_linked import linked_public_package
+from tests.n01_linked import linked_public_package, public_inventory, public_package
 from tools.n01.binary_pack import _frame_unit, read_requirements
 from tools.n01.compiler import lower
 from tools.n01.kojo_core import CoreLoweringError, lower_units
@@ -18,6 +18,37 @@ def compile_body(raw):
     framed = [_frame_unit(u, defaults={'LOCAL': 50, 'LOCALS': 50}, symbols=symbols) for u in units]
     grants = read_requirements(enumerate(framed, 1))
     return lower_units(framed, bindings=grants)
+
+
+@pytest.mark.parametrize('loop,end,shared', [
+    ('REPEAT ARG', 'REND', True),
+    ('FOR COUNT,0,ARG', 'NEXT', True),
+    ('FOR ARG:1,0,ARG', 'NEXT', False),
+])
+def test_counted_methods_propagate_counter_writes_to_their_callers(tmp_path, loop, end, shared):
+    raw = f"""@SYSTEM_TITLE
+RETURN Wrap(4)
+@Wrap(ARG)
+#FUNCTION
+RETURNF Measure(ARG) + 1
+@Measure(ARG)
+#FUNCTION
+{loop}
+    SIF COUNT == 2
+        BREAK
+{end}
+RETURNF COUNT
+"""
+    inv = public_inventory(tmp_path, raw.encode())
+    _, _, grants = public_package(inv)
+    framed = [_frame_unit(u, defaults=inv.symbols.sum_sizes, symbols=inv.symbols) for _, u, _ in inv.units]
+    _, wrapper, method = lower_units(framed, bindings=grants)
+    assert wrapper.nodes[0].entry.flags == method.nodes[0].entry.flags == (1 if shared else 3)
+    # Initialization, BREAK and normal completion all write the same live
+    # counter. A frame-only loop can still be called from a pure expression.
+    writes = [node.sources[0].line for node in method.nodes if node.tag == 5 and node.value.capability
+              and grants[node.value.capability-1].name == 'write.COUNT']
+    assert writes == ([8, 10, 11] if shared else [])
 
 
 def test_native_procedure_result_survives_dispatch_and_optional_miss(tmp_path):
