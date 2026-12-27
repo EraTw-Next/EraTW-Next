@@ -143,10 +143,40 @@ public partial class NextWorkbench
         W1Key(Key.Enter);
     }
 
+    private void TestActionInterruption(Button action, NativeFrame menu, string surface)
+    {
+        var original = _commands;
+        int attempts = 0;
+        _commands = new HostCommandProxy(() => { ++attempts; return null; });
+        try
+        {
+            var center = action.GetGlobalRect().GetCenter();
+            ReadingPointer(center, true);
+            AssertNative(action.HasFocus() && W1InView(action), $"Pointer missed {surface}");
+            InterruptGesture();
+            ReadingPointer(center, false);
+            AssertNative(attempts == 0, $"Interrupted {surface} reached the command proxy");
+            ReadingPointer(center, true);
+            foreach (var point in new[] { Vector2.Zero, center })
+            {
+                using var drag = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                    ButtonMask = MouseButtonMask.Left, Relative = point == center ? center : -center };
+                GetViewport().PushInput(drag, true);
+            }
+            ReadingPointer(center, false);
+            AssertNative(attempts == 0, $"Returning drag submitted {surface}");
+            PressW1Button(action);
+            AssertNative(attempts == 1 && NextBridge.Latest?.SameInput(menu) == true &&
+                NextBridge.Latest.Receipt == menu.Receipt, $"Fresh {surface} did not dispatch once");
+        }
+        finally { _commands = original; }
+    }
+
     private async Task TestCommonReturnAsync(NativeFrame menu)
     {
         var first = W1Scroll.W1Control(_boundScroll!, "300") ??
             throw new InvalidOperationException("Missing original Talk action");
+        TestActionInterruption(first, menu, "common action");
         var grid = first.GetParent<GridContainer>();
         var port = grid.GetParent<ScrollContainer>();
         var prior = grid.CustomMinimumSize;
@@ -209,6 +239,7 @@ public partial class NextWorkbench
         AssertNative(talk.HasFocus(), "Left arrow stopped at an empty category.");
         PressW1Button(talk);
         await WaitForLayout();
+        TestActionInterruption(W1BoundButton(menu, "300"), menu, "directory action");
         TapShortcut(Key.F, ctrl: true);
         await WaitForLayout();
         var query = UiControl<LineEdit>(W1Scroll, "ScrollInput");

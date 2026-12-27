@@ -110,6 +110,7 @@ public partial class NextWorkbench
                 Control body = panel == _common ? new GridContainer { Columns = 3 } : new Control();
                 body.SizeFlagsHorizontal = SizeFlags.ExpandFill;
                 port.AddChild(body);
+                port.GetVScrollBar().ValueChanged += _ => _actionPress = null;
                 return body;
             }
             _sceneList = ListArea(_left, 12, 12, 172, 462);
@@ -597,6 +598,30 @@ public partial class NextWorkbench
             }
         }
 
+        private (Button Key, Rect2 Bounds)? _actionPress;
+
+        private void GuardAction(Button key, ScrollContainer port, NativeFrame frame)
+        {
+            void Cancel() { if (_actionPress?.Key == key) _actionPress = null; }
+            UiButtons.GuardPress(key, () =>
+            {
+                _actionPress = null;
+                if (ReferenceEquals(_frame, frame) && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
+                    !key.Disabled && ChoiceVisibility.EnsureReadable(port, key))
+                    _actionPress = (key, key.GetGlobalRect());
+            }, Cancel);
+            key.VisibilityChanged += Cancel;
+        }
+
+        private bool AcceptAction(Button key, ScrollContainer port, NativeFrame frame)
+        {
+            if (_actionPress is not { } press || press.Key != key) return false;
+            _actionPress = null;
+            return ReferenceEquals(_frame, frame) && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
+                !key.Disabled && key.HasFocus() && key.GetGlobalRect() == press.Bounds &&
+                ChoiceVisibility.Readable(port, key);
+        }
+
         private void EnsureCatalogue(NativeFrame frame)
         {
             if (_catalogue.Count != 0 || AtlasMenu(frame)) return;
@@ -618,9 +643,10 @@ public partial class NextWorkbench
                     card.Disabled = !ScrollOptionAllowed(frame, choice);
                 }
                 else BindNativeKey(card, option, frame);
+                var port = card.GetParent() == _directoryCards ? _directoryPort : _port;
+                GuardAction(card, port, frame);
                 card.Pressed += () => {
-                    if (!card.IsVisibleInTree() || card.Disabled || OutsideDialog || ScrollModal ||
-                        !ReferenceEquals(_frame, frame) || !_owner.ScrollReady()) return;
+                    if (!AcceptAction(card, port, frame)) return;
                     if (locate) LocateAction(frame, option);
                     else _owner.DispatchScroll(frame, option.Choice);
                 };
@@ -854,8 +880,13 @@ public partial class NextWorkbench
                 string title = option.Title;
                 if (PaperMenu)
                 {
-                    var action = KeyButton(list, (suggested ? "★ " : "") + title, 0, 0, 146, 34,
-                        () => _owner.DispatchScroll(frame, option.Choice), 17, _rows);
+                    var port = list.GetParent<ScrollContainer>();
+                    Button action = null!;
+                    action = KeyButton(list, (suggested ? "★ " : "") + title, 0, 0, 146, 34, () =>
+                    {
+                        if (AcceptAction(action, port, frame)) _owner.DispatchScroll(frame, option.Choice);
+                    }, 17, _rows);
+                    GuardAction(action, port, frame);
                     action.CustomMinimumSize = new Vector2(146, 34);
                     action.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                     action.AccessibilityName = action.TooltipText = option.Title;

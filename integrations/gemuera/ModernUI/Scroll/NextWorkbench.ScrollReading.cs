@@ -404,6 +404,7 @@ public partial class NextWorkbench
         internal void CancelGesture(bool renewSide = false)
         {
             if (!renewSide) _sidePress = null;
+            _actionPress = null;
             _atlasPress = null;
             CancelReadingGesture();
         }

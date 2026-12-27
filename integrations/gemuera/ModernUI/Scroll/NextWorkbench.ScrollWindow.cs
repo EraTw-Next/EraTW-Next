@@ -41,6 +41,7 @@ public partial class NextWorkbench
                 0, 36, 473, 134);
             _directoryCards = new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill };
             _directoryPort.AddChild(_directoryCards);
+            _directoryPort.GetVScrollBar().ValueChanged += _ => _actionPress = null;
             _seeAll = KeyButton(_directoryView, "查看全部", 356, 0, 112, 32, () => OpenList(false));
         }
 
@@ -144,6 +145,7 @@ public partial class NextWorkbench
                 HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled },24,118,540,336);
             _cards=new Control { SizeFlagsHorizontal=SizeFlags.ExpandFill };
             _port.AddChild(_cards);
+            _port.GetVScrollBar().ValueChanged += _ => _actionPress = null;
             _handle=At(_windowPanel,new Control { MouseDefaultCursorShape=CursorShape.Fdiagsize, TooltipText="拖动调整大小" },0,0,40,40);
             AddLabel(_handle,"◢",0,0,32,32,22,_accentLabels,align:HorizontalAlignment.Center);
             BindFloating(_windowPanel,_titleBar,_handle,new Vector2(504,308),LayoutWindow);
