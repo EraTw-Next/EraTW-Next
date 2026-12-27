@@ -45,7 +45,16 @@ public partial class NextWorkbench
         BuildMapNavigation();
         var arg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root=", StringComparison.Ordinal));
         string requested = arg == null ? ProjectSettings.GlobalizePath("res://Next/fixture") : arg["--game-root=".Length..];
-        BeginClip(arg == null ? null : requested);
+        // Resolve the explicit game directory against the same working directory
+        // as the host. Standalone media overrides still require absolute paths.
+        string? selected = arg == null ? null : requested;
+        if (selected != null && !Path.IsPathRooted(selected))
+        {
+            try { selected = Path.GetFullPath(requested); }
+            catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException
+                or NotSupportedException) { /* Directory recovery handles the invalid request. */ }
+        }
+        BeginClip(selected);
         _ = PrepareWorkbenchAsync(requested, arg != null);
     }
 

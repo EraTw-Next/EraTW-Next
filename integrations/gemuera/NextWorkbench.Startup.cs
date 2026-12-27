@@ -140,6 +140,8 @@ public partial class NextWorkbench
                 "A rejected startup reached the native host.");
             if (reason == "invalid_observation_profile")
             {
+                AssertNative(_referenceMedia == Path.GetFullPath(fixture),
+                    "Explicit game root and opening media resolved to different locations.");
                 AssertNative(detail.IsVisibleInTree() && detail.Text.Contains("请修正观察配置") &&
                     detail.Text.Contains("watch.json") && PackageStartupMessage(reason, detail.Text) == detail.Text &&
                     PackageStartupMessage("local_control_unavailable", "本地控制服务未启动") == "本地控制服务未启动" &&

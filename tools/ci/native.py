@@ -363,7 +363,11 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
         entry[-1] = "--game-root=" + str(reviewed_fixture)
         watch = root / "watch.json"
         watch.write_text("{}", encoding="utf-8")
+        # Godot runs from project. A relative game root must resolve its own media.
+        if reviewed_fixture.drive == project.drive:
+            entry[-1] = "--game-root=" + os.path.relpath(reviewed_fixture, project)
         malformed = run_args(probe, "--next-watch=" + str(watch))
+        entry[-1] = "--game-root=" + str(reviewed_fixture)
         if (malformed.returncode != 2 or
                 "ERATW_WATCH_FAILURE:PASS detail=true packageMessage=true" not in malformed.stdout or
                 "ERATW_STARTUP_SCOPED:PASS noReselect=true noHost=true" not in malformed.stdout):
