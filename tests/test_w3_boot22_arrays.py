@@ -201,6 +201,34 @@ def test_results_copy_uses_a_bounded_prefix_of_the_original_bank(source, dest, s
         _frame_unit(u, defaults=defaults, symbols=replace(sym, macro_names={name}))
 
 
+def test_score_search_reads_the_character_once_after_proving_the_vector():
+    from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes
+    from tools.n01.compiler import lower
+
+    sym = syms('nTempScoreInfo')
+    defaults = _SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {})
+
+    def compile_search(suffix='', approved='erh.nTempScoreInfo'):
+        raw = f'@SYSTEM_TITLE\n#DIM C_ID\nRETURN FINDELEMENT(nTempScoreInfo, NO:C_ID{suffix})\n'
+        unit, = lower(raw.encode(), author=False, aliases={}, symbols=sym, source_path='ERB/Scores.ERB')
+        assert not unit.issues
+        return _frame_unit(unit, defaults=defaults, symbols=sym, checked_erh=lambda wire: wire == approved)
+
+    frame = compile_search()
+    grants = read_requirements([(1, frame)])
+    program = lower_unit(frame, bindings=grants)
+    get, find, _ = program.nodes
+    assert grants[get.value.capability - 1].name == 'frame.s.i.get'
+    assert grants[find.value.capability - 1].name == 'bulk.FINDELEMENT0.nTempScoreInfo'
+    number, = find.value.args
+    assert number.tag == 4 and grants[number.value - 1].name == 'NO'
+    assert number.args[0].value == get.value.destination
+    with pytest.raises(ValueError, match='array search shape'):
+        compile_search(approved='')
+    with pytest.raises(ValueError, match='array search shape'):
+        compile_search(', 0, 2')
+
+
 def test_results_copy_requires_fixed_typed_owners():
     sym = syms()
     private = {'TEMP_EFFECT': (Slot('LOCAL', (0,)),)}

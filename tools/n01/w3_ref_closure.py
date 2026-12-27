@@ -270,7 +270,7 @@ class _Proof:
         self.method_names, self.method_targets = defaultdict(dict), {}
         self.shared = {}  # Logical entry -> ordered (formal position, ERH wire) pairs.
     def get(self, block): return self.shapes.get(block)
-    def frame_for(self, site, *, defaults, symbols=None, closed=None, checked_erh=None):
+    def frame_for(self, site, *, defaults, symbols=None, closed=None, checked_erh=None, static_checks=None):
         _, u, cause = self.units[site[2]-1]
         if cause or u.issues: raise ValueError('SPEC_CONFLICT: rejected REF implementation')
         if closed is None:
@@ -299,16 +299,24 @@ class _Proof:
                         if not all(type(i) is int for i in cell.indices):
                             raise ValueError('SPEC_CONFLICT: indexed static REF cell')
                         static[cell] = u
-            _prove_static_cells(frame.params, frame.ops, static)
+            if (static and static_checks is not None and not u.method
+                    and any(isinstance(edge, Method) for op in frame.ops for edge in calls(op.value))):
+                # The resolved graph is available only after all physical and
+                # specialized targets have been compiled. No clone is exported
+                # until its static reads are proved against that graph.
+                static_checks[dest] = frame, static
+            else:
+                _prove_static_cells(frame.params, frame.ops, static)
         return frame
-    def roster_lifetime(self, dest, graph, targets, compiled, phase_sites, bindings, method_targets):
+    def closed_lifetime(self, dest, graph, targets, compiled, phase_sites, bindings, method_targets, *, roster=False):
         """Prove the actual borrow interval, not the caller's later menu loop."""
         from .binary_pack import dispatch_signature, system_port
         site = self.entries[dest]
         owner, _, origin = site
-        if (site not in self.edges or owner not in compiled
+        if roster and (site not in self.edges or owner not in compiled
                 or not any(t.block == dest for t in graph[owner].values())):
             return False
+        barred = {origin, owner} if roster else {origin}
         pending, seen, expanded = [dest], set(), set()
         while pending:
             block = pending.pop()
@@ -336,7 +344,7 @@ class _Proof:
                 if signature not in expanded:
                     expanded.add(signature)
                     children.update(method_targets.get(signature, ()))
-            if any(self.origins.get(child, child) in (owner, origin) for child in children):
+            if any(self.origins.get(child, child) in barred for child in children):
                 return False
             # An open procedure dispatch or checkpoint cannot cross the loan.
             if any(system_port(o) or o.kind in ('try-form', 'try-catch-form', 'call-form')

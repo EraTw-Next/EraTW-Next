@@ -773,7 +773,7 @@ def _private_terms(value):
             pending.extend(getattr(v, f.name) for f in fields(v))
 
 
-def _prove_static_cells(params, ops, static):
+def _prove_static_cells(params, ops, static, *, closed_methods=False):
     """A static cell needs no cross-call storage only if its old value is unobservable."""
     from .terms import Counted, Method
     if not static:
@@ -795,6 +795,8 @@ def _prove_static_cells(params, ops, static):
         return
 
     def reentry(v):
+        if closed_methods and isinstance(v, Method):
+            return False
         return isinstance(v, (Call, Method)) or isinstance(v, Builtin) and v.name.startswith('dispatch.')
 
     # Only straight-line definitions dominate a join. No fact about a mutable
@@ -804,16 +806,19 @@ def _prove_static_cells(params, ops, static):
     if counters and (calls or any(op.kind in ('local-goto', 'local-edge') for op in ops)):
         # NEXT/BREAK/CONTINUE also read the counter, even without a Slot operand.
         raise ValueError('SPEC_CONFLICT: unproved static counter lifetime')
-    prefix = None
+    # Keep the definitions dominating each structured arm independently.
+    # An inner IF must preserve an enclosing FOR's initialized counter.
+    prefixes = []
     for op in ops:
         k, v = op.kind, op.value
-        if k in ('if', 'if-flag', 'select', 'for', 'repeat', 'while', 'do', 'try-catch-form') and prefix is None:
-            prefix = defined.copy()
         if k in ('local-label', 'local-point') or calls and k in ('while', 'do', 'for', 'repeat'):
-            prefix = set()
-        if k in ('local-label', 'local-point', 'elseif', 'else', 'end', 'case', 'default', 'end-select',
-                 'catch', 'end-catch', 'while', 'wend', 'do', 'loop', 'for', 'next', 'repeat', 'rend'):
-            defined = (prefix or set()).copy()
+            defined.clear()
+            for prefix in prefixes:
+                prefix.clear()
+        if k in ('elseif', 'else', 'case', 'default', 'catch'):
+            defined = prefixes[-1].copy() if prefixes else set()
+        elif k in ('end', 'end-select', 'end-catch', 'wend', 'loop', 'next', 'rend'):
+            defined = prefixes.pop() if prefixes else set()
         dest = None
         if isinstance(v, (Store, TextStore)) and v.dest in written and k != 'append-text' and getattr(v, 'operator', '=') == '=':
             dest, v = v.dest, v.value
@@ -832,9 +837,12 @@ def _prove_static_cells(params, ops, static):
             raise ValueError(f'SPEC_CONFLICT: unbound private declaration {static[cell].name}')
         if barrier:
             defined.clear()
-            prefix = set()
+            for prefix in prefixes:
+                prefix.clear()
         if dest is not None:
             defined.add(dest)
+        if k in ('if', 'if-flag', 'select', 'for', 'repeat', 'while', 'do', 'try-catch-form'):
+            prefixes.append(defined.copy())
 
 
 def _private_selector(axis, size):
@@ -1898,14 +1906,19 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                         values = tuple(Slot(i, (0,)) if type(i) is str else i.value if type(i) is Index else i for i in axes)
                         return Builtin(wire, (*rewrite(bounds), *rewrite(values), *needle))
                 if (v.name in ('SUMARRAY', 'MAXARRAY', 'MINARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
-                        and isinstance(head, Slot) and _bulk_bank(head.bank)):
+                        and isinstance(head, Slot) and (bank := _bulk_bank(head.bank))):
                     search = v.name in ('MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
                     needle = v.args[1:2] if search else ()
                     bounds = v.args[1 + int(search):]
                     wire = f'bulk.{v.name}{len(bounds)}.{head.bank}'
                     shape = _bulk_signature(wire)
+                    # The complete, authenticated ERH vector has no live row
+                    # or range validation to precede the indexed needle read.
+                    fixed = (needle and boot22 and not bounds and bank in _ERH and not _ERH[bank].chara
+                             and _ERH[bank].size > 0 and checked_erh and checked_erh(bank))
                     if (not shape or None in bounds or needle and not (type(needle[0]) in (int, Literal)
-                            or isinstance(needle[0], Slot) and all(type(i) is int for i in needle[0].indices))):
+                            or isinstance(needle[0], Slot) and (all(type(i) is int for i in needle[0].indices)
+                                                              or fixed and stable_index(needle[0])))):
                         raise ValueError('SPEC_CONFLICT: unsupported array search shape')
                     return Builtin(wire, rewrite((*bulk_axes(head), *bounds, *needle)))
         if isinstance(v, Slot):
@@ -3848,6 +3861,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 return False  # No binding: callers get a normal CAPABILITY_DENIED.
         return True
 
+    static_checks = {}
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         book = books[block]
@@ -3933,7 +3947,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     u = _closed_unit(u, names, inventory.linked)
                 if ref_layouts is not None and block in ref_layouts.entries:
                     u = ref_layouts.frame_for(ref_layouts.entries[block], defaults=defaults, symbols=symbols,
-                                              closed=u, checked_erh=approved_bank)
+                                              closed=u, checked_erh=approved_bank, static_checks=static_checks)
                 else:
                     shape = linked_layouts.get(block)
                     u = _frame_unit(u, defaults=defaults, symbols=symbols, ref_shapes=shape, checked_erh=approved_bank,
@@ -4527,9 +4541,17 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 continue
             owner = ref_layouts.entries[dest][0]
             roster_owners[dest] = owner
-            if (reverse.get(dest) != {owner} or not ref_layouts.roster_lifetime(
-                    dest, graph, targets, compiled, phase_sites, bindings, method_targets)):
+            if (reverse.get(dest) != {owner} or not ref_layouts.closed_lifetime(
+                    dest, graph, targets, compiled, phase_sites, bindings, method_targets, roster=True)):
                 failed.setdefault(dest, 'SPEC_CONFLICT: unproved roster loan lifetime')
+        for dest, (frame, cells) in static_checks.items():
+            if dest in failed:
+                continue
+            closed = ref_layouts.closed_lifetime(dest, graph, targets, compiled, phase_sites, bindings, method_targets)
+            try:
+                _prove_static_cells(frame.params, frame.ops, cells, closed_methods=closed)
+            except ValueError as exc:
+                failed[dest] = str(exc)
     for block in _suspending(compiled.values()):
         # Hosted banks survive suspension; capture/restore must still reject
         # unsupported state. Keep the legacy guard for non-hosted declarations.

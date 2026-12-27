@@ -77,6 +77,45 @@ ENDIF
     assert result == dict(State=2, Code='OK', Scalar=2, Text='first-?|second-page|')
 
 
+def test_specialized_ref_counters_require_initialized_cells_and_no_reentry(tmp_path):
+    from tests.n01_linked import public_inventory
+    from tools.n01.binary_pack import full_layout
+
+    raw = """@SYSTEM_TITLE
+#DIM SmallBuf, 3
+#DIM LargeBuf, 6
+CALL Paint(SmallBuf)
+CALL Paint(LargeBuf)
+PRINTS STRJOIN(SmallBuf, "-")
+PRINTS STRJOIN(LargeBuf, "-")
+RETURN 0
+@Paint(BufRef)
+#DIM REF BufRef
+#DIM Stored
+#DIM PageCount
+Stored = 7
+PageCount = GetRows()
+FOR LOCAL:10, 0, PageCount
+    IF LOCAL:10 == 0
+        BufRef:0 = Stored
+    ELSE
+        BufRef:1 = Stored + 1
+    ENDIF
+NEXT
+RETURN 0
+@GetRows()
+#FUNCTION
+RETURNF 2
+"""
+    _, (result,) = _frame_output(tmp_path, [raw])
+    assert result == dict(State=2, Code='OK', Scalar=0, Text='7-8-07-8-0-0-0-0')
+    for i, bad in enumerate((raw.replace('Stored = 7', 'SIF BufRef:0 == 1\n    Stored = 7'),
+                             raw.replace('PageCount = GetRows()', 'PageCount = GetRows()\nCALL Paint(BufRef)'))):
+        inv = public_inventory(tmp_path / f'bad{i}', bad.encode())
+        _, counts, _ = full_layout(inv, {'op': {}})
+        assert not counts['titleBound'] and 'blocked dependency: paint' in counts['titleFailure']
+
+
 def test_private_sort_keeps_tails_and_narrows_bounds_before_access(tmp_path):
     number = """@SYSTEM_TITLE
 #DIM Keys, 50
