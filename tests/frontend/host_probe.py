@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.ci.native import probe_environment
 from tools.modern_entry import ALIASES, WORKBENCH, verify_modern_entries
 
 SCRIPT = """@SYSTEM_TITLE
@@ -113,10 +114,8 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
         (game / "resources" / "TIMED.csv").write_text(
             "".join(f"TEST_ANIM_{i},probe.png,0,0,2,2\n" for i in range(4)), encoding="utf-8-sig")
         prefs = root / "prefs"
-        prefs.mkdir()
-        env = dict(os.environ, ERATW_SCENE_MEDIA=str(snake), ERATW_N01_PREFERENCES=str(prefs),
-                   ERATW_BOOT_MEDIA=str(clips / "sample.mp4"), APPDATA=str(root / "appdata"),
-                   LOCALAPPDATA=str(root / "localappdata"))
+        env = probe_environment(root, prefs)
+        env.update(ERATW_SCENE_MEDIA=str(snake), ERATW_BOOT_MEDIA=str(clips / "sample.mp4"))
         entries = [([WORKBENCH], ["--next-write-profile"]), ([], ["--next-check-profile"]),
                    *[([alias], ["--next-check-scale"]) for alias in ALIASES]]
         driver = ["--headless"]
