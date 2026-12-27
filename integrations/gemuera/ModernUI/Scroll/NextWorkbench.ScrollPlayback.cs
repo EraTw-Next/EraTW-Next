@@ -321,6 +321,7 @@ public partial class NextWorkbench
             if (!IsVisibleInTree() || OutsideDialog) return false;
             if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true, DoubleClick: true } &&
                 HomeMenu(_frame) && _atlas.IsVisibleInTree()) return true;
+            if (input is InputEventKey reportKey && RouteReportKey(reportKey)) return true;
             // A timed question can remain visible across transport requests.
             // Only its search shortcut may browse before the next UI bind.
             bool browse = _question is { TimeoutMs: > 0 } &&

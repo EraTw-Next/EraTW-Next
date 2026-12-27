@@ -11,7 +11,7 @@ public partial class NextWorkbench
     {
         private Panel _profile = null!, _report = null!, _actorMenu = null!;
         private RegionPerson? _inspected, _profilePerson;
-        private Button _profileClose = null!;
+        private Button _profileClose = null!, _reportClose = null!;
         private MediaPicture? _profilePicture;
         private ImageTexture? _profileOwned;
         private Label _actorMenuName = null!, _monogram = null!;
@@ -147,9 +147,12 @@ public partial class NextWorkbench
             _report = CreateChrome(_veil, 535, 215, 850, 650, out _);
             _report.Name = "BetaReport";
             _reportTitle = AddLabel(_report, "", 30, 18, 650, 46, 23, _inkLabels);
-            KeyButton(_report, "关闭", 730, 18, 94, 42, CloseOverlay);
+            _reportClose = KeyButton(_report, "关闭", 730, 18, 94, 42, CloseOverlay);
             AddRule(_report, 30, 76, 790);
             _reportText = ScrollBody(_report, 30, 98, 790, 524);
+            _reportText.FocusMode = FocusModeEnum.All;
+            _reportText.AccessibilityName = "提示正文";
+            _reportText.TooltipText = "方向键滚动 · Page Up / Page Down 翻页 · Home / End 首尾";
 
             _actorMenu = CreateChrome(_veil, 224, 92, 238, 108, out _);
             _actorMenuName = AddLabel(_actorMenu, "", 12, 8, 148, 38, 19, _inkLabels);
@@ -236,6 +239,35 @@ public partial class NextWorkbench
             CloseOverlay();
             CancelBetaAdvice();
             _owner.OpenCheckpointModal();
+        }
+
+        private bool RouteReportKey(InputEventKey key)
+        {
+            if (!_report.IsVisibleInTree() || _owner._overlays.Top != UiLayer.Menu ||
+                _owner._overlays.Concealed || key.CtrlPressed || key.AltPressed || key.MetaPressed) return false;
+            if (key.Keycode == Key.Tab)
+            {
+                if (key.Pressed && !key.Echo)
+                {
+                    if (_reportClose.HasFocus()) _reportText.GrabFocus();
+                    else _reportClose.GrabFocus();
+                }
+                return true;
+            }
+            if (key.ShiftPressed || key.Keycode is not
+                (Key.Up or Key.Down or Key.Pageup or Key.Pagedown or Key.Home or Key.End)) return false;
+            if (!key.Pressed) return true;
+            var bar = _reportText.GetVScrollBar();
+            double line = _reportText.GetThemeFontSize("normal_font_size") +
+                _reportText.GetThemeConstant("line_separation");
+            double page = Math.Max(line, bar.Page - line);
+            bar.Value = key.Keycode switch
+            {
+                Key.Home => 0, Key.End => bar.MaxValue,
+                Key.Up => bar.Value - line, Key.Down => bar.Value + line,
+                Key.Pageup => bar.Value - page, _ => bar.Value + page
+            };
+            return true;
         }
 
         private void OpenReport(string title, string text)

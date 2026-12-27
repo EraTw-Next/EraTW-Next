@@ -114,6 +114,25 @@ public partial class NextWorkbench
         AssertNative(report.IsVisibleInTree() && !ui.AtlasPanel.Visible, "Map notice did not open.");
         var close = report.FindChildren("*", "Button", true, false).OfType<Button>()
             .Single(b => b.AccessibilityName == "关闭");
+        if (!mouse)
+        {
+            var body = report.FindChildren("*", "RichTextLabel", true, false).OfType<RichTextLabel>().Single();
+            var bar = body.GetVScrollBar();
+            TapShortcut(Key.Tab);
+            AssertNative(body.HasFocus() && bar.MaxValue > bar.Page, "Long notice did not receive Tab.");
+            TapShortcut(Key.Pagedown);
+            await WaitForLayout();
+            AssertNative(bar.Value > 0 && body.HasFocus(), "PageDown did not scroll the report.");
+            TapShortcut(Key.End);
+            await WaitForLayout();
+            AssertNative(bar.Value + bar.Page >= bar.MaxValue - 1, "End did not reveal the last notice line.");
+            TapShortcut(Key.Pageup);
+            AssertNative(bar.Value + bar.Page < bar.MaxValue, "PageUp left the report at its end.");
+            TapShortcut(Key.Home);
+            TapShortcut(Key.Tab);
+            AssertNative(bar.Value == 0 && close.HasFocus(), "Tab escaped the report or Home lost its first line.");
+            AssertPendingScroll(wait);
+        }
         close.ReleaseFocus();
         TapShortcut(Key.F10);
         await WaitForLayout();

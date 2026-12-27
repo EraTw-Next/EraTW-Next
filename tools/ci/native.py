@@ -239,7 +239,7 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
         source.write_text("@SYSTEM_TITLE\nCALL SET_MAINHOME\nCALL 引っ越し初期位置設定\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nCALL OTHERREGIONS\nRETURN\n\n" +
                           '@SET_MAINHOME\nPRINTL 请查看地区介绍再决定。\nPRINTBUTTON "湖区", 2000\nPRINTL\n'
                           'PRINTBUTTON "山地", 2001\nPRINTL\nPRINTBUTTON "确定地区", 1999\nPRINTL\nINPUT\nRETURN\n\n'
-                          '@引っ越し初期位置設定\nPRINTL 请阅读入住条件。\n' + homes + 'INPUT\nRETURN\n\n@OTHERREGIONS\n' +
+                          '@引っ越し初期位置設定\nREPEAT 42\n    PRINTFORML 入住条件 {COUNT}：请核对本项。\nREND\n' + homes + 'INPUT\nRETURN\n\n@OTHERREGIONS\n' +
                           rows + "INPUT\nPRINTFORML 已选择 {RESULT}\nWAIT\nRETURN\n\n"
                           '@COM604(ARG)\nIF ARG == 0\n    PRINTL 路线未开放\n    REPEAT 64\n        CALL ROUTE_NOTICE\n'
                           '        TINPUT 80, -1, 0, ""\n    REND\n    RETURN\nENDIF\n'
