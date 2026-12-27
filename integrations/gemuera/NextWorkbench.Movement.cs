@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -266,7 +267,7 @@ public partial class NextWorkbench
         return actors is [var actor] ? actor.Id : null;
     }
 
-    private void PresentObservedWorld(NativeFrame frame)
+    private void PresentObservedWorld(NativeFrame frame, ProjectionTrace? trace = null)
     {
         if (frame.Region is not { Status: "observed", Current: { } position } observed)
         {
@@ -280,21 +281,32 @@ public partial class NextWorkbench
         Vector2? Marker(long? area, long? room, string? value)
         {
             if (area is null || room is null || nativeTiles.IsDefaultOrEmpty) return null;
-            var coordinates = nativeTiles.Where(t => t.Area == area && t.Room == room &&
-                (value is null || t.Value == value)).Select(t => (t.Column, t.Row)).Distinct().Take(2).ToArray();
-            if (coordinates.Length != 1) return null;
-            var (col, row) = coordinates[0];
-            return new((float)col, (float)row);
+            // Compare original integer cells before rounding to screen coordinates.
+            RegionTile? match = null;
+            foreach (var tile in nativeTiles)
+            {
+                if (tile.Area != area || tile.Room != room || value != null && tile.Value != value) continue;
+                if (match != null && (match.Column != tile.Column || match.Row != tile.Row)) return null;
+                match = tile;
+            }
+            return match == null ? null : new Vector2(match.Column, match.Row);
         }
 
-        var landmarks = nativeTiles.Select(t => new MapLandmark(new(NativeNumber(t.Area), t.Room),
-            new((float)t.Column, (float)t.Row), t.Name)).Distinct().ToArray();
         NativeAtlasPlot? plot = null;
-        if (landmarks.Length > 0)
+        if (!nativeTiles.IsDefaultOrEmpty)
         {
-            var first = new Vector2(landmarks.Min(p => p.Cell.X), landmarks.Min(p => p.Cell.Y));
-            var farCell = new Vector2(landmarks.Max(p => p.Cell.X), landmarks.Max(p => p.Cell.Y));
-            plot = new(new Rect2(first, farCell - first), landmarks);
+            var seen = new HashSet<MapLandmark>();
+            var landmarks = new List<MapLandmark>(nativeTiles.Length);
+            Rect2 bounds = default;
+            foreach (var tile in nativeTiles)
+            {
+                var landmark = new MapLandmark(new(NativeNumber(tile.Area), tile.Room),
+                    new(tile.Column, tile.Row), tile.Name);
+                if (!seen.Add(landmark)) continue;
+                bounds = landmarks.Count == 0 ? new Rect2(landmark.Cell, Vector2.Zero) : bounds.Expand(landmark.Cell);
+                landmarks.Add(landmark);
+            }
+            plot = new(bounds, landmarks);
         }
 
         var exits = observed.Candidates.Where(c => c.Kind == "exit").Select(c => new MapExit(
@@ -333,6 +345,7 @@ public partial class NextWorkbench
             Current: position.Area is { } currentArea && position.Room is { } currentRoom
                 ? new MapPlace(NativeNumber(currentArea), currentRoom) : null,
             PeopleLinks: links, OtherPeople: roster.People.Count - links.Length);
+        trace?.Mark("model");
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
             last.Region != view.Region || last.Location != view.Location || last.Current != view.Current ||
             last.Origin != view.Origin ||
@@ -350,11 +363,14 @@ public partial class NextWorkbench
                 WorldPages.RemoveChild(oldAtlas);
                 oldAtlas.QueueFree();
             }
+            trace?.Mark("retire");
             _worldAtlas = new NextRegionMap { Name = "WorldAtlas", SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.Atlas };
             WorldPages.AddChild(_worldAtlas);
+            trace?.Mark("mount");
             _worldAtlas.SetAccent(ChosenAccent);
             _worldAtlas.Build(view);
+            trace?.Mark("build");
             _worldAtlas.CandidateSelected += SelectObservedExit;
             var atlas = _worldAtlas;
             atlas.PersonFocusWithdrawn += () => _worldHeading.GrabFocus();

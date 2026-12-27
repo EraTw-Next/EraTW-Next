@@ -302,7 +302,7 @@ public partial class NextWorkbench
         if (Exploring)
         {
             if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);
-            else PresentObservedWorld(_shown!);
+            else PresentObservedWorld(_shown!, trace);
             trace?.Mark("observe");
             _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
             _worldBack.Text = _peopleFromScroll ? "返回绘卷" :
