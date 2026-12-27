@@ -164,6 +164,7 @@ public partial class NextWorkbench
             (player ? _profilePerson is null && _questKey.IsVisibleInTree() &&
                 person.Index == NativeStatus.ReadNumber(_frame, "master") :
                 _profilePerson?.Id == person.Id && _profileName.Text == person.Name && !_questKey.IsVisibleInTree());
+        internal Button W1InspectProfile => _actorMenu.GetChildren().OfType<Button>().Single(b => b.Text == "查看档案");
         internal bool W1ActorMenu => _actorMenu.IsVisibleInTree() && _actorMenuName.Text == "Gardener" &&
             _sceneNames.Any(slot => ReferenceEquals(slot.Person, _inspected));
         internal Button W1ActorRow() => _sceneList.GetChildren().OfType<Button>()
@@ -961,6 +962,15 @@ public partial class NextWorkbench
             "COM400 dismissed the local inspection menu or consumed input.");
         TapShortcut(Key.Escape);
         AssertNative(!W1Scroll.W1ActorMenu && timedActor.HasFocus(), "Inspection did not return focus to the actor.");
+        ReadingPointer(center, true, MouseButton.Right);
+        ReadingPointer(center, false, MouseButton.Right);
+        AssertNative(W1Scroll.W1ActorMenu, "Right click did not open the timed actor menu.");
+        PressW1Button(W1Scroll.W1InspectProfile);
+        refreshedActor = await WaitForFreshW1TimedMapAsync(refreshedActor);
+        AssertNative(W1Scroll.W1ProfileMatches(refreshedActor.Region!.People.Single(p => p.IsTarget), false) &&
+            refreshedActor.Receipt == originalMap.Receipt, "Timed refresh dismissed the actor profile.");
+        TapShortcut(Key.Escape);
+        AssertNative(!W1Scroll.BetaProfileVisible && timedActor.HasFocus(), "Profile did not return to the clicked actor.");
         await PressW1BoundChoiceAsync(refreshedActor, "100");
         var back = await WaitFor(f => f.SessionId == menu.SessionId && f.FunctionName == "MENU" &&
             f.RequestId > refreshedActor.RequestId);

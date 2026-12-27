@@ -192,8 +192,10 @@ public partial class NextWorkbench
 
         private void CloseOverlay(bool restoreProfileFocus)
         {
-            var actorEntry = _actorMenu.IsVisibleInTree()
-                ? _sceneNames.Find(slot => ReferenceEquals(slot.Person, _inspected))?.Key : null;
+            var actor = _actorMenu.IsVisibleInTree() ? _inspected :
+                BetaProfileVisible && _profileReturn == null ? _profilePerson : null;
+            var actorEntry = actor == null ? null :
+                _sceneNames.Find(slot => ReferenceEquals(slot.Person, actor))?.Key;
             var entry = restoreProfileFocus && _profile.IsVisibleInTree() ? _profileReturn : null;
             var focus = GetViewport().GuiGetFocusOwner();
             _timedCatalogue = false;
@@ -213,8 +215,9 @@ public partial class NextWorkbench
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw, ProjectionTrace? timing)
         {
             bool renewSide = menu && RenewSide(frame);
-            var inspectedSlot = renewSide && _actorMenu.IsVisibleInTree() && _owner._overlays.Top == UiLayer.Menu
-                ? _sceneNames.Find(slot => ReferenceEquals(slot.Person, _inspected)) : null;
+            var inspecting = BetaProfileVisible ? _profilePerson : _actorMenu.IsVisibleInTree() ? _inspected : null;
+            var inspectedSlot = renewSide && inspecting != null && _owner._overlays.Top == UiLayer.Menu
+                ? _sceneNames.Find(slot => ReferenceEquals(slot.Person, inspecting)) : null;
             bool keepCatalogue = _timedCatalogue && _windowPanel.IsVisibleInTree() &&
                 _owner._overlays.Top == UiLayer.Menu && !_owner._privacy && menu &&
                 _frame is { } prior && frame.TimeoutMs > 0 && SameMapWait(prior, frame) &&
@@ -299,6 +302,8 @@ public partial class NextWorkbench
             string location = title ? _owner.MediaSceneLabel : !string.IsNullOrWhiteSpace(place?.Name)
                 ? place!.Name! : _owner.MediaSceneKey.Length > 0 ? _owner.MediaSceneLabel : "";
             _emblem = ScrollPaper.ResolveEmblem(speaker);
+            // Avoid resolving a retired portrait against the incoming cast.
+            if (inspectedSlot != null && BetaProfileVisible) _profilePerson = null;
             BindCast(frame);
             SetLocationCard(frame, location, title);
             timing?.Mark("reset");
@@ -318,6 +323,15 @@ public partial class NextWorkbench
                 if (_sceneNames.Contains(inspectedSlot))
                 {
                     _inspected = inspectedSlot.Person;
+                    if (BetaProfileVisible)
+                    {
+                        // Keep the open text and reading position. Rebind only live portrait controls.
+                        _profilePerson = inspectedSlot.Person;
+                        _profileClose.FocusNext = new NodePath("");
+                        ShowProfilePortrait(_profilePerson);
+                        SyncPortraitRow(_profilePerson);
+                        if (GetViewport().GuiGetFocusOwner() is null) _profileClose.GrabFocus();
+                    }
                     if (!RefreshTimedWorldRows()) Refresh();
                     return;
                 }
