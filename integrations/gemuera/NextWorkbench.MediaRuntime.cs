@@ -92,7 +92,7 @@ public partial class NextWorkbench
         try
         {
             string path = Path.GetFullPath(ProjectSettings.GlobalizePath("user://next/media-v1.json"));
-            if (!MediaLocalPath(Path.GetDirectoryName(path)!)) return;
+            if (!MediaLocalPath(Path.GetDirectoryName(path)!, allowMissingLeaf: true)) return;
             if (File.Exists(path))
             {
                 if (!MediaLocalPath(path)) return;
@@ -580,7 +580,7 @@ public partial class NextWorkbench
     private string MediaChooseFile(string path, bool music)
     {
         if (music) return "配乐未启用。";
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
             return "请选择本机图片。";
         return ChooseMediaPicture(false, new(path, "自选背景", true));
     }
@@ -648,7 +648,7 @@ public partial class NextWorkbench
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(next);
             if (bytes.Length > MediaPreferenceLimit) return false;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            if (!MediaLocalPath(path)) return false;
+            if (!MediaLocalPath(path, allowMissingLeaf: true)) return false;
             using (var stream = new FileStream(staging, FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.None))
             {
                 staged = true;
@@ -673,12 +673,16 @@ public partial class NextWorkbench
 
     // Reject UNC/device paths, mapped network drives, alternate streams and directory links.
     // ReadBackdropFile additionally checks the final file and caps bytes before allocating.
-    private static bool MediaLocalPath(string path)
+    private static bool MediaLocalPath(string path, bool allowMissingLeaf = false)
     {
         if (OperatingSystem.IsLinux())
         {
-            if (!Path.IsPathFullyQualified(path) ||
-                new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable)) return false;
+            if (!Path.IsPathFullyQualified(path)) return false;
+            // Linux statfs reports NoRootDirectory on a fresh preference leaf.
+            // Validate its existing parent, then check every ancestor below.
+            string? volume = allowMissingLeaf && !Path.Exists(path) ? Path.GetDirectoryName(path) : path;
+            if (volume == null || new DriveInfo(volume).DriveType is not (DriveType.Fixed or DriveType.Removable))
+                return false;
         }
         else if (!OperatingSystem.IsWindows() || path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
             path[2] is not ('/' or '\\') || path.AsSpan(2).Contains(':') ||

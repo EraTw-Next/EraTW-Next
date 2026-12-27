@@ -224,6 +224,62 @@ public partial class NextWorkbench
             "Repaired reading preferences failed to persist.");
     }
 
+    private async Task TestMediaPickerAsync(NativeFrame frame)
+    {
+        var scene = MediaSceneKey;
+        var original = _mediaBackdropChoice;
+        string sample = Path.Combine(_gameRoot, "picker.png");
+        using (var image = Image.CreateEmpty(8, 8, false, Image.Format.Rgba8))
+        {
+            image.Fill(Colors.DarkGreen);
+            AssertNative(image.SavePng(sample) == Error.Ok, "Could not create neutral picker sample");
+        }
+        MediaSceneKey = "picker-test";
+        OpenModernArt();
+        await WaitForLayout(3);
+        var panel = _mediaPanel!;
+        var choose = UiControl<Button>(panel, "MediaChoose");
+        var boss = (Key)((long)Key.F1 + _preferences.Current.PrivacyKey - 1);
+        void Toggle(Window window)
+        {
+            foreach (bool pressed in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = boss, Pressed = pressed };
+                window.PushInput(key, true);
+            }
+        }
+        async Task<FileDialog> OpenPicker()
+        {
+            choose.EmitSignal(BaseButton.SignalName.Pressed);
+            await WaitForLayout(3);
+            var picker = panel.GetNode<FileDialog>("MediaPicturePicker");
+            AssertNative(picker.Visible && !picker.UseNativeDialog && picker.HasNode("PresentationGuard"),
+                "Image selection escaped the guarded window tree");
+            return picker;
+        }
+        var dialog = await OpenPicker();
+        Toggle(dialog);
+        AssertNative(_privacy && !dialog.Visible, "Privacy left local filenames exposed");
+        dialog.EmitSignal(FileDialog.SignalName.FileSelected, sample);
+        Toggle(panel);
+        await WaitForLayout(3);
+        AssertNative(!_privacy && choose.HasFocus() && _mediaBackdropChoice == original &&
+            !_mediaPreferences.ContainsKey("scene:picker-test"), "Late selection changed the hidden scene or lost focus");
+        dialog = await OpenPicker();
+        dialog.EmitSignal(FileDialog.SignalName.FileSelected, sample);
+        await WaitForLayout();
+        var status = UiControl<Label>(panel, "MediaEditStatus");
+        AssertNative(_mediaBackdropChoice?.File == sample && choose.HasFocus(),
+            $"Selection saved={_mediaBackdropChoice?.File == sample} focus={panel.GuiGetFocusOwner()?.Name} " +
+            $"preferences={_mediaPreferencePath != null} status={status.Text}");
+        UiControl<Button>(panel, "MediaClose").EmitSignal(BaseButton.SignalName.Pressed);
+        RefreshMedia(frame);
+        await WaitForLayout();
+        AssertNative(MediaSceneKey == scene && !MediaPanelOpen && ScrollReady(), "Image picker retained game input");
+        AssertPendingScroll(frame);
+        GD.Print("ERATW_MEDIA_PICKER:PASS guarded=true staleIgnored=true local=true sameWait=true");
+    }
+
     private async Task TestFixedCanvasAsync()
     {
         try
@@ -263,7 +319,11 @@ public partial class NextWorkbench
             AssertNative(!DrawerOpen && ScrollReady(), "Closing settings did not restore scroll ownership.");
             AssertPendingScroll(frame);
             AssertModernTree();
-            if (OS.GetCmdlineUserArgs().Contains("--next-stage-settings-test")) TestStageSettings();
+            if (OS.GetCmdlineUserArgs().Contains("--next-stage-settings-test"))
+            {
+                TestStageSettings();
+                await TestMediaPickerAsync(frame);
+            }
             AssertPendingScroll(frame);
             var media = _mediaWindow!;
             var notice = UiControl<Label>(view, "BetaMessage");

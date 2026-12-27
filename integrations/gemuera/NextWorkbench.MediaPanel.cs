@@ -6,6 +6,7 @@ using Godot;
 public partial class NextWorkbench
 {
     private Window? _mediaPanel;
+    private Action? _cancelMediaPicker;
     private bool MediaPanelOpen => _mediaPanel is { Visible: true };
 
     private void BuildMediaPanel(HBoxContainer readingTools)
@@ -123,6 +124,7 @@ public partial class NextWorkbench
         var resetPortrait = ActionButton(versions, "MediaResetPortrait", "恢复默认立绘");
         var footer = Row();
         var status = Line(footer);
+        status.Name = "MediaEditStatus";
         var close = ActionButton(footer, "MediaClose", "返回游戏");
 
         var matches = new List<int>();
@@ -144,14 +146,14 @@ public partial class NextWorkbench
         }
 
         // Bind actions to the context the user saw. A timed wait can finish even while
-        // the OS picker owns focus. Once invalidated, do not silently retarget the panel.
-        (Guid? Session, long? Epoch) context = default;
+        // the image picker owns focus. Once invalidated, do not silently retarget the panel.
+        (Guid? Session, long? Epoch, long? Load) context = default;
         string sceneKey = "", actorKey = "";
         bool picking = false, stale = false;
         var watch = new Godot.Timer { WaitTime = 0.2 };
         window.AddChild(watch);
         bool ContextChanged() => _transitioning || !MediaEnabled ||
-            context != (_shown?.SessionId, _shown?.ContentEpoch) ||
+            context != (_shown?.SessionId, _shown?.ContentEpoch, _shown?.LoadEpoch) ||
             sceneKey != MediaSceneKey || actorKey != MediaActorKey;
 
         void RefreshControls()
@@ -183,7 +185,7 @@ public partial class NextWorkbench
         bool CanEdit()
         {
             if (!MediaPanelOpen || _closing || stale) return false;
-            if (!ContextChanged()) return !picking;
+            if (!ContextChanged()) return !picking && !_privacy;
             stale = true;
             Preview();
             preview.Texture = target.Texture = null;
@@ -226,33 +228,36 @@ public partial class NextWorkbench
         choose.Pressed += () =>
         {
             if (choose.Disabled || !CanEdit()) return;
-            if (!OperatingSystem.IsWindows() || !DisplayServer.HasFeature(DisplayServer.Feature.NativeDialogFile))
+            // Keep the chooser under the same window guard as the art panel.
+            // A separate instance binds signals to this opening only.
+            var picker = new FileDialog
             {
-                RefreshLabels("当前环境无法使用 Windows 文件选择器。");
-                return;
+                Name = "MediaPicturePicker", Title = "选择当前场景的背景",
+                Access = FileDialog.AccessEnum.Filesystem, UseNativeDialog = false,
+                FileMode = FileDialog.FileModeEnum.OpenFile,
+                Filters = ["*.png,*.jpg,*.jpeg,*.webp ; 背景图片"]
+            };
+            bool finished = false;
+            void Finish(string? path)
+            {
+                if (finished) return;
+                finished = true;
+                _cancelMediaPicker = null;
+                picking = false;
+                picker.Hide();
+                picker.QueueFree();
+                if (!IsInsideTree() || _closing || !MediaPanelOpen) return;
+                RefreshControls();
+                if (path != null && CanEdit()) Change(choose, () => MediaChooseFile(path, false));
+                (choose.Disabled ? close : choose).GrabFocus();
             }
             picking = true;
             RefreshControls();
-            void Finish(bool accepted, string[] paths, long filterIndex)
-            {
-                if (!GodotObject.IsInstanceValid(this) || !IsInsideTree() || _closing || !picking) return;
-                picking = false;
-                if (!MediaPanelOpen) return;
-                RefreshControls();
-                if (CanEdit() && accepted && paths is [var path])
-                    Change(choose, () => MediaChooseFile(path, false));
-                (choose.Disabled ? close : choose).GrabFocus();
-            }
-            int parent = window.IsEmbedded() ? GetWindow().GetWindowId() : window.GetWindowId();
-            var result = DisplayServer.FileDialogShow("选择当前场景的背景", "", "", false,
-                DisplayServer.FileDialogMode.OpenFile, new[] { "*.png,*.jpg,*.jpeg,*.webp;背景图片" },
-                Callable.From<bool, string[], long>(Finish), parent);
-            if (result != Error.Ok)
-            {
-                picking = false;
-                RefreshLabels("无法打开文件选择器，原背景未更改。");
-                choose.GrabFocus();
-            }
+            _cancelMediaPicker = () => Finish(null);
+            picker.Canceled += _cancelMediaPicker;
+            picker.FileSelected += Finish;
+            window.AddChild(picker);
+            picker.PopupCenteredRatio(.8f);
         };
 
         void Close()
@@ -276,6 +281,7 @@ public partial class NextWorkbench
             if (MediaPanelOpen) watch.Start();
             else
             {
+                _cancelMediaPicker?.Invoke();
                 watch.Stop();
                 Preview();
                 preview.Texture = target.Texture = null;
@@ -285,7 +291,7 @@ public partial class NextWorkbench
         open.Pressed += _showArt = () =>
         {
             if (!MediaEnabled || MediaPanelOpen || picking || EditingPalette || ReadingHistory || _transitioning || _closing) return;
-            context = (_shown?.SessionId, _shown?.ContentEpoch);
+            context = (_shown?.SessionId, _shown?.ContentEpoch, _shown?.LoadEpoch);
             sceneKey = MediaSceneKey;
             actorKey = MediaActorKey;
             stale = false;

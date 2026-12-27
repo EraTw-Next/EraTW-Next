@@ -55,6 +55,7 @@ public partial class NextWorkbench
         _confirm.Suspend(_privacy);
         _drawer.Suspend(_privacy);
         _mapNavigation?.Suspend(_privacy);
+        if (_privacy) _cancelMediaPicker?.Invoke();
         if (AuthorOpen && _workbench != null)
         {
             if (_privacy)
