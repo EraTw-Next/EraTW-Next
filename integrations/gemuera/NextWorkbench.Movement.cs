@@ -562,8 +562,7 @@ public partial class NextWorkbench
         _submittedExit = intent.Decision;
         _recentExitSubmission = new(latest.SessionId, latest.RequestId, latest.Revision,
             intent.Decision, intent.Origin, intent.Candidate, ObservedExitPlace(data, intent.Candidate));
-        _routePress = null;
-        _exitIntent = null;
+        ClearExitInspection();
         _worldSubmission = (latest, intent.Candidate.Value);
         _submittedRevision = latest.Revision;
         UpdateDepartureControl();

@@ -580,6 +580,14 @@ public partial class NextWorkbench
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
         var selected = _exitIntent ?? throw new InvalidOperationException("Missing route inspection.");
+        AssertNative(_worldAtlas?.Selection != null, "Departure did not highlight the inspected route");
+        void AssertCleared()
+        {
+            AssertNative(_worldAtlas is { Selection: null } atlas &&
+                UiControl<Label>(atlas, "ExitDetail").Text.Contains("选择路线") &&
+                !_depart.Visible && !_cancelDeparture.Visible && _exitIntent == null,
+                "Submitted departure retained a route highlight or controls");
+        }
         int attempts = 0;
         var original = _commands;
         _commands = new HostCommandProxy(() => { ++attempts; return null; });
@@ -630,6 +638,7 @@ public partial class NextWorkbench
                 PressW1Button(W1Button("ConfirmWorldExit")));
         }
         finally { _shown = bound; }
+        AssertCleared();
         var refused = await WaitFor(f => f.Receipt?.IntentId == intent);
         await WaitForPresentationAsync(refused);
         AssertNative(refused.Receipt is { Outcome: "stale-before-consumption", Value: "22" } &&
@@ -638,6 +647,7 @@ public partial class NextWorkbench
         AssertNative(_worldPage == WorldPage.Atlas && _worldStatus.IsVisibleInTree() &&
             _worldStatus.Text.Contains("出发未受理", StringComparison.Ordinal),
             "The current player surface did not explain the refused departure.");
+        AssertCleared();
         var refreshed = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
             f.RequestId != refused.RequestId && f.Receipt?.IntentId == intent);
         await WaitForPresentationAsync(refreshed);
@@ -645,11 +655,13 @@ public partial class NextWorkbench
             _worldStatus.Text.Contains("出发未受理", StringComparison.Ordinal) &&
             refreshed.Receipt?.IntentId == intent && refreshed.Region?.Current == refused.Region?.Current,
             "A timed redraw erased the refusal or retried the route.");
+        AssertCleared();
         PressW1Button(_worldPeople);
         PressW1Button(_worldBack);
         AssertNative(_worldPage == WorldPage.Atlas && _worldPeople.HasFocus() &&
             _worldStatus.Text.Contains("出发未受理", StringComparison.Ordinal) &&
             NextBridge.Latest?.Receipt?.IntentId == intent, "Atlas return lost the stale departure receipt.");
+        AssertCleared();
 
         LeaveW1WorldForReading();
         var backWait = await WaitForFreshW1TimedMapAsync(refreshed);
