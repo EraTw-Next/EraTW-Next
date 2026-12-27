@@ -37,6 +37,7 @@ public partial class NextWorkbench
         AddChild(_boot);
         _boot.HintChanged += show => _preferences.Update(_preferences.Current with { ShowBootHint = show });
         _boot.Chosen += ChooseTitle;
+        _boot.ExitRequested += AskToExit;
         _boot.Skipped += SyncPanelInput;
         InstallDisplayControls();
         InstallShortcuts();

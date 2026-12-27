@@ -89,6 +89,34 @@ public partial class FrontendProbe
         Require(!status.Text.Contains("未播放") && submits == 1, "Fallback notice survived a fresh title");
         shell.ShowFailure("示例加载错误");
         Require(shell.Phase == BootPhase.Failed && shell.Visible && shell.DecoderId == null, "failure");
+        int exits = 0;
+        shell.ExitRequested += () => { exits++; shell.SetDrawerOpen(true); };
+        var exit = (Button)shell.FindChild("BootExit", true, false);
+        var failure = (Button)shell.FindChild("LoadingStatus", true, false);
+        await Frame();
+        Require(exit.IsVisibleInTree() && failure.Text == "示例加载错误" &&
+            !exit.GetGlobalRect().Intersects(failure.GetGlobalRect()), "Missing or obstructed failure exit");
+        pos = exit.GetGlobalRect().GetCenter();
+        Press(true);
+        Press(false);
+        Require(exits == 1 && submits == 1, "Failure exit did not request confirmation once");
+        void Escape(bool echo = false)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = Key.Escape, Pressed = down, Echo = down && echo };
+                viewport.PushInput(key, true);
+            }
+        }
+        Escape();
+        shell.SetDrawerOpen(false);
+        Escape(true);
+        Require(exits == 1 && failure.Text == "示例加载错误", "Repeated exit or lost failure details");
+        Escape();
+        Require(exits == 2 && submits == 1, "Escape failed to request exit after cancellation");
+        shell.SetDrawerOpen(false);
+        shell.Begin(null, .5f, true);
+        Require(!exit.Visible, "A new launch kept its old failure control");
         viewport.QueueFree();
         await Frame();
         GD.Print("ERATW_SHELL:PASS samePID=true restartCount=0 PCM=true leave=true back=true skip=true fallback=true");

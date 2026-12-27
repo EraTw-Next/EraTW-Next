@@ -145,6 +145,26 @@ public partial class NextWorkbench
                     PackageStartupMessage("local_control_unavailable", "本地控制服务未启动") == "本地控制服务未启动" &&
                     PackageStartupMessage("PACK_DECODE", null) == "游戏包无法启动 · PACK_DECODE",
                     "Startup failure lost the actionable detail or package fallback.");
+                // Exercise the package error surface without launching a binary or starting a VM.
+                _startupRecovery!.Hide();
+                _boot.ShowFailure(PackageStartupMessage(reason, detail.Text));
+                await WaitForLayout();
+                var exit = UiControl<Button>(_boot, "BootExit");
+                PhysicalClick(exit);
+                await WaitForLayout();
+                AssertNative(_confirm.Visible && UiControl<Button>(_confirm, "SheetBack").HasFocus(),
+                    "The failure exit did not offer a safe cancellation.");
+                TapShortcut(Key.Escape);
+                await WaitForLayout();
+                AssertNative(!SheetOpen && exit.IsVisibleInTree() && !_closing &&
+                    UiControl<Button>(_boot, "LoadingStatus").TooltipText == detail.Text,
+                    "Cancelling quit lost the startup error.");
+                TapShortcut(Key.Escape);
+                await WaitForLayout();
+                AssertNative(_confirm.Visible && _nativeMain == null && NextBridge.Journal == null,
+                    "Escape did not offer exit from the failure surface.");
+                TapShortcut(Key.Escape);
+                await WaitForLayout();
                 GD.Print("ERATW_WATCH_FAILURE:PASS detail=true packageMessage=true");
             }
             if (!canReselect)

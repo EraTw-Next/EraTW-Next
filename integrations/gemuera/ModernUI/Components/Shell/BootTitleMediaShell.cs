@@ -11,7 +11,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly MediaSurface _film = new();
     private readonly LoadingLandscape _landscape = new();
     private readonly TitleNavigation _menu = new();
-    private readonly Button _status = new(), _skip = new(), _settings = new();
+    private readonly Button _status = new(), _skip = new(), _settings = new(), _exit = new() { Name = "BootExit", Visible = false };
     private readonly ColorRect _pulse = new() { Color = new Color("e5b97b"), MouseFilter = MouseFilterEnum.Ignore };
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
     private string? _clip, _reference;
@@ -29,7 +29,7 @@ internal sealed partial class BootTitleMediaShell : Control
     public event Action<long, string>? Chosen;
     public event Action<bool>? HintChanged;
     public event Action? Skipped;
-    public event Action? SettingsRequested, SystemRequested, AuthorRequested;
+    public event Action? SettingsRequested, SystemRequested, AuthorRequested, ExitRequested;
 
     public BootTitleMediaShell()
     {
@@ -81,6 +81,8 @@ internal sealed partial class BootTitleMediaShell : Control
         _skip.Text = "跳过   Esc";
         AddCorner(_settings, "声音与显示 · F2", () => SettingsRequested?.Invoke());
         _settings.Text = "设置   F2";
+        AddCorner(_exit, "退出游戏 · Esc", Back);
+        _exit.Text = "退出   Esc";
         AddChild(_pulse);
         Resized += Arrange;
     }
@@ -119,6 +121,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _original.Stop();
         _menu.Reset();
         _menu.SetClipUnavailable(false);
+        _exit.Hide();
         _landscape.Show();
         _elapsed = _fade = _opacity = 0;
         Modulate = Colors.White;
@@ -193,12 +196,20 @@ internal sealed partial class BootTitleMediaShell : Control
         MouseFilter = MouseFilterEnum.Stop;
         _status.Text = message.ReplaceLineEndings(" ");
         _status.TooltipText = message;
+        _exit.Show();
         _status.Show();
         _pulse.Hide();
         _skip.Hide();
         Visible = !_hidden;
         Modulate = Colors.White;
         Arrange();
+    }
+
+    public void Back()
+    {
+        if (_hidden || _drawerOpen) return;
+        if (Phase == BootPhase.Failed) ExitRequested?.Invoke();
+        else Skip();
     }
 
     public void Skip()
@@ -228,6 +239,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _skip.Hide();
         MouseFilter = MouseFilterEnum.Ignore;
         _settings.Hide();
+        _exit.Hide();
         _fade = .1f;
         SetProcess(true);
     }
@@ -285,7 +297,7 @@ internal sealed partial class BootTitleMediaShell : Control
         {
             GetViewport().SetInputAsHandled();
             if (!key.Pressed || key.Echo) return;
-            if (key.Keycode == Key.Escape) Skip();
+            if (key.Keycode == Key.Escape) Back();
             else ToggleHint();
             return;
         }
@@ -343,9 +355,13 @@ internal sealed partial class BootTitleMediaShell : Control
         _status.AddThemeFontSizeOverride("font_size", font);
         _skip.Size = new Vector2(105 * scale, h);
         _skip.Position = new Vector2(Size.X - margin, Size.Y - margin) - _skip.Size;
+        _exit.AddThemeFontSizeOverride("font_size", font);
+        _exit.Size = _skip.Size;
+        _exit.Position = _skip.Position;
+        float reserved = _skip.Visible || _exit.Visible ? _skip.Size.X + 8 : 0;
         _status.Size = new Vector2(Math.Max(0, Math.Min(Phase == BootPhase.Failed ? Size.X : 232 * scale,
-            Size.X - 2 * margin - (_skip.Visible ? _skip.Size.X + 8 : 0))), h);
-        _status.Position = new Vector2(Size.X - margin - _status.Size.X - (_skip.Visible ? _skip.Size.X + 8 : 0),
+            Size.X - 2 * margin - reserved)), h);
+        _status.Position = new Vector2(Size.X - margin - _status.Size.X - reserved,
             Size.Y - margin - h);
         _pulse.Size = new Vector2(scale * 42, 2);
     }

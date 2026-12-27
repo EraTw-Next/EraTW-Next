@@ -69,7 +69,7 @@ public partial class NextWorkbench
         if (_overlays.Top == UiLayer.Settings && _drawer.CloseDirectory()) return;
         if (_overlays.Back()) return;
         if (IsFloatingKey(FocusOwner)) { LeaveFloating(); return; }
-        if (BootOwnsInput) { _boot.Skip(); return; }
+        if (BootOwnsInput) { _boot.Back(); return; }
         if (_nativeMain == null || _closing) return;
         if (_hotkeys.PreviewIndex >= 0 || _hotkeys.Digits.Length > 0) { InterruptGesture(); return; }
         if (_scroll?.RouteBetaInput(key) == true) return;
