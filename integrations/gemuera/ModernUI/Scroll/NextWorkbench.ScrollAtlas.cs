@@ -532,9 +532,11 @@ public partial class NextWorkbench
                 if (_owner._scrollNotice.Length > 0)
                     Tool("本次提示", () => OpenReport("本次提示", _owner._scrollNotice));
                 bool available = _mapKeys.Any(key => !key.Disabled && key.HasMeta("native_value"));
-                if (!available) _atlasNote.Text = "暂无可确认的路线，可收起绘卷查看提示。";
+                if (!available) _atlasNote.Text = here == null
+                    ? "未提供位置资料，仅可查看提示。"
+                    : "当前没有可确认的路线，仅可浏览。";
                 _mode.Text = _storyMode = (encounter ? "途中" : "地图选择") + timer;
-                _hint.Text = _storyHint = "从「返回绘卷」继续";
+                _hint.Text = _storyHint = "收起后可从「" + _allActions.Text + "」重新查看";
             }
             LayoutAtlas(); Refresh();
             if (IsVisibleInTree()) FocusOverlay(false);

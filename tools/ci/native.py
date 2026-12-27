@@ -234,9 +234,11 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
                    (58, "雾之湖　单程 25 分"), (61, "寺子屋　单程 30 分"),
                    (79, "集市　单程 8 分"), (100, "返回")]
         rows = "".join(f'PRINTBUTTON "[{n}] - {title}", {n}\nPRINTL\n' for n, title in choices)
-        source.write_text("@SYSTEM_TITLE\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nRETURN\n\n@OTHERREGIONS\n" +
+        source.write_text("@SYSTEM_TITLE\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 0\nRETURN\n\n@OTHERREGIONS\n" +
                           rows + "INPUT\nPRINTFORML 已选择 {RESULT}\nWAIT\nRETURN\n\n"
-                          '@COM604(ARG)\nPRINTBUTTON "渡口", 23\nPRINTL\nPRINTBUTTON "回去", ARG\nPRINTL\n'
+                          '@COM604(ARG)\nIF ARG == 0\n    PRINTL 路线未开放\n$REFRESH\n'
+                          '    TINPUT 80, -1, 0, ""\n    GOTO REFRESH\nENDIF\n'
+                          'PRINTBUTTON "渡口", 23\nPRINTL\nPRINTBUTTON "回去", ARG\nPRINTL\n'
                           "INPUT\nPRINTFORML 已返回 {RESULT}\nWAIT\nRETURN\n", encoding="utf-8-sig")
         region = root / "region.json"
         region.write_text(json.dumps({"Adapter": "tw-a-4910", "Id": "ui-neutral-navigation",

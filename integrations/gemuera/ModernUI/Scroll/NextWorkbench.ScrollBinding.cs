@@ -559,9 +559,21 @@ public partial class NextWorkbench
         ReferenceEquals(_boundScroll, f) && ScrollSafe(f) && f.InputType != "Void" &&
         NextBridge.RemainingMs(f) != 0 && _playerCanSubmit && NextBridge.CanSubmitPlayer(f);
 
+    private PresentationWaitKey? _offeredReadOnlyAtlas;
+
     private void BindTravelSurface(ScrollView ui, NativeFrame frame, bool ready)
     {
-        if (!PreferMapPanel(frame, ready)) ui.BindAtlas(frame, ready);
+        if (PreferMapPanel(frame, ready)) return;
+        if (!ready)
+        {
+            // A read-only sheet cannot answer a timer. Keep the prompt and
+            // manual map entry reachable instead of stealing focus every tick.
+            var key = KeyOf(frame);
+            if (frame.TimeoutMs > 0 || _overlays.BlocksFloating ||
+                _offeredReadOnlyAtlas == key || _offeredReadOnlyAtlas.GetValueOrDefault().SameDecision(key)) return;
+            _offeredReadOnlyAtlas = key;
+        }
+        ui.BindAtlas(frame, ready);
     }
 
     private void SyncScrollView()

@@ -124,6 +124,22 @@ public partial class NextWorkbench
                 returned.Receipt is { Outcome: "handled", Value: "-1" } negative &&
                 negative.RequestId == signed.RequestId && negative.Revision == signed.Revision,
                 "Signed return did not match the original wait.");
+            await AdvanceW1ReadingAsync(returned);
+            long lastRequest = -1;
+            int observed = 0;
+            for (int i = 0; i < 300 && observed < 3; i++)
+            {
+                await WaitForLayout(1);
+                if (_boundScroll is not { FunctionName: "COM604", TimeoutMs: 80, Choices.Length: 0 } tick ||
+                    tick.RequestId == lastRequest) continue;
+                lastRequest = tick.RequestId;
+                observed++;
+                AssertNative(!MapNavigationOpen && !_scroll!.AtlasPanel.Visible && !_overlays.BlocksFloating &&
+                    UiControl<Button>(_scroll, "BetaAllActions").IsVisibleInTree() &&
+                    tick.Receipt?.RequestId == returned.RequestId,
+                    $"Timed map {observed}: open={MapNavigationOpen} atlas={_scroll!.AtlasPanel.Visible} top={_overlays.Top} receipt={tick.Receipt?.RequestId} expected={returned.RequestId}.");
+            }
+            AssertNative(observed == 3, $"Expected three timed map prompts, saw {observed}.");
             GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1");
             await CloseAsync(0);
         }
@@ -175,6 +191,10 @@ public partial class NextWorkbench
             NextBridge.Latest!.SameInput(cross) && NextBridge.Latest.Receipt == receipt &&
             _submittedRevision != cross.Revision,
             "Projection consumed a live wait or reopened a dismissed atlas.");
+        BindTravelSurface(ui, shown with { RequestId = shown.RequestId + 1 }, false);
+        BindTravelSurface(ui, shown with { RequestId = shown.RequestId + 2 }, false);
+        AssertNative(!ui.AtlasPanel.Visible && !_overlays.BlocksFloating && travel.HasFocus(),
+            "Transport redisplay reopened a dismissed read-only atlas.");
         GD.Print("ERATW_SCROLL_MAP_PROJECTION:PASS neutral=true mountedN01=false " +
             "realScrollView=true preferred=COM400,OTHERREGIONS fallback=true focus=true " +
             "reopened=false sameWait=true");
