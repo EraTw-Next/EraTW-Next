@@ -785,16 +785,28 @@ internal sealed partial class ErbLoader
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) || clip.Contains("..", StringComparison.Ordinal))
             throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ERATW_N01_SOUND_ROOT"))) return null;
-        string path = System.IO.Path.Combine(CandidateSoundRoot(), clip);
-        try
+        string root = CandidateSoundRoot();
+        // TITLE.ERB uses .MP3 for the original .mp3 asset. Keep exact names
+        // first and never search other directories or fold the basename.
+        string path = System.IO.Path.Combine(root, clip);
+        string exact = Asset(path);
+        if (exact != null) return exact;
+        string extension = System.IO.Path.GetExtension(path);
+        string lower = extension.ToLowerInvariant();
+        return lower == extension ? null : Asset(System.IO.Path.ChangeExtension(path, lower));
+
+        static string Asset(string path)
         {
-            var flags = System.IO.File.GetAttributes(path);
-            if ((flags & (System.IO.FileAttributes.ReparsePoint | System.IO.FileAttributes.Device |
-                          System.IO.FileAttributes.Directory)) != 0)
-                throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
-            return path;
+            try
+            {
+                var flags = System.IO.File.GetAttributes(path);
+                if ((flags & (System.IO.FileAttributes.ReparsePoint | System.IO.FileAttributes.Device |
+                              System.IO.FileAttributes.Directory)) != 0)
+                    throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED");
+                return path;
+            }
+            catch (System.IO.FileNotFoundException) { return null; }
         }
-        catch (System.IO.FileNotFoundException) { return null; }
     }
 
     private sealed class BinaryPure(string wire) : EraTW.Next.KojoCore.IAtomicHostWithOrigins
@@ -1526,7 +1538,8 @@ internal sealed partial class ErbLoader
                 case "host.play_sound" when args is [{ Kind: 2, Text: "bad-apple-audio.MP3" }]:
                 {
                     string clip = args[0].Text;
-                    string path = global::GenericUtils.ResolveSoundPath(clip);
+                    string path = BinaryAudioPath(clip);
+                    if (path == null) return new(2, default, "HOST_FAULT");
                     bool hooks = !GlobalStatic.Process.State.IsClone && EraTW.Next.GEmuera.ModHost.Has(EraTW.Next.GEmuera.ModPoint.Effect);
                     if (!hooks || !EraTW.Next.GEmuera.ModHost.Before(EraTW.Next.GEmuera.ModPoint.Effect, "PLAYSOUND", 1, clip).Cancelled)
                     {
