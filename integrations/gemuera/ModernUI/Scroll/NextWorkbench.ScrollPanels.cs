@@ -99,7 +99,7 @@ public partial class NextWorkbench
         private Panel _quickSettings = null!;
         private Button _quickSize = null!, _quickMotion = null!, _quickSpeed = null!, _quickCheckpoint = null!;
 
-        private void BuildBetaPanels()
+        private void BuildQuickSettings()
         {
             _quickSettings = CreateChrome(_veil, 490, 230, 940, 620, out _);
             _quickSettings.Name = "BetaSettings";
@@ -149,9 +149,10 @@ public partial class NextWorkbench
                 _checkpointSettings.Disabled = !HasCheckpointProfile;
                 SelectSettingsPage(0);
             });
-            BuildScrollSettings();
-            _settings.Name = "AdvancedSettings";
+        }
 
+        private void BuildBetaPanels()
+        {
             _report = CreateChrome(_veil, 535, 215, 850, 650, out _);
             _report.Name = "BetaReport";
             _reportTitle = AddLabel(_report, "", 30, 18, 650, 46, 23, _inkLabels);

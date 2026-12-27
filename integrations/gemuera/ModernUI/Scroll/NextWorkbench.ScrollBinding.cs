@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -47,14 +48,18 @@ public partial class NextWorkbench
             call.CommandRequestId == talk.RequestId;
     }
 
-    private void BuildScrollView()
+    private async Task<bool> BuildScrollViewAsync()
     {
         _fixedCanvasPreview = true;
-        _scroll = new ScrollView { Name = "ScrollView", Visible = false };
-        _modernSlots.Play.AddChild(_scroll);
+        // Window signals need a live parent. Keep the hidden view out of
+        // input and preferences until every required control is ready.
+        var view = new ScrollView { Name = "ScrollView", Visible = false };
+        _modernSlots.Play.AddChild(view);
         MoveChild(_historyWindow, -1);
-        _scroll.Build(this, _mediaRoot);
+        if (!await view.BuildAsync(this, _mediaRoot)) return false;
+        _scroll = view;
         ApplyModernCanvas();
+        return true;
     }
 
     private bool MountedScroll(NativeFrame f) => _scroll != null;

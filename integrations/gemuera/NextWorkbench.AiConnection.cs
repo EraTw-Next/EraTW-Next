@@ -85,7 +85,8 @@ public partial class NextWorkbench
             _aiTitles.TooltipText = "启用后，点击建议时会附带当前行动名称，便于模型按行动内容规划。";
             _aiStatus = AddLabel(page, "", 0, 278, 858, 42, 18, _accentLabels, true);
             page.VisibilityChanged += () => { if (!page.IsVisibleInTree()) _aiTest?.Cancel(); };
-            TreeExiting += StopAiConnection;
+            // An unmounted settings subtree may be freed when startup is cancelled.
+            page.TreeExiting += StopAiConnection;
             RefreshAiConnectionPage();
         }
 

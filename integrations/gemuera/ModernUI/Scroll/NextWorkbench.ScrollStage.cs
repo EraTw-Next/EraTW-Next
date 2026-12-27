@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 using EraTW.Next.GEmuera;
 
@@ -37,7 +38,7 @@ public partial class NextWorkbench
             return button;
         }
 
-        internal void Build(NextWorkbench owner, string? folder)
+        internal async Task<bool> BuildAsync(NextWorkbench owner, string? folder)
         {
             _owner = owner;
             ProjectionTrace? startup = owner._traceProjection ? new ProjectionTrace() : null;
@@ -55,11 +56,15 @@ public partial class NextWorkbench
             BuildEffects();
             BuildLocationCard();
             startup?.Part("scene");
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "scene")) return false;
             BuildReading();
             startup?.Part("text");
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "text")) return false;
             BuildSides();
+            if (!await owner.YieldBootFrame(budgeted: true)) return false;
             BuildStatusTools();
             startup?.Part("sidebar");
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "sidebar")) return false;
             _reading.VisibilityChanged += () => { if (_shop) _allActions.Visible = _reading.Visible; };
             // The visible panel owns its rectangle. The layer itself has no hit area.
             _veil = new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Ignore,
@@ -78,15 +83,22 @@ public partial class NextWorkbench
                 startup?.Part("window");
                 BuildAtlas(folder);
                 startup?.Part("atlas");
+                if (!await owner.YieldBootFrame(budgeted: true, probe: "atlas")) return false;
+                BuildQuickSettings();
+                if (!await owner.YieldBootFrame(budgeted: true)) return false;
+                BuildScrollSettings();
+                _settings.Name = "AdvancedSettings";
+                startup?.Part("settings");
+                if (!await owner.YieldBootFrame(budgeted: true, probe: "settings")) return false;
                 BuildBetaPanels();
                 startup?.Part("panels");
+                if (!await owner.YieldBootFrame(budgeted: true)) return false;
+                AddChild(_veil);
             }
-            catch
+            finally
             {
-                _veil.Free();
-                throw;
+                if (_veil.GetParent() == null) _veil.Free();
             }
-            AddChild(_veil);
             startup?.Part("mount");
             startup?.Report(0, "SCROLL_BUILD");
             _message = At(this, new Label { Name = "BetaMessage", MouseFilter = MouseFilterEnum.Ignore,
@@ -95,6 +107,7 @@ public partial class NextWorkbench
             _message.AddThemeFontOverride("font", _sans);
             _message.AddThemeFontSizeOverride("font_size", 17);
             VisibilityChanged += () => { if (!Visible) { CancelGesture(); PlayBetaEffect("clear"); } };
+            return true;
         }
 
         private TextureRect MediaLayer(float x, float y, float w, float h, bool backdrop) =>

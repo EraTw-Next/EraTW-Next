@@ -165,7 +165,7 @@ public partial class NextWorkbench : Control
         startup?.Mark("history");
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldHistoryBuild");
-        BuildScrollView();
+        if (!await BuildScrollViewAsync()) return;
         startup?.Mark("scroll");
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldScrollBuild");

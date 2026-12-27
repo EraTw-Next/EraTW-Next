@@ -56,10 +56,11 @@ class ModernEntryTest(unittest.TestCase):
 
     def test_unconditional_scroll(self):
         code = (OVERLAY / "ModernUI/Scroll/NextWorkbench.ScrollBinding.cs").read_text(encoding="utf8")
-        build = code.split("void BuildScrollView()", 1)[1].split("private bool MountedScroll", 1)[0]
+        build = code.split("Task<bool> BuildScrollViewAsync()", 1)[1].split("private bool MountedScroll", 1)[0]
         self.assertNotIn("MediaEnabled", build)
         self.assertNotIn("--next-scroll", build)
         self.assertIn("new ScrollView", build)
+        self.assertLess(build.index("await view.BuildAsync"), build.index("_scroll = view"))
 
     def test_six_ports(self):
         root = OVERLAY / "ModernUI"
