@@ -197,6 +197,10 @@ public partial class NextWorkbench
         var bridge = new BackendSettingsBridge();
         RegisterLogging(bridge);
         BackendSetting Find(string id) => bridge.Items.Single(item => item.Id == id);
+        string profile = PlayerSettingPath("next-backend.cfg");
+        SaveField(profile, "logging", "enabled", "false");
+        SaveField(profile, "logging.categories", "input", "true");
+        SaveField(profile, "logging.categories", "script", "true");
         foreach (string key in new[] { "input", "script" })
         {
             var item = Find("Log_" + key);
@@ -204,6 +208,12 @@ public partial class NextWorkbench
             AssertNative(item.Editable && item.Value == "已暂停" && !Find("Log_audio").Editable &&
                 bridge.Review(item, 1) != null && !bridge.Change(item, 1) && File.ReadAllText(path) == before,
                 $"Paused {key} unavailable or changed without consent.");
+            string stored = File.ReadAllText(profile);
+            using (File.Open(profile + ".lock", FileMode.OpenOrCreate, System.IO.FileAccess.ReadWrite, FileShare.None))
+                AssertNative(!bridge.Change(item, 1, bridge.Review(item, 1)) && item.Editable && item.Value == "已暂停" &&
+                    Find("SavedDiagnostics").Value.Contains(key == "input" ? "输入分类" : "脚本分类") &&
+                    File.ReadAllText(profile) == stored && File.ReadAllText(path) == before,
+                    $"Failed mounted revocation of {key} lost its retry or saved-state warning");
             AssertNative(bridge.Change(item, 1, bridge.Review(item, 1)) &&
                 GenericUtils.ReloadRuntimeDiagnosticsConfig(out _) && !item.Editable &&
                 !bridge.Change(item, 1) && !GenericUtils.GetRuntimeDiagnosticsConfig().LoggingEnabled,
@@ -214,6 +224,14 @@ public partial class NextWorkbench
                 fields["logging.categories"]["script"] == (key == "input" ? "true" : "false"),
                 "Revoking a category touched another preference.");
         }
+        using var saved = new ConfigFile();
+        AssertNative(saved.Load(profile) == Error.Ok, "Could not read mounted log preferences");
+        File.Delete(path);
+        RestoreBackendProfile(saved);
+        var restored = gEmuera.Diagnostics.RuntimeTomlParser.Parse(File.ReadAllText(path)).Sections;
+        AssertNative(restored["logging"]["enabled"] == "false" && restored["logging.categories"]["input"] == "false" &&
+            restored["logging.categories"]["script"] == "false" && !GenericUtils.GetRuntimeDiagnosticsConfig().LoggingEnabled,
+            "Paused categories reappeared after profile restore");
         GD.Print("ERATW_PAUSED_LOG:PASS categories=2 consent=true master=false module=true");
     }
 

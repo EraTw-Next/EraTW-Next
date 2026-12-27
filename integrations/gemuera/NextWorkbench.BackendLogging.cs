@@ -92,8 +92,12 @@ public partial class NextWorkbench
 
     private static void SetLog(string key, string literal, string section = "logging")
     {
-        WriteLogFields([(section, key, literal)]);
-        KeepNative(key, literal, section);
+        // Revoking a paused choice cannot affect active logging. Persist the
+        // revocation first so a refused mount leaves the retry control visible.
+        bool paused = literal == "false" && key != "enabled" &&
+            GenericUtils.GetRuntimeDiagnosticsConfig() is { LoggingEnabled: false };
+        WriteLogFields([(section, key, literal)], paused ? () => KeepNative(key, literal, section) : null);
+        if (!paused) KeepNative(key, literal, section);
     }
 
     private static string LogSource(RuntimeDiagnosticsConfigLoader.LoadResult loaded) =>
@@ -101,7 +105,8 @@ public partial class NextWorkbench
             loaded.LoadedFrom.Contains("://", StringComparison.Ordinal)
                 ? Godot.FileAccess.GetFileAsString(loaded.LoadedFrom) : File.ReadAllText(loaded.LoadedFrom);
 
-    private static void WriteLogFields(IEnumerable<(string Section, string Key, string Value)> fields)
+    private static void WriteLogFields(IEnumerable<(string Section, string Key, string Value)> fields,
+        Action? beforePublish = null)
     {
         // BuildToml intentionally flattens expert settings. Patch only the selected scalar,
         // then let the host validate and reload its own user profile.
@@ -124,6 +129,7 @@ public partial class NextWorkbench
         try
         {
             File.WriteAllText(pending, output);
+            beforePublish?.Invoke();
             File.Move(pending, path, true);
         }
         finally

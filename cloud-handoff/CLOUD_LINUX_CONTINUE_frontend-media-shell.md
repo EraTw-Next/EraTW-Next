@@ -15,15 +15,17 @@
 | 设置、老板键与作者 | 2be99c1 四入口验证改绑。867e538 验证断开再连接后草稿和撤销栈保留。c77bcf6 模拟设备掉线。d89e790 验批量恢复，12b29ef 验目录弹窗失效，4c29d28 隔离包内选图。 | 物理音频、Windows 输入法及显示器缩放须实机。 |
 | 启动与退出 | dcd5f32、f0912a7、6d0b581 复查导入与复用入口。02c9e60 在 Linux 暂停自有监护者后清组。3a6e8ed 覆盖继承管道，aa4466f 验启动失败页退出，a4ce526 验打包前入口，ba0df21 验暂停中断回收。 | 老内核、无 pidfd、Windows JobObject 分开验收。 |
 
-近期复核见红队记录第二十九至三十一轮。诊断退栈查 `ERATW_W1_DIAGNOSTICS`，临时游戏实际保存、覆盖、读回查 `ERATW_GALLERY_ROUNDTRIP`。存档返回与覆盖手势查 `CheckCheckpointReturnAsync`、`CheckOverwriteGesturesAsync`。跨刷新返回和权限转交查 `ERATW_W1_HELD_RETURN`、`ERATW_W1_RETURN_AUTHORITY`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
+近期复核见红队记录第三十二至三十五轮。目录返回查 `ERATW_DIRECTORY_RESIZE`，同名指令和跨页问答查 `ERATW_DISTINCT_COMMANDS`。诊断退栈查 `ERATW_W1_DIAGNOSTICS`，临时游戏实际保存、覆盖、读回查 `ERATW_GALLERY_ROUNDTRIP`。存档返回与覆盖手势查 `CheckCheckpointReturnAsync`、`CheckOverwriteGesturesAsync`。跨刷新返回和权限转交查 `ERATW_W1_HELD_RETURN`、`ERATW_W1_RETURN_AUTHORITY`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
 
 打开 `ERATW_TRACE_PROJECTION=1` 时，把同一进程、同一 revision 的 `ERATW_TIMED_BIND`、`ERATW_TIMED_ATTACHMENT` 和 `ERATW_TIMED_FOLLOWUP` 一起读。绑定时的 -1 表示当前没有可用时钟，不能记为超时。挂接记录中的 relativeMs 是相对绑定结束的时间，availableMs 是首次挂接时的剩余量。后续读到零仍要记录，按时序区分原因。进程重启后不跨日志拼接计时样本。
 
 `ERATW_SCROLL_TIMING` 按 prepare、reset、options、hud、sides、layout、travel 和 finish 分段。若时钟在绑定后挂接，`entryAge` 是同一次绑定到后续帧入口的毫秒数，`entryRemaining` 是入口时对该等待的读数。正数在帧内变为零记作 `zero_during_frame`，入口已归零记作 `zero_at_frame_entry`，-1 不用于推断阶段。两项均为 `expired_after_bind` 的子集，不重复加总。
 
+固定版 `ce60641` 独立副本通过原生五轮、三种 W1、前端 30 组、慢启动、组合 W1 和四入口媒体。入口与进程保护 110 项、339 子测试通过。合成和阶段检查 61 项、59 子测试通过，4 项平台跳过。四组 W1 共 97 条短等待，13 条被替换，1 条在缓冲输出开图后的下一帧入口已过期。后续 `a60fee5`、`d3f2d80`、`11999eb` 分别调整归组、验收扫描和隐藏布局，见文末各次单独实测。
+
 固定版 `a01379c` 在独立副本串行通过原生五轮、三种 W1、30 组前端测试、慢启动组件和组合 W1。四轮 W1 共 100 条短等待观察，普通地图一次初挂后下一帧入口过期。四入口媒体首次在标题重启后失败（NextMedia 660 Hz 幅值 0.01344，门槛 0.03），原版单独复跑四入口通过。新增 `ERATW_HOST_PCM_WINDOW` 在原 5 秒预算内等淡入完成再取样，不降低阈值。
 
-`ERATW_ATLAS_TIMING` 拆分地图离开绘卷、投影模型、旧图移除、挂载、构建、上下文、输入等阶段。与同一进程的 `ERATW_W1_ROUTE_TIMING`、`ERATW_W1_TREE_TIMING` 联读。跨运行的 revision 号可能对应不同操作。
+`ERATW_ATLAS_TIMING` 拆分地图离开绘卷、投影模型、旧图移除、挂载、构建、上下文、输入等阶段。其中 destinations 到 reflow 是 build 的内部明细，不能重复累加。与同一进程的 `ERATW_W1_ROUTE_TIMING`、`ERATW_W1_TREE_TIMING` 联读。跨运行的 revision 号可能对应不同操作。
 
 完整串行结果按构建提交记录在下方 Linux 复验日志。上游版本、Godot、SDK 和媒体工具都应固定。不要把旧预制目录当作已验证的新合成宿主。
 
@@ -357,3 +359,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 仅限 W1 旅行夹具。非限时菜单前后全树核验，旅行中监听每次节点加入，禁用类型或替换绘卷即报错，实时检查原挂载关系并 finally 退订。短等待断言 0.00–0.10 ms，不改变取时和 Fresh。缓冲路线下一帧入口仍余 32 ms，23 条含一次替换无过期，冷恢复通过。
 - 隐藏标题、片头和关闭回顾跳过缩放重排。固定画布、原生启动、慢启动及缩小后重新进入标题、再放宽和跳过均通过。缓冲 W1 四次同步缩放 1.69–1.88 ms，下一帧 2.50–14.68 ms，23 条 80 ms 观察含一次替换，无归零，冷恢复通过。
 - 作者工程重连转只读且磁盘已更新时，核对磁盘曾被禁用。现在可 Ctrl+S 读取、取消和更新比较基准。Godot 作者专项验证草稿、光标和撤销保留，零提案、零写入。
+- 锁定挂载偏好后，撤销暂停的输入或脚本分类曾让入口消失。现先持久化撤销。真实宿主验证拒写后两份文件不动、敏感项仍可见、解除锁后重试与重建配置均保持关闭。同步第35轮复核和 ce60641 验收索引。
