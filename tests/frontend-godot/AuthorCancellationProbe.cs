@@ -47,8 +47,37 @@ public partial class FrontendProbe
         public void Dispose() => Disconnect();
     }
 
+    private async Task ProbeAuthorReadFocus(bool moveAway)
+    {
+        var host = new DelayedAuthorHost();
+        var workbench = new AuthoringWorkbench(() => false) { Size = new(1280, 720) };
+        AddChild(workbench);
+        workbench.Bind(host, host.Project.Root);
+        workbench.Activate();
+        Button Find(string name) => (Button)workbench.FindChild(name, true, false);
+        Find("AuthorConnect").EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        workbench.RequestClose();
+        Require(!workbench.Visible, "Reading blocked leaving the author workspace");
+        workbench.Activate();
+        var cancel = Find("AuthorCancelRead");
+        var close = Find("AuthorClose");
+        var editor = (CodeEdit)workbench.FindChild("AuthorEditor", true, false);
+        Require(cancel.HasFocus(), "Returning to a pending read lost its cancel action");
+        if (moveAway) close.GrabFocus();
+        host.First.SetResult(host.Story);
+        await Frame();
+        Require(!cancel.Visible && editor.Editable && host.Writes == 0 &&
+            (moveAway ? close.HasFocus() : editor.HasFocus()), "Completed read lost or stole workspace focus");
+        workbench.RequestClose();
+        workbench.QueueFree();
+        await Frame();
+    }
+
     private async Task ProbeAuthorCancellation()
     {
+        await ProbeAuthorReadFocus(false);
+        await ProbeAuthorReadFocus(true);
         var service = new DelayedAuthorHost();
         bool composing = false;
         var panel = new AuthoringWorkbench(() => composing) { Size = new(1280, 720) };

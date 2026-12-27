@@ -264,6 +264,7 @@ internal sealed partial class AuthoringWorkbench
         _path.Editable = !_busy && !online;
         _path.TooltipText = online ? _project!.Root : "选择或输入作者工程目录";
         if (online && _path.Text != _project!.Root) _path.Text = _project.Root;
+        bool returnFromRead = !_busy && _stopRead.HasFocus();
         _stopRead.Visible = _busy && !_saving;
         _disconnect.Visible = !_stopRead.Visible && (online || _story != null);
         _disconnect.Disabled = _busy;
@@ -280,6 +281,8 @@ internal sealed partial class AuthoringWorkbench
         _file.AddThemeColorOverride("font_color", _conflict || _dirty ? Rose : Ink);
         _encoding.Text = _story?.Encoding.ToUpperInvariant() ?? "";
         _file.TooltipText = _story?.Path ?? "";
+        if (returnFromRead && !_question.Visible && _picker is not { Visible: true })
+            FocusWorkspace();
     }
 
     public override void _Input(InputEvent input)
