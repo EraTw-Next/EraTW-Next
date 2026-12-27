@@ -8,6 +8,7 @@ internal static class BootShellChecks
         using var fixture = new MediaFixtures();
         string folder = Directory.CreateDirectory(Path.Combine(fixture.Root, "user media")).FullName;
         Check(BootMedia.Find(null, folder, fixture.Root) == null, "missing media should fall back");
+        Check(BootMedia.Resolve(null, folder, fixture.Root) == (null, false), "No source reported as rejected");
         string packaged = fixture.Clip("gif", "bad_apple");
         Check(BootMedia.Find(null, folder, fixture.Root) == packaged, "resource fallback");
         var external = Path.Combine(folder, "bad_apple.mp4");
@@ -15,6 +16,9 @@ internal static class BootShellChecks
         Check(BootMedia.Find(null, folder, fixture.Root) == external, "user should override resource");
         Check(BootMedia.Find(packaged, folder, fixture.Root) == packaged, "configured clip");
         Check(BootMedia.Find("https://example.invalid/bad_apple.mp4", folder, fixture.Root) == null, "external URLs");
+        foreach (var invalid in new[] { Path.Combine(folder, "opening.mkv"), "opening.mp4" })
+            Check(BootMedia.Resolve(invalid, folder, fixture.Root) == (null, true),
+                "Invalid explicit clip was ignored or replaced by an automatic source");
         var flow = new BootFlow();
         Check(flow.Phase == BootPhase.Booting, "boot");
         Check(!flow.ShowTitle() && !flow.ShowTitle() && flow.Phase == BootPhase.TitleOverlay,

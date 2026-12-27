@@ -58,8 +58,9 @@ public partial class NextWorkbench
             clip.StartsWith("user://", StringComparison.Ordinal))) clip = ProjectSettings.GlobalizePath(clip);
         string? selected = OS.GetCmdlineUserArgs().FirstOrDefault(s => s.StartsWith("--game-root=", StringComparison.Ordinal));
         _referenceMedia = MediaSourceRoot.Find(ProjectSettings.GlobalizePath("res://"), selected?["--game-root=".Length..]);
-        _boot.Begin(BootMedia.Find(clip, ProjectSettings.GlobalizePath("user://media"),
-            ProjectSettings.GlobalizePath("res://assets/boot")), 1f, prefs.ShowBootHint, _referenceMedia);
+        var opening = BootMedia.Resolve(clip, ProjectSettings.GlobalizePath("user://media"),
+            ProjectSettings.GlobalizePath("res://assets/boot"));
+        _boot.Begin(opening.Clip, 1f, prefs.ShowBootHint, _referenceMedia, opening.Rejected);
     }
 
     private async Task<bool> LoadingStep(string label)

@@ -84,6 +84,16 @@ public partial class FrontendProbe
         shell.SetPrivacy(true);
         Require(!status.IsVisibleInTree(), "Media notice leaked during privacy");
         shell.SetPrivacy(false);
+        foreach (string invalid in new[] { Path.Combine(root, "opening.mkv"), "opening.mp4" })
+        {
+            var selection = BootMedia.Resolve(invalid, root, root);
+            shell.Begin(selection.Clip, .5f, true, rejected: selection.Rejected);
+            shell.ShowTitle(options, 11);
+            await Frame();
+            Require(shell.IsFallback && shell.DecoderId == null && status.IsVisibleInTree() &&
+                status.Text.Contains("指定视频未播放") && status.Text.Contains("路径与格式") &&
+                !status.Text.Contains("opening") && submits == 1, "Invalid explicit opening was silently ignored");
+        }
         shell.Begin(null, .5f, true);
         shell.ShowTitle(options, 11);
         Require(!status.Text.Contains("未播放") && submits == 1, "Fallback notice survived a fresh title");

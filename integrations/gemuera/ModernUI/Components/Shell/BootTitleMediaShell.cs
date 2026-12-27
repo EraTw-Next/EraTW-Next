@@ -17,6 +17,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
     private string? _clip, _reference;
     private readonly BadApplePlayer _original = new();
+    public bool ClipRejected { get; private set; }
     public bool OriginalPlaying => _original.IsReady;
     private float _volume, _fade, _opacity;
     private bool _hidden, _muted, _hint, _drawerOpen, _canSkip;
@@ -70,7 +71,7 @@ internal sealed partial class BootTitleMediaShell : Control
             _landscape.Show();
             _shade.Hide();
             StartOriginal();
-            _menu.SetClipUnavailable(true);
+            _menu.SetClipNotice("请检查媒体设置");
             GD.PushWarning("片头视频不可用，已切换片头背景。");
         };
         _status.Name = "LoadingStatus";
@@ -110,8 +111,9 @@ internal sealed partial class BootTitleMediaShell : Control
         AddChild(button);
     }
 
-    public void Begin(string? clip, float volume, bool hint, string? reference = null)
+    public void Begin(string? clip, float volume, bool hint, string? reference = null, bool rejected = false)
     {
+        ClipRejected = rejected;
         _clip = clip;
         _reference = reference;
         _volume = volume;
@@ -126,7 +128,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _film.Stop();
         _original.Stop();
         _menu.Reset();
-        _menu.SetClipUnavailable(false);
+        _menu.SetClipNotice(ClipRejected ? "请检查路径与格式" : null);
         _diagnostics.Hide();
         _exit.Hide();
         _landscape.Show();

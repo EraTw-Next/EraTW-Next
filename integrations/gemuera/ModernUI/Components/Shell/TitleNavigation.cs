@@ -90,10 +90,10 @@ internal sealed partial class TitleNavigation : Control
         _tools.AddChild(button);
     }
 
-    internal void SetClipUnavailable(bool unavailable)
+    internal void SetClipNotice(string? guidance)
     {
         // Reuse the subtitle row so late failures never cover a live choice.
-        _edition.Text = unavailable ? "指定视频未播放 · 请检查媒体设置" : "N   E   X   T";
+        _edition.Text = guidance == null ? "N   E   X   T" : "指定视频未播放 · " + guidance;
         if (Visible) Arrange();
     }
 

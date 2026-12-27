@@ -44,6 +44,12 @@ internal sealed class BootFlow
 
 internal static class BootMedia
 {
+    internal static (string? Clip, bool Rejected) Resolve(string? configured, string user, string resources)
+    {
+        var clip = Find(configured, user, resources);
+        return (clip, clip == null && !string.IsNullOrWhiteSpace(configured));
+    }
+
     public static string? Find(string? configured, string user, string resources)
     {
         if (!string.IsNullOrWhiteSpace(configured))
