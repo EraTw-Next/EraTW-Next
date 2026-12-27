@@ -468,6 +468,11 @@ public partial class NextWorkbench
             AssertModernTree();
             if (OS.GetCmdlineUserArgs().Contains("--next-stage-settings-test"))
             {
+                var request = System.Text.Json.JsonSerializer.SerializeToElement(new { action = "snapshot" });
+                var snapshot = System.Text.Json.JsonSerializer.SerializeToElement(await TrialAcceptanceOnUi(request));
+                AssertNative(AudioServer.GetDriverName() == "Dummy" && !snapshot.GetProperty("audio").GetBoolean(),
+                    "Headless acceptance reported a physical output driver.");
+                GD.Print("ERATW_HEADLESS_AUDIO:PASS driver=Dummy audio=false");
                 TestStageSettings();
                 await TestMediaPickerAsync(frame);
             }

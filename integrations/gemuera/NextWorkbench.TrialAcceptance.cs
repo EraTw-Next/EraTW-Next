@@ -113,7 +113,7 @@ public partial class NextWorkbench
                 decoration = _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
                     .Any(b => Visible(b) && ScrollView.TrialDecoration(b.Text.TrimStart('★', ' ')) is not null),
                 actorInfo = _targetInfo.Dialog.Visible, playerInfo = _playerInfo.Dialog.Visible,
-                savePanel = _checkpointPanel.Visible, audio = AudioServer.GetOutputDevice() != "Dummy",
+                savePanel = _checkpointPanel.Visible, audio = BackendSettingsBridge.HasOutputDriver(AudioServer.GetDriverName()),
                 sceneAudio = _stagePlaying.Count, muted = ReadGameMute(),
                 actions = actionOwner?.FindChildren("*", "Button", true, false).OfType<Button>()
                     .Where(b => Visible(b) && !b.Disabled && b.HasMeta("native_value"))

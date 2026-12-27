@@ -22,7 +22,7 @@ public partial class NextWorkbench
                 MediaSceneKey.Length != 0 && _sceneMusic?.Stream != null);
         AudioOutput.Register(b, _mute);
         b.Info(1, media, "AudioDriver", "音频后端", "启动时由引擎选择", AudioServer.GetDriverName);
-        b.Info(1, media, "MixRate", "混音采样率", "当前输出设备的混音频率", () => $"{AudioServer.GetMixRate():0} Hz");
+        b.Info(1, media, "MixRate", "混音采样率", "引擎内部混音频率", () => $"{AudioServer.GetMixRate():0} Hz");
         b.DecoderInfo(() => _boot.OriginalPlaying);
         b.Info(1, media, "MediaBuffer", "视频缓冲", "每路使用双帧 RGBA 和固定 PCM 队列", () => "2 帧 / 48 块");
         b.Info(1, media, "AudioStream", "视频音轨", "按已播放的音频采样对齐画面", () => MediaInfo.SampleRate + " Hz");

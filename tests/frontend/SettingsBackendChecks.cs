@@ -223,7 +223,9 @@ internal static class SettingsBackendChecks
                 active = refuse && name == "HDMI" ? "Default" : name;
             }, value => { muted = value; return true; });
         var item = b.Items.Single();
-        Check(!item.Editable && !b.Change(item, 1) && writes == 0, "Dummy exposed output routing");
+        Check(!BackendSettingsBridge.HasOutputDriver(driver) && !BackendSettingsBridge.HasOutputDriver("") &&
+            item.Value == "无物理输出" && !item.Editable && !b.Change(item, 1) && writes == 0,
+            "Dummy with Default device exposed output routing");
         driver = "test";
         var usb = b.Review(item, 1);
         Check(item.Editable && usb?.Route?.To == "USB" && usb.Prompt.Contains("USB") &&

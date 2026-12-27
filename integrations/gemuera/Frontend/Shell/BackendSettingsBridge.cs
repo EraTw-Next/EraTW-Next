@@ -115,11 +115,15 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
 
     // A device index is unstable across hotplug. Confirm the exact named
     // destination and never reroute audio as a side effect of resetting a page.
+    // A device called Default can be backed by the silent headless driver.
+    internal static bool HasOutputDriver(string driver) =>
+        !string.IsNullOrWhiteSpace(driver) && !string.Equals(driver, "Dummy", StringComparison.OrdinalIgnoreCase);
+
     internal void AudioOutput(Func<string> driver, Func<string[]> devices, Func<string> current,
         Action<string> connect, Func<bool, bool> protect)
     {
         bool guarded = false;
-        string[] Options() => driver() == "Dummy" ? [] :
+        string[] Options() => !HasOutputDriver(driver()) ? [] :
             devices().Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
         // A driver can echo the last requested name after a hot unplug.
         bool Active(string name) => current() == name && Options().Contains(name, StringComparer.Ordinal);
@@ -137,7 +141,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         }
         string? Restriction()
         {
-            if (driver() == "Dummy") return "当前驱动没有物理音频输出";
+            if (!HasOutputDriver(driver())) return "当前驱动没有物理音频输出";
             var names = Options();
             if (!names.Contains(current(), StringComparer.Ordinal))
                 return guarded ? "保护静音中。请重新连接设备，待系统识别后确认解除静音" :
@@ -145,7 +149,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             return guarded || names.Length > 1 ? null : "当前没有其他可用的音频输出";
         }
         _items.Add(new BackendSetting(1, "音频与解码", "OutputDevice", "输出设备", "切换前核对目标设备与音量",
-            BackendTiming.Session, () => driver() == "Dummy" ? "无物理输出" :
+            BackendTiming.Session, () => !HasOutputDriver(driver()) ? "无物理输出" :
                 (guarded ? "保护静音 · " : "") + Label(current()),
             LockedReason: Restriction)
         {

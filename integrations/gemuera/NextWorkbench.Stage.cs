@@ -168,7 +168,7 @@ public partial class NextWorkbench
         }
         var view = _stageTimeline.Sample(current,
             (int)Math.Min((ulong)int.MaxValue, Time.GetTicksMsec() - _stageStart), _stageAvailable,
-            _stageMix with { Device = AudioServer.GetOutputDevice() != "Dummy", Muted = _stageMuted }, skip);
+            _stageMix with { Device = BackendSettingsBridge.HasOutputDriver(AudioServer.GetDriverName()), Muted = _stageMuted }, skip);
         _scroll?.SampleEffects(view);
         _stageSubtitle.Text = view.Samples.FirstOrDefault(s => s.Track == StageTrack.Subtitle)?.Value ?? "";
         _stageSkip.Disabled = view.AtEnd;
