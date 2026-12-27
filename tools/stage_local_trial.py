@@ -76,16 +76,29 @@ def stage(host: Path, game: Path, engine: Path, dest: Path, revision: str) -> No
         if source.exists():
             copy_regular(source, dest / "game" / item)
 
+    # Validate the finished copy, then pin the exact entry files for every
+    # subsequent launch. No interpreter or compiler from the build is shipped.
+    verify_modern_entries(dest / "host")
+    engine_path = f"engine/{exe.name}"
+    routes = ("Next/NextWorkbench.tscn", "main.tscn", "first_window.tscn", "Next/NextWorkbench.cs",
+              "Scripts/GodotHost/AppBootstrap.cs", "Scripts/GodotHost/PlatformGateway.cs")
+    entries = (engine_path, f"host/{binary}", "host/project.godot", *(f"host/{path}" for path in routes))
+    blocked = ("host/project.binary", "host/override.cfg", f"engine/{exe.stem}.pck",
+               *(f"host/{path}.remap" for path in routes))
+    template = Path(__file__).with_name("release") / "Start-LocalTrial.ps1.in"
+    launcher = (template.read_text(encoding="ascii")
+                .replace("@@ENTRY_HASHES@@", "\n".join(f"    '{path}' = '{digest(dest / path)}'" for path in entries))
+                .replace("@@BLOCKED_PATHS@@", "\n".join(f"    '{path}'" for path in blocked))
+                .replace("@@ENGINE@@", engine_path))
+    (dest / "Start-LocalTrial.ps1").write_text(launcher, encoding="ascii", newline="\r\n")
     (dest / "Play.cmd").write_text(
         r'''@echo off
-setlocal
-cd /d "%~dp0"
-set "APPDATA=%~dp0profile\Roaming"
-set "LOCALAPPDATA=%~dp0profile\Local"
-if not exist "%APPDATA%" mkdir "%APPDATA%"
-if not exist "%LOCALAPPDATA%" mkdir "%LOCALAPPDATA%"
-"%~dp0engine\Godot_v4.7-stable_mono_win64.exe" --path "%~dp0host" res://Next/NextWorkbench.tscn -- --game-root="%~dp0game" --next-content-checkpoints
-if errorlevel 1 pause
+setlocal DisableDelayedExpansion
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "%~dp0Start-LocalTrial.ps1"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
 ''', encoding="ascii", newline="\r\n")
     (dest / "README.txt").write_text(
         "EraTW-Next 本地试开版。双击 Play.cmd。\n"
