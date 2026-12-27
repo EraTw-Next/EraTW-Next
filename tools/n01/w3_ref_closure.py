@@ -3,6 +3,7 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, replace
 from math import prod
 
+from . import w3_card_list as card
 from .batch import _candidates, _template, _try_steps
 from .binary_pack import _form_values, _frame_unit, dispatch_name
 from .dispatch import may_name
@@ -269,6 +270,7 @@ class _Proof:
         # expression identity until relocation, never select by span alone.
         self.method_names, self.method_targets = defaultdict(dict), {}
         self.shared = {}  # Logical entry -> ordered (formal position, ERH wire) pairs.
+        self.card_owners = set()
     def get(self, block): return self.shapes.get(block)
     def frame_for(self, site, *, defaults, symbols=None, closed=None, checked_erh=None, static_checks=None):
         _, u, cause = self.units[site[2]-1]
@@ -278,7 +280,10 @@ class _Proof:
         dest = self.destinations[site]
         if self.shared.get(dest) == ((2, 'erh.CHRLIST'),) and site not in self.edges:
             raise ValueError('SPEC_CONFLICT: inactive roster borrow')
-        frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site],
+        shapes = self.variants[site]
+        if site[0] in self.card_owners and u.name in card.SITES:
+            closed, shapes = card.borrower_banks(closed, shapes)
+        frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=shapes,
                             checked_erh=checked_erh, method_names=self.method_names.get(dest),
                             shared_ref=self.shared.get(dest))
         if self.destinations[site] in self.origins:
@@ -402,7 +407,8 @@ class _Proof:
             values = tuple(a if isinstance(a, (BorrowedIntVector, BorrowedTextVector)) else v
                            for i, (a, v) in enumerate(zip(arguments, call.args)) if i not in capture)
             result.append(op._replace(value=Call(call.name, values)))
-        return replace(unit, ops=tuple(result))
+        bound = replace(unit, ops=tuple(result))
+        return card.owner_banks(bound) if block in self.card_owners else bound
 
 def _formals(u):
     refs = {key(d.name): d for d in u.private if type(d) is PrivateRef}
@@ -596,7 +602,17 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}
             target_list = u.name == 'targetset_check' and name in ('make_chara_list', 'qol_sort_list')
-            if target_list or u.name == 'show_chara_list_dt' and name in _ROSTER_CALLS:
+            if u.name == card.OWNER and name in card.SITES and not all(loans.values()):
+                src, dest = units[i-1][0], units[child-1][0]
+                pos = card.SITES[name][1]
+                if (not local or scopes[i] != _PUBLIC or books[i] is not None or src != dest
+                        or counts[name] != 1 or counts[u.name] != 1 or i in events or child in events
+                        or steps is not None or pos not in loans or units[i-1][2] or units[child-1][2]
+                        or not card.proves(src, u, op, target, inventory)):
+                    continue
+                proof.card_owners.add(i)
+                loans[pos] = _Loan(card.VECTOR.name, False, (card.VECTOR.size,))
+            elif target_list or u.name == 'show_chara_list_dt' and name in _ROSTER_CALLS:
                 # Unlike plain frame layouts, this capture must never be installed
                 # from a retired prefix, an unlinked inventory or a public fallback.
                 if (not local or scopes[i] != _PUBLIC or books[i] is not None or inventory is None

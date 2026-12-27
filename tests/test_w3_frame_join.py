@@ -1,13 +1,10 @@
 """Host operations on bound private text arrays and selected vector slices."""
 from dataclasses import replace
 from hashlib import sha256
-import json
-from pathlib import Path
-import subprocess
 
 import pytest
 
-from tests.n01_linked import linked_public_package
+from tests.n01_linked import linked_public_package, run_frame_packages
 from tools.n01.binary_pack import _SystemFrameSizes, _frame_unit, encode_programs, read_requirements
 from tools.n01.binary_verify import verify_package
 from tools.n01.compiler import lower
@@ -16,23 +13,8 @@ from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
 
 
 def _frame_output(tmp_path, samples):
-    paths, bindings = [], []
-    for i, sample in enumerate(samples):
-        root = tmp_path / str(i)
-        data, identity, grants = linked_public_package(root, sample.encode())
-        bindings.append({g.name: g for g in grants})
-        path = root / 'frames.etw'
-        path.write_bytes(data)
-        paths.extend((identity['hostAbiAndTablesSha256'], str(path)))
-    base = Path(__file__).resolve().parents[1]
-    sdk = base / '.local/win-wave1/sdk9/dotnet.exe'
-    run = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project',
-                          str(base / 'tests/kojo-core-tests'), '--', '--frame-output', *paths],
-                         capture_output=True, text=True, timeout=90)
-    assert run.returncode == 0, run.stdout + run.stderr
-    outcomes = [json.loads(line) for line in run.stdout.splitlines() if line.startswith('{')]
-    assert len(outcomes) == len(samples)
-    return bindings, outcomes
+    packages = (linked_public_package(tmp_path / str(i), sample.encode()) for i, sample in enumerate(samples))
+    return run_frame_packages(tmp_path, packages)
 
 
 def test_score_writer_reads_the_borrowed_counter_before_postincrement(tmp_path):

@@ -1,6 +1,9 @@
 """Helpers for isolated public ERB fixtures and real game declarations."""
 from dataclasses import replace
 from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
 
 from tools.n01 import batch
 from tools.n01.batch import Profile, Session
@@ -52,7 +55,29 @@ def public_inventory(root, raw, *, tables=None, libraries=None):
 
 def linked_public_package(root, raw, *, tables=None, libraries=None):
     inv = public_inventory(root, raw, tables=tables, libraries=libraries)
+    return public_package(inv)
+
+
+def public_package(inv):
     data, counts, grants = full_layout(inv, {'op': {}})
     assert counts['titleBound'] and counts['compiledUnits'] == len(inv.units) and not inv.blocked, inv.blocked
     identity = verify_package(data, native=True, tables=runtime_tables(inv))
     return data, identity, grants
+
+
+def run_frame_packages(tmp_path, packages):
+    paths, bindings = [], []
+    for i, (data, identity, grants) in enumerate(packages):
+        bindings.append({g.name: g for g in grants})
+        path = tmp_path / f'frames-{i}.etw'
+        path.write_bytes(data)
+        paths.extend((identity['hostAbiAndTablesSha256'], str(path)))
+    base = Path(__file__).resolve().parents[1]
+    sdk = base / '.local/win-wave1/sdk9/dotnet.exe'
+    run = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project',
+                          str(base / 'tests/kojo-core-tests'), '--', '--frame-output', *paths],
+                         capture_output=True, text=True, timeout=90)
+    assert run.returncode == 0, run.stdout + run.stderr
+    outcomes = [json.loads(line) for line in run.stdout.splitlines() if line.startswith('{')]
+    assert len(outcomes) == len(bindings)
+    return bindings, outcomes

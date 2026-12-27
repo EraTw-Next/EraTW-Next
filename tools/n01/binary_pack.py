@@ -4058,6 +4058,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     u = ref_layouts.closed(block, u, names, inventory.linked)
                 else:
                     u = _closed_unit(u, names, inventory.linked)
+                # Inspect the banks that will actually be allocated, after REF
+                # specialization but before frame lowering erases declarations.
+                large = [(d.at, d.size, getattr(d, 'second', 1)) for d in u.private
+                         if hasattr(d, 'size') and not getattr(d, 'const', False)
+                         and d.size * getattr(d, 'second', 1) > 1000] if block in boot22_blocks else ()
                 if ref_layouts is not None and block in ref_layouts.entries:
                     u = ref_layouts.frame_for(ref_layouts.entries[block], defaults=defaults, symbols=symbols,
                                               closed=u, checked_erh=approved_bank, static_checks=static_checks)
@@ -4068,14 +4073,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 if defaults is not None and not u.private:
                     host_bound.add(block)
                     writes.update(sender_wires)
-                    if block in boot22_blocks and any(
-                            d.size * getattr(d, 'second', 1) > 1000 for d in inventory.units[block-1][1].private
-                            if hasattr(d, 'size') and not getattr(d, 'const', False)):
+                    if large:
                         owner = WIDE_OWNERS.get((src.path, src.digest))
                         original = inventory.units[block-1][1]
-                        large = [(d.at, d.size, getattr(d, 'second', 1)) for d in original.private
-                                 if hasattr(d, 'size') and not getattr(d, 'const', False)
-                                 and d.size * getattr(d, 'second', 1) > 1000]
                         if (not owner or original.header.line != owner[0] or names[original.name] != 1
                                 or large != [(owner[2], 100, 15) if owner[0] == 148 else (owner[2], 1200, 1)]
                                 or owner[0] == 2 and not size_csv):
