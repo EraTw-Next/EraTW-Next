@@ -217,7 +217,10 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private void Browse()
     {
-        if (_busy || AwaitComposition()) return;
+        if (_busy || _question.Visible || _picker is { Visible: true } || AwaitComposition()) return;
+        // A review can still populate diagnostics, but its save prompt must
+        // not compete with the new project selection or its draft guard.
+        _saveWanted = false;
         if (_picker == null)
         {
             _picker = new FileDialog
@@ -615,7 +618,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     {
         if (AwaitComposition()) return;
         Edited();
-        if (_busy || !_dirty || _story == null || _project?.Writable != true || _question.Visible ||
+        if (_busy || _picker is { Visible: true } || !_dirty || _story == null || _project?.Writable != true || _question.Visible ||
             !IsVisibleInTree()) return;
         if (_project.Root != _story.Root || _path.Text != _project.Root)
         {

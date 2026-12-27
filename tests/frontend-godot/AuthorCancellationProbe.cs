@@ -11,6 +11,8 @@ public partial class FrontendProbe
         internal readonly AuthorStory Story = new("/fixture", "sample.story", "1", "utf-8", "原稿",
             new("ok", [], [], "", "", null));
         internal readonly TaskCompletionSource<AuthorStory> Saved = new();
+        internal TaskCompletionSource<AuthorAnalysis>? PendingReview;
+        internal string? Reviewing;
         internal int Writes;
         internal string? Submitted;
         private int _connections;
@@ -21,8 +23,11 @@ public partial class FrontendProbe
             return ++_connections == 3 ? Reconnect.Task : Task.FromResult(Project);
         }
         public Task<AuthorStory> OpenAsync(string path) => _connections == 1 ? First.Task : Task.FromResult(Story);
-        public Task<AuthorAnalysis> ReviewAsync(AuthorStory original, string text) =>
-            Task.FromResult(Story.Analysis with { Proposal = "checked", Diff = "+" + text });
+        public Task<AuthorAnalysis> ReviewAsync(AuthorStory original, string text)
+        {
+            Reviewing = text;
+            return PendingReview?.Task ?? Task.FromResult(Story.Analysis with { Proposal = "checked", Diff = "+" + text });
+        }
         public Task<AuthorStory> SaveAsync(AuthorStory original, string text, string proposal)
         {
             Writes++;
@@ -111,8 +116,36 @@ public partial class FrontendProbe
         Require(!confirm.IsVisibleInTree() && editor.HasFocus() && service.Writes == 0,
             "Save reviewed an incomplete composition");
         composing = false;
+        service.PendingReview = new();
         editor.InsertTextAtCaret("稿");
         draft = editor.Text;
+        void Shortcut(Key code)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = code, CtrlPressed = true, Pressed = down };
+                GetViewport().PushInput(key, true);
+            }
+        }
+        Shortcut(Key.S);
+        await Frame();
+        await Frame();
+        Require(service.Reviewing == draft && !confirm.IsVisibleInTree(), "Save did not await draft review");
+        Shortcut(Key.O);
+        await Frame();
+        var picker = panel.GetChildren().OfType<FileDialog>().Single();
+        Require(picker.Visible, "Project picker did not open during review");
+        service.PendingReview.SetResult(service.Story.Analysis with { Proposal = "checked", Diff = "+" + draft });
+        await Frame();
+        Require(picker.Visible && !confirm.IsVisibleInTree() && service.Writes == 0, "Review prompted behind picker");
+        picker.Hide();
+        picker.EmitSignal(FileDialog.SignalName.DirSelected, "/other");
+        await Frame();
+        Require(confirm.IsVisibleInTree() && confirm.Text == "放弃修改", "Directory selection lost draft guard");
+        KeyButton("AuthorCancel").EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        Require(editor.Text == draft && editor.HasUndo() && editor.HasFocus() && service.Writes == 0,
+            "Cancelled directory change lost draft or focus");
         save.EmitSignal(BaseButton.SignalName.Pressed);
         await Frame();
         await Frame();
