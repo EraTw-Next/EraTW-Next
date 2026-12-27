@@ -101,14 +101,29 @@ internal sealed class PresentationSettings : IPresentationSettings
         }
     }
 
+    // Cooperating windows must compare and publish under the same lock.
+    // Do not block the render thread waiting for another window to finish.
+    private void Publish(string temp, string output)
+    {
+        // Keep a stable, empty sibling. Locking the JSON itself would lock
+        // the old inode after replacement. OS handles are released on exit.
+        string gate = _path + ".lock";
+        if (new FileInfo(gate).LinkTarget != null) throw new IOException("偏好锁文件已被重定向。");
+        using var lease = new FileStream(gate, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (new FileInfo(_path).LinkTarget != null ||
+            (File.Exists(_path) ? File.ReadAllText(_path) : null) != _original)
+            throw new IOException("偏好文件已被替换或由其他窗口更新，本次改动仅在内存中生效。");
+        File.Move(temp, _path, _original != null);
+        _original = output;
+        _pending = false;
+    }
+
     public void Flush()
     {
         if (!_pending) return;
         try
         {
-            if (_damaged || new FileInfo(_path).LinkTarget != null ||
-                (File.Exists(_path) ? File.ReadAllText(_path) : null) != _original)
-                throw new IOException("偏好文件已损坏、被替换或由其他窗口更新，本次改动仅在内存中生效。");
+            if (_damaged) throw new IOException("偏好文件已损坏，本次改动仅在内存中生效。");
             var doc = _original == null ? new JsonObject() : JsonNode.Parse(_original)!.AsObject();
             Merge(doc, JsonSerializer.SerializeToNode(Current)!.AsObject());
             string output = doc.ToJsonString();
@@ -117,9 +132,7 @@ internal sealed class PresentationSettings : IPresentationSettings
             try
             {
                 File.WriteAllText(temp, output);
-                File.Move(temp, _path, _original != null);
-                _original = output;
-                _pending = false;
+                Publish(temp, output);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }

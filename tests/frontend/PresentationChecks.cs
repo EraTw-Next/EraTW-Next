@@ -72,6 +72,7 @@ internal static class PresentationChecks
             Check(!denied.SavePending && errors == 1 && applied == 1 &&
                 new PresentationSettings(file).Current.PanelOpacity == 81, "Retry lost or reapplied preferences");
         }
+        CheckConcurrentWriters(file);
         var gate = new SceneMediaEpoch();
         var a = new MediaBoundary(Guid.NewGuid(), 1, 10, 0, 0, "ANIMATION.ERB", "PRINT_IMAGE_ANIMATION", true);
         Check(gate.Observe(a, "x.gif") && gate.Epoch == 0, "first request");
@@ -93,5 +94,43 @@ internal static class PresentationChecks
         long current = gate.Epoch;
         gate.Invalidate();
         Check(gate.Epoch > current && !gate.Observe(gate.Last!.Value, "x.gif"), "stale redisplay after invalidation");
+    }
+
+    private static void CheckConcurrentWriters(string file)
+    {
+        File.WriteAllText(file, """{"Addon":"keep"}""");
+        var windows = Enumerable.Range(0, 6).Select(_ => new PresentationSettings(file)).ToArray();
+        using var start = new Barrier(windows.Length);
+        var writes = windows.Select((settings, index) => Task.Factory.StartNew(() =>
+        {
+            settings.Update(settings.Current with { PanelOpacity = 80 + index }, persist: false);
+            if (!start.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            settings.Flush();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        Task.WaitAll(writes);
+        var saved = windows.Where(window => !window.SavePending).ToArray();
+        Check(saved.Length == 1 && new PresentationSettings(file).Current == saved[0].Current &&
+            File.ReadAllText(file).Contains("keep") &&
+            !Directory.EnumerateFiles(Path.GetDirectoryName(file)!, "*.tmp").Any(),
+            $"Concurrent saves acknowledged {saved.Length} different profiles");
+        var retry = saved.Single();
+        var initial = File.ReadAllText(file);
+        using (File.Open(file + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            retry.Update(retry.Current with { PanelOpacity = 97 });
+            Check(retry.SavePending && File.ReadAllText(file) == initial, "A busy preference lease was ignored");
+        }
+        retry.Flush();
+        Check(!retry.SavePending && new PresentationSettings(file).Current.PanelOpacity == 97,
+            "The released lease still blocked retry");
+        if (OperatingSystem.IsLinux())
+        {
+            File.Delete(file + ".lock");
+            File.CreateSymbolicLink(file + ".lock", file);
+            retry.Update(retry.Current with { PanelOpacity = 98 });
+            Check(retry.SavePending && new PresentationSettings(file).Current.PanelOpacity == 97,
+                "A redirected preference lease was followed");
+            File.Delete(file + ".lock");
+        }
     }
 }
