@@ -118,9 +118,16 @@ public partial class NextWorkbench
                 tab.Show();
                 _categories.Add(tab);
                 tab.GuiInput += e => {
-                    if (e is not InputEventKey { Pressed: true, Keycode: Key.Left or Key.Right } arrow) return;
+                    int step = e switch
+                    {
+                        InputEventKey { Pressed: true, Keycode: Key.Left } => -1,
+                        InputEventKey { Pressed: true, Keycode: Key.Right } => 1,
+                        InputEventJoypadButton when e.IsActionPressed("ui_left") => -1,
+                        InputEventJoypadButton when e.IsActionPressed("ui_right") => 1,
+                        _ => 0
+                    };
+                    if (step == 0) return;
                     tab.AcceptEvent();
-                    int step = arrow.Keycode == Key.Left ? -1 : 1;
                     for (int next = _categories.IndexOf(tab) + step; (uint)next < (uint)_categories.Count; next += step)
                     {
                         if (_categories[next].Disabled) continue;

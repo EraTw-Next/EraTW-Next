@@ -170,6 +170,7 @@ public partial class NextWorkbench
         internal string W1VisibleText => string.Join("\n", new[] { Passage, _noticeBody, _systemBody, _rolePromptBody }
             .Where(label => label.IsVisibleInTree()).Select(label => label.Text));
 
+        internal string W1ActiveGroup => _group;
         internal Button W1Category(string name) => _categories.Single(tab => tab.Text == name);
         internal string W1CategoryTrace => $"moveNow={MovementEntry()?.Value} bound={_moveEntry?.Value} " +
             $"partner={_partner?.Name} ready={_owner.ScrollReady()} focused={GetWindow().HasFocus()} " +

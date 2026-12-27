@@ -244,6 +244,18 @@ public partial class NextWorkbench
         AssertNative(move.HasFocus(), "Right arrow stopped at an empty category.");
         W1Key(Key.Left);
         AssertNative(talk.HasFocus(), "Left arrow stopped at an empty category.");
+        var group = W1Scroll.W1ActiveGroup;
+        foreach (var (direction, expected) in new[] { (JoyButton.DpadRight, move), (JoyButton.DpadLeft, talk) })
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var pad = new InputEventJoypadButton { ButtonIndex = direction, Pressed = down };
+                GetViewport().PushInput(pad, true);
+            }
+            AssertNative(expected.HasFocus() && W1Scroll.W1ActiveGroup == group &&
+                NextBridge.Latest?.SameInput(menu) == true && NextBridge.Latest.Receipt == menu.Receipt,
+                $"Controller category navigation {direction} changed the active group or lost the wait.");
+        }
         PressW1Button(talk);
         await WaitForLayout();
         TestActionInterruption(W1BoundButton(menu, "300"), menu, "directory action");
