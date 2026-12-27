@@ -48,9 +48,7 @@ public partial class NextWorkbench
         private Button _npcPrev = null!, _npcNext = null!, _npcConfirm = null!;
 
         private static bool SamePlanWait(NativeFrame a, NativeFrame b) =>
-            a.SessionId == b.SessionId && a.LoadEpoch == b.LoadEpoch && a.ContentEpoch == b.ContentEpoch &&
-            a.DecisionId is { Length: > 0 } && a.DecisionId == b.DecisionId && a.InputActor == b.InputActor &&
-            a.RequestId == b.RequestId && a.Revision == b.Revision;
+            a.DecisionId is { Length: > 0 } && a.SameInput(b) && a.InputActor == b.InputActor;
 
         private static bool FreePlanWait(NativeFrame frame, bool npc) =>
             frame is { Ended: false, Error: null, RequestId: >= 0, AtBuiltInTitle: false, TimeoutMs: <= 0,
@@ -239,7 +237,7 @@ public partial class NextWorkbench
             }
 
             string decision = live.DecisionId!;
-            var permit = NextBridge.GrantAgent(decision, npc ? "npc" : "player");
+            var permit = _owner.RequestAgentPermit(live, npc ? "npc" : "player");
             if (permit is null)
             {
                 EndPlan("本次许可未取得，未提交。");

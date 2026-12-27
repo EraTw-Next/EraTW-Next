@@ -218,8 +218,8 @@ internal static class NextBridge
         displayed is not null && global::EmueraThread.instance.CanSubmitNextPlayer(displayed);
 
     public static NativeFrame? Observe() => global::EmueraThread.instance.ObserveNextInput();
-    public static NativeAgentPermit? GrantAgent(string context, string role) =>
-        global::EmueraThread.instance.GrantNextAgent(context, role);
+    public static NativeAgentPermit? GrantAgent(string context, string role, NativeFrame? expected = null) =>
+        global::EmueraThread.instance.GrantNextAgent(context, role, expected);
     public static bool RevokeAgent(Guid session, Guid permit) =>
         global::EmueraThread.instance.RevokeNextAgent(session, permit);
     public static bool ChooseAgent(string context, string value, Guid permit, long? deadline = null,

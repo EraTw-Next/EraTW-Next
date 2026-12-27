@@ -9,12 +9,22 @@ public partial class EmueraThread
     // Revoke an envelope in the ACTUAL mailbox before the owner worker can
     // take it. The calling Godot test then awaits the native rejection receipt.
     internal Guid AssertNextQueuedRevocation(NativeFrame frame,
+        Func<NativeFrame, string, NativeAgentPermit?> request,
         Func<NativeFrame, string, NativeAgentPermit, long, bool> dispatch)
     {
         lock (inputGate)
         {
-            var permission = GrantNextAgent(frame.DecisionId!, "player")
+            var observed = ObserveNextInput()!;
+            var competing = GrantNextAgent(frame.DecisionId!, "player")
                 ?? throw new InvalidOperationException("Could not delegate test decision.");
+            if (request(observed, "player") != null || ObserveNextInput()?.InputControl?.Permit != competing ||
+                !RevokeNextAgent(frame.SessionId, competing.Id) || request(observed, "player") != null)
+                throw new InvalidOperationException("Plan adopted a competing permit or reused a released epoch.");
+            var free = ObserveNextInput()!;
+            if (request(free with { SourceLine = free.SourceLine + 1 }, "player") != null)
+                throw new InvalidOperationException("Plan ignored a changed source.");
+            var permission = request(free, "player")
+                ?? throw new InvalidOperationException("Could not grant a fresh observed plan.");
             string value = frame.Choices[0].Value;
             if (TrySubmitNextAgent(frame.DecisionId!, value, permission.Id, Environment.TickCount64) ||
                 pendingInput is not null || GrantNextAgent(frame.DecisionId!, "player") != permission)

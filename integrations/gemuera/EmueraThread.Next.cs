@@ -75,15 +75,22 @@ public partial class EmueraThread
         }
     }
 
-    internal NativeAgentPermit? GrantNextAgent(string context, string role)
+    internal NativeAgentPermit? GrantNextAgent(string context, string role, NativeFrame? expected = null)
     {
         // NPC source verification can read a whole ERB. Keep it outside the
         // mailbox and recheck the exact publication and clock afterwards.
         var frame = NextBridge.Latest;
         if (frame is null || frame.DecisionId != context || !NativeInputRoles.IsCurrent(frame)) return null;
         lock (inputGate)
-            return NextMailboxBusy || !ReferenceEquals(frame, NextBridge.Latest) || !NextWindowOpen(frame)
-                ? null : _nextAuthority.Grant(frame, context, role);
+        {
+            if (NextMailboxBusy || !ReferenceEquals(frame, NextBridge.Latest) || !NextWindowOpen(frame)) return null;
+            // A UI confirmation owns only a new grant from its observed free
+            // epoch. Never adopt another caller's idempotent grant.
+            if (expected != null && (!frame.SameInput(expected) ||
+                expected.InputControl is not { Permit: null, Pending: false } observed ||
+                _nextAuthority.Access(frame, false) != observed)) return null;
+            return _nextAuthority.Grant(frame, context, role);
+        }
     }
     internal bool RevokeNextAgent(Guid session, Guid permit)
     {

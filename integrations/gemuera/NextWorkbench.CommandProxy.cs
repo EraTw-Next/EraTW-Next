@@ -48,6 +48,13 @@ public partial class NextWorkbench
         DispatchPresented(frame, value, original =>
             NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, original));
 
+    private NativeAgentPermit? RequestAgentPermit(NativeFrame frame, string role)
+    {
+        NativeAgentPermit? permit = null;
+        return frame.DecisionId is { Length: > 0 } decision && DispatchPresented(frame, role,
+            requested => (permit = NextBridge.GrantAgent(decision, requested, frame)) != null) ? permit : null;
+    }
+
     private bool DispatchAgentChoice(NativeFrame frame, string value, NativeAgentPermit permit, long deadline) =>
         DispatchPresented(frame, value, original =>
             NextBridge.ChooseAgent(permit.DecisionId, original, permit.Id, deadline, frame));
