@@ -253,6 +253,11 @@ public partial class NextWorkbench
             }
         }
 
+        // A place name alone cannot identify a favorite across two routes.
+        // Keep the original number visible without making it input authority.
+        var repeated = rows.Where(r => r.Title != null && !owned.Contains(r.Choice.Value))
+            .GroupBy(r => MapNavigationPresenter.TravelCaption(r.Title!).Name, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var (choice, index, title) in rows)
         {
             if (owned.Contains(choice.Value)) continue;
@@ -285,9 +290,12 @@ public partial class NextWorkbench
             bool boundRoom = markers && long.TryParse(choice.Value, out long fullRoom) && fullRoom > 0 &&
                 region!.Tiles.Any(t => t.Area == here!.Area && t.Room == fullRoom);
             bool canSelect = !boundRoom && Direct(choice, title);
-            nodes.Add(new(scope + "row/" + place, place, tool && !boundRoom ? MapAccess.Tool :
+            bool shared = repeated.Contains(place);
+            string id = shared ? scope + "shared/" + index : scope + "row/" + place;
+            string caption = shared ? MapNavigationPresenter.TravelCaption(choice.Label.Trim()).Name : place;
+            nodes.Add(new(id, caption, tool && !boundRoom ? MapAccess.Tool :
                 canSelect ? MapAccess.Offered : MapAccess.Unknown, canSelect ? index : null,
-                canSelect ? choice.Value : null, Cost: cost));
+                canSelect ? choice.Value : null, Cost: cost, SharedName: shared));
         }
         // A location alone is not an itinerary. Keep the atlas and full roster
         // accessible when the script did not offer any travel controls.

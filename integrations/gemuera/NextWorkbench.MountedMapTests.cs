@@ -73,6 +73,12 @@ public partial class NextWorkbench
             AssertNative(MapNavigationOpen && UiControl<Button>(_mapNavigation, "MapTool_0").HasFocus(),
                 $"No plain route menu: {plain.Region?.Status} {plain.Choices[0]} pointer={plain.ButtonSurface?.Pointer}");
             var row = plain.Choices[0];
+            var duplicate = NextBridge.SurfaceFor(plain)! with { Region = null, Choices = [
+                row with { Label = "[23] - 渡口" }, plain.Choices[1] with { Label = "[100] - 渡口" }] };
+            AssertNative(ProjectMap(duplicate) is { Nodes: [
+                { Name: "[23] - 渡口", CanFavorite: false, CanChoose: false } a,
+                { Name: "[100] - 渡口", CanFavorite: false, CanChoose: false } b] } && a.Id != b.Id,
+                "Ambiguous travel rows lost their printed identities or shared a favorite.");
             var unmapped = NextBridge.SurfaceFor(plain)! with { Region = null };
             AssertNative(ProjectMap(unmapped) is { Nodes: [{ Access: MapAccess.Tool, Value: "23" },
                     { Access: MapAccess.Tool, Value: "100" }] } &&

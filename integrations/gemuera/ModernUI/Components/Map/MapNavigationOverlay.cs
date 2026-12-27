@@ -289,7 +289,7 @@ internal sealed partial class MapNavigationOverlay : Control
 
     private void ToggleFavorite()
     {
-        if (_preview == null || _preview.Access == MapAccess.Tool) return;
+        if (_preview?.CanFavorite != true) return;
         Presenter.ToggleFavorite(_preview);
         Refresh();
     }
@@ -402,11 +402,12 @@ internal sealed partial class MapNavigationOverlay : Control
     private void Preview(MapNode? node, bool keyboard = true)
     {
         _preview = node;
-        _favorite.Disabled = node == null || node.Access == MapAccess.Tool;
+        _favorite.Disabled = node?.CanFavorite != true;
         _favorite.Text = node != null && Presenter.IsFavorite(node) ? "取消收藏" : "收藏地点";
         _selected.Text = node == null ? _tools.Count > 0 ? "出行指令" : _commandsOnly ? "没有匹配的指令" : "没有匹配的地点" :
             node.Name + "   ·   " + node.Status;
-        _detail.Text = node?.Access == MapAccess.Tool ?
+        _detail.Text = node is { SharedName: true, Access: MapAccess.Unknown }
+            ? "同名路线，无法唯一确认目的地" : node?.Access == MapAccess.Tool ?
             (!node.CanChoose ? "没有唯一的可用操作" : keyboard && GetViewport().GuiGetFocusOwner() is Button tool &&
                 _tools.ContainsKey(tool) ? "Enter 执行指令" : "点击执行指令") :
             node == null ? _tools.Count > 0 ? "请选择当前可用的指令" : "请更换搜索词或筛选条件" :

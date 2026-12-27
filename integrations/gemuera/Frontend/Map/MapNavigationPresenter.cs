@@ -10,14 +10,16 @@ internal enum MapAccess { Current, Offered, Denied, Unknown, Tool }
 
 internal sealed record MapNode(string Id, string Name, MapAccess Access, int? ChoiceIndex = null,
     string? Value = null, long? Column = null, long? Row = null, string? Cost = null,
-    string[]? People = null, bool Connected = false)
+    string[]? People = null, bool Connected = false, bool SharedName = false)
 {
+    public bool CanFavorite => Access != MapAccess.Tool && !SharedName;
     public bool CanChoose => Access is MapAccess.Offered or MapAccess.Tool &&
         ChoiceIndex is >= 0 && !string.IsNullOrEmpty(Value);
     public string Status => Access switch
     {
         MapAccess.Current => "当前位置",
         MapAccess.Denied => "禁止通行",
+        MapAccess.Unknown when SharedName => "同名路线 · 未确认",
         MapAccess.Unknown => "未确认",
         MapAccess.Tool => "原菜单",
         _ => Connected ? "直通" : "可选择"
@@ -67,10 +69,10 @@ internal sealed class MapNavigationPresenter : IMapNavigationPresenter
     // Local UI preferences only. A pin never remembers an input value or an old command.
     private readonly HashSet<string> _favorites = new(StringComparer.Ordinal);
 
-    public bool IsFavorite(MapNode node) => _favorites.Contains(node.Id);
+    public bool IsFavorite(MapNode node) => node.CanFavorite && _favorites.Contains(node.Id);
     public void ToggleFavorite(MapNode node)
     {
-        if (node.Access != MapAccess.Tool && !_favorites.Add(node.Id)) _favorites.Remove(node.Id);
+        if (node.CanFavorite && !_favorites.Add(node.Id)) _favorites.Remove(node.Id);
     }
 
     public MapNavigationPage Present(MapNavigationData data, MapFilter filter)

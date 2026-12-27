@@ -26,6 +26,10 @@ internal static class MapNavigationChecks
         presenter.ToggleFavorite(west);
         Require(presenter.Present(data, new()).Nodes[0] == west &&
             presenter.Present(data, new(FavoritesOnly: true)).Nodes.SequenceEqual([west]), "Pin and filter.");
+        var ambiguous = west with { SharedName = true, Access = MapAccess.Unknown };
+        presenter.ToggleFavorite(ambiguous);
+        Require(!ambiguous.CanFavorite && !ambiguous.CanChoose && !presenter.IsFavorite(ambiguous) &&
+            presenter.IsFavorite(west), "A repeated name inherited or changed the previous pin.");
         presenter.ToggleFavorite(west);
         Require(!presenter.IsFavorite(west), "Unpin.");
         var mod = data with { Mode = MapMode.List };
