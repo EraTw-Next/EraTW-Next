@@ -227,19 +227,27 @@ internal sealed class DecoderRun : IDisposable
     }
 
     /// <summary>Use consumed samples once a real audio clock is available.</summary>
+    private int FeedPcm(IMediaSink sink, MediaInfo info, MediaBlocks audio, int budget)
+    {
+        while (budget > 0 && audio.Peek() is { } pcm && _delivery.TryPush(sink, info, pcm))
+        {
+            _audioStarted = true;
+            _starvedSeconds = 0;
+            if (_started && info.HasAudioTail)
+                Volatile.Write(ref _lastAudio, Stopwatch.GetTimestamp());
+            audio.Release();
+            budget--;
+        }
+        return budget;
+    }
+
     public void Pump(IMediaSink sink, double delta)
     {
         if (_closed || _info is not { } info || _video is not { } video) return;
+        int budget = 16;
         if (_audio is { } audio)
         {
-            for (int i = 0; i < 16 && audio.Peek() is { } pcm && _delivery.TryPush(sink, info, pcm); i++)
-            {
-                _audioStarted = true;
-                _starvedSeconds = 0;
-                if (_started && info.HasAudioTail)
-                    Volatile.Write(ref _lastAudio, Stopwatch.GetTimestamp());
-                audio.Release();
-            }
+            budget = FeedPcm(sink, info, audio, budget);
             if (!_audioStarted)
             {
                 // PCM blocked by the device is valid. Only retry if video is
@@ -273,6 +281,10 @@ internal sealed class DecoderRun : IDisposable
             _started = true;
         }
         finally { video.Release(); }
+        // Catch-up advances the lead limit. Use the remaining budget now,
+        // before the next UI tick, without crediting any unplayed samples.
+        if (index > 0 && budget > 0 && !info.HasAudioTail && _audio is { } ready)
+            FeedPcm(sink, info, ready, budget);
     }
 
     private void Stop(string? failure, bool synchronous = false)

@@ -7,14 +7,14 @@ internal static class MediaStreamChecks
 {
     private sealed class Playback : IMediaSink
     {
-        internal long Sent, Index = -1, Frames;
+        internal long Sent, Index = -1, Frames, Capacity = 4800;
         public long PlayedFrames { get; set; }
         internal bool Audible, Changed;
         internal readonly HashSet<byte[]> Buffers = new();
         private uint _start;
         public bool PushPcm(ReadOnlySpan<byte> pcm)
         {
-            if (Sent - PlayedFrames >= 4800) return false;
+            if (Sent - PlayedFrames >= Capacity) return false;
             foreach (var sample in MemoryMarshal.Cast<byte, float>(pcm))
             {
                 Check(float.IsFinite(sample) && Math.Abs(sample) <= 1.2, "invalid PCM");
@@ -101,6 +101,32 @@ internal static class MediaStreamChecks
         Check(run.Completion.Wait(8000) && run.Failure == null, "Decoder did not complete after retirement");
     }
 
+    private static void RefillOnCatchUp(string clip)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        // At 12 fps the initial 200 ms lead admits 18 whole blocks. Queue
+        // enough PCM before the first two pictures to rule out pipe starvation.
+        int launches = 0;
+        DecoderProcess Launch(string executable, string[] arguments) => ++launches == 1
+            ? DecoderProcess.Start(executable, arguments)
+            : DecoderProcess.Start("/bin/sh", "-c",
+                "head -c 262144 /dev/zero >&2 && head -c 49152 /dev/zero && exec sleep 30");
+        using var run = new DecoderRun(clip, null, false, Launch);
+        var sink = new Playback { Capacity = 18 * MediaInfo.SamplesPerBlock };
+        Check(SpinWait.SpinUntil(() =>
+        {
+            run.Pump(sink, .01);
+            return sink.Index == 0 && sink.Sent == sink.Capacity || run.Failure != null;
+        }, 8000) && run.Failure == null, $"Could not prime catch-up fixture: {run.Failure}");
+        sink.PlayedFrames = sink.Sent;
+        Check(SpinWait.SpinUntil(() =>
+        {
+            run.Pump(sink, .01);
+            return sink.Index == 1 || run.Failure != null;
+        }, 5000) && run.Failure == null && sink.Sent == 26 * MediaInfo.SamplesPerBlock,
+            $"Catching up a video frame left the device empty until the next UI tick: {sink.Sent}");
+    }
+
     private static void StalledPcm(string clip)
     {
         if (!OperatingSystem.IsLinux()) return;
@@ -136,6 +162,7 @@ internal static class MediaStreamChecks
     {
         using var fixture = new MediaFixtures();
         CloseRegisteredDecoder(fixture.Clip("mp4"));
+        RefillOnCatchUp(fixture.Clip("mp4"));
         StalledPcm(fixture.Clip("mp4"));
         CloseDuringLaunch(fixture.Clip("mp4"), 1);
         CloseDuringLaunch(fixture.Clip("mp4"), 2);
