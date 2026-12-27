@@ -424,8 +424,7 @@ public partial class NextWorkbench
             }
             void SubmitCheckpoint()
             {
-                if (_checkpointAction is not null || !ReferenceEquals(frame, _shown) || button.Disabled ||
-                    !_checkpointPanel.Visible || slot != (int)_checkpointSlot.Value) return;
+                if (!CheckpointStillCurrent(frame, button, slot, load)) return;
                 _savingWait = load ? null : (frame.SessionId, frame.Revision);
                 _checkpointReading = load;
                 _readingPrevious = previous;
@@ -453,8 +452,17 @@ public partial class NextWorkbench
         return button;
     }
 
+    private bool CheckpointStillCurrent(NativeFrame frame, Button button, int slot, bool load)
+    {
+        if (_checkpointAction is not null || !_checkpointPanel.Visible) return false;
+        if (ReferenceEquals(frame, _shown) && !button.Disabled && slot == (int)_checkpointSlot.Value) return true;
+        _checkpointStatus.Text = (load ? "未读取" : "未保存") + "，当前等待或槽位已变化，请重新选择。";
+        return false;
+    }
+
     private void ConfirmCheckpoint(string target, bool load, bool previous, Action submit)
     {
+        _checkpointStatus.Text = "";
         string detail = previous ? "未保存进度和当前会话记忆将丢失。不会覆盖当前手动档。" :
             load ? "读取将替换当前进度和会话记忆。" : "将用当前进度覆盖此槽位的存档。";
         ConfirmUi(previous ? "读取上一版" : load ? "确认读取" : "确认覆盖",

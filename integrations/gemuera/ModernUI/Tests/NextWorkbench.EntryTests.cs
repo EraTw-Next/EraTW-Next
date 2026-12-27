@@ -14,10 +14,23 @@ public partial class NextWorkbench
             nodes.OfType<ScrollView>().Count() == 1, $"Forbidden or missing surface: {offender?.GetPath()}");
     }
 
-    private async System.Threading.Tasks.Task CheckOverwriteGesturesAsync()
+    private async System.Threading.Tasks.Task CheckOverwriteGesturesAsync(NativeFrame frame)
     {
         int commits = 0;
         _saveCheckpoint.GrabFocus();
+        var stale = frame with { Revision = frame.Revision - 1 };
+        int slot = (int)_checkpointSlot.Value;
+        _checkpointStatus.Text = "已保存。";
+        ConfirmCheckpoint("手动槽 01", false, false, () =>
+        {
+            if (CheckpointStillCurrent(stale, _saveCheckpoint, slot, false)) ++commits;
+        });
+        await WaitForLayout(4);
+        AssertNative(_checkpointStatus.Text.Length == 0, "Overwrite retained a previous success.");
+        PressW1Button(UiControl<Button>(_confirm, "ConfirmAction"));
+        AssertNative(commits == 0 && !_confirm.Visible && _saveCheckpoint.HasFocus() &&
+            _checkpointStatus.Text.StartsWith("未保存", StringComparison.Ordinal),
+            "Stale overwrite was accepted or did not explain the refusal.");
         ConfirmCheckpoint("手动槽 01", false, false, () => ++commits);
         await WaitForLayout(4);
         var ok = UiControl<Button>(_confirm, "ConfirmAction");
@@ -81,7 +94,7 @@ public partial class NextWorkbench
             }
             if (method == "controller")
             {
-                await CheckOverwriteGesturesAsync();
+                await CheckOverwriteGesturesAsync(frame);
                 await CancelFromController();
             }
             else if (method == "escape") TapShortcut(Key.Escape);
