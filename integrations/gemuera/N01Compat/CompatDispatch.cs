@@ -1512,6 +1512,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         return true;
     }
 
+    internal const string ErhColumnSum = "query.SUMCARRAY.初期貞操.0";
+
     // Closed scalar surface. Only non-primary overloads carry a type suffix;
     // the suffix must agree with the independently decoded argument vector.
     internal static byte PureResult(string wire, ReadOnlySpan<byte> args)
@@ -1544,6 +1546,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         }
         if (wire.StartsWith("query.", StringComparison.Ordinal))
         {
+            if (wire == ErhColumnSum) return args is [1, 1] ? (byte)1 : (byte)0;
             string[] p = wire.Split('.');
             if (p.Length != 4 || p[3] is not ("0" or "1" or "2" or "3")) return 0;
             string bank = p[2];

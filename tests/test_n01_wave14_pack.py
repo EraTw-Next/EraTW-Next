@@ -2922,6 +2922,45 @@ class Stage13Wave2Tests(unittest.TestCase):
                        'INRANGECARRAY.TALENT.3', 'SQL_P_EXECUTE_SCALAR_STRING.CFLAG.0'):
             self.assertIsNone(query_signature('query.' + suffix))
 
+    def test_shared_character_sum_uses_same_checked_column_as_reset(self):
+        from tools.n01.binary_pack import _ERH, _frame_unit
+        from tools.n01.symbols import Symbols
+        from tools.n01.terms import Builtin, Slot, query_signature
+
+        bank = 'erh.初期貞操'
+        wire = 'query.SUMCARRAY.初期貞操.0'
+        field = _ERH[bank]
+        body = '@SYSTEM_TITLE\nLOCAL = SUMCARRAY(初期貞操)\nCVARSET 初期貞操\nRETURN 0\n'
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), system_no_target=False,
+                          reserved={field.name}, shared={field.name: field})
+        unit, = self.units(body, shared=symbols.shared, reserved=symbols.reserved)
+        self.assertFalse(unit.issues, unit.issues)
+
+        def checked(name):
+            return name == bank and symbols.shared_decl(name[4:]) == field
+
+        framed = _frame_unit(unit, defaults=self.defaults, symbols=symbols, checked_erh=checked)
+        self.assertEqual(framed.ops[0].value.value, Builtin(wire, (Slot('TARGET', (0,)), 0)))
+        _, grants, effects = self.compile_frame(unit, symbols=symbols, checked_erh=checked)
+        self.assertEqual([(b.mode, b.permission, b.parameters) for b in grants if b.name == wire],
+                         [(1, 4, (1, 1))])
+        self.assertEqual([b.name for b, _ in effects if b.name.startswith('bulk.')], ['bulk.column0.初期貞操'])
+        for name in ('query.SUMCARRAY.初期貞操.1', 'query.MAXCARRAY.初期貞操.0', 'query.SUMCARRAY.M_CFLAG.0'):
+            self.assertIsNone(query_signature(name))
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+            self.compile_frame(unit, symbols=symbols)
+        op = unit.ops[0]
+        expr = Builtin('SUMCARRAY', (Slot(field.name, ('TARGET', 1)),))
+        wrong = op._replace(value=op.value._replace(value=expr))
+        with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+            self.compile_frame(replace(unit, ops=(wrong, *unit.ops[1:])), symbols=symbols, checked_erh=checked)
+        for change in (dict(shared={field.name: replace(field, line=field.line+1)}), dict(macro_names={field.name}),
+                       dict(private={field.name: 1}), dict(author_source=True)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
+                changed = replace(symbols, **change)
+                self.compile_frame(unit, symbols=changed,
+                                   checked_erh=lambda name: changed.shared_decl(name[4:]) == _ERH[name])
+
     def test_character_queries_check_literal_column_against_synchronized_csv_size(self):
         from tools.n01.symbols import BUILTINS, Symbols
         from tools.n01.terms import Invalid, Slot, expression

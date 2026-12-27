@@ -412,6 +412,14 @@ internal static partial class Program
                !CompatDispatch.Authorize(query, "query.CMATCH.CSTRNAME.0", search with { Parameters = [1, 2] }),
                "name search permission or shape");
         var sum = new Signature(1, [1, 1, 1, 1], 1);
+        var sharedSum = sum with { Parameters = [1, 1] };
+        Assert(CompatDispatch.Authorize(query, "query.SUMCARRAY.初期貞操.0", sharedSum) &&
+               !CompatDispatch.Authorize(query, "query.MAXCARRAY.初期貞操.0", sharedSum) &&
+               !CompatDispatch.Authorize(query, "query.SUMCARRAY.初期貞操.2", sum) &&
+               !CompatDispatch.Authorize(query, "query.SUMCARRAY.初期貞操.0", sharedSum with { Parameters = [1, 2] }) &&
+               !CompatDispatch.Authorize(query, "query.SUMCARRAY.M_CFLAG.0", sharedSum) &&
+               !CompatDispatch.Authorize(query with { Permission = 2 }, "query.SUMCARRAY.初期貞操.0", sharedSum),
+               "ERH character sum is read-only and shape-bound");
         Assert(CompatDispatch.Authorize(query, "query.SUMCARRAY.CFLAG.2", sum) &&
                CompatDispatch.Authorize(query, "query.MAXCARRAY.ABL.2", sum) &&
                CompatDispatch.Authorize(query, "query.INRANGECARRAY.TALENT.2", sum with { Parameters = [1, 1, 1, 1, 1, 1] }) &&

@@ -1852,12 +1852,17 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             if defaults is not None and not unit.author:
                 if (v.name in ('SUMCARRAY', 'MAXCARRAY', 'INRANGEARRAY', 'INRANGECARRAY')
                         and type(head) is Slot and canonical_key(head.bank) not in bound_names):
-                    from .terms import _index_shadowed
+                    from .terms import ERH_COLUMN_SUM, _index_shadowed
                     n = 2 if v.name.startswith('INRANGE') else 0
                     bounds = v.args[1+n:]
                     wire = f'query.{v.name}.{head.bank}.{len(bounds)}'
+                    shared = wire == ERH_COLUMN_SUM
+                    if shared and (not w3_boot22_arrays.native(symbols) or head.indices != ('TARGET', 0)
+                                   or not checked_erh or not checked_erh('erh.' + head.bank)):
+                        raise ValueError('CAPABILITY_DENIED: unbound character column')
                     if (not pure_signature(wire) or len(head.indices) != 2 or None in bounds
-                            or symbols and (_index_shadowed(head.bank, symbols) or _index_shadowed(v.name, symbols))):
+                            or symbols and (_index_shadowed(head.bank, symbols, shared=shared)
+                                            or _index_shadowed(v.name, symbols))):
                         raise ValueError('CAPABILITY_DENIED: unregistered character query')
                     # Native range checking precedes min/max evaluation. Do not
                     # hoist a draw, user call or potentially invalid cell read.

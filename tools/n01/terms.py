@@ -443,7 +443,12 @@ _QUERY_START = {
 }
 
 
+ERH_COLUMN_SUM = 'query.SUMCARRAY.初期貞操.0'
+
+
 def query_signature(wire):
+    if wire == ERH_COLUMN_SUM:
+        return (1, 1), 1
     parts = wire.split('.')
     if len(parts) != 4 or parts[0] != 'query' or parts[3] not in ('0', '1', '2', '3'):
         return None
@@ -1900,9 +1905,10 @@ def _name_cell_axis(axis: str | Index, symbols: Symbols) -> Index:
     return Index(_resolve_slot(name, [], symbols, False))
 
 
-def _index_shadowed(key: str, symbols: Symbols) -> bool:
+def _index_shadowed(key: str, symbols: Symbols, *, shared: bool = False) -> bool:
+    # A checked ERH declaration itself reserves the key in the native loader.
     return (not symbols.headers_known or symbols.macro_names is None or key in symbols.macro_names
-            or key in symbols.private or key in symbols.reserved or symbols.has_shared(key)
+            or key in symbols.private or (not shared and key in symbols.reserved) or symbols.has_shared(key) != shared
             or key in symbols.macros or key in symbols.constant_keys or key.casefold() in symbols.methods)
 
 

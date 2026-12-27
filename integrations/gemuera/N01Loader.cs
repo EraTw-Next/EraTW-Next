@@ -834,6 +834,7 @@ namespace MinorShift.Emuera.GameProc
             foreach (var binding in package.Grants)
             {
                 string endpoint = package.Name(binding);
+                if (endpoint == Host.CompatDispatch.ErhColumnSum) required.Add("erh.初期貞操");
                 if (endpoint == "system.save-mark") required.Add("erh.NEW_SAVE_MARK");
                 if (endpoint is Host.RestoreSite.Character or Host.RestoreSite.Mob)
                     required.UnionWith(["RANDOM_CHARANUM", "erh.CA_ENTITY_WORLD", "erh.CA_ENTITY_TOKEN"]);

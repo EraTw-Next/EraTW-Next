@@ -523,7 +523,7 @@ internal sealed partial class ErbLoader
 
     private sealed class BinaryBulk(string[] parts) : EraTW.Next.KojoCore.IAtomicHost
     {
-        private static VariableToken Resolve(string bank, string action = "")
+        internal static VariableToken Resolve(string bank, string action = "")
         {
             if (!EraTW.Next.GEmuera.CompatDispatch.BulkBank(bank, out bool row, out bool text, action)) return null;
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
@@ -1035,8 +1035,12 @@ internal sealed partial class ErbLoader
                     // PureResult already checked the closed (operation, bank, bounds) tuple.
                     string[] parts = wire.Split('.');
                     string op = parts[1], bank = parts[2];
-                    var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
-                    if (token == null || token.Code.ToString() != bank || token.IsLocal || token.IsPrivate ||
+                    // The ERH column has no built-in VariableCode. Use the same
+                    // loader-owned character token and layout checks as CVARSET.
+                    bool shared = wire == EraTW.Next.GEmuera.CompatDispatch.ErhColumnSum;
+                    var token = shared ? BinaryBulk.Resolve(bank)
+                        : GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                    if (token == null || (shared ? args[1].Scalar != 0 : token.Code.ToString() != bank) || token.IsLocal || token.IsPrivate ||
                         token.IsReference || token.IsForbid || token.IsCalc) return new(1, default, "CAPABILITY_DENIED");
                     if (EraTW.Next.GEmuera.CompatDispatch.CsvNameBank(bank) && !NameColumn(token, bank))
                         return new(1, default, "CAPABILITY_DENIED");
@@ -1044,7 +1048,7 @@ internal sealed partial class ErbLoader
                         return token.Dimension == 1 ? new(0, EraTW.Next.KojoCore.Value.I64(token.GetLength(0)), "OK")
                             : new(1, default, "CAPABILITY_DENIED");
                     int bounds = parts[3][0] - '0';
-                    int axes = EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);
+                    int axes = shared ? 2 : EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);
                     if (axes != token.Dimension + (token.IsCharacterData ? 1 : 0) ||
                         token.IsString != EraTW.Next.GEmuera.CompatDispatch.TextBank(bank) || token.IsFloat)
                         return new(1, default, "CAPABILITY_DENIED");
