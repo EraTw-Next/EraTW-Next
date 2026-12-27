@@ -25,6 +25,7 @@ internal sealed partial class SceneMediaWindow : Control, ISceneMediaPlayer
     public event Action<WindowMediaLayout>? LayoutChanged;
     public event Action<bool>? MuteChanged;
     public event Action<string>? PlaybackFailed;
+    internal event Action? FocusLostOnFailure;
 
     public SceneMediaWindow()
     {
@@ -81,7 +82,11 @@ internal sealed partial class SceneMediaWindow : Control, ISceneMediaPlayer
         VisibilityChanged += SyncAudio;
         _surface.Failed += error =>
         {
+            // Hiding the controls clears GUI focus synchronously.
+            bool focused = IsVisibleInTree() && GetViewport().GuiGetFocusOwner() is { } owner &&
+                IsAncestorOf(owner);
             Stop();
+            if (focused && GetViewport().GuiGetFocusOwner() == null) FocusLostOnFailure?.Invoke();
             PlaybackFailed?.Invoke(error);
         };
     }

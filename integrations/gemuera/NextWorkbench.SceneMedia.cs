@@ -20,6 +20,12 @@ public partial class NextWorkbench
         window.SetSafeArea(default);
         _modernSlots.Media.AddChild(window);
         window.GetNode<Button>("Close").Pressed += FloatingClosed;
+        window.FocusLostOnFailure += () =>
+        {
+            if (FloatingAllowed && _shown is { Ended: false, Error: null } shown &&
+                shown.Revision != _submittedRevision && NextBridge.Latest?.SameInput(shown) == true)
+                LeaveFloating();
+        };
         window.PlaybackFailed += error =>
         {
             GD.PushWarning("场景媒体不可用 · " + error);

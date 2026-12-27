@@ -138,6 +138,16 @@ public partial class NextWorkbench
         using (var up = new InputEventMouseButton { ButtonIndex = MouseButton.Left }) GetViewport().PushInput(up, true);
         await WaitForLayout();
         AssertNative(NextBridge.Latest?.SameInput(dense) == true, "A drag away confirmed the choice");
+        _input.GrabFocus();
+        _input.Text = "暂存";
+        _input.CaretColumn = 1;
+        AssertNative(FocusFloating() && clip.IsAncestorOf(FocusOwner!), "Missing media keyboard target.");
+        clip.GetNode<Button>("Mute").GrabFocus();
+        clip.GetNode<MediaSurface>("MediaSurface").Play(path + ".missing.gif");
+        await UiWait(() => !clip.IsPlaying, "Media failure did not stop playback.");
+        AssertNative(!clip.Visible && _input.HasFocus() && _input.Text == "暂存" && _input.CaretColumn == 1 &&
+            NextBridge.Latest?.SameInput(dense) == true, "Playback failure lost draft focus, caret or wait.");
+        _input.Clear();
         _artPopup.Close(101, "test");
         art.Content.Text = "";
         await WaitForLayout();
