@@ -65,6 +65,31 @@ RETURN TAG_COUNT
         assert 'postfix-destination' in {i.code for i in script(raw.replace('#DIM DYNAMIC TAG_COUNT', invalid))[1].issues}
 
 
+def test_preview_disposal_requires_the_guard_on_the_same_borrowed_cell(tmp_path):
+    from tests.n01_linked import linked_public_package
+
+    raw = """@SYSTEM_TITLE
+#DIM DYNAMIC Preview, 4
+CALL ClearPreview(Preview)
+RETURN 0
+@ClearPreview(Images)
+#DIM REF Images, 0
+#DIM Index
+FOR Index, 0, 4
+    SPRITEDISPOSE @"preview_{Index}"
+    SIF Images:Index && GCREATED(Images:Index)
+        GDISPOSE Images:Index
+    Images:Index = 0
+NEXT
+RETURN 0
+"""
+    _, _, grants = linked_public_package(tmp_path, raw.encode())
+    assert {'frame.d.i.bind', 'gfx.gdispose.i', 'host.gcreated', 'gfx.sprite-dispose.s'} <= {g.name for g in grants}
+    for guard in ('Images:Index', 'Images:Index && GCREATED(Images:0)'):
+        altered = raw.replace('Images:Index && GCREATED(Images:Index)', guard)
+        assert 'gdispose-gid' in {e.code for e in script(altered)[1].issues}
+
+
 def test_real_common_html_binds_the_text_output_and_count(tmp_path):
     from tests.n01_linked import linked_public_package
     if not (root := os.getenv('PA_SOURCE')):

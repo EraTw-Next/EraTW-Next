@@ -5,7 +5,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from typing import Iterable, NamedTuple
 
 from .builtin_rules import VARIABLE_READS
-from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_SITES, Unit, _returns_on_all_branches
+from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_SITES, Unit, _created_guard, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
@@ -1812,10 +1812,13 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             def fixed_operand(a):
                 if type(a) is Expr and a.op == '-' and len(a.args) == 1:
                     return fixed_operand(a.args[0])
+                if k == 'sprite-dispose' and type(a) is Expr and a.op == '+' and is_text(a):
+                    return all(map(fixed_operand, a.args))
                 if type(a) is Builtin and len(a.args) == 1 and isinstance(a.args[0], Slot):
                     # No user calls or new samples before the graphics guard.
                     # Size lookups refer to the very sprite being drawn.
-                    return (a.name == 'TOINT' and k in ('gdispose', 'gdrawg')
+                    return (k == 'sprite-dispose' and a.name == 'TOSTR'
+                            or a.name == 'TOINT' and k in ('gdispose', 'gdrawg')
                             or k == 'gdraw-sprite' and a.name in ('SPRITEWIDTH', 'SPRITEHEIGHT')
                             and a.args[0] == operands[1]) and fixed_operand(a.args[0])
                 if not isinstance(a, Slot):
@@ -1826,7 +1829,12 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
                 return (a.indices == (0,) and a.bank not in NAMES and a.bank != 'NO'
                         and state is not None and state.parameters == (I64,))
 
-            _check(all(map(fixed_operand, operands)), 'graphics lazy operands')
+            # SpriteDisposeMethod reads its sole string before lookup. A
+            # GCREATED guard on the same stable cell already checked the mode
+            # and the address on the only edge into the disposal.
+            guarded = (k == 'gdispose' and i > 1 and type(v) is Slot and stable_index(v)
+                       and _created_guard(ops[i-2], v))
+            _check(guarded or all(map(fixed_operand, operands)), 'graphics lazy operands')
             args = tuple(_integer(body.expr(a)) for a in operands)
             emit(5, Effect(body.service(wire, 6, args), args, 0, ref(i+1)))
         elif k in ('text-bgc-on', 'text-bgc-off'):

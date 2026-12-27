@@ -2170,6 +2170,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             ops.append(op._replace(value=rewrite(v)))
             ops.append(Op('end', None, op.at))
             continue
+        if (boot22 and op.kind == 'gdispose' and type(v) is Slot and canonical_key(v.bank) not in bound_names
+                and 'COUNT' not in bound_names and w3_boot22_arrays.bounded_disposal(unit.ops, i, checked_erh, symbols)):
+            ops.append(op._replace(value=save(rewrite(v))))
+            continue
         if op.kind in GRAPHICS and graphics_operands(op.kind, v)[1].endswith('m'):
             matrix = v[-1]
             key = canonical_key(matrix.bank) if type(matrix) is Slot else None

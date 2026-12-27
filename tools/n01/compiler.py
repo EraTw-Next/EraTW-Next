@@ -2930,6 +2930,10 @@ def _row_head(token: str, symbols: Symbols) -> Slot | None:
     return head
 
 
+def _created_guard(op, gid):
+    return op.kind == 'if' and op.value == Expr('&&', (gid, Builtin('GCREATED', (gid,))))
+
+
 def _writable_vector(token: str, symbols: Symbols) -> tuple[str, str]:
     name, kind = _array(token, symbols, write=True)
     if name in symbols.shared and symbols.shared[name].second is not None:
@@ -6639,8 +6643,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     raise Invalid('gdispose-gid')
                 value = gid
             elif (type(gid) is Slot and not is_text(gid) and stable_index(gid)
-                  and not any(type(d) is PrivateRef and d.name.upper() == gid.bank.upper()
-                              for d in private)):
+                  and (not any(type(d) is PrivateRef and d.name.upper() == gid.bank.upper() for d in private)
+                       or symbols.game and symbols.engine_ordered and not author and not method
+                       and single and ops and _created_guard(ops[-1], gid))):
                 value = gid
             elif (symbols.engine_ordered and symbols.game and not author and type(gid) is Builtin
                   and gid.name == 'TOINT' and gid.args == (Slot('RESULTS', (0,)),)

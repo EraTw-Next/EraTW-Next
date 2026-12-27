@@ -201,6 +201,40 @@ def test_results_copy_uses_a_bounded_prefix_of_the_original_bank(source, dest, s
         _frame_unit(u, defaults=defaults, symbols=replace(sym, macro_names={name}))
 
 
+def test_dispose_counted_matrix_checks_the_entire_back_edge():
+    from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes
+    from tools.n01.compiler import lower
+
+    raw = """@SYSTEM_TITLE
+FOR COUNT, 0, 6
+    GDISPOSE 路人子店員GID:27:COUNT
+    路人子店員GID:27:COUNT = 0
+    路人子店員画像文字列:27:COUNT =
+NEXT
+RETURN 0
+"""
+    sym = syms('路人子店員GID', '路人子店員画像文字列')
+    defaults = _SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {})
+
+    def compile_loop(text, approved=True):
+        u, = lower(text.encode(), author=False, aliases={}, symbols=sym)
+        assert not u.issues
+        f = _frame_unit(u, defaults=defaults, symbols=sym, checked_erh=lambda w: approved and w in _ERH)
+        grants = read_requirements([(1, f)])
+        lower_unit(f, bindings=grants)
+        return {g.name for g in grants}
+
+    assert {'gfx.gdispose.i', 'erh.路人子店員GID', 'write.erh.路人子店員GID'} <= compile_loop(raw)
+    invalid_row, = lower(raw.replace(':27:', ':40:').encode(), author=False, aliases={}, symbols=sym)
+    assert 'shared-index' in {e.code for e in invalid_row.issues}
+    for invalid in (raw.replace('0, 6', '0, 7'), raw.replace(':27:', ':26:', 1),
+                    raw.replace('NEXT', 'COUNT = -2\nNEXT')):
+        with pytest.raises(ValueError, match='graphics lazy operands'):
+            compile_loop(invalid)
+    with pytest.raises(ValueError, match='graphics lazy operands'):
+        compile_loop(raw, False)
+
+
 def test_score_search_reads_the_character_once_after_proving_the_vector():
     from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes
     from tools.n01.compiler import lower

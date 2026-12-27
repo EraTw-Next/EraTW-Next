@@ -8,6 +8,35 @@ from .terms import (Builtin, Choice, CopyArray, Counted, Expr, Index, Literal, S
                     Slot, SplitText, Fill, arguments, expression, is_text, stable_index)
 
 
+def bounded_disposal(ops, i, checked_erh, symbols):
+    """Prove a total matrix read at the head of a counted clear loop."""
+    from .binary_pack import _ERH
+    from .terms import Store, TextStore, _index_shadowed
+    gid = ops[i].value
+    if not (i and checked_erh and type(gid) is Slot and len(gid.indices) == 2 and ops[i-1].kind == 'for'):
+        return False
+    row, col = gid.indices
+    loop = ops[i-1].value
+    bank = 'erh.' + gid.bank
+    field = _ERH.get(bank)
+    if not (field and field.kind == 'int' and not field.chara and field.second and field.third is None
+            and type(row) is int and 0 <= row < field.size and col == Index(Slot('COUNT', (0,)))
+            and loop.counter == col.value and loop.step == 1 and type(loop.start) is type(loop.limit) is int
+            and 0 <= loop.start < loop.limit <= field.second and checked_erh(bank)
+            and not _index_shadowed('COUNT', symbols)):
+        return False
+    # No other entry, callback or counter mutation before the back edge.
+    for j in range(i+1, len(ops)):
+        op = ops[j]
+        if op.kind == 'next':
+            return True
+        if not (op.kind in ('store', 'text-store') and isinstance(op.value, (Store, TextStore))
+                and op.value.dest.indices == gid.indices and type(op.value.value) in (int, str)
+                and getattr(op.value, 'operator', '=') == '='):
+            return False
+    return False
+
+
 def native(sym):
     return (sym and sym.native and sym.game and sym.engine_ordered and sym.headers_known
             and sym.macro_names is not None and not sym.author_source)
