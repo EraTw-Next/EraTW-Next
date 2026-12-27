@@ -43,6 +43,7 @@ public partial class NextWorkbench : Control
     private const int ChoicePageSize = 16;
     private double _maximumProjectionMs, _maximumReadMs, _maximumApplyMs, _maximumRenderMs;
     private readonly bool _traceProjection = System.Environment.GetEnvironmentVariable("ERATW_TRACE_PROJECTION") == "1";
+    private (PresentationWaitKey Wait, long Start)? _pendingClockSample;
     private readonly List<double> _projectionSamples = new();
 
     public override void _Ready()
@@ -217,6 +218,22 @@ public partial class NextWorkbench : Control
         PrintW3Measurement();
     }
 
+    // A native timer may be attached after publication. Follow only this exact
+    // binding, and do not attribute a new wait's deadline to the previous one.
+    private void TracePendingClock()
+    {
+        if (_pendingClockSample is not { } sample) return;
+        long? remaining = null;
+        if (NextBridge.Latest is { } live && KeyOf(live) == sample.Wait)
+        {
+            remaining = NextBridge.RemainingMs(live);
+            if (remaining == null) return;
+        }
+        _pendingClockSample = null;
+        double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(sample.Start).TotalMilliseconds;
+        GD.Print(FormattableString.Invariant($"ERATW_TIMED_FOLLOWUP revision={sample.Wait.Revision} remaining={remaining ?? -1} elapsed={elapsed:F1}"));
+    }
+
     public override void _Process(double delta)
     {
         RenderCharacterArt();
@@ -350,9 +367,12 @@ public partial class NextWorkbench : Control
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             // A short frame can still bind late if the journal was already behind.
             // A missing clock sample is not an expiry or a renewed input interval.
+            if (_traceProjection) TracePendingClock();
             if (timedBinding != null && ReferenceEquals(timedBinding, _boundScroll))
             {
                 long? remaining = NextBridge.RemainingMs(timedBinding);
+                if (remaining == null)
+                    _pendingClockSample = (KeyOf(timedBinding), System.Diagnostics.Stopwatch.GetTimestamp());
                 GD.Print(FormattableString.Invariant($"ERATW_TIMED_BIND revision={timedBinding.Revision} timeout={timedBinding.TimeoutMs} before={beforeBinding ?? -1} after={remaining ?? -1} scroll={scrollMs - journalMs:F1} frame={elapsed:F1}"));
             }
             // Opt-in timing only. Never include command values, text or asset paths.

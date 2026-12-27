@@ -18,6 +18,41 @@ from tools.modern_entry import verify_modern_entries
 from tools.ci.native import check_clean_exit
 
 
+def timed_bindings(output: str) -> dict[int, dict[str, int]]:
+    """Group clock observations by native duration within a single fixture process."""
+    totals = {}
+    pending = {}
+    for line in output.splitlines():
+        if line.startswith("ERATW_TIMED_BIND "):
+            match = re.fullmatch(r"ERATW_TIMED_BIND revision=(\d+) timeout=(\d+) before=(-?\d+) after=(-?\d+) "
+                                 r"scroll=\d+\.\d frame=\d+\.\d", line)
+            if not match:
+                raise RuntimeError("Invalid timed bind evidence")
+            revision, duration, before, after = map(int, match.groups())
+            if not (-1 <= before <= duration and -1 <= after <= duration) or (before >= 0 and after > before):
+                raise RuntimeError("Remaining time increased during presentation")
+            counts = totals.setdefault(duration, dict(positive=0, expired=0, later=0, later_expired=0, replaced=0, unknown=0))
+            if after == -1:
+                counts["unknown"] += 1
+                pending[revision] = (duration, before)
+            else:
+                counts["positive" if after else "expired"] += 1
+        elif line.startswith("ERATW_TIMED_FOLLOWUP "):
+            match = re.fullmatch(r"ERATW_TIMED_FOLLOWUP revision=(\d+) remaining=(-?\d+) elapsed=\d+\.\d", line)
+            if not match:
+                raise RuntimeError("Invalid clock follow-up")
+            revision, remaining = map(int, match.groups())
+            if revision not in pending or remaining < -1:
+                raise RuntimeError("Unexpected clock follow-up")
+            duration, before = pending.pop(revision)
+            if remaining > (duration if before < 0 else before):
+                raise RuntimeError("Clock follow-up exceeded the original deadline")
+            counts = totals[duration]
+            counts["unknown"] -= 1
+            counts["replaced" if remaining < 0 else "later" if remaining else "later_expired"] += 1
+    return totals
+
+
 def validate_movement_evidence(output: str, dense_atlas: bool) -> None:
     lines = output.splitlines()
     required = [
@@ -391,6 +426,8 @@ ADDCHARA 0"""
                 raise RuntimeError("Missing original person text evidence from " + flag)
             if flag == "--next-w1-movement-test":
                 validate_movement_evidence(completed.stdout, dense_atlas)
+                if os.environ.get("ERATW_TRACE_PROJECTION") == "1":
+                    print("ERATW_W1_BINDINGS", json.dumps(timed_bindings(completed.stdout), sort_keys=True))
             if control and not any(line.startswith("ERATW_W1_MENU_WIRE:PASS ")
                                    for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing private journal/local history boundary evidence.")

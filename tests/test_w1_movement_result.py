@@ -1,6 +1,6 @@
 import unittest
 
-from tools.ci.world_movement import validate_movement_evidence
+from tools.ci.world_movement import timed_bindings, validate_movement_evidence
 
 
 class MovementResultTests(unittest.TestCase):
@@ -23,3 +23,20 @@ class MovementResultTests(unittest.TestCase):
         for request in ("9", "8", "-1", "invalid"):
             with self.subTest(request=request), self.assertRaises(RuntimeError):
                 validate_movement_evidence(output.replace("ready=10", "ready=" + request), True)
+
+    def test_clock_samples_keep_duration_and_late_observation_separate(self):
+        def bind(rev, duration, before, after):
+            return f"ERATW_TIMED_BIND revision={rev} timeout={duration} before={before} after={after} scroll=1.0 frame=2.0"
+
+        def follow(rev, remaining):
+            return f"ERATW_TIMED_FOLLOWUP revision={rev} remaining={remaining} elapsed=10.0"
+
+        sample = [bind(1, 80, 45, 0), bind(2, 80, -1, -1), follow(2, 60),
+                  bind(3, 900, -1, -1), follow(3, -1), bind(4, 80, 62, 50),
+                  bind(5, 80, -1, -1), follow(5, 0), bind(6, 80, -1, -1)]
+        counts = timed_bindings("\n".join(sample))
+        self.assertEqual(counts[80], dict(positive=1, expired=1, later=1, later_expired=1, replaced=0, unknown=1))
+        self.assertEqual(counts[900]["replaced"], 1)
+        for invalid in [bind(7, 80, 20, 21), bind(7, 80, -1, 81), follow(6, 81), follow(3, 60), follow(7, 70)]:
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                timed_bindings("\n".join([*sample, invalid]))
