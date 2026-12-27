@@ -160,10 +160,17 @@ def const_cell(cells, text, axis):
     if type(axis) is int:
         if 0 <= axis < len(cells):
             return Literal(cells[axis]) if text else cells[axis]
-    elif not is_text(axis) and (not text or all('/' not in s for s in cells)):
-        # Signed decimal literals are lossless. SPLIT_ITEM checks the logical bound.
-        data = '/'.join(cells if text else map(str, cells))
-        item = Builtin('SPLIT_ITEM', (Literal(data), Literal('/'), axis, len(cells)))
+    elif not is_text(axis):
+        # SPLIT_ITEM is ordinal. A single absent character cannot overlap a
+        # cell boundary, even with empty cells or repeated punctuation.
+        separator = '/'
+        if text and any(separator in s for s in cells):
+            used = set().union(*cells)
+            separator = next((c for c in map(chr, range(33, 0xd800)) if c not in used), None)
+            if separator is None:
+                raise ValueError('SPEC_CONFLICT: no lossless CONST separator')
+        data = separator.join(cells if text else map(str, cells))
+        item = Builtin('SPLIT_ITEM', (Literal(data), Literal(separator), axis, len(cells)))
         return item if text else Builtin('TOINT', (item,))
     raise ValueError('SPEC_CONFLICT: unsupported CONST selector')
 

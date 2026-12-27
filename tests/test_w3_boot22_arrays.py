@@ -10,7 +10,7 @@ from tools.n01.kojo_core import _AxisTest, lower_unit
 from tools.n01.symbols import BUILTINS, Symbols
 from tools.n01.terms import (Builtin, Choice, CopyArray, Expr, Fill, Index, Literal, Method,
                              SharedTextSlot, Slot, SplitText, Store, TextStore, _resolve_slot, is_text)
-from tools.n01.w3_boot22_arrays import const_operand, emit, spell_axis, syntax
+from tools.n01.w3_boot22_arrays import const_cell, const_operand, emit, spell_axis, syntax
 
 AT = Span(1, 0, 1)
 
@@ -84,6 +84,23 @@ def test_const_arrays_read_once_and_find_the_first_matching_element():
     v = lower(Slot('SORT_CSV_NO', (Index(src),)))
     program, caps = compile_ops([Op('store', Store(Slot('LOCAL',(0,)), v), AT)])
     assert len(program.nodes) and {'TOINT', 'SPLIT_ITEM'} <= caps and v.args[0].args[3] == 128
+
+
+def test_live_const_text_lookup_preserves_slashes_and_empty_fields():
+    axis = Slot('LOCAL', (0,))
+    # Trait descriptions contain literal slashes. An escaped delimiter or
+    # several adjacent delimiters must never be mistaken for table entries.
+    cells = ('', 'A/B', '/末尾/', ''.join(map(chr, range(33, 127))), '', '雪', '')
+    expr = const_cell(cells, True, axis)
+    assert expr.name == 'SPLIT_ITEM'
+    data, sep, index, size = expr.args
+    assert index == axis and size == len(cells)
+    assert len(sep.text) == 1 and data.text.split(sep.text) == list(cells)
+    assert const_cell(cells, True, 1) == Literal('A/B')
+    assert const_cell(('A', 'B'), True, axis).args[0:2] == (Literal('A/B'), Literal('/'))
+    for invalid in (-1, len(cells), Literal('1')):
+        with pytest.raises(ValueError, match='CONST selector'):
+            const_cell(cells, True, invalid)
 
 
 def test_matrix_varset_and_shift_obey_shape_and_original_boundary():
