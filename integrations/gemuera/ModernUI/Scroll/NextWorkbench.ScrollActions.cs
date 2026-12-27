@@ -884,6 +884,9 @@ public partial class NextWorkbench
                     press.Key.Position == new Vector2(0, y) && press.Key.Size == new Vector2(296, height) &&
                     !press.Key.Disabled && ScrollOptionAllowed(frame, option.Choice))
                 {
+                    // Rebuilt siblings follow the old node in Godot traversal.
+                    // Reinsert it at this row before appending later actions.
+                    list.MoveChild(press.Key, list.GetChildCount() - 1);
                     _rows.Add(press.Key);
                     held = null;
                     y += height + 5;

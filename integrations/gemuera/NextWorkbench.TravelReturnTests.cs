@@ -933,12 +933,22 @@ public partial class NextWorkbench
             "An interrupted COM400 press submitted on release");
         backWait = await WaitForFreshW1TimedMapAsync(backWait);
         var returnKey = W1BoundButton(backWait, "100");
+        static string Neighbor(Control? control) => control is Button key
+            ? $"{key.Text}/{key.Disabled}" : control?.GetClass() ?? "none";
+        static (string, string) Neighbors(Button button) =>
+            (Neighbor(button.FindPrevValidFocus()), Neighbor(button.FindNextValidFocus()));
+        var tabOrder = Neighbors(returnKey);
         var point = returnKey.GetGlobalRect().GetCenter();
         ReadingPointer(point, true);
         AssertNative(returnKey.HasFocus() && W1InView(returnKey), "Pointer missed COM400 return");
         var renewed = await WaitForFreshW1TimedMapAsync(backWait);
         AssertNative(ReferenceEquals(returnKey, W1BoundButton(renewed, "100")) &&
             renewed.Receipt == backWait.Receipt, "COM400 replaced or submitted a held return");
+        var riverside = W1BoundButton(renewed, "22");
+        var currentOrder = Neighbors(returnKey);
+        AssertNative(tabOrder == currentOrder && riverside.GetParent() == returnKey.GetParent() &&
+            riverside.GetIndex() < returnKey.GetIndex(),
+            $"Renewed COM400 rows changed Tab order {tabOrder} -> {currentOrder}, indices {riverside.GetIndex()}/{returnKey.GetIndex()}");
         ReadingPointer(point, false);
         AssertNative(_submittedRevision == renewed.Revision, "Return did not use the refreshed wait");
         GD.Print("ERATW_W1_HELD_RETURN:PASS interrupted=true rebound=true fresh=true");
