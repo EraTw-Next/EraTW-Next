@@ -800,6 +800,41 @@ public partial class NextWorkbench
             if (live != null && live == held.Option) _owner.DispatchScroll(_frame, live.Choice);
         }
 
+        // A name is a local inspection target. Portrait arrows still bind to a
+        // single frame and must not inherit an earlier press.
+        private sealed class SceneName(RegionPerson person)
+        {
+            internal RegionPerson Person = person;
+            internal Button Key = null!;
+            internal Label Count = null!;
+        }
+        private readonly List<SceneName> _sceneNames = [];
+
+        private SceneName CreateSceneName(RegionPerson actor, string label, int y)
+        {
+            var slot = new SceneName(actor);
+            ulong downAt = 0;
+            var row = slot.Key = KeyButton(_sceneList, label, 0, y, 154, 44, () => {
+                if (!_sceneNames.Contains(slot)) return;
+                if (downAt > 0 && Time.GetTicksMsec() - downAt >= 460) OpenActorMenu(slot.Person);
+                else FocusActor(slot.Person);
+            }, 17, _rows);
+            row.ButtonDown += () => downAt = Time.GetTicksMsec();
+            row.ClipText = true;
+            row.TooltipText = label + " · 右键查看档案";
+            row.MouseForcePassScrollEvents = true;
+            row.GuiInput += e => {
+                if (e is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true } &&
+                    !OutsideDialog && !ScrollModal && _owner.ScrollReady() && _sceneNames.Contains(slot))
+                {
+                    row.AcceptEvent(); OpenActorMenu(slot.Person);
+                }
+            };
+            slot.Count = AddPortraitCount(row, y + 44);
+            _sceneNames.Add(slot);
+            return slot;
+        }
+
         private void FillSides(bool renewSide = false)
         {
             var focus = IsInsideTree() ? GetViewport().GuiGetFocusOwner() as Button : null;
@@ -818,10 +853,27 @@ public partial class NextWorkbench
                 if (held is { } old && !_rows.Remove(old.Key)) held = null;
                 if (held == null) _sidePress = null;
             }
-            ClearButtons(_rows);
-            SyncInventoryTabs();
             var master = NativeStatus.ReadNumber(frame, "master");
             var people = (frame.Region ?? UnmappedRegion).People.Where(p => p.Index != master).ToArray();
+            string ActorLabel(RegionPerson actor) =>
+                $"{(actor == _focusPerson ? "◆" : "◇")} {actor.Name ?? "未具名"}　{ProjectObservedRelationships(actor)?.Affection?.ToString() ?? "—"}";
+            bool keepNames = renewSide && timedSide && _sceneNames.Count == people.Length &&
+                people.Select(p => p.Id).Distinct().Count() == people.Length;
+            for (int i = 0; keepNames && i < people.Length; i++)
+            {
+                var slot = _sceneNames[i];
+                var actor = people[i];
+                keepNames = !string.IsNullOrEmpty(actor.Id) && slot.Person.Id == actor.Id &&
+                    slot.Person.Index == actor.Index && slot.Person.Number == actor.Number &&
+                    slot.Person.IsTarget == actor.IsTarget && _rows.Contains(slot.Key) && slot.Key.Text == ActorLabel(actor);
+            }
+            if (keepNames)
+                foreach (var slot in _sceneNames) _rows.Remove(slot.Key);
+            else _sceneNames.Clear();
+            _portraitPress = null;
+            _portraitRows.Clear();
+            ClearButtons(_rows);
+            SyncInventoryTabs();
             _sideFade?.Kill();
             _sideFade = null;
             _paperActions.Visible = PaperMenu && !_folded;
@@ -917,26 +969,16 @@ public partial class NextWorkbench
             _left.Size = _leftDeco.Size = new Vector2(196, Math.Min(486, 24 + PersonRowHeight * people.Length));
             _sceneList.GetParent<ScrollContainer>().Size = new Vector2(172, _left.Size.Y - 24);
             int y = 0;
-            foreach (var actor in people)
+            for (int i = 0; i < people.Length; i++)
             {
-                var rel = ProjectObservedRelationships(actor);
-                string label = $"{(actor == _focusPerson ? "◆" : "◇")} {actor.Name ?? "未具名"}　{rel?.Affection?.ToString() ?? "—"}";
-                ulong downAt = 0;
-                var row = KeyButton(_sceneList, label, 0, y, 154, 44, () => {
-                    if (downAt > 0 && Time.GetTicksMsec() - downAt >= 460) OpenActorMenu(actor);
-                    else FocusActor(actor);
-                }, 17, _rows);
-                row.ButtonDown += () => downAt = Time.GetTicksMsec();
-                row.ClipText = true; row.TooltipText = label + " · 右键查看档案";
-                row.MouseForcePassScrollEvents = true;
-                row.GuiInput += e => {
-                    if (e is InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: true } &&
-                        !OutsideDialog && _owner.ScrollReady() && ReferenceEquals(_frame, frame))
-                    {
-                        row.AcceptEvent(); OpenActorMenu(actor);
-                    }
-                };
-                AddPortraitRow(actor, row, y + 44);
+                var actor = people[i];
+                var slot = keepNames ? _sceneNames[i] : CreateSceneName(actor, ActorLabel(actor), y);
+                if (keepNames)
+                {
+                    slot.Person = actor;
+                    _rows.Add(slot.Key);
+                }
+                AddPortraitRow(actor, slot.Key, slot.Count, y + 44);
                 y += PersonRowHeight;
             }
             _sceneList.CustomMinimumSize = new Vector2(0, y);

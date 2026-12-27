@@ -216,7 +216,7 @@ public partial class NextWorkbench
                 _profileClose.FocusNext = _profileClose.GetPathTo(row.Back);
         }
 
-        private void AddPortraitRow(RegionPerson person, Button nameKey, int top)
+        private Label AddPortraitCount(Button nameKey, int top)
         {
             var count = AddLabel(_sceneList, "核对中", 37, top, 80, 34, 17, _inkLabels,
                 align: HorizontalAlignment.Center);
@@ -224,9 +224,14 @@ public partial class NextWorkbench
             {
                 _inkLabels.Remove(count);
                 if (GodotObject.IsInstanceValid(count)) count.QueueFree();
-                if (_portraitRows.TryGetValue(person, out var old) && old.NameKey == nameKey)
-                    _portraitRows.Remove(person);
             };
+            return count;
+        }
+
+        private void AddPortraitRow(RegionPerson person, Button nameKey, Label count, int top)
+        {
+            count.Text = "核对中";
+            count.AccessibilityName = "";
             if (PortraitNumber(person) is not { } number) { count.Text = "身份未确认"; return; }
             if (!_owner._mediaPeople.TryGetValue(number, out var media)) { count.Text = "无立绘"; return; }
             var check = _owner.PortraitPresets(number, media);

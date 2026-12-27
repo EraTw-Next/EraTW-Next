@@ -922,6 +922,26 @@ public partial class NextWorkbench
         }
     }
 
+    private async Task<NativeFrame> CheckW1TimedActorAsync(NativeFrame menu)
+    {
+        LeaveW1WorldForReading();
+        await PressW1BoundChoiceAsync(menu, "400");
+        var originalMap = await WaitFor(f => f.SessionId == menu.SessionId && f.FunctionName == "COM400" &&
+            f.RequestId >= 0 && f.Region?.People.Any(p => p.IsTarget && p.Name == "Gardener") == true);
+        await WaitForPresentationAsync(originalMap);
+        var timedActor = W1Scroll.W1ActorRow();
+        timedActor.GrabFocus();
+        var refreshedActor = await WaitForFreshW1TimedMapAsync(originalMap);
+        AssertNative(W1Scroll.W1ActorRow() == timedActor && timedActor.HasFocus() &&
+            refreshedActor.Receipt == originalMap.Receipt, "COM400 replaced the focused actor during refresh.");
+        await PressW1BoundChoiceAsync(refreshedActor, "100");
+        var back = await WaitFor(f => f.SessionId == menu.SessionId && f.FunctionName == "MENU" &&
+            f.RequestId > refreshedActor.RequestId);
+        await WaitForPresentationAsync(back);
+        ReturnW1ToAtlas(back);
+        return back;
+    }
+
     private async Task ExerciseW1TravelRecoveryAsync(NativeFrame first)
     {
         await TestW1VisibleNamesakesAsync(first.SessionId);
