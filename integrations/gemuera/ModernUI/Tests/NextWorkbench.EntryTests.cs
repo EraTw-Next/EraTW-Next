@@ -6,6 +6,8 @@ using System.Linq;
 
 public partial class NextWorkbench
 {
+    private static bool ForbiddenSurface(Node node) => node is EmueraContent or FirstWindow or NextNativeSurface;
+
     private void AssertModernTree()
     {
         var nodes = GetTree().Root.FindChildren("*", "", true, false);
@@ -13,7 +15,7 @@ public partial class NextWorkbench
         int scrolls = 0;
         foreach (var node in nodes)
         {
-            if (node is EmueraContent or FirstWindow or NextNativeSurface) offender ??= node;
+            if (ForbiddenSurface(node)) offender ??= node;
             if (node is ScrollView) ++scrolls;
         }
         AssertNative(offender == null && _scroll != null && _modernSlots.Play.IsAncestorOf(_scroll) &&

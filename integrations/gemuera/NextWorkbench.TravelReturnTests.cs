@@ -713,7 +713,8 @@ public partial class NextWorkbench
     private async Task<NativeFrame> WaitForFreshW1TimedMapAsync(NativeFrame opened)
     {
         long scan = _traceProjection ? Stopwatch.GetTimestamp() : 0;
-        AssertModernTree(); // Check before taking the short timed input permit.
+        if (_checkTravelTree == null) AssertModernTree();
+        else _checkTravelTree();
         if (_traceProjection)
             GD.Print(FormattableString.Invariant($"ERATW_W1_TREE_TIMING revision={_shown?.Revision} scan={Stopwatch.GetElapsedTime(scan).TotalMilliseconds:F2}"));
         var anchor = NextBridge.Latest;
@@ -887,7 +888,41 @@ public partial class NextWorkbench
         await WaitForLayout(3);
     }
 
+    private Action? _checkTravelTree;
+
     private async Task TestW1TravelRecoveryAsync(NativeFrame first)
+    {
+        // Check the whole tree on both untimed menus. While the clock runs,
+        // observe every addition, including transient forbidden surfaces that
+        // could disappear between two full scans. This trip keeps one scroll.
+        AssertModernTree();
+        var tree = GetTree();
+        var scroll = _scroll!;
+        string? unexpected = null;
+        void Added(Node node)
+        {
+            if (ForbiddenSurface(node) || node is ScrollView && node != scroll)
+                unexpected ??= node.GetType().Name;
+        }
+        void CheckTree() => AssertNative(unexpected == null && IsInstanceValid(scroll) &&
+            scroll == _scroll && scroll.IsInsideTree() && _modernSlots.Play.IsAncestorOf(scroll),
+            $"Travel replaced or lost its modern surface: {unexpected}");
+        tree.NodeAdded += Added;
+        _checkTravelTree = CheckTree;
+        try
+        {
+            await ExerciseW1TravelRecoveryAsync(first);
+            CheckTree();
+            AssertModernTree();
+        }
+        finally
+        {
+            tree.NodeAdded -= Added;
+            _checkTravelTree = null;
+        }
+    }
+
+    private async Task ExerciseW1TravelRecoveryAsync(NativeFrame first)
     {
         await TestW1VisibleNamesakesAsync(first.SessionId);
         // An ambiguous entry is exercised in the original menu, not guessed
