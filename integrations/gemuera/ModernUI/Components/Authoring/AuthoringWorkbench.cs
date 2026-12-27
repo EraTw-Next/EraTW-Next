@@ -366,7 +366,12 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private void SelectCurrent()
     {
-        if (_story == null || !_leaves.TryGetValue(_story.Path, out var item)) return;
+        if (_story == null || !_leaves.TryGetValue(_story.Path, out var item))
+        {
+            // A cancelled switch must not label the filtered sibling as open.
+            _files.DeselectAll();
+            return;
+        }
         _filling = true;
         item.Select(0);
         _files.ScrollToItem(item);

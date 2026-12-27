@@ -7,7 +7,7 @@ public partial class FrontendProbe
     {
         internal readonly TaskCompletionSource<AuthorStory> First = new();
         internal readonly TaskCompletionSource<AuthorProject> Reconnect = new();
-        internal readonly AuthorProject Project = new("/fixture", true, ["sample.story"], []);
+        internal readonly AuthorProject Project = new("/fixture", true, ["sample.story", "second.story"], []);
         internal readonly AuthorStory Story = new("/fixture", "sample.story", "1", "utf-8", "原稿",
             new("ok", [], [], "", "", null));
         internal readonly TaskCompletionSource<AuthorStory> Saved = new();
@@ -104,6 +104,24 @@ public partial class FrontendProbe
         await Frame();
         Require(files.IsVisibleInTree() && editor.Editable && editor.Text == draft && editor.HasUndo() &&
             service.Writes == 0, "Reconnect did not restore files and the unmodified draft.");
+        var filter = (LineEdit)panel.FindChild("AuthorFilter", true, false);
+        filter.Text = "second";
+        filter.EmitSignal(LineEdit.SignalName.TextChanged, filter.Text);
+        var second = files.GetRoot().GetChildren().Single();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            second.Select(0);
+            await Frame();
+            Require(KeyButton("AuthorConfirm").IsVisibleInTree(), "Filtered sibling skipped draft confirmation");
+            KeyButton("AuthorCancel").EmitSignal(BaseButton.SignalName.Pressed);
+            await Frame();
+            Require(files.GetSelected() == null && filter.Text == "second" && editor.HasFocus() &&
+                editor.Text == draft && editor.HasUndo() && panel.HasDraft && service.Writes == 0,
+                "Cancelled switch highlighted an unopened sibling or changed the draft");
+        }
+        filter.Text = "";
+        filter.EmitSignal(LineEdit.SignalName.TextChanged, filter.Text);
+        Require(files.GetSelected()?.GetText(0) == "sample.story", "Clearing filter lost the open story");
         var save = KeyButton("AuthorSave");
         var confirm = KeyButton("AuthorConfirm");
         editor.GrabFocus();
