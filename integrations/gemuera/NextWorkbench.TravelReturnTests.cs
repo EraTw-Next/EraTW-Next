@@ -275,8 +275,8 @@ public partial class NextWorkbench
              shown.FunctionName == "COM400" && value == "99" && shown.Region.Candidates.Count(c =>
                  c.Kind == "exit" && c.Value == value && !c.Unambiguous) == 2),
             "Unexpected W1 fixture input.");
-        // 610 advances the actual VM while a person link is still displayed.
-        bool queued = value == "610" && _worldPage == WorldPage.Atlas
+        // Advance the VM while the atlas still shows a renamed or withdrawn link.
+        bool queued = value is "609" or "610" && _worldPage == WorldPage.Atlas
             ? QueuePlayerChoice(shown, value) : W1Reading && ScrollReady() && Submit(shown, value);
         AssertNative(queued, $"Proxy refused authored W1 case {value} at {shown.FunctionName}, request={shown.RequestId} live={NextBridge.Latest?.RequestId} bound={_boundScroll?.RequestId} visible={W1Reading} ready={ScrollReady()} overlay={_overlays.Top} remaining={NextBridge.RemainingMs(shown)}.");
     }
@@ -882,11 +882,20 @@ public partial class NextWorkbench
         }
         GetWindow().Size = savedSize;
 
-        LeaveW1WorldForReading();
+        PressW1Button(W1Button("WorldBack"));
+        var renaming = entries.Single(entry => entry.AccessibilityName == firstRow.AccessibilityName);
+        renaming.GrabFocus();
+        SendShortcut(Key.Enter, true);
         W1FixtureInput("609");
         var separated = await WaitFor(f => f.SessionId == session && f.RequestId > shared.RequestId &&
             f.FunctionName == "MENU" && f.Region?.People.Any(p => p.Id == people[0].Id && p.Name == "Visitor") == true);
         await WaitForPresentationAsync(separated);
+        SendShortcut(Key.Enter, false);
+        AssertNative(_worldPage == WorldPage.Atlas && renaming.Text == "Visitor" && renaming.HasFocus() &&
+            NextBridge.Latest?.Receipt == separated.Receipt, "A held person shortcut followed a renamed entry.");
+        PressW1Button(renaming);
+        AssertNative(_worldPage == WorldPage.People && _worldRoster.InspectedId == people[0].Id,
+            "A fresh press did not open the renamed person.");
         ReturnW1ToPeople(separated);
         AssertNative(_worldPage == WorldPage.People && _worldRoster.Entry(people[0].Id) == firstRow &&
             _worldRoster.Entry(people[1].Id) == secondRow && firstRow.AccessibilityName == "查看 Visitor" &&
@@ -989,7 +998,9 @@ public partial class NextWorkbench
         link.GrabFocus();
         await WaitForFreshW1TimedMapAsync(originalMap);
         AssertNative(link.HasFocus(), "Timed map refresh moved the focused person shortcut.");
-        W1Key(Key.Enter);
+        SendShortcut(Key.Enter, true);
+        await WaitForFreshW1TimedMapAsync(originalMap);
+        SendShortcut(Key.Enter, false);
         AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId == target &&
             _worldRoster.Entry(target).HasFocus(), "Timed map shortcut did not open the displayed person.");
         await WaitForFreshW1TimedMapAsync(originalMap);

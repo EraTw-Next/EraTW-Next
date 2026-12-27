@@ -349,6 +349,7 @@ public partial class NextRegionMap : VBoxContainer
         foreach (var id in _peopleButtons.Keys.Where(id => !links.Any(link => link.Id == id)).ToArray())
         {
             var old = _peopleButtons[id];
+            if (_inspectionPress == old) CancelInspectionPress();
             if (old.HasFocus()) PersonFocusWithdrawn?.Invoke();
             _peopleButtons.Remove(id);
             _peopleEntries.RemoveChild(old);
@@ -364,14 +365,16 @@ public partial class NextRegionMap : VBoxContainer
                     TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
                     SizeFlagsHorizontal = SizeFlags.ExpandFill };
                 PaintMapStates(button);
-                button.Pressed += () =>
+                BindInspection(button, () =>
                 {
                     if (_peopleButtons.GetValueOrDefault(link.Id) == button && button.IsVisibleInTree())
                         PersonRequested?.Invoke(link.Id, button);
-                };
+                });
                 _peopleButtons.Add(link.Id, button);
                 _peopleEntries.AddChild(button);
             }
+            if (_inspectionPress == button && (button.GetIndex() != i || button.Text != link.Label))
+                CancelInspectionPress();
             if (button.GetIndex() != i) _peopleEntries.MoveChild(button, i);
             if (button.Text != link.Label)
             {
