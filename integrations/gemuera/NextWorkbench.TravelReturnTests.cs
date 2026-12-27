@@ -833,6 +833,8 @@ public partial class NextWorkbench
         var originalMap = await WaitFor(f => f.SessionId == first.SessionId &&
             f.FunctionName == "COM400" && f.RequestId >= 0 && f.Region?.Candidates.Count(c => c.Value == "99") == 2);
         await WaitForPresentationAsync(originalMap);
+        AssertNative(!MapNavigationOpen && DisplayMap(originalMap) is { Nodes.Length: > 0 } initialMap &&
+            !initialMap.Nodes.Any(node => node.CanChoose), "Read-only map obscured the timed scroll");
         AssertNative(!W1Scroll.W1TripAvailable, "Timed COM400 retained the previous trip shortcut");
         var noticeThumb = W1Scroll.W1NoticeThumb;
         var worldStyle = W1Notice.GetThemeStylebox("normal");
@@ -844,6 +846,7 @@ public partial class NextWorkbench
             GetWindow().Size = size;
             await WaitForLayout(4);
             await WaitForFreshW1TimedMapAsync(originalMap);
+            AssertNative(!MapNavigationOpen, "Timed redraw stole focus for a read-only map");
             EnsureW1Reading();
             AssertNative(W1Scroll.W1NoticeThumb == noticeThumb && W1Notice.GetThemeStylebox("normal") == worldStyle,
                 "Timed refresh rebuilt the notice styles");
@@ -863,6 +866,8 @@ public partial class NextWorkbench
                 $"The actual Back action was missing or a duplicate route became selectable at {size}.");
         }
         GetWindow().Size = oldSize;
+        AssertNative(OpenMapNavigation() && MapNavigationOpen, "Manual map inspection unavailable");
+        EnsureW1Reading();
         var alreadyRedisplayed = await WaitFor(f => f.SessionId == originalMap.SessionId &&
             f.DecisionId == originalMap.DecisionId && f.RequestId > originalMap.RequestId);
         var readyToDeliver = await WaitForFreshW1TimedMapAsync(originalMap);
