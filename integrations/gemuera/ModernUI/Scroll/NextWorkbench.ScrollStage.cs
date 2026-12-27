@@ -86,7 +86,7 @@ public partial class NextWorkbench
                 if (!await owner.YieldBootFrame(budgeted: true, probe: "atlas")) return false;
                 BuildQuickSettings();
                 if (!await owner.YieldBootFrame(budgeted: true)) return false;
-                BuildScrollSettings();
+                if (!await BuildScrollSettingsAsync(owner)) return false;
                 _settings.Name = "AdvancedSettings";
                 startup?.Part("settings");
                 if (!await owner.YieldBootFrame(budgeted: true, probe: "settings")) return false;

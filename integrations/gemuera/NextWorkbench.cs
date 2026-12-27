@@ -217,6 +217,7 @@ public partial class NextWorkbench : Control
         StartSessionServices();
         startup?.Mark("services");
         startup?.Report(0, "BOOT_BUILD");
+        ReportBuildSamples();
         if (_traceProjection)
             GD.Print($"ERATW_BOOT_PCM start={startSkips} stage={stageSkips} scroll={scrollSkips} services={_boot.PcmSkips ?? -1}");
         SetProcess(true);

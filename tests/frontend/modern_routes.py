@@ -116,7 +116,7 @@ def run(project: Path) -> None:
             if evidence != [expected] or "leaked at exit" in log:
                 raise RuntimeError(f"Modern entry failed {route!r} {result.returncode}\n{log}")
             print(route or "default", evidence[0])
-        for stage in ("slots", "scene", "text", "sidebar", "atlas", "settings"):
+        for stage in ("slots", "scene", "text", "sidebar", "atlas", "settings-connection", "settings-agent", "settings"):
             result = subprocess.run([env["GODOT_BIN"], "--headless", "--audio-driver", "Dummy",
                                      "--path", str(project), "--", "--next-modern-entry-test",
                                      "--next-close-during-build=" + stage], cwd=project, env=env,

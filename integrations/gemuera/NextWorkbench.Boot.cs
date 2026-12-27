@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -81,6 +82,17 @@ public partial class NextWorkbench
     }
 
     private long _buildSlice;
+    private List<(string Part, double Ms, int Skips)>? _buildSamples;
+    private long _sampleStart;
+
+    private void ReportBuildSamples()
+    {
+        if (_buildSamples is not { } samples) return;
+        GD.Print("ERATW_BOOT_SLICES part:ms:skips " + string.Join(" ", samples.Select(part =>
+            FormattableString.Invariant($"{part.Part}:{part.Ms:F1}:{part.Skips}"))));
+        _buildSamples = null;
+    }
+
     private async Task<bool> YieldBootFrame(bool budgeted = false, string? probe = null)
     {
         if (_closing || !IsInsideTree()) return false;
@@ -88,12 +100,21 @@ public partial class NextWorkbench
         // costly construction steps without flashing a new status label.
         if (_testBuildTheme && probe == "scene") SelectThemeDuringBuild();
         bool testClose = probe != null && probe == _closeDuringBuild;
+        if (_traceProjection && _sampleStart != 0)
+        {
+            // Sample synchronous construction only. Flush once after startup
+            // to keep console I/O out of the individual frame budgets.
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            (_buildSamples ??= new()).Add((probe ?? "build",
+                System.Diagnostics.Stopwatch.GetElapsedTime(_sampleStart, now).TotalMilliseconds, _boot.PcmSkips ?? -1));
+            _sampleStart = now;
+        }
         if (!testClose && budgeted && System.Diagnostics.Stopwatch.GetElapsedTime(_buildSlice).TotalMilliseconds < 24)
             return true;
         if (testClose) Callable.From(() => Notification((int)NotificationWMCloseRequest)).CallDeferred();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if (testClose && _closing && _nativeMain == null) GD.Print($"ERATW_BOOT_CLOSE:PASS stage={probe}");
-        _buildSlice = System.Diagnostics.Stopwatch.GetTimestamp();
+        _sampleStart = _buildSlice = System.Diagnostics.Stopwatch.GetTimestamp();
         return IsInsideTree() && !_closing;
     }
 

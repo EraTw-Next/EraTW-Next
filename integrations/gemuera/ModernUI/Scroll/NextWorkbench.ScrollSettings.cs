@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading.Tasks;
 using Godot;
 
 public partial class NextWorkbench
@@ -24,7 +25,7 @@ public partial class NextWorkbench
             "一次只确认一步。记忆是对话参考，不是已发生的事件。"
         ];
 
-        private void BuildScrollSettings()
+        private async Task<bool> BuildScrollSettingsAsync(NextWorkbench owner)
         {
             _settings = CreateChrome(_veil, 364, 192, 1192, 696, out _);
             _settings.Name = "BetaSettings";
@@ -43,14 +44,20 @@ public partial class NextWorkbench
                     278, 126, 860, 424);
             }
             BuildDisplayPage(_settingPages[0]);
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-display")) return false;
             BuildReadingPage(_settingPages[1]);
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-reading")) return false;
             BuildControlsPage(_settingPages[2]);
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-controls")) return false;
             BuildSoundPage(_settingPages[3]);
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-sound")) return false;
             BuildAiConnectionPage(_settingPages[4]);
             BuildAiNarration(At(_settingPages[4], new Control(), 0, 328, 860, 96));
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-connection")) return false;
             BuildAiPlanPage(_settingPages[5]);
             AddRule(_settingPages[5], 0, 269, 856);
             BuildAiMemoryPage(At(_settingPages[5], new Control(), 0, 284, 860, 138));
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-plan")) return false;
             // Paint after the existing handlers finish, including revocations.
             foreach (var edit in new[] { _aiUrl, _aiModel, _aiSecret, _aiLimit })
                 edit.TextChanged += _ => TintGrants();
@@ -63,7 +70,9 @@ public partial class NextWorkbench
             ModPreviewButton(_settings, 547, 621, 153, 46);
             _checkpointSettings = KeyButton(_settings, "存读档", 714, 621, 140, 46, OpenGallery);
             BuildAgentSettings();
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-agent")) return false;
             BuildModSettings();
+            return true;
         }
 
         private void SelectSettingsPage(int page)
