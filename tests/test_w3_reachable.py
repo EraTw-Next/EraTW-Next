@@ -88,3 +88,48 @@ def test_static_try_continuation_is_relocated_with_disconnected_next(tmp_path):
 def test_no_orphaned_parked_wait_or_handler(tail, diagnostic):
     with pytest.raises(CoreLoweringError, match=diagnostic):
         compile_body(b'@SYSTEM_TITLE\nRETURN 2\n' + tail)
+
+
+def test_closed_procedures_park_neither_after_a_jump_nor_after_two_returns(tmp_path):
+    from tests.test_w3_frame_join import _frame_output
+
+    # ITEMDATA transfers directly to a replacement. ABL-style menus may
+    # return from every arm before an obsolete PRINTW.
+    _, (branches, jump, live) = _frame_output(tmp_path, [
+        '@SYSTEM_TITLE\nCALL ChoiceTest(1)\nLOCAL = RESULT\nCALL ChoiceTest(0)\nRETURN LOCAL*10+RESULT\n'
+        '@ChoiceTest(ARG)\nIF ARG\nRETURN 7\nELSE\nRETURN 4\nENDIF\nPRINTW unreachable\nRETURN 0\n',
+        '@SYSTEM_TITLE\nCALL FirstItem\nRETURN RESULT\n@FirstItem\nJUMP NextItem\nINPUT\nRETURN 0\n'
+        '@NextItem\nRETURN 9\n',
+        '@SYSTEM_TITLE\nCALL Closed\nRETURN 4\n@Closed\nWAIT\nRETURN 6\nWAIT\nRETURN 0\n'])
+    assert branches == dict(State=2, Code='OK', Scalar=74, Text='')
+    assert jump == dict(State=2, Code='OK', Scalar=9, Text='')
+    assert live == dict(State=1, Code='OK', Scalar=0, Text='')
+
+
+def test_public_proof_does_not_cover_scene_entries_or_an_unscoped_body(tmp_path):
+    from dataclasses import replace
+    from tests.n01_linked import public_inventory
+    from tools.n01.binary_pack import full_layout
+
+    raw = b'@SYSTEM_TITLE\nCALL Closed\nRETURN 2\n@Closed\nRETURN 7\nWAIT\nRETURN 0\n'
+    scene = public_inventory(tmp_path / 'scene', b'@SYSTEM_TITLE\nRETURN 7\nWAIT\nRETURN 0\n')
+    other = replace(public_inventory(tmp_path / 'other', raw), scopes=None, public_actor_nos={})
+    for inv, line in ((scene, 1), (other, 4)):
+        data, counts, _ = full_layout(inv, {'op': {}})
+        assert data is None and counts['compiledUnits'] == 0
+        assert any(i == line and 'unreachable core records' in r for _, i, r in inv.blocked)
+
+
+@pytest.mark.parametrize('tail', [
+    'TWAIT 20, 1', 'WAITANYKEY', 'INPUTS', 'TINPUT 50, 0', 'PRINTBUTTON "ok", 1\nINPUT',
+    'TRYCCALLFORM X_{ARG}\nCATCH\nRETURN 1\nENDCATCH',
+])
+def test_full_linker_rejects_unentered_timers_buttons_and_handlers(tmp_path, tail):
+    from tests.n01_linked import public_inventory
+    from tools.n01.binary_pack import full_layout
+
+    raw = f'@SYSTEM_TITLE\nCALL Closed\nRETURN 2\n@Closed\nRETURN 7\n{tail}\nRETURN 0\n'
+    inv = public_inventory(tmp_path, raw.encode())
+    data, counts, _ = full_layout(inv, {'op': {}})
+    assert data is None and counts['compiledUnits'] == 0
+    assert any(line == 4 and 'unreachable' in reason for _, line, reason in inv.blocked)

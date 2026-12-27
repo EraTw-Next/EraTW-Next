@@ -4612,6 +4612,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
             compiled[block] = _compile(t, resolved, allowed, wide_frame=block in wide_blocks,
                                        title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block),
+                                       single_entry=(public_native and block in boot22_blocks and not t.unit.method
+                                                     and names[t.unit.name] == 1 and t.unit.name not in scene_members
+                                                     and not phase_sites.get(block) and not system_requests.get(block)),
                                        store_return=block in result_procedures)
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)

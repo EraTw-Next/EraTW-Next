@@ -1116,7 +1116,7 @@ def _split_calls(nodes, block, types, grants, mutable_args):
         put(node.tag, value)
 
 
-def _native_reachable(nodes, block, ops, labels, ref):
+def _native_reachable(nodes, block, ops, labels, ref, *, single_entry):
     # Validate even disconnected components before discarding anything. Calls
     # enter an already linked block at 1; only their continuation is local.
     edges = []
@@ -1159,8 +1159,18 @@ def _native_reachable(nodes, block, ops, labels, ref):
             _check(ref(i) in seen, 'unreachable dispatch entry')
     order = sorted(seen)
     moved = {old: NodeRef(block, i) for i, old in enumerate(order, 1)}
-    _check(all(NodeRef(block, i) in seen for i, n in enumerate(nodes, 1) if isinstance(n.value, Interact)),
-           'unreachable core records')
+    for i, node in enumerate(nodes, 1):
+        wait = node.value
+        if not isinstance(wait, Interact) or NodeRef(block, i) in seen:
+            continue
+        # Only the full linker can prove the sole entry of a public procedure.
+        # An ordinary WAIT/INPUT outside its complete CFG can never be parked.
+        # Timers, buttons and host continuation sites retain their own identity.
+        _check(single_entry and 1 <= wait.wait_id <= len(ops), 'unreachable core records')
+        op = ops[wait.wait_id - 1]
+        _check(op.kind in ('wait', 'input-int') and op.value is None and node.sources == (op.at,)
+               and wait == Interact(wait.wait_id, _WAIT[op.kind], 0, (), _VOID, _VOID, (),
+                                    wait.accepted, None, None, None), 'unreachable core records')
     kept = []
     for old in order:
         node = nodes[old.node - 1]
@@ -1189,7 +1199,8 @@ WIDE_SERVICES = {'wide.' + n[6:]: (args, result, mode, 2)
                       '.sort', '.sortrest', '.qolsort', '.msort'))}
 
 
-def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False, store_return=False):
+def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False, store_return=False,
+             single_entry=False):
     from .binary_pack import system_port
     from .wait_intent import identify_waits
     from .compiler import DENIED_SITES, TIER_OWNERS, K49_DENIED
@@ -1949,7 +1960,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
         # Ordered ERB may also have a written final RETURN after a terminal
         # loop body. Keep every operation through binding, lowering and call
         # splits, then relocate exactly the nodes entered by the native CFG.
-        nodes = _native_reachable(nodes, block, ops, labels, ref)
+        nodes = _native_reachable(nodes, block, ops, labels, ref, single_entry=single_entry)
     entry = Entry(3 if body.pure else 1, signature, tuple(body.types))
     first = nodes[0]
     nodes[0] = CoreNode(first.tag, first.sources, entry, first.value)
