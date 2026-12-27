@@ -248,7 +248,6 @@ public partial class NextWorkbench
             }
             if (_scroll is not { Visible: true } ui || _closing || !IsInsideTree()) return;
             ui.CancelGesture();
-            if (!_checkpointPanel.Visible) ui.GrabFocus();
         };
         _checkpoints.Pressed += OpenCheckpointModal;
     }

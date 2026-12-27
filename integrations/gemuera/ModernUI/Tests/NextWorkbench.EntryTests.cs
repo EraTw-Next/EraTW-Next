@@ -1,5 +1,6 @@
 #nullable enable
 using Godot;
+using EraTW.Next.GEmuera;
 using System;
 using System.Linq;
 
@@ -11,6 +12,39 @@ public partial class NextWorkbench
         var offender = nodes.FirstOrDefault(n => n is EmueraContent or FirstWindow or NextNativeSurface);
         AssertNative(offender == null && _scroll != null && _modernSlots.Play.IsAncestorOf(_scroll) &&
             nodes.OfType<ScrollView>().Count() == 1, $"Forbidden or missing surface: {offender?.GetPath()}");
+    }
+
+    private async System.Threading.Tasks.Task CheckCheckpointReturnAsync(NativeFrame frame)
+    {
+        var system = UiControl<Button>(_scroll!, "ScrollSystem");
+        foreach (string method in new[] { "controller", "mouse", "escape" })
+        {
+            PressW1Button(system);
+            await WaitForLayout();
+            var saves = UiControl<Button>(_tools, "SystemSaves");
+            TapShortcut(Key.Tab);
+            TapShortcut(Key.Tab);
+            await WaitForLayout(5);
+            AssertNative(saves.HasFocus() && W1InView(saves),
+                $"Cannot reach saves: focus={FocusOwner?.Name}, disabled={saves.Disabled}, bounds={saves.GetGlobalRect()}.");
+            PushEnter();
+            await WaitForLayout();
+            AssertNative(_checkpointPanel.IsVisibleInTree() && _galleryClose.HasFocus(),
+                $"Checkpoint gallery via {method}: focus={FocusOwner?.Name}, top={_overlays.Top}, open={_checkpointPanel.Visible}, visible={_checkpointPanel.IsVisibleInTree()}, close={_galleryClose.IsVisibleInTree()}, profile={HasCheckpointProfile}.");
+            if (method == "controller") await CancelFromController();
+            else if (method == "escape") TapShortcut(Key.Escape);
+            else
+            {
+                var center = _galleryClose.GetGlobalRect().GetCenter();
+                ReadingPointer(center, true);
+                ReadingPointer(center, false);
+            }
+            await WaitForLayout();
+            AssertNative(!_checkpointPanel.Visible && _overlays.Top == null && system.HasFocus() &&
+                NextBridge.Latest?.SameInput(frame) == true && NextBridge.Latest.Receipt == frame.Receipt,
+                $"Checkpoint return via {method} lost opener or wait: focus={FocusOwner?.Name}, top={_overlays.Top}.");
+        }
+        GD.Print("ERATW_CHECKPOINT_RETURN:PASS controller=true mouse=true escape=true sameWait=true");
     }
 
     private async System.Threading.Tasks.Task CheckModernEntryAsync()
@@ -30,6 +64,8 @@ public partial class NextWorkbench
                 _shown!.TrialScrollInput && _shown.Choices.SequenceEqual(current.Choices) &&
                 !System.Text.Json.JsonSerializer.Serialize(current).Contains("ScrollTargets", StringComparison.Ordinal),
                 "The live ERB input witness is missing or leaked into the serialized contract.");
+            if (OS.GetCmdlineUserArgs().Contains("--next-content-checkpoints"))
+                await CheckCheckpointReturnAsync(frame);
             GD.Print($"ERATW_MODERN_ENTRY:PASS root={SceneFilePath} stage={_scroll.Name} vm={frame.InputType} clip={_boot.OriginalPlaying}");
             await CloseAsync(0);
         }
