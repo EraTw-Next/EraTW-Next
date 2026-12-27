@@ -460,7 +460,27 @@ public partial class NextWorkbench
             renewed.Receipt == original.Receipt && NextBridge.Latest?.Receipt == original.Receipt,
             $"Digit prefix lost across timed refresh: digits={_hotkeys.Digits}, preview={_hotkeys.PreviewIndex}.");
         CancelShortcut();
+        var body = _scroll!.FixtureBody;
+        var preview = body.Text;
+        string fullCaption = choice.AccessibilityName;
+        TapShortcut(Key.Tab);
+        TapShortcut(Key.End);
+        await WaitForLayout();
+        var bar = body.GetVScrollBar();
+        double offset = bar.Value;
+        AssertNative(body.HasFocus() && offset > 1 && preview.StartsWith(fullCaption, StringComparison.Ordinal),
+            $"Timed answer could not be read: focus={FocusOwner?.GetPath()} offset={offset}.");
+        for (int i = 0; i < 2; ++i)
+        {
+            var prior = renewed;
+            renewed = await WaitFor(f => f.DecisionId == prior.DecisionId && f.RequestId > prior.RequestId &&
+                f.Revision > prior.Revision && _shown?.SameInput(f) == true && ScrollReady() &&
+                TimedInputWindow.Fresh(f.TimeoutMs, NextBridge.RemainingMs(f)));
+            AssertNative(body.HasFocus() && body.Text == preview && Math.Abs(bar.Value - offset) <= 1 &&
+                renewed.Receipt == original.Receipt, "Timed refresh reset the caption, scroll position or focus.");
+        }
         original = renewed;
+        choice = ScrollAnswerButtons(original).Single();
         // This command sheet owns a semantic intent while the script repeats TINPUT.
         choice.GrabFocus();
         var before = NextBridge.RemainingMs(original);

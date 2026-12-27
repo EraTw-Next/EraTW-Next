@@ -291,6 +291,13 @@ public partial class NextWorkbench
                 frame.RequestId > priorQuestion.RequestId && frame.Revision > priorQuestion.Revision &&
                 ReferenceEquals(_owner._choiceBinding, priorQuestion) && _owner._hotkeys.Digits.Length > 0 &&
                 !_owner.PresentationOwnsInput && !_owner._privacy && IsVisibleInTree();
+            bool readingAnswer = repeatPrompt && !resumeDigits && _confirmBody.HasFocus() &&
+                !_owner.PresentationOwnsInput && !_owner._privacy && !_veil.Visible && !OutsideDialog;
+            var previousBody = readingAnswer ? _confirmBody : null;
+            var previousText = readingAnswer ? _answerBody : null;
+            var previousPreview = previousBody?.Text;
+            var previousOffset = previousBody?.GetVScrollBar().Value ?? 0;
+            int revealed = _revealedAnswer;
             int previousStart = _answerStart;
             int focusedAnswer = repeatPrompt ? _confirmButtons.FindIndex(b => b.HasFocus()) : -1;
             if (HomeMenu(frame)) PrepareHomeStep(frame);
@@ -372,6 +379,22 @@ public partial class NextWorkbench
                 if (previousStart > 0 && previousStart < frame.Choices.Length)
                     LayoutAnswers(previousStart / _answerCapacity * _answerCapacity);
                 StyleActionButtons(_rows.Concat(_confirmButtons));
+                if (readingAnswer && _confirmBody == previousBody && previousText == _answerBody &&
+                    _confirmBody.IsVisibleInTree() && !_owner.PresentationOwnsInput &&
+                    !_veil.Visible && !_intent.Visible && !_notice.Visible && !OutsideDialog)
+                {
+                    // A redisplay can re-create every answer while the player
+                    // is reading an expanded caption. Never restore a press.
+                    _revealedAnswer = revealed;
+                    if (_confirmBody.Text != previousPreview)
+                    {
+                        _confirmBody.Text = previousPreview!;
+                        _confirmBody.ScrollToParagraph(0);
+                    }
+                    _confirmBody.GrabFocus();
+                    _confirmBody.GetVScrollBar().Value = previousOffset;
+                    return;
+                }
                 // Only carry the typed value. Button presses belong to the retired wait.
                 if (resumeDigits && _owner._hotkeys.Digits.Length > 0 && !_owner.PresentationOwnsInput &&
                     !_veil.Visible && !_intent.Visible && !_notice.Visible && !OutsideDialog)
