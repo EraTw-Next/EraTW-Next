@@ -228,6 +228,7 @@ public partial class NextWorkbench
                     InputBg = new Color(panel, .88f), InputBorder = border, InputPlaceholder = muted,
                     ActiveSealBg = panel
                 };
+                _actionStyles.Clear();
                 _paletteKey = key;
                 return _palette;
             }
@@ -352,11 +353,16 @@ public partial class NextWorkbench
             ApplyScrollPreferences(_themeIndex);
         }
 
-        private void StyleButton(Button b, Color bg, Color? border, Color textColor, Color hoverText,
-            int borderWidth = 1, int radius = 3, bool underlineReset = false)
+        // The five resources are immutable after construction. Keep only
+        // this view's current palette, never a reference to a transient row.
+        private sealed record ActionStyle(StyleBoxFlat Normal, StyleBoxFlat Disabled,
+            StyleBoxFlat Hover, StyleBoxFlat Pressed, StyleBoxFlat Focus);
+        private readonly Dictionary<(Color Fill, Color? Border, int Width, bool Marked, bool Cost), ActionStyle>
+            _actionStyles = new();
+
+        private static ActionStyle MakeActionStyle(Palette p, Color bg, Color? border, int borderWidth,
+            int radius, bool underlineReset, bool cost)
         {
-            var p = CurrentLook;
-            radius = BetaThemes[_themeIndex].Radius;
             var normal = Box(bg, border, borderWidth, radius, padX: 6, padY: 3);
             if (underlineReset)
             {
@@ -385,14 +391,29 @@ public partial class NextWorkbench
 
             var focus = Box(Colors.Transparent, p.FocusBorder, 2, radius, padX: 6, padY: 3);
 
-            if (b.HasMeta("cost_label"))
+            if (cost)
                 normal.ContentMarginRight = hover.ContentMarginRight = pressed.ContentMarginRight = 88;
-            b.AddThemeStyleboxOverride("normal", normal);
-            b.AddThemeStyleboxOverride("disabled", Box(p.InputBg, p.InputBorder, 1, radius, 8, 4));
+            return new(normal, Box(p.InputBg, p.InputBorder, 1, radius, 8, 4), hover, pressed, focus);
+        }
+
+        private void StyleButton(Button b, Color bg, Color? border, Color textColor, Color hoverText,
+            int borderWidth = 1, int radius = 3, bool underlineReset = false)
+        {
+            var p = CurrentLook;
+            radius = BetaThemes[_themeIndex].Radius;
+            bool cost = b.HasMeta("cost_label");
+            var key = (bg, border, borderWidth, underlineReset, cost);
+            if (!_actionStyles.TryGetValue(key, out var style))
+            {
+                style = MakeActionStyle(p, bg, border, borderWidth, radius, underlineReset, cost);
+                _actionStyles.Add(key, style);
+            }
+            b.AddThemeStyleboxOverride("normal", style.Normal);
+            b.AddThemeStyleboxOverride("disabled", style.Disabled);
             b.AddThemeColorOverride("font_disabled_color", p.Muted);
-            b.AddThemeStyleboxOverride("hover", hover);
-            b.AddThemeStyleboxOverride("pressed", pressed);
-            b.AddThemeStyleboxOverride("focus", focus);
+            b.AddThemeStyleboxOverride("hover", style.Hover);
+            b.AddThemeStyleboxOverride("pressed", style.Pressed);
+            b.AddThemeStyleboxOverride("focus", style.Focus);
             b.AddThemeColorOverride("font_color", textColor);
             b.AddThemeColorOverride("font_hover_color", hoverText);
             b.AddThemeColorOverride("font_pressed_color", hoverText);

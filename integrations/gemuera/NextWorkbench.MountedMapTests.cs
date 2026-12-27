@@ -7,6 +7,42 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private sealed partial class ScrollView
+    {
+        internal void TestActionStyles()
+        {
+            var a = new Button();
+            var b = new Button();
+            var original = _themeIndex;
+            try
+            {
+                StyleButton(a, Colors.Transparent, null, CurrentLook.Ink, CurrentLook.AccentText);
+                StyleButton(b, Colors.Transparent, null, CurrentLook.Ink, CurrentLook.AccentText);
+                var normal = a.GetThemeStylebox("normal");
+                AssertNative(normal == b.GetThemeStylebox("normal"), "Identical rows allocated separate styles.");
+                b.SetMeta("cost_label", true);
+                StyleButton(b, Colors.Transparent, null, CurrentLook.Ink, CurrentLook.AccentText);
+                AssertNative(b.GetThemeStylebox("normal").ContentMarginRight == 88 &&
+                    normal.ContentMarginRight == 6, "Cost padding leaked into other rows.");
+                b.RemoveMeta("cost_label");
+                StyleButton(b, Colors.Transparent, null, CurrentLook.Ink, CurrentLook.AccentText, underlineReset: true);
+                AssertNative(b.GetThemeStylebox("normal") != normal, "Selection reused plain button chrome.");
+                _themeIndex = (original + 1) % BetaThemes.Length;
+                StyleButton(b, Colors.Transparent, null, CurrentLook.Ink, CurrentLook.AccentText);
+                AssertNative(b.GetThemeStylebox("normal") != normal &&
+                    ((StyleBoxFlat)b.GetThemeStylebox("focus")).BorderColor == CurrentLook.FocusBorder,
+                    "Changing theme retained the old action style.");
+            }
+            finally
+            {
+                _themeIndex = original;
+                _ = CurrentLook;
+                a.Free();
+                b.Free();
+            }
+        }
+    }
+
     // Headless real-VM coverage. Force a rejection only at the final proxy
     // boundary, after hit testing, projection and host checks have passed.
     private async Task TestMapInputAsync()
@@ -17,6 +53,7 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
             AssertModernTree();
+            _scroll!.TestActionStyles();
             AssertNative(MapNavigationOpen && _overlays.Top == UiLayer.Map, "Map did not own the travel wait.");
             var button = UiControl<Button>(_mapNavigation, "MapDestination_0");
             AssertNative(button.HasFocus() && button.GetMeta("native_value").AsString() == "23",
