@@ -62,8 +62,8 @@ public partial class NextWorkbench
             startup?.Part("sidebar");
             _reading.VisibilityChanged += () => { if (_shop) _allActions.Visible = _reading.Visible; };
             // The visible panel owns its rectangle. The layer itself has no hit area.
-            _veil = At(this, new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Ignore,
-                MouseForcePassScrollEvents = false, Visible = false }, 0, 0, 1920, 1080);
+            _veil = new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Ignore,
+                MouseForcePassScrollEvents = false, Visible = false, Size = new Vector2(1920, 1080) };
             _veil.VisibilityChanged += () => {
                 CancelGesture();
                 if (!_veil.Visible) _reportReturn = null;
@@ -71,12 +71,23 @@ public partial class NextWorkbench
                 if (AtlasMenu(_frame)) _allActions.Visible = !_veil.Visible;
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
             };
-            BuildWindow();
-            startup?.Part("window");
-            BuildAtlas(folder);
-            startup?.Part("atlas");
-            BuildBetaPanels();
-            startup?.Part("panels");
+            // Build the hidden subtree before inheriting the live theme.
+            try
+            {
+                BuildWindow();
+                startup?.Part("window");
+                BuildAtlas(folder);
+                startup?.Part("atlas");
+                BuildBetaPanels();
+                startup?.Part("panels");
+            }
+            catch
+            {
+                _veil.Free();
+                throw;
+            }
+            AddChild(_veil);
+            startup?.Part("mount");
             startup?.Report(0, "SCROLL_BUILD");
             _message = At(this, new Label { Name = "BetaMessage", MouseFilter = MouseFilterEnum.Ignore,
                 Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,

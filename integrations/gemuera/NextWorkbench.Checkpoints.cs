@@ -193,7 +193,6 @@ public partial class NextWorkbench
         var grid = _manualGrid = new GridContainer { Columns = 5, SizeFlagsVertical = SizeFlags.ExpandFill };
         grid.AddThemeConstantOverride("h_separation", 10);
         grid.AddThemeConstantOverride("v_separation", 10);
-        controls.AddChild(grid);
 
         _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = -1, MaxValue = int.MaxValue, Step = 1, Value = 1, CustomMinimumSize = new Vector2(96, 32) };
         for (int index = 0; index < _manualSlots.Length; index++)
@@ -219,6 +218,8 @@ public partial class NextWorkbench
             _manualSlots[index] = tile;
             grid.AddChild(tile);
         }
+        // Enter the tree together instead of reflowing the grid for each slot.
+        controls.AddChild(grid);
         _checkpointSlot.ValueChanged += value => {
             _checkpointPress = null;
             if (value < 0) _checkpointSlot.GetLineEdit().Clear();
