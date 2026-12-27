@@ -1905,7 +1905,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return (b.Mode, name) is (4, "get-time" or "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
                 or (6, "text-bgc-off" or "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus"
                     or "host.wait_expiry_only" or "host.wait_one_text"
-                    or "animation-await" or "add-bold" or "add-italic" or "force-wait" or "wait-any-key");
+                    or "animation-await" or "add-bold" or "add-italic" or "force-wait" or "wait-any-key" or "debug-clear");
         if (b is { Mode: 4, Permission: 4 } && name.StartsWith("map.", StringComparison.Ordinal))
             return sig.Result != 0 && MapResult(name, sig.Parameters.AsSpan()) == sig.Result;
         if (b is { Mode: 4, Permission: 4 } && (name == "host.dt_ids" || name.StartsWith("dt.", StringComparison.Ordinal)))

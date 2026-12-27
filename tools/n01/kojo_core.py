@@ -1352,7 +1352,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
         if unit.method:
             _check(k in _IF | _RETURNS | _METHOD_OPS or not body.pure and (
                 k in _PRINT_EFFECTS or k in ('string-data-groups', 'replace-result', 'print-values', 'method-display') or
-                not unit.author and k in ('foreground', 'reset-foreground', 'debug-format-line') or
+                not unit.author and k in ('foreground', 'reset-foreground', 'debug-format-line', 'debug-clear') or
                 k in _BIT_WRITES or k.startswith(('host.', 'fill.', 'bulk.', 'tooltip-')) or k in ('set-font', 'times', 'throw') or k in FRAME_SERVICES or k in _OUTPUT - _PAUSE or k in GRAPHICS or
                 k in ('text-bgc-on', 'text-bgc-off', 'redraw', 'get-time', 'print-rect', 'sprite-create', 'plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc', 'add-bold', 'add-italic')), f'impure {k}')
         sources = (*[b.at for b in buttons.get(i, ())], op.at)
@@ -1906,17 +1906,21 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             args = (body.expr(v),)
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k.startswith('host.boot22.'):
-            from .w3_boot22_io_gfx import PINS, BAD_CONTINUE, PLAYER_INPUT
+            from .w3_boot22_io_gfx import PINS, BAD_CONTINUE, PLAYER_INPUT, TIMER_WRITE
             if k == PLAYER_INPUT:
                 _check(i == 1 and not unit.method and unit.params and type(unit.params[0]) is _RoleInput
                        and v == unit.params[0].dest, 'unbound PLAYER parameter')
+                args = (body.expr(v),)
+            elif k == TIMER_WRITE:
+                _check(not unit.author and not unit.method and (v == 30 or type(v) is Slot and v.bank == 'LOCAL'),
+                       'animation interval')
                 args = (body.expr(v),)
             else:
                 _check(not unit.author and k in PINS and v is None, 'invalid boot22 presentation')
                 args = ()
             mode = 4 if k in (BAD_CONTINUE, PLAYER_INPUT) else 6
             emit(5, Effect(body.service(k, mode, args), args, 0, ref(i+1)))
-        elif k in ('stop-sound', 'reset-foreground', 'separator-line'):
+        elif k in ('stop-sound', 'reset-foreground', 'separator-line') or k == 'debug-clear' and not unit.author:
             _check(v is None, 'unexpected service payload')
             name, mode = ('host.stop_sound', 4) if k == 'stop-sound' else (k, 6)
             emit(5, Effect(body.service(name, mode, ()), (), 0, ref(i+1)))

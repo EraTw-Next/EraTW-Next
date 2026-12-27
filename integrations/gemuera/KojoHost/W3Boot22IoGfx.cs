@@ -12,6 +12,7 @@ using Host = EraTW.Next.GEmuera;
 namespace MinorShift.Emuera.GameProc;
 internal sealed partial class ErbLoader
 {
+    private const string IntervalWire = "host.boot22.anime_timer";
     private const string ListWire = "qol.w52.boot22_list.";
     private const string ListView = "ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERB";
     private const string ListSave = "ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT_FUNC.ERB";
@@ -20,6 +21,7 @@ internal sealed partial class ErbLoader
     private static bool Boot22Allows(Binding b, string n, Signature s) {
         if (b.Owner != 0 || b.Limit != 0 || b.Scope != 1 || b.Permission != 4 || s.Role != 8 || s.Id != b.SignatureId) return false;
         if (n == "GETANIMETIMER") return b.Mode == 1 && s.Result == 1 && s.Parameters.IsEmpty;
+        if (n == IntervalWire) return b.Mode == 6 && s.Result == 0 && s.Parameters is [1];
         if (n == Host.PackageSession.PlayerInput) return b.Mode == 4 && s.Result == 0 && s.Parameters is [1];
         if (n == "host.boot22.continue_error") return b.Mode == 4 && s.Result == 0 && s.Parameters.IsEmpty;
         if (n.StartsWith(ListWire, StringComparison.Ordinal)) return b.Mode == 4 && s.Result == 1 && (n switch {
@@ -215,6 +217,13 @@ internal sealed partial class ErbLoader
                 "host.boot22.clearbox" => pin("ERB/DLC/开锁系统.ERB","C4998D8834EF6EF7554681060A732F2D91ABE468973CE84C3058F4AA0486A722",(230,10803,10817)),
                 "host.boot22.resetbg" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (19,303,315)) ||
                     pin("ERB/SHOP関連/TUTORIAL.ERB","347FB282609423AE6AC9C19A55E371741DF3750557A7CAB53E04EFD3161ACDDF",(901,78464,78476)),
+                IntervalWire =>
+                    pin("ERB/キャラデータ/Chara_data_25_藍.ERB","618C03BD01D0A5D11A4A7274AA449682C6B0E525348DB1A9BA6CDEE60D036078",
+                        (280,9611,9630),(282,9640,9664)) ||
+                    pin("ERB/キャラデータ/Chara_data_2_る～こと.ERB","E3F0E33690AED513C8A63ADAC06B7CFB6DE2EBBAE85AD864D672EBE2EAED866D",
+                        (255,8619,8638),(257,8648,8672)) ||
+                    pin("ERB/魔改内容/PRINT系/Toolkits.ERB","D49E3EF66A0E56C5F09E9286EA27FA77D16EE6552E9A3966F24135CB6541988C",
+                        (318,9767,9783),(325,9955,9976)),
                 "host.boot22.timer100" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (22,337,354)) ||
                     pin("ERB/イベント関連/EVENTCOMEND.ERB","C2B31AC69523074A8B4EFD3810D7E1F29200619AB581914E1948961E9E13E006",(24,769,786)) ||
                     pin("ERB/SHOP関連/OPTION.ERB","07ED5482621572A6305A7DDE5BBE5565517B433D23CEEDDAC8BDDA8220CE362B",(1005,29231,29249)),
@@ -230,6 +239,11 @@ internal sealed partial class ErbLoader
             if (n == "host.boot22.continue_error" && a.IsEmpty)
                 throw new CodeEE("REPEAT, FOR, WHILE, DOの中以外でCONTINUE文が使われました");
             if (n.StartsWith(ListWire, StringComparison.Ordinal)) return ListEffect(n, a);
+            if (n == IntervalWire) {
+                if (a is not [{ Kind: 1, Scalar: >= 0 and <= short.MaxValue }]) return denied;
+                GlobalStatic.Console.setRedrawTimer((int)a[0].Scalar);
+                return new(0, default, "OK");
+            }
             if (Boot22Pattern(n) is {} pattern) {
                 if (a is not [{ Kind: 2 }] || a[0].Text is not {} name || name.Length > 80 || !Regex.IsMatch(name, pattern)) return denied;
                 if (!FunctionMethodCreator.GetMethodList(Program.Compatibility).TryGetValue("SPRITEDISPOSE",out var f) ||

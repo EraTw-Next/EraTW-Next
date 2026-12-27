@@ -1597,6 +1597,9 @@ internal sealed partial class ErbLoader
                 case "reset-foreground" when args.IsEmpty:
                     GlobalStatic.Console.SetStringStyle(Config.ForeColor);
                     return new(0, default, "OK");
+                case "debug-clear" when args.IsEmpty:
+                    if (Program.DebugMode) GlobalStatic.Console.DebugClear();
+                    return new(0, default, "OK");
                 case "host.debug_line" when args is [{ Kind: 2 }]:
                     if (Program.DebugMode) { GlobalStatic.Console.DebugPrint(args[0].Text); GlobalStatic.Console.DebugNewLine(); }
                     return new(0, default, "OK");

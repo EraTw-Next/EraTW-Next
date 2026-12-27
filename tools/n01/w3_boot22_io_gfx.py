@@ -46,6 +46,16 @@ SPRITES = {
 
 SPRITE = 'qol.w52.boot22_sprite'
 TIMER = 'GETANIMETIMER'
+TIMER_WRITE = 'host.boot22.anime_timer'
+_INTERVALS = {
+    'ERB/キャラデータ/Chara_data_25_藍.ERB':
+        ('618c03bd01d0a5d11a4a7274aa449682c6b0e525348db1a9ba6cdee60d036078', (280, 9611, 9630), (282, 9640, 9664)),
+    'ERB/キャラデータ/Chara_data_2_る～こと.ERB':
+        ('e3f0e33690aed513c8a63adac06b7cfb6de2ebbae85ad864d672ebe2eaed866d', (255, 8619, 8638), (257, 8648, 8672)),
+    'ERB/魔改内容/PRINT系/Toolkits.ERB':
+        ('d49e3ef66a0e56c5f09e9286ea27fa77d16ee6552e9a3966f24135cb6541988c', (318, 9767, 9783), (325, 9955, 9976)),
+}
+SOURCES.update({path: (sha, (start[0], restore[0])) for path, (sha, start, restore) in _INTERVALS.items()})
 
 # Mirror Boot22Ui.Allows: multiple source rows may share one zero-argument effect.
 PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row, start, stop in sites)
@@ -58,6 +68,7 @@ PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row
     'host.boot22.right': (('ERB/fromEN/MISC.ERB', 183, 5608, 5625),),
     'host.boot22.clearbox': (('ERB/DLC/开锁系统.ERB', 230, 10803, 10817),),
     'host.boot22.resetbg': (('ERB/SHOP関連/TUTORIAL.ERB', 901, 78464, 78476), ('ERB/TITLE.ERB', 19, 303, 315)),
+    TIMER_WRITE: [(path, *span) for path, (_, start, restore) in _INTERVALS.items() for span in (start, restore)],
     'host.boot22.timer100': (('ERB/TITLE.ERB', 22, 337, 354), ('ERB/イベント関連/EVENTCOMEND.ERB', 24, 769, 786),
                              ('ERB/SHOP関連/OPTION.ERB', 1005, 29231, 29249)),
     SPRITE + '.child': (('ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB', 206, 6684, 6736),),
@@ -218,7 +229,7 @@ def descriptors(effects, pure):
     effects[BAD_CONTINUE] = ((), 0, 4)
     pure[TIMER] = ((), 1)
     effects[PLAYER_INPUT] = ((1,), 0, 4)
-    effects.update({name: ((), 0, 6) for name in PINS
+    effects.update({name: ((1,) if name == TIMER_WRITE else (), 0, 6) for name in PINS
                     if name.startswith('host.boot22.') and name not in (BAD_CONTINUE, PLAYER_INPUT)})
 
 @lru_cache(maxsize=4)
@@ -252,6 +263,12 @@ def statement(path, raw, at, line, s, *, author, method, release, spell_columns=
             if arg not in ('LEFT','CENTER','RIGHT'): return None
             wire = arg.lower()
         elif key == 'SETANIMETIMER':
+            if path in _INTERVALS and not method:
+                if (arg not in ('30', 'L_TIMER') or s.private.get('L_TIMER') != 1
+                        or 'L_TIMER' in s.private_text or s.readonly_integer('L_TIMER')
+                        or (path, pin[0], *at) not in PINS[TIMER_WRITE]):
+                    return None
+                return op(TIMER_WRITE, 30 if arg == '30' else Slot('L_TIMER', (0,)))
             if arg != '100' or method: return None
             wire = UI[key]
         elif arg: return None

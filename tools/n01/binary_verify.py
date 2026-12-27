@@ -244,11 +244,11 @@ class _Graph:
                       and (mode, scope, perm, owner, limit) == (1, 1, 4, 0, 0),
                       'PACK_CAPABILITY', 'animation timer')
             if grant.name.startswith(('host.boot22.', 'qol.w52.boot22_sprite.', 'qol.w52.boot22_list.')):
-                from .w3_boot22_io_gfx import PINS, SPRITE, LIST_ARGS, BAD_CONTINUE, PLAYER_INPUT
+                from .w3_boot22_io_gfx import PINS, SPRITE, LIST_ARGS, BAD_CONTINUE, PLAYER_INPUT, TIMER_WRITE
                 shape = ((2,), 1) if grant.name.startswith(SPRITE + '.') else ((), 0)
                 if grant.name in LIST_ARGS:
                     shape = (LIST_ARGS[grant.name], 1)
-                if grant.name == PLAYER_INPUT:
+                if grant.name in (PLAYER_INPUT, TIMER_WRITE):
                     shape = ((1,), 0)
                 expected_mode = 4 if grant.name in LIST_ARGS or grant.name in (BAD_CONTINUE, PLAYER_INPUT) else 6
                 _need(grant.name in PINS and grant.access == 'effect' and self.signatures[sig] == shape

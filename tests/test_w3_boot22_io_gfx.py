@@ -9,7 +9,7 @@ from tools.n01 import binary_pack as bp, terms as t
 from tools.n01.compiler import Op, Span, Unit
 from tools.n01.kojo_core import CoreLoweringError, Interact, lower_unit, lower_expr
 from tools.n01.symbols import Symbols, Shared
-from tools.n01.w3_boot22_io_gfx import METHODS, PINS, SOURCES, SPRITES, descriptors, statement
+from tools.n01.w3_boot22_io_gfx import METHODS, PINS, SOURCES, SPRITES, TIMER_WRITE, statement
 
 ROOT = source_root()
 
@@ -45,28 +45,84 @@ def test_release_debug_does_not_read_args_and_cancel_is_a_real_focused_wait():
     assert original('DEBUG_MENU.ERB',1151,line='TWAIT 1500, 1') is None
 
 def test_original_presentations_require_the_right_sites_and_live_queries():
-    from tools.n01.w3_batch_caps_funcs import BATCH
-    from unittest.mock import patch
-    with patch.dict(BATCH), patch.dict(bp._EFFECTS), patch.dict(bp._PURE):
-        descriptors(bp._EFFECTS,bp._PURE)
-        for f,row,kind in [('SEX_TATTOO.ERB',741,'center'),('MISC.ERB',183,'right'),('MISC.ERB',199,'left'),
-                           ('TITLE.ERB',19,'resetbg'),('TITLE.ERB',63,'center'),('TITLE.ERB',75,'left'),
-                           ('TITLE.ERB',95,'center'),('TITLE.ERB',111,'left'),
-                           ('TITLE.ERB',22,'timer100'),('EVENTCOMEND.ERB',24,'timer100'),('OPTION.ERB',1005,'timer100'),
-                           ('TUTORIAL.ERB',901,'resetbg'),('开锁系统.ERB',230,'clearbox')]:
-            op, = original(f,row)
-            path, _, _ = source(f)
-            assert (path, SOURCES[path][0], row, op.at.start, op.at.stop) in PINS[op.kind]
-            grants,_ = bp.native_policy({op.kind})
-            unit=Unit('show',op.at,(op,Op('return',0,op.at)),(),source_name='show')
-            assert lower_unit(unit,bindings=grants).nodes[0].value.capability == grants[0].id
-            assert (grants[0].name,grants[0].mode,grants[0].result)==('host.boot22.'+kind,6,0)
-        timer, = bp.native_policy({'GETANIMETIMER'})[0]
-        assert (timer.mode,lower_expr(t.Builtin(timer.name,()),bindings=(timer,)).tag)==(1,7)
-        with pytest.raises((CoreLoweringError,ValueError)):
-            bp.native_policy({'GETKEYTRIGGERED'})
-        rgb, = original('SHOW_PANTIES.ERB',114,sym(private=dict.fromkeys(('RED','GREEN','BLUE'),1)))
-        assert rgb.value == t.Builtin('COLOR_FROMRGB',tuple(t.Slot(k,(0,)) for k in ('RED','GREEN','BLUE')))
+    for f,row,kind in [('SEX_TATTOO.ERB',741,'center'),('MISC.ERB',183,'right'),('MISC.ERB',199,'left'),
+                       ('TITLE.ERB',19,'resetbg'),('TITLE.ERB',63,'center'),('TITLE.ERB',75,'left'),
+                       ('TITLE.ERB',95,'center'),('TITLE.ERB',111,'left'),
+                       ('TITLE.ERB',22,'timer100'),('EVENTCOMEND.ERB',24,'timer100'),('OPTION.ERB',1005,'timer100'),
+                       ('TUTORIAL.ERB',901,'resetbg'),('开锁系统.ERB',230,'clearbox')]:
+        op, = original(f,row)
+        path, _, _ = source(f)
+        assert (path, SOURCES[path][0], row, op.at.start, op.at.stop) in PINS[op.kind]
+        grants,_ = bp.native_policy({op.kind})
+        unit=Unit('show',op.at,(op,Op('return',0,op.at)),(),source_name='show')
+        assert lower_unit(unit,bindings=grants).nodes[0].value.capability == grants[0].id
+        assert (grants[0].name,grants[0].mode,grants[0].result)==('host.boot22.'+kind,6,0)
+    timer, = bp.native_policy({'GETANIMETIMER'})[0]
+    assert (timer.mode,lower_expr(t.Builtin(timer.name,()),bindings=(timer,)).tag)==(1,7)
+    with pytest.raises((CoreLoweringError,ValueError)):
+        bp.native_policy({'GETKEYTRIGGERED'})
+    rgb, = original('SHOW_PANTIES.ERB',114,sym(private=dict.fromkeys(('RED','GREEN','BLUE'),1)))
+    assert rgb.value == t.Builtin('COLOR_FROMRGB',tuple(t.Slot(k,(0,)) for k in ('RED','GREEN','BLUE')))
+
+@pytest.mark.parametrize('file,set_at,restore_at', [('Chara_data_25_藍.ERB', 280, 282),
+                                                   ('Chara_data_2_る～こと.ERB', 255, 257),
+                                                   ('Toolkits.ERB', 318, 325)])
+def test_original_animation_intervals_are_not_general_timer_writes(file, set_at, restore_at):
+    symbols = sym(private={'L_TIMER': 1})
+    start, = original(file, set_at, symbols)
+    restore, = original(file, restore_at, symbols)
+    assert (start.kind, start.value) == (TIMER_WRITE, 30)
+    assert (restore.kind, restore.value) == (TIMER_WRITE, t.Slot('L_TIMER', (0,)))
+    assert original(file, set_at, symbols, author=True) is None
+    assert original(file, restore_at, sym(private={'L_TIMER': 2})) is None
+    path, raw, _ = source(file)
+    for op in (start, restore):
+        line = raw[op.at.start:op.at.stop].decode().strip()
+        assert statement(path, raw + b' ', op.at, line, symbols, author=False, method=False, release=True) is None
+        assert statement(path, raw, op.at, line, symbols, author=False, method=True, release=True) is None
+
+
+def test_print_anime_restores_a_saved_interval_after_its_wait():
+    from hashlib import sha256
+    from tests.n01_linked import bind_public, original_scripts, public_package
+    from tools.n01 import batch
+    if not ROOT.is_dir():
+        pytest.skip('PA_SOURCE required for the original PRINT_ANIME procedure')
+    paths = {'ERB/魔改内容/PRINT系/Toolkits.ERB', 'ERB/ステータス表示関連/IMAGE.ERB'}
+    raw, manifest, symbols, package = original_scripts(ROOT, paths)
+    title = 'ERB/Interval.ERB'
+    raw[title] = b'@SYSTEM_TITLE\nCALL PRINT_ANIME("Wave")\nRETURN GETANIMETIMER()\n'
+    manifest[title] = batch.Source(title, sha256(raw[title]).hexdigest(), 'utf-8')
+    order = (title, *batch.engine_order(ROOT, paths, sorted_mode=False))
+    files = {}
+    for path in order:
+        units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
+        files[path] = tuple(u for u in units if path == title or u.name in ('print_anime', 'print_image'))
+    inv = bind_public(files, raw, manifest, symbols, package, order)
+    _, _, grants = public_package(inv)
+    timer, = (g for g in grants if g.name == TIMER_WRITE)
+    assert (timer.mode, timer.parameters, timer.result) == (6, (1,), 0)
+    assert 'GETANIMETIMER' in {g.name for g in grants}
+
+
+def test_debug_clear_is_an_impure_payload_free_native_operation():
+    from dataclasses import replace
+    from tools.n01.compiler import lower
+    unit, = lower(b'@Clean()\n#FUNCTION\nDEBUGCLEAR\nRETURNF 4\n', author=False, aliases={},
+                  symbols=sym(methods=frozenset({'clean'})))
+    assert not unit.issues
+    grants = bp.read_requirements([(1, unit)])
+    effect, = (g for g in grants if g.name == 'debug-clear')
+    assert (effect.mode, effect.parameters, effect.result) == (6, (), 0)
+    program = lower_unit(unit, bindings=grants)
+    assert program.nodes[0].entry.flags == 1
+    assert program.nodes[0].value.capability == effect.id
+    with pytest.raises(CoreLoweringError):
+        lower_unit(replace(unit, author=True), bindings=grants)
+    op, end = unit.ops
+    with pytest.raises(CoreLoweringError, match='unexpected service payload'):
+        lower_unit(replace(unit, ops=(op._replace(value=0), end)), bindings=grants)
+
 
 def test_title_alignment_requires_the_original_line_and_file():
     path, raw, _ = source('TITLE.ERB')

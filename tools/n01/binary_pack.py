@@ -384,7 +384,7 @@ _EFFECTS = {**AUDIO_EFFECTS,
             **{kind + suffix: ((2, t), 0, 6) for kind in ('button', 'button-c', 'button-lc')
                for suffix, t in (('.s', 2), ('.i', 1))},
             **dict.fromkeys(('plain-text', 'plain-format', 'html-buffer', 'html-print', 'html-printc', 'html-printlc'), ((2,), 0, 6)),
-            **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key'), ((), 0, 6)),
+            **dict.fromkeys(('add-bold', 'add-italic', 'force-wait', 'wait-any-key', 'debug-clear'), ((), 0, 6)),
             **dict.fromkeys(_PRINT_EFFECTS, ((2,), 0, 6)),
             'skip-display': ((1,), 0, 4), 'host.pattern': ((2,), 0, 4),
             'host.key_triggered': ((1,), 0, 4),
