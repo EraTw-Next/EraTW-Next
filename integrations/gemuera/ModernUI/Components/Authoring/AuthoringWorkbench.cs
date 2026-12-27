@@ -544,6 +544,14 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             if (reconnect) _connect.GrabFocus();
             return;
         }
+        // Privacy hides the panel without ending this visit. A completed
+        // review may offer its diff only once the workspace is visible again.
+        if (_saveWanted && !_checking && _analysis?.Proposal != null)
+        {
+            _saveWanted = false;
+            RequestSave();
+            return;
+        }
         if (_conflict || _debounce < 0 || _checking) return;
         _debounce -= delta;
         if (_debounce <= 0) Review();
@@ -561,11 +569,10 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             var result = await _host.ReviewAsync(_story, _editor.Text);
             if (visit != _visit || version != _version || _observedText != _editor.Text) return;
             RenderAnalysis(result);
-            if (_saveWanted && !_question.Visible)
+            if (_saveWanted && result.Proposal == null)
             {
                 _saveWanted = false;
-                if (result.Proposal != null) RequestSave();
-                else Status("服务未返回可保存的差异。请检查诊断后重试。", true);
+                Status("服务未返回可保存的差异。请检查诊断后重试。", true);
             }
         }
         catch (Exception e)

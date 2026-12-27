@@ -195,6 +195,27 @@ public partial class FrontendProbe
         await Frame();
         await Frame();
         Require(service.Reviewing == draft && !confirm.IsVisibleInTree(), "Save did not await draft review");
+        panel.Hide();
+        service.PendingReview.SetResult(service.Story.Analysis with { Proposal = "checked", Diff = "+" + draft });
+        await Frame();
+        panel.Show();
+        Require(!confirm.IsVisibleInTree(), "A concealed review opened a confirmation before restoration");
+        panel.FocusWorkspace();
+        await Frame();
+        await Frame();
+        Require(confirm.IsVisibleInTree() && KeyButton("AuthorCancel").HasFocus() &&
+            service.Writes == 0 && service.Conflicts == 0, "Restoring a reviewed draft lost its cancel-first prompt");
+        panel.RequestClose();
+        await Frame();
+        Require(!confirm.IsVisibleInTree() && panel.Visible && editor.HasFocus() && editor.HasUndo() &&
+            editor.Text == draft && service.Writes == 0 && service.Conflicts == 0, "Restored review repeated or wrote a draft");
+        service.PendingReview = new();
+        editor.InsertTextAtCaret("件");
+        draft = editor.Text;
+        Shortcut(Key.S);
+        await Frame();
+        await Frame();
+        Require(service.Reviewing == draft && !confirm.IsVisibleInTree(), "Second draft skipped review");
         Shortcut(Key.O);
         await Frame();
         var picker = panel.GetChildren().OfType<FileDialog>().Single();

@@ -326,3 +326,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 片头实际选择与设置来源共用本次启动的解析结果，忽略空白环境变量。BootShellChecks、SettingsPageChecks 通过，覆盖环境优先、用户指定与自动查找，不代表实机播放验收。
 - Linux 进程专项连续八轮通过。仅在测试监护脚本内模拟 pidfd_open 不可用，验证 waitid 轮询在组长先退时交付完整数据、EOF、退出码 17 并回收助手，主动关闭也无残留。未替代 Windows JobObject 验收。
 - 四条无媒体入口均落在 ScrollView，临时配置下确认过期会明确提示未保存，旧成功提示清空，取消焦点归位。使用计数回调，无玩家档案写入。详见红队第二十九轮。
+- 作者组件 headless 通过。模拟 Ctrl+S 后隐藏工作台、审查在隐藏期间返回、恢复时仅一次显示差异，取消获焦且未写入，保留草稿和撤销。走组件显示与 RequestClose 路径，仍需实机完整老板键和手柄联验。
