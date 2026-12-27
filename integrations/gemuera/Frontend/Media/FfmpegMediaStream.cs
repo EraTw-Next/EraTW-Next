@@ -64,6 +64,8 @@ internal struct PcmDelivery
     private long _sent;
     private long _presented;
 
+    internal readonly bool Drained(long played, long pending) => played + pending >= _sent;
+
     internal void Presented(long index) => _presented = index;
 
     internal bool TryPush(IMediaSink sink, MediaInfo info, ReadOnlySpan<byte> pcm)
@@ -102,7 +104,7 @@ internal sealed class DecoderRun : IDisposable
     private volatile bool _decoding;
     private MediaBlocks? _video, _audio;
     private long _lastRead = Stopwatch.GetTimestamp();
-    private double _time;
+    private double _time, _starvedSeconds;
     private PcmDelivery _delivery;
     private bool _started, _audioStarted;
     private long _waitingForPcm, _lastAudio;
@@ -224,6 +226,7 @@ internal sealed class DecoderRun : IDisposable
             for (int i = 0; i < 16 && audio.Peek() is { } pcm && _delivery.TryPush(sink, info, pcm); i++)
             {
                 _audioStarted = true;
+                _starvedSeconds = 0;
                 if (_started && info.HasAudioTail)
                     Volatile.Write(ref _lastAudio, Stopwatch.GetTimestamp());
                 audio.Release();
@@ -238,11 +241,22 @@ internal sealed class DecoderRun : IDisposable
                     MissingAudio = true;
                 return;
             }
-            _time = Math.Max(_time, (double)sink.PlayedFrames / MediaInfo.SampleRate);
+            long played = sink.PlayedFrames;
+            _time = Math.Max(_time, (double)played / MediaInfo.SampleRate);
+            // A blocked PCM pipe can leave future video frames queued forever.
+            // Count only active pumps after all accepted samples reached the mixer.
+            if (audio.Peek() == null && video.Peek() != null && _delivery.Drained(played, sink.PendingOutputFrames))
+                _starvedSeconds += Math.Clamp(delta, 0, .25);
+            else _starvedSeconds = 0;
         }
         else if (_started) _time += Math.Max(delta, 0);
         long wanted = (long)(_time * info.FramesPerSecond);
-        if (video.Due(wanted, out long index) is not { } pixels) return;
+        if (video.Due(wanted, out long index) is not { } pixels)
+        {
+            if (_starvedSeconds >= 8) Stop("音频解码超时。");
+            return;
+        }
+        _starvedSeconds = 0;
         try
         {
             sink.Present(info, pixels, index);

@@ -76,9 +76,41 @@ internal static class MediaStreamChecks
             $"Launch {target} did not drain: {run.Failure}, stdout={output?.IsClosed}, stderr={error?.IsClosed}");
     }
 
+    private static void StalledPcm(string clip)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        int launches = 0;
+        DecoderProcess Launch(string executable, string[] arguments) => ++launches == 1
+            ? DecoderProcess.Start(executable, arguments)
+            : DecoderProcess.Start("/bin/sh", "-c",
+                "head -c 4096 /dev/zero >&2 && head -c 73728 /dev/zero && exec sleep 30");
+        using var run = new DecoderRun(clip, null, false, Launch);
+        var sink = new Playback();
+        Check(SpinWait.SpinUntil(() =>
+        {
+            run.Pump(sink, .01);
+            return sink.Index == 0 || run.Failure != null;
+        }, 8000) && sink.Sent == MediaInfo.SamplesPerBlock && run.DecoderId != null,
+            $"Stall fixture did not deliver the first PCM block: {run.Failure}");
+        using var process = Process.GetProcessById(run.DecoderId!.Value);
+        for (int i = 0; i < 100; ++i) run.Pump(sink, .25);
+        Check(run.Failure == null && !run.MissingAudio, "Device backlog was mistaken for PCM starvation");
+        sink.PlayedFrames = sink.Sent;
+        run.Pump(sink, 30);
+        Check(run.Failure == null, "A single frame after suspension triggered an audio timeout");
+        Check(SpinWait.SpinUntil(() =>
+        {
+            run.Pump(sink, .25);
+            return run.Failure != null;
+        }, 5000) && run.Failure == "音频解码超时。" && !run.MissingAudio &&
+            run.Completion.Wait(5000) && process.WaitForExit(1000) && run.DecoderId == null,
+            $"Stalled audio did not retire the decoder and both readers: {run.Failure}");
+    }
+
     public static void Run()
     {
         using var fixture = new MediaFixtures();
+        StalledPcm(fixture.Clip("mp4"));
         CloseDuringLaunch(fixture.Clip("mp4"), 1);
         CloseDuringLaunch(fixture.Clip("mp4"), 2);
         var owned = new List<Process>();
