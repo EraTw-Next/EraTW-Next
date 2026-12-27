@@ -273,8 +273,9 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         if (_busy || _question.Visible || AwaitComposition()) return;
         Edited();
         if (string.IsNullOrWhiteSpace(_path.Text)) { Browse(); return; }
-        if (_story is { } current && current.Root == _path.Text.Trim())
+        if (_story is { } current && SameDirectory(current.Root, _path.Text.Trim()))
         {
+            _path.Text = current.Root;
             if (HasDraft) ReconnectDraft(current);
             else LoadStory(null, _editor.GetCaretLine() + 1, current.Path);
             return;

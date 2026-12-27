@@ -208,9 +208,12 @@ public partial class FrontendProbe
             "A disconnected project left stale files or lost focus.");
         Require(!editor.Editable && panel.HasDraft && editor.Text == draft && editor.HasUndo() && service.Writes == 0,
             "A concealed disconnect changed the draft.");
-        connect.EmitSignal(BaseButton.SignalName.Pressed);
+        var projectPath = (LineEdit)panel.FindChild("AuthorProject", true, false);
+        projectPath.Text = service.Project.Root + "/";
+        projectPath.EmitSignal(LineEdit.SignalName.TextSubmitted, projectPath.Text);
         await Frame();
-        Require(files.IsVisibleInTree() && editor.Editable && editor.Text == draft && editor.HasUndo() &&
+        Require(projectPath.Text == service.Project.Root && panel.HasDraft &&
+            files.IsVisibleInTree() && editor.Editable && editor.Text == draft && editor.HasUndo() &&
             service.Writes == 0, "Reconnect did not restore files and the unmodified draft.");
         var filter = (LineEdit)panel.FindChild("AuthorFilter", true, false);
         filter.Text = "second";
