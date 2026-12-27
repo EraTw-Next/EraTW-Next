@@ -300,3 +300,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 05cc399 最新宿主在空媒体、自定义无效挂载和片头环境下，默认、两条现代兼容地址和工作台直达均取得唯一指定场景、ScrollView、IntValue、clip=False 回执，退出无错误。发布和现代入口 61 项与 59 子例通过，4 项跳过。此前 aa291f6 四个媒体入口均通过。
 - 老板键恢复时，即使原按钮一直持焦也检查 FollowFocus 列表可读性。新增住处行断言在旧实现复现屏外焦点，独立 fresh74 合成宿主上恢复即见，随后再滚出按 Enter 仍只揭示，原生地图、模组及隐私检查通过。
 - 红队 25 · 手柄 B 仅退出当前行动搜索，不抢历史查找。Linux 隔离原生验证 117 命中后退栈回查找按钮、同等待无提交、再开搜索与拖动取消。首次检查载入旧回执，更新精确匹配后同构建复跑通过。
+- 红队 25 · 视频解码与原版片头分列只读项。Linux Presentation、SettingsBackend、SettingsExpert 通过，含单独 FFprobe 可用且原版播放状态切换时仍显示缺 FFmpeg。私有原版真播留 Windows。

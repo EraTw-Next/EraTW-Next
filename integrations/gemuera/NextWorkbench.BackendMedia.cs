@@ -23,8 +23,7 @@ public partial class NextWorkbench
         AudioOutput.Register(b, _mute);
         b.Info(1, media, "AudioDriver", "音频后端", "启动时由引擎选择", AudioServer.GetDriverName);
         b.Info(1, media, "MixRate", "混音采样率", "当前输出设备的混音频率", () => $"{AudioServer.GetMixRate():0} Hz");
-        b.Info(1, media, "Decoder", "视频解码", "仅检查 FFmpeg 与 FFprobe 程序文件，不启动播放",
-            () => _boot.OriginalPlaying ? "原版片头播放中" : b.DecoderFileStatus);
+        b.DecoderInfo(() => _boot.OriginalPlaying);
         b.Info(1, media, "MediaBuffer", "视频缓冲", "每路使用双帧 RGBA 和固定 PCM 队列", () => "2 帧 / 48 块");
         b.Info(1, media, "AudioStream", "视频音轨", "按已播放的音频采样对齐画面", () => MediaInfo.SampleRate + " Hz");
         b.Info(1, media, "BootSource", "片头来源", "启动参数优先，未指定时自动查找", () =>

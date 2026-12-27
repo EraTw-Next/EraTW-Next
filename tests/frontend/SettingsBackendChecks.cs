@@ -150,6 +150,16 @@ internal static class SettingsBackendChecks
             if (OperatingSystem.IsLinux())
                 File.SetUnixFileMode(Tool("ffprobe"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
             Check(Status() == "缺 FFmpeg", "Probe alone reported a decoder");
+            var media = new BackendSettingsBridge();
+            bool playing = true;
+            media.DecoderInfo(() => playing);
+            var decoder = media.Items.Single(x => x.Id == "Decoder");
+            var opening = media.Items.Single(x => x.Id == "OriginalOpening");
+            media.CheckDecoderFilesAsync(tools.FullName).GetAwaiter().GetResult();
+            Check(!decoder.Editable && !opening.Editable && decoder.Value == "缺 FFmpeg" && opening.Value == "播放中",
+                "Original opening masked missing video decoder");
+            playing = false;
+            Check(decoder.Value == "缺 FFmpeg" && opening.Value == "未播放", "Opening state changed decoder results");
             File.WriteAllText(Tool("ffmpeg"), "");
             if (OperatingSystem.IsLinux())
             {

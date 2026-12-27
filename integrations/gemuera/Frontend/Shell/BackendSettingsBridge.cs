@@ -45,12 +45,23 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
     private readonly List<BackendSetting> _items = [];
     public IReadOnlyList<BackendSetting> Items => _items;
 
-    internal string DecoderFileStatus { get; private set; } = "未检测";
+    private string _decoderFileStatus = "未检测";
 
-    public async Task<string> CheckDecoderFilesAsync()
+    internal void DecoderInfo(Func<bool> originalPlaying)
     {
-        DecoderFileStatus = "检测中";
-        return DecoderFileStatus = await Task.Run(() => DecoderFiles());
+        const string group = "音频与解码";
+        Info(1, group, "Decoder", "视频解码", "仅检查 FFmpeg 与 FFprobe 程序文件，不启动播放",
+            () => _decoderFileStatus);
+        Info(1, group, "OriginalOpening", "原版片头", "独立于视频解码工具的原版序列",
+            () => originalPlaying() ? "播放中" : "未播放");
+    }
+
+    public Task<string> CheckDecoderFilesAsync() => CheckDecoderFilesAsync(null);
+
+    internal async Task<string> CheckDecoderFilesAsync(string? directory)
+    {
+        _decoderFileStatus = "检测中";
+        return _decoderFileStatus = await Task.Run(() => DecoderFiles(directory));
     }
 
     private enum ToolStatus { Found, Missing, Denied }
