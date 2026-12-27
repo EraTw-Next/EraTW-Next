@@ -288,7 +288,14 @@ internal sealed partial class AuthoringWorkbench
     public override void _Input(InputEvent input)
     {
         if (!IsVisibleInTree() || _picker is { Visible: true } ||
-            input is not InputEventKey { Pressed: true, Echo: false, AltPressed: false } key) return;
+            input is not InputEventKey { Pressed: true, AltPressed: false } key) return;
+        if (key.Echo)
+        {
+            // The initial Tab can move from the tree to CodeEdit. Repeats of
+            // that same gesture must not reach its indentation binding.
+            if (key.Keycode == Key.Tab) GetViewport().SetInputAsHandled();
+            return;
+        }
         bool shortcut = (key.CtrlPressed || key.MetaPressed) && !_question.Visible;
         if (_composing() && (key.Keycode is Key.Tab or Key.F6 ||
             shortcut && key.Keycode is Key.S or Key.F or Key.O or Key.Key1 or Key.Key2 or Key.Key3))

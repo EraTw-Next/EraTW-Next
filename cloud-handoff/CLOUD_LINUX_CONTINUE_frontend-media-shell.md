@@ -302,3 +302,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 红队 25 · 手柄 B 仅退出当前行动搜索，不抢历史查找。Linux 隔离原生验证 117 命中后退栈回查找按钮、同等待无提交、再开搜索与拖动取消。首次检查载入旧回执，更新精确匹配后同构建复跑通过。
 - 红队 25 · 视频解码与原版片头分列只读项。Linux Presentation、SettingsBackend、SettingsExpert 通过，含单独 FFprobe 可用且原版播放状态切换时仍显示缺 FFmpeg。私有原版真播留 Windows。
 - 原生探针使用受识别的空 bad/ 根目录，避免 MediaSourceRoot 继续采用 PA_SOURCE 或相邻素材。15 项 Python 检查、108 子例及隔离现代宿主四入口 ScrollView、IntValue、clip=False 通过。
+- 红队 26 · 长按 Tab 从文稿树进入 CodeEdit 新增回归先失败。工作台只消费 Tab 重复按下后 Godot author-only 通过，正文、撤销栈、草稿标记均不变，保留首次焦点迁移和输入法保护。

@@ -107,7 +107,17 @@ public partial class FrontendProbe
         service.First.SetResult(service.Story with { Text = "迟到的回复" });
         await Frame();
         Require(editor.Editable && editor.Text == "原稿", "A stale read replaced the new project");
-        editor.GrabFocus();
+        var files = (Tree)panel.FindChild("AuthorFiles", true, false);
+        files.GrabFocus();
+        Require(files.HasFocus() && !editor.HasUndo() && !panel.HasDraft, "Unexpected initial author focus or draft");
+        foreach (var (down, echo) in new[] { (true, false), (true, true), (true, true), (false, false) })
+        {
+            using var tab = new InputEventKey { Keycode = Key.Tab, Pressed = down, Echo = echo };
+            GetViewport().PushInput(tab, true);
+        }
+        await Frame();
+        Require(editor.HasFocus() && editor.Text == "原稿" && !editor.HasUndo() && !panel.HasDraft,
+            "Held Tab changed the document or skipped the editor");
         composing = true;
         panel.RequestClose();
         panel.ConfirmExit(() => throw new InvalidOperationException("Composition was discarded."));
@@ -125,7 +135,6 @@ public partial class FrontendProbe
             "Cancelled reconnect lost the draft or enabled a stale service");
         connect.EmitSignal(BaseButton.SignalName.Pressed);
         Require(editor.Editable && panel.HasDraft && editor.Text == draft, "Retry did not preserve the draft");
-        var files = (Tree)panel.FindChild("AuthorFiles", true, false);
         Require(files.IsVisibleInTree(), "Reconnected project lost its files.");
         panel.Hide();
         service.Disconnect();
