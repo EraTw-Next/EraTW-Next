@@ -93,6 +93,8 @@ class ModernEntryTest(unittest.TestCase):
             ("override.cfg", '[internationalization/locale]\n"translation_remaps.windows"={'
                              '"res://Next/NextWorkbench.cs": PackedStringArray("res://other.cs:en")}'),
             ("override.cfg", '[application]\nrun/main_loop_type="OtherLoop"'),
+            ("project.godot", '[editor_plugins]\nenabled=PackedStringArray("res://addons/other/plugin.cfg")'),
+            ("override.cfg", '[editor_plugins]\nenabled.linux=PackedStringArray("res://other/plugin.cfg")'),
             ("project.binary", "unverified"),
             ("Next/NextWorkbench.cs.remap", '[remap]\npath="res://other.cs"'),
             ("Next/NextWorkbench.tscn.remap", '[remap]\npath="res://old.tscn"'),

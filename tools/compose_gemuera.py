@@ -644,9 +644,13 @@ def compose(upstream: Path, own: Path) -> None:
     for scene in ("project.godot", "first_window.tscn", "main.tscn"):
         originals[scene] = subprocess.check_output(["git", "show", f"{PIN}:{scene}"], cwd=upstream)
         if scene == "project.godot":
-            desired[scene] = replace_once(originals[scene].decode("utf-8"),
+            settings = replace_once(originals[scene].decode("utf-8"),
                 'run/main_scene="res://first_window.tscn"',
-                'run/main_scene="res://Next/NextWorkbench.tscn"').encode("utf-8")
+                'run/main_scene="res://Next/NextWorkbench.tscn"')
+            # Import the composed player without starting upstream editor services.
+            desired[scene] = replace_once(settings,
+                'enabled=PackedStringArray("res://addons/gdUnit4/plugin.cfg", "res://addons/godot_mcp/plugin.cfg")',
+                'enabled=PackedStringArray()').encode("utf-8")
         else:
             desired[scene] = (own / "integrations/gemuera/NextWorkbench.tscn").read_bytes()
     project = 'gemuera-c#.csproj'

@@ -45,6 +45,9 @@ def _verify_settings(host: Path, main_scene: str, services: dict[str, str]) -> N
             key, _, value = line.partition("=")
             key = key.strip().strip('"')
             setting = f"{section}/{key}" if section else key
+            if (re.fullmatch(r"editor_plugins/enabled(?:\..+)?", setting)
+                    and value.strip() != "PackedStringArray()"):
+                raise ValueError(f"Unexpected editor startup plugin in {name}.")
             if setting.startswith("autoload/") and (
                     setting not in services or value.strip() != f'"*{services[setting]}"'):
                 raise ValueError(f"Unexpected startup service in {name}: {setting}")
