@@ -13,8 +13,7 @@ public partial class NextWorkbench
     // persistent destination, writing only there cannot count as a saved change.
     private static void RequireBackendDestination(string path)
     {
-        if (path == "user://next-backend.cfg" &&
-            !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("ERATW_N01_PREFERENCES")))
+        if (path == "user://next-backend.cfg" && SessionOnlyPreference(path))
             throw new IOException("挂载偏好目录不可用，本次修改无法持久化。");
     }
 

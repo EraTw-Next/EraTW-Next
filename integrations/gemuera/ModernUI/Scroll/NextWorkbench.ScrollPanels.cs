@@ -60,8 +60,16 @@ public partial class NextWorkbench
             var theme = BetaThemes[index];
             (_locale, _night) = (theme.Locale, theme.Night);
             Refresh();
+            _savedAppearance = SaveScrollPreferences(theme.Id);
+            if (!_savedAppearance) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
+        }
+
+        private bool SaveScrollPreferences(string themeId)
+        {
             using var prefs = new ConfigFile();
-            prefs.SetValue("appearance", "theme", theme.Id);
+            string path = ScrollPrefs;
+            if (SessionOnlyPreference(path) || prefs.Load(path) is not (Error.Ok or Error.FileNotFound)) return false;
+            prefs.SetValue("appearance", "theme", themeId);
             prefs.SetValue("appearance", "size", _type);
             prefs.SetValue("appearance", "rate", _rate);
             prefs.SetValue("appearance", "still", _still);
@@ -71,8 +79,7 @@ public partial class NextWorkbench
             prefs.SetValue("appearance", "pace", _autoPace);
             prefs.SetValue("sound", "volume", MasterLevel);
             if (_rememberedMute is bool mute) prefs.SetValue("sound", "mute", mute);
-            _savedAppearance = prefs.Save(ScrollPrefs) == Error.Ok;
-            if (!_savedAppearance) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
+            return prefs.Save(path) == Error.Ok;
         }
 
         private RichTextLabel ScrollBody(Control parent, float x, float y, float w, float h)

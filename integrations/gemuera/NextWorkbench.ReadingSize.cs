@@ -170,11 +170,18 @@ public partial class NextWorkbench
     private bool SaveReadingLayout(int points, int spacing, int gutter, int theme)
     {
         ApplyReadingLayout(points, spacing, gutter, theme);
+        return SaveReadingPreferences();
+    }
+
+    private bool SaveReadingPreferences()
+    {
         using var settings = new ConfigFile();
         string path = PlayerSettingPath("next-reading.cfg");
-        settings.Load(path);
-        WriteReadingValues(settings);
-        if (settings.Save(path) == Error.Ok) return true;
+        if (!SessionOnlyPreference(path) && settings.Load(path) is Error.Ok or Error.FileNotFound)
+        {
+            WriteReadingValues(settings);
+            if (settings.Save(path) == Error.Ok) return true;
+        }
         GD.PushWarning("未能保存阅读偏好，本次会话仍然有效。");
         return false;
     }

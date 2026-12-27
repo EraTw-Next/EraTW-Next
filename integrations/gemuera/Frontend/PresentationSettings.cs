@@ -52,13 +52,15 @@ internal sealed class PresentationSettings : IPresentationSettings
     private readonly string _path;
     private string? _original;
     private bool _damaged;
+    private readonly bool _sessionOnly;
     public bool SavePending => _pending;
     public PresentationPreferences Current { get; private set; } = new();
     public event Action<PresentationPreferences>? Changed;
     public event Action<string>? SaveFailed;
 
-    public PresentationSettings(string path, float legacyMaster = 1)
+    public PresentationSettings(string path, float legacyMaster = 1, bool sessionOnly = false)
     {
+        _sessionOnly = sessionOnly;
         _path = Path.GetFullPath(path);
         Current = (Current with { MasterVolume = legacyMaster }).Normalized();
         try
@@ -123,6 +125,7 @@ internal sealed class PresentationSettings : IPresentationSettings
         if (!_pending) return;
         try
         {
+            if (_sessionOnly) throw new IOException("挂载偏好目录不可用，本次改动仅在内存中生效。");
             if (_damaged) throw new IOException("偏好文件已损坏，本次改动仅在内存中生效。");
             var doc = _original == null ? new JsonObject() : JsonNode.Parse(_original)!.AsObject();
             Merge(doc, JsonSerializer.SerializeToNode(Current)!.AsObject());

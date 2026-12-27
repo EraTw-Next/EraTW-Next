@@ -107,6 +107,7 @@ public partial class NextWorkbench
         using (var saved = new ConfigFile())
             AssertNative(saved.Load(profile) == Error.Ok && saved.GetValue("stage", "voice").AsInt32() == 95,
                 "Recovered mounted profile missed the current stage level.");
+        TestMountedReadingPreferences(root);
         RegisterNativeDisplay(bridge);
         var fps = Find("Fps");
         int before = FrameRateHelper.CurrentFrameRate;
@@ -124,6 +125,37 @@ public partial class NextWorkbench
             Engine.MaxFps == applied, "Frame rate followed a redirected preferences file.");
         GD.Print("ERATW_FPS_SETTINGS:PASS applied=true persisted=true redirectRefused=true");
         GD.Print("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true");
+    }
+
+    private void TestMountedReadingPreferences(string root)
+    {
+        string scroll = PlayerSettingPath("next-scroll.cfg");
+        string reading = PlayerSettingPath("next-reading.cfg");
+        AssertNative(scroll == Path.Combine(root, "next-scroll.cfg") && reading == Path.Combine(root, "next-reading.cfg") &&
+            !File.Exists(scroll) && !File.Exists(reading), "Expected disposable reading preferences.");
+        string original = scroll + ".original";
+        File.WriteAllText(original, "[extra]\nfuture=17\n");
+        File.CreateSymbolicLink(scroll, original);
+        var baseline = ReadDrawerLayout();
+        var edited = baseline with { Points = baseline.Points + 1, Spacing = 8 };
+        AssertNative(baseline.Scroll && !ApplyDrawerLayout(edited) && !ApplyDrawerLayout(edited) &&
+            ReadDrawerLayout() == edited && File.ReadAllText(original) == "[extra]\nfuture=17\n",
+            "Rejected scroll path was overwritten or reported saved on retry.");
+        File.Delete(scroll);
+        File.Move(original, scroll);
+        AssertNative(ApplyDrawerLayout(edited), "Repaired scroll preferences did not retry.");
+        using var config = new ConfigFile();
+        AssertNative(config.Load(scroll) == Error.Ok && config.GetValue("extra", "future").AsInt32() == 17 &&
+            config.GetValue("appearance", "size").AsInt32() == edited.Points,
+            "Scroll retry lost the font size or an unrelated field.");
+        File.Move(reading, original);
+        File.CreateSymbolicLink(reading, original);
+        AssertNative(!ApplyDrawerLayout(baseline), "Rejected reading path was reported as saved.");
+        File.Delete(reading);
+        File.Move(original, reading);
+        AssertNative(ApplyDrawerLayout(baseline) && config.Load(reading) == Error.Ok &&
+            config.GetValue("reading", "spacing").AsInt32() == baseline.Spacing,
+            "Repaired reading preferences failed to persist.");
     }
 
     private async Task TestFixedCanvasAsync()

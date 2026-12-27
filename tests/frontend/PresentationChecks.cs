@@ -72,6 +72,11 @@ internal static class PresentationChecks
             Check(!denied.SavePending && errors == 1 && applied == 1 &&
                 new PresentationSettings(file).Current.PanelOpacity == 81, "Retry lost or reapplied preferences");
         }
+        var temporary = new PresentationSettings(file, sessionOnly: true);
+        var original = File.ReadAllText(file);
+        temporary.Update(temporary.Current with { PrivacyKey = 7 });
+        Check(temporary.SavePending && temporary.Current.PrivacyKey == 7 && File.ReadAllText(file) == original,
+            "Disposable preferences were reported as persistent");
         CheckConcurrentWriters(file);
         var gate = new SceneMediaEpoch();
         var a = new MediaBoundary(Guid.NewGuid(), 1, 10, 0, 0, "ANIMATION.ERB", "PRINT_IMAGE_ANIMATION", true);

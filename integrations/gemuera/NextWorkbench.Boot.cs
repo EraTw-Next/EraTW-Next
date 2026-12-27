@@ -23,8 +23,9 @@ public partial class NextWorkbench
         SetProcessInput(false);
         SetProcessUnhandledKeyInput(false);
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var settings = new PresentationSettings(ProjectSettings.GlobalizePath(PlayerSettingPath("next-frontend.json")),
-            LegacyMasterLevel());
+        string profile = PlayerSettingPath("next-frontend.json");
+        var settings = new PresentationSettings(ProjectSettings.GlobalizePath(profile),
+            LegacyMasterLevel(), sessionOnly: SessionOnlyPreference(profile));
         settings.SaveFailed += error => GD.PushWarning("显示偏好仅应用到本次会话 · " + error);
         _preferences = settings;
         InstallModernSlots();
