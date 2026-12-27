@@ -71,7 +71,7 @@ public partial class NextWorkbench
         if (IsFloatingKey(FocusOwner)) { LeaveFloating(); return; }
         if (BootOwnsInput) { _boot.Skip(); return; }
         if (_nativeMain == null || _closing) return;
-        if (_hotkeys.PreviewIndex >= 0 || _hotkeys.Digits.Length > 0) { CancelShortcut(); return; }
+        if (_hotkeys.PreviewIndex >= 0 || _hotkeys.Digits.Length > 0) { InterruptGesture(); return; }
         if (_scroll?.RouteBetaInput(key) == true) return;
         if (Exploring && !DismissOtherNativeOptions() && !CancelObservedExit()) BackFromWorld();
     }

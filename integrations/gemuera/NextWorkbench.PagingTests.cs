@@ -329,8 +329,24 @@ public partial class NextWorkbench
             AssertNative(_hotkeys.Digits == "102" && keys[1].HasFocus() && heading.Text.Contains("102"),
                 "Auto-focus on the newly available exact choice cleared its digits");
             AssertPendingScroll(menu);
-            TapShortcut(Key.Escape);
             keys[1].Icon = null;
+            foreach (var enter in new[] { Key.Enter, Key.KpEnter })
+            {
+                if (_hotkeys.Digits.Length == 0)
+                {
+                    TapShortcut(Key.Key1);
+                    TapShortcut(Key.Key0);
+                    TapShortcut(Key.Key2);
+                }
+                AssertNative(keys[1].HasFocus() && _hotkeys.Digits == "102", "Expected a numeric preview");
+                SendShortcut(enter, true);
+                TapShortcut(Key.Escape);
+                SendShortcut(enter, false);
+                await WaitForLayout();
+                AssertPendingScroll(menu);
+                AssertNative(_hotkeys.Digits.Length == 0 && !_confirm.Visible && !keys[1].ButtonPressed,
+                    $"Escape left a held {enter} armed after numeric preview");
+            }
         }
         Verify(0);
         for (int offset = capacity; offset < keys.Length; offset += capacity)
