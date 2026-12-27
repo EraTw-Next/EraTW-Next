@@ -1838,6 +1838,7 @@ internal sealed partial class ErbLoader
             activeTimeout = null;
             if (answer.Value.Kind == 1) GlobalStatic.VEvaluator.RESULT = answer.Value.Scalar;
             else if (answer.Value.Kind == 2) GlobalStatic.VEvaluator.RESULTS = answer.Value.Text;
+            GlobalStatic.Process.NextEchoInput(answer);
         }
 
         internal void Rebind(EraTW.Next.KojoCore.PendingWait wait)

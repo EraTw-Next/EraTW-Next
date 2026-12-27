@@ -890,6 +890,23 @@ internal sealed partial class Process
         owner.RenewTitleWait(request);
     }
 
+    // doInputToEmueraProgram echoes only after accepting a value. Keep the
+    // submitted spelling (e.g. +02) until that exact core answer is consumed.
+    private (Core.WaitKey Key, string? Integer)? nextEcho;
+    internal void NextEchoInput(in Core.Answer answer)
+    {
+        if (answer.Cause == 3 || answer.Value.Kind is not (1 or 2)) return;
+        string? spelling = null;
+        if (answer.Cause == 1)
+        {
+            if (nextEcho is not { } input || input.Key != answer.Key) return;
+            spelling = input.Integer;
+            nextEcho = null;
+        }
+        console.Print(answer.Value.Kind == 2 ? answer.Value.Text : spelling ?? answer.Value.Scalar.ToString());
+        console.PrintFlush(false);
+    }
+
     internal bool NextKojoInput(long request, string text, int mouseButton = 0)
     {
         if (nextTitleLoad is { } menu)
@@ -900,6 +917,8 @@ internal sealed partial class Process
         if (NextOwnedWait(request) is not { } wait)
             return ErbLoader.BinarySelected && (state.NextBinaryRoot() || nextSceneLine != null);
         if (wait.ExpiryOnly) return true;
+        if (wait.Kind is 3 or 4 && wait.OneInput && text.Length > 1 && (mouseButton == 0 || !Config.AllowLongInputByMouse))
+            text = text[..1];
         uint option = 0;
         Core.Value value = default;
         switch (wait.Kind)
@@ -928,8 +947,6 @@ internal sealed partial class Process
                 else return true;
                 break;
             case 4:
-                if (wait.OneInput && text.Length > 1 && (mouseButton == 0 || !Config.AllowLongInputByMouse))
-                    text = text[..1];
                 value = string.IsNullOrEmpty(text) && wait.Timing == 0 && wait.DefaultValue.Kind == 2
                     ? wait.DefaultValue : Core.Value.String(text);
                 break;
@@ -939,8 +956,9 @@ internal sealed partial class Process
         nextMobChoice = mouseButton != 2 && wait is { Kind: 3, Timing: 0, DefaultValue.Kind: 0 } &&
             value is { Kind: 1, Scalar: 1 or 2 } && NextMobRoot() && NextKojo!.AtMobChoice ? value.Scalar : -1;
         nextTitleSelected = mouseButton != 2 && value is { Kind: 1, Scalar: 1 } && NextKojo!.AtTitleInput;
+        nextEcho = (wait.Key, wait.Kind == 3 && text.Length != 0 ? text : null);
         try { NextResumeKojo(request, new(wait.Key, option, value, 1)); }
-        finally { nextTitleSelected = false; nextMobChoice = -1; }
+        finally { nextEcho = null; nextTitleSelected = false; nextMobChoice = -1; }
         return true;
     }
 
