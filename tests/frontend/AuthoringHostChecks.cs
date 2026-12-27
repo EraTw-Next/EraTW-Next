@@ -1,3 +1,7 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
 using EraTW.Next.GEmuera;
 using static Program;
@@ -5,6 +9,23 @@ using static Program;
 internal static class AuthoringHostChecks
 {
     public static void Run() => Exercise().GetAwaiter().GetResult();
+
+    // Retain the handles across retirement so a GC pass cannot mask a leak.
+    private static SafeHandle[] CapturePipes(IAuthoringWorkbenchHost host)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var session = host.GetType().GetField("_session", flags)!.GetValue(host)!;
+        var child = (Process)session.GetType().GetField("_process", flags)!.GetValue(session)!;
+        static SafeHandle Handle(Stream stream) => stream is PipeStream pipe
+            ? pipe.SafePipeHandle : ((FileStream)stream).SafeFileHandle;
+        return [Handle(child.StandardInput.BaseStream), Handle(child.StandardOutput.BaseStream),
+            Handle(child.StandardError.BaseStream)];
+    }
+
+    private static void CheckClosed(SafeHandle[] pipes)
+    {
+        Check(pipes.All(pipe => pipe.IsClosed), "Author service retained redirected pipe handles");
+    }
 
     private static async Task Exercise()
     {
@@ -52,12 +73,16 @@ internal static class AuthoringHostChecks
         var otherFile = Path.Combine(other.Root, path);
         Directory.CreateDirectory(Path.GetDirectoryName(otherFile)!);
         File.WriteAllBytes(otherFile, original);
+        var previous = CapturePipes(host);
         await host.ConnectAsync(other.Root);
+        var current = CapturePipes(host);
         try { await host.ReviewAsync(story, edited); throw new Exception("wrong workspace accepted"); }
         catch (AuthorRevisionConflictException) { }
         Check(File.ReadAllBytes(otherFile).SequenceEqual(original), "second project changed");
         await host.DrainAsync();
         Check(!host.Connected, "shutdown did not detach author process");
+        CheckClosed(previous);
+        CheckClosed(current);
         for (int attempt = 0; attempt < 4; attempt++)
         {
             var connecting = host.ConnectAsync(fixture.Root);
@@ -85,6 +110,8 @@ internal static class AuthoringHostChecks
             def reply(result):
                 print(json.dumps(dict(ok=True, result=result)), flush=True)
             reply(dict(root=str(root), writable=True, files=[], errors=[]))
+            if (root / "exit").exists():
+                sys.exit(0)
             if not (root / "save").exists():
                 sys.stdin.buffer.peek(1)
                 (root / "blocked").touch()
@@ -124,5 +151,12 @@ internal static class AuthoringHostChecks
         finally { File.WriteAllText(Path.Combine(workspace.Root, "release"), ""); }
         Check((await publication).Revision == "saved", "Lost the in-flight save receipt");
         await host.DrainAsync().WaitAsync(TimeSpan.FromSeconds(4));
+        File.WriteAllText(Path.Combine(workspace.Root, "exit"), "");
+        await host.ConnectAsync(workspace.Root);
+        var exited = CapturePipes(host);
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            while (host.Connected) await Task.Delay(10, timeout.Token);
+        await host.DrainAsync();
+        CheckClosed(exited);
     }
 }

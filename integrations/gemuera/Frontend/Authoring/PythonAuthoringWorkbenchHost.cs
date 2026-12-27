@@ -210,10 +210,15 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
                 try
                 {
                     using var child = _process;
-                    if (child == null || child.HasExited) return;
+                    if (child == null) return;
+                    // Redirected streams accessed directly belong to the caller,
+                    // even when the service has already exited.
+                    using var output = child.StandardOutput;
+                    using var error = child.StandardError;
                     // Every complete request is explicitly flushed. Never retry
                     // a cancelled partial request by flushing a closing writer.
                     child.StandardInput.BaseStream.Close();
+                    if (child.HasExited) return;
                     try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
                     catch (TimeoutException)
                     {
