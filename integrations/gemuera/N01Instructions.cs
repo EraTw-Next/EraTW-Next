@@ -11,6 +11,7 @@ using MinorShift.Emuera.GameProc.Function;
 using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
 using QolSql = MinorShift.Emuera.GameData.Function.SnakeSqlManager;
+using TrSql = MinorShift.Emuera.Modern.Script.Functions.ModernSqlManager;
 
 namespace MinorShift.Emuera.GameProc;
 
@@ -103,9 +104,9 @@ internal sealed partial class ErbLoader
             5 => "魔法之森", 6 => "三途之川～冥界", 7 => "妖怪之山·麓", 8 => "妖怪之山·顶",
             9 => "地底", 10 => "梦之世界～月", 11 => "魔界", _ => "迷之领域"
         };
-        string translated = QolSql.ExecuteScalarString("TR_DB", "SELECT v FROM CSV_MAP WHERE k = @0", [place]);
+        string translated = TrSql.ExecuteScalarString("TR_DB", "SELECT v FROM CSV_MAP WHERE k = @0", [place]);
         if (string.IsNullOrEmpty(translated))
-            translated = QolSql.ExecuteScalarString("TR_DB", "SELECT v FROM TASTE_MAP WHERE k = @0", [place]);
+            translated = TrSql.ExecuteScalarString("TR_DB", "SELECT v FROM TASTE_MAP WHERE k = @0", [place]);
         if (!string.IsNullOrEmpty(translated)) place = translated;
         if (string.IsNullOrEmpty(clock) || master < 0 || master >= GlobalStatic.VEvaluator.CHARANUM ||
             EraTW.Next.GEmuera.NativeRegion.ReadValue("NAME", master) is not string player)
@@ -1172,15 +1173,22 @@ internal sealed partial class ErbLoader
         }
     }
 
-    private sealed class BinaryTranslation(string name) : EraTW.Next.GEmuera.IPinnedEffect
+    private sealed class BinaryTranslation(string name) : EraTW.Next.GEmuera.IPinnedEffect, EraTW.Next.KojoCore.IAtomicHostWithOrigins
     {
+        private static bool connected;
+        internal static void Close()
+        {
+            if (connected) TrSql.Disconnect("TR_DB");
+            connected = false;
+        }
+
         public bool Allows(EraTW.Next.KojoCore.DataRef source)
         {
             (uint line, ulong start, ulong stop) = name switch
             {
                 "host.tr_connect" => (61u, 3014ul, 3033ul),
-                "host.tr_csv" => (62u, 3035ul, 3098ul),
-                "host.tr_taste" => (63u, 3100ul, 3167ul),
+                "host.tr_csv.xml" => (62u, 3035ul, 3098ul),
+                "host.tr_taste.xml" => (63u, 3100ul, 3167ul),
                 _ => throw new EraTW.Next.KojoCore.CoreException("CAPABILITY_DENIED")
             };
             return BinarySource(source, line, start, stop,
@@ -1188,7 +1196,47 @@ internal sealed partial class ErbLoader
         }
 
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
-            => new BinaryEffect(name).Invoke(id, args, invocation);
+            => InvokeWithOrigins(id, args, invocation, default);
+
+        public EraTW.Next.KojoCore.ServiceResult InvokeWithOrigins(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args,
+            ulong invocation, EraTW.Next.KojoCore.ArgumentOrigins origins)
+        {
+            bool connect = name == "host.tr_connect";
+            string method = connect ? "SQL_CONNECT" : "SQL_IMPORT_MAP_XML";
+            if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                    .TryGetValue(method, out var sql) || sql.ReturnType != EraType.Integer)
+                return new(1, default, "CAPABILITY_DENIED");
+            var vm = GlobalStatic.VEvaluator;
+            try
+            {
+                if (connect)
+                {
+                    IOperandTerm[] operands = [new SingleTerm("TR_DB")];
+                    if (!args.IsEmpty || sql.CheckArgumentType(method, operands) != null)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    vm.RESULT = sql.GetIntValue(GlobalStatic.EMediator, operands);
+                    connected = vm.RESULT == 1;
+                }
+                else
+                {
+                    bool csv = name == "host.tr_csv.xml";
+                    if (!connected || args.Length != (csv ? 2 : 1)) return new(1, default, "CAPABILITY_DENIED");
+                    for (int i = 0; i < args.Length; ++i)
+                        if (!origins.IsLiteral(i) || args[i] is not { Kind: 2, Text.Length: > 0 and <= 262132 })
+                            return new(1, default, "CAPABILITY_DENIED");
+                    // V1 text records exclude the original XML BOM.
+                    byte[] data = System.Text.Encoding.UTF8.GetBytes("\uFEFF" + args[0].Text + (csv ? args[1].Text : ""));
+                    string digest = csv ? "0A31D36E3D43DB83E77B3D7446E167D884A6F878D02C80391A7B6658A4AB721D"
+                        : "31D53C64B9FFB65A382383F9262ABA798BF4DAA17F382AED0A88D675992EEF54";
+                    if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)) != digest)
+                        return new(1, default, "CAPABILITY_DENIED");
+                    vm.RESULT = TrSql.ImportTranslationMap(csv, data);
+                }
+                return new(0, default, "OK");
+            }
+            catch (Exception e) when (e is CodeEE or InvalidOperationException or System.Xml.XmlException or Microsoft.Data.Sqlite.SqliteException)
+            { return new(2, default, "HOST_FAULT"); }
+        }
     }
 
     private sealed class BinaryEffect(string service) : EraTW.Next.KojoCore.IAtomicHost
@@ -1319,37 +1367,6 @@ internal sealed partial class ErbLoader
                 case "redraw" when args is [{ Kind: 1 }]:
                     GlobalStatic.EMediator.Console.SetRedraw(args[0].Scalar);
                     return new(0, default, "OK");
-                case "host.tr_connect" or "host.tr_csv" or "host.tr_taste" when args.IsEmpty:
-                {
-                    // Use E's own SQL_CONNECT default (:memory:, replaceExisting=false)
-                    // and XML importer. No connection, SQL, filename or table from IR.
-                    string method = "SQL_CONNECT";
-                    IOperandTerm[] operands = [new SingleTerm("TR_DB")];
-                    try
-                    {
-                        if (service != "host.tr_connect")
-                        {
-                            bool csv = service == "host.tr_csv";
-                            string file = System.IO.Path.GetFullPath(System.IO.Path.Combine(Program.WorkingDir,
-                                "plugins", csv ? "tw_csv_chs.xml" : "tw_taste_chs.xml"));
-                            string digest = csv ? "0A31D36E3D43DB83E77B3D7446E167D884A6F878D02C80391A7B6658A4AB721D"
-                                : "31D53C64B9FFB65A382383F9262ABA798BF4DAA17F382AED0A88D675992EEF54";
-                            using var stream = System.IO.File.OpenRead(file);
-                            if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)) != digest)
-                                return new(1, default, "CAPABILITY_DENIED");
-                            method = "SQL_IMPORT_MAP_XML";
-                            operands = [operands[0], new SingleTerm(csv ? "CSV_MAP" : "TASTE_MAP"), new SingleTerm(file)];
-                        }
-                        if (!MinorShift.Emuera.GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
-                                .TryGetValue(method, out var sql) || sql.ReturnType != EraType.Integer ||
-                            sql.CheckArgumentType(method, operands) != null)
-                            return new(1, default, "CAPABILITY_DENIED");
-                        vm.RESULT = sql.GetIntValue(GlobalStatic.EMediator, operands);
-                        return new(0, default, "OK");
-                    }
-                    catch (Exception e) when (e is CodeEE or System.IO.IOException or UnauthorizedAccessException or ArgumentException)
-                    { return new(2, default, "HOST_FAULT"); }
-                }
                 case "host.call_missing" when args.IsEmpty:
                     return new(2, default, "CALLFORM_TARGET_MISSING");
                 case "host.regex" when args is [{ Kind: 2 }, { Kind: 2 }, { Kind: 1 }]:

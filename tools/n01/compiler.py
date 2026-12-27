@@ -75,6 +75,12 @@ TR_INIT = {
     62: ('SQL_IMPORT_MAP_XML', '"TR_DB", "CSV_MAP", "plugins/tw_csv_chs.xml"', 'host.tr_csv'),
     63: ('SQL_IMPORT_MAP_XML', '"TR_DB", "TASTE_MAP", "plugins/tw_taste_chs.xml"', 'host.tr_taste'),
 }
+TR_MAPS = {
+    'host.tr_csv.xml': ('tw_csv_chs.xml', 410050, '0a31d36e3d43db83e77b3d7446e167d884a6f878d02c80391a7b6658a4ab721d'),
+    'host.tr_taste.xml': ('tw_taste_chs.xml', 178392, '31d53c64b9ffb65a382383f9262aba798bf4daa17f382aed0a88d675992eef54'),
+}
+TR_SITES = {'host.tr_connect': (61, 3014, 3033), 'host.tr_csv.xml': (62, 3035, 3098),
+            'host.tr_taste.xml': (63, 3100, 3167)}
 _TR_FILES = frozenset({
     '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a',  # CSV
     'bed83f5c3ef4c4f53ea6122bfed473c8b963830bf52e0d59f285a51739fc4285',  # OBJ

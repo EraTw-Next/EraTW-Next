@@ -8,26 +8,73 @@ import pytest
 from tests.n01_linked import linked_public_package, original_scripts
 from tools.n01 import batch, binary_pack as bp, launch
 from tools.n01.binary_verify import verify_package
-from tools.n01.kojo_candidate import FullInventory
+from tools.n01.compiler import TR_INIT_PATH, TR_MAPS
+from tools.n01.kojo_candidate import FullInventory, _registered_pages
+
+
+def title_inventory(*, translation=False):
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the original SYSTEM_TITLE')
+    path = 'ERB/TITLE.ERB'
+    scripts = {path, 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB'}
+    if translation:
+        scripts.add(TR_INIT_PATH)
+    raw, manifest, symbols, package = original_scripts(Path(root), scripts)
+    units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
+    title, = (u for u in units if u.name == 'system_title')
+    files = {path: (replace(title, ops=tuple(o for o in title.ops if o.at.line <= 22)),)}
+    if translation:
+        # Exercise the real call and the three TR_DB statements independently
+        # of the preceding card, dish and portrait initializers.
+        files[path] = (replace(title, ops=tuple(o for o in title.ops if o.at.line == 28)),)
+        db, = batch.lower(raw[TR_INIT_PATH], author=False, aliases={}, symbols=symbols, source_path=TR_INIT_PATH)
+        files[TR_INIT_PATH] = (replace(db, ops=tuple(o for o in db.ops if o.at.line >= 61)),)
+    linked = batch.bind(files, package=package, sources=raw, writer_symbols=symbols, engine_order=tuple(files))
+    rows = [(manifest[p], u, None) for p, group in linked.items() for u in group]
+    assert not any(u.issues for _, u, _ in rows)
+    scopes = {(s.path, u.header.line): ('public', bp.PUBLIC) for s, u, _ in rows}
+    return FullInventory(tuple(manifest.values()), rows, [], {}, {}, {}, {}, {}, True, symbols=symbols,
+                         scopes=scopes, public_actor_nos=dict.fromkeys(scopes, bp.PUBLIC))
 
 
 @pytest.fixture(scope='module')
 def startup():
-    if not (root := os.getenv('PA_SOURCE')):
-        pytest.skip('PA_SOURCE required for the original SYSTEM_TITLE')
-    path = 'ERB/TITLE.ERB'
-    raw, manifest, symbols, package = original_scripts(
-        Path(root), {path, 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB'})
-    units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
-    title, = (u for u in units if u.name == 'system_title')
-    prefix = replace(title, ops=tuple(o for o in title.ops if o.at.line <= 22))
-    linked = batch.bind({path: (prefix,)}, package=package, sources=raw, writer_symbols=symbols,
-                        engine_order=(path,))
-    unit, = linked[path]
-    assert not unit.issues
-    loc = path, unit.header.line
-    return FullInventory(tuple(manifest.values()), [(manifest[path], unit, None)], [], {}, {}, {}, {}, {},
-                         True, symbols=symbols, scopes={loc: ('public', bp.PUBLIC)}, public_actor_nos={loc: bp.PUBLIC})
+    return title_inventory()
+
+
+@pytest.fixture(scope='module')
+def translations():
+    return title_inventory(translation=True)
+
+
+def test_missing_translation_xml_rejects_the_call_chain(translations):
+    inv = replace(translations, blocked=[])
+    _, counts, _ = bp.full_layout(inv, {'op': {}})
+    assert counts['compiledUnits'] == 0
+    assert any('tw_csv_chs.xml' in why for _, _, why in inv.blocked)
+
+
+def test_translation_records_are_bound_to_the_distributed_xml(translations, tmp_path):
+    root = Path(os.environ['PA_SOURCE'])
+    if not (root / 'plugins').is_dir():
+        pytest.skip('original translation XML required')
+    digests = {s.path: s.digest for s in translations.manifest}
+    pages, _ = _registered_pages(root, digests)
+    assert TR_MAPS.keys() <= pages.keys()
+    inv = replace(translations, blocked=[], xml_pages=pages)
+    data, counts, grants = bp.full_layout(inv, {'op': {}})
+    assert counts['compiledUnits'] == 2
+    assert {g.name: g.parameters for g in grants if g.name.startswith('host.tr_')} == {
+        'host.tr_connect': (), 'host.tr_csv.xml': (2, 2), 'host.tr_taste.xml': (2,)}
+    verify_package(data, native=True, tables=bp.runtime_tables(inv))
+    (tmp_path / 'plugins').mkdir()
+    for wire, (leaf, _, _) in TR_MAPS.items():
+        altered = pages[wire][:-1] + b'!'
+        (tmp_path / 'plugins' / leaf).write_bytes(altered)
+        assert wire not in _registered_pages(tmp_path, digests)[0]
+        bad = replace(inv, blocked=[], xml_pages={**pages, wire: altered})
+        _, counts, _ = bp.full_layout(bad, {'op': {}})
+        assert counts['compiledUnits'] == 0 and any(leaf in why for _, _, why in bad.blocked)
 
 
 def test_title_uses_one_closed_global_slot_operation(startup):

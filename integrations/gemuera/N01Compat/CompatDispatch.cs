@@ -1880,9 +1880,16 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         if (name == "literal-bar") return b is { Mode: 6, Permission: 4 } && sig.Parameters is [2] && sig.Result == 0;
         if (b is { Mode: 4, Permission: 4 } && Qol.TryGetValue(name, out var site))
             return sig.Result == (site.Key.Length != 0 || site.Operation is "text" or "columnText" ? 2 : 1) && site.Accepts(sig.Parameters.AsSpan());
+        if (b is { Mode: 4, Permission: 4 } && sig.Result == 0 && name.StartsWith("host.tr_", StringComparison.Ordinal))
+            return name switch
+            {
+                "host.tr_connect" => sig.Parameters.IsEmpty,
+                "host.tr_csv.xml" => sig.Parameters is [2, 2],
+                "host.tr_taste.xml" => sig.Parameters is [2],
+                _ => false
+            };
         if (b.Permission == 4 && sig.Parameters.IsEmpty && sig.Result == 0)
-            return (b.Mode, name) is (4, "host.tr_connect" or "host.tr_csv" or "host.tr_taste")
-                or (4, "get-time" or "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
+            return (b.Mode, name) is (4, "get-time" or "host.clear_memory" or "host.stop_bgm" or "host.stop_sound" or "host.call_missing")
                 or (6, "text-bgc-off" or "style.default" or "reset-foreground" or "separator-line" or "host.wait_no_focus"
                     or "host.wait_expiry_only" or "host.wait_one_text"
                     or "animation-await" or "add-bold" or "add-italic" or "force-wait" or "wait-any-key");

@@ -13,7 +13,8 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .builtin_rules import IFRAND_EFFECTS, INPUT_MACROS, MACRO_SOURCE, SYSTEM_EFFECTS, VARIABLE_READS, macro_site
 from .timed_input import WAIT_SETTINGS, wait_marker
-from .compiler import (BitWrite, Op, Span, TITLE_DIGEST, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
+from .compiler import (BitWrite, Op, Span, TITLE_DIGEST, TR_INIT_PATH, TR_INIT_DIGEST, TR_MAPS, TR_SITES,
+                       SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
                        K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
 from .kojo_relink import SENDER, SENDER_SHA
 from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES
@@ -408,6 +409,7 @@ _EFFECTS = {**AUDIO_EFFECTS,
             'tooltip-setcolor': ((1, 1), 0, 6), 'tooltip-setfont': ((2,), 0, 6), 'set-font': ((2,), 0, 6),
             'host.times': ((1, 2), 1, 4), 'host.throw': ((2,), 0, 4),
             **dict.fromkeys(('host.tr_connect', 'host.tr_csv', 'host.tr_taste'), ((), 0, 4)),
+            'host.tr_csv.xml': ((2, 2), 0, 4), 'host.tr_taste.xml': ((2,), 0, 4),
             **{f'host.xml.{row}': ((2,), 2, 4) for row in (9, 10, 15, 16)},
             'host.bgi': ((1, 2), 1, 4),
             'host.clock.ms': ((), 1, 4),
@@ -3553,6 +3555,21 @@ def _fragments(raw):
         yield raw
 
 
+def _translation_ops(unit, pages):
+    # Keep the W2 source directives argument-free. Only the native linker
+    # supplies immutable UTF-8 records. v1 text omits the verified XML BOM.
+    for op in unit.ops:
+        if op.kind in ('host.tr_csv', 'host.tr_taste'):
+            wire = op.kind + '.xml'
+            data = pages.get(wire)
+            leaf, size, digest = TR_MAPS[wire]
+            if (op.value is not None or op.at != TR_SITES[wire] or type(data) is not bytes or len(data) != size
+                    or sha256(data).hexdigest() != digest):
+                raise ValueError(f'PACK_CAPABILITY: missing or incompatible translation map {leaf}')
+            op = Op(wire, tuple(Literal(part.decode('utf-8')) for part in _fragments(data.removeprefix(b'\xef\xbb\xbf'))), op.at)
+        yield op
+
+
 def _archive(inventory, ids, used, add, metrics):
     digests = {s.path: bytes.fromhex(s.digest) for s in inventory.manifest}
     # Source intervals are real kind-7 rows, never callable stubs. Identical
@@ -3847,6 +3864,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                 and not batch92(src, u, op, scope=scope_by_block[block], book=book,
                                                 symbols=symbols, manifest=inventory.manifest)):
                             raise ValueError('CAPABILITY_DENIED: unproved public V store')
+                if (u.name == 'qol_db_init' and defaults is not None and system_unit(block, src, u)
+                        and (src.path, src.digest) == (TR_INIT_PATH, TR_INIT_DIGEST)):
+                    u = replace(u, ops=tuple(_translation_ops(u, inventory.xml_pages)))
                 if u.name in ('qol_card_init', 'qol_card_load_defs', 'portrait_map_init', 'img_sql_init'):
                     from .terms import QOL_TABLES, QOL_SITES
                     bound = []

@@ -746,7 +746,7 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryMap(name)));
                     else if (grant.Mode == 4 && (name == "host.dt_ids" || name.StartsWith("dt.", StringComparison.Ordinal)))
                         reads.Add(new(grant, new BinaryNativeTable(name)));
-                    else if (grant.Mode == 4 && name is ("host.tr_connect" or "host.tr_csv" or "host.tr_taste"))
+                    else if (grant.Mode == 4 && name.StartsWith("host.tr_", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryTranslation(name)));
                     else if (grant.Mode == 4 && name is ("host.menu.pop" or "host.menu.sequence"))
                         reads.Add(new(grant, new BinaryMenu(name)));
@@ -789,6 +789,7 @@ namespace MinorShift.Emuera.GameProc
         {
             art?.Dispose(); art = null;
             BinaryQol.Close();
+            BinaryTranslation.Close();
             BinaryGlobals.Clear();
             binaryDlcTable = null;
             binaryServices = null;

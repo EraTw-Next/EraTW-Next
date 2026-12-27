@@ -310,6 +310,13 @@ class _Graph:
         if tag == 5:
             cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
             grant = self.bindings.get(cap)
+            if grant and grant.name.startswith('host.tr_'):
+                from .compiler import TR_INIT_PATH, TR_INIT_DIGEST, TR_SITES
+                block, row = first_source
+                path, sha, first, last, occurrence, start, stop = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+                _need(count == occurrence == 1 and first == last and
+                      (self.symbol(path, 7), sha.hex()) == (TR_INIT_PATH, TR_INIT_DIGEST) and
+                      TR_SITES.get(grant.name) == (first, start, stop), 'PACK_CAPABILITY', 'translation source')
             if grant and grant.name.endswith(('.qolexists', '.qolvalue', '.qolsort')):
                 from .w3_f0d1 import QOL, QOL_SHA, QOL_LINES
                 block, row = first_source
@@ -545,17 +552,24 @@ class _Graph:
                           unpack_from('<IBqIII', prefix, 4) == (1, 1, 1, 0, *key),
                           'PACK_CAPABILITY', 'title global entry')
                 from .terms import QOL_TABLES
-                if b.name.startswith('host.xml.') or b.name in QOL_TABLES:
-                    # Only a literal package text page can stand for an asset.
+                from .compiler import TR_MAPS
+                if b.name.startswith('host.xml.') or b.name in QOL_TABLES or b.name in TR_MAPS:
+                    # A fixed asset can span multiple literal text records.
                     xml = _Cursor(r.data[r.pos:])
-                    _need(xml.u() == 1 and xml.u(1) == 2, 'PACK_CAPABILITY', 'resource operand')
-                    ref = xml.ref()
-                    self.data_ref(ref, 3)
-                    digest = {'host.xml.9': '2cd87976183dc4f7cf16954765528c855c74b271d7580dbc140e0a0b7ca2d770',
-                              'host.xml.10': '3d6995752041183648ff7758e5e419665cba0f0ae60ccc903dbcc048375e2cc8'}.get(b.name, QOL_TABLES.get(b.name))
-                    _need((ref == (0, 0) if not digest else ref != (0, 0) and
-                           sha256(tuple(records(self.view.block(ref[0])))[ref[1]-1]).hexdigest() == digest),
-                          'PACK_CAPABILITY', 'resource content')
+                    digest = TR_MAPS[b.name][2] if b.name in TR_MAPS else {
+                        'host.xml.9': '2cd87976183dc4f7cf16954765528c855c74b271d7580dbc140e0a0b7ca2d770',
+                        'host.xml.10': '3d6995752041183648ff7758e5e419665cba0f0ae60ccc903dbcc048375e2cc8',
+                    }.get(b.name, QOL_TABLES.get(b.name))
+                    _need(xml.u() == len(b.parameters), 'PACK_CAPABILITY', 'resource arity')
+                    content = sha256(b'\xef\xbb\xbf' if b.name in TR_MAPS else b'')
+                    for _ in b.parameters:
+                        _need(xml.u(1) == 2, 'PACK_CAPABILITY', 'resource operand')
+                        ref = xml.ref()
+                        self.data_ref(ref, 3)
+                        _need((ref != (0, 0)) == bool(digest), 'PACK_CAPABILITY', 'resource reference')
+                        if digest:
+                            content.update(tuple(records(self.view.block(ref[0])))[ref[1]-1])
+                    _need(not digest or content.hexdigest() == digest, 'PACK_CAPABILITY', 'resource content')
                 if b.name.startswith(('frame.', 'wide.')):
                     from .kojo_core import FRAME_SERVICES, WIDE_SERVICES
                     large = b.name in WIDE_SERVICES

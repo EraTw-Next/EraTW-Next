@@ -2008,8 +2008,32 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                    for key, (path, slot) in _ordered_winners(build).items()}
     shared_edges = _explicit_shared_edges(shared_rows, (
         (scopes.get((src.path, unit.header.line)), unit) for src, unit, _ in units))
+    xml_pages, table_pages = _registered_pages(root, digests) if build is not None else ({}, {})
+    return FullInventory(
+        manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys, frozen_targets=frozen_targets,
+        counter_arm=selected_counter,
+        gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
+        ordered_winners=winners, verified_sites=frozenset(verified_sites),
+        scene_order=tuple(build.engine_order or ()) if build is not None else (),
+        original_intervals=tuple(r for group in original.values() for r in group),
+        symbols=build.symbols if build else None, scopes=scopes,
+        public_actor_nos=public_actor_nos, shared_edges=shared_edges, xml_pages=xml_pages, table_pages=table_pages)
+
+
+def _registered_pages(root, digests):
+    """Read the fixed business resources at link time. PA_GAME contains only CSV tables."""
+    from .compiler import TR_INIT_DIGEST, TR_INIT_PATH, TR_MAPS
     xml_pages = {}
-    if build is not None and digests.get('ERB/BODY_INFO/BBAS_DATASET.ERB') == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01':
+    if digests.get(TR_INIT_PATH) == TR_INIT_DIGEST:
+        for wire, (leaf, size, digest) in TR_MAPS.items():
+            asset = root / 'plugins' / leaf
+            if (asset.resolve() != root.resolve() / 'plugins' / leaf or not asset.is_file()
+                    or asset.stat().st_size != size or asset.stat().st_nlink != 1):
+                continue
+            data = asset.read_bytes()
+            if sha256(data).hexdigest() == digest:
+                xml_pages[wire] = data
+    if digests.get('ERB/BODY_INFO/BBAS_DATASET.ERB') == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01':
         # Fixed import IDs only. Never follow a replacement link out of the game.
         for row, filename, digest in (
             (9, 'schema.xml', '2f82d14591663d07f6f97d5b7979bef1b9e9f808a2149b63c5372e2376eb1c6f'),
@@ -2027,39 +2051,30 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     # Only pre-registered distributions, read as bytes. Never open a disk
     # database, load SQL from a package, or synthesize missing business rows.
     table_pages = {}
-    if build is not None:
-        import sqlite3
-        for module, leaf, digest, queries in (
-            ('card', 'qol_card.db', 'f1f8dfe84ae3d567c6e9b3f518170234e11e558d0ffe091b3164096ec71e9e2a',
-             ('SELECT * FROM _meta ORDER BY rowid', 'SELECT * FROM QOL_CARD_DB ORDER BY rowid',
-              'SELECT * FROM QOL_CARD_EFFECT_DB ORDER BY rowid')),
-            ('portrait', 'portrait_map.db', '8df844f5bb5021fb3b35c8dbb287402cce43499b9e49b1c9502d36055aa8205a',
-             ('SELECT * FROM PORTRAIT_MAP ORDER BY rowid',)),
-            ('img', 'img_index.db', 'cd6760c47fbd02b8a2009ca4aa9f4b34293210f1d032979c15a1fbcaed6b44bf',
-             ('SELECT * FROM _meta ORDER BY rowid', 'SELECT * FROM chara_img_priority ORDER BY rowid'))):
-            asset = root / 'plugins' / leaf
-            if (asset.resolve() != root.resolve() / 'plugins' / leaf or not asset.is_file()
-                    or asset.stat().st_size > 262144):
-                continue
-            payload = asset.read_bytes()
-            if sha256(payload).hexdigest() != digest:
-                continue
-            db = sqlite3.connect(':memory:')
-            try:
-                db.deserialize(payload)
-                rows = [db.execute(q).fetchall() for q in queries]
-                table_pages[module] = json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
-            finally:
-                db.close()
-    return FullInventory(
-        manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys, frozen_targets=frozen_targets,
-        counter_arm=selected_counter,
-        gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
-        ordered_winners=winners, verified_sites=frozenset(verified_sites),
-        scene_order=tuple(build.engine_order or ()) if build is not None else (),
-        original_intervals=tuple(r for group in original.values() for r in group),
-        symbols=build.symbols if build else None, scopes=scopes,
-        public_actor_nos=public_actor_nos, shared_edges=shared_edges, xml_pages=xml_pages, table_pages=table_pages)
+    import sqlite3
+    for module, leaf, digest, queries in (
+        ('card', 'qol_card.db', 'f1f8dfe84ae3d567c6e9b3f518170234e11e558d0ffe091b3164096ec71e9e2a',
+         ('SELECT * FROM _meta ORDER BY rowid', 'SELECT * FROM QOL_CARD_DB ORDER BY rowid',
+          'SELECT * FROM QOL_CARD_EFFECT_DB ORDER BY rowid')),
+        ('portrait', 'portrait_map.db', '8df844f5bb5021fb3b35c8dbb287402cce43499b9e49b1c9502d36055aa8205a',
+         ('SELECT * FROM PORTRAIT_MAP ORDER BY rowid',)),
+        ('img', 'img_index.db', 'cd6760c47fbd02b8a2009ca4aa9f4b34293210f1d032979c15a1fbcaed6b44bf',
+         ('SELECT * FROM _meta ORDER BY rowid', 'SELECT * FROM chara_img_priority ORDER BY rowid'))):
+        asset = root / 'plugins' / leaf
+        if (asset.resolve() != root.resolve() / 'plugins' / leaf or not asset.is_file()
+                or asset.stat().st_size > 262144):
+            continue
+        payload = asset.read_bytes()
+        if sha256(payload).hexdigest() != digest:
+            continue
+        db = sqlite3.connect(':memory:')
+        try:
+            db.deserialize(payload)
+            rows = [db.execute(q).fetchall() for q in queries]
+            table_pages[module] = json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
+        finally:
+            db.close()
+    return xml_pages, table_pages
 
 
 def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):

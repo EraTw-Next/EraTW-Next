@@ -346,6 +346,7 @@ def digest(data: bytes) -> str:
 
 N01_PATHS = tuple("Scripts/Emuera/" + path for path in (
     "GameData/ParserMediator.cs",
+    "Modern/Script/Functions/ModernSqlManager.cs",
     "Program.cs", "Config/Config.cs", "Sub/Preload.cs", "GameProc/Process.cs",
     "GameProc/ErbLoader.cs", "GameProc/Process.LazyLoading.cs", "GameData/StrForm.cs",
     "GameView/EmueraConsole.cs"))
@@ -359,7 +360,27 @@ def patch_n01(path: str, text: str) -> str:
         anchor = signature + "\n\t\t{"
         text = replace_once(text, anchor, anchor + f"\n\t\t\tif ({enabled}) {statement}")
 
-    if path.endswith("/Process.cs"):
+    if path.endswith("/ModernSqlManager.cs"):
+        # Share the engine's exact transaction, InnerText/InnerXml and duplicate
+        # key behavior. Only the binary translation service supplies bound bytes.
+        load = ("var connection = GetConnection(dbName);\n\t\tvar document = new XmlDocument();\n"
+                "\t\tdocument.Load(ResolveDataPath(filePath, false));")
+        text = replace_once(text, load, load + """
+        return ImportMapRows(connection, tableName, document);
+    }
+
+    internal static long ImportTranslationMap(bool csv, byte[] data)
+    {
+        var connection = GetConnection("TR_DB");
+        var document = new XmlDocument();
+        using var stream = new MemoryStream(data, writable: false);
+        document.Load(stream);
+        return ImportMapRows(connection, csv ? "CSV_MAP" : "TASTE_MAP", document);
+    }
+
+    static long ImportMapRows(SqliteConnection connection, string tableName, XmlDocument document)
+    {""")
+    elif path.endswith("/Process.cs"):
         text = replace_once(text, "Preload.Load(Program.ErbDir, !Config.UseLazyLoading);",
                             "if (!ErbLoader.N01Selected) Preload.Load(Program.ErbDir, !Config.UseLazyLoading);")
         first = "HeaderFileLoader hLoader = new HeaderFileLoader(console, idDic, this);"

@@ -5,7 +5,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from typing import Iterable, NamedTuple
 
 from .builtin_rules import VARIABLE_READS
-from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_INIT, Unit, _returns_on_all_branches
+from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_SITES, Unit, _returns_on_all_branches
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
@@ -1881,8 +1881,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
         elif k.startswith('host.tr_'):
             _check(not unit.author and not unit.method and not unit.params and unit.source_name == 'QOL_DB_INIT'
-                   and v is None and op.at.line in TR_INIT and TR_INIT[op.at.line][2] == k, 'invalid TR_DB site')
-            emit(5, Effect(body.service(k, 4, ()), (), 0, ref(i+1)))
+                   and TR_SITES.get(k) == op.at and (v is None if k == 'host.tr_connect'
+                   else type(v) is tuple and all(type(x) is Literal for x in v)), 'invalid TR_DB site')
+            args = tuple(body.expr(x) for x in (v or ()))
+            emit(5, Effect(body.service(k, 4, args), args, 0, ref(i+1)))
         elif k.startswith('tooltip-') or k == 'set-font':
             _check(not unit.author, 'native presentation only')
             args = tuple(_integer(body.expr(x)) for x in (v if type(v) is tuple else (v,)))
