@@ -243,7 +243,9 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             // Choosing the same directory keeps the document, caret and undo history.
             if (_story is { } current && SameDirectory(current.Root, directory))
             {
-                _editor.GrabFocus();
+                _path.Text = current.Root;
+                if (_host.Connected) _editor.GrabFocus();
+                else Connect();
                 return;
             }
             GuardDraft(() => { _path.Text = directory; LoadStory(null); });

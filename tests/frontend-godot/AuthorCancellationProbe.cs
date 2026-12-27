@@ -243,6 +243,19 @@ public partial class FrontendProbe
         Require(projectPath.Text == service.Project.Root && panel.HasDraft &&
             files.IsVisibleInTree() && editor.Editable && editor.Text == draft && editor.HasUndo() &&
             service.Writes == 0, "Reconnect did not restore files and the unmodified draft.");
+        service.Disconnect();
+        await Frame();
+        await Frame();
+        projectPath.Text = "/abandoned";
+        Shortcut(Key.O);
+        await Frame();
+        var reconnect = panel.GetChildren().OfType<FileDialog>().Single(dialog => dialog.Visible);
+        reconnect.Hide();
+        reconnect.EmitSignal(FileDialog.SignalName.DirSelected, service.Project.Root);
+        await Frame();
+        Require(service.Connected && projectPath.Text == service.Project.Root && panel.HasDraft &&
+            files.IsVisibleInTree() && editor.Editable && editor.Text == draft && editor.HasUndo() &&
+            service.Writes == 0, "Re-selecting the offline project did not reconnect its unmodified draft.");
         var filter = (LineEdit)panel.FindChild("AuthorFilter", true, false);
         filter.Text = "second";
         filter.EmitSignal(LineEdit.SignalName.TextChanged, filter.Text);
