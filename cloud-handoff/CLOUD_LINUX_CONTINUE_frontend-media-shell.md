@@ -290,3 +290,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - WaitClock 记录首次获得截止时间的单调时刻，重绘继承、读档隔离，仅诊断输出相对毫秒。默认输入时钟与授权不变。真实原生回绕和晚挂接测试通过，首轮 80 ms 样本初绑正值 3、后续正值 5、已替换 2。解析器验证首次挂接已过期、渲染结束已过期和后续才过期三类边界，拒绝冲突回执。
 - 修正隔离环境误过滤 native-integration.yml 所需 ERATW_RESOURCE_REPORT，仍过滤玩家目录和外部媒体。15 项解析和环境检查通过，仓外实跑读取 JSONL，ERATW_RESOURCE_WORKING_SET 与 ERATW_RESOURCE_NATIVE 各 1 条。
 - 项目切换和服务提前退出均在会话串行锁内显式释放三条管道，不重发取消的输入，不打断已确认保存。AuthoringHostChecks 保留真实管道句柄，切换工程、服务先退、阻塞取消及延迟保存通过。
+- COM604 只有原文命令和当前位置时仍按命令搜索，保留当前位置资料，统计仅含命令。组件先复现“回去”无法过滤；修复后 1 / 2、首击定位、再次 Enter 发原值 100，混合地点和人物检索通过。

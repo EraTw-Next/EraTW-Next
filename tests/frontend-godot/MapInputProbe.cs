@@ -233,6 +233,19 @@ public partial class FrontendProbe
         overlay.Bind(map with { Nodes = [pier with { Name = "小铃" }, tea] }, retainView: true);
         Tap(Key.Enter);
         Require(Card(10).HasFocus() && sent == 6, "Person match displaced the exact place name");
+        // COM604 can supply a current location even without any destinations.
+        overlay.Bind(plain with { Nodes = [new("here", "林间驿站", MapAccess.Current), ..plain.Nodes] });
+        search.GrabFocus();
+        Filter("回去");
+        await Frame();
+        Require(summary.Text.Contains("1 / 2") && overlay.FindChild("MapTool_0", true, false) == null,
+            "Current location prevented command filtering");
+        Tap(Key.Enter);
+        await Frame();
+        Require(((Button)overlay.FindChild("MapTool_1", true, false)).HasFocus() &&
+            selected.Text.StartsWith("回去") && sent == 6, "Current location displaced exact command focus");
+        Tap(Key.Enter);
+        Require(sent == 7 && value == "100", "Location context changed the selected command");
         overlay.Dismiss();
         port.QueueFree();
         await Frame();

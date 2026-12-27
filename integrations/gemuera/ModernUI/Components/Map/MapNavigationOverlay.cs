@@ -200,11 +200,16 @@ internal sealed partial class MapNavigationOverlay : Control
         MapNode? previous = focus != null && (_cards.TryGetValue(focus, out var item) ||
             _tools.TryGetValue(focus, out item)) ? item : null;
         ClearBoard();
-        _commandsOnly = data.Nodes.Length > 0 && data.Nodes.All(n => n.Access == MapAccess.Tool);
+        // COM604 may include the current location as context. It is never
+        // a destination and must not disable search over the offered commands.
+        int toolCount = data.Nodes.Count(n => n.Access == MapAccess.Tool);
+        _commandsOnly = toolCount > 0 && data.Nodes.All(n => n.Access is MapAccess.Tool or MapAccess.Current);
         _search.PlaceholderText = _commandsOnly ? "搜索出行指令    Ctrl + F" : "搜索地点或人物    Ctrl + F";
         UiButtons.Availability(_people, !_commandsOnly, "只看已显示人物的地点", "当前只有出行指令");
         UiButtons.Availability(_pinned, !_commandsOnly, "只看已收藏的地点", "当前只有出行指令");
-        _page = Presenter.Present(data, new(_search.Text, _people.ButtonPressed, _pinned.ButtonPressed));
+        _page = Presenter.Present(data, new(_search.Text, !_commandsOnly && _people.ButtonPressed,
+            !_commandsOnly && _pinned.ButtonPressed));
+        if (_commandsOnly) _page = _page with { Mode = MapMode.List, Connections = [] };
         UiButtons.Availability(_switch, _page.Mode != MapMode.List, "切换空间图与分组列表", "当前资料仅适合分组列表");
         if (_switch.Disabled) _list = false;
         if (_list) _page = _page with { Mode = MapMode.List, Connections = [] };
@@ -236,7 +241,7 @@ internal sealed partial class MapNavigationOverlay : Control
             (!_commandsOnly || n.Name.Contains(_search.Text.Trim(), StringComparison.OrdinalIgnoreCase))).ToArray();
         if (_commandsOnly)
         {
-            _summary.Text = $"原菜单    ·    可选 {tools.Count(n => n.CanChoose)} / {data.Nodes.Length}";
+            _summary.Text = $"原菜单    ·    可选 {tools.Count(n => n.CanChoose)} / {toolCount}";
             _location.Text = data.Location;
             Group(tools.Length > 0 ? "可用出行指令" : "未找到指令，请更换关键词");
         }
