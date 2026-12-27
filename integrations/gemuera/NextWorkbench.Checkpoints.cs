@@ -278,7 +278,8 @@ public partial class NextWorkbench
     {
         int slot = (int)_checkpointSlot.Value;
         if (slot is >= 0 and < 100) SelectGalleryPage(slot / 20);
-        if (!_checkpointPanel.Visible && !OpenPanel(UiLayer.Secondary, _checkpointPanel.Hide)) return;
+        if (!_checkpointPanel.Visible && !OpenPanel(UiLayer.Secondary, _checkpointPanel.Hide,
+            focusFallback: () => _galleryClose.GrabFocus())) return;
         MoveChild(_checkpointPanel, -1);
         _checkpointPanel.Show();
         MoveChild(_shortcuts, -1);

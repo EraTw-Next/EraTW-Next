@@ -90,6 +90,21 @@ public partial class NextWorkbench
         PressW1Button(UiControl<Button>(_confirm, "ConfirmAction"));
         AssertNative(commits == 1 && !_confirm.Visible && _saveCheckpoint.HasFocus(),
             "Fresh confirmation did not complete exactly once.");
+        ConfirmCheckpoint("手动槽 01", false, false, () => ++commits);
+        await WaitForLayout(4);
+        TapShortcut(Key.F10);
+        _checkpointSlot.Value = -1;
+        RenderCheckpointPanel();
+        await WaitForLayout();
+        AssertNative(_privacy && _saveCheckpoint.Disabled, "Concealed gallery still allowed an empty selection");
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        await CancelFromController();
+        AssertNative(!_confirm.Visible && _checkpointPanel.Visible && _galleryClose.HasFocus() &&
+            _overlays.Top == UiLayer.Secondary && commits == 1 && _checkpointAction == null,
+            $"Invalidated gallery opener left focus on {FocusOwner?.Name}");
+        _checkpointSlot.Value = slot;
+        RenderCheckpointPanel();
     }
 
     private async System.Threading.Tasks.Task CheckCheckpointReturnAsync(NativeFrame frame)
