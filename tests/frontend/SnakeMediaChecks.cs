@@ -12,6 +12,10 @@ internal static class SnakeMediaChecks
         string root = Path.Combine(temp, "snake");
         try
         {
+            if (SnakeMediaCatalog.ChooseRoot("  ", root) != (root, "默认目录") ||
+                SnakeMediaCatalog.ChooseRoot(temp, root) != (temp, "环境指定") ||
+                SnakeMediaCatalog.ChooseRoot("relative", root) != ("relative", "环境指定 · 请使用本地绝对路径"))
+                throw new InvalidOperationException("Scene source did not describe the selected local path.");
             if (!SnakeMediaCatalog.Load(root).IsEmpty)
                 throw new InvalidOperationException("Missing media directory must be optional.");
             Directory.CreateDirectory(root);

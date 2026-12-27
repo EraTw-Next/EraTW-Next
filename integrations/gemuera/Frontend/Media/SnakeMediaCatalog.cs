@@ -19,6 +19,10 @@ internal sealed class SnakeMediaCatalog : ISceneMediaCatalog
     private SnakeMediaCatalog() { }
     public bool IsEmpty => _clips.Count == 0 && _frames.Count == 0 && (_fallback?.IsEmpty ?? true);
 
+    internal static (string Root, string Source) ChooseRoot(string? configured, string standard) =>
+        string.IsNullOrWhiteSpace(configured) ? (standard, "默认目录") :
+        (configured, LocalPath(configured) ? "环境指定" : "环境指定 · 请使用本地绝对路径");
+
     public static SnakeMediaCatalog Load(string mediaRoot, CancellationToken token = default) =>
         Load(mediaRoot, null, token);
 

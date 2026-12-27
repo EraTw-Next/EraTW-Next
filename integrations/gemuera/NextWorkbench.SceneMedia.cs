@@ -7,6 +7,7 @@ public partial class NextWorkbench
 {
     private IPresentationSettings _preferences = null!;
     private SceneMediaSession? _sceneMedia;
+    private string _sceneSource = "默认目录";
     private SceneMediaWindow? _mediaWindow;
     private (Guid Session, long Revision)? _sceneObservation;
     private bool _privacy;
@@ -38,11 +39,12 @@ public partial class NextWorkbench
 
     private void BuildSceneMedia()
     {
-        string root = System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") ??
-            ProjectSettings.GlobalizePath("user://media/snake");
+        var choice = SnakeMediaCatalog.ChooseRoot(System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA"),
+            ProjectSettings.GlobalizePath("user://media/snake"));
+        _sceneSource = choice.Source;
         string? archive = _referenceMedia == null ? null : _referenceMedia.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)
             ? _referenceMedia : System.IO.Path.Combine(_referenceMedia, "resources.pak");
-        _sceneMedia = new SceneMediaSession(_modernSlots.Movie(), token => SnakeMediaCatalog.Load(root, archive, token), _preferences);
+        _sceneMedia = new SceneMediaSession(_modernSlots.Movie(), token => SnakeMediaCatalog.Load(choice.Root, archive, token), _preferences);
         TreeExiting += _sceneMedia.Dispose;
     }
 

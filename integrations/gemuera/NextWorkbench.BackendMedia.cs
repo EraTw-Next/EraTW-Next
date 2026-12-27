@@ -28,8 +28,7 @@ public partial class NextWorkbench
         b.Info(1, media, "AudioStream", "视频音轨", "按已播放的音频采样对齐画面", () => MediaInfo.SampleRate + " Hz");
         b.Info(1, media, "BootSource", "片头来源", "依次检查环境变量、用户设置和默认目录", () =>
             _boot.ClipRejected ? _bootSource + " · 路径或格式无效" : _bootSource);
-        b.Info(1, media, "SceneSource", "场景媒体来源", "可在启动环境指定场景素材目录", () =>
-            System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") == null ? "默认目录" : "环境指定");
+        b.Info(1, media, "SceneSource", "场景媒体来源", "启动时可指定本地素材目录或资源包", () => _sceneSource);
         b.Info(1, media, "ArchiveBudget", "单项解压上限", "原版资源包中每项媒体的读取限制", () => "64 MiB");
         RegisterStageControls(b);
     }
