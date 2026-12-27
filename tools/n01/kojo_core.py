@@ -239,8 +239,8 @@ class _FrameBorrow:
     text: bool
 
 
-class _TargetInput(Parameter):
-    """Required integer, copied to the live TARGET cell on entry. Never a REF."""
+class _RoleInput(Parameter):
+    """Required integer assigned once to the live role cell on entry. Never a REF."""
     __slots__ = ()
 
 
@@ -546,8 +546,9 @@ class _Body:
         args = []
         for i, param in enumerate(target.unit.params):
             actual = call.args[i] if i < len(call.args) else None
-            if type(param) is _TargetInput:
-                _check(actual is not None and not isinstance(actual, _FrameBorrow), 'required TARGET actual')
+            if type(param) is _RoleInput:
+                bank = 'TARGET' if target.unit.method else 'PLAYER'
+                _check(actual is not None and not isinstance(actual, _FrameBorrow), f'required {bank} actual')
             elif param.default is None:
                 _check(isinstance(actual, _FrameBorrow) and not self.pure and not target.pure,
                        'unproved static frame actual')
@@ -1212,11 +1213,14 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
     if wide_frame and not unit.author:
         body.frame_limit = 2048
     for n, p in enumerate(unit.params, 1):
-        if type(p) is _TargetInput:
-            _check(not unit.author and not body.pure and unit.method and len(unit.params) == 1 and unit.ops
-                   and p.default is None and p.dest.bank == 'LOCAL'
-                   and unit.ops[0] == Op('store', Store(Slot('TARGET', (0,)), p.dest), unit.header),
-                   'unbound TARGET parameter')
+        if type(p) is _RoleInput:
+            from .w3_boot22_io_gfx import PLAYER_INPUT
+            bank = 'TARGET' if unit.method else 'PLAYER'
+            entry = (Op('store', Store(Slot(bank, (0,)), p.dest), unit.header) if unit.method else
+                     Op(PLAYER_INPUT, p.dest, unit.header))
+            _check(not unit.author and not body.pure and len(unit.params) == 1 and unit.ops
+                   and p.default is None and p.dest.bank == 'LOCAL' and unit.ops[0] == entry,
+                   f'unbound {bank} parameter')
         elif p.default is None:
             _check(not unit.author and not body.pure and any(o.kind in ('frame.d.i.bind', 'frame.d.s.bind')
                    and o.value[3] == n for o in unit.ops), 'unbound frame parameter')
@@ -1891,9 +1895,16 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             args = (body.expr(v),)
             emit(5, Effect(body.service(k, 6, args), args, 0, ref(i+1)))
         elif k.startswith('host.boot22.'):
-            from .w3_boot22_io_gfx import PINS, BAD_CONTINUE
-            _check(not unit.author and k in PINS and v is None, 'invalid boot22 presentation')
-            emit(5, Effect(body.service(k, 4 if k == BAD_CONTINUE else 6, ()), (), 0, ref(i+1)))
+            from .w3_boot22_io_gfx import PINS, BAD_CONTINUE, PLAYER_INPUT
+            if k == PLAYER_INPUT:
+                _check(i == 1 and not unit.method and unit.params and type(unit.params[0]) is _RoleInput
+                       and v == unit.params[0].dest, 'unbound PLAYER parameter')
+                args = (body.expr(v),)
+            else:
+                _check(not unit.author and k in PINS and v is None, 'invalid boot22 presentation')
+                args = ()
+            mode = 4 if k in (BAD_CONTINUE, PLAYER_INPUT) else 6
+            emit(5, Effect(body.service(k, mode, args), args, 0, ref(i+1)))
         elif k in ('stop-sound', 'reset-foreground', 'separator-line'):
             _check(v is None, 'unexpected service payload')
             name, mode = ('host.stop_sound', 4) if k == 'stop-sound' else (k, 6)

@@ -20,6 +20,7 @@ internal sealed partial class ErbLoader
     private static bool Boot22Allows(Binding b, string n, Signature s) {
         if (b.Owner != 0 || b.Limit != 0 || b.Scope != 1 || b.Permission != 4 || s.Role != 8 || s.Id != b.SignatureId) return false;
         if (n == "GETANIMETIMER") return b.Mode == 1 && s.Result == 1 && s.Parameters.IsEmpty;
+        if (n == Host.PackageSession.PlayerInput) return b.Mode == 4 && s.Result == 0 && s.Parameters is [1];
         if (n == "host.boot22.continue_error") return b.Mode == 4 && s.Result == 0 && s.Parameters.IsEmpty;
         if (n.StartsWith(ListWire, StringComparison.Ordinal)) return b.Mode == 4 && s.Result == 1 && (n switch {
             ListWire + "get" or ListWire + "getattr" => s.Parameters is [2],
@@ -39,8 +40,22 @@ internal sealed partial class ErbLoader
         _ => null
     };
     private static IAtomicHost Boot22Endpoint(string n) => n == "GETANIMETIMER" ? new Boot22Read() :
+        n == Host.PackageSession.PlayerInput ? new PlayerEntry() :
         n.StartsWith(ListWire, StringComparison.Ordinal) ||
         n.StartsWith("host.boot22.", StringComparison.Ordinal) || Boot22Pattern(n) != null ? new Boot22Ui(n) : null;
+    private sealed class PlayerEntry : IAtomicHost {
+        private readonly long[] zero = [0];
+        public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocation) {
+            var token = GlobalStatic.VariableData.GetSystemVariableToken("PLAYER");
+            if (args is not [{ Kind: 1 }] || token is not { Code: VariableCode.PLAYER, IsInteger: true,
+                    Dimension: 1, IsCharacterData: false, IsForbid: false, IsPrivate: false, IsLocal: false,
+                    IsReference: false, IsConst: false, IsCalc: false } || token.GetLength(0) != 200 ||
+                !ReferenceEquals(token, GlobalStatic.IdentifierDictionary.GetVariableToken("PLAYER", null, false)))
+                return new(1, default, "CAPABILITY_DENIED");
+            token.SetValue(args[0].Scalar, zero);
+            return new(0, default, "OK");
+        }
+    }
     private sealed class Boot22Read : IAtomicHost {
         public ServiceResult Invoke(uint c, ReadOnlySpan<Value> a, ulong call) => a.IsEmpty ?
             new(0, Value.I64(GlobalStatic.Console.AnimeTimer), "OK") : new(1, default, "CAPABILITY_DENIED");

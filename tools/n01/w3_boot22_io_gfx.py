@@ -96,6 +96,36 @@ for _path, _sha, _kinds in (
         _LIST_LINES.update({(_path, *span): _k for span in _LIST_SITES[_k]})
 
 
+# Only the formal declaration can write this role. Ordinary SET still
+# has no write.PLAYER grant, even in these same procedures.
+PLAYER_INPUT = 'host.boot22.player'
+PLAYER_HEADERS = {
+    'CAN_COM702': ('ERB/コマンド関連/COMF/700 自慰系/COMF702 セルフフェラ(慰).ERB',
+                   '8e3b8f8494aee357aff1fb33b961ed20418307946f5d61412c534788ad822bfe', 60, 1905, 1924),
+    'CAN_COM708': ('ERB/コマンド関連/COMF/700 自慰系/COMF708 秘貝開帳(慰).ERB',
+                   'c56713c3511f678d7d7b5e2c9ac42be03c04bf87f18c6190f66c5a220bb23511', 62, 1882, 1901),
+    'EQUIP_COM712': ('ERB/コマンド関連/COMF/700 自慰系/COMF712 胸揉み(慰).ERB',
+                     '1b609d20cb87fdfdf8a3993a6179bc0e3c12474e8992a951e862a16d6b84d993', 55, 1593, 1614),
+    'CAN_COM713': ('ERB/コマンド関連/COMF/700 自慰系/COMF713 アナル開帳(慰).ERB',
+                   '72aaae5a76e0e1c98b44c602921284ca333f980fa4d17e715f2063f079c95bcc', 62, 1874, 1893),
+    'EQUIP_COM742': ('ERB/コマンド関連/COMF/700 自慰系/COMF742 クリキャップ(慰).ERB',
+                     'b2ed0745c31bb2562de03ee725a58a6e95f12acb341ab73457f5a97c13091a26', 49, 1370, 1391),
+    'EQUIP_COM743': ('ERB/コマンド関連/COMF/700 自慰系/COMF743 オナホール(慰).ERB',
+                     '5e4f9b63fc7d773a9dcbf16870b1d86a9a53981c0d25c42c3475f56f68b23d56', 50, 1471, 1492),
+    'EQUIP_COM744': ('ERB/コマンド関連/COMF/700 自慰系/COMF744 バイブ(慰).ERB',
+                     '6865de13a847f19f04199f9df95f4ee0585687dd0e087be5bea458ff7b46c118', 74, 2035, 2056),
+    'EQUIP_COM745': ('ERB/コマンド関連/COMF/700 自慰系/COMF745 アナルバイブ(慰).ERB',
+                     '28383ad27070f1fbd120bee0a7ef34ed228afaac81b326f6bce42253ac037a43', 58, 1753, 1774),
+    'EQUIP_COM746': ('ERB/コマンド関連/COMF/700 自慰系/COMF746 アナルビーズ(慰).ERB',
+                     '72330822f8c6e95a22173eb0334f328bd865e3bb99b8a7eb3150a77bd792e525', 67, 1971, 1992),
+    'EQUIP_COM747': ('ERB/コマンド関連/COMF/700 自慰系/COMF747 ニプルキャップ(慰).ERB',
+                     '5cb4bfdef331b6e88c0942748035c8160875799ad88bb011aa75e601ddd187ba', 47, 1366, 1387),
+    'EQUIP_COM748': ('ERB/コマンド関連/COMF/700 自慰系/COMF748 搾乳機(慰).ERB',
+                     'c72402d5348431ff87d92dee1042533a503b817953013a608a1f66a7fde9f804', 47, 1409, 1430),
+}
+PINS[PLAYER_INPUT] = frozenset(PLAYER_HEADERS.values())
+
+
 def _list_decl(s, name):
     # Reuse the loader's registered spelling, row, axes, flags and initializers.
     # Only approved_bank at link time can authenticate the manifest entry itself.
@@ -187,7 +217,9 @@ def descriptors(effects, pure):
         BATCH[wire] = ('effect', args, 1, 4, 4, 1)
     effects[BAD_CONTINUE] = ((), 0, 4)
     pure[TIMER] = ((), 1)
-    effects.update({name: ((), 0, 6) for name in PINS if name.startswith('host.boot22.') and name != BAD_CONTINUE})
+    effects[PLAYER_INPUT] = ((1,), 0, 4)
+    effects.update({name: ((), 0, 6) for name in PINS
+                    if name.startswith('host.boot22.') and name not in (BAD_CONTINUE, PLAYER_INPUT)})
 
 @lru_cache(maxsize=4)
 def _digest(raw):

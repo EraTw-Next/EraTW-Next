@@ -598,6 +598,36 @@ public sealed partial class PackageSession : IDisposable
             Action(nodes[close.Next], "host.stop_sound"), "PACK_CAPABILITY");
     }
 
+    internal const string PlayerInput = "host.boot22.player";
+    // A required procedure actual can reach PLAYER:0 only at one of the
+    // physical declarations. Verify the decoded entry before exposing it.
+    private bool PlayerEntry(Effect effect) =>
+        effect is { Entry: { Flags: 1 } signature, Args: [Local { Slot: 1 }], Destination: 0, Sources.Length: 1 }
+        && signatures[signature.SignatureId].Parameters is [1]
+        && ExecutedSource(effect.Sources[0]) is
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF702 セルフフェラ(慰).ERB",
+                "8e3b8f8494aee357aff1fb33b961ed20418307946f5d61412c534788ad822bfe", 60, 60, 1, 1905, 1924) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF708 秘貝開帳(慰).ERB",
+                "c56713c3511f678d7d7b5e2c9ac42be03c04bf87f18c6190f66c5a220bb23511", 62, 62, 1, 1882, 1901) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF712 胸揉み(慰).ERB",
+                "1b609d20cb87fdfdf8a3993a6179bc0e3c12474e8992a951e862a16d6b84d993", 55, 55, 1, 1593, 1614) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF713 アナル開帳(慰).ERB",
+                "72aaae5a76e0e1c98b44c602921284ca333f980fa4d17e715f2063f079c95bcc", 62, 62, 1, 1874, 1893) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF742 クリキャップ(慰).ERB",
+                "b2ed0745c31bb2562de03ee725a58a6e95f12acb341ab73457f5a97c13091a26", 49, 49, 1, 1370, 1391) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF743 オナホール(慰).ERB",
+                "5e4f9b63fc7d773a9dcbf16870b1d86a9a53981c0d25c42c3475f56f68b23d56", 50, 50, 1, 1471, 1492) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF744 バイブ(慰).ERB",
+                "6865de13a847f19f04199f9df95f4ee0585687dd0e087be5bea458ff7b46c118", 74, 74, 1, 2035, 2056) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF745 アナルバイブ(慰).ERB",
+                "28383ad27070f1fbd120bee0a7ef34ed228afaac81b326f6bce42253ac037a43", 58, 58, 1, 1753, 1774) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF746 アナルビーズ(慰).ERB",
+                "72330822f8c6e95a22173eb0334f328bd865e3bb99b8a7eb3150a77bd792e525", 67, 67, 1, 1971, 1992) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF747 ニプルキャップ(慰).ERB",
+                "5cb4bfdef331b6e88c0942748035c8160875799ad88bb011aa75e601ddd187ba", 47, 47, 1, 1366, 1387) or
+            ("ERB/コマンド関連/COMF/700 自慰系/COMF748 搾乳機(慰).ERB",
+                "c72402d5348431ff87d92dee1042533a503b817953013a608a1f66a7fde9f804", 47, 47, 1, 1409, 1430);
+
     private void CheckSystemEdges(Dictionary<NodeRef, Node> nodes, bool dispatchedGraph, NodeRef entry = default)
     {
         // The dynamic graph contains exactly the resolved target and its entire
@@ -617,12 +647,12 @@ public sealed partial class PackageSession : IDisposable
                 Check(!name.StartsWith("wide.", StringComparison.Ordinal) && QolFrameLine(name) == 0 &&
                     !LegacyBinding(binding) && !name.StartsWith("system.", StringComparison.Ordinal) &&
                     !name.StartsWith("qol.", StringComparison.Ordinal) && !name.StartsWith("host.tr_", StringComparison.Ordinal) &&
-                    name is not ("aa.play" or "host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
+                    name is not ("aa.play" or PlayerInput or "host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
             }
             return;
         }
         bool wide = bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal));
-        if (!wide && !bindings.Any(b => Name(b) == "aa.play" || Name(b).StartsWith("system.", StringComparison.Ordinal) || QolFrameLine(Name(b)) != 0 ||
+        if (!wide && !bindings.Any(b => Name(b) is "aa.play" or PlayerInput || Name(b).StartsWith("system.", StringComparison.Ordinal) || QolFrameLine(Name(b)) != 0 ||
             b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or
                 SharpSite.First or SharpSite.Second)) return;
         var unsafeNodes = new HashSet<NodeRef>();
@@ -684,6 +714,11 @@ public sealed partial class PackageSession : IDisposable
             if (entry != default && node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
             if (node is not Effect { Capability: > 0 } effect) continue;
             string service = Name(bindings[checked((int)effect.Capability - 1)]);
+            if (service == PlayerInput)
+            {
+                Check(!unsafeNodes.Contains(key) && !nonSceneRoots.Contains(key) && PlayerEntry(effect), "PACK_CAPABILITY");
+                continue;
+            }
             if (service == "aa.play")
             {
                 Check(!unsafeNodes.Contains(key) && Index.Resolve(Title, out var root) &&
@@ -1005,7 +1040,7 @@ public sealed partial class PackageSession : IDisposable
         var roots = new HashSet<NodeRef>();
         var dynamicRoots = new HashSet<NodeRef>();
         var senders = new Dictionary<NodeRef, PackageKey>();
-        bool wide = bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal));
+        bool trackRoots = bindings.Any(b => Name(b) == PlayerInput || Name(b).StartsWith("wide.", StringComparison.Ordinal));
         var services = new Dictionary<NodeRef, PackageKey>();
         var admitted = new HashSet<uint>();
         var timed = new HashSet<LegacySite>();
@@ -1021,7 +1056,7 @@ public sealed partial class PackageSession : IDisposable
                 // Never let a harmless spelling alias a scene, book entry or another dispatch key.
                 if (DispatchRoute(key)) Check(!roots.Contains(target) && dynamicRoots.Add(target), "PACK_CAPABILITY");
                 else Check(!dynamicRoots.Contains(target), "PACK_CAPABILITY");
-                if (wide && (key.Domain != Title.Domain || key.ActorNo != uint.MaxValue ||
+                if (trackRoots && (key.Domain != Title.Domain || key.ActorNo != uint.MaxValue ||
                     key.Author != 0 || key.EventClass != Title.EventClass)) nonSceneRoots.Add(target);
                 roots.Add(target);
             }
@@ -1160,7 +1195,7 @@ public sealed partial class PackageSession : IDisposable
             if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
             else if (dynamicRoots == null) CheckSystemEdges(nodes, false, roots.Single());
             else if (bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal) ||
-                Name(b) is "system.title-globals" or "aa.play" || QolFrameLine(Name(b)) != 0))
+                Name(b) is "system.title-globals" or "aa.play" or PlayerInput || QolFrameLine(Name(b)) != 0))
                 CheckSystemEdges(nodes, false);
             if (dynamicRoots is { Count: > 0 })
             {

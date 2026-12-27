@@ -244,11 +244,13 @@ class _Graph:
                       and (mode, scope, perm, owner, limit) == (1, 1, 4, 0, 0),
                       'PACK_CAPABILITY', 'animation timer')
             if grant.name.startswith(('host.boot22.', 'qol.w52.boot22_sprite.', 'qol.w52.boot22_list.')):
-                from .w3_boot22_io_gfx import PINS, SPRITE, LIST_ARGS, BAD_CONTINUE
+                from .w3_boot22_io_gfx import PINS, SPRITE, LIST_ARGS, BAD_CONTINUE, PLAYER_INPUT
                 shape = ((2,), 1) if grant.name.startswith(SPRITE + '.') else ((), 0)
                 if grant.name in LIST_ARGS:
                     shape = (LIST_ARGS[grant.name], 1)
-                expected_mode = 4 if grant.name in LIST_ARGS or grant.name == BAD_CONTINUE else 6
+                if grant.name == PLAYER_INPUT:
+                    shape = ((1,), 0)
+                expected_mode = 4 if grant.name in LIST_ARGS or grant.name in (BAD_CONTINUE, PLAYER_INPUT) else 6
                 _need(grant.name in PINS and grant.access == 'effect' and self.signatures[sig] == shape
                       and (mode, scope, perm, owner, limit) == (expected_mode, 1, 4, 0, 0),
                       'PACK_CAPABILITY', 'boot22 effect')
@@ -383,13 +385,17 @@ class _Graph:
                       and sha.hex() == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01',
                       'PACK_CAPABILITY', 'XML source')
             if grant and grant.name.startswith(('host.boot22.', 'qol.w52.boot22_sprite.', 'qol.w52.boot22_list.')):
-                from .w3_boot22_io_gfx import PINS
+                from .w3_boot22_io_gfx import PINS, PLAYER_INPUT
                 block, row = first_source
                 origin = tuple(records(self.view.block(block)))[row-1]
                 path, sha, first, last, occurrence, start, stop = SOURCE.unpack(origin)
                 _need(count == 1 and first == last and occurrence == 1 and
                       (self.symbol(path, 7), sha.hex(), first, start, stop) in PINS[grant.name],
                       'PACK_CAPABILITY', 'boot22 source')
+                if grant.name == PLAYER_INPUT:
+                    body = _Cursor(data[r.pos+4:])
+                    _need(flags == 1 and args == (1,) and body.u() == 1 and body.u(1) == 5 and body.u() == 1,
+                          'PACK_CAPABILITY', 'PLAYER entry')
             elif grant and (grant.name.startswith('qol.w52.') or grant.name == 'write.w52.NO'):
                 from .w3_batch_caps_funcs import BATCH, NO_PIN, SQL_PINS
                 _need(BATCH.get(grant.name) == (grant.access, grant.parameters, grant.result, grant.mode,

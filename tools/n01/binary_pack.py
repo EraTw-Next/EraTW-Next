@@ -17,10 +17,10 @@ from .compiler import (BitWrite, Op, Span, TITLE_DIGEST, TR_INIT_PATH, TR_INIT_D
                        SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
                        K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
 from .kojo_relink import SENDER, SENDER_SHA
-from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES, _TargetInput
+from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES, _RoleInput
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _FindSnapshot, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (AUDIO_EFFECTS, CSV_NAME_BANKS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
-                    PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
+                    PaddedInteger, PaddedLiteral, PaddedText, Parameter, Slot, Store, StyleRead,
                     TextStore, is_text, native_signature, pure_signature, pure_wire)
 
 
@@ -2056,19 +2056,24 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             # runtime handle into the local. The entry bind owns the alias.
             p = p._replace(dest=Slot('LOCAL', (high['LOCAL'],)))
             high['LOCAL'] += 1
-        elif (boot22 and unit.method and unit.returns == 'int' and not unit.private and len(unit.params) == 1
-              and p.default is None and type(p.dest) is Slot and p.dest == Slot('TARGET', (0,))
-              and array_sizes.get('TARGET') == 300):
+        elif (boot22 and not unit.private and len(unit.params) == 1 and p.default is None and type(p.dest) is Slot
+              and (unit.method and unit.returns == 'int' and p.dest == Slot('TARGET', (0,))
+                   and array_sizes.get('TARGET') == 300
+                   or not unit.method and p.dest == Slot('PLAYER', (0,)) and array_sizes.get('PLAYER') == 200)):
             # E evaluates the argument in the caller, then assigns the actual
-            # variable once on entry. The body continues to read live TARGET.
+            # variable once on entry. PLAYER has no general write capability.
             incoming = take('LOCAL')
-            ops.append(Op('store', Store(p.dest, incoming), unit.header))
-            p = _TargetInput(incoming, None)
+            if unit.method:
+                ops.append(Op('store', Store(p.dest, incoming), unit.header))
+            else:
+                from .w3_boot22_io_gfx import PLAYER_INPUT
+                ops.append(Op(PLAYER_INPUT, incoming, unit.header))
+            p = _RoleInput(incoming, None)
         else:
             p = rewrite(p)
         params.append(p)
     params = tuple(params)
-    if (any(not isinstance(p.dest, Slot) or p.default is None and type(p) is not _TargetInput
+    if (any(not isinstance(p.dest, Slot) or p.default is None and type(p) is not _RoleInput
             and i not in ref_positions.values() for i, p in enumerate(params, 1))
             or len({p.dest for p in params}) != len(params)):
         raise ValueError('SPEC_CONFLICT: non-value private parameter')
@@ -3939,9 +3944,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     size_csv = [(s.path, s.digest) for s in inventory.manifest if s.path.casefold() == 'csv/variablesize.csv'] == [
         ('CSV/VariableSize.csv', 'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787')]
     array_sizes = {}
-    if boot22_blocks and size_csv:  # VariableSize.csv:24,38,70
+    if boot22_blocks and size_csv:  # VariableSize.csv:24,26,38,70
         if not _index_shadowed('TARGET', table):
             array_sizes['TARGET'] = 300
+        if not _index_shadowed('PLAYER', table):
+            array_sizes['PLAYER'] = 200
         if table.sum_sizes.get('RESULT') == 500 and not _index_shadowed('RESULT', table):
             array_sizes['RESULT'] = 500
         if not _index_shadowed('RESULTS', table):
@@ -4135,6 +4142,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     personal_cells[block] = {n for n in cells if not _index_shadowed(n, table)}
         if system_unit(block, src, caller):
             ports = system_requests[block] = set()
+            if (block in boot22_blocks and names[caller.name] == 1 and not caller.method
+                    and caller.params == (Parameter(Slot('PLAYER', (0,)), None),)
+                    and boot22.PLAYER_HEADERS.get(caller.source_name) == (src.path, src.digest, *caller.header)
+                    and array_sizes.get('PLAYER') == 200):
+                ports.add(boot22.PLAYER_INPUT)
             if (caller.name == 'system_title' and not caller.method and not caller.params
                     and block not in origins and names[caller.name] == 1 and caller.header.line == 3
                     and (caller.source_name, src.path, src.digest) == _NATIVE_SITES[_TITLE_LOAD][1:4]
@@ -4518,7 +4530,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                 or not declaration.method or t.block not in host_bound):
                             raise ValueError('SPEC_CONFLICT: unproved REF method specialization')
                         child = variant
-                    if not declaration.method and any(p.default is None for p in declaration.params):
+                    player = boot22.PLAYER_INPUT in system_requests.get(child, ())
+                    if not declaration.method and not player and any(p.default is None for p in declaration.params):
                         if (call is not op.value or ref_layouts is None or t.block not in host_bound
                                 or not ref_layouts.allows(t.block, op, child)):
                             raise ValueError('SPEC_CONFLICT: foreign or indirect frame borrow')
@@ -4529,10 +4542,13 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             t.block not in system_requests or child not in system_requests):
                         raise ValueError('CAPABILITY_DENIED: foreign shared REF')
                     callee = targets[child]
-                    if callee.unit.params and type(callee.unit.params[0]) is _TargetInput:
+                    if callee.unit.params and type(callee.unit.params[0]) is _RoleInput:
+                        valid = (isinstance(call, Method) and op.at not in form_sites if declaration.method else
+                                 player and op.kind == 'call' and call is op.value and op.exact_target is None)
                         if (child not in system_requests or t.block not in system_requests or names[name] != 1
-                                or not isinstance(call, Method) or op.routes is not None or op.at in form_sites):
-                            raise ValueError('SPEC_CONFLICT: foreign or indirect TARGET argument')
+                                or not valid or op.routes is not None):
+                            bank = 'TARGET' if declaration.method else 'PLAYER'
+                            raise ValueError(f'SPEC_CONFLICT: foreign or indirect {bank} argument')
                     elif declaration.method and any(p.default is None for p in declaration.params) and (
                             not ref_layouts or ref_layouts.method_targets.get((t.block, call.name.casefold())) != (name, child)
                             or names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
