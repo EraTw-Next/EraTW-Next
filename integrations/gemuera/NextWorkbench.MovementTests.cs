@@ -981,6 +981,24 @@ public partial class NextWorkbench
         _drawer.SelectPage(1);
         await WaitForLayout(4);
         PressW1Button(UiControl<Button>(_drawer, "BackendMute"));
+        var remembered = UiControl<Button>(_drawer, "BackendScrollMute");
+        remembered.GrabFocus();
+        await WaitForLayout(4);
+        foreach (var next in new[] { true, false })
+        {
+            PressW1Button(remembered);
+            await WaitForLayout();
+            using var prefs = new ConfigFile();
+            AssertNative(prefs.Load(PlayerSettingPath("next-scroll.cfg")) == Error.Ok &&
+                prefs.HasSectionKey("sound", "mute") && prefs.GetValue("sound", "mute").AsBool() == next &&
+                ReadGameMute() == !initial && AudioServer.IsBusMute(master) == !initial,
+                $"Next launch mute changed the running mix or was not saved: {next}");
+        }
+        TogglePrivacy(true);
+        TogglePrivacy(false);
+        await WaitForLayout();
+        AssertNative(!_privacy && ReadGameMute() == !initial && AudioServer.IsBusMute(master) == !initial,
+            "Returning from privacy lost manual mute after a preference edit");
         W1Key(Key.Escape);
         await WaitForLayout();
         AssertNative(!DrawerOpen, "Audio settings did not close");

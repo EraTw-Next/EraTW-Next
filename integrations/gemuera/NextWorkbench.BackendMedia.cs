@@ -117,11 +117,8 @@ public partial class NextWorkbench
             b.Switch(0, group, "ScrollStill", "减少动态", "抑制绘卷震屏等效果",
                 () => View()._still, v => Update(view => view._still = v), false, ready: Ready);
             b.Switch(1, group, "ScrollMute", "绘卷静音偏好", "保存为下次进入绘卷时的静音状态",
-                () => View()._rememberedMute == true, muted => Update(view =>
-                {
-                    view._rememberedMute = muted;
-                    view._owner.TrySetGameMute(muted);
-                }), false, ready: () => Ready() && View()._owner.ReadGameMute() != null);
+                () => View()._rememberedMute == true, muted => Update(view => view._rememberedMute = muted),
+                false, BackendTiming.Restart, ready: Ready);
             b.Info(4, "缓存预算", "Atlas", "地图插画", "地图内切换，换图后释放上一张纹理", () =>
                 !Ready() || View()._atlas?.IsVisibleInTree() != true ? "未打开" :
                     View()._atlasAlternate == null ? "原样" : View()._atlasArtId == 99 ? "全图" : "本区");
