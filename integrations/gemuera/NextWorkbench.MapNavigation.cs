@@ -82,7 +82,12 @@ public partial class NextWorkbench
     // An unlocated, ambiguous or closed route remains visible as a read-only entry.
     // Residence and mid-journey decisions keep the illustrated scroll's own controls.
     private bool PreferMapPanel(NativeFrame frame, bool ready) =>
-        ready && IsTravelPicker(frame) && DisplayMap(frame) is { Nodes.Length: > 0 } map &&
+        ready && IsTravelPicker(frame) &&
+        // Integer COM400 has neither local string markers nor plain travel
+        // tools. Without a source-bound row no automatic action is possible.
+        (frame is not { FunctionName: "COM400", TimeoutMs: > 0, InputType: "IntValue" } ||
+            AtlasMenu(frame) || frame.Choices.Any(choice => TravelRow(frame, choice) != null)) &&
+        DisplayMap(frame) is { Nodes.Length: > 0 } map &&
         // A timed scroll with no mapped action must keep its own buttons in reach.
         // The player can still inspect the read-only map manually.
         (frame.TimeoutMs <= 0 || AtlasMenu(frame) || map.Nodes.Any(node => node.CanChoose));

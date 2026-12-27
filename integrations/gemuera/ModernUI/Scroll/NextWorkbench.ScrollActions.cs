@@ -75,12 +75,15 @@ public partial class NextWorkbench
             if (!Menu || (!_left.Visible && !_right.Visible && !_paperActions.Visible)) return;
             float target = (_intent.Visible || _answer.HasFocus()) ? 0.56f : 1f;
             _sideFade?.Kill();
-            _sideFade = _still ? null : CreateTween().SetParallel(true);
+            _sideFade = null;
             void Fade(Control control, bool children = false)
             {
-                if (!control.Visible) return;
-                if (_sideFade is not null)
+                if (!control.Visible || (children ? control.Modulate : control.SelfModulate).A == target) return;
+                if (!_still)
+                {
+                    _sideFade ??= CreateTween().SetParallel(true);
                     _sideFade.TweenProperty(control, children ? "modulate:a" : "self_modulate:a", target, .18);
+                }
                 else if (children) control.Modulate = new Color(1, 1, 1, target);
                 else control.SelfModulate = new Color(1, 1, 1, target);
             }
@@ -1067,12 +1070,9 @@ public partial class NextWorkbench
                 key.AccessibilityName = key.TooltipText = option.Title;
                 key.MouseForcePassScrollEvents = true;
                 BindNativeKey(key, option, frame);
-                key.Draw += () => {
-                    var look = CurrentLook;
-                    if (note.Length > 0)
-                        key.DrawString(_sans, new Vector2(208, key.Size.Y / 2 + 5), note,
-                            HorizontalAlignment.Right, 80, 13, look.Muted);
-                };
+                if (note.Length > 0)
+                    key.Draw += () => key.DrawString(_sans, new Vector2(208, key.Size.Y / 2 + 5), note,
+                        HorizontalAlignment.Right, 80, 13, CurrentLook.Muted);
                 y += height + 5;
             }
             // Mark suggestions in place so a redraw keeps the same first visible action.

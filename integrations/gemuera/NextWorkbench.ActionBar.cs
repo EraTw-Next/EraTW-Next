@@ -94,8 +94,11 @@ public partial class NextWorkbench
     {
         if (_readingActions == null) return;
         _footer.Vertical = _input.Visible;
+        // A local map with an observed current location always has at least
+        // that node. The toolbar need not construct its routes just to show a link.
         _travel.Visible = _shown is { } frame && IsTravelPicker(frame) &&
-            DisplayMap(frame) is { Nodes.Length: > 0 };
+            (frame is { FunctionName: "COM400", Region: { Status: "observed", Current: not null } } ||
+                DisplayMap(frame) is { Nodes.Length: > 0 });
         _findCommand.Visible = !_travel.Visible && _shown is { Choices.Length: >= 7 };
         _autoRead.Visible = _fastRead.Visible = _shown is { Choices.Length: 0 };
         _pin.SetPressedNoSignal(_tail.Following);

@@ -1042,8 +1042,17 @@ public partial class NextWorkbench
         var originalMap = await WaitFor(f => f.SessionId == first.SessionId &&
             f.FunctionName == "COM400" && f.RequestId >= 0 && f.Region?.Candidates.Count(c => c.Value == "99") == 2);
         await WaitForPresentationAsync(originalMap);
+        AssertNative(!ReferenceEquals(_projectedFrame, originalMap) && _travel.Visible,
+            "Read-only timed map eagerly projected routes or lost its manual entry.");
         AssertNative(!MapNavigationOpen && DisplayMap(originalMap) is { Nodes.Length: > 0 } initialMap &&
             !initialMap.Nodes.Any(node => node.CanChoose), "Read-only map obscured the timed scroll");
+        var numberedMap = originalMap with
+        {
+            Region = null,
+            Choices = [new NativeChoice("[22] - 渡口", "22") { Source = new NativeSource(originalMap.SourceFile, 1, "COM400") }]
+        };
+        AssertNative(PreferMapPanel(numberedMap, true) && !PreferMapPanel(numberedMap, false),
+            "A bound numbered route lost its timed map entry.");
         AssertNative(!W1Scroll.W1TripAvailable, "Timed COM400 retained the previous trip shortcut");
         var noticeThumb = W1Scroll.W1NoticeThumb;
         var worldStyle = W1Notice.GetThemeStylebox("normal");
