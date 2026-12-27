@@ -146,7 +146,15 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
         private volatile Process? _process;
         private volatile bool _publishing;
         private Task<string>? _error;
-        public bool Online => _process is { HasExited: false };
+        public bool Online
+        {
+            get
+            {
+                var child = _process;
+                try { return child is { HasExited: false }; }
+                catch (InvalidOperationException) when (child != _process) { return false; }
+            }
+        }
 
         // Serialize request/reply pairs off the UI thread. Reconnecting detaches this
         // session immediately, without routing a late response into the new child.
@@ -163,6 +171,8 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
                 {
                     _process = launch(_stop);
                     _error = _process.StandardError.ReadToEndAsync();
+                    _process.Exited += OnExit;
+                    _process.EnableRaisingEvents = true;
                 }
                 var child = _process ?? throw new IOException("编辑服务已断开，请重新连接。");
                 var input = JsonSerializer.Serialize(payload);
@@ -190,6 +200,17 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
             finally { _publishing = false; _serial.Release(); }
         });
 
+        // A hidden editor does not poll Connected. Only retire the pipes
+        // after the active request has consumed its last buffered reply.
+        private void OnExit(object? sender, EventArgs args) => _ = RetireExitedAsync();
+
+        private async Task RetireExitedAsync()
+        {
+            await _serial.WaitAsync().ConfigureAwait(false);
+            try { await ReleaseProcessAsync().ConfigureAwait(false); }
+            finally { _serial.Release(); }
+        }
+
         public Task CloseAsync()
         {
             _closing.Cancel();
@@ -207,33 +228,41 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
                     }
                     await _serial.WaitAsync();
                 }
-                try
-                {
-                    using var child = _process;
-                    if (child == null) return;
-                    // Redirected streams accessed directly belong to the caller,
-                    // even when the service has already exited.
-                    using var output = child.StandardOutput;
-                    using var error = child.StandardError;
-                    // Every complete request is explicitly flushed. Never retry
-                    // a cancelled partial request by flushing a closing writer.
-                    child.StandardInput.BaseStream.Close();
-                    if (child.HasExited) return;
-                    try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
-                    catch (TimeoutException)
-                    {
-                        child.Kill(entireProcessTree: true);
-                        await child.WaitForExitAsync();
-                    }
-                }
-                catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
-                { /* Child already exited or closed its pipes. */ }
+                try { await ReleaseProcessAsync(); }
                 finally
                 {
                     _serial.Release();
                     _closing.Dispose();
                 }
             });
+        }
+
+        private async Task ReleaseProcessAsync()
+        {
+            try
+            {
+                using var child = _process;
+                _process = null;
+                _error = null;
+                if (child == null) return;
+                child.Exited -= OnExit;
+                // Redirected streams accessed directly belong to the caller,
+                // even when the service has already exited.
+                using var output = child.StandardOutput;
+                using var error = child.StandardError;
+                // Every complete request is explicitly flushed. Never retry
+                // a cancelled partial request by flushing a closing writer.
+                child.StandardInput.BaseStream.Close();
+                if (child.HasExited) return;
+                try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
+                catch (TimeoutException)
+                {
+                    child.Kill(entireProcessTree: true);
+                    await child.WaitForExitAsync();
+                }
+            }
+            catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            { /* Child already exited or closed its pipes. */ }
         }
     }
 }

@@ -111,7 +111,11 @@ internal static class AuthoringHostChecks
                 print(json.dumps(dict(ok=True, result=result)), flush=True)
             reply(dict(root=str(root), writable=True, files=[], errors=[]))
             if (root / "exit").exists():
-                sys.exit(0)
+                for _ in range(400):
+                    if (root / "exit-now").exists():
+                        sys.exit(0)
+                    time.sleep(.025)
+                sys.exit(1)
             if not (root / "save").exists():
                 sys.stdin.buffer.peek(1)
                 (root / "blocked").touch()
@@ -154,8 +158,12 @@ internal static class AuthoringHostChecks
         File.WriteAllText(Path.Combine(workspace.Root, "exit"), "");
         await host.ConnectAsync(workspace.Root);
         var exited = CapturePipes(host);
-        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
-            while (host.Connected) await Task.Delay(10, timeout.Token);
+        File.WriteAllText(Path.Combine(workspace.Root, "exit-now"), "");
+        // No Connected poll, reconnect, drain or GC should be needed to
+        // release pipes when a hidden workspace loses its helper.
+        Check(SpinWait.SpinUntil(() => exited.All(pipe => pipe.IsClosed), 5000),
+            "Idle author pipes survived spontaneous service exit");
+        Check(!host.Connected, "Exited author service still reported online");
         await host.DrainAsync();
         CheckClosed(exited);
     }
