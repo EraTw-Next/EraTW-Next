@@ -276,19 +276,24 @@ public partial class NextWorkbench
                 bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
                     state == true || b == _agent && _suggestions is { Length: > 0 } ||
                     b == _answerToggle && _manualAnswerExpanded || b.HasMeta("native_active");
-                StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
-                if (state is bool on) SwitchInk(b, p, on);
-                else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || PaperMenu && b == _allActions)
+                b.BeginBulkThemeOverride();
+                try
                 {
-                    Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
-                    Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
-                    b.AddThemeStyleboxOverride("normal", Box(fill, marked ? p.AccentBar : p.ChromeBorder,
-                        marked ? 2 : 1, token.Radius, 6, 3));
-                    b.AddThemeColorOverride("font_color", ink);
-                    b.AddThemeColorOverride("font_focus_color", ink);
-                    b.AddThemeColorOverride("font_hover_color", WorkbenchSurface.Legible(p.AccentText, p.HoverBg));
-                    b.AddThemeColorOverride("font_pressed_color", WorkbenchSurface.Legible(p.AccentText, p.PressedBg));
+                    StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
+                    if (state is bool on) SwitchInk(b, p, on);
+                    else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || PaperMenu && b == _allActions)
+                    {
+                        Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
+                        Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
+                        b.AddThemeStyleboxOverride("normal", Box(fill, marked ? p.AccentBar : p.ChromeBorder,
+                            marked ? 2 : 1, token.Radius, 6, 3));
+                        b.AddThemeColorOverride("font_color", ink);
+                        b.AddThemeColorOverride("font_focus_color", ink);
+                        b.AddThemeColorOverride("font_hover_color", WorkbenchSurface.Legible(p.AccentText, p.HoverBg));
+                        b.AddThemeColorOverride("font_pressed_color", WorkbenchSurface.Legible(p.AccentText, p.PressedBg));
+                    }
                 }
+                finally { b.EndBulkThemeOverride(); }
             }
         }
 

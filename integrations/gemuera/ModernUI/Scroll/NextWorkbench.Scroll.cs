@@ -196,10 +196,17 @@ public partial class NextWorkbench
                 new("#B4C6E6"), new("#A6B5D2"), new("#EBF2FF"))
         };
 
+        // Resolving a palette parses dozens of Godot color strings. Every
+        // action in the same redraw uses the same immutable theme inputs.
+        private (int Theme, TouhouLocale Locale, bool Night)? _paletteKey;
+        private Palette _palette;
+
         private Palette CurrentLook
         {
             get
             {
+                var key = (_themeIndex, _locale, _night);
+                if (_paletteKey == key) return _palette;
                 var token = BetaThemes[_themeIndex];
                 var accent = new Color(token.Accent);
                 var secondary = new Color(token.Secondary);
@@ -209,7 +216,7 @@ public partial class NextWorkbench
                 var bevelLo = new Color(token.BevelLo);
                 var ink = new Color(token.Ink);
                 var muted = new Color(token.Muted);
-                return ResolvePalette(_locale, _night) with
+                _palette = ResolvePalette(_locale, _night) with
                 {
                     ChromeBg = panel, ChromeBorder = border, ChromeInner = bevelHi,
                     ChromeShadow = bevelLo, AccentBar = accent, Rule = border,
@@ -221,6 +228,8 @@ public partial class NextWorkbench
                     InputBg = new Color(panel, .88f), InputBorder = border, InputPlaceholder = muted,
                     ActiveSealBg = panel
                 };
+                _paletteKey = key;
+                return _palette;
             }
         }
 
