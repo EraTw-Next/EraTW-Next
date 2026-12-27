@@ -1,6 +1,7 @@
 """Exercise a separate, byte-identified miniature QOL frame. It cannot enter a production host."""
 from dataclasses import replace
 from hashlib import sha256
+import os
 from pathlib import Path
 import subprocess
 
@@ -49,6 +50,31 @@ def sort_package(build):
     abi = host_digest(tables, grants).hex()
     assert verify_package(data, native=True, tables=tables)['hostAbiAndTablesSha256'] == abi
     return data, abi, {b.name for b in grants}
+
+
+def test_original_sort_uses_the_immutable_id_and_prefix_columns(tmp_path):
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the original status columns')
+    root = Path(root)
+    for name in ('CSV/VariableSize.csv', 'ERB/DIM.ERH', w.QOL, w.QOL[:-1] + 'H'):
+        dest = tmp_path / name
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        dest.write_bytes((root / name).read_bytes())
+    (tmp_path / 'ERB/Dispatch.ERB').write_text(
+        '@SYSTEM_TITLE\n#DIM DYNAMIC PERSONS, 300\nPERSONS:0 = 0,1,2,3\n'
+        'CALL QOL_SORT_LIST(FINDELEMENT(DISP_MEMO, "好感") + SORT_BTN_BASE + SORT_BTN_DESC_OFFSET, PERSONS, 3)\n'
+        'RETURN PERSONS:0 * 1000 + PERSONS:1 * 100 + PERSONS:2 * 10 + PERSONS:3\n', encoding='utf-8')
+    build = build_site(tmp_path)
+    symbols = build.symbols
+    col = symbols.shared_decl('DISP_MEMO').const_strings.index('好感')
+    assert (col, symbols.shared_decl('MEMO_PREFIX').const_strings[col],
+            symbols.shared_decl('MEMO_ID').const_values[col]) == (43, 'CFLAG', 2)
+    # Exercise the complete sort routine, independent of the status display helpers in the same ERB.
+    selected = {p: tuple(u for u in group if u.name in ('system_title', 'qol_sort_list'))
+                for p, group in build.files.items()}
+    _, _, names = sort_package(replace(build, files=selected))
+    assert {'TOINT', 'SPLIT_ITEM', 'frame.d.i.qolsort', 'frame.d.s.qolvalue'} <= names
+    assert not names & {'MEMO_ID', 'MEMO_PREFIX', 'DISP_MEMO', 'GETVAR', 'EXISTVAR', 'FINDELEMENT'}
 
 
 def reject_other_digest(tmp_path, data, abi, build):

@@ -126,7 +126,20 @@ def list_find(value, declarations, rewrite, checked_erh):
     return _FindSnapshot(writes, Builtin('frame.d.s.find', (number, size, span, rewrite(needle))))
 
 
-def const_operand(value, declarations, rewrite, fresh, checked_erh=None):
+def const_cell(cells, text, axis):
+    """One checked lookup, including when the index itself is effectful."""
+    if type(axis) is int:
+        if 0 <= axis < len(cells):
+            return Literal(cells[axis]) if text else cells[axis]
+    elif not is_text(axis) and (not text or all('/' not in s for s in cells)):
+        # Signed decimal literals are lossless. SPLIT_ITEM checks the logical bound.
+        data = '/'.join(cells if text else map(str, cells))
+        item = Builtin('SPLIT_ITEM', (Literal(data), Literal('/'), axis, len(cells)))
+        return item if text else Builtin('TOINT', (item,))
+    raise ValueError('SPEC_CONFLICT: unsupported CONST selector')
+
+
+def const_operand(value, declarations, rewrite, fresh, checked_erh=None, symbols=None):
     """In _frame_unit.rewrite, before generic slot/builtin handling. No access to write grants."""
     find = type(value) is Builtin and value.name == 'FINDELEMENT' and len(value.args) == 2
     head = value.args[0] if find else value
@@ -138,10 +151,16 @@ def const_operand(value, declarations, rewrite, fresh, checked_erh=None):
             and 'COLUMN_NAME' not in declarations and checked_erh('erh.COLUMN_NAME')):
         return Builtin('bulk.FINDELEMENT0.SORT_TARGET', (rewrite(value.args[1]),))
     d, shape, text = declarations.get(canonical_key(head.bank), (None, (), False))
-    if (type(d) not in (Private, PrivateText) or not d.const or len(shape) != 1 or is_text(head) != text
-            or type(d.size) is not int or not 1 <= d.size <= 1000 or len(d.initial) > d.size):
+    if (type(d) in (Private, PrivateText) and d.const and len(shape) == 1 and is_text(head) == text
+            and type(d.size) is int and 1 <= d.size <= 1000 and len(d.initial) <= d.size):
+        cells = d.initial + (('' if text else 0),) * (d.size - len(d.initial))
+    elif (find and d is None and native(symbols) and type(head) is SharedTextSlot
+            and (table := symbols.shared_decl(head.bank)) and table.kind == 'str' and not table.chara
+            and table.second is None and table.third is None and table.const_strings
+            and table.size == len(table.const_strings)):
+        cells, text = table.const_strings, True
+    else:
         return None
-    cells = d.initial + (('' if text else 0),) * (d.size - len(d.initial))
     if not find:
         axis, = head.indices
         if text or d.size <= 64 or not isinstance(axis, (str, Index)):
@@ -149,9 +168,7 @@ def const_operand(value, declarations, rewrite, fresh, checked_erh=None):
         x = rewrite(Slot(axis, (0,)) if isinstance(axis, str) else axis.value)
         if is_text(x):
             return None
-        # Signed decimal literals are lossless; SPLIT_ITEM checks the logical bound before selection.
-        return Builtin('TOINT', (Builtin('SPLIT_ITEM', (Literal('/'.join(map(str, cells))),
-                                                       Literal('/'), x, len(cells))),))
+        return const_cell(cells, False, x)
     if head.indices != (0,) or is_text(value.args[1]) != text:
         return None
     needle = value.args[1]

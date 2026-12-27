@@ -1744,7 +1744,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 found = w3_boot22_arrays.list_find(v, declarations, rewrite, checked_erh)
                 if found is not None:
                     return found
-            operand = w3_boot22_arrays.const_operand(v, declarations, rewrite, lambda: take('LOCAL'), checked_erh)
+            operand = w3_boot22_arrays.const_operand(v, declarations, rewrite, lambda: take('LOCAL'), checked_erh, symbols)
             if operand is not None:
                 return operand
         if isinstance(v, Builtin) and v.args:
@@ -1954,23 +1954,17 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             axes = tuple(Index(rewrite(Slot(i, (0,)))) if isinstance(i, str) and (canonical_key(i) in bound_names
                          or defaults is not None and not unit.author and 'erh.' + i in _ERH)
                          else rewrite(i) for i in v.indices)
-            if pair_columns and type(v) is Slot and v.bank == 'PAIR_COLUMN_TYPE' and len(axes) == 1:
-                # The export loop reads exactly the same CONST vector as MATCH.
-                if isinstance(axes[0], Index):
-                    return _private_read(axes[0].value, pair_columns, take('LOCAL'))
-                if type(axes[0]) is int and 0 <= axes[0] < len(pair_columns):
-                    return pair_columns[axes[0]]
-                raise ValueError('SPEC_CONFLICT: unsupported pair column selector')
-            if (symbols and defaults is not None and not unit.author and isinstance(v, SharedTextSlot)
-                    and (table := symbols.shared_decl(v.bank)) and table.const_strings and not table.chara
-                    and table.second is None and len(v.indices) == 1 and table.size == len(table.const_strings)):
-                axis = v.indices[0]
-                if type(axis) is int and 0 <= axis < table.size:
-                    return Literal(table.const_strings[axis])
-                if isinstance(axis, Index) and table.size <= 256 and all('/' not in item for item in table.const_strings):
-                    return Builtin('SPLIT_ITEM', (Literal('/'.join(table.const_strings)), Literal('/'),
-                                                  axes[0].value, table.size))
-                raise ValueError('SPEC_CONFLICT: unsupported text CONST selector')
+            if (symbols and defaults is not None and not unit.author and len(axes) == 1
+                    and (table := symbols.shared_decl(v.bank)) and not table.chara
+                    and table.second is None and table.third is None
+                    and (table.const_strings is not None or table.const_values is not None)):
+                text = table.kind == 'str'
+                cells = table.const_strings if text else table.const_values
+                axis, = axes
+                if (not cells or len(cells) != table.size or is_text(v) != text
+                        or type(axis) is not int and (type(axis) is not Index or table.size > 256)):
+                    raise ValueError('SPEC_CONFLICT: unsupported CONST layout')
+                return w3_boot22_arrays.const_cell(cells, text, axis.value if type(axis) is Index else axis)
             if v.bank in _CELL_LETTERS and defaults is not None:
                 if type(v) is not Slot or len(axes) != 1 or defaults.get(v.bank) != 200:
                     raise ValueError('SPEC_CONFLICT: invalid letter cell')
