@@ -2798,9 +2798,11 @@ def _closed_unit(unit, targets, ordered):
             ops.append(Op('end-select', None, op.at))
         elif op.kind in ('local-retry-point', 'local-retry-edge'):
             ops.append(op._replace(kind=op.kind.replace('retry-', '')))
-        elif (ordered and op.kind in ('trycall', 'tryjump') and type(op.value) is Call and not op.value.args
-                and op.value.name not in targets):
-            ops.extend((op._replace(kind='if', value=1), op._replace(kind='end', value=None)))
+        elif (ordered and op.kind in ('trycall', 'tryjump') and type(op.value) is Call
+                and op.routes == () and op.value.name not in targets):
+            # CALL_Instruction returns before converting or evaluating actuals.
+            # Missing from a filtered target set alone does not prove absence.
+            ops.append(Op('try-miss', None, op.at))
         else:
             ops.append(op)
     # A literal trailer behind an unconditional top-level retry cannot execute.

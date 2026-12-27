@@ -1409,6 +1409,9 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             emit(2, Branch(tuple(arms), false_edge(i)))
         elif k in ('local-edge', 'local-goto'):
             emit(2, Branch((), ref(labels.get(canonical_key(v)))))
+        elif k == 'try-miss':
+            _check(v is None and not unit.method, 'invalid TRY miss')
+            emit(2, Branch((), ref(i+1)))
         elif k in ('for', 'repeat'):
             # E sets the counter before sampling the limit and then the step.
             # Only the comparison is repeated on a NEXT or CONTINUE edge.

@@ -1,11 +1,11 @@
-import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from tests.n01_linked import linked_public_package
 from tools.n01.batch import Profile, Session
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 
 
 class OrderedTransferTests(unittest.TestCase):
@@ -15,12 +15,18 @@ class OrderedTransferTests(unittest.TestCase):
             profile = replace(profile, load_order='emuera-enumerated-v1')
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / 'main.erb').write_text('@SYSTEM_TITLE\nRETURN\n' + source, encoding='utf8')
-            return Session().build(root, profile, native=True)
+            raw = ('@SYSTEM_TITLE\nRETURN\n' + source).encode('utf-8')
+            (root / 'main.erb').write_bytes(raw)
+            build = Session().build(root, profile, native=True)
+            if ordered and not any(u.issues for u in build.files['main.erb']):
+                # The executable check needs the linked frame/REF layout.
+                # The original reference names and spans belong to the edit proof.
+                linked_public_package(root / 'linked', raw)
+            return build
 
     def packet(self, build):
         self.assertFalse([(u.name, i.code, i.at.line) for u in build.files['main.erb'] for i in u.issues])
-        return json.loads(_pack(build))['units']
+        return _rule_proof(build)['units']
 
     def test_select_wait_and_loop_exit(self):
         build = self.build('''@Play(ARG)

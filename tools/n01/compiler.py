@@ -351,9 +351,10 @@ AUTHOR.update({'插值调用': 'CALLFORM', '插值执行方法': 'CALLFORMF', '�
                '尝试调用': 'TRYCALL', '尝试转入': 'TRYJUMP', '尝试插值调用': 'TRYCALLFORM',
                '原名尝试调用': 'TRY_ORIGINAL_NAME',
                '捕获插值调用': 'TRYCCALLFORM', '捕获插值转入': 'TRYCJUMPFORM', '捕获': 'CATCH', '结束捕获': 'ENDCATCH'})
-# U+FF06 is part of the host identifier, not the ASCII '&' operator.
-# Restrict it to procedure heads and static calls, never variables or methods.
+# Neither U+FF06 nor U+2606 is a host identifier delimiter. Keep these
+# separators inside procedure heads and static calls only.
 _PROCEDURE_NAME = re.compile(NAME.pattern + r'(?:＆\w+)*')
+_GAME_PROCEDURE_NAME = re.compile(NAME.pattern + r'(?:[＆☆]\w+)*')
 # Only a literal identifier with optional constant, unpadded interpolation.
 FORM_PART = re.compile(r'\w+|\{(0|[1-9][0-9]{0,18})\}|%"(\w+)"%')
 
@@ -3801,6 +3802,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     boot22 = False
     qol_sort = False
     ordered_game = symbols.native and symbols.engine_ordered and symbols.game and not author
+    procedure_name = _GAME_PROCEDURE_NAME if ordered_game else _PROCEDURE_NAME if symbols.native else NAME
     if ordered_game:
         from .binary_pack import system_source
         from . import w3_boot22_arrays, w3_boot22_decl_frame, w3_boot22_io_gfx
@@ -7376,7 +7378,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     else:
                         op = Op('return', expression(arg, symbols), at)
                 else:
-                    match = (_PROCEDURE_NAME if symbols.native else NAME).match(arg)
+                    match = procedure_name.match(arg)
                     if not match:
                         raise Invalid('call-name')
                     direct = symbols.native and not author and key == 'CALL' and exact_target is None
@@ -8148,7 +8150,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             returns = None
             params = ()
             label = (line[3:] if author else line[1:]).strip(' \t')
-            match = (_PROCEDURE_NAME if symbols.native else NAME).match(label)
+            match = procedure_name.match(label)
             if not match and symbols.native and symbols.engine_ordered:
                 match = QUOTED_HEAD.match(label)
                 if match and (len(match[0]) > 512 or match[0].lower() != match[0].casefold()
@@ -8162,9 +8164,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 source_name = full[1]
                 match = None
             name = source_name.casefold()
-            if not match or '＆' in source_name and (
+            if not match or ('＆' in source_name or '☆' in source_name) and (
                     len(source_name) > 512 or source_name.lower() != name or len(name) != len(source_name)
-                    or any(ord(c) > 0xffff or not (c.isalpha() or c.isdecimal() or c in '_＆') for c in source_name)):
+                    or any(ord(c) > 0xffff or not (c.isalpha() or c.isdecimal() or c in '_＆☆') for c in source_name)):
                 reject('header', at)
             elif match.end() != len(label):
                 try:

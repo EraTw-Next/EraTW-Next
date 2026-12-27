@@ -20,6 +20,44 @@ def compile_body(raw):
     return lower_units(framed, bindings=grants)
 
 
+def test_punctuated_static_target_keeps_the_whole_identifier(tmp_path):
+    from tests.n01_linked import run_frame_packages
+
+    package = linked_public_package(tmp_path, (
+        '@SYSTEM_TITLE\nCALL Menu☆Item\nRETURN RESULT\n'
+        '@Menu\nRETURN 5\n@Menu☆ITEM\nJUMP Choice＆Next\n@Choice＆Next\nRETURN 27\n').encode())
+    grants, (result,) = run_frame_packages(tmp_path, [package])
+    assert result == dict(State=2, Code='OK', Scalar=27, Text='')
+    assert not any(n.startswith('dispatch.') for n in grants[0])
+
+
+def test_original_k11_unique_procedure_does_not_define_a_method_or_a_short_name():
+    from tests.n01_linked import original_scripts
+    from tools.n01.terms import calls
+    from tools.n01.trace_sources import source_root
+
+    root = source_root()
+    if not root.is_dir():
+        pytest.skip('requires the 4.981 source named by PA_SOURCE')
+    path = ('ERB/口上・メッセージ関連/個人口上/011 Marisa [魔理沙]/雾雨迷境/'
+            '帮助少女行动☆！/M_KOJO_K11_2_少女行动☆！.ERB')
+    raw, _, sy, package = original_scripts(root, {path, 'ERB/COMMON.ERB', 'ERB/コマンド関連/COMF/依頼/FUNC_IRAI.ERB',
+                                               'ERB/コマンド関連/COMF/日常系/COMF443 固有コマンド.ERB'})
+    unit, = lower(raw[path], author=False, aliases={}, symbols=sy, source_path=path)
+    assert not unit.issues and unit.source_name == 'UNIQUE_COM_少女行动DA☆ZE'
+    assert package.labels[unit.name] == 1 and not package.labels[unit.name.split('☆')[0]]
+    assert unit.name not in sy.methods and not unit.method
+    assert {'irai_start', 'update_tongkuan_guolv'} <= {c.name for op in unit.ops for c in calls(op.value)}
+
+
+@pytest.mark.parametrize('text', ['@Menu☆', '@Menu☆ß', '@Menu*Item', '@Menu☆Item\n#FUNCTION\nRETURNF 1',
+                                  '@Menu\n#DIM Value☆Item'])
+def test_invalid_procedure_or_nonprocedure_name_stays_rejected(text):
+    sy = Symbols(native=True, game=True, engine_ordered=True, macro_names=set(), builtins=BUILTINS)
+    unit, = lower(text.encode(), author=False, aliases={}, symbols=sy)
+    assert unit.issues
+
+
 @pytest.mark.parametrize('loop,end,shared', [
     ('REPEAT ARG', 'REND', True),
     ('FOR COUNT,0,ARG', 'NEXT', True),

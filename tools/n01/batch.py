@@ -2675,6 +2675,8 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                  and not SYSTEM_NUMBER.fullmatch(call.name))):
                         # A closed package proves absence. Keep the instruction, spelling
                         # and all unevaluated terms, including nested method dependencies.
+                        if op.kind in ('trycall', 'tryjump'):
+                            rewrites[op_index] = op._replace(routes=())
                         continue
                     if len(targets) != 1 and folded is None:
                         fail(loc, Issue('unresolved-call', op.at))
