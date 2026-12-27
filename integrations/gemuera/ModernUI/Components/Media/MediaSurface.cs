@@ -137,6 +137,8 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     }
 
     // The available count is free capacity, not queued PCM. Underruns add no playback time.
+    long IMediaSink.PendingOutputFrames => _clock.PendingOutputFrames;
+
     public long PlayedFrames
     {
         get

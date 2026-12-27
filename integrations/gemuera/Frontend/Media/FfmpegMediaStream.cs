@@ -9,6 +9,7 @@ namespace EraTW.Next.GEmuera;
 internal interface IMediaSink
 {
     long PlayedFrames { get; }
+    long PendingOutputFrames => 0;
     bool PushPcm(ReadOnlySpan<byte> pcm);
     void Present(MediaInfo info, byte[] pixels, long index);
 }
@@ -47,6 +48,34 @@ internal sealed class FfmpegMediaStream : IDisposable
     public void Dispose() => _run.Dispose();
 }
 
+// Count accepted blocks, never guessed device progress. A slow video reader
+// can recover from a short stall without the audio clock running away.
+internal struct PcmDelivery
+{
+    private long _sent;
+    private long _presented;
+
+    internal void Presented(long index) => _presented = index;
+
+    internal bool TryPush(IMediaSink sink, MediaInfo info, ReadOnlySpan<byte> pcm)
+    {
+        long end = _sent + pcm.Length / 8;
+        if (!info.HasAudioTail)
+        {
+            double period = MediaInfo.SampleRate / info.FramesPerSecond;
+            // At low frame rates the clock must still reach the next video
+            // frame, including a whole block straddling its timestamp.
+            double lead = Math.Max(MediaInfo.SampleRate / 5, period + MediaInfo.SamplesPerBlock);
+            // Already mixed but inaudible samples cannot advance PlayedFrames
+            // yet. Counting them against the lead can deadlock a slow device.
+            if (end - sink.PendingOutputFrames > _presented * period + lead) return false;
+        }
+        if (!sink.PushPcm(pcm)) return false;
+        _sent = end;
+        return true;
+    }
+}
+
 internal sealed class DecoderRun : IDisposable
 {
     private readonly bool _videoOnly;
@@ -62,6 +91,7 @@ internal sealed class DecoderRun : IDisposable
     private MediaBlocks? _video, _audio;
     private long _lastRead = Stopwatch.GetTimestamp();
     private double _time;
+    private PcmDelivery _delivery;
     private bool _started, _audioStarted;
     private long _waitingForPcm, _lastAudio;
     public bool MissingAudio { get; private set; }
@@ -165,7 +195,7 @@ internal sealed class DecoderRun : IDisposable
         if (_closed || _info is not { } info || _video is not { } video) return;
         if (_audio is { } audio)
         {
-            for (int i = 0; i < 16 && audio.Peek() is { } pcm && sink.PushPcm(pcm); i++)
+            for (int i = 0; i < 16 && audio.Peek() is { } pcm && _delivery.TryPush(sink, info, pcm); i++)
             {
                 _audioStarted = true;
                 if (_started && info.HasAudioTail)
@@ -190,6 +220,7 @@ internal sealed class DecoderRun : IDisposable
         try
         {
             sink.Present(info, pixels, index);
+            _delivery.Presented(index);
             _started = true;
         }
         finally { video.Release(); }
