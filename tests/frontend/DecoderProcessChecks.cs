@@ -150,7 +150,10 @@ internal static class DecoderProcessChecks
         const int SetChildSubreaper = 36, NoHang = 1;
         if (SetProcessOption(SetChildSubreaper, 1, 0, 0, 0) != 0) throw new Win32Exception();
         if (LinuxDecoderSupervisor.CanExecute(LinuxDecoderSupervisor.Setsid))
-            CheckSetsidExit();
+        {
+            CheckSetsidExit(leaderExits: true);
+            CheckSetsidExit(leaderExits: false);
+        }
         using var tree = DecoderProcess.Start(Executable, Arguments("tree"));
         using var reader = new StreamReader(tree.Output);
         int leaf = int.Parse(ReadLine(reader)!);
@@ -198,26 +201,40 @@ internal static class DecoderProcessChecks
             (status & 127) == 9, "Linux decoder descendant survived disposal.");
     }
 
-    private static void CheckSetsidExit()
+    private static void CheckSetsidExit(bool leaderExits)
     {
-        using var early = DecoderProcess.StartCore(Executable, Arguments("leave"), allowSupervisor: false);
-        using var reader = new StreamReader(early.Output);
+        using var decoder = DecoderProcess.StartCore(Executable,
+            Arguments(leaderExits ? "leave" : "tree"), allowSupervisor: false);
+        using var reader = new StreamReader(decoder.Output);
         int leaf = int.Parse(ReadLine(reader)!);
         bool reaped = false;
         try
         {
-            Check(early.WaitForExit(3000) && early.ExitCode == 17 && early.SupervisorId == null,
-                "setsid decoder lost its exit status.");
-            Console.Error.WriteLine($"Linux setsid group handle: {early.HasGroupHandle}");
-            if (!early.HasGroupHandle) return; // Older libc or kernel.
+            Check(decoder.SupervisorId == null && GetProcessGroup(leaf) == decoder.Id &&
+                decoder.Id != GetProcessGroup(Environment.ProcessId), "Invalid setsid isolation.");
+            if (leaderExits)
+            {
+                Check(decoder.WaitForExit(3000) && decoder.ExitCode == 17, "setsid lost its exit status.");
+                Console.Error.WriteLine($"Linux setsid group handle: {decoder.HasGroupHandle}");
+                if (!decoder.HasGroupHandle) return; // Older libc or kernel.
+            }
+            else
+            {
+                using var readers = new CountdownEvent(2);
+                var output = Task.Run(() => ReadUntilStopped(decoder.Output, readers));
+                var error = Task.Run(() => ReadUntilStopped(decoder.Error, readers));
+                Check(readers.Wait(3000) && !decoder.WaitForExit(20), "setsid readers were not blocked.");
+                decoder.Dispose();
+                decoder.Dispose();
+                Check(Task.WaitAll([output, error], 3000), "setsid cancellation left a pipe open.");
+            }
             int status = 0;
             reaped = SpinWait.SpinUntil(() => WaitChild(leaf, out status, 1) == leaf, 3000);
-            Check(reaped && (status & 127) == 9, "setsid descendant survived leader exit.");
-            early.Dispose();
-            early.Dispose();
+            Check(reaped && (status & 127) == 9, "setsid descendant survived cleanup.");
         }
         finally
         {
+            decoder.Dispose();
             if (!reaped && WaitChild(leaf, out _, 1) == 0)
             {
                 using var orphan = Process.GetProcessById(leaf);
