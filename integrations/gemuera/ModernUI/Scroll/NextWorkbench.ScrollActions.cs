@@ -847,7 +847,7 @@ public partial class NextWorkbench
             return slot;
         }
 
-        private void FillSides(bool renewSide = false)
+        private void FillSides(bool renewSide = false, ProjectionTrace? timing = null)
         {
             var focus = IsInsideTree() ? GetViewport().GuiGetFocusOwner() as Button : null;
             int restore = focus is not null && _rows.Contains(focus) && focus.HasMeta("native_index")
@@ -886,6 +886,7 @@ public partial class NextWorkbench
             _portraitRows.Clear();
             ClearButtons(_rows);
             SyncInventoryTabs();
+            timing?.Part("clearRows");
             _sideFade?.Kill();
             _sideFade = null;
             _paperActions.Visible = PaperMenu && !_folded;
@@ -978,6 +979,7 @@ public partial class NextWorkbench
                 if (_training) Shortcut(_timeEntry, _timeEntry?.Value switch {
                     "355" => "开启时停", "999" => "解除时停", _ => "时停" }, selfTop);
             }
+            timing?.Part("sideLayout");
             _left.Size = _leftDeco.Size = new Vector2(196, Math.Min(486, 24 + PersonRowHeight * people.Length));
             _sceneList.GetParent<ScrollContainer>().Size = new Vector2(172, _left.Size.Y - 24);
             int y = 0;
@@ -994,6 +996,7 @@ public partial class NextWorkbench
                 y += PersonRowHeight;
             }
             _sceneList.CustomMinimumSize = new Vector2(0, y);
+            timing?.Part("peopleRows");
             y = 0;
             void Row(Control list, Option option, bool suggested)
             {
@@ -1094,6 +1097,7 @@ public partial class NextWorkbench
                 if (!PaperMenu && !SideOption(option)) continue;
                 Row(PaperMenu ? _selfActions : _targetList, option, Suggested(option));
             }
+            timing?.Part("actionRows");
             if (_suggestions is { Length: > 0 }) _timedRows.Clear();
             if (held is { } unmatched)
             {

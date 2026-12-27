@@ -374,3 +374,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - trace418 组合 W1 右键进入人物档案跨轮保留阅读、立绘控件重绑，Esc 回到人物，回执不变，冷恢复通过。e16e507 并发密集图首入 COM400 revision 11 绑定前 32 ms 后 0，整帧 50.6 ms，下一轮 4.3 ms，继续专项复查。
 - 第三十九轮已记录。keys419 加长原生测试选项后，跨两次刷新保持全文、正文焦点、滚动位置和回执，原生冒烟通过。固定版 e16e507 前端 dotnet test 30 组零失败。
 - 场景媒体来源显示后台扫描结果。snake421 验证指定目录缺失时分别显示无素材或使用备用包，并核对实际解析对象，正常目录无误报。SnakeMediaChecks、PresentationChecks 通过。
+- keys422 原生冒烟和现代宿主构建通过，启用 ERATW_TRACE_PROJECTION 时按 revision 输出 WAIT_STATE_TIMING，并细分侧栏耗时。仅时长与阶段，不记录输入、资源路径和正文。

@@ -275,7 +275,8 @@ public partial class NextWorkbench : Control
         bool worked = false;
         NativeFrame? timedBinding = null;
         long? beforeBinding = null;
-        ProjectionTrace? timing = null;
+        ProjectionTrace? timing = null, stateTiming = null;
+        NativeFrame? tracedState = null;
         double journalMs = 0, scrollMs = 0, panelsMs = 0;
         double eventsMs = 0, screenMs = 0;
         var activeAtStart = _traceProjection && _shown is { TimeoutMs: > 0 } ? _shown : null;
@@ -318,7 +319,13 @@ public partial class NextWorkbench : Control
                 long applyStart = System.Diagnostics.Stopwatch.GetTimestamp();
                 entry = ProjectInputSurface(entry);
                 ObserveStageEvent(entry);
-                ApplyEvent(entry);
+                ProjectionTrace? sample = null;
+                if (_traceProjection && entry.State is { TimeoutMs: > 0 } timedState)
+                {
+                    tracedState = timedState;
+                    sample = stateTiming = new ProjectionTrace();
+                }
+                ApplyEvent(entry, sample);
                 ObserveScrollPrint(entry);
                 _maximumApplyMs = Math.Max(_maximumApplyMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds);
@@ -400,6 +407,7 @@ public partial class NextWorkbench : Control
                         System.Environment.TickCount64);
                 GD.Print(FormattableString.Invariant($"ERATW_TIMED_BIND revision={timedBinding.Revision} timeout={timedBinding.TimeoutMs} before={beforeBinding ?? -1} after={remaining ?? -1} scroll={scrollMs - journalMs:F1} frame={elapsed:F1}"));
                 timing?.Report(timedBinding.Revision);
+                if (ReferenceEquals(tracedState, timedBinding)) stateTiming?.Report(timedBinding.Revision, "WAIT_STATE");
             }
             // Opt-in timing only. Never include command values, text or asset paths.
             if (_traceProjection && elapsed >= 40 && scrollMs >= journalMs && journalMs > 0)
@@ -416,7 +424,7 @@ public partial class NextWorkbench : Control
         }
     }
 
-    private void ApplyEvent(NativeEvent entry)
+    private void ApplyEvent(NativeEvent entry, ProjectionTrace? trace)
     {
         ObserveReadingHistory(entry);
         switch (entry.Kind)
@@ -488,6 +496,7 @@ public partial class NextWorkbench : Control
                 }
                 _playerCanSubmit = NextBridge.CanSubmitPlayer(frame);
                 RenderInfo(frame);
+                trace?.Mark("info");
                 if (IsNativeOpening(frame) && Exploring)
                 {
                     GoToWorld(WorldPage.Reading, false);
@@ -496,16 +505,22 @@ public partial class NextWorkbench : Control
                 RefreshExploreEntry();
                 ObserveSpeakingWait(frame);
                 SyncLiveRoleToggle();
+                trace?.Mark("role");
                 ObserveMovementWorld(frame);
+                trace?.Mark("world");
                 UpdateExplorationReturn();
                 PresentReadingPlace(frame);
+                trace?.Mark("place");
                 ObserveBackdrop(frame);
                 ObserveStageBoundary(frame);
                 if (MediaEnabled) RefreshMedia(frame);
+                trace?.Mark("media");
                 _state.Text = $"{frame.EngineState} · {frame.InputType} · 请求 {frame.RequestId}";
                 _source.Text = $"{frame.FunctionName} · {frame.SourceFile}:{frame.SourceLine}";
                 RenderChoices();
+                trace?.Mark("choices");
                 RenderInput();
+                trace?.Mark("input");
                 if (frame.Error is not null) GD.PushError(frame.Error);
                 _renderedFrames++;
                 break;

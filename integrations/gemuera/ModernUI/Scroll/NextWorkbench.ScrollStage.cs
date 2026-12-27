@@ -323,7 +323,7 @@ public partial class NextWorkbench
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
             timing?.Mark("hud");
-            FillSides(renewSide);
+            FillSides(renewSide, timing);
             timing?.Mark("sides");
             if (inspectedSlot != null)
             {
