@@ -251,12 +251,12 @@ public partial class NextWorkbench
             _typeSample.AddThemeFontOverride("font", _sansReading ? _sans : _song);
             _typeSample.AddThemeFontSizeOverride("font_size", _type);
             RefreshVolumeLabel();
-            SyncMuteKey();
         }
 
         internal void RefreshVolumeLabel()
         {
             if (_levelCaption == null) return;
+            SyncMuteKey();
             int bus = AudioServer.GetBusIndex("Master");
             _levelCaption.Text = bus < 0 ? "无主声道" : $"音量  {MasterLevel}%";
         }

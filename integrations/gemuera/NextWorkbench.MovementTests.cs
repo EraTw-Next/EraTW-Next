@@ -895,7 +895,7 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_REDUCED_MOTION:PASS immediate=true restored=true settingsReopened=true sameInput=true");
     }
 
-    private void TestW1SessionGameAudio(NativeFrame frame)
+    private async Task TestW1SessionGameAudioAsync(NativeFrame frame)
     {
         int master = AudioServer.GetBusIndex("Master");
         AssertNative(master >= 0, "The Godot host did not expose its game mix.");
@@ -910,6 +910,28 @@ public partial class NextWorkbench
                 NextBridge.Latest?.SameInput(frame) == true && NextBridge.Latest.Receipt == frame.Receipt,
                 "The mute control changed gain, advanced the game or failed to update the Master bus.");
         }
+        void CheckManualMute(bool expected)
+        {
+            AssertNative(ReadGameMute() == expected && AudioServer.IsBusMute(master) == expected &&
+                mute.Text == (expected ? "静音开" : "静音关") &&
+                mute.TooltipText == (expected ? "游戏已静音" : "游戏声音已开启") &&
+                mute.AccessibilityName == (expected ? "开声" : "静音") &&
+                AudioServer.GetBusVolumeDb(master) == gain && NextBridge.Latest?.SameInput(frame) == true &&
+                NextBridge.Latest.Receipt == frame.Receipt,
+                $"Manual mute stale: expected={expected}, actual={ReadGameMute()}, label={mute.Text}");
+        }
+        ToggleSettings();
+        _drawer.SelectPage(1);
+        await WaitForLayout(4);
+        PressW1Button(UiControl<Button>(_drawer, "BackendMute"));
+        W1Key(Key.Escape);
+        await WaitForLayout();
+        AssertNative(!DrawerOpen, "Audio settings did not close");
+        CheckManualMute(!initial);
+        OpenSystemMenu();
+        await WaitForLayout();
+        PressW1Button(UiControl<Button>(_tools, "SystemMute"));
+        CheckManualMute(initial);
         GD.Print("ERATW_W1_GAME_AUDIO:PASS godotBus=true scrollMute=true restored=true gainUnchanged=true sameWait=true");
     }
 
@@ -1083,7 +1105,7 @@ public partial class NextWorkbench
                 $"The native opening location did not replace the reading sample title: {W1Scroll.W1Location.Text}.");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             var lanternArt = await RequireW1BackdropAsync(first, 192);
-            TestW1SessionGameAudio(first);
+            await TestW1SessionGameAudioAsync(first);
             if (W1DenseAtlas) await TestW1AuthoredShopSceneAsync(first.SessionId, capture);
             await TestW1TravelRecoveryAsync(first);
             if (W1DenseAtlas)
