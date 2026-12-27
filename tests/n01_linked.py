@@ -20,7 +20,7 @@ def original_scripts(root, scripts):
     return raw, manifest, sy, package
 
 
-def linked_public_package(root, raw, *, tables=None, libraries=None):
+def public_inventory(root, raw, *, tables=None, libraries=None):
     (root / 'ERB').mkdir(parents=True)
     (root / 'CSV').mkdir()
     (root / 'ERB/Dispatch.ERB').write_bytes(raw)
@@ -35,9 +35,13 @@ def linked_public_package(root, raw, *, tables=None, libraries=None):
     rows = [(s, u, None) for s in build.manifest if s.kind == 'erb' for u in build.files[s.path]]
     assert rows and all(system_source(s.path) and not u.issues and not u.author for s, u, _ in rows)
     scopes = {(s.path, u.header.line): ('public', PUBLIC) for s, u, _ in rows}
-    inv = FullInventory(build.manifest, rows, [], {}, {}, {}, {}, {}, True, symbols=build.symbols,
-                        scopes=scopes, public_actor_nos=dict.fromkeys(scopes, PUBLIC))
+    return FullInventory(build.manifest, rows, [], {}, {}, {}, {}, {}, True, symbols=build.symbols,
+                         scopes=scopes, public_actor_nos=dict.fromkeys(scopes, PUBLIC))
+
+
+def linked_public_package(root, raw, *, tables=None, libraries=None):
+    inv = public_inventory(root, raw, tables=tables, libraries=libraries)
     data, counts, grants = full_layout(inv, {'op': {}})
-    assert counts['titleBound'] and counts['compiledUnits'] == len(rows) and not inv.blocked, inv.blocked
-    identity = verify_package(data, native=True, tables=runtime_tables(build))
+    assert counts['titleBound'] and counts['compiledUnits'] == len(inv.units) and not inv.blocked, inv.blocked
+    identity = verify_package(data, native=True, tables=runtime_tables(inv))
     return data, identity, grants
