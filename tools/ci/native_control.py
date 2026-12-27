@@ -22,6 +22,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.modern_entry import verify_modern_entries
+from tools.ci.native import probe_environment
 from tools.content.catalog import build
 from tools.native_client import NativeClient
 
@@ -97,7 +98,8 @@ def run(project: Path) -> None:
                 [os.environ["GODOT_BIN"], "--headless", "--path", str(project),
                  "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
                  "--next-control=" + str(endpoint)],
-                cwd=project, stdout=output, stderr=subprocess.STDOUT)
+                cwd=project, env=probe_environment(temp),
+                stdout=output, stderr=subprocess.STDOUT)
         mcp = None
         native = None
         try:
