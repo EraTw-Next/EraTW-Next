@@ -162,7 +162,8 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
             if "--next-check-profile" not in options:
                 required.append("ERATW_TITLE_CLIP:PASS")
             missing = [marker for marker in required if marker not in result.stdout]
-            for marker in ("ERATW_HOST_PCM ", "ERATW_TITLE_KEYS:PASS"):
+            for marker in ("ERATW_HOST_PCM ", "ERATW_TITLE_KEYS:PASS",
+                           "ERATW_CONTROLLER_SETTINGS:PASS directory=true reset=true privacy=true sameWait=true"):
                 if result.stdout.count(marker) != 2:
                     missing.append(marker + "(twice)")
             if missing:
