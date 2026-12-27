@@ -355,8 +355,13 @@ public partial class NextRegionMap : VBoxContainer
     {
         var button = new Button { Name = name, Text = label, AccessibilityName = $"{exit.Name}，{Title(exit.Access)}",
             Alignment = HorizontalAlignment.Left };
-        PaintMapStates(button);
-        PaintRoute(button, Tone(exit.Access));
+        button.BeginBulkThemeOverride();
+        try
+        {
+            PaintMapStates(button);
+            PaintRoute(button, Tone(exit.Access));
+        }
+        finally { button.EndBulkThemeOverride(); }
         return button;
     }
 
