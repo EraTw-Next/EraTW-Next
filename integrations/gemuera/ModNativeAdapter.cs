@@ -359,12 +359,12 @@ internal static class ModNativeAdapter
         {
             string[] printers = modern ? ["SHOW_SHOP_BODY", "HTML_PRINTBUTTONC"] : ["SHOW_SHOP"];
             if (shopLimit <= 400) Offer("400", "进入选项", printers);
-            if (option.Number == 4 && value == 1 && shopLimit <= 666) Offer("666", "单独进入原生调试菜单", printers);
+            if (option.Number == 4 && value == 1 && shopLimit <= 666) Offer("666", "打开绘卷中的调试菜单", printers);
         }
         else if (frame.FunctionName == "OPTION") Offer("91", "进入补丁设置", "OPTION");
         else if (frame.FunctionName == "OPTION_DLC")
         {
-            string enter = (control is null ? "查看" : "进入原生设置：") + option.Name;
+            string enter = (control is null ? "查看" : "打开绘卷设置项 · ") + option.Name;
             if (!modern) Offer(number, enter, "DLCOPTIONPRINT");
             else
             {
@@ -442,22 +442,22 @@ internal static class ModNativeAdapter
                         Offer("2", "EX", source);
                         Offer("3", "EX-PANI", source);
                     }
-                    Offer(modern ? "4" : "2", "进入原生魔法设置", source);
+                    Offer(modern ? "4" : "2", "打开魔法设置", source);
                     if (modern) Offer("5", "返回", source);
                 }
             }
         }
-        string hint = steps.Count == 0 ? "当前无可核验按钮，请走原生路径：" + path : path;
+        string hint = steps.Count == 0 ? "当前无可核验按钮。请在绘卷中依次选择 " + path : path;
         if (control == Control.Native)
             hint += option.Number switch
             {
-                6 => "。请在原生菜单输入 50–100，100 恢复默认。",
-                11 => "。请在原生菜单输入 0–90，0 关闭。",
-                54 => "。仅显示当前目标的类型，变更与重置须在原生角色菜单确认。",
-                58 => "。请在原生界面核对更新范围后自行决定。",
-                70 => "。开关不代表服务已连接，请在原生界面自行确认。",
-                71 => "。关闭可能释放已生成的实体，请先备份并在原生菜单处理。",
-                _ => "。后续选择、数值和确认请在原生界面完成。"
+                6 => "。请在绘卷提示时输入 50–100，100 恢复默认。",
+                11 => "。请在绘卷提示时输入 0–90，0 关闭。",
+                54 => "。仅显示当前目标的类型，变更与重置须在绘卷的角色菜单确认。",
+                58 => "。请在绘卷中核对更新范围后自行决定。",
+                70 => "。开关不代表服务已连接，请在绘卷中自行确认。",
+                71 => "。关闭可能释放已生成的实体，请先备份，再按绘卷提示操作。",
+                _ => "。后续选择、数值和确认请在绘卷中完成。"
             };
         return new(status, $"{option.Name} · {mode}。{hint}", steps.ToImmutable());
     }

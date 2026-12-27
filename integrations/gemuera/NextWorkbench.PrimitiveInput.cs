@@ -63,12 +63,6 @@ public partial class NextWorkbench
         return entry with { State = projected };
     }
 
-    // MustKeepNativeVisible also checks Latest, which is never mutated by the presentation.
-    private bool ModernInputSurface(NativeFrame frame) =>
-        frame is { Ended: false, RequestId: >= 0, Primitive: not null } ||
-        frame.ButtonSurface is { } panel && _shown is { } shown && shown.SameInput(frame) &&
-        ReferenceEquals(panel, shown.ButtonSurface);
-
     private void BuildPrimitiveInput()
     {
         TreeExiting += _sprites.Dispose;

@@ -368,7 +368,7 @@ public partial class NextWorkbench
         if (_waitPress.HasValue && @event.IsPressed()) _waitPress = null;
         if (PresentationOwnsInput) return;
         // The gesture belongs to the opener, not to the viewport it brings into focus.
-        // Consume both halves before giving the native surface ownership of the next key.
+        // Consume both halves before the focused control can receive the next key.
         if (@event is InputEventKey { Keycode: Key.Enter or Key.KpEnter } activation)
         {
             bool onToggle = _inlineToggle is { Disabled: false } && _inlineToggle.HasFocus() &&

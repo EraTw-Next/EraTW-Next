@@ -60,6 +60,7 @@ internal static class ModContractTests
 
     public static string RunBinding()
     {
+        CheckProjection();
         var button = new NativeChoice("选项", "400") { Source = new NativeSource("menu", 1, "SHOW_SHOP") };
         var live = new NativeFrame(Guid.NewGuid(), 2, 9, "IntValue", 0, "Shop_WaitInput", [], [button],
             false, "menu", 1, "SHOW_SHOP", DecisionId: "current") { TrialScrollInput = true };
@@ -121,6 +122,67 @@ internal static class ModContractTests
         return mount;
     }
 
+    private static NativeFrame CheckProjection()
+    {
+        ModPresetTests.Run();
+        static NativeChoice Pick(string value, string function) =>
+            new("选" + value, value) { Source = new NativeSource("src", 1, function) };
+        static NativeFrame Wait(string function, params NativeChoice[] choices) =>
+            new(Guid.Empty, 1, 3, "IntValue", 0, "WaitInput", [], choices.ToImmutableArray(), false,
+                "src", 1, function, DecisionId: "decision")
+            {
+                InputActor = new NativeInputActor("player"),
+                TrialScrollInput = true,
+                LoadEpoch = 1,
+                ContentEpoch = 1
+            };
+        static bool GrantsAuthority() => typeof(ModNativeAdapter.Reading).GetProperties()
+            .Concat(typeof(ModNativeAdapter.Step).GetProperties())
+            .Any(property => property.Name.Contains("Permit", StringComparison.OrdinalIgnoreCase) ||
+                property.PropertyType == typeof(NativeAgentPermit));
+
+        // Adapter projection: synthetic frames only. A step is inert and grants no model authority.
+        var sweep = ModNativeAdapter.Project("snake.auto-sweep", 2,
+            Wait("GETINFO_DLC", Pick("2", "GETINFO_DLC")), "src", 32, false, 400);
+        Require(sweep.Status == "已启用" && sweep.Steps.Length == 1 &&
+            sweep.Steps[0].Choice.Value == "2" && sweep.Steps[0].Label.Contains("静默") &&
+            sweep.Hint.Contains("睡前扫地 · 静默"), "auto-sweep branch 32 did not map 2 to silent");
+
+        var medicine = ModNativeAdapter.Project("snake.medicine", 0,
+            Wait("GETINFO_DLC_33", Pick("0", "GETINFO_DLC_33")), "src", null, false, 400, modern: true);
+        Require(medicine.Status == "未启用" && medicine.Steps.Length == 1 &&
+            medicine.Steps[0].Choice.Value == "0" && medicine.Steps[0].Label.Contains("切换行医"),
+            "medicine modern entry did not map 0 to the toggle");
+
+        var magic = ModNativeAdapter.Project("snake.magic-233", 2,
+            Wait("GETINFO_DLC_34", Pick("2", "GETINFO_DLC_34"), Pick("4", "GETINFO_DLC_34")),
+            "src", null, false, 400, modern: true);
+        Require(magic.Status == "已启用" && magic.Hint.Contains("魔法 233 · EX") &&
+            magic.Steps.Any(step => step.Choice.Value == "2" && step.Label.Contains("EX")) &&
+            magic.Steps.Any(step => step.Choice.Value == "4" && step.Label.Contains("打开魔法设置")),
+            "magic modern 2=EX or 4=settings is missing");
+        var legacyMagic = ModNativeAdapter.Project("snake.magic-233", 1,
+            Wait("GETINFO_DLC", Pick("2", "GETINFO_DLC")), "src", 34, false, 400);
+        Require(legacyMagic.Steps.Length == 1 && legacyMagic.Steps[0].Choice.Value == "2" &&
+            legacyMagic.Steps[0].Label.Contains("打开魔法设置"),
+            "legacy branch 34 did not map 2 to settings");
+
+        var pregnancy = ModNativeAdapter.Project("snake.self-pregnancy", 0,
+            Wait("IFON", Pick("0", "IFON"), Pick("1", "IFON")), "src", null, false, 400, modern: true);
+        Require(pregnancy.Status == "未启用" && pregnancy.Steps.IsEmpty &&
+            pregnancy.Hint.Contains("当前无可核验按钮。请在绘卷中依次选择"), "IFON without a trusted caller offered an action");
+
+        var debugFrame = Wait("IFON", Pick("0", "IFON"));
+        var master = ModNativeAdapter.Project("snake.gensokyo-master", 1, debugFrame, "src", null, false, 400,
+            modern: true, ifOnCaller: "GETINFO_DLC_4");
+        Require(master.Steps.Length == 1 && master.Steps[0].Choice.Value == "0" &&
+            master.Steps[0].Label.Contains("确认切换幻想乡之主") &&
+            ReferenceEquals(master.Steps[0].Choice, debugFrame.Choices[0]) && !GrantsAuthority(),
+            "verified IFON caller lost the confirmation or granted authority");
+
+        return debugFrame;
+    }
+
     public static string Run(string officialRoot)
     {
         static void Throws(Action action, string name)
@@ -145,24 +207,7 @@ internal static class ModContractTests
         static ModManifest Community(string id, string adapter, string requires = "{}",
             string conflicts = "[]", string loadAfter = "[]") =>
             ModManifest.Parse(NativeJson(id, adapter, "native", requires, conflicts, loadAfter));
-        static NativeChoice Pick(string value, string function) =>
-            new("选" + value, value) { Source = new NativeSource("src", 1, function) };
-        static NativeFrame Wait(string function, params NativeChoice[] choices) =>
-            new(Guid.Empty, 1, 3, "IntValue", 0, "WaitInput", [], choices.ToImmutableArray(), false,
-                "src", 1, function, DecisionId: "decision")
-            {
-                InputActor = new NativeInputActor("player"),
-                TrialScrollInput = true,
-                LoadEpoch = 1,
-                ContentEpoch = 1
-            };
-        static bool GrantsAuthority() => typeof(ModNativeAdapter.Reading).GetProperties()
-            .Concat(typeof(ModNativeAdapter.Step).GetProperties())
-            .Any(property => property.Name.Contains("Permit", StringComparison.OrdinalIgnoreCase) ||
-                property.PropertyType == typeof(NativeAgentPermit));
-
         var mount = CheckOfficial(officialRoot);
-        ModPresetTests.Run();
         Throws(() => Community("demo.appeal", "snake.weather"), "community claimed official-only preset");
         var weather = mount.Ordered.Single(m => m.Id == "snake.weather");
         var challenge = ModRegistry.Resolve([weather, Community("demo.conflict", "snake.medicine", conflicts: "[\"snake.weather\"]")]);
@@ -218,45 +263,7 @@ internal static class ModContractTests
         Require(split.Ordered.Select(mod => mod.Id).SequenceEqual(["mod.bg3", "mod.bg4"]),
             "title and default slots collided");
 
-        // Adapter projection: synthetic frames only. A step is inert and grants no model authority.
-        var sweep = ModNativeAdapter.Project("snake.auto-sweep", 2,
-            Wait("GETINFO_DLC", Pick("2", "GETINFO_DLC")), "src", 32, false, 400);
-        Require(sweep.Status == "已启用" && sweep.Steps.Length == 1 &&
-            sweep.Steps[0].Choice.Value == "2" && sweep.Steps[0].Label.Contains("静默") &&
-            sweep.Hint.Contains("睡前扫地 · 静默"), "auto-sweep branch 32 did not map 2 to silent");
-
-        var medicine = ModNativeAdapter.Project("snake.medicine", 0,
-            Wait("GETINFO_DLC_33", Pick("0", "GETINFO_DLC_33")), "src", null, false, 400, modern: true);
-        Require(medicine.Status == "未启用" && medicine.Steps.Length == 1 &&
-            medicine.Steps[0].Choice.Value == "0" && medicine.Steps[0].Label.Contains("切换行医"),
-            "medicine modern entry did not map 0 to the toggle");
-
-        var magic = ModNativeAdapter.Project("snake.magic-233", 2,
-            Wait("GETINFO_DLC_34", Pick("2", "GETINFO_DLC_34"), Pick("4", "GETINFO_DLC_34")),
-            "src", null, false, 400, modern: true);
-        Require(magic.Status == "已启用" && magic.Hint.Contains("魔法 233 · EX") &&
-            magic.Steps.Any(step => step.Choice.Value == "2" && step.Label.Contains("EX")) &&
-            magic.Steps.Any(step => step.Choice.Value == "4" && step.Label.Contains("进入原生魔法设置")),
-            "magic modern 2=EX or 4=settings is missing");
-        var legacyMagic = ModNativeAdapter.Project("snake.magic-233", 1,
-            Wait("GETINFO_DLC", Pick("2", "GETINFO_DLC")), "src", 34, false, 400);
-        Require(legacyMagic.Steps.Length == 1 && legacyMagic.Steps[0].Choice.Value == "2" &&
-            legacyMagic.Steps[0].Label.Contains("进入原生魔法设置"),
-            "legacy branch 34 did not map 2 to settings");
-
-        var pregnancy = ModNativeAdapter.Project("snake.self-pregnancy", 0,
-            Wait("IFON", Pick("0", "IFON"), Pick("1", "IFON")), "src", null, false, 400, modern: true);
-        Require(pregnancy.Status == "未启用" && pregnancy.Steps.IsEmpty &&
-            pregnancy.Hint.Contains("当前无可核验按钮"), "IFON without a trusted caller offered an action");
-
-        var debugFrame = Wait("IFON", Pick("0", "IFON"));
-        var master = ModNativeAdapter.Project("snake.gensokyo-master", 1, debugFrame, "src", null, false, 400,
-            modern: true, ifOnCaller: "GETINFO_DLC_4");
-        Require(master.Steps.Length == 1 && master.Steps[0].Choice.Value == "0" &&
-            master.Steps[0].Label.Contains("确认切换幻想乡之主") &&
-            ReferenceEquals(master.Steps[0].Choice, debugFrame.Choices[0]) && !GrantsAuthority(),
-            "verified IFON caller lost the confirmation or granted authority");
-
+        var debugFrame = CheckProjection();
         var unprobed = ModNativeAdapter.Read(mount.Ordered.Single(mod => mod.Id == "snake.auto-sweep"), debugFrame);
         Require(unprobed.Status == "状态未验证" && unprobed.Steps.IsEmpty, "unprobed native read was not inert");
 
