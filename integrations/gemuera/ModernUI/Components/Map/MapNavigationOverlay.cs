@@ -294,10 +294,16 @@ internal sealed partial class MapNavigationOverlay : Control
         {
             var exact = results.Where(p => string.Equals(p.Value.Name, query, StringComparison.OrdinalIgnoreCase))
                 .Take(2).ToArray();
+            // An exact place wins. Only then look for a person, counting
+            // distinct visible destinations before considering favorites.
+            bool byPerson = !_commandsOnly && exact.Length == 0;
+            if (byPerson)
+                exact = results.Where(p => p.Value.People?.Contains(query, StringComparer.OrdinalIgnoreCase) == true)
+                    .Take(2).ToArray();
             if (exact.Length > 1)
             {
                 Preview(null);
-                _selected.Text = _commandsOnly ? "有多条同名指令" : "有多个同名地点";
+                _selected.Text = byPerson ? "多处有同名人物" : _commandsOnly ? "有多条同名指令" : "有多个同名地点";
                 _detail.Text = _detail.TooltipText = "请在列表中核对后选择";
                 return;
             }

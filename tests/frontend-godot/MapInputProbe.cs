@@ -194,6 +194,28 @@ public partial class FrontendProbe
         search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
         Require(((Button)overlay.FindChild("MapTool_1", true, false)).HasFocus() && sent == 5,
             "Exact command lost to a prefix match");
+        var pier = rows[0] with { Name = "渡口", People = ["小铃儿"] };
+        var tea = rows[1] with { Name = "茶屋", Access = MapAccess.Offered, People = ["小铃"] };
+        overlay.Bind(map with { Nodes = [pier, tea] });
+        search.GrabFocus();
+        Filter(" 小铃 ");
+        await Frame();
+        Tap(Key.Enter);
+        Require(Card(1).HasFocus() && sent == 5, "Favorite prefix displaced an exact person match");
+        Tap(Key.Enter);
+        Require(sent == 6 && value == "01", "Person lookup changed the original route value");
+        search.GrabFocus();
+        overlay.Bind(map with { Nodes = [pier, tea with { Access = MapAccess.Denied }] }, retainView: true);
+        Tap(Key.Enter);
+        Require(search.HasFocus() && selected.Text.Contains("禁止通行") && sent == 6,
+            "Denied exact person match focused an unrelated route");
+        overlay.Bind(map with { Nodes = [pier with { People = ["小铃"] }, tea] }, retainView: true);
+        Tap(Key.Enter);
+        Require(search.HasFocus() && selected.Text.Contains("同名人物") && sent == 6,
+            "Ambiguous person match picked a destination");
+        overlay.Bind(map with { Nodes = [pier with { Name = "小铃" }, tea] }, retainView: true);
+        Tap(Key.Enter);
+        Require(Card(10).HasFocus() && sent == 6, "Person match displaced the exact place name");
         overlay.Dismiss();
         port.QueueFree();
         await Frame();
