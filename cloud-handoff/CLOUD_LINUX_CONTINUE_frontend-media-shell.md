@@ -15,7 +15,9 @@
 | 设置、老板键与作者 | 2be99c1 四入口验证改绑。867e538 验证断开再连接后草稿和撤销栈保留。c77bcf6 模拟设备掉线。d89e790 验批量恢复，12b29ef 验目录弹窗失效，4c29d28 隔离包内选图。 | 物理音频、Windows 输入法及显示器缩放须实机。 |
 | 启动与退出 | dcd5f32、f0912a7、6d0b581 复查导入与复用入口。02c9e60 在 Linux 暂停自有监护者后清组。3a6e8ed 覆盖继承管道，aa4466f 验启动失败页退出，a4ce526 验打包前入口，ba0df21 验暂停中断回收。 | 老内核、无 pidfd、Windows JobObject 分开验收。 |
 
-近期复核见红队记录第十八、十九轮。跨刷新返回查 `ERATW_W1_HELD_RETURN`，工作台冲突撤销查 `AuthorCancellationProbe`，音视频前送与设备延迟查 `AudioClockChecks`。
+近期复核见红队记录第二十二至二十四轮。跨刷新返回查 `ERATW_W1_HELD_RETURN`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
+
+打开 `ERATW_TRACE_PROJECTION=1` 时，把同一进程、同一 revision 的 `ERATW_TIMED_BIND`、`ERATW_TIMED_ATTACHMENT` 和 `ERATW_TIMED_FOLLOWUP` 一起读。绑定时的 -1 表示当前没有可用时钟，不能记为超时。挂接记录中的 relativeMs 是相对绑定结束的时间，availableMs 是首次挂接时的剩余量。后续读到零仍要记录，按时序区分原因。进程重启后不跨日志拼接计时样本。
 
 完整串行结果按构建提交记录在下方 Linux 复验日志。上游版本、Godot、SDK 和媒体工具都应固定。不要把旧预制目录当作已验证的新合成宿主。
 
@@ -294,3 +296,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 本地控制、地区观察、AI 本机模拟、H07 对话四个现代入口使用独立玩家配置。父进程提供无效媒体与挂载环境时，四个真实 VM 驱动均 exit 0 并取得各自成功回执，未调用云模型。
 - W2 预检按合成器生成的 AgentPrompt.Default.g.cs 实际字节核对 agent.md，原文更换且伪补散列仍拒绝。测试使用独立配置目录。W2 真实 VM 冷存档、前后两轮 W1、原始素材未变均通过；W2、原生与 W1 回执测试合计 23 项通过。
 - 限时地图普通右栏不再先写普通样式再被 HUD 全覆盖，保留费用行和开关行的专用处理。修复前按住返回跨刷新丢失样式稳定性，修复后外观、尺寸、焦点、最新等待提交和组合冷恢复通过。压力复测两次后续归零均确认首次挂接可用 80 ms，绑定帧分别 16.8、11.4 ms；并非挂接时过期。
+- 同一调色板和选中状态的既有控件跳过重复外观写入。COM400 长按跨刷新，Godot 主题信号由 1 降至 0，组合、缓冲人物 W1 的按压和冷热恢复均通过。后者两次归零均在绑定后，首次挂接为 80、79 ms。同步第二十三、二十四轮红队及索引。

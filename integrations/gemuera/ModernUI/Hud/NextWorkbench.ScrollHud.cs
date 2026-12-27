@@ -100,20 +100,27 @@ public partial class NextWorkbench
         private static bool UsesHudStyle(Button key) =>
             !key.HasMeta("native_checked") && !key.HasMeta("cost_label");
 
-        private void TintModernHud()
+        private void TintModernHud(bool timedRefresh = false)
         {
             var palette = CurrentLook;
+            // CurrentLook invalidates all style resources on palette changes.
+            bool samePalette = timedRefresh && _hudStyle != null;
             var style = _hudStyle ??= MakeHudStyle(palette);
-            _footerRule.QueueRedraw();
+            if (!samePalette) _footerRule.QueueRedraw();
 
             void Paint(Button key, bool active = false)
             {
                 if (!UsesHudStyle(key)) return;
                 active |= key.HasMeta("native_active");
+                var normal = active ? style.Selected : style.Plain;
+                // Only this painter owns these two resources. New rows and
+                // changed selection states still receive all ten overrides.
+                if (samePalette && key.HasThemeStyleboxOverride("normal") &&
+                    key.GetThemeStylebox("normal") == normal) return;
                 key.BeginBulkThemeOverride();
                 try
                 {
-                    key.AddThemeStyleboxOverride("normal", active ? style.Selected : style.Plain);
+                    key.AddThemeStyleboxOverride("normal", normal);
                     key.AddThemeStyleboxOverride("hover", style.Hover);
                     key.AddThemeStyleboxOverride("pressed", style.Pressed);
                     key.AddThemeStyleboxOverride("focus", style.Ring);
@@ -144,6 +151,7 @@ public partial class NextWorkbench
             Paint(_intentAction);
             Paint(_hudPrivacy, true);
 
+            if (samePalette) return;
             foreach (var label in new[] { _mode, _hint, _rolePromptTitle })
             {
                 label.AddThemeColorOverride("font_outline_color", new Color(style.Paper, .95f));
