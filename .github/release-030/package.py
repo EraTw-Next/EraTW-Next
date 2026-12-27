@@ -16,7 +16,7 @@ OLD = 'EraTW-Next-v0.2.2-win-x64'
 NAME = 'EraTW-Next-v0.3.0-win-x64'
 PIN = 'ff3ce7e090f33c8f935878765e345e9cf1b8904c'
 OLD_REVISION = 'a321b18b5c2be9c4e6e87a28f9baac16e9417c30'
-RUNTIME_TOOLS = ('run_mounted_trial.py','modern_entry.py','native_client.py','compose_gemuera.py','mod_vm_hooks.py',
+RUNTIME_TOOLS = ('run_mounted_trial.py','modern_entry.py','native_client.py','compose_gemuera.py','kojo_regex_overlay.py','mod_vm_hooks.py',
                  'n01/launch.py','n01/rule_profile.py','authoring/document.py',
                  'authoring/file_lock.py','authoring/preview_diff.py')
 

@@ -3,6 +3,8 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -125,6 +127,18 @@ class ModernEntryTest(unittest.TestCase):
             shutil.copyfile(source, target)
 
         stage(ROOT, put)
+        # Match the launcher's isolated interpreter. Neither cached modules nor
+        # the checkout's PYTHONPATH may supply a missing runtime dependency.
+        subprocess.run([sys.executable, "-I", "-S", "-B", "-c", """
+from pathlib import Path
+import sys
+runtime = Path.cwd() / "runtime"
+sys.path.insert(0, str(runtime))
+from tools.n01 import launch
+from tools import native_client, modern_entry, run_mounted_trial
+for module in (launch, native_client, modern_entry, run_mounted_trial):
+    assert Path(module.__file__).resolve().is_relative_to(runtime), module.__file__
+"""], cwd=bundle, check=True, timeout=20)
         verify = runpy.run_path(str(bundle / "runtime/tools/modern_entry.py"))["verify_modern_entries"]
         host = self.project()
         verify(host)
