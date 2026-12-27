@@ -2,6 +2,7 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using System.Text.Json;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -162,6 +163,21 @@ public partial class NextWorkbench
                 NextBridge.Latest!.Receipt == frame.Receipt, "Unfocused map did not restore to close.");
             button.GrabFocus();
 
+            async Task<bool> Trial(string action, long revision)
+            {
+                var command = JsonSerializer.SerializeToElement(new { action, request = frame.RequestId, revision });
+                var reply = JsonSerializer.SerializeToElement(await TrialAcceptanceOnUi(command));
+                await WaitForLayout();
+                return reply.GetProperty("ok").GetBoolean();
+            }
+            AssertNative(!await Trial("reading", frame.Revision - 1) && MapNavigationOpen,
+                "A stale trial action closed the current map.");
+            AssertNative(await Trial("reading", frame.Revision) && !MapNavigationOpen &&
+                UiControl<Button>(W1Scroll, "BetaAllActions").HasFocus(), "Trial reading left a map over the scroll.");
+            AssertNative(await Trial("atlas", frame.Revision) && MapNavigationOpen,
+                "Trial map could not use the visible scroll opener.");
+            AssertPendingScroll(frame);
+            button = UiControl<Button>(_mapNavigation, "MapDestination_0");
             int attempts = 0;
             var original = _commands;
             _commands = new HostCommandProxy(() => { ++attempts; return null; });

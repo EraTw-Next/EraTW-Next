@@ -252,10 +252,23 @@ public partial class NextWorkbench
                 _scroll!.TrialAdvance();
                 return new { ok = true, submitted = _submittedRevision == frame.Revision };
             case "atlas":
-                return new { ok = Click(_worldOpen) && _worldPage == WorldPage.Atlas };
+                if (_privacy || _closing || _transitioning) return new { ok = false };
+                if (MapNavigationOpen || Visible(_scroll?.AtlasPanel))
+                    return new { ok = _overlays.Top == (MapNavigationOpen ? UiLayer.Map : UiLayer.Menu) };
+                if (!ScrollReady() || _overlays.BlocksFloating) return new { ok = false };
+                var opener = _scroll!.FindChild(AtlasMenu(frame) ? "BetaAllActions" : "BetaMap", true, false);
+                return new { ok = ActivateAtlasButton(opener as Button) &&
+                    (MapNavigationOpen || Visible(_scroll.AtlasPanel)) };
             case "reading":
-                GoToWorld(WorldPage.Reading, true);
-                return new { ok = _worldPage == WorldPage.Reading };
+                if (_privacy || _closing || _transitioning) return new { ok = false };
+                if (MapNavigationOpen && _overlays.Top == UiLayer.Map)
+                    CloseMapNavigation();
+                else if (Visible(_scroll?.AtlasPanel) && _overlays.Top == UiLayer.Menu)
+                    _scroll!.CloseOverlay();
+                else if (Exploring && !_overlays.BlocksFloating)
+                    GoToWorld(WorldPage.Reading, true);
+                return new { ok = Visible(_scroll) && !_overlays.BlocksFloating && !MapNavigationOpen &&
+                    !Visible(_scroll?.AtlasPanel) && _worldPage == WorldPage.Reading };
             case "move":
                 int index = command.GetProperty("index").GetInt32();
                 if (MapNavigationOpen && _overlays.Top == UiLayer.Map)
@@ -267,8 +280,7 @@ public partial class NextWorkbench
                     await WaitForLayout(3);
                     if (!MapNavigationOpen || !ReferenceEquals(frame, _shown) || !IsInstanceValid(destination) ||
                         !destination.HasFocus()) return new { ok = false };
-                    destination.EmitSignal(BaseButton.SignalName.ButtonDown);
-                    return new { ok = Click(destination) && _submittedRevision == frame.Revision };
+                    return new { ok = ActivateAtlasButton(destination) && _submittedRevision == frame.Revision };
                 }
                 if (_scroll is { } scroll && Visible(scroll.AtlasPanel))
                     return new { ok = ActivateAtlasButton(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
