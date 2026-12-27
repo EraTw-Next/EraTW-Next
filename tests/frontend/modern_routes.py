@@ -1,7 +1,6 @@
 """Exercise every packaged scene URI with no media and an isolated user profile."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +8,7 @@ import tempfile
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.ci.native import check_clean_exit, probe_environment
 from tools.modern_entry import ALIASES, WORKBENCH, verify_modern_entries
 
 
@@ -16,12 +16,9 @@ def run(project: Path) -> None:
     verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="modern-route-") as temporary:
         root = Path(temporary)
-        (root / "bad").mkdir()
-        (root / "prefs").mkdir()
-        env = dict(os.environ, APPDATA=str(root / "data"), LOCALAPPDATA=str(root / "local"),
-                   ERATW_MEDIA_ROOT=str(root), ERATW_N01_PREFERENCES=str(root / 'prefs'))
-        for key in ('ERATW_BOOT_MEDIA', 'ERATW_SCENE_MEDIA'):
-            env.pop(key, None)
+        env = probe_environment(root)
+        env["ERATW_MEDIA_ROOT"] = str(root / "empty-media")
+        (root / "empty-media").mkdir()
         for route in ("", *ALIASES, WORKBENCH):
             command = [env["GODOT_BIN"], "--headless", "--audio-driver", "Dummy", "--path", str(project)]
             if route:
@@ -30,10 +27,12 @@ def run(project: Path) -> None:
             result = subprocess.run(command, cwd=project, env=env, text=True, encoding="utf-8",
                                     errors="replace", capture_output=True, timeout=60)
             log = result.stdout + result.stderr
-            if (result.returncode or "ERROR:" in log or "ERATW_MODERN_ENTRY:PASS" not in log or
-                    "clip=False" not in log or "leaked at exit" in log):
+            check_clean_exit(result)
+            evidence = [line for line in result.stdout.splitlines() if line.startswith("ERATW_MODERN_ENTRY:PASS ")]
+            expected = f"ERATW_MODERN_ENTRY:PASS root={route or WORKBENCH} stage=ScrollView vm=IntValue clip=False"
+            if evidence != [expected] or "leaked at exit" in log:
                 raise RuntimeError(f"Modern entry failed {route!r} {result.returncode}\n{log}")
-            print(route or "default", next(line for line in log.splitlines() if "ERATW_MODERN_ENTRY:PASS" in line))
+            print(route or "default", evidence[0])
 
 
 if __name__ == "__main__":
