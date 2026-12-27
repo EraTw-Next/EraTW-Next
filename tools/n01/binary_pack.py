@@ -3724,6 +3724,43 @@ def _proved_select_falloff(unit, inventory):
     return _returns_on_all_branches(swapped)
 
 
+def _event_order(members, units, files):
+    if len(members) <= 1:
+        return tuple(members)
+    rank = {path: i for i, path in enumerate(files)}
+    sites = [(units[b-1][0].path, units[b-1][1].header.line) for b in members]
+    if len(rank) != len(files) or len(set(sites)) != len(sites) or any(path not in rank for path, _ in sites):
+        return ()
+    return tuple(b for _, b in sorted(zip(sites, members), key=lambda x: (rank[x[0][0]], x[0][1])))
+
+
+def _phase_routes(phase, members, units, winners, ordered_events):
+    """E schedules every event label, including the required FIRST and END groups."""
+    from .compiler import BEGIN_ENTRIES, EVENTS, SYSTEM_NUMBER
+    from .control_rules import ORDERED_SCENES
+    required, optional, groups = (ORDERED_SCENES[phase] if phase in ORDERED_SCENES
+                                  else ((BEGIN_ENTRIES[phase],), (), ()))
+    numbered = tuple(n.upper() for n in members if n.startswith('com') and SYSTEM_NUMBER.fullmatch(n)) if phase == 'TRAIN' else ()
+    for entry in required + optional + groups + numbered:
+        key = entry.casefold()
+        choices = members.get(key, ())
+        if not choices and entry not in required:
+            continue
+        grouped = key in EVENTS
+        if not grouped and key in winners:
+            choices = [b for b in choices if (units[b-1][0].path, units[b-1][1].header.line) == winners[key]]
+        if not choices or not grouped and len(choices) != 1:
+            raise ValueError('blocked dependency: scene ' + entry)
+        for index, child in enumerate(choices, 1):
+            _, unit, cause = units[child-1]
+            if (cause or unit.issues or unit.method or unit.params or unit.author or grouped and child not in ordered_events
+                    or unit.source_name.upper() != entry or not unit.ops
+                    or entry in required and unit.ops[0].kind == 'fallthrough'):
+                raise ValueError('blocked dependency: scene ' + entry)
+            prefix = {'event-priority': 'P', 'event-later': 'L'}.get(unit.ops[0].kind, '')
+            yield entry, prefix + str(index) if grouped else '', child
+
+
 def full_layout(inventory, d1, *, compat=(), grants=()):
     """Use W2's linker primitives so a failed unit taints its callers, not unrelated books."""
     from collections import Counter, defaultdict, deque
@@ -3769,7 +3806,6 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             scoped[scope, u.name].append(block)
         if loc in inventory.events:
             event_routes[block] = inventory.events[loc]
-    scene_rank = {path: i for i, path in enumerate(getattr(inventory, 'scene_order', ()))}
     # Only host-scheduled public groups use engine ordering instead of book routes.
     # No ordinary CALL is resolved by this index.
     ordered_events = set()
@@ -3780,11 +3816,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if any(books[b] is not None or b in event_routes or inventory.units[b-1][1].author
                or scope_by_block[b] not in (None, ('public', PUBLIC)) for b in members):
             continue
-        if len(members) > 1:
-            if any(inventory.units[b-1][0].path not in scene_rank for b in members):
-                continue
-            members.sort(key=lambda b: (scene_rank[inventory.units[b-1][0].path], inventory.units[b-1][1].header.line))
-        ordered_events.update(members)
+        order = _event_order(members, inventory.units, getattr(inventory, 'scene_order', ()))
+        if order:
+            scene_members[key] = order
+            ordered_events.update(order)
     keys = Counter(inventory.events.values())
     if compat and (tuple(compat) != native_sites(inventory, d1) or any(s.route in keys for s in compat)):
         raise ValueError('PACK_CAPABILITY: unresolved or conflicting legacy site')
@@ -3890,7 +3925,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     for block, (src, u, cause) in enumerate(inventory.units, 1):
         loc = src.path, u.header.line
         book = books[block]
-        if block in ordered_events and u.ops and u.ops[0].kind in ('event-priority', 'event-later') and u.name != 'eventfirst':
+        if block in ordered_events and u.ops and u.ops[0].kind in ('event-priority', 'event-later'):
             u = replace(u, ops=u.ops[1:])
         if not cause and u.adapted_return:
             native = (not u.author and getattr(src, 'kind', None) == 'erb' and inventory.linked
@@ -4290,7 +4325,6 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     phase_sites[t.block][op.at] = 'TEMP_MOB'
                     continue
                 if op.kind == 'begin':
-                    from .control_rules import ORDERED_SCENES
                     wire = 'begin.' + op.value.lower()
                     if op.value == 'AFTERTRAIN':
                         wire = next((w for w, pin in _AFTERTRAIN.items() if pin[3].line == op.at.line), None)
@@ -4302,38 +4336,16 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     src, caller, _ = inventory.units[t.block-1]
                     if (caller.source_name != owner or caller.author or caller.method or caller.params
                             or books[t.block] is not None or op.routes is not None
-                            or (t.block not in ordered_events if owner == 'EVENTCOMEND' else names[caller.name] != 1)
+                            or (t.block not in ordered_events if caller.name in EVENTS else names[caller.name] != 1)
                             or wire in _AFTERTRAIN and caller.header.line != {'COM403': 5, 'EVENTCOMEND': 8, 'OYASUMI': 138}[owner]
                             or (src.path, src.digest) != (path, digest) or op.at != Span(pin.line, start, pin.stop)):
                         raise ValueError('CAPABILITY_DENIED: BEGIN origin')
-                    required, optional, groups = ((('EVENTFIRST',), (), ()) if op.value == 'FIRST'
-                                                  else ((), (), ('EVENTEND',)) if wire in _AFTERTRAIN
-                                                  else ORDERED_SCENES[op.value])
-                    if wire in _AFTERTRAIN and not names['eventend']:
-                        raise ValueError('blocked dependency: scene EVENTEND')
-                    numbered = tuple(n.upper() for n in names if n.startswith('com') and SYSTEM_NUMBER.fullmatch(n)) if op.value == 'TRAIN' else ()
-                    for entry in required + optional + groups + numbered:
-                        key = entry.casefold()
-                        if not names[key] and entry not in required:
-                            continue
-                        choices = scene_members.get(key, ())
-                        if entry not in groups and key in winners:
-                            choices = [b for b in choices if (inventory.units[b-1][0].path,
-                                       inventory.units[b-1][1].header.line) == winners[key]]
-                        if not choices or entry not in groups and len(choices) != 1:
+                    for entry, variant, child in _phase_routes(op.value, scene_members, inventory.units, winners, ordered_events):
+                        if (books[child] is not None or scope_by_block[child] not in (None, ('public', PUBLIC))
+                                or child not in targets):
                             raise ValueError('blocked dependency: scene ' + entry)
-                        for index, child in enumerate(choices):
-                            _, unit, cause = inventory.units[child-1]
-                            if (cause or unit.issues or unit.method or unit.params or unit.author or books[child] is not None
-                                    or scope_by_block[child] not in (None, ('public', PUBLIC))
-                                    or key in EVENTS and child not in ordered_events
-                                    or unit.source_name.upper() != entry or not unit.ops or child not in targets
-                                    or entry in required and unit.ops[0].kind == 'fallthrough'):
-                                raise ValueError('blocked dependency: scene ' + entry)
-                            reverse[child].add(t.block)
-                            prefix = {'event-priority': 'P', 'event-later': 'L'}.get(unit.ops[0].kind, '')
-                            variant = prefix + str(index+1) if entry in groups else ''
-                            scene_roots[t.block].append((('system', PUBLIC, '', 'scene', entry, variant), child))
+                        reverse[child].add(t.block)
+                        scene_roots[t.block].append((('system', PUBLIC, '', 'scene', entry, variant), child))
                     phase_sites[t.block][op.at] = op.value
                     continue
                 edges = calls(op.value)

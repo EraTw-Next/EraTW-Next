@@ -856,7 +856,7 @@ public sealed partial class PackageSession : IDisposable
             if (name == "SYSTEM_LOADEND") return;
             Check(reader.Kind(target.Block) == 1 && seen.Add(target) && title != target, "PACK_ROUTE");
             int order = 0;
-            bool grouped = name is "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" or "EVENTEND";
+            bool grouped = name is "EVENTFIRST" or "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" or "EVENTEND";
             Check(grouped == (key.Variant != 0), "PACK_ROUTE");
             bool priority = false, later = false;
             if (grouped)
@@ -911,6 +911,7 @@ public sealed partial class PackageSession : IDisposable
         string label = Symbol(root.EventKey, 4);
         bool allowedRoot = pin.Route.EventKey switch
         {
+            PhaseSite.Shop => label == "EVENTFIRST" && root.Variant != 0,
             PhaseSite.End204 or PhaseSite.End527 => label == "EVENTCOMEND" && root.Variant != 0,
             PhaseSite.Sleep => root.Variant == 0 && label is "COM402" or "COM490" or "USERCOM",
             RestoreSite.Character or RestoreSite.Mob => root.Variant == 0 && label == "COM444",

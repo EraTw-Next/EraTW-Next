@@ -167,6 +167,28 @@ def test_title_global_slot_requires_the_entire_original_sequence(startup):
         assert counts['compiledUnits'] == 0 and 'load-global' in counts['titleFailure']
 
 
+def test_first_schedules_both_original_handlers_in_engine_order(startup):
+    root = Path(os.environ['PA_SOURCE'])
+    system, music = 'ERB/SYSTEM.ERB', 'ERB/DLC/音乐补丁/音乐播放.ERB'
+    raw, manifest, symbols, package = original_scripts(root, [system, music])
+    units = [(manifest[p], u, None) for p in (system, music) for u in batch.lower(
+        raw[p], author=False, aliases={}, symbols=symbols, source_path=p) if u.name == 'eventfirst']
+    assert len(units) == package.labels['eventfirst'] == 2
+    order = batch.engine_order(root, {system, music}, sorted_mode=False)
+    handlers = bp._event_order([1, 2], units, order)
+    assert handlers == (2, 1)
+    assert units[1][1].ops[0].value.dest.bank == 'BGMVOLUME'
+    assert any(o.kind == 'begin' and o.value == 'SHOP' and o.at.line == 30 for o in units[0][1].ops)
+    assert list(bp._phase_routes('FIRST', {'eventfirst': handlers}, units, {}, handlers)) == [
+        ('EVENTFIRST', '1', 2), ('EVENTFIRST', '2', 1)]
+    assert not bp._event_order([1, 2], units, (system,))
+    assert not bp._event_order([1, 2], units, (*order, system))
+    assert not bp._event_order([1, 1], units, order)
+    for members, ordered in (({}, ()), ({'eventfirst': handlers}, (1,))):
+        with pytest.raises(ValueError, match='blocked dependency: scene EVENTFIRST'):
+            list(bp._phase_routes('FIRST', members, units, {}, ordered))
+
+
 def test_new_game_keeps_the_guard_and_never_grants_a_reset(startup):
     src, _, _ = startup.units[0]
     raw = (Path(os.environ['PA_SOURCE']) / src.path).read_bytes()
