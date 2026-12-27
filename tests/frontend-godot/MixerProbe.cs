@@ -67,6 +67,14 @@ public partial class FrontendProbe
             timer.EmitSignal(Godot.Timer.SignalName.Timeout);
             Verify(false);
             Require(enumerations == 4, "Reconnect polled devices repeatedly");
+            next.GrabFocus();
+            drawer.Suspend(true);
+            Require(timer.IsStopped(), "Concealed selector kept polling");
+            devices = ["Default"];
+            drawer.Suspend(false);
+            Verify(true);
+            Require(enumerations == 5 && ((Button)drawer.FindChild("SettingsPage1", true, false)).HasFocus(),
+                "Resume restored focus to a disconnected output before refreshing the selector");
             drawer.Dismiss();
             Require(timer.IsStopped(), "hidden output selector polling");
         }
