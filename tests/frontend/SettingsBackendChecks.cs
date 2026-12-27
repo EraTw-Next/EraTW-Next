@@ -77,6 +77,18 @@ internal static class SettingsBackendChecks
             "Restored size must use current landscape aspect and round up");
         Check(!BackendSettingsBridge.WindowHeights(heights, 1201, 720, 1001, 600).Contains(720),
             "Monitor change left an over-wide window available");
+        int storedHeight = 900, heightWrites = 0;
+        bool rejectHeight = true;
+        bindings.DynamicChoice(0, "Native", "Height", "Height", "", () => 720, height =>
+        {
+            heightWrites++;
+            if (rejectHeight) throw new IOException();
+            storedHeight = height;
+        }, () => [720, 900], () => 720, savedMatches: height => height == storedHeight);
+        Check(!bridge.Reset(0) && storedHeight == 900 && heightWrites == 1, "Launch override masked failed reset");
+        rejectHeight = false;
+        Check(bridge.Reset(0) && storedHeight == 720 && bridge.Reset(0) && heightWrites == 2,
+            "Reset left a different saved height or rewrote an unchanged profile");
         bool extended = false;
         int lines = 120;
         bindings.DynamicChoice(0, "Native", "Visible", "Max", "", () => lines, v => lines = v,

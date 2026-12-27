@@ -61,12 +61,31 @@ public partial class NextWorkbench
                     if (raw.VariantType == Variant.Type.Int) Resize(raw.AsInt64(), false);
                 }
             }
+            // Manual resizing and launch overrides can mask a different saved
+            // height. A reset must also remove that difference on the next run.
+            bool SavedHeightMatches(int height)
+            {
+                bool Matches(string path)
+                {
+                    string? raw = PreferenceFile.Read(ProjectSettings.GlobalizePath(path));
+                    if (raw == null) return true;
+                    using var config = new ConfigFile();
+                    if (config.Parse(raw) != Error.Ok) throw new InvalidDataException();
+                    if (!config.HasSectionKey("Display", "ResolutionHeight")) return true;
+                    var saved = config.GetValue("Display", "ResolutionHeight");
+                    return saved.VariantType == Variant.Type.Int && saved.AsInt64() == height;
+                }
+                string mounted = PlayerSettingPath("next-backend.cfg");
+                return Matches("user://settings.cfg") &&
+                    (mounted.StartsWith("user://", StringComparison.Ordinal) || Matches(mounted));
+            }
+
             b.DynamicChoice(0, display, "Resolution", "窗口高度", "窗口模式下按显示器支持的尺寸调整",
                     () => GetWindow().Size.Y, height =>
                     {
                         if (!Resize(height, true)) throw new IOException();
                     }, SupportedHeights, () => SupportedHeights().MinBy(n => Math.Abs(720 - n)), n => n + "p",
-                    ready: () => SupportedHeights().Length > 0);
+                    ready: () => SupportedHeights().Length > 0, savedMatches: SavedHeightMatches);
         }
     }
 

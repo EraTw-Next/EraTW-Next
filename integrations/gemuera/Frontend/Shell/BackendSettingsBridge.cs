@@ -165,14 +165,15 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
 
     // A host can apply a live value before persistence fails. Retry a matching
     // request until the entire write succeeds, without replaying clean no-ops.
-    private static Action<T, T> DistinctWriter<T>(Action<T> apply) where T : notnull
+    private static Action<T, T> DistinctWriter<T>(Action<T> apply, Func<T, bool>? savedMatches = null) where T : notnull
     {
         T? pending = default;
         bool failed = false;
         return (current, next) =>
         {
             var comparer = EqualityComparer<T>.Default;
-            if (comparer.Equals(current, next) && !(failed && comparer.Equals(pending, next))) return;
+            if (comparer.Equals(current, next) && !(failed && comparer.Equals(pending, next)) &&
+                (savedMatches == null || savedMatches(next))) return;
             pending = next;
             failed = true;
             apply(next);
@@ -203,9 +204,10 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
 
     public void DynamicChoice<T>(int page, string group, string id, string title, string note, Func<T> read, Action<T> apply,
         Func<T[]> options, Func<T> initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
-        Func<bool>? ready = null, Func<string?>? confirmChange = null, Func<string?>? lockedReason = null) where T : notnull
+        Func<bool>? ready = null, Func<string?>? confirmChange = null, Func<string?>? lockedReason = null,
+        Func<T, bool>? savedMatches = null) where T : notnull
     {
-        var write = DistinctWriter(apply);
+        var write = DistinctWriter(apply, savedMatches);
         _items.Add(new(page, group, id, title, note, timing, () => label?.Invoke(read()) ?? read().ToString()!, step =>
         {
             T[] choices = options();
