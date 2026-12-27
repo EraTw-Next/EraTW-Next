@@ -1955,6 +1955,27 @@ class Stage11Wave1Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'CAPABILITY_DENIED'):
             lower_unit(_frame_unit(unit, defaults=self.defaults), bindings=cells)
 
+    def test_shared_matrix_clear_uses_verified_whole_bank_with_or_without_zero(self):
+        from tools.n01.binary_pack import _ERH, _frame_unit
+
+        bank = 'erh.TalentSet'
+        field = _ERH[bank]
+        for command in (b'VARSET TalentSet', b'VARSET TalentSet, 0', b'VARSET TalentSet:C_ID:0, 0'):
+            with self.subTest(command=command):
+                unit, symbols = self.source(b'#DIM C_ID\n' + command, field)
+                self.assertFalse(unit.issues, unit.issues)
+                _, grants, effects = self.compile_frame(unit, symbols=symbols, checked_erh=lambda n: n == bank)
+                self.assertEqual([b.name for b in grants if b.name.endswith(bank)], ['fill.0.' + bank])
+                clear, = [e for b, e in effects if b.name == 'fill.0.' + bank]
+                self.assertEqual([(a.tag, a.value) for a in clear.args], [(1, 0)])
+                with self.assertRaisesRegex(ValueError, 'unbound matrix fill'):
+                    _frame_unit(unit, defaults=self.defaults, symbols=symbols, checked_erh=lambda n: False)
+
+        local, symbols = self.source(b'#DIM TalentSet, 3, 2\nVARSET TalentSet, 0')
+        self.assertFalse(local.issues, local.issues)
+        _, grants, _ = self.compile_frame(local, symbols=symbols)
+        self.assertNotIn('fill.0.' + bank, [b.name for b in grants])
+
     def test_matrix_read_and_write_keep_both_axes(self):
         from tools.n01.binary_pack import _ERH, _frame_unit
         from tools.n01.terms import Slot

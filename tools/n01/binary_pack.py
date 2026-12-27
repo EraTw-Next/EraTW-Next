@@ -2308,9 +2308,13 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 for cell in cells:
                     put(cell, rhs)
                 continue
-            if (defaults is not None and not unit.author and isinstance(v, Fill)
+            # A bare matrix reset and its explicit-zero spelling both use
+            # E's whole-bank fill. A RowFill still owns its live axes.
+            if (defaults is not None and not unit.author and not isinstance(v, RowFill)
                     and f'fill.0.erh.{name}' in _FILLS):
                 name = 'erh.' + name
+                if checked_erh and not checked_erh(name):
+                    raise ValueError('CAPABILITY_DENIED: unbound matrix fill')
             if defaults is not None and not unit.author and isinstance(name, str) and f'fill.0.{name}' in _FILLS:
                 text = name in _TEXT_READS
                 rhs = v.value if isinstance(v, (Fill, RowFill)) else Literal('') if text else 0
