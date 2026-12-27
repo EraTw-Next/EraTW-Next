@@ -1178,7 +1178,7 @@ WIDE_SERVICES = {'wide.' + n[6:]: (args, result, mode, 2)
                      ('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec', '.join', '.joinrest', '.qolsort'))}
 
 
-def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False):
+def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False, store_return=False):
     from .binary_pack import system_port
     from .wait_intent import identify_waits
     from .compiler import DENIED_SITES, TIER_OWNERS, K49_DENIED
@@ -1203,6 +1203,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
                     and op.value.dest.bank not in _FRAME and any(type(a) is not int for a in op.value.dest.indices)
                     else op for op in ops)
     native_proc = not unit.author and not unit.method and unit.native_end is not None
+    store_return = native_proc or store_return and not unit.author and not unit.method
     # Do not emit a structural RETURNF behind an unconditional edge. Resolve
     # end-of-body like any other successor, using the declared method type.
     if unit.adapted_return:
@@ -1247,7 +1248,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             _check(isinstance(op.value, DataGroups) and op.value.groups and all(op.value.groups)
                    and isinstance(op.value.dest, Slot) and is_text(op.value.dest), 'string data shape')
             count += len(op.value.groups)
-        if native_proc and op.kind == 'return':
+        if store_return and op.kind == 'return':
             count += 1 if type(op.value) is int else 2  # write + optional evaluated temporary
         if op.kind in _PAUSE or op.kind in _DISPATCH or op.kind in ('jump', 'tryjump', 'form-jump', 'force-wait', 'wait-any-key', 'print-rect'):
             count += 1
@@ -1474,9 +1475,9 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             if result == I64:
                 expr = _integer(expr)
             _check(expr.type == result and (k.endswith('-method') == bool(unit.method)), 'return signature')
-            if native_proc and k == 'return':
-                # On the other arm of a mixed exit, RETURN evaluates its
-                # operand once before SetResultX. Never route it via EOF.
+            if store_return and k == 'return':
+                # RETURN evaluates once before SetResultX, including in a
+                # dispatched child whose caller only receives a success flag.
                 if type(v) is not int:
                     expr = capture(expr)
                 args = (_ZERO, expr)

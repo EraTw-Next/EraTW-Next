@@ -1,4 +1,7 @@
 """Only native entries and explicit continuation edges decide which records survive."""
+from pathlib import Path
+import subprocess
+
 import pytest
 
 from tests.n01_linked import linked_public_package
@@ -15,6 +18,31 @@ def compile_body(raw):
     framed = [_frame_unit(u, defaults={'LOCAL': 50, 'LOCALS': 50}, symbols=symbols) for u in units]
     grants = read_requirements(enumerate(framed, 1))
     return lower_units(framed, bindings=grants)
+
+
+def test_native_procedure_result_survives_dispatch_and_optional_miss(tmp_path):
+    raw = b"""@SYSTEM_TITLE
+CALL FIND_MENU
+TRYCALLFORM MENU_{RESULT}
+TRYCALLFORM ABSENT_{RESULT}
+RETURN RESULT
+@FIND_MENU
+RETURN 7
+@MENU_7
+RETURN RESULT + NEXT_MENU()
+@NEXT_MENU
+#FUNCTION
+RETURNF 1
+"""
+    data, identity, grants = linked_public_package(tmp_path, raw)
+    assert {g.name for g in grants} == {'dispatch.try', 'TOSTR', 'RESULT', 'write.RESULT'}
+    package = tmp_path / 'returns.etw'
+    package.write_bytes(data)
+    root = Path(__file__).resolve().parents[1]
+    sdk = root / '.local/win-wave1/sdk9/dotnet.exe'
+    subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project',
+                    str(root / 'tests/kojo-core-tests'), '--', '--procedure-results',
+                    identity['hostAbiAndTablesSha256'], str(package)], check=True, timeout=90)
 
 
 def test_terminal_loop_body_keeps_zero_trip_wait_and_resume(tmp_path):

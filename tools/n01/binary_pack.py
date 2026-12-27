@@ -4027,6 +4027,19 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             continue
                         ports.add(wire)
     reads = read_requirements(((t.block, t.unit) for t in targets.values()), system_requests=system_requests)
+    # Scene returns are installed by E. Within a linked game CALL discards
+    # the numeric value and TRYCALLFORM receives only a hit flag. Materialize
+    # the procedure's RESULT when the game actually observes that bank.
+    result_procedures = set()
+    if inventory.linked and any(g.name == 'RESULT' for g in reads):
+        for block in system_requests:
+            u = targets[block].unit
+            if (u.ordered_compounds and not u.method and u.native_end is None
+                    and u.name not in EVENTS and u.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(u.name)
+                    and any(op.kind == 'return' for op in u.ops)):
+                result_procedures.add(block)
+        if result_procedures and approved_bank('RESULT'):
+            writes.add('write.RESULT')
     approved = []
     for grant in reads:
         if grant.name == 'system.save-mark':
@@ -4465,7 +4478,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             if ports := system_requests.get(block):
                 allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
             compiled[block] = _compile(t, resolved, allowed, wide_frame=block in wide_blocks,
-                                       title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block))
+                                       title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block),
+                                       store_return=block in result_procedures)
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             denied_blocks.add(block)

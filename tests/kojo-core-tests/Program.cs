@@ -203,6 +203,33 @@ internal static partial class Program
         }
     }
 
+    private static void RunProcedureResults(string abi, string path)
+    {
+        using var reader = PackageReader.Import(path, abi, CompatDispatch.Authorize);
+        using var session = reader.OpenSession();
+        var program = session.Enter(session.Title, out var entry);
+        var writes = new List<long>();
+        var lookups = new List<string>();
+        var host = new TestHost { Resolve = name => { lookups.Add(name); return session.ResolveDispatch(name); } };
+        host.Service = (id, args, _) =>
+        {
+            string wire = session.Name(session.Grants[(int)id - 1]);
+            if (wire == "write.RESULT" && args is [{ Kind: 1, Scalar: 0 }, { Kind: 1 }])
+            {
+                writes.Add(args[1].Scalar);
+                return new(0, default, "OK");
+            }
+            if (wire == "RESULT" && args is [{ Kind: 1, Scalar: 0 }])
+                return new(0, Value.I64(writes[^1]), "OK");
+            if (wire == "TOSTR" && args is [{ Kind: 1 }])
+                return new(0, Value.String(args[0].Scalar.ToString()), "OK");
+            throw new InvalidOperationException("unexpected return service " + wire);
+        };
+        var step = new Execution(program, host, host).Advance(1, entry);
+        Assert(step.State == 2 && step.Result == Value.I64(8) && writes.SequenceEqual([7L, 8L]) &&
+            lookups.SequenceEqual(["MENU_7", "ABSENT_8"]), "wrong RESULT after CALL, RETURNF or TRYCALLFORM");
+    }
+
     private static void RunButtonPackage(string abi, string path)
     {
         using var reader = PackageReader.Import(path, abi, CompatDispatch.Authorize);
@@ -782,6 +809,11 @@ internal static partial class Program
                 catch (PackageException e) when (e.Code == "PACK_CAPABILITY" &&
                     e.Message.Contains("QOL sort source", StringComparison.Ordinal)) { return 0; }
                 throw new InvalidOperationException("unauthenticated source entered the native graph");
+            }
+            if (args is ["--procedure-results", var procAbi, var procFile])
+            {
+                RunProcedureResults(procAbi, procFile);
+                return 0;
             }
             if (args is ["--w4-button", var buttonAbi, var buttonFile])
             {
