@@ -247,6 +247,8 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
         raise RuntimeError("Missing guarded local file selection checks.")
     if args and lines.count("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true") != 1:
         raise RuntimeError("Missing stage settings checks.")
+    if args and lines.count("ERATW_ACTIVE_LOG:PASS stopped=true retry=true cold=true") != 1:
+        raise RuntimeError("Missing active logging revocation checks.")
     if args and lines.count("ERATW_PAUSED_LOG:PASS categories=2 consent=true master=false module=true") != 1:
         raise RuntimeError("Missing paused log category checks.")
     if args and lines.count("ERATW_FPS_SETTINGS:PASS applied=true persisted=true redirectRefused=true") != 1:

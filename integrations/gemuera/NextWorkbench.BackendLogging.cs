@@ -22,8 +22,45 @@ public partial class NextWorkbench
         {
             "none" => "关闭", "error" => "错误", "warn" => "警告", "info" => "信息", "debug" => "调试", _ => value
         };
-        b.Switch(4, group, "Logging", "日志与诊断", "控制宿主日志，不影响游戏回顾",
-            Enabled, v => SetLog("enabled", Bool(v)), true, reset: false, confirmChange: policy.ConfirmMaster);
+        var pending = new Dictionary<(string Section, string Key), string>();
+        string SavedDiagnostics()
+        {
+            string saved = policy.SavedList();
+            if (pending.Count == 0) return saved;
+            string warning = "关闭未保存，下次可能恢复：" + string.Join("、", pending.Values);
+            return saved == "无" ? warning : warning + "。另已保存：" + saved;
+        }
+
+        void LogSwitch(string section, string id, string key, string title, string note, Func<bool> read,
+            bool initial, Func<string?> confirm, Func<string?>? label = null, Func<string?>? locked = null,
+            Func<bool>? ready = null, bool reset = true, string block = "logging")
+        {
+            var field = (block, key);
+            bool Retry() => pending.ContainsKey(field);
+            void Apply(bool value)
+            {
+                if (Retry() && !read())
+                {
+                    // The live profile is already off. Do not reload the logger
+                    // or clear a replay buffer just to retry the mounted copy.
+                    KeepNative(key, "false", block);
+                }
+                else
+                {
+                    SetLog(key, Bool(value), block, () => pending[field] =
+                        block == "logging.categories" ? title + "分类" : title);
+                }
+                pending.Remove(field);
+            }
+            b.Switch(4, section, id, title, note, () => Retry() || read(), Apply, initial,
+                ready: () => Retry() || ready == null || ready(), reset: reset,
+                confirmChange: () => Retry() ? $"重试保存「{title}」关闭状态？未保存时下次启动可能恢复。" : confirm(),
+                lockedReason: () => Retry() ? null : locked?.Invoke(),
+                stateLabel: () => Retry() ? "重试关闭" : label?.Invoke());
+        }
+
+        LogSwitch(group, "Logging", "enabled", "日志与诊断", "控制宿主日志，不影响游戏回顾",
+            Enabled, true, policy.ConfirmMaster, reset: false);
         b.Choice(4, group, "Level", "记录级别", "按严重程度筛选",
             policy.EffectiveLevel, v => SetLog("level", $"\"{v}\""),
             ["none", "error", "warn", "info", "debug"], "warn", Level, ready: Enabled,
@@ -32,9 +69,8 @@ public partial class NextWorkbench
         void Toggle(string section, string id, string key, string title, string note, Func<RuntimeDiagnosticsConfig, bool> read)
         {
             bool State() => policy.State(key, read);
-            b.Switch(4, section, id, title, note, State, v => SetLog(key, Bool(v)), false,
-                confirmChange: () => policy.Confirm(key, State()), lockedReason: () => policy.Locked(key),
-                stateLabel: () => policy.Paused(key));
+            LogSwitch(section, id, key, title, note, State, false, () => policy.Confirm(key, State()),
+                () => policy.Paused(key), () => policy.Locked(key));
         }
 
         Toggle(group, "FileSink", "file_sink", "写入日志文件", "在用户目录记录运行信息，可能包含游戏内容",
@@ -50,7 +86,7 @@ public partial class NextWorkbench
         b.Choice(4, group, "LogChars", "单条日志长度", "超长消息截断显示",
             () => Log().LoggingMaxMessageChars, v => SetLog("max_message_chars", v.ToString(CultureInfo.InvariantCulture)),
             [512, 1024, 2048, 4096, 8192], 8192, n => n + " 字", ready: Enabled, confirmChange: policy.ConfirmTextLimit);
-        b.Info(4, "记录与隐私", "SavedDiagnostics", "已保存的敏感项", "关闭日志会暂停记录，点击已暂停的项目可取消保存", policy.SavedList);
+        b.Info(4, "记录与隐私", "SavedDiagnostics", "已保存的敏感项", "关闭日志会暂停记录，点击已暂停的项目可取消保存", SavedDiagnostics);
 
         void Module(string name, string title, string note, Func<RuntimeDiagnosticsConfig, bool> read) =>
             Toggle("诊断模块", "Trace_" + name, name, title, note, read);
@@ -72,10 +108,9 @@ public partial class NextWorkbench
         {
             bool Paused() => policy.PausedCategory(name);
             bool State() => Paused() || read(Log().Categories);
-            b.Switch(4, "日志分类", "Log_" + name, title, "筛选该类别的宿主日志", State,
-                v => SetLog(name, Bool(v), "logging.categories"), initial, ready: () => Enabled() || Paused(),
-                confirmChange: () => policy.ConfirmCategory(name, State()),
-                stateLabel: () => Paused() ? "已暂停" : null);
+            LogSwitch("日志分类", "Log_" + name, name, title, "筛选该类别的宿主日志", State, initial,
+                () => policy.ConfirmCategory(name, State()), () => Paused() ? "已暂停" : null,
+                ready: () => Enabled() || Paused(), block: "logging.categories");
         }
         Category("general", "通用", c => c.General, true);
         Category("sprite", "精灵", c => c.Sprite);
@@ -90,14 +125,21 @@ public partial class NextWorkbench
         RegisterExpert(b, Log, policy.ReplayLoss);
     }
 
-    private static void SetLog(string key, string literal, string section = "logging")
+    private static void SetLog(string key, string literal, string section = "logging", Action? revokeFailed = null)
     {
         // Revoking a paused choice cannot affect active logging. Persist the
         // revocation first so a refused mount leaves the retry control visible.
         bool paused = literal == "false" && key != "enabled" &&
             GenericUtils.GetRuntimeDiagnosticsConfig() is { LoggingEnabled: false };
         WriteLogFields([(section, key, literal)], paused ? () => KeepNative(key, literal, section) : null);
-        if (!paused) KeepNative(key, literal, section);
+        if (paused) return;
+        try { KeepNative(key, literal, section); }
+        catch (Exception error) when (literal == "false" &&
+            error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            revokeFailed?.Invoke();
+            throw;
+        }
     }
 
     private static string LogSource(RuntimeDiagnosticsConfigLoader.LoadResult loaded) =>

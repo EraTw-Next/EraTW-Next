@@ -232,6 +232,41 @@ public partial class NextWorkbench
         AssertNative(restored["logging"]["enabled"] == "false" && restored["logging.categories"]["input"] == "false" &&
             restored["logging.categories"]["script"] == "false" && !GenericUtils.GetRuntimeDiagnosticsConfig().LoggingEnabled,
             "Paused categories reappeared after profile restore");
+        // A refused persistent write must not keep recording for the rest
+        // of this session, or require switching recording on to retry.
+        SetLog("enabled", "true");
+        SetLog("input", "true", "logging.categories");
+        var input = Find("Log_input");
+        var master = Find("Logging");
+        AssertNative(GenericUtils.GetRuntimeDiagnosticsConfig().Categories.Input, "Active input fixture not recording");
+        var persisted = File.ReadAllText(profile);
+        using (File.Open(profile + ".lock", FileMode.OpenOrCreate, System.IO.FileAccess.ReadWrite, FileShare.None))
+        {
+            AssertNative(!bridge.Change(input, 1, bridge.Review(input, 1)) &&
+                !GenericUtils.GetRuntimeDiagnosticsConfig().Categories.Input &&
+                File.ReadAllText(profile) == persisted, "Active revocation did not stop input immediately.");
+            AssertNative(input.Value == "重试关闭" && input.Editable &&
+                Find("SavedDiagnostics").Value.Contains("输入分类") && bridge.Review(input, 1) != null &&
+                !bridge.Change(input, 1), "Active input revocation lost the persistent warning or consent.");
+            AssertNative(!bridge.Change(master, 1, bridge.Review(master, 1)) &&
+                !GenericUtils.GetRuntimeDiagnosticsConfig().LoggingEnabled &&
+                master.Value == "重试关闭" && input.Editable && input.Value == "重试关闭",
+                "Stopping all logging hid an unsaved category revocation.");
+        }
+        var stopped = GenericUtils.GetRuntimeDiagnosticsConfig();
+        foreach (var item in new[] { input, master })
+            AssertNative(bridge.Change(item, 1, bridge.Review(item, 1)) &&
+                ReferenceEquals(stopped, GenericUtils.GetRuntimeDiagnosticsConfig()) &&
+                (item == master ? item.Value == "已关闭" : !item.Editable && item.Value == "未启用"),
+                "Persistent retry reopened logging or reloaded the stopped configuration.");
+        AssertNative(!Find("SavedDiagnostics").Value.Contains("输入分类") && saved.Load(profile) == Error.Ok,
+            "A successful revocation left a stale warning.");
+        File.Delete(path);
+        RestoreBackendProfile(saved);
+        var cold = gEmuera.Diagnostics.RuntimeTomlParser.Parse(File.ReadAllText(path)).Sections;
+        AssertNative(cold["logging"]["enabled"] == "false" && cold["logging.categories"]["input"] == "false",
+            "Active logging or its input category returned after cold restore.");
+        GD.Print("ERATW_ACTIVE_LOG:PASS stopped=true retry=true cold=true");
         GD.Print("ERATW_PAUSED_LOG:PASS categories=2 consent=true master=false module=true");
     }
 
