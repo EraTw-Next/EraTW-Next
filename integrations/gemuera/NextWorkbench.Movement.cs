@@ -457,6 +457,11 @@ public partial class NextWorkbench
     private void UpdateDepartureControl()
     {
         bool selected = !_originalWorld && _worldPage == WorldPage.Atlas && _exitIntent is not null;
+        // The toolbar is outside the atlas subtree. A withdrawn route can
+        // remove its focused controls even when no map rows were rebuilt.
+        if (!selected && !_privacy && _worldPage == WorldPage.Atlas &&
+            (_depart.HasFocus() || _cancelDeparture.HasFocus()) && _worldHeading.IsVisibleInTree())
+            _worldHeading.GrabFocus();
         _departureStatus.Visible = selected;
         _cancelDeparture.Visible = selected;
         _depart.Visible = selected;

@@ -465,7 +465,9 @@ public partial class NextWorkbench
     private async Task TestW1WithdrawnAtlasFocusAsync(Guid session)
     {
         var oldSize = GetWindow().Size;
-        foreach (var size in new[] { new Vector2I(720, 600), new Vector2I(1280, 720) })
+        foreach (var (size, target) in new[] {
+            (new Vector2I(720, 600), "row"), (new Vector2I(1280, 720), "depart"),
+            (new Vector2I(720, 600), "cancel") })
         {
             GetWindow().Size = size;
             await WaitForLayout(4);
@@ -481,6 +483,9 @@ public partial class NextWorkbench
             AssertNative(focusRow.HasFocus() && _depart.IsVisibleInTree() && !_depart.Disabled,
                 "The original withdrawal test did not start with an inspected and focused route.");
 
+            var held = target switch { "depart" => _depart, "cancel" => _cancelDeparture, _ => focusRow };
+            held.GrabFocus();
+            AssertNative(held.HasFocus(), $"Could not focus {target} before withdrawal.");
             var refreshed = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
                 f.RequestId > map.RequestId && f.Region is { } region && region.Candidates.All(c => c.Value != "22"));
             await WaitForPresentationAsync(refreshed);
@@ -492,7 +497,7 @@ public partial class NextWorkbench
                 _worldAtlas?.Selection is null && !_depart.IsVisibleInTree(),
                 "The original withdrawal must refresh the map without moving, selecting, or consuming an action.");
             AssertNative(GetWindow().Size == size && _worldHeading.HasFocus(),
-                $"A withdrawn atlas row left no safe keyboard return at {size}.");
+                $"A withdrawn atlas {target} left no safe keyboard return at {size}.");
 
             LeaveW1WorldForReading();
             await WaitForFreshW1TimedMapAsync(refreshed);
