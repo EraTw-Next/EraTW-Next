@@ -149,6 +149,8 @@ internal static class DecoderProcessChecks
         // here even in containers whose PID 1 never waits for orphans.
         const int SetChildSubreaper = 36, NoHang = 1;
         if (SetProcessOption(SetChildSubreaper, 1, 0, 0, 0) != 0) throw new Win32Exception();
+        if (LinuxDecoderSupervisor.CanExecute(LinuxDecoderSupervisor.Setsid))
+            CheckSetsidExit();
         using var tree = DecoderProcess.Start(Executable, Arguments("tree"));
         using var reader = new StreamReader(tree.Output);
         int leaf = int.Parse(ReadLine(reader)!);
@@ -194,6 +196,35 @@ internal static class DecoderProcessChecks
         int status = 0;
         Check(SpinWait.SpinUntil(() => WaitChild(leaf, out status, NoHang) == leaf, 3000) &&
             (status & 127) == 9, "Linux decoder descendant survived disposal.");
+    }
+
+    private static void CheckSetsidExit()
+    {
+        using var early = DecoderProcess.StartCore(Executable, Arguments("leave"), allowSupervisor: false);
+        using var reader = new StreamReader(early.Output);
+        int leaf = int.Parse(ReadLine(reader)!);
+        bool reaped = false;
+        try
+        {
+            Check(early.WaitForExit(3000) && early.ExitCode == 17 && early.SupervisorId == null,
+                "setsid decoder lost its exit status.");
+            Console.Error.WriteLine($"Linux setsid group handle: {early.HasGroupHandle}");
+            if (!early.HasGroupHandle) return; // Older libc or kernel.
+            int status = 0;
+            reaped = SpinWait.SpinUntil(() => WaitChild(leaf, out status, 1) == leaf, 3000);
+            Check(reaped && (status & 127) == 9, "setsid descendant survived leader exit.");
+            early.Dispose();
+            early.Dispose();
+        }
+        finally
+        {
+            if (!reaped && WaitChild(leaf, out _, 1) == 0)
+            {
+                using var orphan = Process.GetProcessById(leaf);
+                orphan.Kill();
+                SpinWait.SpinUntil(() => WaitChild(leaf, out _, 1) == leaf, 3000);
+            }
+        }
     }
 
     private static void CheckMissing()

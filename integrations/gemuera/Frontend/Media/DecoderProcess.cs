@@ -14,6 +14,8 @@ namespace EraTW.Next.GEmuera;
 internal sealed class DecoderProcess : IDisposable
 {
     private readonly Process? _child;
+    private readonly LinuxDecoderGroup? _group;
+    internal bool HasGroupHandle => _group != null;
     private readonly SafeFileHandle? _job;
     private readonly SafeProcessHandle? _handle;
     private int _disposed;
@@ -23,13 +25,14 @@ internal sealed class DecoderProcess : IDisposable
     public Stream Output { get; }
     public Stream Error { get; }
 
-    private DecoderProcess(Process child, int? decoderId = null)
+    private DecoderProcess(Process child, int? decoderId = null, bool isolate = false)
     {
         _child = child;
         Id = decoderId ?? child.Id;
         SupervisorId = decoderId.HasValue ? child.Id : null;
         Output = child.StandardOutput.BaseStream;
         Error = child.StandardError.BaseStream;
+        if (isolate) _group = LinuxDecoderGroup.Attach(child);
     }
 
     private DecoderProcess(SafeFileHandle job, ProcessInfo info, Stream output, Stream error)
@@ -41,13 +44,16 @@ internal sealed class DecoderProcess : IDisposable
         Error = error;
     }
 
-    public static DecoderProcess Start(string executable, params string[] arguments)
+    public static DecoderProcess Start(string executable, params string[] arguments) =>
+        StartCore(executable, arguments, allowSupervisor: true);
+
+    internal static DecoderProcess StartCore(string executable, string[] arguments, bool allowSupervisor)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         if (OperatingSystem.IsWindows()) return StartWindows(executable, arguments);
 
         bool local = Path.IsPathFullyQualified(executable) && File.Exists(executable);
-        bool supervise = local && LinuxDecoderSupervisor.Supported;
+        bool supervise = allowSupervisor && local && LinuxDecoderSupervisor.Supported;
         const string setsid = LinuxDecoderSupervisor.Setsid;
         bool isolate = !supervise && local && LinuxDecoderSupervisor.CanExecute(setsid);
         var request = supervise ? LinuxDecoderSupervisor.Request(executable) :
@@ -67,7 +73,7 @@ internal sealed class DecoderProcess : IDisposable
             if (supervise)
                 return new DecoderProcess(child, LinuxDecoderSupervisor.ReadIdentity(child.StandardOutput.BaseStream));
             child.StandardInput.Close();
-            return new DecoderProcess(child);
+            return new DecoderProcess(child, isolate: isolate);
         }
         catch
         {
@@ -113,22 +119,28 @@ internal sealed class DecoderProcess : IDisposable
                 WaitForSingleObject(_handle, 50);
                 _handle.Dispose();
             }
-            if (_child != null) Stop(_child, SupervisorId.HasValue);
+            if (_child != null) Stop(_child, SupervisorId.HasValue, _group);
         }
         finally
         {
+            _group?.Dispose();
             Output.Dispose();
             Error.Dispose();
         }
     }
 
-    private static void Stop(Process child, bool supervised)
+    private static void Stop(Process child, bool supervised, LinuxDecoderGroup? group = null)
     {
         try
         {
             if (supervised)
             {
                 child.StandardInput.Close();
+                child.WaitForExit(50);
+                return;
+            }
+            if (group?.Stop() == true)
+            {
                 child.WaitForExit(50);
                 return;
             }
