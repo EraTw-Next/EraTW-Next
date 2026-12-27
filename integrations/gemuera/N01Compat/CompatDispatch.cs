@@ -1249,6 +1249,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
     internal sealed record QolSite(string Path, string Digest, uint Line, ulong Start, ulong Stop,
         string Database, string Types, string Key, string Sql, string Operation = "write", string Cursor = "", int Column = -1)
     {
+        internal byte Result => (byte)(Key.Length != 0 || Operation is "text" or "columnText" ? 2 : 1);
+
         internal bool Accepts(ReadOnlySpan<byte> args)
         {
             if (Types.Length != args.Length) return false;
@@ -1890,7 +1892,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             });
         if (name == "literal-bar") return b is { Mode: 6, Permission: 4 } && sig.Parameters is [2] && sig.Result == 0;
         if (b is { Mode: 4, Permission: 4 } && Qol.TryGetValue(name, out var site))
-            return sig.Result == (site.Key.Length != 0 || site.Operation is "text" or "columnText" ? 2 : 1) && site.Accepts(sig.Parameters.AsSpan());
+            return sig.Result == site.Result && site.Accepts(sig.Parameters.AsSpan());
         if (b is { Mode: 4, Permission: 4 } && sig.Result == 0 && name.StartsWith("host.tr_", StringComparison.Ordinal))
             return name switch
             {

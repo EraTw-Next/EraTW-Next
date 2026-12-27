@@ -18,6 +18,10 @@ SQL_NAMES = {'SQL_EXECUTE_READER':'R', 'SQL_P_EXECUTE_READER':'P', 'SQL_P_EXECUT
 SYNTAX.update({k: (('ss',) if code == 'R' else tuple('s'*i for i in range(2, 7)), 's' if code == 'S' else 'i', False) for k,code in SQL_NAMES.items()})
 SYNTAX.update(GETVAR=(('s',), 'i', False), FINDLASTCHARA=(('iiii',), 'i', False),
               ERDNAME=(('iii',), 's', False))
+READER_METHODS = {'next': 'SQL_READER_READ', 'close': 'SQL_READER_CLOSE',
+                  'long': 'SQL_READER_GET_LONG', 'text': 'SQL_READER_GET_STRING'}
+SYNTAX.update({name: (('ii' if key in ('long', 'text') else 'i',), 's' if key == 'text' else 'i', False)
+               for key, name in READER_METHODS.items()})
 LETTERS = frozenset('ACIKMNPRSTYZ')
 CHAR = frozenset(('NAME', 'NICKNAME', 'NO'))
 CELLS = LETTERS | CHAR | {'ASSI', 'PREVCOM'}
@@ -51,6 +55,22 @@ _SQL_RANGES = (
 )
 _SQL_PINS = {'qol.w52.sql' + str(number): (path, digest, line, *_SQL_RANGES[number])
              for (path, line), (digest, number, *_) in SQL.items()}
+# A reader belongs to its opening query. Each use carries only that handle,
+# never a database name or a column chosen by the package.
+_READER_STEPS = {
+    14: ((94, 3780, 3811, 'next'), (95, 3813, 3862, 'long', 0), (96, 3864, 3924, 'long', 1),
+         (97, 3926, 3986, 'long', 2), (99, 3994, 4019, 'close')),
+    15: ((147, 5418, 5447, 'next'), (148, 5449, 5475, 'close'), (153, 5515, 5561, 'long', 0),
+         (154, 5563, 5611, 'long', 1), (155, 5613, 5638, 'close')),
+    16: ((196, 7150, 7181, 'next'), (197, 7183, 7222, 'long', 0),
+         (199, 7260, 7311, 'long', 1), (201, 7319, 7344, 'close')),
+    17: ((273, 9335, 9366, 'next'), (274, 9368, 9432, 'long', 0), (277, 9448, 9473, 'close')),
+    18: ((310, 10452, 10483, 'next'), (311, 10485, 10549, 'long', 0), (314, 10565, 10590, 'close')),
+}
+_READERS = {(*_SQL_PINS[f'qol.w52.sql{number}'][:2], line, start, stop):
+            (f'qol.w52.reader{number}.{line}', number, READER_METHODS[action], tuple(column))
+            for number, steps in _READER_STEPS.items() for line, start, stop, action, *column in steps}
+_SQL_PINS.update({wire: pin for pin, (wire, *_) in _READERS.items()})
 NO_PIN = ('ERB/NEWGAME/NEWGAME_MAKE.ERB', '68ba46083babc215f410ead972ca11bb5b19ae7ade70e38584220db0ae5ecc05', 17, 480, 493)
 
 
@@ -69,6 +89,7 @@ _BATCH = {
     **{'qol.w52.' + name: _descriptor('effect', *spec) for name, spec in EFFECT.items()},
     **{'qol.w52.sql' + str(number): _descriptor('effect', shape, 'i' if typ == 'r' else typ, 4)
        for _, number, shape, typ, *_ in SQL.values()},
+    **{wire: _descriptor('effect', 'i', SYNTAX[method][1], 4) for wire, _, method, _ in _READERS.values()},
     **{'w52.' + b: _descriptor('read', 'i', 's' if b in ('NAME', 'NICKNAME') else 'i', 1) for b in CELLS},
     **{'write.w52.' + b: _descriptor('write', 'is' if b in ('NAME', 'NICKNAME') else 'ii', 'v', 3,
                                     2 if b in CHAR else 4) for b in CELLS},
@@ -174,6 +195,11 @@ def link_batch(inventory, targets, bindings):
                         and args[0].indices == (0, 0) and 'M_SPELL' not in private):
                     n = grant('W52_ERD_SPELL')
                     args = args[1:]
+            elif n.startswith('SQL_READER_') and (step := _READERS.get((src.path, src.digest, *op.at))):
+                wire, number, method, column = step
+                if (n == method and number in readers and args == (readers[number], *column)
+                        and all(type(a) is int for a in args[1:])):
+                    n, args = grant(wire), args[:1]
             elif n in SQL_NAMES and (row := SQL.get((src.path, op.at.line))) and len(args) >= 2:
                 digest, number, sqlshape, typ, db, qhash, method = row
                 database = {'data':'QOL_DISH_DB', 'img':'IMG_INDEX_DB', 'portrait':'PORTRAIT_MAP_DB'}[db]
@@ -189,6 +215,9 @@ def link_batch(inventory, targets, bindings):
                         and ''.join('s' if t.is_text(a) else 'i' for a in actual) == sqlshape):
                     n = grant('qol.w52.sql' + str(number))
                     args = tuple(actual)
+                    if (typ == 'r' and type(op.value) is t.Store and op.value.value is x and op.value.operator == '='
+                            and type(op.value.dest) is t.Slot and (src.path, src.digest, *op.at) == _SQL_PINS[n]):
+                        readers[number] = op.value.dest
             return t.Builtin(n, args)
         if is_dataclass(x):
             updates = {f.name: v for f in fields(x) if f.init and (v := visit(getattr(x, f.name))) != getattr(x, f.name)}
@@ -204,6 +233,7 @@ def link_batch(inventory, targets, bindings):
         if src.kind != 'erb' or original.author:
             continue
         private = {v.name.upper() for v in original.private}
+        readers = {}
         result = []
         for op in target.unit.ops:
             value = visit(op.value)

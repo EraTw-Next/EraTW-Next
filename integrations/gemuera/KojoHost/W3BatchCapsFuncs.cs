@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using MinorShift.Emuera.GameData;
 using MinorShift.Emuera.GameData.Expression;
 using MinorShift.Emuera.GameData.Variable;
@@ -10,7 +11,7 @@ namespace MinorShift.Emuera.GameProc;
 internal sealed partial class ErbLoader
 {
     private record W3Query(string Path, string Digest, uint Line, ulong Start, ulong Stop, string Database, string Args, char Result, string Sql);
-    private static readonly W3Query[] W3Sql = [
+    private static W3Query[] QueryDefinitions() => [
         new("ERB/DLC/实用设置补丁/CharaImg_GroupIndex.ERB", "D5B5BD32F19791B10B2ECED2DC62D5B9D758C76BCE8F5B61F9AC5AA4A2F80B8F", 298, 6571, 6697, "img", "s", 'r', "SELECT char_index, pos FROM chara_img_priority WHERE pack_name = @0"),
         new("ERB/DLC/生活系统大修/生活系统_隙间渔获.ERB", "3870E4718DC5524613D23A805CCD2330F47931C6C35AA934D0D0DE1543BF7F50", 308, 9637, 9756, "data", "s", 'i', "SELECT size_a FROM QOL_FISH_DB WHERE fish_id = @0"),
         new("ERB/fromEN/QOL/Qol_DishTaste.ERB", "9341044563374896D6CFA90BC62EBF95B7779422197E08436E2D0365BE11CAD6", 31, 795, 902, "data", "", 'r', "SELECT dish_id, dish_taste FROM QOL_DISH_DB ORDER BY dish_id"),
@@ -56,8 +57,51 @@ internal sealed partial class ErbLoader
     ];
     private static bool IsBatchLetter(string s) => s.Length == 1 && "ACIKMNPRSTYZ".Contains(s[0]);
     private static bool BatchBank(string s) => IsBatchLetter(s) || s is "ASSI" or "PREVCOM" or "NAME" or "NICKNAME" or "NO";
-    private static W3Query Query(string s) => s.StartsWith("qol.w52.sql", StringComparison.Ordinal) &&
-        int.TryParse(s.AsSpan(11), out var n) && (uint)n < W3Sql.Length && s == "qol.w52.sql" + n ? W3Sql[n] : null;
+    private static readonly Dictionary<string, Host.CompatDispatch.QolSite> BatchQueries = BuildQueries();
+    private static Dictionary<string, Host.CompatDispatch.QolSite> BuildQueries()
+    {
+        var sites = new Dictionary<string, Host.CompatDispatch.QolSite>(StringComparer.Ordinal);
+        var queries = QueryDefinitions();
+        for (int i = 0; i < queries.Length; ++i)
+        {
+            var q = queries[i];
+            string name = "qol.w52.sql" + i;
+            string op = q.Result switch { 'i' => "long", 's' => "text", 'r' => "open", _ => throw new InvalidOperationException() };
+            sites.Add(name, new(q.Path, q.Digest, q.Line, q.Start, q.Stop, q.Database, q.Args, "", q.Sql, op, op == "open" ? name : ""));
+        }
+        // Only the opener owns the SQL. Readers share BinaryQol's mounted
+        // connection and must present its live handle at each pinned site.
+        void Step(int query, uint line, ulong start, ulong stop, string operation, int column = -1)
+        {
+            var open = sites["qol.w52.sql" + query];
+            if (open.Operation != "open") throw new InvalidOperationException();
+            sites.Add($"qol.w52.reader{query}.{line}", open with
+            {
+                Line = line, Start = start, Stop = stop, Types = "i", Sql = "", Operation = operation, Column = column
+            });
+        }
+        Step(14, 94, 3780, 3811, "next");
+        Step(14, 95, 3813, 3862, "columnLong", 0);
+        Step(14, 96, 3864, 3924, "columnLong", 1);
+        Step(14, 97, 3926, 3986, "columnLong", 2);
+        Step(14, 99, 3994, 4019, "close");
+        Step(15, 147, 5418, 5447, "next");
+        Step(15, 148, 5449, 5475, "close");
+        Step(15, 153, 5515, 5561, "columnLong", 0);
+        Step(15, 154, 5563, 5611, "columnLong", 1);
+        Step(15, 155, 5613, 5638, "close");
+        Step(16, 196, 7150, 7181, "next");
+        Step(16, 197, 7183, 7222, "columnLong", 0);
+        Step(16, 199, 7260, 7311, "columnLong", 1);
+        Step(16, 201, 7319, 7344, "close");
+        Step(17, 273, 9335, 9366, "next");
+        Step(17, 274, 9368, 9432, "columnLong", 0);
+        Step(17, 277, 9448, 9473, "close");
+        Step(18, 310, 10452, 10483, "next");
+        Step(18, 311, 10485, 10549, "columnLong", 0);
+        Step(18, 314, 10565, 10590, "close");
+        return sites;
+    }
     private static (string Args, char Result, int Mode) BatchMethod(string s) => s switch {
         "W52_SPRITEPOSX" or "W52_SPRITEPOSY" => ("s", 'i', 1),
         "qol.w52.GWIDTH" or "qol.w52.GHEIGHT" => ("i", 'i', 4),
@@ -67,7 +111,7 @@ internal sealed partial class ErbLoader
         "W52_XML_GET" => ("ss", 'i', 1), "W52_FINDLAST_CFLAG" => ("iii", 'i', 1),
         "W52_ERD_TALENT" or "W52_ERD_DLC" => ("i", 's', 1),
         "W52_ERD_SPELL" => ("ii", 's', 1), "qol.w52.HTML_POPPRINTINGSTR" => ("", 's', 6),
-        "qol.w52.HTML_SUBSTRING" => ("si", 's', 4), _ when Query(s) is {} q => (q.Args, q.Result == 'r' ? 'i' : q.Result, 4),
+        "qol.w52.HTML_SUBSTRING" => ("si", 's', 4),
         _ => GfxMethod(s) };
     private static bool W3BatchAllows(Binding b, string name, Signature sig)
     {
@@ -81,24 +125,28 @@ internal sealed partial class ErbLoader
                 && sig.Result == 0 && sig.Parameters.Length == 2 && sig.Parameters[0] == 1 && sig.Parameters[1] == type
                 : b is { Mode: 1, Permission: 1, Scope: 1 } && sig.Result == type && sig.Parameters is [1]);
         }
+        if (BatchQueries.TryGetValue(name, out var site))
+            return b is { Mode: 4, Scope: 1, Permission: 4 } && sig.Result == site.Result && site.Accepts(sig.Parameters.AsSpan());
         var (args, result, mode) = BatchMethod(name);
         if (args == null || b.Mode != mode || b.Scope != 1 || b.Permission != 4 || sig.Result != (result == 'i' ? 1 : 2) ||
             sig.Parameters.Length != args.Length) return false;
         for (int i = 0; i < args.Length; i++) if (sig.Parameters[i] != (args[i] == 'i' ? 1 : 2)) return false;
         return true;
     }
-    private static IAtomicHost W3BatchEndpoint(string name, Func<string,string> connection) => name.StartsWith("W52_", StringComparison.Ordinal)
-        || name.StartsWith("w52.", StringComparison.Ordinal) || name.StartsWith("write.w52.", StringComparison.Ordinal)
-        || name.StartsWith("qol.w52.", StringComparison.Ordinal) ? Query(name) != null || name == "write.w52.NO"
-            ? new PinnedW3(name, connection) : GfxEndpoint(name) ?? new W3Endpoint(name, connection) : null;
-    private sealed class PinnedW3(string wire, Func<string,string> connection) : W3Endpoint(wire, connection), Host.IPinnedEffect
+    private static IAtomicHost W3BatchEndpoint(string name)
     {
-        public bool Allows(DataRef source) => Query(Wire) is {} q
-            ? BinarySource(source, q.Line, q.Start, q.Stop, q.Digest, System.Text.Encoding.UTF8.GetBytes(q.Path))
-            : BinarySource(source, 17, 480, 493, "68BA46083BABC215F410EAD972CA11BB5B19AE7ADE70E38584220DB0AE5ECC05", "ERB/NEWGAME/NEWGAME_MAKE.ERB"u8);
+        if (BatchQueries.TryGetValue(name, out var site)) return new BinaryQol(name, site);
+        if (name == "write.w52.NO") return new PinnedNo();
+        return name.StartsWith("W52_", StringComparison.Ordinal) || name.StartsWith("w52.", StringComparison.Ordinal)
+            || name.StartsWith("write.w52.", StringComparison.Ordinal) || name.StartsWith("qol.w52.", StringComparison.Ordinal)
+            ? GfxEndpoint(name) ?? new W3Endpoint(name) : null;
     }
-    private class W3Endpoint(string wire, Func<string,string> connection) : IAtomicHost {
-        protected string Wire => wire;
+    private sealed class PinnedNo() : W3Endpoint("write.w52.NO"), Host.IPinnedEffect
+    {
+        public bool Allows(DataRef source) =>
+            BinarySource(source, 17, 480, 493, "68BA46083BABC215F410EAD972CA11BB5B19AE7ADE70E38584220DB0AE5ECC05", "ERB/NEWGAME/NEWGAME_MAKE.ERB"u8);
+    }
+    private class W3Endpoint(string wire) : IAtomicHost {
         private static ServiceResult Denied => new(1, default, "CAPABILITY_DENIED");
         public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocation)
         {
@@ -127,30 +175,6 @@ internal sealed partial class ErbLoader
                 for (int i = 0; i < terms.Length; i++) {
                     if (args[i].Kind != (shape[i] == 's' ? 2 : 1) || shape[i] == 's' && args[i].Text == null) return Denied;
                     terms[i] = shape[i] == 's' ? new SingleTerm(args[i].Text) : new SingleTerm(args[i].Scalar);
-                }
-                if (Query(wire) is {} q) {
-                    string conn = connection(q.Database);
-                    if (conn == null) return Denied;
-                    var values = new object[args.Length];
-                    for (int i = 0; i < values.Length; ++i) values[i] = args[i].Kind == 2 ? args[i].Text : args[i].Scalar;
-                    string sql = q.Sql;
-                    if (q.Line == 143 && q.Path.EndsWith("/qol_item.ERB") || q.Line == 283 && q.Path.EndsWith("/qol_mushi.ERB")) {
-                        sql = (q.Line, args[0].Text) switch {
-                            (143, "types") => "SELECT types FROM QOL_ITEM_DB WHERE item_id = @0",
-                            (143, "shops") => "SELECT shops FROM QOL_ITEM_DB WHERE item_id = @0",
-                            (283, "desc1") => "SELECT desc1 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
-                            (283, "desc2") => "SELECT desc2 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
-                            (283, "desc3") => "SELECT desc3 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
-                            (283, "desc4") => "SELECT desc4 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
-                            (283, "desc5") => "SELECT desc5 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
-                            _ => null
-                        };
-                        if (sql == null) return new(2, default, "HOST_FAULT");
-                        values = values[1..];
-                    }
-                    if (q.Result == 'r') return new(0,Value.I64(SnakeSqlManager.ExecuteReader(conn, sql, values)),"OK");
-                    return new(0, result == 's' ? Value.String(SnakeSqlManager.ExecuteScalarString(conn, sql, values) ?? "") :
-                        Value.I64(SnakeSqlManager.ExecuteScalarLong(conn, sql, values)), "OK");
                 }
                 string name = wire[(wire.StartsWith("W52_", StringComparison.Ordinal) ? 4 : 8)..];
                 if (name == "FINDLAST_CFLAG") {

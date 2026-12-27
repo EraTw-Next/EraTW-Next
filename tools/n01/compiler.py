@@ -6889,6 +6889,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         values = (gid, sprite_name, *axes, matrix)
             op = Op(key.lower().replace('gdrawsprite', 'gdraw-sprite').replace('spritecreate', 'sprite-create')
                     .replace('spritedispose', 'sprite-dispose'), values, at)
+        elif (key == 'SQL_READER_CLOSE' and symbols.native and symbols.game and symbols.engine_ordered and not author
+              and key in symbols.builtins and not _index_shadowed('RESULT', symbols) and not _index_shadowed(key, symbols)):
+            # The method instruction publishes E's return value in RESULT:0.
+            # Only a pinned close in the same query can receive a host binding.
+            handle = expression(arg, symbols)
+            if type(handle) is not Slot or is_text(handle):
+                raise Unsupported('qol-reader')
+            op = Op('store', Store(Slot('RESULT', (0,)), Builtin(key, (handle,))), at)
         elif symbols.native and key == 'LIMIT':
             if (not symbols.headers_known or symbols.macro_names is None
                     or key not in BUILTINS or key in symbols.reserved

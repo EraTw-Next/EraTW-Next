@@ -197,21 +197,36 @@ internal sealed partial class ErbLoader
     string digest, ReadOnlySpan<byte> path)
     {
         // Check the actual effect's kind-7 record against host pins, not an IR argument.
-        if (reader.Kind(source.Block) != 7) return false;
-        using var page = reader.Acquire(source.Block);
-        var data = page.Record(source.Record);
+        var package = reader;
+        if (package.Kind(source.Block) != 7) return false;
         static uint U(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(b);
         static ulong L(ReadOnlySpan<byte> b) => System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(b);
-        if (data.Length != 64 || U(data[36..]) != line || U(data[40..]) != line || U(data[44..]) != 1 ||
-            L(data[48..]) != start || L(data[56..]) != stop || Convert.ToHexString(data[4..36]) != digest) return false;
-        uint symbol = U(data);
-        foreach (uint id in reader.Catalog)
+        // Copy out just the path ID. Neither span escapes its pin and both
+        // checks run on every invocation, including after a page eviction.
+        uint pathId;
+        var page = package.Pin(source.Block);
+        try
         {
-            if (reader.Kind(id) != 5) continue;
-            using var symbols = reader.Acquire(id);
-            if (symbol > symbols.Count) { symbol -= (uint)symbols.Count; continue; }
-            var row = symbols.Record(symbol);
-            return U(row) == U(data) && row[4] == 7 && row[9..].SequenceEqual(path);
+            var data = page.Record(source.Record);
+            Span<char> hex = stackalloc char[64];
+            if (data.Length != 64 || U(data[36..]) != line || U(data[40..]) != line || U(data[44..]) != 1 ||
+                L(data[48..]) != start || L(data[56..]) != stop || !Convert.TryToHexString(data[4..36], hex, out _) ||
+                !hex.SequenceEqual(digest.AsSpan())) return false;
+            pathId = U(data);
+        }
+        finally { package.Release(page); }
+        uint symbol = pathId;
+        foreach (uint id in package.Catalog)
+        {
+            if (package.Kind(id) != 5) continue;
+            var symbols = package.Pin(id);
+            try
+            {
+                if (symbol > symbols.Count) { symbol -= symbols.Count; continue; }
+                var row = symbols.Record(symbol);
+                return U(row) == pathId && row[4] == 7 && row[9..].SequenceEqual(path);
+            }
+            finally { package.Release(symbols); }
         }
         return false;
     }
@@ -307,17 +322,15 @@ internal sealed partial class ErbLoader
         }
     }
 
-    private sealed class BinaryQol(string wire) : EraTW.Next.GEmuera.IPinnedEffect
+    private sealed class BinaryQol(string wire, EraTW.Next.GEmuera.CompatDispatch.QolSite site) : EraTW.Next.GEmuera.IPinnedEffect
     {
+        private readonly byte[] path = System.Text.Encoding.UTF8.GetBytes(site.Path);
         public bool Allows(EraTW.Next.KojoCore.DataRef source) =>
-            EraTW.Next.GEmuera.CompatDispatch.Qol.TryGetValue(wire, out var site) &&
-            BinarySource(source, site.Line, site.Start, site.Stop, site.Digest, System.Text.Encoding.UTF8.GetBytes(site.Path));
+            BinarySource(source, site.Line, site.Start, site.Stop, site.Digest, path);
 
         // Engine connection names are mount-owned and never exposed to the program.
         private static readonly Dictionary<string, long> Readers = new(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Connections = new(StringComparer.Ordinal);
-        internal static string BatchConnection(string database) =>
-            Connections.TryGetValue(database, out var name) ? name : null;
         internal static void Close()
         {
             foreach (string name in Connections.Values) MinorShift.Emuera.GameData.Function.SnakeSqlManager.Disconnect(name);
@@ -368,7 +381,17 @@ internal sealed partial class ErbLoader
 
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
-            if (!EraTW.Next.GEmuera.CompatDispatch.Qol.TryGetValue(wire, out var site) || args.Length > 20)
+            try { return Execute(args); }
+            catch (Exception e) when (e is CodeEE or ArgumentException or InvalidOperationException or IndexOutOfRangeException
+                or FormatException or InvalidCastException or ArithmeticException or System.Data.Common.DbException)
+            {
+                return new(2, default, "HOST_FAULT");
+            }
+        }
+
+        private EraTW.Next.KojoCore.ServiceResult Execute(ReadOnlySpan<EraTW.Next.KojoCore.Value> args)
+        {
+            if (args.Length > 20)
                 return new(1, default, "CAPABILITY_DENIED");
             Span<byte> kinds = stackalloc byte[args.Length];
             for (int i = 0; i < args.Length; ++i) kinds[i] = args[i].Kind;
@@ -419,30 +442,33 @@ internal sealed partial class ErbLoader
                 return new(0, EraTW.Next.KojoCore.Value.I64(status), "OK");
             }
             if (!opened) return new(1, default, "CAPABILITY_DENIED");
+            // These two source forms select an identifier. Keep the complete
+            // statements here and bind only the row key as a SQLite value.
+            if (wire is "qol.w52.sql40" or "qol.w52.sql41")
+            {
+                string sql = (wire, args[0].Text) switch
+                {
+                    ("qol.w52.sql40", "types") => "SELECT types FROM QOL_ITEM_DB WHERE item_id = @0",
+                    ("qol.w52.sql40", "shops") => "SELECT shops FROM QOL_ITEM_DB WHERE item_id = @0",
+                    ("qol.w52.sql41", "desc1") => "SELECT desc1 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                    ("qol.w52.sql41", "desc2") => "SELECT desc2 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                    ("qol.w52.sql41", "desc3") => "SELECT desc3 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                    ("qol.w52.sql41", "desc4") => "SELECT desc4 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                    ("qol.w52.sql41", "desc5") => "SELECT desc5 FROM QOL_MUSHI_DB WHERE mushi_id = @0",
+                    _ => null
+                };
+                if (sql == null) return new(2, default, "HOST_FAULT");
+                object key = args[1].Kind == 2 ? args[1].Text : args[1].Scalar;
+                return new(0, EraTW.Next.KojoCore.Value.String(QolSql.ExecuteScalarString(name, sql, [key]) ?? ""), "OK");
+            }
             if (site.Key.Length != 0)
             {
                 string result = MinorShift.Emuera.GameData.Function.SnakeSqlManager.ExecuteScalarString(name, site.Sql, [site.Key]);
                 return new(0, EraTW.Next.KojoCore.Value.String(result ?? ""), "OK");
             }
-            object[] values = new object[args.Length];
-            for (int i = 0; i < values.Length; ++i) values[i] = kinds[i] == 1 ? args[i].Scalar : args[i].Text;
-            // Raw quoted interpolation is not E's explicit SQL_ESCAPE. Never
-            // reinterpret an apostrophe as data or silently double it here.
-            if (wire is "qol.pharma.169" or "qol.pharma.196" or "qol.item.99")
-                foreach (object value in values)
-                    if (value is string text && (text.Contains((char)39) || text.Contains((char)0)))
-                        return new(2, default, "HOST_FAULT");
-            if (site.Cursor.Length != 0)
+            if (site.Cursor.Length != 0 && site.Operation != "open")
             {
-                bool live = Readers.TryGetValue(site.Cursor, out long reader);
-                if (site.Operation == "open")
-                {
-                    if (live) return new(1, default, "CAPABILITY_DENIED");
-                    reader = QolSql.ExecuteReader(name, site.Sql, values);
-                    Readers.Add(site.Cursor, reader);
-                    return new(0, EraTW.Next.KojoCore.Value.I64(reader), "OK");
-                }
-                if (!live || args.Length != 1 || args[0].Scalar != reader)
+                if (!Readers.TryGetValue(site.Cursor, out long reader) || args.Length != 1 || args[0].Scalar != reader)
                     return new(1, default, "CAPABILITY_DENIED");
                 switch (site.Operation)
                 {
@@ -460,6 +486,21 @@ internal sealed partial class ErbLoader
                         return new(0, EraTW.Next.KojoCore.Value.I64(closed), "OK");
                     default: return new(1, default, "CAPABILITY_DENIED");
                 }
+            }
+            object[] values = new object[args.Length];
+            for (int i = 0; i < values.Length; ++i) values[i] = kinds[i] == 1 ? args[i].Scalar : args[i].Text;
+            // Raw quoted interpolation is not E's explicit SQL_ESCAPE. Never
+            // reinterpret an apostrophe as data or silently double it here.
+            if (wire is "qol.pharma.169" or "qol.pharma.196" or "qol.item.99")
+                foreach (object value in values)
+                    if (value is string text && (text.Contains((char)39) || text.Contains((char)0)))
+                        return new(2, default, "HOST_FAULT");
+            if (site.Operation == "open")
+            {
+                if (site.Cursor.Length == 0 || Readers.ContainsKey(site.Cursor)) return new(1, default, "CAPABILITY_DENIED");
+                long handle = QolSql.ExecuteReader(name, site.Sql, values);
+                Readers.Add(site.Cursor, handle);
+                return new(0, EraTW.Next.KojoCore.Value.I64(handle), "OK");
             }
             if (site.Operation == "text")
                 return new(0, EraTW.Next.KojoCore.Value.String(QolSql.ExecuteScalarString(name, site.Sql, values) ?? ""), "OK");

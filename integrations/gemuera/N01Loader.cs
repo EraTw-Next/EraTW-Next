@@ -752,15 +752,15 @@ namespace MinorShift.Emuera.GameProc
                     else if (name.StartsWith("frame.", StringComparison.Ordinal) || name.StartsWith("wide.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
                     else if (Boot22Endpoint(name) is { } boot22)
                         reads.Add(new(grant, boot22));
-                    else if (W3BatchEndpoint(name, BinaryQol.BatchConnection) is { } batch)
+                    else if (W3BatchEndpoint(name) is { } batch)
                         reads.Add(new(grant, batch));
                     else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
                     else if (grant.Mode == 4 && name == "host.bgi")
                         reads.Add(new(grant, new BinaryBackground(identity, Path.Combine(game, "resources.pak"))));
                     else if (grant.Mode == 4 && name.StartsWith("host.xml.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryXml(name)));
-                    else if (grant.Mode == 4 && Host.CompatDispatch.Qol.ContainsKey(name))
-                        reads.Add(new(grant, new BinaryQol(name)));
+                    else if (grant.Mode == 4 && Host.CompatDispatch.Qol.TryGetValue(name, out var site))
+                        reads.Add(new(grant, new BinaryQol(name, site)));
                     else if (grant.Mode == 4 && name.StartsWith("map.", StringComparison.Ordinal))
                         reads.Add(new(grant, new BinaryMap(name)));
                     else if (grant.Mode == 4 && (name == "host.dt_ids" || name.StartsWith("dt.", StringComparison.Ordinal)))

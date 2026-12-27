@@ -1,6 +1,8 @@
 """Focused business fixtures. The two hot-file integration calls are made in memory."""
 import json
 from collections import Counter
+from dataclasses import replace
+from hashlib import sha256
 from functools import lru_cache
 from pathlib import Path
 import sys
@@ -49,7 +51,6 @@ def test_real_write_rejections_single_cells_and_loop_counters():
         kind = 'for' if text.startswith('FOR ') else 'string-store' if bank in ('NAME','NICKNAME') else 'store'
         val = (t.Counted(cell,0,8,1) if kind=='for' else t.TextStore(cell,t.Literal('name')) if kind=='string-store'
                else t.Store(cell,0))
-        from hashlib import sha256
         u, g = bind(val, path=p, row=row, digest=sha256((ROOT/p).read_bytes()).hexdigest(), op=kind)
         grant = next(x for x in g if x.name=='write.w52.'+bank)
         assert grant.mode==3 and grant.permission==2 and grant.scope==(2 if bank in ('NAME','NICKNAME','NO') else 4)
@@ -124,6 +125,74 @@ def test_item_query_keeps_typed_fields_until_the_pinned_site_is_linked(row, colu
     assert not link(template.replace(column, 'other_column'))[1]
 
 
+def test_map_reader_pins_the_opener_slot_operation_and_column():
+    from tools.n01.w3_batch_caps_funcs import SQL_PINS
+
+    path, digest, *opening = SQL_PINS['qol.w52.sql15']
+    start = Span(*opening)
+    at = Span(153, 5515, 5561)
+    slot = t.Slot('LOCAL', (6,))
+    query = t.Builtin('SQL_P_EXECUTE_READER', (
+        t.Literal('QOL_DISH_DB'),
+        t.Literal('SELECT safe_time, danger_time FROM GRAPH_CROSS_MAP_EDGE WHERE from_map = @0 AND to_map = @1'),
+        t.Literal('0'), t.Literal('1')))
+    begin = Op('store', t.Store(slot, query), start)
+    get = t.Builtin('SQL_READER_GET_LONG', (slot, 0))
+    src = NS(path=path, digest=digest, kind='erb')
+    symbols = Symbols(native=True, game=True, engine_ordered=True, macro_names=set())
+
+    def link(value=get, *, site=at, opener=begin, author=False):
+        step = Op('store', t.Store(t.Slot('LOCAL', (4,)), value), site)
+        u = Unit('movement_cross_map_distance', start, (opener, step), (), author=author)
+        target = NS(unit=u)
+        inv = NS(linked=True, symbols=symbols, manifest=[], units=[(src, u, None)])
+        grants = link_batch(inv, {1: target}, ())
+        return target.unit.ops[1].value.value, [g for g in grants if 'reader' in g.name]
+
+    call, (grant,) = link()
+    assert call == t.Builtin('qol.w52.reader15.153', (slot,))
+    assert (grant.name, grant.mode, grant.parameters, grant.result) == (call.name, 4, (1,), 1)
+    assert not link(site=at._replace(stop=at.stop + 1))[1]
+    assert not link(opener=begin._replace(at=start._replace(start=start.start + 1)))[1]
+    assert not link(author=True)[1]
+    assert not link(t.Builtin('SQL_READER_GET_STRING', (slot, 0)))[1]
+    assert not link(replace(get, args=(slot, 1)))[1]
+    assert not link(replace(get, args=(slot, slot)))[1]
+    assert not link(replace(get, args=(t.Slot('LOCAL', (2,)), 0)))[1]
+
+
+def test_original_map_routes_use_one_reader_each_including_both_close_paths():
+    from tools.n01.compiler import lower
+    from tools.n01.symbols import GAME_QUERIES
+
+    if not ROOT.is_dir():
+        pytest.skip('4.981 originals required')
+    path = 'ERB/魔改内容/qol/qol_graph_query.ERB'
+    header = 'ERB/魔改内容/qol/qol_graph.ERH'
+    raw = (ROOT / path).read_bytes()
+    routes = {'movement_next_locations': (14, (94, 95, 96, 97, 99)),
+              'movement_cross_map_distance': (15, (147, 148, 153, 154, 155)),
+              'graph_visible_from': (17, (273, 274, 277)),
+              'graph_can_see_from': (18, (310, 311, 314))}
+    sym = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
+                  methods=('get_mapid', *routes), builtins=BUILTINS | GAME_QUERIES)
+    sym.header(header, (ROOT / header).read_bytes())
+    src = NS(path=path, kind='erb', digest=sha256(raw).hexdigest())
+    units = {u.name: u for u in lower(raw, author=False, aliases={}, symbols=sym, source_path=path)}
+    for name, (query, lines) in routes.items():
+        u = units[name]
+        assert not u.issues
+        target = NS(unit=u)
+        inv = NS(linked=True, symbols=sym, manifest=[], units=[(src, u, None)])
+        grants = link_batch(inv, {1: target}, ())
+        assert {g.name for g in grants} == {f'qol.w52.sql{query}', *(f'qol.w52.reader{query}.{n}' for n in lines)}
+        if query == 15:
+            for close in (148, 155):
+                op, = (o for o in target.unit.ops if o.at.line == close)
+                assert op.value == t.Store(t.Slot('RESULT', (0,)), t.Builtin(
+                    f'qol.w52.reader15.{close}', (t.Slot('L_READER', (0,)),)))
+
+
 def test_sender_does_not_claim_unregistered_author_or_unknown_method():
     # KOJO_MESSAGE_SEND:265 -> SET_逆推口上找补:667 -> dynamic target, not engine method.
     for n in ('SET_逆推口上找补','EXISTFUNCTION','TRYCALLFORM','SQL_P_EXECUTE_READER'):
@@ -132,7 +201,6 @@ def test_sender_does_not_claim_unregistered_author_or_unknown_method():
 
 def test_real_w52_closed_query_sites_include_bounded_columns_and_connection_owned_readers():
     if not ROOT.is_dir(): pytest.skip('4.981 originals required')
-    from hashlib import sha256
     from functools import cache
     @cache
     def original(p):
@@ -172,7 +240,6 @@ def test_effect_signature_roundtrip_does_not_mutate_global_qol_or_text_results()
 
 
 def test_Stage13Wave2_aftertrain_physical_pin_and_terminal_rendezvous():
-    from hashlib import sha256
     from tools.n01.binary_pack import _AFTERTRAIN, _legacy_op, native_policy
     from tools.n01.kojo_core import _Target, _compile
 
@@ -215,7 +282,6 @@ def test_Stage13Wave2_readonly_abi_and_no_world_grants():
 
 
 def test_Stage13Wave3_compound_address_uses_one_linked_projection():
-    from dataclasses import replace
     from tools.n01.binary_pack import _frame_unit, read_requirements
     from tools.n01.compiler import Private
     from tools.n01.kojo_core import lower_units
