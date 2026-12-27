@@ -72,6 +72,42 @@ def inventory():
     return roster(Path(root))
 
 
+def test_target_method_assigns_once_on_entry_and_requires_an_actual():
+    from tools.n01.kojo_core import lower_units
+    from tools.n01.symbols import BUILTINS, Symbols
+    from tools.n01.terms import Method
+
+    raw = (b'@SYSTEM_TITLE\nRETURN CaptureTarget(TARGET+1)\n'
+           b'@CaptureTarget(TARGET)\n#FUNCTION\nRETURNF TARGET\n')
+    sym = Symbols(native=True, game=True, engine_ordered=True, macro_names=set(),
+                  methods={'capturetarget'}, builtins=BUILTINS)
+    caller, method = batch.lower(raw, author=False, aliases={}, symbols=sym)
+    assert not caller.issues and not method.issues
+    sizes = bp._SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {'TARGET': 300})
+    body = bp._frame_unit(method, defaults=sizes, symbols=sym)
+    grants = bp.read_requirements([(1, caller), (2, body)])
+    _, callee = lower_units((caller, body), bindings=grants)
+    write, result = callee.nodes
+    assert write.entry.flags == 1 and write.sources == (method.header,)
+    assert grants[write.value.capability - 1].name == 'write.TARGET'
+    assert [(a.tag, a.value) for a in write.value.args] == [(1, 0), (5, 1)]
+    read = result.value.value
+    assert read.tag == 4 and grants[read.value - 1].name == 'TARGET'
+
+    omitted = replace(caller, ops=(caller.ops[0]._replace(value=Method(method.name, ())),))
+    with pytest.raises(ValueError, match='required TARGET actual'):
+        lower_units((omitted, body), bindings=grants)
+    with pytest.raises(ValueError, match='unbound TARGET parameter'):
+        lower_units((caller, replace(body, ops=body.ops[1:])), bindings=grants)
+    player = replace(method, params=(method.params[0]._replace(dest=Slot('PLAYER', (0,))),))
+    with pytest.raises(ValueError, match='CAPABILITY_DENIED: foreign system frame'):
+        bp._frame_unit(replace(method, author=True), defaults=sizes, symbols=sym)
+    for original, defaults in ((method, sizes.frame), (method, bp._SystemFrameSizes(sizes.frame, {'TARGET': 299})),
+                               (player, sizes)):
+        with pytest.raises(ValueError, match='non-value private parameter'):
+            bp._frame_unit(original, defaults=defaults, symbols=sym)
+
+
 def test_live_target_and_private_roster_share_both_bodies(inventory):
     inv = replace(inventory, blocked=[])
     data, counts, grants = bp.full_layout(inv, {'op': {}})

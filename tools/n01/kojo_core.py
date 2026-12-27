@@ -9,7 +9,7 @@ from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_S
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
-                    GetNum, Index, KeywordIndex, Literal, Method, TextMethod, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Slot, Store,
+                    GetNum, Index, KeywordIndex, Literal, Method, TextMethod, NAMES, PaddedInteger, PaddedLiteral, PaddedText, Parameter, Slot, Store,
                     StyleRead, TextChoice, TextStore, is_text, native_signature, pure_signature, pure_wire, stable_index)
 from .transfer_rules import LOOP_PAIRS
 from .timed_input import WAIT_SETTINGS, wait_marker
@@ -237,6 +237,11 @@ class _FrameBorrow:
     size: int
     columns: int
     text: bool
+
+
+class _TargetInput(Parameter):
+    """Required integer, copied to the live TARGET cell on entry. Never a REF."""
+    __slots__ = ()
 
 
 FRAME_SERVICES = {'frame.d.i.qolsort': ((I64,) * 11, I64, 2, 2)}
@@ -541,7 +546,9 @@ class _Body:
         args = []
         for i, param in enumerate(target.unit.params):
             actual = call.args[i] if i < len(call.args) else None
-            if param.default is None:
+            if type(param) is _TargetInput:
+                _check(actual is not None and not isinstance(actual, _FrameBorrow), 'required TARGET actual')
+            elif param.default is None:
                 _check(isinstance(actual, _FrameBorrow) and not self.pure and not target.pure,
                        'unproved static frame actual')
                 suffix = 'frame.d.' + ('s' if actual.text else 'i') + '.bind'
@@ -1194,7 +1201,12 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
     if wide_frame and not unit.author:
         body.frame_limit = 2048
     for n, p in enumerate(unit.params, 1):
-        if p.default is None:
+        if type(p) is _TargetInput:
+            _check(not unit.author and not body.pure and unit.method and len(unit.params) == 1 and unit.ops
+                   and p.default is None and p.dest.bank == 'LOCAL'
+                   and unit.ops[0] == Op('store', Store(Slot('TARGET', (0,)), p.dest), unit.header),
+                   'unbound TARGET parameter')
+        elif p.default is None:
             _check(not unit.author and not body.pure and any(o.kind in ('frame.d.i.bind', 'frame.d.s.bind')
                    and o.value[3] == n for o in unit.ops), 'unbound frame parameter')
         _check(body.local(p.dest).value == n, 'duplicate parameter')

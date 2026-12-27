@@ -17,7 +17,7 @@ from .compiler import (BitWrite, Op, Span, TITLE_DIGEST, TR_INIT_PATH, TR_INIT_D
                        SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
                        K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
 from .kojo_relink import SENDER, SENDER_SHA
-from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES
+from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES, _TargetInput
 from .kojo_core import Binding, FRAME_SERVICES, NodeRef, _PRINT_EFFECTS, _AxisTest, _DtWrite, _FindSnapshot, _POOLS, button_layout, button_wire, checked_bit, lower_units
 from .terms import (AUDIO_EFFECTS, CSV_NAME_BANKS, GRAPHICS, graphics_operands, Builtin, Call, CsvText, DataGroups, Draw, Expr, Format, GetNum, KeywordIndex, Literal,
                     PaddedInteger, PaddedLiteral, PaddedText, Slot, Store, StyleRead,
@@ -1016,8 +1016,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                         SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
     from .w3_s16_split_tail import prepare_frame
     from . import w3_boot22_arrays
-    boot22 = isinstance(defaults, _SystemFrameSizes) and not unit.author and w3_boot22_arrays.native(symbols)
+    boot22 = isinstance(defaults, _SystemFrameSizes)
     if boot22:
+        if unit.author or not w3_boot22_arrays.native(symbols):
+            raise ValueError('CAPABILITY_DENIED: foreign system frame')
         defaults, array_sizes = defaults.frame, defaults.arrays
     private_limit = 2048 if boot22 else 1000
     unit = prepare_frame(unit, defaults, ref_shapes)
@@ -2047,20 +2049,29 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         return v
 
     params = []
+    ops = []
     for p in unit.params:
         if canonical_key(p.dest.bank) in ref_positions:
             # Reserve the signature position, but never copy an element or a
             # runtime handle into the local. The entry bind owns the alias.
             p = p._replace(dest=Slot('LOCAL', (high['LOCAL'],)))
             high['LOCAL'] += 1
+        elif (boot22 and unit.method and unit.returns == 'int' and not unit.private and len(unit.params) == 1
+              and p.default is None and type(p.dest) is Slot and p.dest == Slot('TARGET', (0,))
+              and array_sizes.get('TARGET') == 300):
+            # E evaluates the argument in the caller, then assigns the actual
+            # variable once on entry. The body continues to read live TARGET.
+            incoming = take('LOCAL')
+            ops.append(Op('store', Store(p.dest, incoming), unit.header))
+            p = _TargetInput(incoming, None)
         else:
             p = rewrite(p)
         params.append(p)
     params = tuple(params)
-    if (any(not isinstance(p.dest, Slot) or p.default is None and i not in ref_positions.values() for i, p in enumerate(params, 1))
+    if (any(not isinstance(p.dest, Slot) or p.default is None and type(p) is not _TargetInput
+            and i not in ref_positions.values() for i, p in enumerate(params, 1))
             or len({p.dest for p in params}) != len(params)):
         raise ValueError('SPEC_CONFLICT: non-value private parameter')
-    ops = []
 
     def put(cell, rhs):
         if is_text(cell) != is_text(rhs):
@@ -4518,7 +4529,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                             t.block not in system_requests or child not in system_requests):
                         raise ValueError('CAPABILITY_DENIED: foreign shared REF')
                     callee = targets[child]
-                    if declaration.method and any(p.default is None for p in declaration.params) and (
+                    if callee.unit.params and type(callee.unit.params[0]) is _TargetInput:
+                        if (child not in system_requests or t.block not in system_requests or names[name] != 1
+                                or not isinstance(call, Method) or op.routes is not None or op.at in form_sites):
+                            raise ValueError('SPEC_CONFLICT: foreign or indirect TARGET argument')
+                    elif declaration.method and any(p.default is None for p in declaration.params) and (
                             not ref_layouts or ref_layouts.method_targets.get((t.block, call.name.casefold())) != (name, child)
                             or names[name] != 1 or scope_by_block[child] != caller_scope or books[child] != books[t.block]
                             or t.unit.author or child in event_routes or op.routes is not None or op.at in form_sites):
