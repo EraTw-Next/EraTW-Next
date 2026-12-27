@@ -201,7 +201,17 @@ public partial class NextWorkbench
             await WaitForLayout(2);
             if (i == 0)
             {
+                foreach (var (code, ctrl, alt) in new[] { (Key.Left, false, true), (Key.Right, true, false) })
+                {
+                    SendShortcut(code, true, ctrl, alt);
+                    SendShortcut(code, true, ctrl, alt, echo: true);
+                    SendShortcut(code, true, echo: true);
+                    SendShortcut(code, false);
+                    AssertNative(previousKey.HasFocus() && _preferences.Current.PrivacyKey == 10,
+                        "A modified arrow or its unmodified repeat rebound the privacy shortcut.");
+                }
                 TapShortcut(Key.F10);
+                AssertNative(_privacy, "Navigation chords disabled the privacy shortcut.");
                 SendShortcut(Key.Left, true);
                 TapShortcut(Key.F10);
                 SendShortcut(Key.Left, true, echo: true);

@@ -115,6 +115,14 @@ internal sealed partial class PresentationDrawer
         // adjustments begun on this control after the last interruption.
         if (code is Key.Left or Key.Right)
         {
+            // A navigation chord must never start or prolong a settings change.
+            if (key.AltPressed || key.CtrlPressed || key.MetaPressed)
+            {
+                _adjustment = null;
+                _revealKeys.Remove(code);
+                viewport.SetInputAsHandled();
+                return;
+            }
             if (key.Pressed && key.Echo)
             {
                 if (_adjustment is not { } held || held.Code != code || held.Owner != owner)
