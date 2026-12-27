@@ -134,6 +134,7 @@ public partial class NextWorkbench
                 focusFallback: RestoreOverlayFocus)) return;
             CancelGesture();
             _reportReturn = null;
+            _timedCatalogue = false;
             // A portrait's secondary menu has no direct toolbar entry to return to.
             _profileReturn = _veil.Visible ? null : profileEntry;
             if (_intent.Visible) ToggleIntent(false);
@@ -193,6 +194,7 @@ public partial class NextWorkbench
         {
             var entry = restoreProfileFocus && _profile.IsVisibleInTree() ? _profileReturn : null;
             var focus = GetViewport().GuiGetFocusOwner();
+            _timedCatalogue = false;
             _atlas.Hide();
             _veil.Hide();
             CancelGesture();
@@ -207,6 +209,13 @@ public partial class NextWorkbench
 
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
         {
+            bool keepCatalogue = _timedCatalogue && _windowPanel.IsVisibleInTree() &&
+                _owner._overlays.Top == UiLayer.Menu && !_owner._privacy && menu &&
+                _frame is { } prior && frame.TimeoutMs > 0 && SameMapWait(prior, frame) &&
+                KeyOf(prior).SameDecision(KeyOf(frame)) && frame.RequestId > prior.RequestId &&
+                frame.Revision > prior.Revision;
+            int activeCard = keepCatalogue ? _items.FindIndex(card => card.HasFocus()) : -1;
+            int catalogueOffset = keepCatalogue ? _port.ScrollVertical : 0;
             bool continued = SameEmptyTravelPage(_frame, frame);
             bool keepEntry = continued && _allActions.HasFocus();
             bool browsing = continued && _veil.Visible && _owner._overlays.Top == UiLayer.Menu;
@@ -224,8 +233,12 @@ public partial class NextWorkbench
             else
             {
                 CancelGesture();
-                _veil.Hide(); _atlas.Hide();
-                _owner._overlays.Closed(UiLayer.Menu);
+                if (!keepCatalogue)
+                {
+                    _timedCatalogue = false;
+                    _veil.Hide(); _atlas.Hide();
+                    _owner._overlays.Closed(UiLayer.Menu);
+                }
             }
             _items.Clear();
             ClearButtons(_searchKeys);
@@ -286,6 +299,22 @@ public partial class NextWorkbench
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
             FillSides();
+            if (keepCatalogue)
+            {
+                // Keep the reading position only. Old buttons are disabled and
+                // queued for deletion by BindOptions, including any held press.
+                EnsureCatalogue(frame);
+                foreach (var card in _catalogue) card.Show();
+                _items.AddRange(_catalogue);
+                Refresh();
+                Zoom(0);
+                _port.ScrollVertical = catalogueOffset;
+                if ((uint)activeCard < (uint)_items.Count && !_items[activeCard].Disabled)
+                    _items[activeCard].GrabFocus();
+                else if (GetViewport().GuiGetFocusOwner() is not { } owner || !_windowPanel.IsAncestorOf(owner))
+                    _dismiss.GrabFocus();
+                return;
+            }
             if (keepDirectory && PaperMenu && _owner.ScrollReady())
             {
                 OpenList(false, page);

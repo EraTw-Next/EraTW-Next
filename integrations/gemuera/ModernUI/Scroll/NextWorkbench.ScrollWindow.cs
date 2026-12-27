@@ -289,6 +289,8 @@ public partial class NextWorkbench
             _ => false
         };
 
+        private bool _timedCatalogue;
+
         private void OpenList(bool suggest, string category = "全部")
         {
             if (BrowsingItems && !suggest)
@@ -303,6 +305,9 @@ public partial class NextWorkbench
             ShowOptions(suggest ? "行动建议" : PaperMenu ? category : "请选择",
                 $"当前选项 · {rows.Length}", rows, locate: suggest);
             _showingAdvice = suggest;
+            _timedCatalogue = !suggest && !PaperMenu && !AtlasMenu(_frame) &&
+                _frame is { FunctionName: "COM400", TimeoutMs: > 0 } && _windowPanel.IsVisibleInTree() &&
+                _items.Count > 0 && _items.Count == _options.Count;
         }
 
         private void LocateAction(NativeFrame frame, Option option)
