@@ -101,6 +101,16 @@ public partial class NextWorkbench
                 AssertNative(body.HasFocus() && body.Text.StartsWith(reading, StringComparison.Ordinal) &&
                     Math.Abs(bar.Value - offset) <= 1, $"Ready icon focus={body.HasFocus()} text={body.Text.StartsWith(reading)} offset={offset} now={bar.Value}/{bar.Page}/{bar.MaxValue}");
                 keys[1].Icon = null;
+                var reread = keys[reading == second ? 1 : 0];
+                PhysicalClick(reread);
+                await WaitForLayout();
+                AssertPendingScroll(menu);
+                AssertNative(reread.HasFocus() && bar.Value <= 1 && body.Text.StartsWith(reading, StringComparison.Ordinal),
+                    "Revisiting a scrolled caption did not restore the full answer before confirmation.");
+                body.GrabFocus();
+                TapShortcut(Key.End);
+                await WaitForLayout();
+                AssertNative(bar.Value > 0, "Caption did not scroll again after reselecting the answer.");
             }
             TapShortcut(Key.Home);
             await WaitForLayout();

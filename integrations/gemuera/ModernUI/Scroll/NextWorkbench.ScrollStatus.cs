@@ -1060,13 +1060,14 @@ public partial class NextWorkbench
                 key.SetMeta("native_value", choice.Value);
                 bool revealing = false;
                 Vector2 down = default;
-                void Reveal()
+                void Reveal(bool entering = false)
                 {
                     // All answers share one preview. Revisiting a different
                     // abbreviation must replace the text before it can be chosen.
-                    if (_revealedAnswer == index) return;
                     bool shortened = key.GetMeta("answer_short").AsBool();
                     var bar = _confirmBody.GetVScrollBar();
+                    if (_revealedAnswer == index && !(entering && shortened && bar.Visible && bar.Value > 1))
+                        return;
                     if (!shortened && _confirmBody.Text == _answerBody && (!bar.Visible ||
                         bar.Value <= _questionOffset + 1 && bar.Value + bar.Page > _questionOffset)) return;
                     _revealedAnswer = index;
@@ -1078,7 +1079,7 @@ public partial class NextWorkbench
                     if (!ReferenceEquals(frame, _question)) return;
                     if (index < _answerStart || index >= _answerStart + _answerCapacity)
                         LayoutAnswers(index / _answerCapacity * _answerCapacity);
-                    Reveal();
+                    Reveal(entering: true);
                     if (_answerPointerDown != MouseButton.Left &&
                         (surface is null || _answerPointerDown is not (MouseButton.Middle or MouseButton.Right)))
                         revealing = false;
