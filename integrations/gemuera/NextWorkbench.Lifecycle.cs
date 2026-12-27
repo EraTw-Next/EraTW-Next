@@ -51,6 +51,23 @@ public partial class NextWorkbench
         else _ = CloseAsync(0);
     }
 
+    private async Task QuitAfterBindingsAsync(int code)
+    {
+        // Godot 4.7 can finish the C# language while finalizers are still
+        // dropping transient StyleBox/Tween bindings. Drain only on exit,
+        // after producers stop, and let deferred native releases run while
+        // the scene tree and its main-thread dispatcher are still alive.
+        var tree = GetTree();
+        await ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        await Task.Run(() =>
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        });
+        await ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        tree.Quit(code);
+    }
+
     private async Task CloseStartupAsync(int code)
     {
         if (_closing || !AllowAuthorExit(code)) return;
@@ -58,7 +75,7 @@ public partial class NextWorkbench
         if (_workbench != null) await _workbench.ShutdownAsync();
         if (_boot != null) await _boot.ShutdownAsync();
         while (_openingBinary) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        GetTree().Quit(code);
+        await QuitAfterBindingsAsync(code);
     }
 
     private async Task CloseAsync(int code)
@@ -97,7 +114,7 @@ public partial class NextWorkbench
                         nativeStopped = true, processingStopped = true, readerReleased = true
                     }));
             }
-            GetTree().Quit(code);
+            await QuitAfterBindingsAsync(code);
         }
         catch (Exception error)
         {

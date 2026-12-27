@@ -1241,7 +1241,7 @@ public partial class NextWorkbench
                 if (OS.GetCmdlineUserArgs().Contains("--next-art-review-test"))
                 {
                     await TestArtReviewAsync(pause);
-                    GetTree().Quit(0);
+                    await CloseAsync(0);
                     return;
                 }
                 EnsureW1Reading();
