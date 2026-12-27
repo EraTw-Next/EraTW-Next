@@ -70,8 +70,19 @@ internal static class FfmpegTools
         "-i", file
     ];
 
+    private static async System.Threading.Tasks.Task DrainProbeDiagnostics(Stream diagnostics)
+    {
+        try { await diagnostics.CopyToAsync(Stream.Null, 16384).ConfigureAwait(false); }
+        // The owner closes both pipes on cancellation or invalid probe output.
+        catch (ObjectDisposedException) { }
+        catch (IOException) { }
+    }
+
     internal static MediaInfo Probe(DecoderProcess probe)
     {
+        // Wrappers may emit diagnostics even in quiet mode. Drain concurrently
+        // only during probing. The decoder uses the same channel for PCM.
+        _ = DrainProbeDiagnostics(probe.Error);
         // Read before waiting: even valid containers may have many streams and fill the pipe.
         var bytes = new byte[65536];
         int used = 0;

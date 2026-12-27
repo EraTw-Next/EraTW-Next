@@ -102,6 +102,10 @@ internal static class DecoderProcessChecks
                 Console.OpenStandardError().Write([254, 0, 10, 13]);
                 Environment.Exit(23);
                 break;
+            case "noisy-probe":
+                Console.OpenStandardError().Write(new byte[2 * 1024 * 1024]);
+                Console.Write("""{"streams":[{"codec_type":"video","width":16,"height":16}],"format":{"format_name":"gif"}}""");
+                return;
             case "no-header": return;
             case "sleep":
                 Thread.Sleep(30000);
@@ -135,6 +139,7 @@ internal static class DecoderProcessChecks
             case "host":
                 CheckMissing();
                 CheckPipes();
+                CheckProbeDiagnostics();
                 CheckDispose();
                 if (OperatingSystem.IsWindows() || LinuxDecoderSupervisor.Supported) CheckInheritedPipe();
                 if (OperatingSystem.IsLinux())
@@ -352,6 +357,14 @@ internal static class DecoderProcessChecks
         try { using var process = DecoderProcess.Start(file); }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 2) { return; }
         throw new InvalidOperationException("Missing decoder must report file not found.");
+    }
+
+    private static void CheckProbeDiagnostics()
+    {
+        using var child = DecoderProcess.Start(Executable, Arguments("noisy-probe"));
+        var read = Task.Run(() => FfmpegTools.Probe(child));
+        Check(read.Wait(3000), "Probe blocked on a full diagnostic pipe.");
+        Check(read.Result is { Width: 16, Height: 16, Format: "gif" }, "Probe mixed diagnostics into JSON.");
     }
 
     private static void CheckPipes()
