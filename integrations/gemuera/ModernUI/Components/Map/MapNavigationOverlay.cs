@@ -24,7 +24,6 @@ internal sealed partial class MapNavigationOverlay : Control
     private readonly List<(Label Label, int Start)> _groups = [];
     private readonly Dictionary<Button, MapNode> _tools = new();
     private bool _commandsOnly;
-    private IEnumerable<Button> SearchResults => _commandsOnly ? _tools.Keys : _cards.Keys;
     private bool ActionFocused => _cards.Keys.Concat(_tools.Keys).Any(b => b.HasFocus());
     private MapNavigationPage _page = new(MapMode.List, [], []);
     private MapNode? _preview;
@@ -87,7 +86,7 @@ internal sealed partial class MapNavigationOverlay : Control
         _search.AddThemeStyleboxOverride("focus", Box(new("132e2e"), Jade));
         _search.TextChanged += _ => Refresh();
         _search.FocusExited += () => _searchPress = null;
-        _search.TextSubmitted += _ => SearchResults.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
+        _search.TextSubmitted += _ => FocusSearchResult();
         _people = Tool(_paper, "MapPeople", "有人", Refresh, true);
         _people.TooltipText = "只看已显示人物的地点";
         _pinned = Tool(_paper, "MapPinned", "收藏", Refresh, true);
@@ -287,6 +286,31 @@ internal sealed partial class MapNavigationOverlay : Control
         _groups.Add((label, _cards.Count));
     }
 
+    private void FocusSearchResult()
+    {
+        var results = _commandsOnly ? _tools : _cards;
+        string query = _search.Text.Trim();
+        if (query.Length > 0)
+        {
+            var exact = results.Where(p => string.Equals(p.Value.Name, query, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray();
+            if (exact.Length > 1)
+            {
+                Preview(null);
+                _selected.Text = _commandsOnly ? "有多条同名指令" : "有多个同名地点";
+                _detail.Text = _detail.TooltipText = "请在列表中核对后选择";
+                return;
+            }
+            if (exact.Length == 1)
+            {
+                if (exact[0].Key.Disabled) Preview(exact[0].Value);
+                else exact[0].Key.GrabFocus();
+                return;
+            }
+        }
+        results.Keys.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
+    }
+
     private void ToggleFavorite()
     {
         if (_preview?.CanFavorite != true) return;
@@ -435,7 +459,7 @@ internal sealed partial class MapNavigationOverlay : Control
             _searchPress = null;
             if (key.AltPressed || key.MetaPressed || key.CtrlPressed || key.ShiftPressed) return;
             if (key.Pressed) _searchPress = (key.Keycode, _search.Text);
-            else if (held == (key.Keycode, _search.Text)) SearchResults.FirstOrDefault(b => !b.Disabled)?.GrabFocus();
+            else if (held == (key.Keycode, _search.Text)) FocusSearchResult();
             return;
         }
         if (!key.Pressed || key.Echo || key.AltPressed || key.MetaPressed) return;

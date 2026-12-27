@@ -5,7 +5,8 @@ public partial class FrontendProbe
 {
     private async Task ProbeMapInput()
     {
-        var overlay = new MapNavigationOverlay { Presenter = new MapNavigationPresenter() };
+        var presenter = new MapNavigationPresenter();
+        var overlay = new MapNavigationOverlay { Presenter = presenter };
         var port = new SubViewport { Size = new(960, 540), HandleInputLocally = true };
         AddChild(port);
         port.AddChild(overlay);
@@ -143,6 +144,30 @@ public partial class FrontendProbe
         Require(sent == 3, "Scroll round trip retained a held Enter");
         Tap(Key.Enter);
         Require(sent == 4 && value == "0", "Fresh Enter after scrolling was lost");
+        var rows = new MapNode[] {
+            new("10", "驿站10", MapAccess.Offered, 10, "10"), new("1", "驿站1", MapAccess.Offered, 1, "01") };
+        presenter.ToggleFavorite(rows[0]);
+        overlay.Bind(map with { Nodes = rows });
+        search.GrabFocus();
+        Filter(" 驿站1 ");
+        await Frame();
+        Tap(Key.Enter);
+        Require(Card(1).HasFocus() && selected.Text.StartsWith("驿站1 ") && sent == 4,
+            "Exact destination lost to the favorite prefix match");
+        search.GrabFocus();
+        Enter(true);
+        rows[1] = rows[1] with { Access = MapAccess.Denied };
+        overlay.Bind(map with { Nodes = rows }, retainView: true);
+        Enter(false);
+        Require(search.HasFocus() && sent == 4, "Refresh transferred a held search");
+        Tap(Key.Enter);
+        Require(search.HasFocus() && selected.Text.Contains("禁止通行") && sent == 4,
+            "Denied exact destination selected a prefix match");
+        overlay.Bind(map with { Nodes = [..rows, rows[0] with { Name = rows[1].Name, Id = "dup", ChoiceIndex = 2 }] },
+            retainView: true);
+        search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
+        Require(search.HasFocus() && selected.Text.Contains("同名") && sent == 4,
+            "Ambiguous exact destination selected a route");
         var plain = map with { Nodes = [
             new("first", "渡口", MapAccess.Tool, 0, "23"), new("second", "回去", MapAccess.Tool, 1, "100")] };
         overlay.Bind(plain);
@@ -163,6 +188,12 @@ public partial class FrontendProbe
         overlay.Bind(plain with { Nodes = [plain.Nodes[1] with { Value = "101" }] }, retainView: true);
         Require(((Button)overlay.FindChild("MapClose", true, false)).HasFocus(),
             "A replacement command inherited focus by index");
+        overlay.Bind(plain with { Nodes = [plain.Nodes[0] with { Name = "回去休息" }, plain.Nodes[1]] });
+        search.GrabFocus();
+        Filter("回去");
+        search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
+        Require(((Button)overlay.FindChild("MapTool_1", true, false)).HasFocus() && sent == 5,
+            "Exact command lost to a prefix match");
         overlay.Dismiss();
         port.QueueFree();
         await Frame();
