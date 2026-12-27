@@ -6,6 +6,7 @@ internal static class SettingsBackendChecks
     public static void Run()
     {
         CheckOutputRoutes();
+        CheckStaleOutputNames();
         const string profile = "[logging]\r\n  level = \"warn\" # keep\r\n[logging.categories]\r\ninput = false\r\n";
         string revised = BackendLogField.Edit(profile, "logging", "level", "\"debug\"");
         Check(revised == profile.Replace("\"warn\"", "\"debug\""), "Diagnostics update rewrote an unrelated line");
@@ -135,6 +136,37 @@ internal static class SettingsBackendChecks
             Check(Status() == "缺 FFprobe", "Missing probe was not detected on refresh");
         }
         finally { tools.Delete(true); }
+    }
+
+    private static void CheckStaleOutputNames()
+    {
+        foreach (bool loseSource in new[] { false, true })
+        {
+            var bridge = new BackendSettingsBridge();
+            string active = "USB";
+            string[] devices = ["USB", "HDMI", "Default"];
+            bool muted = false;
+            bridge.AudioOutput(() => "test", () => devices, () => active, name =>
+            {
+                Check(muted, "Hotplug changed the device without protection.");
+                active = name; // The driver still echoes a name removed during the switch.
+                devices = loseSource ? ["Default"] : ["USB", "Default"];
+            }, value => { muted = value; return true; });
+            var output = bridge.Items.Single();
+            Check(!bridge.Change(output, 1, bridge.Review(output, 1)),
+                "An unplugged output was accepted from its stale name.");
+            if (!loseSource)
+            {
+                Check(active == "USB" && !muted, "An available source was not restored.");
+                continue;
+            }
+            Check(muted && !output.Editable && bridge.Reset(1) && muted,
+                "An unlisted output released protection.");
+            active = "Default";
+            var release = bridge.Review(output, 1);
+            Check(release?.Route?.From == "Default" && bridge.Change(output, 1, release) && !muted,
+                "A verified route could not recover from a stale output.");
+        }
     }
 
     private static void CheckOutputRoutes()

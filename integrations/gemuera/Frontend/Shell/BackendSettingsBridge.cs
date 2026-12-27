@@ -109,6 +109,8 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         bool guarded = false;
         string[] Options() => driver() == "Dummy" ? [] :
             devices().Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
+        // A driver can echo the last requested name after a hot unplug.
+        bool Active(string name) => current() == name && Options().Contains(name, StringComparer.Ordinal);
         static string Label(string name) => name == "Default" ? "系统默认" : name;
         BackendRoute? Next(int step)
         {
@@ -131,7 +133,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             {
                 if (guarded)
                 {
-                    if (route.From != route.To || current() != route.From || !protect(false))
+                    if (route.From != route.To || !Active(route.From) || !protect(false))
                         throw new IOException("Output still protected.");
                     guarded = false;
                     return;
@@ -141,14 +143,14 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
                 try
                 {
                     connect(route.To);
-                    if (current() != route.To) throw new IOException("Audio output unavailable.");
+                    if (!Active(route.To)) throw new IOException("Audio output unavailable.");
                 }
                 catch (IOException)
                 {
                     // Some drivers revert to Default when the chosen device vanishes.
                     // Never unmute an unexpected route, even if rollback also fails.
                     if (current() != route.From && Options().Contains(route.From)) connect(route.From);
-                    if (current() == route.From && protect(false)) guarded = false;
+                    if (Active(route.From) && protect(false)) guarded = false;
                     throw;
                 }
                 if (!protect(false)) throw new IOException("Output still protected.");
