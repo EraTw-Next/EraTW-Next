@@ -1632,6 +1632,9 @@ public partial class NextWorkbench
 
         private void SyncStatusTools(NativeFrame frame)
         {
+            // Timed travel reuses the theme, but the bound commands and location width can change.
+            _tripKey.Position = new Vector2(_locPanel.Size.X + 8, 0);
+            _tripKey.Visible = Menu && TripCommands().Any();
             // ApplyEvent already projected the player and target before binding this wait.
             bool home = HomeMenu(frame);
             bool atlas = AtlasMenu(frame);

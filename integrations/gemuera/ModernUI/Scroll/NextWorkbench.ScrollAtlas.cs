@@ -666,8 +666,6 @@ public partial class NextWorkbench
 
         private void TintAtlas()
         {
-            _tripKey.Position=new Vector2(_locPanel.Size.X+8,0);
-            _tripKey.Visible=Menu && TripCommands().Any();
             var p=CurrentLook;
             foreach(var key in _mapKeys)
             {

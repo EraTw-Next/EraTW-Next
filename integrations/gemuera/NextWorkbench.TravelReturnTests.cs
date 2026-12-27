@@ -134,6 +134,7 @@ public partial class NextWorkbench
     {
         // Read-only access to the actual scroll widgets and their bound choices.
         internal Label W1Location => _locNameLabel;
+        internal bool W1TripAvailable => _tripKey.Visible;
         internal StyleBox W1TopStyle => _topPanel.GetThemeStylebox("panel");
         internal TextureRect W1Sky => _sky;
         internal Button W1QuickMotion => _quickMotion;
@@ -458,6 +459,7 @@ public partial class NextWorkbench
         await PressW1BoundChoiceAsync(_shown!, "100");
         var back = await WaitFor(f => f.SessionId == session && f.FunctionName == "MENU" && f.RequestId >= 0);
         await WaitForPresentationAsync(back);
+        AssertNative(W1Scroll.W1TripAvailable, "Returning from COM400 lost the trip shortcut");
         ReturnW1ToAtlas(back);
         PressW1Button(_worldBack);
         GD.Print("ERATW_W1_ATLAS_CONTEXT:PASS nativeClock=true stayedInPlace=true viewPreserved=true focusPreserved=true oldChoiceCleared=true");
@@ -824,10 +826,12 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_ROUTE_PANEL:PASS observedLocation=true candidatesUnknown=true returnToGame=true noInput=true twoSizes=true");
         LeaveW1WorldForReading();
         var topStyle = W1Scroll.W1TopStyle;
+        AssertNative(W1Scroll.W1TripAvailable, "Expected trip shortcut on the native menu");
         await PressW1BoundChoiceAsync(_shown!, "400");
         var originalMap = await WaitFor(f => f.SessionId == first.SessionId &&
             f.FunctionName == "COM400" && f.RequestId >= 0 && f.Region?.Candidates.Count(c => c.Value == "99") == 2);
         await WaitForPresentationAsync(originalMap);
+        AssertNative(!W1Scroll.W1TripAvailable, "Timed COM400 retained the previous trip shortcut");
         var oldSize = GetWindow().Size;
         var exitCount = originalMap.Region!.Candidates.Count(candidate => candidate.Kind == "exit");
         foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
@@ -836,6 +840,7 @@ public partial class NextWorkbench
             await WaitForLayout(4);
             await WaitForFreshW1TimedMapAsync(originalMap);
             EnsureW1Reading();
+            AssertNative(!W1Scroll.W1TripAvailable, "Timed refresh resurrected the trip shortcut");
             AssertNative(W1Scroll.W1TopStyle == topStyle, "Timed travel rebuilt the surrounding theme.");
             AssertNative(W1InView(W1Notice) && W1Scroll.W1Location.Text == "Lantern room" &&
                 W1Notice.Text.Contains("当前位置：Lantern room", StringComparison.Ordinal) &&
@@ -880,6 +885,7 @@ public partial class NextWorkbench
         var back = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.RequestId != first.RequestId);
         await WaitForPresentationAsync(back);
+        AssertNative(W1Scroll.W1TripAvailable, "Returning from COM400 lost the trip shortcut");
         ReturnW1ToAtlas(back);
         AssertNative(_worldAtlas is { Visible: true } &&
             _worldHeading.HasFocus() && NextBridge.Latest?.RequestId == back.RequestId,
