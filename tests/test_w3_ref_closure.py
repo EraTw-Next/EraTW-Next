@@ -240,7 +240,7 @@ def test_full_layout_routes_two_extents_through_one_reborrow_without_counting_cl
     verify_package(data, native=True, tables=())
 
 def test_original_roster_methods_share_live_columns_and_keep_the_dtname_value():
-    from hashlib import sha256
+    from tests.n01_linked import original_scripts
     from tools.n01 import batch, binary_pack as bp, w3_ref_closure as ref
     from tools.n01.kojo_candidate import FullInventory
     from tools.n01.terms import BorrowedIntVector, calls
@@ -252,12 +252,7 @@ def test_original_roster_methods_share_live_columns_and_keep_the_dtname_value():
     make = 'ERB/CHARA_LIST.ERB'
     scripts = {ROSTER, ROSTER_FUNC, make, 'ERB/COMMON.ERB', 'ERB/OBJ/GETOBJ.ERB', 'ERB/魔改内容/qol/qol_OBJ.ERB',
                'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB', 'ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT_個別処理.ERB'}
-    raw = {p.relative_to(root).as_posix(): p.read_bytes() for p in batch.game_inputs(root)
-           if p.suffix.lower() != '.erb' or p.relative_to(root).as_posix() in scripts}
-    manifest = {p: batch.Source(p, sha256(b).hexdigest(), 'utf-8-sig' if b.startswith(batch.BOM_UTF8) else 'utf-8')
-                for p, b in raw.items()}
-    profile = replace(batch.Profile.native_rules(), load_order='emuera-enumerated-v1', baseline='phase-a-game-4981')
-    sy, package = batch.scan_game_symbols(manifest.values(), lambda s: raw[s.path], profile)
+    raw, manifest, sy, package = original_scripts(root, scripts)
     units = {u.name: u for p in (ROSTER, ROSTER_FUNC, make)
              for u in lower(raw[p], author=False, aliases={}, symbols=sy, source_path=p)}
     owner, make_list = units['show_chara_list_dt'], units['make_chara_list']

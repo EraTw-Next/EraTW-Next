@@ -1,10 +1,23 @@
-"""Compile one self-contained public ERB fixture through the ordered game linker."""
+"""Helpers for isolated public ERB fixtures and real game declarations."""
 from dataclasses import replace
+from hashlib import sha256
 
+from tools.n01 import batch
 from tools.n01.batch import Profile, Session
 from tools.n01.binary_pack import PUBLIC, full_layout, runtime_tables, system_source
 from tools.n01.binary_verify import verify_package
 from tools.n01.kojo_candidate import FullInventory
+
+
+def original_scripts(root, scripts):
+    """Read real declarations and the requested ERBs, without opening the sender or D6."""
+    raw = {p.relative_to(root).as_posix(): p.read_bytes() for p in batch.game_inputs(root)
+           if p.suffix.lower() != '.erb' or p.relative_to(root).as_posix() in scripts}
+    manifest = {p: batch.Source(p, sha256(b).hexdigest(), 'utf-8-sig' if b.startswith(batch.BOM_UTF8) else 'utf-8')
+                for p, b in raw.items()}
+    profile = replace(batch.Profile.native_rules(), load_order='emuera-enumerated-v1', baseline='phase-a-game-4981')
+    sy, package = batch.scan_game_symbols(manifest.values(), lambda s: raw[s.path], profile)
+    return raw, manifest, sy, package
 
 
 def linked_public_package(root, raw, *, tables=None):

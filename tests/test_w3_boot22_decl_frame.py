@@ -87,6 +87,26 @@ def test_2d_string_frame_row_bounds_type_and_activation():
             bind_frames(replace(u, ops=(op._replace(value=SharedTextSlot(d.name,(0,shape[1]))),)), src, {})
 
 
+@pytest.mark.skipif(ROOT is None, reason='PA_SOURCE required for the native roster methods')
+def test_roster_methods_accept_the_two_getmeths_operands():
+    from tests.n01_linked import original_scripts
+    path = 'ERB/OBJ/CLASS/METH_キャラリスト.ERB'
+    raw, manifest, sy, _ = original_scripts(ROOT, {path, 'ERB/COMMON.ERB'})
+    group = c.lower(raw[path], author=False, aliases={}, symbols=sy, source_path=path)
+    assert len(group) == 29
+    src = manifest[path]
+    for unit in group:
+        assert not unit.issues and len(unit.params) == 3
+        bound = bind_frames(unit, src, sy.sum_sizes)
+        assert bound == replace(unit, params=unit.params[:2])
+    target = next(u for u in group if u.name == 'fキャラリスト33')
+    assert bind_frames(target, replace(src, digest='other'), sy.sum_sizes) is target
+    used = replace(target, ops=(*target.ops, c.Op('return-text-method', target.params[2].dest, target.ops[-1].at)))
+    required = replace(target, params=(*target.params[:2], Parameter(target.params[2].dest, None)))
+    for invalid in (used, required, replace(target, author=True)):
+        assert bind_frames(invalid, src, sy.sum_sizes) is invalid
+
+
 def test_three_pinned_value_frames_select_real_supplied_arguments():
     rows = (
         ('ERB/COMMON.ERB','2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c','choice',37,

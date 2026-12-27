@@ -110,6 +110,23 @@ def bind_frames(unit, src, defaults):
     """Before REF/frame binding, with verified ERB source and original source spans."""
     if unit.author or src.kind != 'erb' or defaults is None:
         return unit
+    if (src.path, src.digest) == ('ERB/OBJ/CLASS/METH_キャラリスト.ERB',
+                                 'f02fcbd834c411f024ef8da72b7aec48d709715e49d1cd42f8c7cf92fc38110b'):
+        # Both GETMETHS sites pass ARG and O_DATA. E defaults the unused
+        # trailing string. Retain the actual body and its declaration sources.
+        from .binary_pack import _private_terms
+        from .terms import Parameter
+        tail = SharedTextSlot('V_NAME', (0,))
+        if (unit.method and unit.returns == 'str' and not unit.issues and unit.ops
+                and re.fullmatch(r'Fキャラリスト[0-9]+', unit.source_name)
+                and unit.params == (Parameter(Slot('ARG', (0,)), 0),
+                                    Parameter(SharedTextSlot('O_DATA', (0,)), Literal('')),
+                                    Parameter(tail, Literal('')))
+                and len(unit.private) == 2 and all(type(d) is c.PrivateText and
+                    d == c.PrivateText(name, 1, False, d.at, (), False) for d, name in zip(unit.private, ('O_DATA', 'V_NAME')))
+                and not any(x == 'V_NAME' for x in _private_terms(unit.ops))):
+            return replace(unit, params=unit.params[:2])
+        return unit
     matrices = {d.name: (i, d) for i, d in enumerate(unit.private, 3) if type(d) is TextMatrix}
     sites = _ARG_SITES.get((unit.name, unit.header.line, src.path, src.digest))
     if not (matrices or sites):
