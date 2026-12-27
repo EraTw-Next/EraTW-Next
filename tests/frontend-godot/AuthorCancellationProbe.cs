@@ -203,6 +203,19 @@ public partial class FrontendProbe
         await Frame();
         Require(service.Conflicts == 1 && service.Writes == 0 && save.Text == "核对磁盘" &&
             editor.Text == draft && editor.HasUndo() && editor.Editable, "Conflict lost the editable draft");
+        while (editor.HasUndo()) editor.Undo();
+        await Frame();
+        Require(editor.Text == "原稿" && panel.HasDraft && editor.HasRedo(), "Undo bypassed conflict protection");
+        connect.EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        Require(editor.Text == "原稿" && panel.HasDraft && editor.HasRedo() && save.Text == "核对磁盘",
+            "Reconnect replaced unresolved draft or lost redo");
+        panel.ConfirmExit(() => throw new InvalidOperationException("Conflict exited without approval"));
+        Require(confirm.IsVisibleInTree() && confirm.Text == "放弃并退出", "Conflict skipped exit guard");
+        KeyButton("AuthorCancel").EmitSignal(BaseButton.SignalName.Pressed);
+        while (editor.HasRedo()) editor.Redo();
+        await Frame();
+        Require(editor.Text == draft && editor.HasUndo() && service.Writes == 0, "Conflict lost redo");
         Shortcut(Key.S);
         await Frame();
         Require(confirm.IsVisibleInTree() && confirm.Text == "用此版本比较", "Conflict reused old proposal");

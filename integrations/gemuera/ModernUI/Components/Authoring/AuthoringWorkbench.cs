@@ -81,7 +81,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     }
 
     // TextChanged can arrive after a save, switch or exit request in the same frame.
-    public bool HasDraft => _story != null && (_editor.Text != _story.Text || _composing());
+    public bool HasDraft => _story != null && (_conflict || _editor.Text != _story.Text || _composing());
 
     private bool AwaitComposition()
     {
@@ -539,7 +539,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             _visit++;
             _checking = _saveWanted = false;
             RenderAnalysis(null);
-            Status(_dirty ? "服务已断开。重新连接原工程可恢复当前草稿。" : "服务已断开，请重新连接。", true);
+            Status(HasDraft ? "服务已断开。重新连接原工程可恢复当前草稿。" : "服务已断开，请重新连接。", true);
             Refresh();
             if (reconnect) _connect.GrabFocus();
             return;
