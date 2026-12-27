@@ -15,9 +15,13 @@
 | 设置、老板键与作者 | 2be99c1 四入口验证改绑。867e538 验证断开再连接后草稿和撤销栈保留。c77bcf6 模拟设备掉线。d89e790 验批量恢复，12b29ef 验目录弹窗失效，4c29d28 隔离包内选图。 | 物理音频、Windows 输入法及显示器缩放须实机。 |
 | 启动与退出 | dcd5f32、f0912a7、6d0b581 复查导入与复用入口。02c9e60 在 Linux 暂停自有监护者后清组。3a6e8ed 覆盖继承管道，aa4466f 验启动失败页退出，a4ce526 验打包前入口，ba0df21 验暂停中断回收。 | 老内核、无 pidfd、Windows JobObject 分开验收。 |
 
-近期复核见红队记录第二十二至二十四轮。跨刷新返回查 `ERATW_W1_HELD_RETURN`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
+近期复核见红队记录第二十五至二十八轮。诊断退栈查 `ERATW_W1_DIAGNOSTICS`，存档返回与覆盖手势查 `CheckCheckpointReturnAsync`、`CheckOverwriteGesturesAsync`。跨刷新返回和权限转交查 `ERATW_W1_HELD_RETURN`、`ERATW_W1_RETURN_AUTHORITY`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
 
 打开 `ERATW_TRACE_PROJECTION=1` 时，把同一进程、同一 revision 的 `ERATW_TIMED_BIND`、`ERATW_TIMED_ATTACHMENT` 和 `ERATW_TIMED_FOLLOWUP` 一起读。绑定时的 -1 表示当前没有可用时钟，不能记为超时。挂接记录中的 relativeMs 是相对绑定结束的时间，availableMs 是首次挂接时的剩余量。后续读到零仍要记录，按时序区分原因。进程重启后不跨日志拼接计时样本。
+
+`ERATW_SCROLL_TIMING` 按 prepare、reset、options、hud、sides、layout、travel 和 finish 分段。若时钟在绑定后挂接，`entryAge` 是同一次绑定到后续帧入口的毫秒数，`entryRemaining` 是入口时对该等待的读数。正数在帧内变为零记作 `zero_during_frame`，入口已归零记作 `zero_at_frame_entry`，-1 不用于推断阶段。两项均为 `expired_after_bind` 的子集，不重复加总。
+
+固定版 `8444b3e` 在独立副本串行通过原生五轮、三种 W1、30 组前端测试、慢启动组件、组合 W1 和四个媒体入口。功能断言通过与时间预算分开记录。密集图曾在绑定期间过期一次，组合图绑定后两次，后续性能改动需单独复验。
 
 完整串行结果按构建提交记录在下方 Linux 复验日志。上游版本、Godot、SDK 和媒体工具都应固定。不要把旧预制目录当作已验证的新合成宿主。
 
@@ -47,7 +51,7 @@
 ```bash
 export PYTHONPATH=".:tests"
 python3 -B -m pytest -p no:cacheprovider -q tests/test_modern_entry.py tests/test_author_bridge.py
-python3 -B -m pytest -p no:cacheprovider -q tests/test_native_client.py tests/test_native_result.py tests/test_mounted_preferences.py
+python3 -B -m pytest -p no:cacheprovider -q tests/test_native_client.py tests/test_native_result.py tests/test_w1_movement_result.py tests/test_mounted_preferences.py
 dotnet build tests/frontend/FrontendChecks.csproj -c Release --nologo
 dotnet test tests/frontend/FrontendChecks.csproj -c Release --no-restore --nologo
 ```
@@ -317,3 +321,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 红队 28 · 读档与覆盖用统一现代确认层，保留槽位、时间戳、等待校验；按钮拖出折返与老板键打断不触发，手柄 B 只退一层，新按压一次回调。临时配置验证计数回调，未写真实存档。
 - 两轮无并发编译 W1 密集地图 50 条 80 ms 样本中绑定期间 0 次过期，绑定后 1 次。新增帧入口追踪复验另见第 28 次刷新初挂 79 ms，82.4 ms 后进入下一帧已归零。3 项解析测试与 66 子例、真实密集地图冷恢复通过。
 - 首次打开 COM400 限时目录也复用现代主题，仍为当前等待逐项建立独立卡片。密集 W1 打开和换帧均未替换面板样式；跨帧按压取消、焦点、离场和冷恢复通过，25 条 80 ms 样本无过期。
+- 三轮密集地图冷恢复均通过，75 条 80 ms 样本中一次初挂后下一帧入口已过期（revision 28）。开图 47.55–50.38 ms，选路 2.65–4.05 ms，场景树检查峰值 19.23 ms，尚不能判定唯一原因。

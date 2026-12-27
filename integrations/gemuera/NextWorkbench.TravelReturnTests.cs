@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
@@ -688,7 +689,10 @@ public partial class NextWorkbench
     // be about to expire once navigation and resizing have finished.
     private async Task<NativeFrame> WaitForFreshW1TimedMapAsync(NativeFrame opened)
     {
+        long scan = _traceProjection ? Stopwatch.GetTimestamp() : 0;
         AssertModernTree(); // Check before taking the short timed input permit.
+        if (_traceProjection)
+            GD.Print(FormattableString.Invariant($"ERATW_W1_TREE_TIMING revision={_shown?.Revision} scan={Stopwatch.GetElapsedTime(scan).TotalMilliseconds:F2}"));
         var anchor = NextBridge.Latest;
         if (anchor is not { Ended: false, Error: null, FunctionName: "COM400", TimeoutMs: > 0 } ||
             !KeyOf(opened).SameDecision(KeyOf(anchor)))
@@ -1060,11 +1064,15 @@ public partial class NextWorkbench
         var map = await WaitFor(f => f.SessionId == first.SessionId && f.FunctionName == "COM400" &&
             f.RequestId >= 0 && f.Region?.Candidates.Any(c => c.Value == "22") == true);
         await WaitForPresentationAsync(map);
+        long startAtlas = _traceProjection ? Stopwatch.GetTimestamp() : 0;
         OpenW1Atlas();
+        long openedAtlas = _traceProjection ? Stopwatch.GetTimestamp() : 0;
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
         // Observe the next redisplay from this moment, then press just once.
         var confirm = W1Button("ConfirmWorldExit");
+        if (_traceProjection)
+            GD.Print(FormattableString.Invariant($"ERATW_W1_ROUTE_TIMING revision={map.Revision} open={Stopwatch.GetElapsedTime(startAtlas, openedAtlas).TotalMilliseconds:F2} select={Stopwatch.GetElapsedTime(openedAtlas).TotalMilliseconds:F2}"));
         await WaitForFreshW1TimedMapAsync(map);
         PressW1Button(confirm);
         var encounter = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
