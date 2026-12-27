@@ -2,6 +2,7 @@
 from dataclasses import replace
 import os
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -85,6 +86,37 @@ def test_title_uses_one_closed_global_slot_operation(startup):
     assert not {'GLOBAL', 'write.GLOBAL'} & {g.name for g in grants}
     assert {'host.boot22.timer100', 'audio.stopbgm', 'audio.stopsound'} <= {g.name for g in grants}
     verify_package(data, native=True, tables=bp.runtime_tables(startup))
+
+
+def test_title_global_import_rejects_reordered_sources_without_qol_frames(startup, tmp_path, monkeypatch):
+    from tools.n01 import w4_abcd_facade
+    src, title, _ = startup.units[0]
+    unit = replace(title, ops=tuple(o for o in title.ops if o.at.line <= 17))
+    inv = replace(startup, blocked=[], units=[(src, unit, None)])
+    valid, _, _ = bp.full_layout(inv, {'op': {}})
+    tables = tuple(bp.runtime_tables(inv))
+    identity = verify_package(valid, native=True, tables=tables)
+    encode = w4_abcd_facade.encode_layout
+
+    def reorder(programs, provenance, **kwargs):
+        # Re-encode so that all outer block and directory digests remain valid.
+        sources = provenance[programs[0].block][unit.ops[1].at]
+        sources[1], sources[2] = sources[2], sources[1]
+        return encode(programs, provenance, **kwargs)
+
+    monkeypatch.setattr(w4_abcd_facade, 'encode_layout', reorder)
+    invalid, _, _ = bp.full_layout(inv, {'op': {}})
+    with pytest.raises(ValueError, match='PACK_CAPABILITY: title global source'):
+        verify_package(invalid, native=True, tables=tables)
+    reference, altered = tmp_path / 'title.etw', tmp_path / 'reordered.etw'
+    reference.write_bytes(valid)
+    altered.write_bytes(invalid)
+    repo = Path(__file__).resolve().parents[1]
+    sdk = repo / '.local/win-wave1/sdk9/dotnet.exe'
+    run = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(repo / 'tests/kojo-core-tests'),
+                          '--', '--title-globals', identity['hostAbiAndTablesSha256'], str(reference), str(altered)],
+                         capture_output=True, text=True, timeout=90)
+    assert run.returncode == 0, run.stdout + run.stderr
 
 
 def test_title_global_slot_requires_the_entire_original_sequence(startup):

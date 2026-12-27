@@ -730,6 +730,13 @@ internal static partial class Program
                 SenderPackages(senderAbi, senderPath, invalidSenders);
                 return 0;
             }
+            if (args is ["--title-globals", var titleAbi, var titlePath, var badTitle])
+            {
+                using var valid = PackageReader.Import(titlePath, titleAbi, CompatDispatch.Authorize);
+                try { using var invalid = PackageReader.Import(badTitle, titleAbi, CompatDispatch.Authorize); }
+                catch (PackageException e) when (e.Code == "PACK_CAPABILITY") { return 0; }
+                throw new InvalidOperationException("reordered title global slot operations accepted");
+            }
             if (args is ["--reject-site", var rejectAbi, var rejectedPath])
             {
                 try { using var rejected = PackageReader.Import(rejectedPath, rejectAbi, CompatDispatch.Authorize); }

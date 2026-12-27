@@ -642,7 +642,6 @@ public sealed partial class PackageSession : IDisposable
         }
         Drain();
         if (wide) CheckWide(nodes, unsafeNodes);
-        if (entry == default && !bindings.Any(b => QolFrameLine(Name(b)) != 0)) return;
         // FrameOwner proves the currently executing capability, not a cursor.
         // Require ALL its possible sites in this exact graph to be clean. This
         // also handles statements carrying additional declaration provenance.
