@@ -62,7 +62,7 @@ public partial class NextWorkbench
                 MouseForcePassScrollEvents = false, Visible = false }, 0, 0, 1920, 1080);
             _veil.VisibilityChanged += () => {
                 CancelGesture();
-                if (!_veil.Visible) _atlasReportReturn = null;
+                if (!_veil.Visible) _reportReturn = null;
                 if (!_veil.IsVisibleInTree()) _profileReturn = null;
                 if (AtlasMenu(_frame)) _allActions.Visible = !_veil.Visible;
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
@@ -133,7 +133,7 @@ public partial class NextWorkbench
             if (!_veil.Visible && !_owner.OpenPanel(UiLayer.Menu, () => CloseOverlay(true),
                 focusFallback: RestoreOverlayFocus)) return;
             CancelGesture();
-            _atlasReportReturn = null;
+            _reportReturn = null;
             // A portrait's secondary menu has no direct toolbar entry to return to.
             _profileReturn = _veil.Visible ? null : profileEntry;
             if (_intent.Visible) ToggleIntent(false);
@@ -166,18 +166,19 @@ public partial class NextWorkbench
             else GrabFocus();
         }
 
-        private (NativeFrame Frame, Button Entry)? _atlasReportReturn;
+        private (NativeFrame Frame, Panel Parent, Button Entry)? _reportReturn;
 
-        internal bool BackToAtlas()
+        internal bool BackFromReport()
         {
-            if (_atlasReportReturn is not { } origin || !_report.IsVisibleInTree() ||
+            if (_reportReturn is not { } origin || !_report.IsVisibleInTree() ||
                 _owner._overlays.Top != UiLayer.Menu || !ReferenceEquals(_frame, origin.Frame) ||
                 !_owner.ScrollReady() || !IsInstanceValid(origin.Entry) || origin.Entry.IsQueuedForDeletion() ||
-                !_mapKeys.Contains(origin.Entry) || origin.Entry.Disabled) return false;
-            _atlasReportReturn = null;
+                !origin.Parent.IsAncestorOf(origin.Entry) || origin.Entry.Disabled ||
+                (origin.Parent == _atlas && !_mapKeys.Contains(origin.Entry))) return false;
+            _reportReturn = null;
             CancelGesture();
             _report.Hide();
-            _atlas.Show();
+            origin.Parent.Show();
             UpdateOverlayInput();
             origin.Entry.GrabFocus();
             return true;
@@ -185,7 +186,7 @@ public partial class NextWorkbench
 
         internal void CloseOverlay()
         {
-            if (!BackToAtlas()) CloseOverlay(false);
+            if (!BackFromReport()) CloseOverlay(false);
         }
 
         private void CloseOverlay(bool restoreProfileFocus)
@@ -210,12 +211,12 @@ public partial class NextWorkbench
             bool keepEntry = continued && _allActions.HasFocus();
             bool browsing = continued && _veil.Visible && _owner._overlays.Top == UiLayer.Menu;
             bool keepMap = browsing && _atlas.Visible;
-            if (browsing && _report.Visible && _atlasReportReturn is { } origin &&
-                ReferenceEquals(_frame, origin.Frame) && _mapKeys.Contains(origin.Entry))
+            if (browsing && _report.Visible && _reportReturn is { } origin &&
+                origin.Parent == _atlas && ReferenceEquals(_frame, origin.Frame) && _mapKeys.Contains(origin.Entry))
             {
                 // Keep the text and reading position the player opened. Only
                 // the local return target follows a new, still empty poll.
-                _atlasReportReturn = (frame, origin.Entry);
+                _reportReturn = (frame, _atlas, origin.Entry);
                 keepMap = true;
             }
             // Only the same read-only page can retain an in-flight local click.

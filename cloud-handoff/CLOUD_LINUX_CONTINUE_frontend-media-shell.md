@@ -196,3 +196,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 真实宿主新建独立 WaitClock 逐毫秒复验 20 ms 刷新与 80 ms 到期、迟绑定、载入隔离。原生冒烟、地图和 12 项输出校验通过。另测独立 KojoCoreTests 原项目缺 PatternCache.cs 引用，临时补引用后既有 service widened 断言失败，已撤销临时改动，未更改 W3。
 - Linux 解码器身份握手在头部前遇 EOF 时显式释放 stdout/stderr。子进程无头退出后无需 GC 即验证两条流读取均抛 ObjectDisposedException，进程专项连续 8 轮通过。Windows JobObject 真机仍待验。
 - Godot 设置页模拟 Default → USB 可用 → 仅 Default，轮询同步按钮、行说明、工具提示、无障碍说明，移除后焦点回声音页签，关闭后停表，设备与静音写入均为零。Dummy 混音专项通过，物理热插拔待 Windows。
+- 第六轮复核见红队记录。现代宿主 ERATW_MOD_PREVIEW 三路径、住处介绍、地图投影与 MAP_LIVE 通过，预览返回保留页签、焦点及原等待。CI 强制验证新标记。

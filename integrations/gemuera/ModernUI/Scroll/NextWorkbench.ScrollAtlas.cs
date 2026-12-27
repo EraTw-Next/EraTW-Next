@@ -395,7 +395,7 @@ public partial class NextWorkbench
                 Button? entry = null;
                 entry = Tool(title, () => {
                     OpenReport(EmptyTravelPage(_frame) ? "打开时的提示" : title, _owner._scrollNotice);
-                    _atlasReportReturn = (_frame, entry!);
+                    _reportReturn = (_frame, _atlas, entry!);
                 }, local: true);
             }
             if (home)

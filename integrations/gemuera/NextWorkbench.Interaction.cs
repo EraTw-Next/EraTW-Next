@@ -64,7 +64,7 @@ public partial class NextWorkbench
         if (FocusOwner is LineEdit edit && edit.HasImeText()) { edit.CancelIme(); return; }
         if (FocusOwner is TextEdit text && text.HasImeText()) { text.CancelIme(); return; }
         if (_overlays.Top == UiLayer.Menu &&
-            (_scroll?.CloseQuestPage() == true || _scroll?.BackToAtlas() == true)) return;
+            (_scroll?.CloseQuestPage() == true || _scroll?.BackFromReport() == true)) return;
         if (_overlays.Top == UiLayer.Authoring) { _workbench?.RequestClose(); return; }
         if (_overlays.Top == UiLayer.Settings && _drawer.CloseDirectory()) return;
         if (_overlays.Back()) return;

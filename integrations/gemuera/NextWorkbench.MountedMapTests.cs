@@ -10,6 +10,10 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
+        internal bool SettingsRestored(int page) => page < 0 ? _quickSettings.IsVisibleInTree() :
+            _settingPages[page].IsVisibleInTree() && _settingIndex == page &&
+            _veil.MouseFilter == (page >= 4 ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore);
+
         internal static void TestEmptyMapBoundary(NativeFrame current)
         {
             var next = current with { RequestId = current.RequestId + 1, Revision = current.Revision + 1 };
@@ -93,6 +97,52 @@ public partial class NextWorkbench
         return reply.GetProperty("ok").GetBoolean();
     }
 
+    private async Task TestModPreviewAsync(NativeFrame wait)
+    {
+        var ui = W1Scroll;
+        var report = UiControl<Panel>(ui, "BetaReport");
+        Button VisibleKey(string label) => ui.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.IsVisibleInTree() && b.AccessibilityName == label);
+        PressW1Button(UiControl<Button>(ui, "BetaSettingsKey"));
+        await WaitForLayout();
+        foreach (int page in new[] { -1, 1, 4 })
+        {
+            if (page == 1)
+            {
+                PressW1Button(VisibleKey("更多设置"));
+                await WaitForLayout();
+            }
+            if (page >= 0) PressW1Button(UiControl<Button>(ui, $"SettingsTab{page}"));
+            var entry = VisibleKey("Mod 外观");
+            PressW1Button(entry);
+            await WaitForLayout();
+            AssertNative(report.IsVisibleInTree() && !entry.IsVisibleInTree(), "Missing Mod preview.");
+            if (page < 0) TapShortcut(Key.Escape);
+            else if (page == 1) PhysicalClick(VisibleKey("关闭"));
+            else
+            {
+                var pos = report.GetGlobalRect().GetCenter();
+                using var motion = new InputEventMouseMotion { Position = pos, GlobalPosition = pos };
+                GetViewport().PushInput(motion, true);
+                foreach (bool down in new[] { true, false })
+                {
+                    using var click = new InputEventMouseButton { Position = pos, GlobalPosition = pos, Pressed = down,
+                        ButtonIndex = MouseButton.Right, ButtonMask = down ? MouseButtonMask.Right : 0 };
+                    GetViewport().PushInput(click, true);
+                }
+            }
+            await WaitForLayout();
+            AssertNative(!report.Visible && _overlays.Top == UiLayer.Menu && entry.HasFocus() &&
+                ui.SettingsRestored(page), $"Mod preview lost page {page}, focus or modal state.");
+            AssertPendingScroll(wait);
+        }
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(!_overlays.BlocksFloating, "Settings did not close after preview.");
+        AssertPendingScroll(wait);
+        GD.Print("ERATW_MOD_PREVIEW:PASS quick=true reading=true modal=true sameWait=true");
+    }
+
     private async Task TestHomeNoticeAsync(string function, string label, string choice, bool mouse)
     {
         var wait = await WaitFor(f => f.FunctionName == function && f.InputType == "IntValue");
@@ -158,6 +208,7 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(!_overlays.BlocksFloating && !ui.AtlasPanel.Visible, "Second Escape did not leave the map.");
         AssertPendingScroll(wait);
+        if (mouse) await TestModPreviewAsync(wait);
         PressW1Button(UiControl<Button>(ui, "BetaAllActions"));
         await WaitForLayout();
         PressW1Button(ui.MapKeys.Single(b => b.HasMeta("native_value") && b.GetMeta("native_value").AsString() == choice));

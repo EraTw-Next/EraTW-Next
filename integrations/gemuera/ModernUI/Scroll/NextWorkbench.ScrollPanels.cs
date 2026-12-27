@@ -133,7 +133,7 @@ public partial class NextWorkbench
                 key.Name = effect;
             }
             AddRule(_quickSettings, 32, 412, 876);
-            KeyButton(_quickSettings, "Mod 外观", 32, 446, 180, 48, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
+            ModPreviewButton(_quickSettings, 32, 446, 180, 48);
             _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
             AddLabel(_quickSettings, "F6 切换操作区　　Ctrl+F 查找选项　　Esc 收起浮层", 32, 539, 876, 38, 18, _mutedLabels, true);
             KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {
@@ -268,6 +268,16 @@ public partial class NextWorkbench
                 Key.Pageup => bar.Value - page, _ => bar.Value + page
             };
             return true;
+        }
+
+        private void ModPreviewButton(Panel parent, int x, int y, int width, int height)
+        {
+            Button? entry = null;
+            entry = KeyButton(parent, "Mod 外观", x, y, width, height, () =>
+            {
+                OpenReport("Mod 外观 · 差异预览", BetaModPreview());
+                _reportReturn = (_frame, parent, entry!);
+            });
         }
 
         private void OpenReport(string title, string text)

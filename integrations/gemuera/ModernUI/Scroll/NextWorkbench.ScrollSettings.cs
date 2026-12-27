@@ -60,7 +60,7 @@ public partial class NextWorkbench
             _pageHint = AddLabel(_settings, "", 278, 555, 860, 32, 18, _mutedLabels);
             AddRule(_settings, 34, 600, 1124);
             AddLabel(_settings, "Ctrl + ← / →   切换页面", 40, 621, 302, 48, 18, _mutedLabels, true);
-            KeyButton(_settings, "Mod 外观", 547, 621, 153, 46, () => OpenReport("Mod 外观 · 差异预览", BetaModPreview()));
+            ModPreviewButton(_settings, 547, 621, 153, 46);
             _checkpointSettings = KeyButton(_settings, "存读档", 714, 621, 140, 46, OpenGallery);
             BuildAgentSettings();
             BuildModSettings();
