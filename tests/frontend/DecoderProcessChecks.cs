@@ -111,10 +111,14 @@ internal static class DecoderProcessChecks
                 Thread.Sleep(30000);
                 break;
             case "abandon":
-                using (var tree = DecoderProcess.Start(Executable, Arguments("tree")))
+            case "abandon-paused":
+                using (var tree = args[1] == "abandon-paused" ? PausableTree() :
+                    DecoderProcess.Start(Executable, Arguments("tree")))
                 using (var reader = new StreamReader(tree.Output))
                 {
-                    Console.WriteLine($"{tree.SupervisorId} {tree.Id} {ReadLine(reader)}");
+                    string? leafPid = ReadLine(reader);
+                    if (args[1] == "abandon-paused") PauseSupervisor(tree.SupervisorId!.Value);
+                    Console.WriteLine($"{tree.SupervisorId} {tree.Id} {leafPid}");
                     Thread.Sleep(30000);
                 }
                 break;
@@ -223,18 +227,23 @@ internal static class DecoderProcessChecks
             }
             CheckSupervisorTreeExit();
             CheckPausedSupervisor();
-            using var host = Spawn("abandon");
-            try
+            foreach (string role in new[] { "abandon", "abandon-paused" })
             {
-                var ids = Array.ConvertAll(ReadLine(host.StandardOutput)!.Split(' '), int.Parse);
-                Check(ids.Length == 3 && GetProcessGroup(ids[2]) == ids[1], "Invalid supervised group.");
-                host.Kill();
-                Check(host.WaitForExit(3000) &&
-                    SpinWait.SpinUntil(() => WaitChild(ids[0], out _, NoHang) == ids[0], 3000) &&
-                    !Directory.Exists($"/proc/{ids[1]}") && !Directory.Exists($"/proc/{ids[2]}"),
-                    "Decoder tree survived abrupt Linux host termination.");
+                using var host = Spawn(role);
+                try
+                {
+                    var ids = Array.ConvertAll(ReadLine(host.StandardOutput)!.Split(' '), int.Parse);
+                    Check(ids.Length == 3 && GetProcessGroup(ids[2]) == ids[1], "Invalid supervised group.");
+                    if (role == "abandon-paused")
+                        Check(State(ids[0]) == 'T', "Supervisor resumed before host loss.");
+                    host.Kill();
+                    Check(host.WaitForExit(3000) &&
+                        SpinWait.SpinUntil(() => WaitChild(ids[0], out _, NoHang) == ids[0], 3000) &&
+                        !Directory.Exists($"/proc/{ids[1]}") && !Directory.Exists($"/proc/{ids[2]}"),
+                        "Decoder tree survived abrupt Linux host termination.");
+                }
+                finally { StopTestProcess(host); }
             }
-            finally { StopTestProcess(host); }
             return;
         }
         int status = 0;
@@ -245,23 +254,48 @@ internal static class DecoderProcessChecks
     [DllImport("libc", EntryPoint = "kill")]
     private static extern int SignalTestChild(int pid, int signal);
 
+    private static DecoderProcess PausableTree()
+    {
+        // Only this test sends SIGSTOP. If the test runner dies before its
+        // finally block, the kernel must resume the subreaper to handle EOF.
+        var request = LinuxDecoderSupervisor.Request(Executable);
+        int script = request.ArgumentList.IndexOf("-c") + 1;
+        Check(script > 0, "Missing Linux supervisor script.");
+        request.ArgumentList[script] = """
+            import ctypes, signal
+            if ctypes.CDLL(None).prctl(1, signal.SIGCONT, 0, 0, 0) != 0:
+                raise OSError("PR_SET_PDEATHSIG")
+            """ + "\n" + request.ArgumentList[script];
+        foreach (var arg in Arguments("tree")) request.ArgumentList.Add(arg);
+        request.UseShellExecute = false;
+        request.RedirectStandardInput = request.RedirectStandardOutput = request.RedirectStandardError = true;
+        return DecoderProcess.AttachChild(Process.Start(request)!, supervise: true, isolate: false);
+    }
+
+    private static char State(int pid)
+    {
+        string stat = File.ReadAllText($"/proc/{pid}/stat");
+        return stat[stat.LastIndexOf(')') + 2];
+    }
+
+    private static void PauseSupervisor(int pid)
+    {
+        const int Stop = 19;
+        Check(SignalTestChild(pid, Stop) == 0, "Could not suspend test supervisor.");
+        Check(SpinWait.SpinUntil(() => State(pid) == 'T', 3000), "Supervisor did not pause.");
+    }
+
     private static void CheckPausedSupervisor()
     {
-        using var decoder = DecoderProcess.Start(Executable, Arguments("tree"));
+        using var decoder = PausableTree();
         using var reader = new StreamReader(decoder.Output);
         int leaf = int.Parse(ReadLine(reader)!);
         if (!decoder.HasGroupHandle) return;
         using var supervisor = Process.GetProcessById(decoder.SupervisorId!.Value);
-        const int Stop = 19, Continue = 18;
-        static char State(int pid)
-        {
-            string stat = File.ReadAllText($"/proc/{pid}/stat");
-            return stat[stat.LastIndexOf(')') + 2];
-        }
-        Check(SignalTestChild(supervisor.Id, Stop) == 0, "Could not suspend test supervisor.");
+        const int Continue = 18;
         try
         {
-            Check(SpinWait.SpinUntil(() => State(supervisor.Id) == 'T', 3000), "Supervisor did not pause.");
+            PauseSupervisor(supervisor.Id);
             decoder.Dispose();
             decoder.Dispose();
             // A paused subreaper cannot wait yet. Both workers must already
