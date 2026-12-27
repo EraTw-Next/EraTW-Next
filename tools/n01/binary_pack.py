@@ -1084,6 +1084,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             for op in unit.ops:
                 if op.kind == 'qol-sort':
                     needs_bank.update(('SORT_VALUES', 'LINKED_ARRAYS'))
+                if op.kind == 'array-sort' and not unit.author:
+                    needs_bank.add(canonical_key(op.value[0].bank))
                 for v in _private_terms(op.value):
                     # Even a one-cell dynamic destination requires a mode 2 bank.
                     if isinstance(v, Builtin) and v.name == 'closed.dt_select' and len(v.args) == 4:
@@ -2422,6 +2424,21 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             continue
         if op.kind == 'array-sort' and isinstance(v[0], Slot) and canonical_key(v[0].bank) in frame_names:
             head, direction, start, count = v
+            key = canonical_key(head.bank)
+            if not unit.author and key in hosted:
+                bank, number, shape = hosted[key]
+                # The declared bank supplies the element kind. E narrows start
+                # before evaluating an explicit count. Never move an effect
+                # across that check or confuse omitted length with zero.
+                if (head.indices != (0,) or len(shape) != 1 or not 1 <= shape[0] <= 1000
+                        or direction not in ('FORWARD', 'BACK') or is_text(start)
+                        or count is not None and (is_text(count) or not stable_index(count))):
+                    raise ValueError('SPEC_CONFLICT: frame sort head')
+                args = (number, shape[0], int(direction == 'BACK'), rewrite(start))
+                if count is not None:
+                    args += (rewrite(count),)
+                ops.append(Op(bank + ('.sortrest' if count is None else '.sort'), args, op.at))
+                continue
             cells = vector(head.bank)
             if (head.indices != (0,) or is_text(cells[0]) or is_text(head) or direction not in ('FORWARD', 'BACK')
                     or type(start) is not int or count is not None and type(count) is not int):

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -351,6 +352,12 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 if (kind != 2 || id <= 2 || size != 1 || index != 0 || args.Length != 3 ||
                     grant.Permission != 1 || !CurrentSystemFrame(capability)) return denied;
             }
+            else if (action is "sort" or "sortrest")
+            {
+                if (grant is not { Permission: 2, Limit: 1000 } || args[2] is not { Kind: 1, Scalar: 0 or 1 } ||
+                    (action == "sort" ? args is not [_, _, _, { Kind: 1 }, { Kind: 1 }]
+                                      : args is not [_, _, _, { Kind: 1 }])) return denied;
+            }
             else if (action == "remove")
             {
                 if (grant.Permission != 2 || args is not [_, _, { Kind: 1 }, { Kind: 1 }]) return denied;
@@ -516,6 +523,9 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                     if (cells[index].Kind == 0) cells[index] = args[3];
                     break;
                 case "set": cells[index] = args[3]; break;
+                case "sort":
+                case "sortrest":
+                    return Sort(cells, args);
                 case "remove":
                 {
                     int start = (int)index;
@@ -556,6 +566,45 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 default: return denied;
             }
             return new(0, default, "OK");
+        }
+
+        private ServiceResult Sort(Value[] cells, ReadOnlySpan<Value> args)
+        {
+            // Process.ScriptProc narrows operands before checking their sign.
+            // An explicit zero returns even when start is past the last cell.
+            int start = unchecked((int)args[3].Scalar);
+            if (start < 0) return new(2, default, "HOST_FAULT");
+            int count = args.Length == 5 ? unchecked((int)args[4].Scalar) : cells.Length - start;
+            if (args.Length == 5 && count == 0) return new(0, default, "OK");
+            if (count < 0 || start >= cells.Length || count > cells.Length - start)
+                return new(2, default, "HOST_FAULT");
+            if (count == 1) return new(0, default, "OK");
+            bool back = args[2].Scalar != 0;
+            // E copies back only after a successful comparison. In particular
+            // its descending string comparer calls CompareTo on the right cell.
+            var buffer = ArrayPool<Value>.Shared.Rent(count);
+            try
+            {
+                var slice = cells.AsSpan(start, count);
+                var values = buffer.AsSpan(0, count);
+                slice.CopyTo(values);
+                if (kind == 1)
+                {
+                    // A moved zero must not be re-seeded on the next entry.
+                    for (int i = 0; i < count; i++)
+                        if (values[i].Kind == 0) values[i] = Value.I64(0);
+                    values.Sort(back ? static (a, b) => b.Scalar.CompareTo(a.Scalar)
+                                     : static (a, b) => a.Scalar.CompareTo(b.Scalar));
+                }
+                else
+                    values.Sort(back ? static (a, b) => b.Text!.CompareTo(a.Text)
+                                     : static (a, b) => string.Compare(a.Text, b.Text, StringComparison.CurrentCulture));
+                values.CopyTo(slice);
+                return new(0, default, "OK");
+            }
+            catch (InvalidOperationException e) when (e.InnerException is NullReferenceException)
+            { return new(2, default, "HOST_FAULT"); }
+            finally { ArrayPool<Value>.Shared.Return(buffer, clearArray: true); }
         }
 
         private ServiceResult Search(Value[] cells, long range, Value needle, int bits, long mask, bool literal)

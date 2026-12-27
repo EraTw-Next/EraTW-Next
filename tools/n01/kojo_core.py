@@ -267,6 +267,8 @@ for _life, _mode in (('s', 3), ('d', 2)):
         for _action in ('set', 'seed'):
             FRAME_SERVICES[_bank + _action] = ((I64, I64, I64, _kind), VOID, _mode, 2)
         FRAME_SERVICES[_bank + 'remove'] = ((I64,) * 4, VOID, _mode, 2)
+        FRAME_SERVICES[_bank + 'sort'] = ((I64,) * 5, VOID, _mode, 2)
+        FRAME_SERVICES[_bank + 'sortrest'] = ((I64,) * 4, VOID, _mode, 2)
         FRAME_SERVICES[_bank + 'fill'] = ((I64, I64, I64, I64, _kind), VOID, _mode, 2)
         if _kind == TEXT:
             FRAME_SERVICES[_bank + 'split'] = ((I64, I64, TEXT, TEXT), VOID, _mode, 2)
@@ -1175,7 +1177,8 @@ WIDE_LAYOUTS = {(19, 1500): (100, 15), (10, 1200): (1200,)}
 WIDE_SERVICES = {'wide.' + n[6:]: (args, result, mode, 2)
                  for n, (args, result, mode, _) in FRAME_SERVICES.items()
                  if n.startswith('frame.d.i.') and not n.endswith(
-                     ('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec', '.join', '.joinrest', '.qolsort'))}
+                     ('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec', '.join', '.joinrest',
+                      '.sort', '.sortrest', '.qolsort'))}
 
 
 def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False, store_return=False):
@@ -1758,7 +1761,9 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             args = tuple(map(body.expr, v[:3]))
             emit(5, Effect(body.frame_service(k, args, I64), args, body.local(v[3]).value, ref(i+1)))
         elif k in FRAME_SERVICES:
-            _check(k.endswith(('.seed', '.fill', '.split', '.remove', '.lend', '.bind')), 'invalid frame operation')
+            _check(k.endswith(('.seed', '.fill', '.split', '.remove', '.lend', '.bind')) or
+                   not unit.author and k.endswith(('.sort', '.sortrest')) and type(v[2]) is int and v[2] in (0, 1),
+                   'invalid frame operation')
             args = tuple(_integer(body.expr(arg)) for arg in v)
             emit(5, Effect(body.frame_service(k, args), args, 0, ref(i+1)))
         elif k == 'throw':

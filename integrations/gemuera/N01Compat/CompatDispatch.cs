@@ -1792,6 +1792,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "lend" => b.Limit == 1000 && sig.Parameters is [1, 1, 1, 1],
                 "bind" => b.Mode == 2 && b.Limit == 1000 && sig.Parameters is [1, 1, 1, 1],
                 "remove" => sig.Parameters is [1, 1, 1, 1],
+                "sort" => b.Limit == 1000 && sig.Parameters is [1, 1, 1, 1, 1],
+                "sortrest" => b.Limit == 1000 && sig.Parameters is [1, 1, 1, 1],
                 "fill" => sig.Parameters is [1, 1, 1, 1, var fill] && fill == kind,
                 "split" => kind == 2 && sig.Parameters is [1, 1, 2, 2],
                 _ => false

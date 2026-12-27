@@ -663,6 +663,11 @@ class _Graph:
                     elif action in ('join', 'joinrest'):
                         loan = self.loans.get(self.start, {}).get(number)
                         _need(not large and (not loan or loan[1][2] == 0), 'PACK_CAPABILITY', 'join vector')
+                    elif action in ('sort', 'sortrest'):
+                        loan = self.loans.get(self.start, {}).get(number)
+                        _need(b.limit == 1000 and (not loan or loan[1][2] == 0) and len(raw) >= 31 and
+                              raw[22] == 1 and unpack_from('<q', raw, 23)[0] in (0, 1),
+                              'PACK_CAPABILITY', 'frame sort')
                     elif action in ('preinc', 'predec'):
                         _need(number == 1 and len(raw) >= 31 and raw[22] == 1
                               and 0 <= unpack_from('<q', raw, 23)[0] < size, 'PACK_BOUNDS', 'prefix cell')

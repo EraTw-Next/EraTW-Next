@@ -77,6 +77,53 @@ ENDIF
     assert result == dict(State=2, Code='OK', Scalar=2, Text='first-?|second-page|')
 
 
+def test_private_sort_keeps_tails_and_narrows_bounds_before_access(tmp_path):
+    number = """@SYSTEM_TITLE
+#DIM Keys, 50
+#DIM DYNAMIC Copies
+Copies = 4
+Keys:0 = 90
+Keys:1 = 12
+Keys:2 = -3
+Keys:3 = 19
+Keys:4 = -3
+Keys:5 = 80
+ARRAYSORT Keys, FORWARD, 1, Copies
+PRINTS STRJOIN(Keys, ",", 0, 6)
+ARRAYSORT Keys, BACK, 1, Copies
+PRINTS STRJOIN(Keys, ",", 0, 6)
+RETURN Keys:1
+"""
+    text = """@SYSTEM_TITLE
+#DIMS DYNAMIC Words, 5
+Words:0 '= "A"
+Words:1 '= "C"
+Words:2 '= "B"
+Words:3 '= "D"
+Words:4 '= "A"
+ARRAYSORT Words, BACK, 1, 3
+PRINTS STRJOIN(Words, ",")
+ARRAYSORT Words, FORWARD, 1
+PRINTS STRJOIN(Words, ",")
+RETURN 1
+"""
+    guard = """@SYSTEM_TITLE
+#DIM DYNAMIC Bucket, 3
+Bucket:1 = 9
+ARRAYSORT Bucket, BACK, BOUNDS
+RETURN Bucket:1
+"""
+    bounds = ('3, 0', '4294967296, 4294967296', '-1, 0', '0, -1', '3', '1, 3', '2, 2147483647')
+    grants, (numbers, words, zero, wrapped, *bad) = _frame_output(
+        tmp_path, [number, text, *(guard.replace('BOUNDS', v) for v in bounds)])
+    assert 'frame.s.i.sort' in grants[0]
+    assert {'frame.d.s.sort', 'frame.d.s.sortrest'} <= grants[1].keys()
+    assert numbers == dict(State=2, Code='OK', Scalar=19, Text='90,-3,-3,12,19,8090,19,12,-3,-3,80')
+    assert words == dict(State=2, Code='OK', Scalar=1, Text='A,D,C,B,AA,A,B,C,D')
+    assert zero == wrapped == dict(State=2, Code='OK', Scalar=9, Text='')
+    assert [(x['State'], x['Code'], x['Text']) for x in bad] == [(3, 'HOST_FAULT', '')] * 5
+
+
 def test_frame_join_round_trip_and_live_bounds(tmp_path):
     raw = """@SYSTEM_TITLE
 #DIMS DYNAMIC Parts, 4

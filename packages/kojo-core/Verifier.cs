@@ -472,6 +472,16 @@ public sealed class CoreProgram
                             Check(counterBank is > 2 and <= 512 && counterBank != number &&
                                   (banks.TryAdd(counterBank, scalar) || banks[counterBank] == scalar));
                         }
+                        else if (parts[3] is "sort" or "sortrest")
+                        {
+                            var signature = Service(a.Capability);
+                            Check(binding is { Permission: 2, Limit: 1000 } && signature.Result == 0 &&
+                                  a.Destination == 0 && a.Args[2] is Literal { Value.Scalar: 0 or 1 } &&
+                                  (parts[3] == "sort" ? signature.Parameters is [1, 1, 1, 1, 1]
+                                                      : signature.Parameters is [1, 1, 1, 1]));
+                            Check(!Loans.TryGetValue(root, out var available) ||
+                                  !available.TryGetValue(number, out var vector) || vector.Columns == 0);
+                        }
                         else if (parts[3] == "remove")
                             // E validates the pair after narrowing; zero count has no cell access.
                             Check(binding.Permission == 2 && a.Args.Length == 4 && a.Destination == 0 &&
