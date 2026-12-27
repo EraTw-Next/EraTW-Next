@@ -194,39 +194,33 @@ public partial class NextWorkbench
         grid.AddThemeConstantOverride("h_separation", 10);
         grid.AddThemeConstantOverride("v_separation", 10);
 
-        try
+        // Enter the tree in small batches. Building the buttons off-tree
+        // defers nearly all theme work to one blocking hundred-slot mount.
+        controls.AddChild(grid);
+        for (int index = 0; index < _manualSlots.Length; index++)
         {
-            for (int index = 0; index < _manualSlots.Length; index++)
+            int slot = index;
+            var tile = new Button
             {
-                int slot = index;
-                var tile = new Button
-                {
-                    Name = $"BetaSlot{slot:00}",
-                    Text = $"槽位 {slot:00}",
-                    AccessibilityName = $"手动槽 {slot:00}",
-                    CustomMinimumSize = new Vector2(128, 50),
-                    SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                    ToggleMode = true,
-                    ButtonPressed = slot == 1,
-                    Visible = slot < 20,
-                    MouseDefaultCursorShape = CursorShape.PointingHand
-                };
-                tile.Pressed += () =>
-                {
-                    _checkpointSlot.Value = slot;
-                    tile.SetPressedNoSignal(true);
-                };
-                _manualSlots[index] = tile;
-                grid.AddChild(tile);
-                if ((index + 1) % 10 == 0 && !await YieldBootFrame(budgeted: true, probe: "slots"))
-                    return false;
-            }
-            // Enter the tree together instead of reflowing the grid for each slot.
-            controls.AddChild(grid);
-        }
-        finally
-        {
-            if (grid.GetParent() == null) grid.Free();
+                Name = $"BetaSlot{slot:00}",
+                Text = $"槽位 {slot:00}",
+                AccessibilityName = $"手动槽 {slot:00}",
+                CustomMinimumSize = new Vector2(128, 50),
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                ToggleMode = true,
+                ButtonPressed = slot == 1,
+                Visible = slot < 20,
+                MouseDefaultCursorShape = CursorShape.PointingHand
+            };
+            tile.Pressed += () =>
+            {
+                _checkpointSlot.Value = slot;
+                tile.SetPressedNoSignal(true);
+            };
+            _manualSlots[index] = tile;
+            grid.AddChild(tile);
+            if ((index + 1) % 10 == 0 && !await YieldBootFrame(budgeted: true, probe: "slots"))
+                return false;
         }
         _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = -1, MaxValue = int.MaxValue, Step = 1, Value = 1, CustomMinimumSize = new Vector2(96, 32) };
         _checkpointSlot.ValueChanged += value => {
