@@ -24,7 +24,7 @@ from tools.authoring.file_lock import document_lock
 from tools.compose_gemuera import PIN
 
 
-SLOT = re.compile(r'(?:sav/)?save[0-9]{2}\.sav')
+SLOT = re.compile(r'(?:sav/)?(?:global|save[0-9]{2})\.sav')
 DIGEST = re.compile('[0-9a-f]{64}')
 # CPython workspace names from this and previous launches. Only explicit recovery
 # inspects these directories; ordinary continuation reads the current pointer.
@@ -193,6 +193,13 @@ def _slots(root: Path, *, allowed_dirs: tuple[str, ...] | None = None) -> dict[s
                 name = path.relative_to(root).as_posix()
                 if SLOT.fullmatch(name):
                     result[name] = _read(path)
+                elif name in ('global.sav.lock', 'sav/global.sav.lock') and (
+                        allowed_dirs is None or 'CSV' in allowed_dirs):
+                    # E leaves an empty desktop lock beside the global save.
+                    # It belongs only to the workspace, never to a generation.
+                    info = _local(path).stat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size:
+                        raise ValueError('Invalid N01 global save lock')
                 elif allowed_dirs and 'CSV' in allowed_dirs and name == 'setting.json':
                     # The host creates this beside CSV on startup. It is never a save.
                     info = _local(path).stat()
