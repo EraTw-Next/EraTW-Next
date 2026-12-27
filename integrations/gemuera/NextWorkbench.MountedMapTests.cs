@@ -140,6 +140,24 @@ public partial class NextWorkbench
                 await WaitForLayout();
                 AssertNative(edit.Text == "候选" && edit.HasUndo(),
                     $"Mod draft fixture text={edit.Text} undo={edit.HasUndo()} focus={edit.HasFocus()}");
+                void PrivacyKey(bool conceal)
+                {
+                    foreach (bool down in new[] { true, false })
+                    {
+                        using var key = new InputEventKey { Pressed = down, Keycode = Key.F10, CtrlPressed = conceal };
+                        dialog.PushInput(key, true);
+                    }
+                }
+                var cover = dialog.GetNode<CanvasLayer>("PresentationGuard").GetChild<ColorRect>(0);
+                string title = dialog.Title;
+                PrivacyKey(true);
+                await WaitForLayout();
+                AssertNative(_privacy && dialog.Visible && cover.IsVisibleInTree() &&
+                    title.Length > 1 && string.IsNullOrWhiteSpace(dialog.Title), $"Child privacy={_privacy} visible={dialog.Visible} cover={cover.IsVisibleInTree()} title={dialog.Title}");
+                PrivacyKey(false);
+                await WaitForLayout();
+                AssertNative(!_privacy && !cover.Visible && dialog.Title == title && edit.HasFocus() &&
+                    edit.Text == "候选" && edit.HasUndo(), "Privacy lost child title, focus or pending edit");
                 tab.EmitSignal(BaseButton.SignalName.Pressed);
                 AssertNative(dialog.Visible && ModKey(debug) == tab && edit.IsInsideTree() &&
                     edit.Text == "候选" && edit.HasUndo(), $"Mod tab refreshed={ModKey(debug) != tab} undo={edit.HasUndo()}");

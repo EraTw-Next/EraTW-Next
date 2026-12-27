@@ -82,6 +82,7 @@ internal sealed partial class HotkeyLayer : Node
     {
         internal HotkeyLayer Origin = null!;
         private readonly FocusedButtonPress _press = new();
+        private string? _visibleTitle;
         private readonly ColorRect _cover = new() { Color = new Color("152331"), MouseForcePassScrollEvents = false };
 
         public override void _EnterTree()
@@ -100,11 +101,24 @@ internal sealed partial class HotkeyLayer : Node
 
         private void Cover(bool active)
         {
-            if (active) _press.Cancel();
+            // The OS or the embedding viewport draws the title outside our canvas.
+            var window = GetParent<Window>();
+            if (active)
+            {
+                _press.Cancel();
+                _visibleTitle ??= window.Title;
+                window.Title = " ";
+            }
+            else if (_visibleTitle is { } title)
+            {
+                window.Title = title;
+                _visibleTitle = null;
+            }
             _cover.Visible = active;
         }
         public override void _ExitTree()
         {
+            if (_visibleTitle != null) Cover(false);
             Origin.CoverChanged -= Cover;
             Origin.CancelChildPress -= _press.Cancel;
             _press.Unbind();
