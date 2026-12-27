@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import replace
 
 from .compiler import Op, Private, PrivateRef, PrivateText
-from .kojo_core import I64
+from .kojo_core import I64, VOID
 from .terms import (BareTextSlot, Builtin, Call, Expr, Index, Literal, Parameter,
                     SharedTextSlot, Slot, SplitText, Store, TextChoice, TextStore)
 
@@ -137,7 +137,7 @@ def prepare_frame(unit, defaults, ref_shapes=None):
     return unit
 
 
-def forward_i64_tails(targets, graph):
+def forward_i64_tails(targets, graph, *, public=(), signatures=None):
     """Run after scoped call resolution. Reuse the native I64 Call→Return emitter.
 
     A tail edge inside a recursive component stays rejected. An unrelated cycle
@@ -175,20 +175,30 @@ def forward_i64_tails(targets, graph):
                 if parent not in component:
                     component[parent] = root
                     todo.append(parent)
-    for b, resolved in graph.items():
+    # Postorder settles the child's result before a wrapper's. A native
+    # procedure with JUMP but no written RETURN can still return an integer.
+    # Require the same proof on *every* tail before changing that signature.
+    for b in order:
         t = targets[b]
-        if t.unit.author or t.unit.method or t.unit.issues or t.result != I64:
+        infer = t.result == VOID and b in public and signatures is not None
+        if t.unit.author or t.unit.method or t.unit.issues or not (t.result == I64 or infer):
             continue
+        resolved = graph[b]
         ops = []
         for op in t.unit.ops:
             if op.kind in ('jump', 'tryjump') and op.routes is None and type(op.value) is Call:
-                call = op.value
-                child = resolved.get(call.name)
+                child = resolved.get(op.value.name.casefold())
                 if (child and child.block in component and component[child.block] != component[b]
+                        and (not infer or child.block in public)
                         and not child.unit.method and not child.unit.author and not child.unit.issues
                         and child.result == I64 and (op.exact_target is None
                             or op.exact_target == child.unit.source_name)):
                     op = op._replace(kind='form-jump')
             ops.append(op)
         if tuple(ops) != t.unit.ops:
+            if infer:
+                if any(o.kind in ('jump', 'tryjump') for o in ops) or any(o.kind == 'form-jump' for o in t.unit.ops):
+                    continue
+                t.result = I64
+                t.signature = signatures.setdefault((t.parameters, I64), len(signatures) + 1)
             t.unit = replace(t.unit, ops=tuple(ops))

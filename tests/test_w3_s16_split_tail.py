@@ -5,7 +5,7 @@ import pytest
 from tools.n01.batch import bind
 from tools.n01.binary_pack import _frame_unit, _ref_layouts, read_requirements
 from tools.n01.compiler import lower
-from tools.n01.kojo_core import I64, _Target, lower_units
+from tools.n01.kojo_core import I64, VOID, _Target, lower_units
 from tools.n01.symbols import BUILTINS, PackageNames, Symbols
 from tools.n01.terms import BorrowedTextVector, calls
 from tools.n01.w3_s16_split_tail import forward_i64_tails, prepare_frame
@@ -100,6 +100,45 @@ def test_com71_returns_child_register_not_earlier_result():
     a.unit = p
     forward_i64_tails({1: a, 2: b}, {1: {'com71': b}, 2: {'com60': a}})
     assert a.unit.ops == p.ops
+
+
+def test_jump_only_procedures_forward_the_child_even_across_implicit_falloff(tmp_path):
+    from tests.n01_linked import linked_public_package, run_frame_packages
+    source = b"""@SYSTEM_TITLE
+RESULT = 99
+CALL Parent(1)
+RETURN RESULT
+@Parent(ARG)
+IF ARG
+    JUMP Bridge(ARG)
+ENDIF
+RETURN 3
+@Bridge(ARG)
+JUMP Relay(ARG)
+@Relay(ARG)
+IF ARG
+    JUMP Terminal(ARG)
+ENDIF
+@Terminal(ARG)
+RETURN -16 - ARG
+"""
+    samples = (source, source.replace(b'Parent(1)', b'Parent(0)'),
+               source.replace(b'Bridge(ARG)\nENDIF', b'Bridge(0)\nENDIF'))
+    bindings, outcomes = run_frame_packages(tmp_path, (
+        linked_public_package(tmp_path / str(i), raw) for i, raw in enumerate(samples)))
+    assert all(set(grants) == {'RESULT', 'write.RESULT'} for grants in bindings)
+    assert outcomes == [dict(State=2, Code='OK', Scalar=value, Text='') for value in (-17, 3, 0)]
+
+
+def test_jump_inference_is_all_or_nothing_on_public_acyclic_edges():
+    _, (wrapper, left, right) = parse('@Wrapper\nIF RESULT\nJUMP LeftChild\nENDIF\nJUMP RightChild\n'
+                                    '@LeftChild\nRETURN 1\n@RightChild\nRETURN 2\n')
+    for public, cycle, right_kind in [({1, 2}, False, I64), ({1, 2, 3}, True, I64), ({1, 2, 3}, False, VOID)]:
+        a, b, c = (_Target(wrapper, 1, 1, (), VOID), _Target(left, 2, 2, (), I64),
+                   _Target(right, 3, 2 if right_kind else 1, (), right_kind))
+        graph = {1: {'leftchild': b, 'rightchild': c}, 2: {}, 3: {'wrapper': a} if cycle else {}}
+        forward_i64_tails({1: a, 2: b, 3: c}, graph, public=public, signatures={((), VOID): 1, ((), I64): 2})
+        assert (a.unit, a.result, a.signature) == (wrapper, VOID, 1)
 
 
 def test_htmlcchk_binds_and_updates_callers_exact_bank():

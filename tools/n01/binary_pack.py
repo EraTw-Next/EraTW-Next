@@ -4651,7 +4651,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                      and key[1] not in gfx_descriptors and not key[1].startswith('w52.')}
     if ref_layouts is not None:
         from .w3_s16_split_tail import forward_i64_tails
-        forward_i64_tails(targets, graph)
+        forward_i64_tails(targets, graph, public=boot22_blocks - origins.keys(), signatures=signatures)
     link_purity(targets, graph, trusted)
     for block, resolved in graph.items():
         t = targets[block]
