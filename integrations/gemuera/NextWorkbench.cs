@@ -42,6 +42,7 @@ public partial class NextWorkbench : Control
     private int _renderedFrames, _choiceOffset;
     private const int ChoicePageSize = 16;
     private double _maximumProjectionMs, _maximumReadMs, _maximumApplyMs, _maximumRenderMs;
+    private readonly bool _traceProjection = System.Environment.GetEnvironmentVariable("ERATW_TRACE_PROJECTION") == "1";
     private readonly List<double> _projectionSamples = new();
 
     public override void _Ready()
@@ -240,6 +241,7 @@ public partial class NextWorkbench : Control
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         bool worked = false;
+        double journalMs = 0, scrollMs = 0, panelsMs = 0;
         try
         {
             if (!ReferenceEquals(journal, _stream))
@@ -298,7 +300,9 @@ public partial class NextWorkbench : Control
             }
             PumpBackdrop();
             PumpOfflineReview();
+            if (_traceProjection) journalMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             if (!SyncPrimitiveInput()) SyncScrollView();
+            if (_traceProjection) scrollMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             UpdateMapNavigation();
             if (_searchWait != null && !_privacy && !ReferenceEquals(_searchWait, _shown) && _overlays.Top == UiLayer.Search &&
                 (_shown == null || !KeyOf(_searchWait).SameDecision(KeyOf(_shown))))
@@ -328,11 +332,15 @@ public partial class NextWorkbench : Control
         }
         finally
         {
+            if (_traceProjection) panelsMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             SyncTitle();
             ObserveSceneMedia();
             RenderTimedInputNotice();
             PlaceFloatingWindows();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            // Opt-in timing only. Never include command values, text or asset paths.
+            if (_traceProjection && elapsed >= 40 && scrollMs >= journalMs && journalMs > 0)
+                GD.Print(FormattableString.Invariant($"ERATW_SLOW_PROJECTION ms={elapsed:F1} journal={journalMs:F1} scroll={scrollMs - journalMs:F1} panels={panelsMs - scrollMs:F1} finish={elapsed - panelsMs:F1} worked={worked} timeout={_shown?.TimeoutMs ?? 0} revision={_shown?.Revision ?? -1}"));
             _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
             ObserveW3Frame(elapsed, worked);
             if (_test && worked) _projectionSamples.Add(elapsed);
