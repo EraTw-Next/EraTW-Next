@@ -84,6 +84,24 @@ public partial class NextWorkbench
             await WaitForLayout();
             AssertNative(body.HasFocus() && bar.Value > 0 && bar.Value + bar.Page >= bar.MaxValue - 1,
                 $"End did not reach the bottom of the caption: {bar.Value}/{bar.Page}/{bar.MaxValue}.");
+            using (var icon = new PlaceholderTexture2D { Size = new Vector2(12, 12) })
+            {
+                // Tab may have crossed either answer on its way to the body.
+                string reading = body.Text.StartsWith(second, StringComparison.Ordinal) ? second : fullLabel;
+                AssertNative(body.Text.StartsWith(reading, StringComparison.Ordinal), "Missing caption before icon refresh");
+                var offset = bar.Value;
+                keys[1].Disabled = true;
+                view.ShowReadyIcon(_boundScroll!, 2, icon);
+                await WaitForLayout();
+                AssertNative(body.HasFocus() && body.Text.StartsWith(reading, StringComparison.Ordinal) &&
+                    Math.Abs(bar.Value - offset) <= 1, $"Pending icon focus={body.HasFocus()} text={body.Text.StartsWith(reading)} offset={offset} now={bar.Value}/{bar.Page}/{bar.MaxValue}");
+                keys[2].Icon = null;
+                view.ShowReadyIcon(_boundScroll!, 1, icon);
+                await WaitForLayout();
+                AssertNative(body.HasFocus() && body.Text.StartsWith(reading, StringComparison.Ordinal) &&
+                    Math.Abs(bar.Value - offset) <= 1, $"Ready icon focus={body.HasFocus()} text={body.Text.StartsWith(reading)} offset={offset} now={bar.Value}/{bar.Page}/{bar.MaxValue}");
+                keys[1].Icon = null;
+            }
             TapShortcut(Key.Home);
             await WaitForLayout();
             AssertNative(body.HasFocus() && bar.Value <= 1, "Home did not recover the first line of the caption.");

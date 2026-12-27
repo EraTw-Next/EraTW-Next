@@ -629,7 +629,7 @@ public partial class NextWorkbench
             key.Disabled = frame.Choices.Count(c => c.Value == frame.Choices[index].Value) != 1 ||
                 !CardTargetAllowed(frame, index);
             RefreshAnswerIcon(frame, index);
-            LayoutAnswers(_answerStart);
+            LayoutAnswers(_answerStart, retainReading: true);
             if (!ReferenceEquals(_owner._choiceBinding, frame)) return;
             if (wasDisabled != key.Disabled)
                 _owner._hotkeys.RefreshChoices(ShortcutValues(frame), _answerStart);
@@ -779,12 +779,12 @@ public partial class NextWorkbench
             LayoutAnswers(next);
         }
 
-        private void LayoutAnswers(int start)
+        private void LayoutAnswers(int start, bool retainReading = false)
         {
             if (_question is not { } frame) return;
             _pressedAnswer = null;
             _answerStart = start;
-            _revealedAnswer = -1;
+            if (!retainReading) _revealedAnswer = -1;
             int total = frame.Choices.Length, count = Math.Min(_answerCapacity, total - start);
             if (total > _answerCapacity)
             {
@@ -826,9 +826,19 @@ public partial class NextWorkbench
             }
             for (int i = start; i < start + count; i++)
                 _confirmButtons[i].Size = new Vector2(_confirmButtons[i].Size.X, height);
-            _confirmBody.Text = _answerBody = body;
-            _confirmBody.ScrollToParagraph(_promptParagraph);
-            _questionOffset = _confirmBody.GetVScrollBar().Value;
+            // A sprite can finish while the player is reading a different caption.
+            // Keep the focused preview and only replace text if availability changed.
+            if (!retainReading || body != _answerBody)
+            {
+                double offset = _confirmBody.GetVScrollBar().Value;
+                _answerBody = body;
+                _confirmBody.Text = _revealedAnswer >= 0 && _confirmButtons[_revealedAnswer].GetMeta("answer_short").AsBool()
+                    ? _confirmButtons[_revealedAnswer].AccessibilityName + "\n\n" + body : body;
+                // Reflow the new rich text before restoring a pixel offset against its new range.
+                _confirmBody.ScrollToParagraph(_promptParagraph);
+                if (retainReading) _confirmBody.GetVScrollBar().Value = offset;
+                else _questionOffset = _confirmBody.GetVScrollBar().Value;
+            }
             if (FreeAnswer(frame))
             {
                 _answerRow.Position = new Vector2(0, height + 8);
