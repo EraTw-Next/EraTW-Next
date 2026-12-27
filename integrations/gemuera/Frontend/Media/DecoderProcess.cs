@@ -135,8 +135,16 @@ internal sealed class DecoderProcess : IDisposable
         {
             if (supervised)
             {
-                child.StandardInput.Close();
-                if (child.WaitForExit(50)) group?.Stop();
+                try
+                {
+                    child.StandardInput.Close();
+                    child.WaitForExit(50);
+                }
+                finally
+                {
+                    // A stalled supervisor cannot act on EOF. The pidfd still identifies our group.
+                    group?.Stop();
+                }
                 return;
             }
             if (group?.Stop() == true)

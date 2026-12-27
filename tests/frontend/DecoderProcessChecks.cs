@@ -183,6 +183,7 @@ internal static class DecoderProcessChecks
                     (result & 127) == 9, "Direct decoder survived loss of its Linux supervisor.");
             }
             CheckSupervisorTreeExit();
+            CheckPausedSupervisor();
             using var host = Spawn("abandon");
             try
             {
@@ -200,6 +201,41 @@ internal static class DecoderProcessChecks
         int status = 0;
         Check(SpinWait.SpinUntil(() => WaitChild(leaf, out status, NoHang) == leaf, 3000) &&
             (status & 127) == 9, "Linux decoder descendant survived disposal.");
+    }
+
+    [DllImport("libc", EntryPoint = "kill")]
+    private static extern int SignalTestChild(int pid, int signal);
+
+    private static void CheckPausedSupervisor()
+    {
+        using var decoder = DecoderProcess.Start(Executable, Arguments("tree"));
+        using var reader = new StreamReader(decoder.Output);
+        int leaf = int.Parse(ReadLine(reader)!);
+        if (!decoder.HasGroupHandle) return;
+        using var supervisor = Process.GetProcessById(decoder.SupervisorId!.Value);
+        const int Stop = 19, Continue = 18;
+        static char State(int pid)
+        {
+            string stat = File.ReadAllText($"/proc/{pid}/stat");
+            return stat[stat.LastIndexOf(')') + 2];
+        }
+        Check(SignalTestChild(supervisor.Id, Stop) == 0, "Could not suspend test supervisor.");
+        try
+        {
+            Check(SpinWait.SpinUntil(() => State(supervisor.Id) == 'T', 3000), "Supervisor did not pause.");
+            decoder.Dispose();
+            decoder.Dispose();
+            // A paused subreaper cannot wait yet. Both workers must already
+            // have exited before their parent gets another scheduling turn.
+            Check(SpinWait.SpinUntil(() => State(decoder.Id) == 'Z' && State(leaf) == 'Z', 1500),
+                "Paused supervisor left its decoder group running after disposal.");
+        }
+        finally
+        {
+            SignalTestChild(supervisor.Id, Continue);
+            Check(supervisor.WaitForExit(3000) && !Directory.Exists($"/proc/{leaf}"),
+                "Resumed supervisor failed to reap its group.");
+        }
     }
 
     private static void CheckSupervisorTreeExit()
