@@ -242,6 +242,8 @@ public partial class NextWorkbench : Control
     public override void _Process(double delta)
     {
         RenderCharacterArt();
+        if (_pendingDiagnostics && !_privacy && !_closing && _overlays.Top != UiLayer.Confirmation)
+            ShowDiagnostics();
         bool canSubmit = NextBridge.CanSubmitPlayer(_shown);
         if (canSubmit != _playerCanSubmit)
         {
@@ -283,6 +285,7 @@ public partial class NextWorkbench : Control
                 _reviewRoot = null;
                 _reader = new PresentationCursor(journal, _reviewTools is null ? null : ObserveReviewRoot);
                 _presentationFailure = null;
+                _terminalReported = false;
                 if (Exploring) GoToWorld(WorldPage.Reading, true);
                 _cursor = 0; _shown = null; _waitPress = null;
                 _screenRoles.Clear();
@@ -352,7 +355,7 @@ public partial class NextWorkbench : Control
             if (NextBridge.Latest is { Ended: true, Error: not null } terminal)
             {
                 _state.Text = terminal.Error;
-                _diagnostics.Show();
+                if (!_terminalReported) { _terminalReported = true; ShowDiagnostics(); }
                 _send.Disabled = true; _input.Editable = false;
             }
         }
@@ -363,7 +366,7 @@ public partial class NextWorkbench : Control
             ClearStage();
             _presentationFailure = error;
             _state.Text = "演出记录错误（未静默跳过）：" + error.Message;
-            _diagnostics.Show();
+            ShowDiagnostics();
             GD.PushError(error.ToString());
             _ = StopAsync();
         }

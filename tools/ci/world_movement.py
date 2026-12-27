@@ -85,6 +85,7 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
 def validate_movement_evidence(output: str, dense_atlas: bool) -> None:
     lines = output.splitlines()
     required = [
+        "ERATW_W1_DIAGNOSTICS:PASS modal=true privacy=true cancel=true focus=true sameWait=true",
         "ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true",
         "ERATW_W1_HELD_RETURN:PASS interrupted=true rebound=true fresh=true pendingScroll=true",
         "ERATW_W1_CATALOGUE:PASS sameDecision=true rebound=true cancelled=true dismissed=true",

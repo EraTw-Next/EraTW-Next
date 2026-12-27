@@ -80,6 +80,25 @@ internal sealed partial class CommandSheet : CanvasLayer
         _panel.AddThemeStyleboxOverride("panel", skin.Plate(skin.Solid, skin.Gold, 1, 24, 19));
     }
 
+    // A live panel owns its controls for its entire lifetime. Keep the return
+    // button outside the scrolling text and use the same keyboard focus ring.
+    internal void BindPanel(string title, string hint, Control content, params Button[] commands)
+    {
+        _name.Text = title;
+        _detail.Text = hint;
+        _rows.Columns = 1;
+        content.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        _rows.AddChild(content);
+        _keys.AddRange(commands);
+        _keys.Add(_back);
+        VisibilityChanged += () =>
+        {
+            if (!Visible) return;
+            _port.ScrollVertical = 0;
+            Arrange();
+        };
+    }
+
     public void Present(string title, string hint, bool confirm, params SheetAction[] actions)
     {
         foreach (var old in _keys)

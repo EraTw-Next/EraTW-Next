@@ -370,7 +370,7 @@ public partial class NextWorkbench
         // The active overlay owns controller cancellation. Dismiss only
         // their top layer, never the waiting game or the title behind them.
         if (@event is InputEventJoypadButton &&
-            (_overlays.Top is UiLayer.Settings or UiLayer.Confirmation or UiLayer.Tools or UiLayer.Authoring or UiLayer.Map ||
+            (_overlays.Top is UiLayer.Settings or UiLayer.Confirmation or UiLayer.Tools or UiLayer.Diagnostic or UiLayer.Authoring or UiLayer.Map ||
              (_overlays.Top == UiLayer.Search && _searchWait != null && _tools.Visible)) &&
             IsReadingPanelCancel(@event))
         {

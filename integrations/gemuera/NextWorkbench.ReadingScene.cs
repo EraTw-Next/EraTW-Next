@@ -104,14 +104,13 @@ public partial class NextWorkbench
         utilities.AddChild(_inlineToggle);
         BuildUtilities(utilities);
 
-        _diagnostics = new VBoxContainer { Visible = false, Name = "Diagnostics", Theme = _readingTheme };
-        layout.AddChild(_diagnostics);
+        _diagnostics = new VBoxContainer { Name = "Diagnostics" };
         var row = new HBoxContainer();
-        _diagnostics.AddChild(row);
+        row.AddSpacer(false);
         _state = new Label { Text = "正在载入…", SizeFlagsHorizontal = SizeFlags.ExpandFill,
             AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _frameTextLabels.Add(_state);
-        row.AddChild(_state);
+        _diagnostics.AddChild(_state);
         _stop = new Button { Text = "停止", Disabled = true };
         _restart = new Button { Text = "重新开始", Disabled = true };
         _stop.Pressed += () => ConfirmUi("停止会话？", "当前会话将结束，未保存的进度会丢失。", "停止会话",
@@ -123,6 +122,8 @@ public partial class NextWorkbench
         _source = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _frameTextLabels.Add(_source);
         _diagnostics.AddChild(_source);
+        _diagnostics.AddChild(row);
+        _diagnosticSheet.BindPanel("运行诊断", "宿主请求与来源 · 会话操作需再次确认", _diagnostics, _stop, _restart);
     }
 
     private void FitSettingsButton()

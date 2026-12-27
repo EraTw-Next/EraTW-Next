@@ -7,6 +7,7 @@ class MovementResultTests(unittest.TestCase):
     def test_timed_refresh_and_refusal_evidence(self):
         rows = [
             "ERATW_W1_TIMED_FIXTURE:PASS anchor=9 ready=10",
+            "ERATW_W1_DIAGNOSTICS:PASS modal=true privacy=true cancel=true focus=true sameWait=true",
             "ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true",
             "ERATW_W1_HELD_RETURN:PASS interrupted=true rebound=true fresh=true pendingScroll=true",
             "ERATW_W1_CATALOGUE:PASS sameDecision=true rebound=true cancelled=true dismissed=true",

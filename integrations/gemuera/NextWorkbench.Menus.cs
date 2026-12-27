@@ -7,9 +7,10 @@ using Godot;
 public partial class NextWorkbench
 {
     private readonly CommandSheet _tools = new() { Name = "SystemMenu", Layer = 94 };
+    private readonly CommandSheet _diagnosticSheet = new() { Name = "RuntimeDiagnostics", Layer = 95 };
     private readonly CommandSheet _confirm = new() { Name = "Confirmation", Layer = 98 };
     private readonly UiConfirmation _intentGate = new();
-    private bool SheetOpen => _tools.Visible || _confirm.Visible;
+    private bool SheetOpen => _tools.Visible || _diagnosticSheet.Visible || _confirm.Visible;
 
     private void BuildCommandSheets()
     {
@@ -17,6 +18,8 @@ public partial class NextWorkbench
         _tools.SetSkin(firstSkin);
         _confirm.SetSkin(firstSkin);
         AddChild(_tools);
+        AddChild(_diagnosticSheet);
+        _diagnosticSheet.BackRequested += () => { if (_overlays.Top == UiLayer.Diagnostic) _overlays.Back(); };
         AddChild(_confirm);
         _tools.BackRequested += () => _overlays.Back();
         _confirm.BackRequested += () => _overlays.Back();
@@ -28,6 +31,7 @@ public partial class NextWorkbench
         InterruptGesture();
         _mapNavigation?.SetProcessInput(!_confirm.Visible && !_privacy);
         _drawer.SetProcessInput(!_confirm.Visible && !_privacy);
+        _diagnosticSheet.SetProcessInput(!_confirm.Visible && !_privacy);
         _tools.SetProcessInput(!_confirm.Visible && !_privacy);
         _boot.SetDrawerOpen(DrawerOpen || SheetOpen || AuthorOpen);
         if (_nativeMain == null) return;
@@ -71,8 +75,8 @@ public partial class NextWorkbench
                 () => { CloseTools(); ChangeMute(); }, Disabled: _mute.Manual == null ? "音频总线未就绪" : null),
             new("SystemSaves", "存读档管理", "打开宿主存读档", () => { CloseTools(); OpenCheckpointModal(); },
                 Disabled: saves ? null : "此处没有可用的宿主存档槽，请用游戏提供的存读档入口"),
-            new("SystemDiagnostics", _diagnostics is { Visible: true } ? "收起诊断" : "运行诊断", "查看当前宿主请求",
-                () => { CloseTools(); ToggleDiagnostics(); }, Disabled: game ? null : "进入游玩视图后可查看"),
+            new("SystemDiagnostics", "运行诊断", "查看当前宿主请求",
+                ShowDiagnostics, Disabled: game ? null : "进入游玩视图后可查看"),
             new("SystemReturn", "返回标题", "结束当前会话并重新开始", () =>
                 ConfirmUi("返回标题？", "未保存的本次进度将丢失。", "返回标题", () => { CloseTools(); _ = RestartAsync(); }),
                 true, game ? null : "当前已在标题页"),
@@ -83,16 +87,22 @@ public partial class NextWorkbench
     private void AskToExit() => ConfirmUi("退出游戏？", "未保存的进度将丢失。可以取消并返回当前画面。",
         "退出游戏", () => { CloseTools(); _ = _nativeMain == null ? CloseStartupAsync(0) : CloseAsync(0); });
 
-    private void ToggleDiagnostics()
+    private bool _pendingDiagnostics, _terminalReported;
+
+    private void ShowDiagnostics()
     {
-        if (_diagnostics.Visible)
+        if (_diagnosticSheet.Visible) { _pendingDiagnostics = false; return; }
+        if (!OpenPanel(UiLayer.Diagnostic, () => { _diagnosticSheet.Hide(); OnSheetChanged(); },
+            focusFallback: _diagnosticSheet.FocusSafeControl))
         {
-            _diagnostics.Hide();
-            _overlays.Closed(UiLayer.Diagnostic);
+            _pendingDiagnostics = true;
             return;
         }
-        if (!OpenPanel(UiLayer.Diagnostic, _diagnostics.Hide)) return;
-        _diagnostics.Show();
+        _pendingDiagnostics = false;
+        _diagnosticSheet.SetSkin(ScrollView.DrawerSkins[ScrollView.DrawerTheme(_scroll)]);
+        _diagnosticSheet.Show();
+        OnSheetChanged();
+        _diagnosticSheet.FocusSafeControl();
     }
 
     private void ChangeMute()

@@ -52,6 +52,7 @@ public partial class NextWorkbench
         InterruptGesture();
         _mute.SetPrivacy(_privacy);
         SyncCurtain(_preferences.Current);
+        _diagnosticSheet.Suspend(_privacy);
         _tools.Suspend(_privacy);
         _confirm.Suspend(_privacy);
         _drawer.Suspend(_privacy);
@@ -62,6 +63,7 @@ public partial class NextWorkbench
             if (_privacy) _workbench.CancelPicker();
             _workbench.Visible = !_privacy;
         }
+        _diagnosticSheet.SetProcessInput(!_privacy && !_confirm.Visible);
         _tools.SetProcessInput(!_privacy && !_confirm.Visible);
         _mapNavigation?.SetProcessInput(!_confirm.Visible && !_privacy);
         _drawer.SetProcessInput(!_privacy && !_confirm.Visible);

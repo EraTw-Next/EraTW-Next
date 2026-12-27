@@ -895,6 +895,43 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_REDUCED_MOTION:PASS immediate=true restored=true settingsReopened=true sameInput=true");
     }
 
+    private async Task TestW1DiagnosticsAsync(NativeFrame frame)
+    {
+        var system = UiControl<Button>(W1Scroll, "ScrollSystem");
+        PressW1Button(system);
+        await WaitForLayout();
+        PressW1Button(UiControl<Button>(_tools, "SystemDiagnostics"));
+        await WaitForLayout();
+        var back = UiControl<Button>(_diagnosticSheet, "SheetBack");
+        AssertNative(_overlays.Top == UiLayer.Diagnostic && !_tools.Visible && _diagnostics.IsVisibleInTree() &&
+            W1InView(_state) && W1InView(back) && back.HasFocus() && !ScrollReady(),
+            $"Runtime diagnostics not modal: top={_overlays.Top}, focus={FocusOwner?.Name}, state={_state.GetGlobalRect()}.");
+        W1Key(Key.F10);
+        await WaitForLayout();
+        await CancelFromController();
+        AssertNative(_privacy && !_diagnostics.IsVisibleInTree() && !ScrollReady(), "Privacy exposed diagnostics.");
+        W1Key(Key.F10);
+        await WaitForLayout();
+        AssertNative(_diagnostics.IsVisibleInTree() && back.HasFocus() && !ScrollReady(),
+            "Diagnostics lost safe focus after privacy.");
+        W1Key(Key.Tab);
+        await WaitForLayout();
+        AssertNative(_stop.HasFocus() && W1InView(_stop), "Tab escaped the diagnostic panel.");
+        W1Key(Key.Enter);
+        await WaitForLayout();
+        AssertNative(_overlays.Top == UiLayer.Confirmation && UiControl<Button>(_confirm, "SheetBack").HasFocus(),
+            "Stop bypassed confirmation.");
+        await CancelFromController();
+        AssertNative(_overlays.Top == UiLayer.Diagnostic && _stop.HasFocus() && !ScrollReady(),
+            "Controller cancel closed more than the confirmation.");
+        W1Key(Key.Escape);
+        await WaitForLayout();
+        AssertNative(!SheetOpen && system.HasFocus() && ScrollReady() &&
+            NextBridge.Latest?.SameInput(frame) == true && NextBridge.Latest.Receipt == frame.Receipt,
+            $"Diagnostics lost the system opener or changed the wait: top={_overlays.Top}, focus={FocusOwner?.Name}.");
+        GD.Print("ERATW_W1_DIAGNOSTICS:PASS modal=true privacy=true cancel=true focus=true sameWait=true");
+    }
+
     private async Task TestW1SessionGameAudioAsync(NativeFrame frame)
     {
         int master = AudioServer.GetBusIndex("Master");
@@ -1105,6 +1142,7 @@ public partial class NextWorkbench
                 $"The native opening location did not replace the reading sample title: {W1Scroll.W1Location.Text}.");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             var lanternArt = await RequireW1BackdropAsync(first, 192);
+            await TestW1DiagnosticsAsync(first);
             await TestW1SessionGameAudioAsync(first);
             if (W1DenseAtlas) await TestW1AuthoredShopSceneAsync(first.SessionId, capture);
             await TestW1TravelRecoveryAsync(first);
