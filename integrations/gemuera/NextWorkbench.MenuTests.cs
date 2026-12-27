@@ -65,7 +65,17 @@ public partial class NextWorkbench
         var editor = UiControl<CodeEdit>(panel, "AuthorEditor");
         var status = UiControl<Label>(panel, "AuthorStatus");
         UiControl<Button>(panel, "AuthorConnect").EmitSignal(BaseButton.SignalName.Pressed);
+        var stop = UiControl<Button>(panel, "AuthorCancelRead");
+        stop.GrabFocus();
+        AssertNative(stop.HasFocus(), "Pending connection did not expose cancellation.");
+        TapShortcut(Key.F10);
+        AssertNative(_privacy && !panel.IsVisibleInTree(), "Connection progress leaked under privacy.");
         await UiWait(() => editor.Editable || status.Text.Contains("失败"), "Author connection timed out.", 15);
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(!_privacy && !stop.Visible && editor.HasFocus() && !panel.HasDraft &&
+            NextBridge.Latest?.SameInput(waiting) == true && NextBridge.Latest.Receipt == waiting.Receipt,
+            "A completed hidden read restored a retired button or changed the live wait.");
         AssertNative(editor.Editable && !path.Editable && path.Text.Length > 0, "Author connection: " + status.Text);
         var document = editor.Text;
         path.GrabFocus();

@@ -16,7 +16,8 @@ public partial class NextWorkbench
 
     private void OpenAuthoring()
     {
-        if (AuthorOpen || _privacy || !OpenPanel(UiLayer.Authoring, DismissAuthoring)) return;
+        if (AuthorOpen || _privacy || !OpenPanel(UiLayer.Authoring, DismissAuthoring,
+            focusFallback: () => _workbench?.FocusWorkspace())) return;
         if (_workbench == null)
         {
             _workbench = new();

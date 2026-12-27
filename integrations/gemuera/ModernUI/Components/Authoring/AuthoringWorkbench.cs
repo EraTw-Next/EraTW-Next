@@ -103,7 +103,14 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         SetProcessInput(true);
         SetProcess(true);
         Arrange();
+        FocusWorkspace();
+    }
+
+    internal void FocusWorkspace()
+    {
+        if (!IsVisibleInTree()) return;
         if (_question.Visible) _cancel.GrabFocus();
+        else if (_stopRead.Visible) _stopRead.GrabFocus();
         else if (_story != null) _editor.GrabFocus();
         else if (_path.Text.Length == 0) _path.GrabFocus();
         else _connect.GrabFocus();
