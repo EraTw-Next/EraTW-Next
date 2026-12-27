@@ -458,17 +458,18 @@ exit $code
         self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
         self.assertFalse(self.target.exists())
 
-    def test_missing_editor_plugin_is_recorded_but_runtime_autoload_is_required(self):
+    def test_editor_startup_plugin_is_blocked_and_missing_resources_are_reported(self):
         project = self.sources["project"] / "project.godot"
-        project.write_bytes(project.read_bytes() +
+        original = project.read_bytes()
+        project.write_bytes(original +
             b'\n[editor_plugins]\nenabled=PackedStringArray("res://addons/absent/plugin.cfg")\n')
         self.approve()
         before = project.read_bytes()
         report = self.run_stage()
-        self.assert_code(report, 0)
+        self.assert_code(report, 2, "unsafe-entry")
         self.assertIn("missing-editor-plugin", {x["code"] for x in report["build_notes"]})
         self.assertEqual(before, project.read_bytes())
-        project.write_bytes(before + b'\n[autoload]\nRequired="*res://addons/absent/plugin.cfg"\n')
+        project.write_bytes(original + b'\n[autoload]\nRequired="*res://addons/absent/plugin.cfg"\n')
         self.approve()
         self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
         self.assertFalse(self.target.exists())

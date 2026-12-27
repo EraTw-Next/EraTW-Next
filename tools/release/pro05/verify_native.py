@@ -21,6 +21,7 @@ import time
 
 from tools.ci import godot, native
 from tools.compose_gemuera import compose
+from tools.modern_entry import verify_modern_entries
 from tools.native_client import NativeClient
 from tools.release.pro05 import stage as s
 
@@ -61,6 +62,13 @@ def command(args: list[str], cwd: Path, timeout: int = 240) -> str:
     if result.returncode:
         raise RuntimeError(f"{args[0]} failed ({result.returncode}):\n" + detail)
     return detail
+
+
+def import_editor(upstream: Path, editor: Path, import_log: Path) -> str:
+    # Build outputs can change startup settings after composition.
+    verify_modern_entries(upstream)
+    return command([str(editor), "--headless", "--path", str(upstream),
+                    "--editor", "--import", "--quit", "--log-file", str(import_log)], upstream)
 
 
 def source_identity(root: Path) -> dict:
@@ -223,8 +231,7 @@ def verify(work_root: Path | None = None, stage_only: bool = False) -> None:
             if not executable.name.endswith("_console.exe") or not editor.is_file():
                 raise RuntimeError("The pinned Godot archive is missing its Windows editor executable.")
             import_log = home / "godot-import.log"
-            output = command([str(editor), "--headless", "--path", str(upstream),
-                              "--editor", "--import", "--quit", "--log-file", str(import_log)], upstream)
+            output = import_editor(upstream, editor, import_log)
             # The GUI-subsystem executable may only write diagnostics to the log.
             if import_log.is_file():
                 output = import_log.read_text(encoding="utf-8", errors="replace")

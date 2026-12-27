@@ -119,6 +119,21 @@ class ModernEntryTest(unittest.TestCase):
             run.assert_not_called()
             popen.assert_not_called()
 
+    def test_pro05_checks_post_build_plugins_before_editor_import(self):
+        from tools.release.pro05 import verify_native
+        project = self.project()
+        editor, log = project / "editor.exe", project / "import.log"
+        with patch.object(verify_native, "command", return_value="imported") as run:
+            self.assertEqual(verify_native.import_editor(project, editor, log), "imported")
+            run.assert_called_once()
+            self.assertIn("--import", run.call_args.args[0])
+            run.reset_mock()
+            (project / "override.cfg").write_text(
+                '[editor_plugins]\nenabled=PackedStringArray("res://addons/other/plugin.cfg")\n', encoding="utf8")
+            with self.assertRaises(ValueError):
+                verify_native.import_editor(project, editor, log)
+            run.assert_not_called()
+
     def test_shipping_verifier_uses_an_independent_staged_template(self):
         stage = runpy.run_path(str(ROOT / ".github/release-030/package.py"))["stage_runtime_tools"]
         bundle = Path(self.enterContext(tempfile.TemporaryDirectory()))
