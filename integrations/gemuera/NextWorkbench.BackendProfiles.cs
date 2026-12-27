@@ -20,12 +20,27 @@ public partial class NextWorkbench
     private static void SaveField(string path, string section, string key, Variant value)
     {
         RequireBackendDestination(path);
+        UpdateProfile(path, settings => settings.SetValue(section, key, value));
+    }
+
+    private static void UpdateProfile(string path, Action<ConfigFile> edit)
+    {
         string absolute = ProjectSettings.GlobalizePath(path);
-        if (new FileInfo(absolute).LinkTarget != null) throw new InvalidDataException();
+        string? original = PreferenceFile.Read(absolute);
         using var settings = new ConfigFile();
-        if (settings.Load(path) is not (Error.Ok or Error.FileNotFound)) throw new IOException();
-        settings.SetValue(section, key, value);
-        if (settings.Save(path) != Error.Ok) throw new IOException();
+        if (original != null && settings.Parse(original) != Error.Ok) throw new InvalidDataException();
+        edit(settings);
+        PreferenceFile.Publish(absolute, original, settings.EncodeToText());
+    }
+
+    private static bool TryUpdatePlayerProfile(string path, Action<ConfigFile> edit)
+    {
+        if (SessionOnlyPreference(path)) return false;
+        try { UpdateProfile(path, edit); return true; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
     }
 
     // Mounted play creates an isolated user:// each run. Keep just the settings this

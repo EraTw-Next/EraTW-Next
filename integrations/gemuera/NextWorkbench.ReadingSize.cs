@@ -175,13 +175,7 @@ public partial class NextWorkbench
 
     private bool SaveReadingPreferences()
     {
-        using var settings = new ConfigFile();
-        string path = PlayerSettingPath("next-reading.cfg");
-        if (!SessionOnlyPreference(path) && settings.Load(path) is Error.Ok or Error.FileNotFound)
-        {
-            WriteReadingValues(settings);
-            if (settings.Save(path) == Error.Ok) return true;
-        }
+        if (TryUpdatePlayerProfile(PlayerSettingPath("next-reading.cfg"), WriteReadingValues)) return true;
         GD.PushWarning("未能保存阅读偏好，本次会话仍然有效。");
         return false;
     }

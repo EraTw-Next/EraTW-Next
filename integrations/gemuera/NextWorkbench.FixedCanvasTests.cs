@@ -154,6 +154,12 @@ public partial class NextWorkbench
         AssertNative(config.Load(scroll) == Error.Ok && config.GetValue("extra", "future").AsInt32() == 17 &&
             config.GetValue("appearance", "size").AsInt32() == edited.Points,
             "Scroll retry lost the font size or an unrelated field.");
+        var before = File.ReadAllText(scroll);
+        using (File.Open(scroll + ".lock", FileMode.Open, System.IO.FileAccess.ReadWrite, FileShare.None))
+            AssertNative(!ApplyDrawerLayout(baseline) && File.ReadAllText(scroll) == before,
+                "Busy profile lock changed the saved scroll.");
+        AssertNative(ApplyDrawerLayout(baseline) && !Directory.EnumerateFiles(root, "next-scroll.cfg.*.tmp").Any(),
+            "Scroll lock release did not allow clean retry.");
         File.Move(reading, original);
         File.CreateSymbolicLink(reading, original);
         AssertNative(!ApplyDrawerLayout(baseline), "Rejected reading path was reported as saved.");

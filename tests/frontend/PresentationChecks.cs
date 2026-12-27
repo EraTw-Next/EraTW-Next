@@ -130,10 +130,23 @@ internal static class PresentationChecks
             "The released lease still blocked retry");
         if (OperatingSystem.IsLinux())
         {
+            var previous = File.GetUnixFileMode(file);
+            try
+            {
+                File.SetUnixFileMode(file, UnixFileMode.UserRead);
+                retry.Update(retry.Current with { PanelOpacity = 98 });
+                Check(retry.SavePending && new PresentationSettings(file).Current.PanelOpacity == 97,
+                    "Atomic replacement bypassed a read-only preference file");
+                File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                retry.Flush();
+                Check(!retry.SavePending && File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+                    "Published preferences changed private permissions");
+            }
+            finally { File.SetUnixFileMode(file, previous); }
             File.Delete(file + ".lock");
             File.CreateSymbolicLink(file + ".lock", file);
-            retry.Update(retry.Current with { PanelOpacity = 98 });
-            Check(retry.SavePending && new PresentationSettings(file).Current.PanelOpacity == 97,
+            retry.Update(retry.Current with { PanelOpacity = 99 });
+            Check(retry.SavePending && new PresentationSettings(file).Current.PanelOpacity == 98,
                 "A redirected preference lease was followed");
             File.Delete(file + ".lock");
         }
