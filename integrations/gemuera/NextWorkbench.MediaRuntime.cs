@@ -89,9 +89,23 @@ public partial class NextWorkbench
         ReadMediaIndex("actors");
         if (!string.Equals(_mediaRoot, Path.GetFullPath(GensokyoArtRoot), StringComparison.OrdinalIgnoreCase))
             ReadGensokyoPresets();
+        ReadMediaPreferences();
+    }
+
+    private void ReadMediaPreferences()
+    {
+        _mediaPreferencePath = null;
+        _mediaPreferenceSnapshot = null;
+        _mediaPreferences.Clear();
         try
         {
-            string path = Path.GetFullPath(ProjectSettings.GlobalizePath("user://next/media-v1.json"));
+            // Mounted sessions discard user://. Keep local artwork choices in
+            // the same user profile as the drawer, outside saves and history.
+            string destination = PlayerSettingPath("next-media-v1.json");
+            if (SessionOnlyPreference(destination)) return;
+            string path = destination.StartsWith("user://", StringComparison.Ordinal)
+                ? Path.GetFullPath(ProjectSettings.GlobalizePath("user://next/media-v1.json"))
+                : Path.GetFullPath(destination);
             if (!MediaLocalPath(Path.GetDirectoryName(path)!, allowMissingLeaf: true)) return;
             if (File.Exists(path))
             {

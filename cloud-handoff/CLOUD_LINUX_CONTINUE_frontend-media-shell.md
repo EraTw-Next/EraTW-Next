@@ -249,3 +249,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 美术面板改用受保护的 Godot 文件选择器，老板键关闭并丢弃迟到回调，场景绑定增加读档代次。修复 Linux 新偏好路径 DriveType=NoRootDirectory，首次创建只检查已有父目录磁盘，实际读图仍校验文件和祖先。隔离目录 ERATW_MEDIA_PICKER、缺场景、画布实测通过，Windows 文件窗口实机待验。
 - 隔离画布测试通过 Godot 选择器确认按钮选入临时 PNG，再分别注入符号链接和场景变化后的回调。两次均拒绝且偏好文件字节不变，原生等待保留。Linux 固定画布联验要求 ERATW_MEDIA_PICKER。
 - 已打开的同决策限时目录保留原面板样式，动态行仍逐请求重绑。组合 W1 和 2 项 43 子例通过，要求 ERATW_W1_CATALOGUE。b5881b1 宿主五次预览、三种 W1 和组合、四媒体入口通过，同轮 30 组及慢启动组件通过。
+- 挂载模式改用用户偏好目录的 next-media-v1.json，仅保存选择路径，不复制媒体；普通模式保留 user://next/media-v1.json。隔离用例验证重新读取、重定向拒写、原文件字节不变及原等待可用。未验证私有 N01 实机重启。

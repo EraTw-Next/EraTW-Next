@@ -275,7 +275,12 @@ public partial class NextWorkbench
             $"Selection saved={_mediaBackdropChoice?.File == sample} focus={panel.GuiGetFocusOwner()?.Name} " +
             $"preferences={_mediaPreferencePath != null} status={status.Text}");
         var path = _mediaPreferencePath!;
+        AssertNative(path == Path.Combine(Path.GetDirectoryName(_gameRoot)!, "next-media-v1.json"),
+            "Mounted art preferences landed in the disposable session");
         var saved = File.ReadAllBytes(path);
+        ReadMediaPreferences();
+        AssertNative(_mediaPreferences.TryGetValue("scene:picker-test", out string? selected) && selected == sample,
+            "Saved image selection did not reload");
         string link = sample + ".link.png";
         File.CreateSymbolicLink(link, sample);
         dialog = await OpenPicker();
@@ -292,6 +297,21 @@ public partial class NextWorkbench
             !_mediaPreferences.ContainsKey("scene:picker-changed") && saved.SequenceEqual(File.ReadAllBytes(path)),
             "Open chooser retargeted another scene");
         close.EmitSignal(BaseButton.SignalName.Pressed);
+        string prior = path + ".original";
+        File.Move(path, prior);
+        File.CreateSymbolicLink(path, prior);
+        try
+        {
+            ReadMediaPreferences();
+            AssertNative(_mediaPreferencePath == null && !SaveMediaPreference("scene:picker-test", null) &&
+                saved.SequenceEqual(File.ReadAllBytes(prior)), "Redirected media profile appeared writable");
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Move(prior, path);
+            ReadMediaPreferences();
+        }
         RefreshMedia(frame);
         await WaitForLayout();
         AssertNative(MediaSceneKey == scene && !MediaPanelOpen && ScrollReady(), "Image picker retained game input");
