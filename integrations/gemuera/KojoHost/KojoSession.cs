@@ -924,6 +924,7 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
     {
         if (!AtPhase(site)) throw new CoreException("CAPABILITY_DENIED");
         using var parent = EnterCompat();
+        if (site.Route.EventKey == PhaseSite.First) ClearFrameStorage();
         // The old core wait is terminal: no answer and no execution of its
         // structural successor. Keep invocation high-water marks on this owner.
         execution = new(program, this, this, epoch);
@@ -951,13 +952,18 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
     {
         if (!retired || Environment.CurrentManagedThreadId != ownerThread || running || parents != 0 || nativeParent != null)
             throw new CoreException(Violation);
-        statics.Clear();
-        dynamics.Clear();
-        sharedLoans.Clear();
+        ClearFrameStorage();
         lastResult = default;
         lastCapability = 0;
         executionParents = 0;
         retired = false;
+    }
+
+    private void ClearFrameStorage()
+    {
+        statics.Clear();
+        dynamics.Clear();
+        sharedLoans.Clear();
     }
 
     // Called after native completion, timeout, cancellation or unwind, on the VM owner.

@@ -167,6 +167,55 @@ def test_title_global_slot_requires_the_entire_original_sequence(startup):
         assert counts['compiledUnits'] == 0 and 'load-global' in counts['titleFailure']
 
 
+def test_new_game_keeps_the_guard_and_never_grants_a_reset(startup):
+    src, _, _ = startup.units[0]
+    raw = (Path(os.environ['PA_SOURCE']) / src.path).read_bytes()
+    title, = (u for u in batch.lower(raw, author=False, aliases={}, symbols=startup.symbols,
+                                    source_path=src.path) if u.name == 'system_title')
+    ops = tuple(o for o in title.ops if 112 <= o.at.line <= 116)
+    guard, reset, add, begin, otherwise = ops
+    assert bp._title_first(ops) == (guard, begin, otherwise)
+    for altered in (ops[1:], ops[:2] + ops[3:], (guard, add, reset, begin, otherwise),
+                    (guard, reset, add._replace(value=1), begin, otherwise),
+                    (guard, reset, add._replace(value=False), begin, otherwise),
+                    (guard, reset._replace(at=add.at), add, begin, otherwise),
+                    (guard, reset, add, begin._replace(value='SHOP'), otherwise), ops * 2):
+        assert bp._title_first(altered) is None
+    for wire in ('system.reset-data', 'RESETDATA'):
+        with pytest.raises(ValueError, match='PACK_CAPABILITY'):
+            bp.native_policy([wire])
+
+
+def test_new_game_rejects_missing_permit_and_reordered_origins(startup, tmp_path, monkeypatch):
+    from tools.n01 import w4_abcd_facade
+    from tools.n01.kojo_core import Interact, _VOID
+    src, title, _ = startup.units[0]
+    inv = replace(startup, blocked=[], units=[(src, replace(title, ops=title.ops[:5]), None)])
+    valid, _, _ = bp.full_layout(inv, {'op': {}})
+    tables = tuple(bp.runtime_tables(inv))
+    identity = verify_package(valid, native=True, tables=tables)
+    encode = w4_abcd_facade.encode_layout
+    _, reset, add, begin, _ = bp._TITLE_FIRST
+
+    def unlicensed(programs, provenance, **kwargs):
+        program, = programs
+        clear, init, *rest = program.nodes
+        wait = Interact(0xfffffffe, 1, 0, (), _VOID, _VOID, (), init.value.next, None, None, None)
+        forged = replace(init, tag=4, value=wait, sources=(begin.at,))
+        provenance[program.block][begin.at] = [(src.path, src.digest, op.at) for op in origins]
+        return encode([replace(program, nodes=(clear, forged, *rest))], provenance, **kwargs)
+
+    monkeypatch.setattr(w4_abcd_facade, 'encode_layout', unlicensed)
+    rejected = []
+    for origins, reason in (((begin,), 'source'), ((begin, add, reset), 'source'),
+                            ((begin, reset, add), 'rendezvous')):
+        invalid, _, _ = bp.full_layout(inv, {'op': {}})
+        with pytest.raises(ValueError, match='PACK_CAPABILITY: BEGIN ' + reason):
+            verify_package(invalid, native=True, tables=tables)
+        rejected.append(invalid)
+    check_title_import(tmp_path, identity, valid, rejected)
+
+
 @pytest.mark.parametrize('directory', ['', 'sav'])
 def test_global_save_round_trip_with_slot_and_desktop_lock(tmp_path, directory):
     tables = {'GameBase.csv': b'Code,4981\n'}

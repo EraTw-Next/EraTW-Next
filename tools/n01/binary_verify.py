@@ -266,6 +266,12 @@ class _Graph:
                   and occurrence and start < end, detail=f'source={name}:{first}-{last}')
             self.sources.update(data)
 
+    def _origin(self, ref):
+        block, row = ref
+        path, digest, first, last, occurrence, start, stop = SOURCE.unpack(
+            tuple(records(self.view.block(block)))[row-1])
+        return self.symbol(path, 7), digest.hex(), first, last, occurrence, start, stop
+
     def prefix(self, key, data):
         r = _Cursor(data)
         tag, flags, count = r.u(1), r.u(1), r.u(2)
@@ -292,20 +298,32 @@ class _Graph:
         if tag == 4:
             from .compiler import DENIED_SITES, SHARP_SITES
             wait = int.from_bytes(data[r.pos:r.pos+4], 'little')
+            sealed = None
+            if wait == 0xfffffffe:
+                from .binary_pack import _PHASE_SITES, _TITLE_FIRST
+                site = self._origin(first_source)
+                name = next((wire for wire, (_, path, digest, pin, start) in _PHASE_SITES.items()
+                             if site == (path, digest, pin.line, pin.line, 1, start, pin.stop)), None)
+                expected = _TITLE_FIRST[1:3] if name == 'begin.first' else ()
+                _need(name and len(extra) == len(expected) and flags <= 1 and (not expected or not flags) and all(
+                    self._origin(ref) == (*site[:2], op.at.line, op.at.line, 1, op.at.start, op.at.stop)
+                    for ref, op in zip(extra, expected)), 'PACK_CAPABILITY', 'BEGIN source')
+                sealed = name
             for name, (span, reserved) in (SHARP_SITES | DENIED_SITES).items():
                 if wait != reserved:
                     continue
-                block, row = first_source
-                path, sha, first, last, occurrence, start, stop = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+                _need(flags == 0 and count == 1 and self._origin(first_source) ==
+                      (*_NATIVE_SITES[name][2:4], span.line, span.line, 1, span.start, span.stop),
+                      'PACK_CAPABILITY', 'sealed refusal rendezvous')
+                sealed = name
+            if sealed:
                 # Untimed Interact: kind, timing, empty prompt, two Void literals, no options.
                 body = _Cursor(data[r.pos+4:])
                 shape = (body.u(1), body.u(1), body.u(), body.u(1), body.u(1), body.u())
-                _need(flags == 0 and count == 1 and first == last and occurrence == 1
-                      and (self.symbol(path, 7), sha.hex(), first, start, stop) == (*_NATIVE_SITES[name][2:4], *span)
-                      and any(b.name == name and b.mode == 5 for b in self.grants)
+                _need(any(b.name == sealed and b.mode == 5 for b in self.grants)
                       and shape == (1, 0, 0, 0, 0, 0) and body.ref() != (0, 0)
                       and all(body.ref() == (0, 0) for _ in range(3)),
-                      'PACK_CAPABILITY', 'sealed refusal rendezvous')
+                      'PACK_CAPABILITY', 'BEGIN rendezvous' if wait == 0xfffffffe else 'sealed refusal rendezvous')
                 body.done()
         if tag == 5:
             cap = unpack_from('<I', data, r.pos)[0] if len(data) - r.pos >= 4 else 0
@@ -334,11 +352,9 @@ class _Graph:
                 if grant.name == 'system.title-globals':
                     from .binary_pack import _TITLE_LOAD, _TITLE_START
                     _need(count == 4 and not flags, 'PACK_CAPABILITY', 'title global sequence')
-                    for (block, row), op in zip((first_source, *extra), _TITLE_START[1:]):
-                        path, sha, *site = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+                    for ref, op in zip((first_source, *extra), _TITLE_START[1:]):
                         at = op.at
-                        _need((self.symbol(path, 7), sha.hex()) == _NATIVE_SITES[_TITLE_LOAD][2:4] and
-                              site == [at.line, at.line, 1, at.start, at.stop],
+                        _need(self._origin(ref) == (*_NATIVE_SITES[_TITLE_LOAD][2:4], at.line, at.line, 1, at.start, at.stop),
                               'PACK_CAPABILITY', 'title global source')
                 elif grant.name in SYSTEM_EFFECTS:
                     block, row = first_source

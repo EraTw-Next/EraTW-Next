@@ -223,9 +223,23 @@ internal sealed partial class Process
                 _ => false
             };
             if (!callable) throw new Core.CoreException("PACK_ROUTE");
+            if (wire == PhaseSite.First && (!NextLoadRoot() || !owner.AtSystemWait ||
+                systemSave is not { NewGame: true, Confirmed: true, Checking: false, Confirmation: null } ||
+                vEvaluator.RESULT != 0 || vEvaluator.ExistCsv(0, false) != 1))
+                throw new Core.CoreException("CAPABILITY_DENIED");
             var transfer = owner.RunNativeSite(owner.PhaseCall(wire));
             if (transfer.State != 2 || owner.Depth != 0 || owner.Waiting != null)
                 throw new Core.CoreException("CAPABILITY_DENIED");
+            if (wire == PhaseSite.First)
+            {
+                // Retire the verified title activation before touching E's
+                // world. RESETDATA preserves GLOBAL and also resets the style.
+                NextEndSystemSave();
+                vEvaluator.ResetData();
+                console.ResetStyle();
+                if (Config.CompatiSPChara) vEvaluator.AddCharacter_UseSp(0, false);
+                else vEvaluator.AddCharacter(0);
+            }
             state.SetBegin(phase, true);
             NextReturnScene(0);
             return transfer;

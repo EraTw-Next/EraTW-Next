@@ -3002,6 +3002,27 @@ _TITLE_START = (
     Op('save-global', None, Span(14, 241, 251)),
     Op('load-global', None, Span(15, 253, 263)),
 )
+# This sequence is terminal in E. The title can only hand the whole sequence
+# to the authenticated FIRST scheduler site, never acquire a reset endpoint.
+_TITLE_FIRST = (
+    Op('if', Expr('!', (Slot('RESULT', (0,)),)), Span(112, 3612, 3626)),
+    Op('reset-data', None, Span(113, 3628, 3641)),
+    Op('add-character', 0, Span(114, 3643, 3657)),
+    Op('begin', 'FIRST', Span(115, 3659, 3674)),
+    Op('else', None, Span(116, 3676, 3683)),
+)
+
+
+def _title_first(ops):
+    starts = [i for i, op in enumerate(ops) if op.kind == 'reset-data']
+    if len(starts) == 1:
+        i, = starts
+        if (i and ops[i-1:i+4] == _TITLE_FIRST and type(ops[i+1].value) is int
+                and sum(op.kind == 'begin' for op in ops) == 1):
+            return ops[:i] + ops[i+2:]
+    return None
+
+
 _NATIVE_SITES = {
     _TITLE_LOAD: (16, 'SYSTEM_TITLE', 'ERB/TITLE.ERB', TITLE_DIGEST, Span(120, 3728, 3757)),
     'current-redraw': (36, 'QOL_KOJO_SELECTION', 'ERB/魔改内容/qol/qol_update.ERB',
@@ -3998,7 +4019,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # can request a system port. A scope override or an owner-less draft is
     # insufficient. The host still authenticates the active stack and state.
     system_requests = {}
-    title_globals = None
+    title_globals = title_first = None
     personal_cells = {}
     personal_root = (BASE / PERSONAL).as_posix() + '/'
     for block in host_bound:
@@ -4033,7 +4054,12 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 title_globals = block
                 unit = targets[block].unit
                 init = Op('title-globals', None, _TITLE_START[1].at)
-                targets[block].unit = replace(unit, ops=(unit.ops[0], init, *unit.ops[5:]))
+                ops = unit.ops
+                if any(s.route[4] == 'begin.first' for s in compat) and _title_first(caller.ops) is not None:
+                    first = _title_first(ops)
+                    if first is not None:
+                        title_first, ops = block, first
+                targets[block].unit = replace(unit, ops=(ops[0], init, *ops[5:]))
             if block in boot22_blocks and src.path in boot22.SOURCES:
                 for op in caller.ops:
                     wire = op.kind
@@ -4269,6 +4295,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     if op.value == 'AFTERTRAIN':
                         wire = next((w for w, pin in _AFTERTRAIN.items() if pin[3].line == op.at.line), None)
                     if (wire not in _PHASE_SITES or not inventory.linked or not any(s.route[4] == wire for s in compat)
+                            or wire == 'begin.first' and t.block != title_first
                             or wire in _AFTERTRAIN and (op.value != 'AFTERTRAIN' or scope_by_block[t.block] not in (None, ('public', PUBLIC)))):
                         raise ValueError('CAPABILITY_DENIED: unbound BEGIN')
                     owner, path, digest, pin, start = _PHASE_SITES[wire]
@@ -4597,6 +4624,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         spans = {op.at: [(src.path, src.digest, op.at)] for op in targets[block].unit.ops}
         if block == title_globals:
             spans[_TITLE_START[1].at].extend((src.path, src.digest, op.at) for op in _TITLE_START[2:])
+        if block == title_first:
+            spans[_TITLE_FIRST[3].at].extend((src.path, src.digest, op.at) for op in _TITLE_FIRST[1:3])
         if u.private:
             first = program.nodes[0].sources[0]
             declarations = [d.at for d in u.private]

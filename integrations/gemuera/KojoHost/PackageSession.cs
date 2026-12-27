@@ -113,6 +113,7 @@ internal static class PhaseSite
         End527 = "begin.aftertrain.end527", Sleep = "begin.aftertrain.sleep";
     internal static readonly ImmutableArray<string> AfterSites = [After, End204, End527, Sleep];
     internal static bool IsAfter(string name) => AfterSites.Contains(name);
+    internal static bool IsBegin(string name) => name is First or Shop or Train || IsAfter(name);
     internal static LegacySite Pin(string name, uint id)
     {
         LegacySite Site(string owner, string path, string hash, uint line, ulong start, ulong end) =>
@@ -843,7 +844,7 @@ public sealed partial class PackageSession : IDisposable
     internal IEnumerable<(string Name, int Order, bool Priority, bool Later, PackageKey Key)> SceneEntries()
     {
         var entries = new List<(string Name, int Order, bool Priority, bool Later, PackageKey Key)>();
-        if (!bindings.Any(b => b.Mode == 5 && (Name(b) is PhaseSite.First or PhaseSite.Shop or PhaseSite.Train || PhaseSite.IsAfter(Name(b)))))
+        if (!bindings.Any(b => b.Mode == 5 && PhaseSite.IsBegin(Name(b))))
             return entries;
         var seen = new HashSet<NodeRef>();
         Check(reader.Index.Resolve(Title, out var title), "PACK_ROUTE");
@@ -872,6 +873,36 @@ public sealed partial class PackageSession : IDisposable
         return entries.OrderBy(e => e.Order);
     }
 
+    // The BEGIN instruction remains the primary origin. Only the title site
+    // also owns RESETDATA and ADDCHARA 0, in that order, without any arguments.
+    private bool PhaseSources(LegacySite pin, ReadOnlySpan<DataRef> sources)
+    {
+        if (pin.Route.EventKey == PhaseSite.First)
+        {
+            if (sources.Length != 3 ||
+                ExecutedSource(sources[1]) != (pin.Path, pin.Digest, 113u, 113u, 1u, 3628UL, 3641UL) ||
+                ExecutedSource(sources[2]) != (pin.Path, pin.Digest, 114u, 114u, 1u, 3643UL, 3657UL)) return false;
+        }
+        else if (sources.Length != 1) return false;
+        ulong indent = pin.Route.EventKey switch
+        {
+            PhaseSite.First or RestoreSite.Live => 4UL, RestoreSite.Mob => 2UL,
+            PhaseSite.Train or PhaseSite.After or PhaseSite.End204 or PhaseSite.End527 or
+                TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL,
+            _ => 0UL
+        };
+        return ExecutedSource(sources[0]) == (pin.Path, pin.Digest, pin.Line, pin.Line, 1u, pin.Start - indent, pin.Stop);
+    }
+
+    private void CheckBegin(Interact wait, ImmutableArray<DataRef> sources)
+    {
+        Check(wait is { Kind: 1, Timing: 0, Prompt.Segments.IsEmpty: true, Options.IsEmpty: true,
+                Deadline: Literal { Value.Kind: 0 }, DefaultValue: Literal { Value.Kind: 0 } } &&
+            wait.Retry == default && wait.Expired == default && wait.Refresh == default &&
+            bindings.Any(b => b.Mode == 5 && PhaseSite.IsBegin(Name(b)) &&
+                PhaseSources(PhaseSite.Pin(Name(b), b.Id), sources.AsSpan())), "PACK_CAPABILITY");
+    }
+
     internal bool PhaseWaitAt(NodeRef cursor, PackageKey root, LegacySite pin)
     {
         if (!held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1 ||
@@ -890,21 +921,17 @@ public sealed partial class PackageSession : IDisposable
         var r = new Cursor(page.Record(cursor.Node), this);
         if (r.B() != 4) return false;
         byte flags = r.B();
-        if (flags > 1 || r.H() != 1) return false;
-        var source = Source(Data(new DataRef(r.U(), r.U()), 7));
+        int count = r.H();
+        if (flags > 1 || count is not (1 or 3) || count == 3 && flags != 0) return false;
+        Span<DataRef> sources = stackalloc DataRef[count];
+        for (int i = 0; i < count; ++i) sources[i] = new(r.U(), r.U());
+        if (!PhaseSources(pin, sources)) return false;
         if (flags == 1)
         {
             if (!reader.Index.Resolve(root, out var entry) || entry != cursor) return false;
             r.U();
             r.Take(r.Count());
         }
-        ulong indent = pin.Route.EventKey switch
-        {
-            PhaseSite.First or RestoreSite.Live => 4UL, RestoreSite.Mob => 2UL,
-            PhaseSite.Train or PhaseSite.After or PhaseSite.End204 or PhaseSite.End527 or
-                TitleLoadSite.Manage or TitleLoadSite.Save or "COM444" => 1UL,
-            _ => 0UL
-        };
         uint wait = pin.Route.EventKey switch
         {
             RestoreSite.Character => RestoreSite.CharacterWait, RestoreSite.Mob => RestoreSite.MobWait,
@@ -912,9 +939,7 @@ public sealed partial class PackageSession : IDisposable
             TitleLoadSite.Manage or TitleLoadSite.Save => TitleLoadSite.ManageWait,
             _ => pin == PhaseSite.Snapshot ? PhaseSite.SnapshotWait : PhaseSite.Wait
         };
-        return source.Path == pin.Path && source.Digest == pin.Digest && source.First == pin.Line &&
-            source.Last == pin.Line && source.Occurrence == 1 && source.Start + indent == pin.Start &&
-            source.Stop == pin.Stop && r.U() == wait;
+        return r.U() == wait;
     }
 
     internal static bool ValidDispatchName(string name)
@@ -1527,7 +1552,13 @@ public sealed partial class PackageSession : IDisposable
                 case 7: node = new Call(Edge(), Args(), U(), Edge()); break;
                 default: throw new PackageException("PACK_DECODE");
             }
-            return node with { Entry = entry, Sources = origins.MoveToImmutable() };
+            var sources = origins.MoveToImmutable();
+            if (node is Interact { WaitId: PhaseSite.Wait } phase)
+            {
+                Check(flags <= 1 && (count == 1 || flags == 0), "PACK_CAPABILITY");
+                owner.CheckBegin(phase, sources);
+            }
+            return node with { Entry = entry, Sources = sources };
         }
     }
 }
