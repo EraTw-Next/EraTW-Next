@@ -304,6 +304,31 @@ public partial class NextWorkbench
             "Map notice changed the original choice.");
     }
 
+    private void TestAmbiguousAtlasCells()
+    {
+        var map = new NextRegionMap { Visible = false };
+        AddChild(map);
+        try
+        {
+            static MapExit Exit(int place, string id, Vector2? cell) =>
+                new(new MapPlace("test", place), id, cell, ExitAccess.Unknown, "", id);
+            MapExit[] exits = [
+                Exit(1, "splitA", new(1, 1)), Exit(1, "splitB", new(2, 2)),
+                Exit(2, "sharedA", new(3, 3)), Exit(3, "sharedB", new(3, 3)),
+                Exit(4, "sharedC", new(3, 3)), Exit(5, "here", Vector2.Zero),
+                Exit(6, "unknown", null), Exit(7, "first", new(1, 1)),
+                Exit(8, "other", new(4, 4)), Exit(7, "second", new(1, 1))
+            ];
+            map.Build(new("区域", "当前位置", "", "", exits, Vector2.Zero, NativeGeometry: true));
+            var pins = map.FindChildren("Map_*", "Button", true, false).OfType<Button>().ToArray();
+            AssertNative(pins.Length == 2 && pins[0].Name == "Map_test_7" && pins[0].Text == "01" &&
+                pins[1].Name == "Map_test_8" && pins[1].Text == "02" &&
+                exits.All(exit => map.FindChild("List_" + exit.CandidateId, true, false) is Button),
+                "Conflicting or missing map coordinates changed the ordered pins or original route list");
+        }
+        finally { map.Free(); }
+    }
+
     private async Task TestDuplicateCommandsAsync()
     {
         var menu = await WaitFor(f => f.FunctionName == "SHOW_USERCOM" && f.Choices.Length == 3);
@@ -374,6 +399,7 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
             AssertModernTree();
+            TestAmbiguousAtlasCells();
             ScrollView.TestPortraitCandidates();
             _scroll!.TestActionStyles();
             AssertNative(MapNavigationOpen && _overlays.Top == UiLayer.Map, "Map did not own the travel wait.");
