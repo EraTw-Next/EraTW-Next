@@ -97,10 +97,12 @@ internal sealed class WaitClock
         return current?.Deadline is long deadline && current.Frame == shown ? Math.Max(0L, deadline - now) : null;
     }
 
-    internal long? RefreshRevision(WaitStamp shown, long renderFrame)
+    internal long? RefreshRevision(WaitStamp shown, long renderFrame, long? now = null)
     {
         var current = Volatile.Read(ref armed);
-        if (current == null || current.Frame != shown || current.Period == 0) return null;
+        // The UI samples the deadline and revision from one publication.
+        // Clock diagnostics may inspect the last revision even after expiry.
+        if (current == null || current.Frame != shown || current.Period == 0 || current.Deadline <= now) return null;
         return current.Period < 0 ? renderFrame : current.RefreshRevision;
     }
 }

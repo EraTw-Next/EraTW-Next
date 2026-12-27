@@ -119,7 +119,7 @@ internal static class NextBridge
 
     internal static long? RefreshRevision(NativeFrame shown) =>
         Latest is { } live && live.SameInput(shown)
-            ? _clock.RefreshRevision(Stamp(shown), (long)Godot.Engine.GetProcessFrames()) : null;
+            ? _clock.RefreshRevision(Stamp(shown), (long)Godot.Engine.GetProcessFrames(), Environment.TickCount64) : null;
 
     // Cancellation is a submission for the observed key, not a reset of the
     // current wait. A stale dispatcher must not cancel the subsequent request.

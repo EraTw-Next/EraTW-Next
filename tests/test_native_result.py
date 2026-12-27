@@ -22,7 +22,7 @@ class NativeResultTests(unittest.TestCase):
             stdout = "\n".join(f"ERATW_NATIVE_{stage}:PASS {json.dumps(data)}"
                                for stage, data in records.items())
             stdout += (
-                "\nERATW_WAIT_CLOCK:PASS deadline=80 period=20 lateBind=true reload=true"
+                "\nERATW_WAIT_CLOCK:PASS deadline=80 period=20 lateBind=true reload=true restoredTie=true frameExpiry=true"
                 "\nERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true"
                 "\nERATW_ACTION_PAGING:PASS scroll=true focus=true sameWait=true selected=117"
                 "\nERATW_HISTORY_VIEWS:PASS narrative=true fullTrace=true samePage=true sameVM=true"
@@ -54,7 +54,7 @@ class NativeResultTests(unittest.TestCase):
 
     def test_native_success_cannot_hide_lost_wait_or_changed_history(self):
         output = self.result().stdout
-        for witness in ("sameWait=true", "samePage=true", "lateBind=true"):
+        for witness in ("sameWait=true", "samePage=true", "lateBind=true", "restoredTie=true", "frameExpiry=true"):
             with self.subTest(witness=witness), self.assertRaises(RuntimeError):
                 validate_run(self.result(stdout=output.replace(witness, witness.replace("true", "false"))))
 
