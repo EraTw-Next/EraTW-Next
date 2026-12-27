@@ -218,3 +218,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 密集 W1 在草稿确认后分别更改原文、连接版本和角色，实际点确认后均未外发，保留正文与焦点，明确提示未发送。CI 强制检查三次拒绝、零调用和原等待，16 项及 49 子项通过。
 - 第九轮独立复审已整理到 FRONTEND_MODERN_UI_RED_TEAM.md，分列宿主实测、离线夹具与仅编译范围。
 - Linux Godot 地图组件先复现收藏驿站10抢占驿站1，再通过唯一全名、按住时禁行、同名、纯指令提交和原模糊查找测试。首次 Enter 仅定位，禁行及同名保留搜索焦点。
+- 隔离配置下复现暂停分类无法撤销，修复后 ERATW_PAUSED_LOG 逐项确认 input/script，未确认不写，重载后总开关仍关闭，独立 logging.input 未变。CI 要求该回执，画布六档与原等待通过。

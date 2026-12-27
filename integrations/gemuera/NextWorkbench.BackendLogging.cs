@@ -68,10 +68,15 @@ public partial class NextWorkbench
         if (OS.GetName() == "Android")
             Module("android_storage", "存储诊断", "记录 Android 文件访问状态", c => c.AndroidStorageEnabled);
 
-        void Category(string name, string title, Func<RuntimeDiagnosticsConfig.CategorySwitches, bool> read, bool initial = false) =>
-            b.Switch(4, "日志分类", "Log_" + name, title, "筛选该类别的宿主日志", () => read(Log().Categories),
-                v => SetLog(name, Bool(v), "logging.categories"), initial, ready: Enabled,
-                confirmChange: () => policy.ConfirmCategory(name, read(Log().Categories)));
+        void Category(string name, string title, Func<RuntimeDiagnosticsConfig.CategorySwitches, bool> read, bool initial = false)
+        {
+            bool Paused() => policy.PausedCategory(name);
+            bool State() => Paused() || read(Log().Categories);
+            b.Switch(4, "日志分类", "Log_" + name, title, "筛选该类别的宿主日志", State,
+                v => SetLog(name, Bool(v), "logging.categories"), initial, ready: () => Enabled() || Paused(),
+                confirmChange: () => policy.ConfirmCategory(name, State()),
+                stateLabel: () => Paused() ? "已暂停" : null);
+        }
         Category("general", "通用", c => c.General, true);
         Category("sprite", "精灵", c => c.Sprite);
         Category("audio", "音频", c => c.Audio);

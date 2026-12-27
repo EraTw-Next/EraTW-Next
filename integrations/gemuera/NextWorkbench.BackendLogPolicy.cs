@@ -95,8 +95,12 @@ public partial class NextWorkbench
         public string? ReplayLoss() => Enabled && Config.InputReplayEnabled
             ? "重载日志会清空当前输入回放缓冲。" : null;
 
+        public bool PausedCategory(string key) =>
+            !Enabled && key is "input" or "script" && Saved(key, category: true);
+
         public string? ConfirmCategory(string key, bool active)
         {
+            if (PausedCategory(key)) return "取消保存此分类？宿主日志将保持关闭，已有日志文件不会删除。";
             if (!active && key is "input" or "script")
                 return "该类日志可能含输入信息或游戏文本，请检查文件与控制台的记录设置。" + ReplayLoss();
             return ReplayLoss();

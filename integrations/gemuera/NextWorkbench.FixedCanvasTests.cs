@@ -129,6 +129,7 @@ public partial class NextWorkbench
             AssertNative(saved.Load(profile) == Error.Ok && saved.GetValue("stage", "voice").AsInt32() == 95,
                 "Recovered mounted profile missed the current stage level.");
         TestMountedReadingPreferences(root);
+        TestPausedLogCategories(root);
         RegisterNativeDisplay(bridge);
         var fps = Find("Fps");
         int before = FrameRateHelper.CurrentFrameRate;
@@ -146,6 +147,38 @@ public partial class NextWorkbench
             Engine.MaxFps == applied, "Frame rate followed a redirected preferences file.");
         GD.Print("ERATW_FPS_SETTINGS:PASS applied=true persisted=true redirectRefused=true");
         GD.Print("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true");
+    }
+
+    private void TestPausedLogCategories(string root)
+    {
+        string path = ProjectSettings.GlobalizePath("user://config.toml");
+        AssertNative(path.StartsWith(Path.Combine(root, "data") + "/", StringComparison.Ordinal) &&
+            !File.Exists(path) && new FileInfo(path).LinkTarget == null, "Expected isolated diagnostics profile.");
+        const string sample = "[logging]\nenabled = false\ninput = true\n[logging.categories]\ninput = true\nscript = true\n";
+        using (var file = new FileStream(path, FileMode.CreateNew, System.IO.FileAccess.Write))
+        using (var writer = new StreamWriter(file)) writer.Write(sample);
+        AssertNative(GenericUtils.ReloadRuntimeDiagnosticsConfig(out _), "Cannot load paused diagnostics.");
+        var bridge = new BackendSettingsBridge();
+        RegisterLogging(bridge);
+        BackendSetting Find(string id) => bridge.Items.Single(item => item.Id == id);
+        foreach (string key in new[] { "input", "script" })
+        {
+            var item = Find("Log_" + key);
+            string before = File.ReadAllText(path);
+            AssertNative(item.Editable && item.Value == "已暂停" && !Find("Log_audio").Editable &&
+                bridge.Review(item, 1) != null && !bridge.Change(item, 1) && File.ReadAllText(path) == before,
+                $"Paused {key} unavailable or changed without consent.");
+            AssertNative(bridge.Change(item, 1, bridge.Review(item, 1)) &&
+                GenericUtils.ReloadRuntimeDiagnosticsConfig(out _) && !item.Editable &&
+                !bridge.Change(item, 1) && !GenericUtils.GetRuntimeDiagnosticsConfig().LoggingEnabled,
+                $"Failed to revoke paused {key}.");
+            var fields = gEmuera.Diagnostics.RuntimeTomlParser.Parse(File.ReadAllText(path)).Sections;
+            AssertNative(fields["logging"]["enabled"] == "false" && fields["logging"]["input"] == "true" &&
+                fields["logging.categories"]["input"] == "false" &&
+                fields["logging.categories"]["script"] == (key == "input" ? "true" : "false"),
+                "Revoking a category touched another preference.");
+        }
+        GD.Print("ERATW_PAUSED_LOG:PASS categories=2 consent=true master=false module=true");
     }
 
     private void TestMountedReadingPreferences(string root)
