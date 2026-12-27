@@ -146,14 +146,17 @@ def _csv(root: Path, *, binary=False) -> dict[str, bytes]:
 
 
 def _tables(directory: Path, *, binary=False) -> dict[str, bytes]:
-    from .symbols import TABLES
     files = {}
     def add(item: Path, prefix: str = '') -> None:
         relative = prefix + item.name
         key = relative.casefold()
-        alias = (binary and not prefix and key.endswith('.als') and item.name.isascii()
-                 and item.stem.upper() in TABLES)
-        if (item.suffix.lower() != '.csv' and not alias) or ':' in key or '\\' in key or key in files:
+        if binary and not prefix and item.suffix.lower() == '.als' and item.name.isascii():
+            # Only the binary verifier ships the compiler's table registry.
+            from .symbols import TABLES
+            allowed = item.stem.upper() in TABLES
+        else:
+            allowed = item.suffix.lower() == '.csv'
+        if not allowed or ':' in key or '\\' in key or key in files:
             raise ValueError('Expected unique CSV files only')
         files[key] = (relative, _read(item))
     seen_chara = False
