@@ -40,10 +40,12 @@ def native(**kwargs):
 def test_both_live_pose_tables_for_retry_and_image(root):
     header, raw = original(root, c.POSTURE[0])
     defs = dict(re.findall(r'#DIM CONST (\S+) = (\d+)', (root/'ERB/Headers/AutoConst_TRAIN.ERH').read_text('utf-8-sig')))
-    csv = (root/'CSV/TEQUIP.csv').read_text('utf-8-sig').splitlines()
-    index, number = next((i, int(row.split(',')[0])) for i, row in enumerate(csv, 1) if row.endswith(',体位'))
-    symbols = native(names={('TEQUIP', '体位'): Definition('CSV/TEQUIP.csv', index, number)}, builtins={'TOSTR'},
+    symbols = native(builtins={'TOSTR'},
                      private={'表示形式':1,'服装':1}, private_text={'表示形式':'表示形式','服装':'服装'})
+    table, csv = original(root, 'CSV/Tequip.csv')
+    symbols.table(table.path, csv, strict=True)
+    column = symbols.names['TEQUIP', '体位']
+    assert column == Definition(table.path, 70, 110)
     lines = raw.decode('utf-8-sig').splitlines()
     for n in (32, 55):
         name = lines[n-1].split()[2].split(',')[0]
@@ -64,7 +66,7 @@ def test_both_live_pose_tables_for_retry_and_image(root):
             got, = (v for v in _private_terms(out.ops[0].value) if isinstance(v,t.Builtin) and v.name == 'SPLIT_ITEM')
             assert got.name == 'SPLIT_ITEM' and not grants
             table, delim, axis, limit = got.args
-            assert axis == t.Slot('TEQUIP', ('TARGET', number)) and (delim.text, limit) == ('/', 14)
+            assert axis == t.Slot('TEQUIP', ('TARGET', column.number)) and (delim.text, limit) == ('/', 14)
             cells = tuple(map(int, table.text.split('/')))
             assert cells == symbols.shared[name].const_values and cells[0] == cells[-1] == 0
             assert cells[1] == (62 if name == 'POSE_A_TO_COMNO' else 60)
