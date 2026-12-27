@@ -140,6 +140,17 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(_overlays.Top == UiLayer.Confirmation &&
             UiControl<Button>(_confirm, "SheetBack").HasFocus(), "Direct risky answer skipped safe confirmation.");
+        var cancel = UiControl<Button>(_confirm, "SheetBack");
+        cancel.ReleaseFocus();
+        TapShortcut(Key.Tab);
+        AssertNative(cancel.HasFocus(), "Tab without focus armed a destructive action.");
+        cancel.ReleaseFocus();
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(_privacy && !cancel.IsVisibleInTree(), "Confirmation was not concealed.");
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(!_privacy && cancel.HasFocus(), "Unfocused confirmation did not restore to cancel.");
         AssertPendingScroll(menu);
         TapShortcut(Key.Escape);
         await WaitForLayout();
@@ -162,7 +173,15 @@ public partial class NextWorkbench
             search.EmitSignal(LineEdit.SignalName.TextChanged, term);
         }
         Filter("101");
+        search.ReleaseFocus();
+        TapShortcut(Key.F10);
         await WaitForLayout();
+        AssertNative(_privacy && !search.IsVisibleInTree(), "Search was not concealed.");
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(!_privacy && search.HasFocus() && search.Text == "101",
+            "Search lost its query or focus after privacy.");
+        AssertPendingScroll(menu);
         TapShortcut(Key.Down);
         PushEnter();
         await WaitForLayout();

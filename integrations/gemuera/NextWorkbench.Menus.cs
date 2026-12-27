@@ -40,7 +40,7 @@ public partial class NextWorkbench
     private void ConfirmUi(string title, string details, string label, Action commit)
     {
         if (!OpenPanel(UiLayer.Confirmation, () =>
-            { _intentGate.Cancel(); _confirm.Hide(); OnSheetChanged(); })) return;
+            { _intentGate.Cancel(); _confirm.Hide(); OnSheetChanged(); }, focusFallback: _confirm.FocusSafeControl)) return;
         long id = _intentGate.Ask(() =>
         {
             _overlays.Back();
@@ -60,7 +60,8 @@ public partial class NextWorkbench
     private void OpenSystemMenu()
     {
         if (_tools.Visible) { CloseTools(); return; }
-        if (!OpenPanel(UiLayer.Tools, () => { _tools.Hide(); OnSheetChanged(); })) return;
+        if (!OpenPanel(UiLayer.Tools, () => { _tools.Hide(); OnSheetChanged(); },
+            focusFallback: _tools.FocusSafeControl)) return;
         bool game = !BootOwnsInput && _nativeMain != null;
         bool saves = game && _checkpoints is { Visible: true, Disabled: false };
         _tools.SetSkin(ScrollView.DrawerSkins[ScrollView.DrawerTheme(_scroll)]);

@@ -141,6 +141,13 @@ internal sealed partial class CommandSheet : CanvasLayer
         _port.ScrollVertical = 0;
     }
 
+    internal void FocusSafeControl()
+    {
+        if (!_veil.IsVisibleInTree() || !Visible) return;
+        if (_search.IsVisibleInTree()) _search.GrabFocus();
+        else _back.GrabFocus();
+    }
+
     public void Suspend(bool hidden)
     {
         _action = null;
@@ -181,6 +188,11 @@ internal sealed partial class CommandSheet : CanvasLayer
         var active = _keys.Where(x => x.Visible && !x.Disabled).Cast<Control>().ToList();
         if (_search.Visible) active.Insert(0, _search);
         int index = active.IndexOf(view.GuiGetFocusOwner());
+        if (index < 0)
+        {
+            FocusSafeControl();
+            return;
+        }
         int step = key.ShiftPressed || key.Keycode is Key.Up or Key.Left ? -1 : 1;
         active[(index + active.Count + step) % active.Count].GrabFocus();
     }

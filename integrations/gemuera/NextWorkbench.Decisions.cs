@@ -73,7 +73,7 @@ public partial class NextWorkbench
     private void FindAction()
     {
         if (_shown is not { } frame || !Searchable(frame) || !CanBrowseQuestion(frame) ||
-            !OpenPanel(UiLayer.Search, DismissSearch)) return;
+            !OpenPanel(UiLayer.Search, DismissSearch, focusFallback: _tools.FocusSafeControl)) return;
         _searchWait = frame;
         var context = ScrollView.ReadChoiceSwitchContext(frame);
         var actions = frame.Choices.Select((c, i) =>
