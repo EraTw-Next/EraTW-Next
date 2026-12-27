@@ -1217,8 +1217,7 @@ public partial class NextWorkbench
                 "Native atlas needs a non-action current location marker.");
             foreach (var size in new[] { new Vector2I(1280,720), new Vector2I(720,600) })
             {
-                GetWindow().Size = size;
-                await WaitForLayout(4);
+                await ResizeW1TimedAsync(size);
                 AssertNative(chart!.GetGlobalRect().Encloses(currentSpot!.GetGlobalRect()) &&
                     chart.GetGlobalRect().Encloses(riverside.GetGlobalRect()) &&
                     currentSpot.GetGlobalRect().End.X < riverside.GetGlobalRect().GetCenter().X &&

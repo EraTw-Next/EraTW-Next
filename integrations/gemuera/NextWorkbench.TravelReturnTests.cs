@@ -858,6 +858,23 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_NAMESAKES:PASS actualObserved=true twoSizes=true separateIdentity=true noConsumedInput=true clearOnRename=true");
     }
 
+    private async Task ResizeW1TimedAsync(Vector2I size)
+    {
+        var window = GetWindow();
+        var previous = window.Size;
+        long revision = _shown!.Revision;
+        long start = _traceProjection ? Stopwatch.GetTimestamp() : 0;
+        window.Size = size;
+        long applied = _traceProjection ? Stopwatch.GetTimestamp() : 0;
+        await WaitForLayout(1);
+        if (_traceProjection)
+        {
+            long next = Stopwatch.GetTimestamp();
+            GD.Print(FormattableString.Invariant($"ERATW_W1_RESIZE_TIMING revision={revision} page={_worldPage} from={previous.X}x{previous.Y} to={size.X}x{size.Y} setter={Stopwatch.GetElapsedTime(start, applied).TotalMilliseconds:F2} frame={Stopwatch.GetElapsedTime(applied, next).TotalMilliseconds:F2}"));
+        }
+        await WaitForLayout(3);
+    }
+
     private async Task TestW1TravelRecoveryAsync(NativeFrame first)
     {
         await TestW1VisibleNamesakesAsync(first.SessionId);
@@ -931,8 +948,7 @@ public partial class NextWorkbench
         var exitCount = originalMap.Region!.Candidates.Count(candidate => candidate.Kind == "exit");
         foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
         {
-            GetWindow().Size = size;
-            await WaitForLayout(4);
+            await ResizeW1TimedAsync(size);
             await WaitForFreshW1TimedMapAsync(originalMap);
             AssertNative(W1Scroll.W1CatalogueSize == 0, "Timed redraw mounted hidden catalogue cards");
             AssertNative(!MapNavigationOpen, "Timed redraw stole focus for a read-only map");
