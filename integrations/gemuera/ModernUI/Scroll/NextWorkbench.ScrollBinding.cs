@@ -583,8 +583,18 @@ public partial class NextWorkbench
         private long _start = System.Diagnostics.Stopwatch.GetTimestamp();
         private readonly List<(string Stage, double Ms)> _stages = new(8);
 
+        // Nested samples retain the enclosing stage's original time origin.
+        private long _partStart;
+        internal void Part(string stage)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            _stages.Add((stage, System.Diagnostics.Stopwatch.GetElapsedTime(_partStart == 0 ? _start : _partStart, now).TotalMilliseconds));
+            _partStart = now;
+        }
+
         internal void Mark(string stage)
         {
+            _partStart = 0;
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
             _stages.Add((stage, System.Diagnostics.Stopwatch.GetElapsedTime(_start, now).TotalMilliseconds));
             _start = now;

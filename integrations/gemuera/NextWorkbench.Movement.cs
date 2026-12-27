@@ -369,7 +369,7 @@ public partial class NextWorkbench
             WorldPages.AddChild(_worldAtlas);
             trace?.Mark("mount");
             _worldAtlas.SetAccent(ChosenAccent);
-            _worldAtlas.Build(view);
+            _worldAtlas.Build(view, trace == null ? null : trace.Part);
             trace?.Mark("build");
             _worldAtlas.CandidateSelected += SelectObservedExit;
             var atlas = _worldAtlas;

@@ -92,7 +92,7 @@ public partial class NextRegionMap : VBoxContainer
     internal event Action? PersonFocusWithdrawn;
     private bool NoObservedExitOptions => _nativeGeometry && _visibleExits.Count == 0;
 
-    internal void Build(MapView view)
+    internal void Build(MapView view, Action<string>? mark = null)
     {
         _visibleExits = view.Exits;
         _origin = view.NativeGeometry ? view.Origin : new Vector2(.30f, .67f);
@@ -111,6 +111,7 @@ public partial class NextRegionMap : VBoxContainer
                 .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
             for (int i = 0; i < _destinations.Length; i++) _mapNumbers.Add(_destinations[i].Key, i + 1);
         }
+        mark?.Invoke("destinations");
         AddThemeConstantOverride("separation", 12);
         AddChild(Caption("地域图志   /   REGION ATLAS", Copper, 15));
         AddChild(Caption(view.Region, Paper, 37));
@@ -128,6 +129,7 @@ public partial class NextRegionMap : VBoxContainer
         _peopleEntries.AddThemeConstantOverride("separation", 8);
         AddChild(_peopleEntries);
         UpdateObservedContext(view);
+        mark?.Invoke("context");
         _layout = new BoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _layout.AddThemeConstantOverride("separation", 16);
         AddChild(_layout);
@@ -168,6 +170,7 @@ public partial class NextRegionMap : VBoxContainer
         _rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _rows.AddThemeConstantOverride("separation", 5);
         _scroll.AddChild(_rows);
+        mark?.Invoke("layout");
         // Action identity is independent of geometry. Rows for missing or
         // repeated IDs remain visible, but they cannot be selected as actions.
         var unique = view.Exits.Where(exit => !string.IsNullOrWhiteSpace(exit.CandidateId))
@@ -197,6 +200,7 @@ public partial class NextRegionMap : VBoxContainer
             rail.AddChild(entry);
             if (unresolved) rail.MoveChild(entry, _scroll.GetIndex());
         }
+        mark?.Invoke("identity");
         for (int i = 0; i < view.Exits.Count; i++)
         {
             var exit = view.Exits[i];
@@ -217,6 +221,7 @@ public partial class NextRegionMap : VBoxContainer
             _candidateRows.Add(id, row);
         }
 
+        mark?.Invoke("rows");
         foreach (var place in _destinations)
         {
             var first = place.First();
@@ -242,6 +247,7 @@ public partial class NextRegionMap : VBoxContainer
             _markers.Add(place.Key, marker);
         }
 
+        mark?.Invoke("markers");
         if (view.NativeGeometry)
         {
             _landmarkPaper = new PanelContainer { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
@@ -283,7 +289,9 @@ public partial class NextRegionMap : VBoxContainer
         _detail.Visible = !NoObservedExitOptions;
         AddChild(_detail);
         Resized += Reflow;
+        mark?.Invoke("legend");
         Reflow();
+        mark?.Invoke("reflow");
     }
 
     internal void UpdateObservedContext(MapView view)
