@@ -16,8 +16,8 @@ public partial class NextWorkbench
         if (_closing || _transitioning || _privacy || _shown is not { Ended: false, Error: null } frame ||
             _submittedRevision == frame.Revision || NextBridge.Latest is not { Ended: false, Error: null } latest ||
             _submittedRevision == latest.Revision) return null;
-        var key = KeyOf(latest);
-        return latest.SameInput(frame) || key.SameDecision(KeyOf(frame)) ? key : null;
+        return HostCommandProxy.Resolve(KeyOf(frame), KeyOf(latest), latest.SameInput(frame),
+            NextBridge.RemainingMs(latest));
     }
 
     private NativeFrame? ResolveChoice(ChoiceIntent intent)

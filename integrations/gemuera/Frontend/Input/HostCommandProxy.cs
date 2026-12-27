@@ -22,6 +22,12 @@ internal interface IHostCommandProxy
 
 internal sealed class HostCommandProxy(Func<PresentationWaitKey?> current) : IHostCommandProxy
 {
+    // A semantically identical redisplay may refresh the live key, never
+    // the remaining time. The mailbox checks the clock again under its lock.
+    internal static PresentationWaitKey? Resolve(PresentationWaitKey shown, PresentationWaitKey live,
+        bool exact, long? remaining) =>
+        TimedInputWindow.Open(remaining) && (exact ? live == shown : live.SameDecision(shown)) ? live : null;
+
     public bool TryDispatch(PresentationWaitKey wait, string value, Func<string, bool> send) =>
         wait.Request >= 0 && current() == wait && send(value);
 }
