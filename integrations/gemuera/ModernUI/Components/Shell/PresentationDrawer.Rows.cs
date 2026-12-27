@@ -106,6 +106,7 @@ internal sealed partial class PresentationDrawer
         var button = new Button { Name = id, Text = caption, ToggleMode = toggle, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
             MouseDefaultCursorShape = Control.CursorShape.PointingHand };
         if (!toggle) button.ThemeTypeVariation = "FolioQuiet";
+        button.FocusExited += () => { if (_padAccept?.Owner == button) _padAccept = null; };
         Fit += small => button.AddThemeFontSizeOverride("font_size", small ? 15 : 17);
         button.Pressed += () =>
         {

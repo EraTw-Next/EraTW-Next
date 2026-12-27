@@ -15,7 +15,7 @@ internal sealed partial class PresentationDrawer
     private Control? _lastRow, _returnRow;
     private int _returnScroll;
     private int _positionRequest;
-    private (int Request, PanelContainer? Panel)? _pendingPosition;
+    private (int Request, PanelContainer? Panel, Button? Target)? _pendingPosition;
 
     private void BuildDirectory(Container heading, Container pages)
     {
@@ -113,7 +113,7 @@ internal sealed partial class PresentationDrawer
         UpdateDirectoryButton();
         Status(PageHint);
         _port.GrabFocus();
-        _pendingPosition = (request, panel);
+        _pendingPosition = (request, panel, null);
         PositionAfterLayout(request);
     }
 
@@ -124,6 +124,15 @@ internal sealed partial class PresentationDrawer
         if (!IsInstanceValid(this) || !IsInsideTree() || !Visible || !_scrim.Visible ||
             request != _positionRequest || _pendingPosition is not { } pending || pending.Request != request) return;
         _pendingPosition = null;
+        if (pending.Target is { } target)
+        {
+            if (_tabs[CurrentPage].HasFocus() && Focusable(target))
+            {
+                target.GrabFocus();
+                RevealFocus();
+            }
+            return;
+        }
         if (!_port.HasFocus()) return;
         var panel = pending.Panel;
         int top = panel == null ? _returnScroll : ContentY(panel);

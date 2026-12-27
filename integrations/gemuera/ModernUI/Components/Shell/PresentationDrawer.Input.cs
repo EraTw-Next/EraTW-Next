@@ -13,6 +13,7 @@ internal sealed partial class PresentationDrawer
     private readonly HashSet<Key> _revealKeys = [];
     private (Key Code, Control Owner)? _adjustment;
     private HSlider? _drag;
+    private (Button Owner, int Device)? _padAccept;
 
     private void OnBackdrop(InputEvent input)
     {
@@ -69,6 +70,7 @@ internal sealed partial class PresentationDrawer
     {
         _outsidePress = false;
         _adjustment = null;
+        _padAccept = null;
         if (_drag is not { } slider) return;
         _drag = null;
         // The privacy curtain can consume the native mouse-up.
@@ -102,6 +104,20 @@ internal sealed partial class PresentationDrawer
                 if (!ReadyToChange(target)) { target.GrabFocus(); viewport.SetInputAsHandled(); }
                 return;
             }
+        }
+        // The host may have no controller accept binding. Keep the local A
+        // gesture inside the drawer and leave the project action map alone.
+        if (input is InputEventJoypadButton { ButtonIndex: JoyButton.A } pad &&
+            !InputMap.ActionGetEvents("ui_accept").OfType<InputEventJoypadButton>().Any() &&
+            owner is Button focused && _panel.IsAncestorOf(focused) && _order.Contains(focused))
+        {
+            viewport.SetInputAsHandled();
+            var held = _padAccept;
+            _padAccept = null;
+            if (pad.IsCanceled() || focused.Disabled || !ReadyToChange(focused)) return;
+            if (pad.Pressed) _padAccept = (focused, pad.Device);
+            else if (held == (focused, pad.Device)) focused.EmitSignal(BaseButton.SignalName.Pressed);
+            return;
         }
         if (input is not InputEventKey key)
         {

@@ -57,11 +57,11 @@ internal sealed partial class PresentationDrawer
             "PrivacyShortcut", "", () =>
             {
                 SelectPage(2);
-                GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() =>
+                if (FindChild("PrivacyPrev", true, false) is Button key)
                 {
-                    if (IsInstanceValid(this) && Visible && _scrim.Visible && CurrentPage == 2 &&
-                        _tabs[2].HasFocus() && FindChild("PrivacyPrev", true, false) is Button key) key.GrabFocus();
-                }), (uint)ConnectFlags.OneShot);
+                    _pendingPosition = (_positionRequest, null, key);
+                    PositionAfterLayout(_positionRequest);
+                }
             });
         Sync += p => jump.Text = $"更改   F{p.PrivacyKey}";
         Badge(Field(keys, "打开设置", "输入或搜索时使用 Ctrl + F2"), "F2", 96);

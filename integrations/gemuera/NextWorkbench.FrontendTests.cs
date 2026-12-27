@@ -193,6 +193,43 @@ public partial class NextWorkbench
                 AssertNative(!_privacy && logging.HasFocus() && ChoiceVisibility.Readable(port, logging),
                     $"Concealed jump lost its group: {FocusOwner?.Name} at {port.ScrollVertical}.");
                 GD.Print("ERATW_DIRECTORY_RESUME:PASS focus=true readable=true");
+                foreach (var mode in new[] { "keyboard", "pad", "switch" })
+                {
+                    _drawer.SelectPage(3);
+                    var shortcut = UiControl<Button>(_drawer, "PrivacyShortcut");
+                    shortcut.GrabFocus();
+                    await WaitForLayout(3);
+                    if (mode == "pad")
+                    {
+                        void Accept(bool down)
+                        {
+                            using var pad = new InputEventJoypadButton { ButtonIndex = JoyButton.A, Pressed = down };
+                            GetViewport().PushInput(pad, true);
+                        }
+                        Accept(true);
+                        TapShortcut(Key.F10);
+                        TapShortcut(Key.F10);
+                        await WaitForLayout(3);
+                        Accept(false);
+                        AssertNative(_drawer.CurrentPage == 3 && shortcut.HasFocus(),
+                            "Concealment revived an interrupted controller shortcut.");
+                        Accept(true);
+                        Accept(false);
+                    }
+                    else TapShortcut(Key.Enter);
+                    AssertNative(_drawer.CurrentPage == 2, $"Privacy shortcut did not navigate via {mode} at {FocusOwner?.Name}, mapped={InputMap.ActionGetEvents("ui_accept").OfType<InputEventJoypadButton>().Count()}.");
+                    if (mode == "switch") _drawer.SelectPage(3);
+                    TapShortcut(Key.F10);
+                    await WaitForLayout(3);
+                    AssertNative(_privacy && _overlays.Concealed, "Privacy shortcut escaped concealment.");
+                    TapShortcut(Key.F10);
+                    await WaitForLayout(6);
+                    var expected = UiControl<Button>(_drawer, mode == "switch" ? "SettingsPage3" : "PrivacyPrev");
+                    AssertNative(!_privacy && expected.HasFocus() && _preferences.Current.PrivacyKey == 10 &&
+                        (mode == "switch" || ChoiceVisibility.Readable(port, expected)),
+                        $"Privacy jump via {mode} resumed at {FocusOwner?.Name} on {_drawer.CurrentPage}.");
+                }
+                GD.Print("ERATW_PRIVACY_RESUME:PASS keyboard=true pad=true switched=true");
             }
             _drawer.SelectPage(2);
             await WaitForLayout(2);
