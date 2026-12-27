@@ -101,7 +101,10 @@ public partial class NextWorkbench
         {
             // Mounted sessions discard user://. Keep local artwork choices in
             // the same user profile as the drawer, outside saves and history.
-            string destination = PlayerSettingPath("next-media-v1.json");
+            string? name = PreferenceFile.ArtworkName(System.Environment.GetEnvironmentVariable("ERATW_N01_PACK"),
+                System.Environment.GetEnvironmentVariable("ERATW_N01_SHA256"));
+            if (name == null) return;
+            string destination = PlayerSettingPath(name);
             if (SessionOnlyPreference(destination)) return;
             string path = destination.StartsWith("user://", StringComparison.Ordinal)
                 ? Path.GetFullPath(ProjectSettings.GlobalizePath("user://next/media-v1.json"))

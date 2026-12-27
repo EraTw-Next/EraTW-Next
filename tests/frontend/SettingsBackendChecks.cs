@@ -5,6 +5,20 @@ internal static class SettingsBackendChecks
 {
     public static void Run()
     {
+        const string fallback = "user://next-backend.cfg";
+        Check(PreferenceFile.SessionOnly(fallback, null, "pack") &&
+            PreferenceFile.SessionOnly(fallback, "unavailable", null) &&
+            !PreferenceFile.SessionOnly(fallback, null, null) &&
+            !PreferenceFile.SessionOnly("/profile/next-backend.cfg", "/profile", "pack"),
+            "Disposable package preferences reported as persistent");
+        string digest = new('a', 64);
+        Check(PreferenceFile.ArtworkName(null, null) == "next-media-v1.json" &&
+            PreferenceFile.ArtworkName("first", digest) == $"next-media-v1-{digest}.json" &&
+            PreferenceFile.ArtworkName("first", digest) == PreferenceFile.ArtworkName("moved", digest) &&
+            PreferenceFile.ArtworkName("first", digest) != PreferenceFile.ArtworkName("second", new string('b', 64)) &&
+            PreferenceFile.ArtworkName("pack", null) == null &&
+            PreferenceFile.ArtworkName("pack", "../" + digest[3..]) == null,
+            "A different or unidentified package inherited artwork paths");
         CheckOutputRoutes();
         CheckStaleOutputNames();
         const string profile = "[logging]\r\n  level = \"warn\" # keep\r\n[logging.categories]\r\ninput = false\r\n";

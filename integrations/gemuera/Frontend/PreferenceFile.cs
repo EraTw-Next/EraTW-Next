@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Linq;
 
 namespace EraTW.Next.GEmuera;
 
@@ -8,6 +9,19 @@ namespace EraTW.Next.GEmuera;
 // must leave the previous profile intact, including fields we do not own.
 internal static class PreferenceFile
 {
+    internal static bool SessionOnly(string path, string? profile, string? pack) =>
+        path.StartsWith("user://", StringComparison.Ordinal) &&
+        (!string.IsNullOrEmpty(profile) || !string.IsNullOrEmpty(pack));
+
+    // Scene and actor numbers belong to a content package. Never load an
+    // unrelated package's local picture just because those numbers coincide.
+    internal static string? ArtworkName(string? pack, string? digest)
+    {
+        if (string.IsNullOrEmpty(pack)) return "next-media-v1.json";
+        return digest is { Length: 64 } && digest.All(char.IsAsciiHexDigitLower)
+            ? $"next-media-v1-{digest}.json" : null;
+    }
+
     internal static string? Read(string path)
     {
         if (new FileInfo(path).LinkTarget != null) throw new IOException("偏好文件已被重定向。");

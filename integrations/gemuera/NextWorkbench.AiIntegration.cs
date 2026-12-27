@@ -7,8 +7,9 @@ public partial class NextWorkbench
     // Only call this on PlayerSettingPath results. A rejected mounted path
     // resolves to the disposable user directory for safe session reads.
     private static bool SessionOnlyPreference(string path) =>
-        path.StartsWith("user://", StringComparison.Ordinal) &&
-        !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("ERATW_N01_PREFERENCES"));
+        EraTW.Next.GEmuera.PreferenceFile.SessionOnly(path,
+            Environment.GetEnvironmentVariable("ERATW_N01_PREFERENCES"),
+            Environment.GetEnvironmentVariable("ERATW_N01_PACK"));
 
     // Mounted play uses disposable APPDATA. The launcher supplies a separate,
     // per-user preference directory; never relocate VM data or history here.
