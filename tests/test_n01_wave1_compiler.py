@@ -1,12 +1,12 @@
 """Wave-1 DS-1 compiler checks for native instruction and binding shapes."""
-import json
 from pathlib import Path
 import tempfile
 import unittest
 
 from tools.n01.batch import Build, Profile, Session
 from tools.n01.compiler import lower
-from tools.n01.pack import compile_pack
+from tools.n01.binary_verify import verify_package
+from tools.n01.pack import _rule_proof, compile_pack
 from tools.n01.symbols import BUILTINS, Shared, Symbols
 from tools.n01.terms import Builtin, DataGroups, Draw, Invalid, RandomRange, Slot, expression
 
@@ -219,7 +219,19 @@ class Wave1CompilerTests(unittest.TestCase):
             unit = compile_unit('@Work\n' + body + '\nRETURN\n')
             self.assertTrue(unit.issues, body)
 
-    def test_pack_keeps_wire_version_and_new_shapes(self):
+    def test_native_v1_wait_and_output_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'entry.erb').write_bytes(
+                b'@SYSTEM_TITLE\nLOCAL = 10\nTWAIT LOCAL, 0\nHTML_PRINT "x"\n'
+                b'SPRITEDISPOSE "s"\nLOCAL = LIMIT(1, 0, 2)\nLOCAL = GETTIME()\n'
+                b'STRDATA LOCALS\nDATAFORM "a"\nENDDATA\nRETURN\n')
+            data = compile_pack(root, profile=Profile.native_rules())
+            self.assertEqual(data[:10], b'ETWKJ001\x01\x00')
+            identity = verify_package(data, native=True, tables=())
+            self.assertEqual((identity['format'], identity['fileBytes']), ('ETWKJ001', len(data)))
+
+    def test_compiler_shapes_and_duplicate_declaration_origins(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'entry.erb').write_text(
@@ -248,7 +260,7 @@ class Wave1CompilerTests(unittest.TestCase):
             draft = compiled.draft('entry.erb')
             self.assertIn('限时等候 LOCAL:0, 0', draft)
             self.assertIn('随机写串 LOCALS:0', draft)
-            packet = json.loads(compile_pack(root, profile=Profile.native_rules()))
+            packet = _rule_proof(compiled)
         entry, = (u for u in packet['units'] if u['name'] == 'PaintOne')
         origin, = entry['origins']
         self.assertEqual(origin['private'][0][0], 3)
@@ -262,7 +274,7 @@ class Wave1CompilerTests(unittest.TestCase):
         method_entry, = (u for u in packet['units'] if u['name'] == 'JointMethod')
         method_origin, = method_entry['origins']
         self.assertEqual([span[0] for span in method_origin['private']], [5, 6, 7])
-        self.assertEqual((packet['format'], packet['compiler'], packet['ir']), ('n01-native-1', 'n01.77', 66))
+        self.assertEqual((packet['compiler'], packet['ir']), ('n01.77', 66))
         kinds = [op['kind'] for unit in packet['units'] for op in unit['ops']]
         for kind in ('timed-wait', 'html-print', 'sprite-dispose', 'limit', 'string-data-groups'):
             self.assertIn(kind, kinds)

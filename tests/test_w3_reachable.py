@@ -137,6 +137,19 @@ def test_closed_procedures_park_neither_after_a_jump_nor_after_two_returns(tmp_p
     assert live == dict(State=1, Code='OK', Scalar=0, Text='')
 
 
+def test_ablup_only_enters_canonical_parameterless_slots_at_the_header(tmp_path):
+    from tools.n01.binary_pack import full_layout
+
+    source = ('@SYSTEM_TITLE\nRETURN 7\n@{}\nINPUT\nIF RESULT\nRETURN 0\nELSE\n'
+              'PRINTW still reachable\nRETURN 3\nENDIF\nPRINTW unreachable\n')
+    for name in ('ABLUP0', 'ABLUP99'):
+        linked_public_package(tmp_path / name, source.format(name).encode())
+    for name in ('ABLUP00', 'ABLUP100', 'ABLUP4(ARG)', 'COM1'):
+        inv = public_inventory(tmp_path / name, source.format(name).encode())
+        full_layout(inv, {'op': {}})
+        assert any(line == 3 and 'unreachable core records' in reason for _, line, reason in inv.blocked)
+
+
 def test_public_proof_does_not_cover_scene_entries_or_an_unscoped_body(tmp_path):
     from dataclasses import replace
     from tests.n01_linked import public_inventory

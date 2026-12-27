@@ -3863,6 +3863,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     from .terms import Counted, Method, _index_shadowed, calls, is_text
     from .pack import _anchor_projected_spans
     from .compiler import EVENTS, SYSTEM, SYSTEM_NUMBER
+    from .control_rules import ABLUP_PROCEDURES
     from .kojo_delta import BASE, PERSONAL
     from .symbols import canonical_key
     # Include failed declarations. A blocked target is a dependency, not an
@@ -4665,10 +4666,12 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                                      for access in ('read', 'write') if (access, n) in trusted}
             if ports := system_requests.get(block):
                 allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
+            header_only = (t.unit.name not in scene_members or not t.unit.params
+                           and t.unit.source_name in ABLUP_PROCEDURES and t.unit.name == t.unit.source_name.casefold())
             compiled[block] = _compile(t, resolved, allowed, wide_frame=block in wide_blocks,
                                        title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block),
                                        single_entry=(public_native and block in boot22_blocks and not t.unit.method
-                                                     and names[t.unit.name] == 1 and t.unit.name not in scene_members
+                                                     and names[t.unit.name] == 1 and header_only
                                                      and not phase_sites.get(block) and not system_requests.get(block)),
                                        store_return=block in result_procedures)
         except (ValueError, RecursionError) as exc:

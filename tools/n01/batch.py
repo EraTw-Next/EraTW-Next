@@ -26,7 +26,7 @@ from .timed_input import render_timed_input
 from .core_actions import CORE_KINDS, FORM_WORDS, render_core_action
 from .preprocess_rules import EVENT_PREFIX, INDEXED_DISPLAY
 from .output_rules import OUTPUT_DRAFT, VALUE_FORMAT
-from .control_rules import ORDERED_SCENES
+from .control_rules import ABLUP_PROCEDURES, ORDERED_SCENES
 from .inert import INERT_REASONS, inert_reason
 from .compiler import (BEGIN_ENTRIES, BitWrite, DebugCase, PostGuard, COMPILER, DEFAULT_OUTPUT, EVENTS, IR_VERSION, OUTPUT_WORDS, PRIVATE_RESERVED, SYSTEM, SYSTEM_NUMBER,
                        SYSTEM_BEGIN_CALLERS, AFTERTRAIN_CALLERS, RESTART_WORDS, SYSTEM_VARIABLES, Issue, Op, Private, PrivateMatrix, PrivateRef, PrivateText, Span, State, Unit,
@@ -2608,8 +2608,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                     callers[dest, index].append((loc, op.at))
                         continue
                     if op.value == 'ABLUP':
-                        entries = (('SHOW_JUEL', 'SHOW_ABLUP_SELECT', 'USERABLUP')
-                                   + tuple(f'ABLUP{i}' for i in range(100)))
+                        entries = ('SHOW_JUEL', 'SHOW_ABLUP_SELECT', 'USERABLUP') + ABLUP_PROCEDURES
                         for entry in entries:
                             key = entry.casefold()
                             matches = begin_targets(key, loc)
