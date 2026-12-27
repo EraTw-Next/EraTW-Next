@@ -9,8 +9,18 @@ using File = System.IO.File;
 
 public partial class NextWorkbench
 {
+    // A mounted session discards user:// at exit. If resolution rejected the
+    // persistent destination, writing only there cannot count as a saved change.
+    private static void RequireBackendDestination(string path)
+    {
+        if (path == "user://next-backend.cfg" &&
+            !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("ERATW_N01_PREFERENCES")))
+            throw new IOException("挂载偏好目录不可用，本次修改无法持久化。");
+    }
+
     private static void SaveField(string path, string section, string key, Variant value)
     {
+        RequireBackendDestination(path);
         string absolute = ProjectSettings.GlobalizePath(path);
         if (new FileInfo(absolute).LinkTarget != null) throw new InvalidDataException();
         using var settings = new ConfigFile();
@@ -24,6 +34,7 @@ public partial class NextWorkbench
     private static void KeepNative(string key, Variant value, string section = "Display")
     {
         string path = PlayerSettingPath("next-backend.cfg");
+        RequireBackendDestination(path);
         if (!path.StartsWith("user://", StringComparison.Ordinal)) SaveField(path, section, key, value);
     }
 

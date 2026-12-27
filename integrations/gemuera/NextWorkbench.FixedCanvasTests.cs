@@ -92,6 +92,21 @@ public partial class NextWorkbench
             AssertNative(saved.Load(file) == Error.Ok && saved.GetValue("stage", "voice").AsInt32() == 100,
                 "Retry did not persist the restored stage level.");
         }
+        string profile = PlayerSettingPath("next-backend.cfg");
+        string prior = profile + ".original";
+        File.Move(profile, prior);
+        File.CreateSymbolicLink(profile, prior);
+        AssertNative(!bridge.Change(voice, -1) && voice.Value == "95%" && !bridge.Select(voice, 19),
+            "A disposable session copy concealed a rejected mounted profile.");
+        using (var old = new ConfigFile())
+            AssertNative(old.Load(prior) == Error.Ok && old.GetValue("stage", "voice").AsInt32() == 100,
+                "Refused profile redirect changed the original settings.");
+        File.Delete(profile);
+        File.Move(prior, profile);
+        AssertNative(bridge.Select(voice, 19), "A repaired mounted profile rejected a same-value retry.");
+        using (var saved = new ConfigFile())
+            AssertNative(saved.Load(profile) == Error.Ok && saved.GetValue("stage", "voice").AsInt32() == 95,
+                "Recovered mounted profile missed the current stage level.");
         RegisterNativeDisplay(bridge);
         var fps = Find("Fps");
         int before = FrameRateHelper.CurrentFrameRate;
