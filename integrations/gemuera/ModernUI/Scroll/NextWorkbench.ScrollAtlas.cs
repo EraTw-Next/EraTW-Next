@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Collections.Generic;
 using Godot;
@@ -63,7 +64,8 @@ public partial class NextWorkbench
             frame.ButtonSurface != null || frame.Primitive != null ||
             choice.Source is not { Line: > 0, File.Length: > 0 } source ||
             source.Function != frame.FunctionName || source.File != frame.SourceFile ||
-            !long.TryParse(choice.Value, out _) || !choice.Value.All(char.IsAsciiDigit)) return false;
+            !long.TryParse(choice.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long value) ||
+            value.ToString(CultureInfo.InvariantCulture) != choice.Value) return false;
         string label = choice.Label.Trim();
         return SafeTravelLabel(label) && label.Any(char.IsLetter) && label.IndexOfAny(['[', ']']) < 0 &&
             frame.Choices.Count(c => c.Label.Trim() == label) == 1 &&

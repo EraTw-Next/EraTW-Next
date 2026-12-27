@@ -88,7 +88,31 @@ public partial class NextWorkbench
                 back.Receipt is { Outcome: "handled", Value: "100" } result &&
                 result.RequestId == plain.RequestId && result.Revision == plain.Revision,
                 "Plain return did not use the live WaitKey.");
-            GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100");
+            await AdvanceW1ReadingAsync(back);
+            var signed = await WaitFor(f => f.FunctionName == "COM604" && f.RequestId != plain.RequestId &&
+                f.Choices.Length == 2 && f.Choices[1].Value == "-1");
+            await WaitForPresentationAsync(signed);
+            await WaitForLayout(5);
+            AssertNative(MapNavigationOpen, "Signed return menu did not open.");
+            TapShortcut(Key.Escape);
+            await WaitForLayout();
+            AssertPendingScroll(signed);
+            AssertNative(!MapNavigationOpen, "Closing a map executed the negative return command.");
+            PhysicalClick(UiControl<Button>(_scroll!, "BetaAllActions"));
+            await WaitForLayout();
+            TapShortcut(Key.Tab);
+            await WaitForLayout();
+            AssertNative(UiControl<Button>(_mapNavigation, "MapTool_1").HasFocus(),
+                "Canonical signed return did not remain an original command.");
+            TapShortcut(Key.Enter);
+            var returned = await WaitFor(f => f.FunctionName == "COM604" && f.RequestId != signed.RequestId &&
+                f.InputType is "EnterKey" or "AnyKey");
+            await WaitForPresentationAsync(returned);
+            AssertNative(Transcript(returned).Contains("已返回 -1") &&
+                returned.Receipt is { Outcome: "handled", Value: "-1" } negative &&
+                negative.RequestId == signed.RequestId && negative.Revision == signed.Revision,
+                "Signed return did not match the original wait.");
+            GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1");
             await CloseAsync(0);
         }
         catch (Exception failure)
