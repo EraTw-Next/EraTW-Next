@@ -69,7 +69,7 @@ public partial class NextWorkbench
         private readonly List<Button> _confirmButtons = [];
         private Control _answers = null!, _interactionPrompt = null!;
         private Button? _pressedAnswer;
-        private int _answerStart, _answerCapacity;
+        private int _answerStart, _answerCapacity, _revealedAnswer = -1;
         private string _questionText = "", _questionHeading = "", _answerBody = "";
         private double _questionOffset;
         private Control _baseEdit = null!;
@@ -774,6 +774,7 @@ public partial class NextWorkbench
             if (_question is not { } frame) return;
             _pressedAnswer = null;
             _answerStart = start;
+            _revealedAnswer = -1;
             int total = frame.Choices.Length, count = Math.Min(_answerCapacity, total - start);
             if (total > _answerCapacity)
             {
@@ -790,7 +791,6 @@ public partial class NextWorkbench
             for (int i = 0; i < total; i++)
             {
                 var key = _confirmButtons[i];
-                if (key.HasMeta("answer_revealed")) key.RemoveMeta("answer_revealed");
                 if (i < start || i >= start + count)
                 {
                     key.Position = new Vector2(-_answers.Size.X - 8, 0);
@@ -1036,12 +1036,14 @@ public partial class NextWorkbench
                 Vector2 down = default;
                 void Reveal()
                 {
-                    if (key.HasMeta("answer_revealed")) return;
+                    // All answers share one preview. Revisiting a different
+                    // abbreviation must replace the text before it can be chosen.
+                    if (_revealedAnswer == index) return;
                     bool shortened = key.GetMeta("answer_short").AsBool();
                     var bar = _confirmBody.GetVScrollBar();
                     if (!shortened && _confirmBody.Text == _answerBody && (!bar.Visible ||
                         bar.Value <= _questionOffset + 1 && bar.Value + bar.Page > _questionOffset)) return;
-                    key.SetMeta("answer_revealed", true);
+                    _revealedAnswer = index;
                     _confirmBody.Text = shortened ? label + "\n\n" + _answerBody : _answerBody;
                     _confirmBody.ScrollToParagraph(shortened ? 0 : _promptParagraph);
                     revealing = true;

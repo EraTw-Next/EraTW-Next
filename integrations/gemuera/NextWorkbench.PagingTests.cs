@@ -10,19 +10,22 @@ public partial class NextWorkbench
     private async Task<NativeFrame> TestWrappedActionAsync(NativeFrame frame)
     {
         const string fullLabel = "沿石阶走到河边，在「Moon Gate」的灯下站一会儿。遠處還亮著一盞燈；在紙上寫下 River Log 01 和𠮷字，再畫個🙂。沿木橋慢慢走過去，不要驚動蘆葦間的鳥；等到水面平靜，再把看見的燈火和水紋記下來。繼續沿岸走，直到最後一盞燈在霧裡只剩一團小小的光。";
+        const string second = "从桥头向北走，沿着石墙找到旧车站。把时刻表上最后一班列车的到达时间抄在本子里，再从候车室的窗边望向河对岸，直到渡船靠岸、乘客走下跳板，最后一盏路灯也熄灭。";
         var menu = await Act(frame, "85", "NEXT_WRAPPED_ACTIONS_BEGIN");
         await WaitForPresentationAsync(menu);
-        AssertNative(menu.FunctionName == "NEXT_WRAPPED_ACTIONS" && menu.Choices.Length == 3 &&
+        AssertNative(menu.FunctionName == "NEXT_WRAPPED_ACTIONS" && menu.Choices.Length == 4 &&
             menu.Choices[0].Value == "131" && menu.Choices[0].Label == fullLabel &&
-            menu.Choices[1].Value == "132" && menu.Choices[1].Label == "东边的小门" &&
-            menu.Choices[2].Value == "132" && menu.Choices[2].Label == "西边的小门",
+            menu.Choices[1].Value == "133" && menu.Choices[1].Label == second &&
+            menu.Choices[2].Value == "132" && menu.Choices[2].Label == "东边的小门" &&
+            menu.Choices[3].Value == "132" && menu.Choices[3].Label == "西边的小门",
             $"Native line continuations or independent equal-value actions were lost: " +
             $"{string.Join(" | ", menu.Choices.Select(c => c.Value + ":" + c.Label))}.");
         AssertNative(menu.Lines.Count(line => line.Length > 0 && fullLabel.Contains(line, StringComparison.Ordinal)) > 1,
             "Fixture did not exercise a real native line split.");
         var view = _scroll!;
         AssertNative(TextChoiceAllowed(menu, menu.Choices[0]) &&
-            !TextChoiceAllowed(menu, menu.Choices[1]) && !TextChoiceAllowed(menu, menu.Choices[2]),
+            TextChoiceAllowed(menu, menu.Choices[1]) &&
+            !TextChoiceAllowed(menu, menu.Choices[2]) && !TextChoiceAllowed(menu, menu.Choices[3]),
             "Search exposed an ambiguous action.");
         int original = view.DrawerSize;
         foreach (int type in new[] { 23, 36 })
@@ -39,8 +42,8 @@ public partial class NextWorkbench
             AssertNative(view.Passage.GetRect() == wide, "Short window changed logical passage measure.");
             var keys = ScrollAnswerButtons(menu);
             AssertNative(keys[0].AccessibilityName == fullLabel && keys[0].TooltipText == fullLabel &&
-                !keys[0].Disabled && keys[1].Disabled && keys[2].Disabled &&
-                keys[1].AccessibilityName == "东边的小门" && keys[2].AccessibilityName == "西边的小门",
+                !keys[0].Disabled && !keys[1].Disabled && keys[2].Disabled && keys[3].Disabled &&
+                keys[2].AccessibilityName == "东边的小门" && keys[3].AccessibilityName == "西边的小门",
                 "Confirmation lost a long caption or merged ambiguous equal-valued choices.");
             view.FixtureHeading.GrabFocus();
             TapShortcut(Key.Tab);
@@ -50,7 +53,21 @@ public partial class NextWorkbench
                 body.IsVisibleInTree() && body.Text.StartsWith(fullLabel, StringComparison.Ordinal) &&
                 body.GetLineCount() > 2 && body.GetThemeFontSize("normal_font_size") == type - 4,
                 $"The focused abbreviation did not expose the entire native caption at {type} px.");
-            for (int step = 0; step < 5 && !body.HasFocus(); step++) TapShortcut(Key.Tab);
+            TapShortcut(Key.Tab);
+            await WaitForLayout();
+            AssertNative(keys[1].HasFocus() && keys[1].GetMeta("answer_short").AsBool() &&
+                body.Text.StartsWith(second, StringComparison.Ordinal), "Second caption did not replace the first.");
+            body.GetVScrollBar().Value = body.GetVScrollBar().MaxValue;
+            foreach (bool down in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = Key.Tab, ShiftPressed = true, Pressed = down };
+                GetWindow().PushInput(key, true);
+            }
+            await WaitForLayout();
+            AssertNative(keys[0].HasFocus() && body.Text.StartsWith(fullLabel, StringComparison.Ordinal) &&
+                body.GetVScrollBar().Value <= 1, "Reverse Tab left another action in the preview.");
+            AssertPendingScroll(menu);
+            for (int step = 0; step < 6 && !body.HasFocus(); step++) TapShortcut(Key.Tab);
             await WaitForLayout();
             var bar = body.GetVScrollBar();
             AssertNative(body.HasFocus() && bar.Visible && bar.Value <= 1 && bar.Page > 0,
