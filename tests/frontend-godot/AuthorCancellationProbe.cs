@@ -69,7 +69,42 @@ public partial class FrontendProbe
         await Frame();
         Require(!cancel.Visible && editor.Editable && host.Writes == 0 &&
             (moveAway ? close.HasFocus() : editor.HasFocus()), "Completed read lost or stole workspace focus");
+        // A dirty reconnect has its own completion path. The second
+        // connection is immediate, the third waits for Reconnect.
+        Find("AuthorConnect").EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        editor.InsertTextAtCaret("改");
+        editor.EmitSignal(TextEdit.SignalName.TextChanged);
+        var draft = editor.Text;
+        int caret = editor.GetCaretColumn();
+        Find("AuthorConnect").EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
         workbench.RequestClose();
+        workbench.Activate();
+        Require(cancel.HasFocus() && workbench.HasDraft, "Pending draft reconnect lost cancel");
+        void Tap(Key code)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = code, Pressed = down };
+                GetViewport().PushInput(key, true);
+            }
+        }
+        if (moveAway)
+        {
+            Tap(Key.Tab);
+            await Frame();
+            Require(close.HasFocus(), "Tab did not reach return during draft reconnect");
+        }
+        host.Reconnect.SetResult(host.Project);
+        await Frame();
+        Require(editor.Editable && (moveAway ? close.HasFocus() : editor.HasFocus()),
+            $"Draft reconnect moved focus to {GetViewport().GuiGetFocusOwner()?.Name}");
+        if (moveAway) Tap(Key.Enter);
+        else workbench.RequestClose();
+        await Frame();
+        Require(!workbench.Visible && workbench.HasDraft && editor.Text == draft && editor.HasUndo() &&
+            editor.GetCaretColumn() == caret && host.Writes == 0, "Leaving after reconnect mutated the draft");
         workbench.QueueFree();
         await Frame();
     }

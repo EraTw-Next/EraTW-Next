@@ -333,7 +333,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             {
                 _busy = false;
                 Refresh();
-                if (IsVisibleInTree()) _editor.GrabFocus();
+                if (IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null) FocusWorkspace();
             }
         }
     }
