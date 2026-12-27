@@ -11,7 +11,7 @@ internal interface IUiOverlayStack<T> where T : class
     UiLayer? Top { get; }
     bool Concealed { get; }
     bool BlocksFloating { get; }
-    bool Open(UiLayer layer, T? focus, Action dismiss);
+    bool Open(UiLayer layer, T? focus, Action dismiss, Action? focusFallback = null);
     bool Back();
     void Closed(UiLayer layer);
     bool Conceal(T? focus);
@@ -22,7 +22,7 @@ internal interface IUiOverlayStack<T> where T : class
 /// target, so the keyboard never visits a discarded panel between two draws.</summary>
 internal sealed class UiInteractionCoordinator<T>(Func<T, bool> restore, Action focusCurrent) : IUiOverlayStack<T> where T : class
 {
-    private sealed record Entry(UiLayer Layer, T? Return, Action Dismiss);
+    private sealed record Entry(UiLayer Layer, T? Return, Action Dismiss, Action? FocusFallback);
     private readonly List<Entry> _entries = [];
     private T? _privateFocus;
     public UiLayer? Top => _entries.Count == 0 ? null : _entries[^1].Layer;
@@ -34,7 +34,7 @@ internal sealed class UiInteractionCoordinator<T>(Func<T, bool> restore, Action 
         UiLayer.Confirmation => 4, _ => 0
     };
 
-    public bool Open(UiLayer layer, T? focus, Action dismiss)
+    public bool Open(UiLayer layer, T? focus, Action dismiss, Action? focusFallback = null)
     {
         if (Concealed || Top == UiLayer.Confirmation || _entries.Exists(x => x.Layer == layer)) return false;
         int index = _entries.FindIndex(x => Depth(x.Layer) >= Depth(layer));
@@ -43,7 +43,7 @@ internal sealed class UiInteractionCoordinator<T>(Func<T, bool> restore, Action 
             focus = _entries[index].Return;
             RemoveFrom(index, true, false);
         }
-        _entries.Add(new(layer, focus, dismiss));
+        _entries.Add(new(layer, focus, dismiss, focusFallback));
         return true;
     }
 
@@ -82,6 +82,7 @@ internal sealed class UiInteractionCoordinator<T>(Func<T, bool> restore, Action 
         // A live wait may have replaced the opener. Never send focus past a
         // surviving parent sheet, even when its own child has disappeared.
         if (_entries.Count == 0) focusCurrent();
+        else _entries[^1].FocusFallback?.Invoke();
     }
 
     public bool Conceal(T? focus)

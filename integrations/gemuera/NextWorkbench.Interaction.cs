@@ -33,9 +33,9 @@ public partial class NextWorkbench
         view.FocusWait();
     }
 
-    private bool OpenPanel(UiLayer layer, Action dismiss, Control? origin = null)
+    private bool OpenPanel(UiLayer layer, Action dismiss, Control? origin = null, Action? focusFallback = null)
     {
-        if (_closing || !_overlays.Open(layer, origin ?? FocusOwner, dismiss)) return false;
+        if (_closing || !_overlays.Open(layer, origin ?? FocusOwner, dismiss, focusFallback)) return false;
         InterruptGesture();
         return true;
     }

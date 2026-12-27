@@ -59,6 +59,13 @@ internal static class OverlayChecks
         Check(ui.Back() && events.SequenceEqual(["close Search", "close Map", "current wait"]),
             "expired map opener left the new wait without focus");
         events.Clear();
+        Check(ui.Open(Map, "origin", () => events.Add("close map"), () => events.Add("focus close")) &&
+            Open(Search, "expired") && ui.Back() && ui.Conceal(null) &&
+            events.SequenceEqual(["close Search", "focus close"]), "Child failed to restore the parent fallback");
+        Check(ui.Reveal() && ui.Back() &&
+            events.SequenceEqual(["close Search", "focus close", "focus close", "close map", "focus origin"]),
+            "Privacy crossed or lost the surviving parent");
+        events.Clear();
         Check(Open(Settings, "expired") && ui.Conceal("option"), "privacy setup");
         ui.Closed(Settings);
         Check(events.Count == 0 && ui.Reveal() && events.SequenceEqual(["current wait"]),

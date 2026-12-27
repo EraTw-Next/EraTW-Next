@@ -40,6 +40,11 @@ internal sealed partial class MapNavigationOverlay : Control
         _armedDestination = null;
     }
 
+    internal void FocusClose()
+    {
+        if (_close.IsVisibleInTree() && VisibilityLayer != 0) _close.GrabFocus();
+    }
+
     internal void Suspend(bool concealed)
     {
         CancelGesture();
@@ -449,6 +454,7 @@ internal sealed partial class MapNavigationOverlay : Control
             order.Add(_close);
             order.RemoveAll(c => c is Button { Disabled: true });
             int index = order.IndexOf(focus);
+            if (index < 0 && key.ShiftPressed) index = 0;
             order[(index + (key.ShiftPressed ? -1 : 1) + order.Count) % order.Count].GrabFocus();
         }
         else return;

@@ -35,7 +35,7 @@ public partial class NextWorkbench
         if (MapNavigationOpen && ReferenceEquals(_mapFrame, frame)) return true;
         if (DisplayMap(frame) is not { } data) return false;
         bool keep = MapNavigationOpen && SameMapWait(_mapFrame, frame);
-        if (!MapNavigationOpen && !OpenPanel(UiLayer.Map, CloseMapNavigation, origin)) return false;
+        if (!MapNavigationOpen && !OpenPanel(UiLayer.Map, CloseMapNavigation, origin, _mapNavigation.FocusClose)) return false;
         if (IsTravelPicker(frame)) _offeredMap = KeyOf(frame);
         // Keep the live button and its press only across an unchanged timed map.
         // The button owns a projection, never a permit. Release still validates

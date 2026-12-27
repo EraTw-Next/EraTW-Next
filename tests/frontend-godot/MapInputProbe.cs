@@ -100,6 +100,11 @@ public partial class FrontendProbe
                 port.PushInput(key, true);
             }
         }
+        Card(1).ReleaseFocus();
+        Tap(Key.Tab, true);
+        Require(((Button)overlay.FindChild("MapClose", true, false)).HasFocus() && sent == 2,
+            "Reverse tab from no focus skipped close");
+        Card(1).GrabFocus();
         Tap(Key.Tab);
         await Frame();
         var tool = (Button)overlay.FindChild("MapTool_2", true, false);

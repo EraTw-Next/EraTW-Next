@@ -31,6 +31,18 @@ public partial class NextWorkbench
             AssertPendingScroll(frame);
             AssertNative(button.HasFocus(), "Privacy lost the map destination.");
 
+            // Hovering an unavailable card releases the previous travel target.
+            button.ReleaseFocus();
+            TapShortcut(Key.F10);
+            await WaitForLayout();
+            AssertNative(_privacy && !button.IsVisibleInTree(), "Unfocused map was not hidden.");
+            TapShortcut(Key.F10);
+            await WaitForLayout();
+            AssertPendingScroll(frame);
+            AssertNative(UiControl<Button>(_mapNavigation, "MapClose").HasFocus() &&
+                NextBridge.Latest!.Receipt == frame.Receipt, "Unfocused map did not restore to close.");
+            button.GrabFocus();
+
             int attempts = 0;
             var original = _commands;
             _commands = new HostCommandProxy(() => { ++attempts; return null; });
