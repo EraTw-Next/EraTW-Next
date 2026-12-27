@@ -206,6 +206,21 @@ public partial class NextWorkbench
         await WaitForLayout();
         Verify(capacity);
         AssertNative(heading.HasFocus(), "Paging left the focus on a clipped answer.");
+        TapShortcut(Key.Tab);
+        Verify(capacity);
+        AssertNative(keys[capacity].HasFocus(), "Tab after PageDown jumped to the first group.");
+        if (capacity > 1 && capacity + 1 < keys.Length)
+        {
+            heading.GrabFocus();
+            keys[capacity].Disabled = true;
+            try
+            {
+                TapShortcut(Key.Tab);
+                Verify(capacity);
+                AssertNative(keys[capacity + 1].HasFocus(), "Tab selected a disabled answer or left the page.");
+            }
+            finally { keys[capacity].Disabled = false; }
+        }
         TapShortcut(Key.Pageup);
         await WaitForLayout();
         Verify(0);
@@ -221,6 +236,9 @@ public partial class NextWorkbench
         TapShortcut(Key.Pagedown);
         await WaitForLayout();
         Verify(final);
+        TapShortcut(Key.Tab);
+        Verify(final);
+        AssertNative(keys[final].HasFocus(), "Tab left the final group.");
         for (int offset = final - capacity; offset >= 0; offset -= capacity)
         {
             previous.GrabFocus();

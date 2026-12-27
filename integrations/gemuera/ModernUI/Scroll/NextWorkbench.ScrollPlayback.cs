@@ -364,6 +364,20 @@ public partial class NextWorkbench
                 {
                     Control[] editor = FreeAnswer(_question) ? [_answer, _sendAnswer] : [];
                     int count = _question.Choices.Length;
+                    // Page turns deliberately focus the heading. Enter the visible
+                    // group from there, then resume native order across groups.
+                    if (focus == _confirmTitle && !key.ShiftPressed && count > _answerCapacity)
+                    {
+                        int end = Math.Min(count, _answerStart + _answerCapacity);
+                        for (int i = _answerStart; i < end; i++)
+                        {
+                            if (_confirmButtons[i].Disabled) continue;
+                            _confirmButtons[i].GrabFocus();
+                            return true;
+                        }
+                        (editor.FirstOrDefault() ?? _confirmBody).GrabFocus();
+                        return true;
+                    }
                     Control[] order = [_confirmTitle, .. _confirmButtons.Take(count).Where(b => !b.Disabled),
                         .. editor, _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible),
                         .. _confirmButtons.Skip(count).Where(b => b != _sendAnswer && !b.Disabled), .. QuestionNavigation()];
