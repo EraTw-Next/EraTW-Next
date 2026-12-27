@@ -72,15 +72,18 @@ public partial class NextWorkbench
             // a newer display revision cannot shift the native deadline.
             clock.Clear();
             clock.Bind(frame, start, null, null);
-            AssertNative(clock.RemainingMs(frame, start) == null, "Unarmed native timer acquired a deadline.");
+            AssertNative(clock.RemainingMs(frame, start) == null && clock.Attachment(frame) == null, "Unarmed native timer acquired a deadline.");
             clock.Bind(frame, start + 10, start + 80, null);
             var redraw = frame with { Revision = 2 };
             clock.Bind(redraw, start + 79, start + 159, null);
             AssertNative(clock.RemainingMs(redraw, start + 79) == 1 && clock.RemainingMs(redraw, start + 80) == 0,
                 "Late timer attachment leaked across the native boundary.");
+            AssertNative(clock.Attachment(frame) == null && clock.Attachment(redraw) == (start + 10, start + 80),
+                "Redraw lost or reassigned the first timer attachment.");
             var loaded = redraw with { Load = redraw.Load + 1 };
             clock.Bind(loaded, start + 80, start + 160, null);
-            AssertNative(clock.RemainingMs(redraw, start + 80) == null && clock.RemainingMs(loaded, start + 80) == 80,
+            AssertNative(clock.RemainingMs(redraw, start + 80) == null && clock.RemainingMs(loaded, start + 80) == 80 &&
+                clock.Attachment(redraw) == null && clock.Attachment(loaded) == (start + 80, start + 160),
                 "A load inherited a previous wait.");
         }
         Godot.GD.Print("ERATW_WAIT_CLOCK:PASS deadline=80 period=20 lateBind=true reload=true restoredTie=true frameExpiry=true");

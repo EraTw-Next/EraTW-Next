@@ -48,3 +48,21 @@ class MovementResultTests(unittest.TestCase):
                         bind(7, 80, 20, 21), bind(7, 80, -1, 81), follow(6, 81), follow(3, 60), follow(7, 70)]:
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 timed_bindings("\n".join([*sample, invalid]))
+
+    def test_late_clock_read_distinguishes_native_attachment_from_render_delay(self):
+        def trace(relative, available, remaining=0):
+            return [
+                "ERATW_TIMED_BIND revision=1 timeout=80 before=-1 after=-1 scroll=7.0 frame=8.0",
+                f"ERATW_TIMED_ATTACHMENT revision=1 relativeMs={relative} availableMs={available}",
+                f"ERATW_TIMED_FOLLOWUP revision=1 remaining={remaining} elapsed=100.0",
+            ]
+
+        for relative, available, reason in [(5, 0, "expired_on_attach"), (-40, 40, "expired_by_bind"),
+                                            (-39, 40, "expired_after_bind"), (10, 80, "expired_after_bind")]:
+            counts = timed_bindings("\n".join(trace(relative, available)))[80]
+            self.assertEqual((counts["later_expired"], counts[reason]), (1, 1))
+        rows = trace(1, 70)
+        for invalid in (rows[1:], rows[:2], [rows[0], rows[1], rows[1], rows[2]], trace(5, 81),
+                        trace(1, 70, 71), trace(1, 70, -1), trace(1, -1)):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                timed_bindings("\n".join(invalid))

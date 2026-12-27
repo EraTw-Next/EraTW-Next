@@ -128,6 +128,9 @@ internal static class NextBridge
             ? process.NextResumeKojo(request, new(key, 0, default, 3))
             : new(3, default, default, default, "INPUT_STALE");
 
+    internal static (long AttachedAt, long Deadline)? TimerAttachment(NativeFrame shown) =>
+        _clock.Attachment(Stamp(shown));
+
     internal static long? RemainingMs(NativeFrame shown)
     {
         if (shown.TimeoutMs <= 0 || Latest is not { } live || !live.SameInput(shown)) return null;

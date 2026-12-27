@@ -22,6 +22,7 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
     """Group clock observations by native duration within a single fixture process."""
     totals = {}
     pending = {}
+    attachments = {}
     for line in output.splitlines():
         if line.startswith("ERATW_TIMED_BIND "):
             match = re.fullmatch(r"ERATW_TIMED_BIND revision=(\d+) timeout=(\d+) before=(-?\d+) after=(-?\d+) "
@@ -41,6 +42,14 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
                 pending[revision] = (duration, before)
             else:
                 counts["positive" if after else "expired"] += 1
+        elif line.startswith("ERATW_TIMED_ATTACHMENT "):
+            match = re.fullmatch(r"ERATW_TIMED_ATTACHMENT revision=(\d+) relativeMs=(-?\d+) availableMs=(\d+)", line)
+            if not match:
+                raise RuntimeError("Invalid timer attachment")
+            revision, relative, available = map(int, match.groups())
+            if revision not in pending or revision in attachments or available > pending[revision][0]:
+                raise RuntimeError("Unexpected timer attachment")
+            attachments[revision] = relative, available
         elif line.startswith("ERATW_TIMED_FOLLOWUP "):
             match = re.fullmatch(r"ERATW_TIMED_FOLLOWUP revision=(\d+) remaining=(-?\d+) elapsed=\d+\.\d", line)
             if not match:
@@ -52,8 +61,20 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
             if remaining > (duration if before < 0 else before):
                 raise RuntimeError("Clock follow-up exceeded the original deadline")
             counts = totals[duration]
+            if revision in attachments:
+                relative, available = attachments.pop(revision)
+                if not 0 <= remaining <= available:
+                    raise RuntimeError("Follow-up does not match the timer attachment")
+                if remaining == 0:
+                    # Negative relative times mean the native timer was already
+                    # attached before the renderer finished binding this revision.
+                    reason = ("expired_on_attach" if available == 0 else
+                              "expired_by_bind" if relative + available <= 0 else "expired_after_bind")
+                    counts[reason] = counts.get(reason, 0) + 1
             counts["unknown"] -= 1
             counts["replaced" if remaining < 0 else "later" if remaining else "later_expired"] += 1
+    if attachments:
+        raise RuntimeError("Missing follow-up after timer attachment")
     # This fixture always exercises TINPUT 80. A different timed prompt or
     # an empty trace cannot stand in for its measurements.
     if 80 not in totals:

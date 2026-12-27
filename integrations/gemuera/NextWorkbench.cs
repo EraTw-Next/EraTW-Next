@@ -43,7 +43,7 @@ public partial class NextWorkbench : Control
     private const int ChoicePageSize = 16;
     private double _maximumProjectionMs, _maximumReadMs, _maximumApplyMs, _maximumRenderMs;
     private readonly bool _traceProjection = System.Environment.GetEnvironmentVariable("ERATW_TRACE_PROJECTION") == "1";
-    private (PresentationWaitKey Wait, long Start)? _pendingClockSample;
+    private (PresentationWaitKey Wait, long Start, long BoundAt)? _pendingClockSample;
     private readonly List<double> _projectionSamples = new();
 
     public override void _Ready()
@@ -228,6 +228,11 @@ public partial class NextWorkbench : Control
         {
             remaining = NextBridge.RemainingMs(live);
             if (remaining == null) return;
+            if (NextBridge.TimerAttachment(live) is { } timer)
+            {
+                long window = Math.Max(0, timer.Deadline - timer.AttachedAt);
+                GD.Print($"ERATW_TIMED_ATTACHMENT revision={sample.Wait.Revision} relativeMs={timer.AttachedAt - sample.BoundAt} availableMs={window}");
+            }
         }
         _pendingClockSample = null;
         double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(sample.Start).TotalMilliseconds;
@@ -377,7 +382,8 @@ public partial class NextWorkbench : Control
             {
                 long? remaining = NextBridge.RemainingMs(timedBinding);
                 if (remaining == null)
-                    _pendingClockSample = (KeyOf(timedBinding), System.Diagnostics.Stopwatch.GetTimestamp());
+                    _pendingClockSample = (KeyOf(timedBinding), System.Diagnostics.Stopwatch.GetTimestamp(),
+                        System.Environment.TickCount64);
                 GD.Print(FormattableString.Invariant($"ERATW_TIMED_BIND revision={timedBinding.Revision} timeout={timedBinding.TimeoutMs} before={beforeBinding ?? -1} after={remaining ?? -1} scroll={scrollMs - journalMs:F1} frame={elapsed:F1}"));
             }
             // Opt-in timing only. Never include command values, text or asset paths.
