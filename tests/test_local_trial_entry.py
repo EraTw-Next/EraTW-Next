@@ -28,12 +28,31 @@ class LocalTrialEntryTests(unittest.TestCase):
         (game / "CSV").mkdir(parents=True)
         (game / "CSV/GameBase.csv").touch()
         (game / "setting.json").write_bytes(b"{}")
-        (engine / "GodotSharp").mkdir(parents=True)
+        (engine / "GodotSharp/Api/Debug").mkdir(parents=True)
+        for name in ("GodotSharp.dll", "GodotPlugins.dll", "GodotPlugins.runtimeconfig.json"):
+            (engine / "GodotSharp/Api/Debug" / name).write_bytes(b"engine")
+        for name in ("gemuera-c#.deps.json", "gemuera-c#.runtimeconfig.json", "GodotSharp.dll",
+                     "GEmuera.Core.dll", "EraTW.Next.KojoCore.dll"):
+            (host / ".godot/mono/temp/bin/Debug" / name).write_bytes(b"host")
+        self.sources = host, game, engine
         exe = engine / "Godot_v4.7-stable_mono_win64.exe"
         exe.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > args.txt\nexit 17\n')
         exe.chmod(0o755)
         stage(host, game, engine, self.copy, "14251d6")
         self.script = self.copy / "Start-LocalTrial.ps1"
+
+    def test_missing_runtime_rejected_before_copy(self):
+        host, _, engine = self.sources
+        dest = self.copy.parent / "incomplete"
+        for component in (host / ".godot/mono/temp/bin/Debug/GEmuera.Core.dll",
+                          engine / "GodotSharp/Api/Debug/GodotPlugins.dll"):
+            with self.subTest(component=component):
+                original = component.read_bytes()
+                component.unlink()
+                with self.assertRaisesRegex(ValueError, "runtime component"):
+                    stage(*self.sources, dest, "14251d6")
+                self.assertFalse(dest.exists())
+                component.write_bytes(original)
 
     def test_only_checked_launcher(self):
         cmd = (self.copy / "Play.cmd").read_text()
@@ -54,6 +73,9 @@ class LocalTrialEntryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for name in ("host/project.godot", "host/main.tscn", "host/Next/NextWorkbench.tscn",
                      "host/.godot/mono/temp/bin/Debug/gemuera-c#.dll", "host/override.cfg",
+                     "host/.godot/mono/temp/bin/Debug/GEmuera.Core.dll",
+                     "host/.godot/mono/temp/bin/Debug/gemuera-c#.deps.json",
+                     "engine/GodotSharp/Api/Debug/GodotPlugins.dll",
                      "host/project.binary", "host/Next/NextWorkbench.cs.remap",
                      "engine/Godot_v4.7-stable_mono_win64.pck"):
             with self.subTest(name=name):

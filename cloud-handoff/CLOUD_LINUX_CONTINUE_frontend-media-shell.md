@@ -266,3 +266,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 复用按下的行时同步恢复 Godot 节点顺序。密集 W1 验证跨刷前后实际上一焦点、下一焦点一致，Riverside 与返回行先后顺序正确，松开提交最新等待、冷恢复通过。
 - 第十八、十九轮红队复核已同步，按实际合成与编译版本区分前端和宿主结果。f8a6fc0 至 14251d6 共 191 次提交，git diff --check 通过，冻结文件及大媒体改动为零。
 - 私有 Play.cmd 改为先执行包内 PowerShell 入口校验，校验失败不建 profile、不运行引擎。Linux PowerShell 7.4.13 合成目录 2 项+8 子例通过，含替换入口、重映射、混入配置或同名 PCK 拒绝及参数/退出码传递。未降低系统脚本策略，Windows PowerShell 5.1、真实候选及执行策略待验。
+- 私有试开包补查 Core、KojoCore、GodotSharp、GodotPlugins 和运行配置等配套文件。暂存前缺件拒绝，启动前逐文件核对。Linux PowerShell 3 项和 13 子例通过，此前脚本联合回归 100 项及 306 子例通过。
