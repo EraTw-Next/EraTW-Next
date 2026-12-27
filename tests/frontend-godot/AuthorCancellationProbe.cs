@@ -10,7 +10,9 @@ public partial class FrontendProbe
         internal readonly AuthorProject Project = new("/fixture", true, ["sample.story", "second.story"], []);
         internal AuthorStory Story = new("/fixture", "sample.story", "1", "utf-8", "原稿",
             new("ok", [], [], "", "", null));
-        internal readonly TaskCompletionSource<AuthorStory> Saved = new();
+        internal readonly TaskCompletionSource<AuthorStory> Conflict = new(), Saved = new();
+        internal TaskCompletionSource<AuthorStory>? Disk;
+        internal int Reads;
         internal TaskCompletionSource<AuthorAnalysis>? PendingReview;
         internal string? Reviewing;
         internal int Writes, Conflicts;
@@ -22,7 +24,11 @@ public partial class FrontendProbe
             Connected = true;
             return ++_connections == 3 ? Reconnect.Task : Task.FromResult(Project);
         }
-        public Task<AuthorStory> OpenAsync(string path) => _connections == 1 ? First.Task : Task.FromResult(Story);
+        public Task<AuthorStory> OpenAsync(string path)
+        {
+            Reads++;
+            return _connections == 1 ? First.Task : Disk?.Task ?? Task.FromResult(Story);
+        }
         public Task<AuthorAnalysis> ReviewAsync(AuthorStory original, string text)
         {
             if (original != Story) throw new AuthorRevisionConflictException();
@@ -36,7 +42,7 @@ public partial class FrontendProbe
                 Conflicts++;
                 Story = Story with { Revision = "external", Text = "外部修改" };
                 PendingReview = null;
-                throw new AuthorRevisionConflictException();
+                return Conflict.Task;
             }
             Writes++;
             Submitted = proposal == "checked" && original == Story ? text : null;
@@ -347,8 +353,25 @@ public partial class FrontendProbe
         }
         Approve();
         await Frame();
-        Require(service.Conflicts == 1 && service.Writes == 0 && save.Text == "核对磁盘" &&
+        void SelectSibling()
+        {
+            files.GetRoot().GetChildren().Single(item => item.GetText(0) == "second.story").Select(0);
+        }
+        int reads = service.Reads;
+        Require(panel.Saving, "Delayed save did not begin");
+        SelectSibling();
+        await Frame();
+        Require(files.GetSelected()?.GetText(0) == "sample.story" && service.Reads == reads,
+            "A pending save highlighted or opened a sibling");
+        service.Conflict.SetException(new AuthorRevisionConflictException());
+        await Frame();
+        Require(files.GetSelected()?.GetText(0) == "sample.story" && service.Conflicts == 1 && service.Writes == 0 && save.Text == "核对磁盘" &&
             editor.Text == draft && editor.HasUndo() && editor.Editable, "Conflict lost the editable draft");
+        panel.Suspend();
+        panel.Activate();
+        await Frame();
+        Require(files.GetSelected()?.GetText(0) == "sample.story" && editor.HasFocus() && editor.Text == draft &&
+            editor.HasUndo() && service.Reads == reads, "Reopening a conflicted draft lost selection or focus");
         while (editor.HasUndo()) editor.Undo();
         await Frame();
         Require(editor.Text == "原稿" && panel.HasDraft && editor.HasRedo(), "Undo bypassed conflict protection");
@@ -362,6 +385,17 @@ public partial class FrontendProbe
         while (editor.HasRedo()) editor.Redo();
         await Frame();
         Require(editor.Text == draft && editor.HasUndo() && service.Writes == 0, "Conflict lost redo");
+        service.Disk = new();
+        reads = service.Reads;
+        Shortcut(Key.S);
+        await Frame();
+        SelectSibling();
+        service.Disk.SetException(new IOException("disk unavailable"));
+        service.Disk = null;
+        await Frame();
+        Require(files.GetSelected()?.GetText(0) == "sample.story" && service.Reads == reads + 1 &&
+            editor.Text == draft && editor.HasUndo() && editor.Editable && service.Writes == 0,
+            "Disk read failure switched the active file or lost the draft");
         Shortcut(Key.S);
         await Frame();
         Require(confirm.IsVisibleInTree() && confirm.Text == "用此版本比较", "Conflict reused old proposal");

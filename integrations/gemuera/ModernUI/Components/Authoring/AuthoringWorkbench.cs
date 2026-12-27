@@ -343,7 +343,10 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private void SelectFile()
     {
-        if (_project == null || _filling || _busy || _question.Visible || _files.GetSelected() is not { } item) return;
+        if (_project == null || _filling || _files.GetSelected() is not { } item) return;
+        // Tree updates its selection before ItemSelected. A blocked switch
+        // must not label an unrelated file as the draft being saved.
+        if (_busy || _question.Visible) { SelectCurrent(); return; }
         var path = item.GetMetadata(0).AsString();
         if (path.Length == 0 || path == _story?.Path) return;
         GuardDraft(() => LoadStory(path));
