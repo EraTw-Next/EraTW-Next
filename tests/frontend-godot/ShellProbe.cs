@@ -139,6 +139,37 @@ public partial class FrontendProbe
         shell.SetDrawerOpen(false);
         shell.Begin(null, .5f, true);
         Require(!exit.Visible && !diagnostics.Visible, "A new launch kept its old failure control");
+        shell.ShowTitle(options, 12);
+        await Frame();
+        void Pad(JoyButton button, bool pressed)
+        {
+            using var key = new InputEventJoypadButton { ButtonIndex = button, Pressed = pressed };
+            viewport.PushInput(key, true);
+        }
+        void PadTap(JoyButton button) { Pad(button, true); Pad(button, false); }
+        PadTap(JoyButton.DpadDown);
+        var load = (Button)shell.FindChild("TitleChoice1", true, false);
+        Require(load.HasFocus(), "Controller direction missed the second title option");
+        Pad(JoyButton.A, true);
+        shell.SetPrivacy(true);
+        shell.SetPrivacy(false);
+        Pad(JoyButton.A, false);
+        Require(load.HasFocus() && submits == 1, "Interrupted title confirmation crossed concealment");
+        Pad(JoyButton.A, true);
+        shell.ShowTitle(options, 13);
+        await Frame();
+        Pad(JoyButton.A, false);
+        Require(submits == 1, "Old controller release submitted a new title revision");
+        PadTap(JoyButton.DpadDown);
+        await Frame();
+        PadTap(JoyButton.A);
+        Require(submits == 2 && chosen == (13L, "711"), "Controller did not submit the focused title choice once");
+        int settings = 0;
+        shell.SettingsRequested += () => ++settings;
+        PadTap(JoyButton.DpadDown);
+        PadTap(JoyButton.A);
+        Require(settings == 1 && submits == 2, "Title settings shortcut reached the game");
+        GD.Print("ERATW_TITLE_PAD:PASS concealed=true replaced=true submitOnce=true settings=true");
         viewport.QueueFree();
         await Frame();
         GD.Print("ERATW_SHELL:PASS samePID=true restartCount=0 PCM=true leave=true back=true skip=true fallback=true");

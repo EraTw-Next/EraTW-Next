@@ -23,6 +23,7 @@ internal sealed partial class TitleNavigation : Control
     public event Action? SettingsRequested, AuthorRequested, SystemRequested, SkipRequested;
     private long _revision = -1;
     private Button? _held;
+    private (Button Key, int Device)? _localAccept;
     private int _selected;
     private bool _suspended;
     public event Action<long, string>? Chosen;
@@ -87,6 +88,7 @@ internal sealed partial class TitleNavigation : Control
             if (index >= 0) _selected = index;
         };
         button.Pressed += () => { if (!_suspended && IsVisibleInTree()) action(); };
+        button.FocusExited += () => _localAccept = null;
         _links.Add(button);
         _tools.AddChild(button);
     }
@@ -118,6 +120,7 @@ internal sealed partial class TitleNavigation : Control
         _revision = revision;
         _selected = 0;
         _held = null;
+        _localAccept = null;
         foreach (var old in _buttons) if (old.GetParent() == _list) { _list.RemoveChild(old); old.QueueFree(); }
         _buttons.Clear();
         foreach (var option in menu)
@@ -135,6 +138,7 @@ internal sealed partial class TitleNavigation : Control
             button.AddThemeColorOverride("font_color", new Color("fff4e0"));
             int index = _buttons.Count;
             button.FocusEntered += () => _selected = index;
+            button.FocusExited += () => _localAccept = null;
             UiButtons.GuardPress(button,
                 () => _held = !_suspended && ChoiceVisibility.EnsureReadable(_port, button) ? button : null,
                 () => { if (_held == button) _held = null; });
@@ -158,6 +162,7 @@ internal sealed partial class TitleNavigation : Control
 
     internal void Suspend(bool suspended)
     {
+        _localAccept = null;
         _suspended = suspended;
         _held = null;
         if (!suspended) RestoreFocus();
@@ -179,6 +184,22 @@ internal sealed partial class TitleNavigation : Control
             RestoreFocus();
             return true;
         }
+        if (input is InputEventJoypadButton pad && UiButtons.LocalPadAccept(pad))
+        {
+            var held = _localAccept;
+            _localAccept = null;
+            if (pad.IsCanceled() || current.Disabled || !current.IsVisibleInTree() ||
+                _selected < _options && !ChoiceVisibility.EnsureReadable(_port, current)) return true;
+            if (pad.Pressed) _localAccept = (current, pad.Device);
+            else if (held == (current, pad.Device))
+            {
+                // Reuse the button's bound revision and value. Tools have
+                // their own local handlers and never select a native choice.
+                if (_selected < _options) _held = current;
+                current.EmitSignal(BaseButton.SignalName.Pressed);
+            }
+            return true;
+        }
         if (input.IsAction("ui_accept", true)) return input.IsEcho();
         bool previous = input.IsActionPressed("ui_focus_prev", true) ||
             input.IsActionPressed("ui_up", true) || input.IsActionPressed("ui_left", true);
@@ -194,6 +215,7 @@ internal sealed partial class TitleNavigation : Control
     public void Reset()
     {
         _held = null;
+        _localAccept = null;
         _revision = -1;
         _selected = 0;
         Hide();
