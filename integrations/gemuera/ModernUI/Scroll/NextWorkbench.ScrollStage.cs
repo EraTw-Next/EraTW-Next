@@ -99,6 +99,10 @@ public partial class NextWorkbench
             {
                 if (_veil.GetParent() == null) _veil.Free();
             }
+            // The launch drawer can change the theme while this hidden
+            // view is being built. Do not replay unrelated audio preferences.
+            _themeIndex = DrawerTheme(null, _themeIndex);
+            (_locale, _night) = (BetaThemes[_themeIndex].Locale, BetaThemes[_themeIndex].Night);
             startup?.Part("mount");
             startup?.Report(0, "SCROLL_BUILD");
             _message = At(this, new Label { Name = "BetaMessage", MouseFilter = MouseFilterEnum.Ignore,

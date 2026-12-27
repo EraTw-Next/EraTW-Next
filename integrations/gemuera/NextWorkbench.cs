@@ -52,7 +52,7 @@ public partial class NextWorkbench : Control
         _fixedCanvasPreview = true;
         _previewOriginalW1Portrait = OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
         _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
-        ConfigureBootCloseProbe();
+        ConfigureBuildProbes();
         BeginPresentation();
     }
 

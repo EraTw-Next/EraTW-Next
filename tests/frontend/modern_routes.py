@@ -97,7 +97,7 @@ def run(project: Path) -> None:
                 # Exercise the real local checkpoint profile in a disposable game.
                 game = root / "game"
                 shutil.copytree(project / "Next/fixture", game, ignore=shutil.ignore_patterns("debug", "DEBUG"))
-                command += ["--game-root=" + str(game), "--next-content-checkpoints", "--next-window-size=1280x720"]
+                command += ["--game-root=" + str(game), "--next-check-boot-theme", "--next-content-checkpoints", "--next-window-size=1280x720"]
             result = subprocess.run(command, cwd=project, env=env, text=True, encoding="utf-8",
                                     errors="replace", capture_output=True, timeout=60)
             log = result.stdout + result.stderr
@@ -108,6 +108,9 @@ def run(project: Path) -> None:
             if route == WORKBENCH and result.stdout.splitlines().count(
                     "ERATW_CHECKPOINT_RETURN:PASS controller=true mouse=true escape=true sameWait=true") != 1:
                 raise RuntimeError(f"Missing checkpoint return evidence\n{log}")
+            if route == WORKBENCH and log.splitlines().count(
+                    "ERATW_BOOT_THEME:PASS mounted=true persisted=true sameWait=true") != 1:
+                raise RuntimeError(f"Missing startup theme evidence\n{log}")
             evidence = [line for line in result.stdout.splitlines() if line.startswith("ERATW_MODERN_ENTRY:PASS ")]
             expected = f"ERATW_MODERN_ENTRY:PASS root={route or WORKBENCH} stage=ScrollView vm=IntValue clip=False"
             if evidence != [expected] or "leaked at exit" in log:

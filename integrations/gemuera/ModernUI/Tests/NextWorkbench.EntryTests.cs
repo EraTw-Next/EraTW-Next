@@ -7,12 +7,25 @@ using System.Linq;
 public partial class NextWorkbench
 {
     private string? _closeDuringBuild;
-    private void ConfigureBootCloseProbe()
+    private bool _testBuildTheme;
+    private int _selectedBuildTheme = -1;
+    private void ConfigureBuildProbes()
     {
         const string prefix = "--next-close-during-build=";
         var args = OS.GetCmdlineUserArgs();
-        if (DisplayServer.GetName() == "headless" && args.Contains("--next-modern-entry-test"))
-            _closeDuringBuild = args.FirstOrDefault(x => x.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..];
+        if (DisplayServer.GetName() != "headless" || !args.Contains("--next-modern-entry-test")) return;
+        _closeDuringBuild = args.FirstOrDefault(x => x.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..];
+        _testBuildTheme = args.Contains("--next-check-boot-theme");
+    }
+
+    private void SelectThemeDuringBuild()
+    {
+        var bridge = new BackendSettingsBridge();
+        RegisterReadingControls(bridge);
+        var item = bridge.Items.Single(x => x.Id == "ScrollTheme");
+        _selectedBuildTheme = ScrollView.DrawerTheme(null) == 0 ? 1 : 0;
+        AssertNative(_scroll == null && bridge.Select(item, _selectedBuildTheme) &&
+            ScrollView.DrawerTheme(null) == _selectedBuildTheme, "Launch theme change failed during build.");
     }
 
     private static bool ForbiddenSurface(Node node) => node is EmueraContent or FirstWindow or NextNativeSurface;
@@ -190,6 +203,15 @@ public partial class NextWorkbench
                 _shown!.TrialScrollInput && _shown.Choices.SequenceEqual(current.Choices) &&
                 !System.Text.Json.JsonSerializer.Serialize(current).Contains("ScrollTargets", StringComparison.Ordinal),
                 "The live ERB input witness is missing or leaked into the serialized contract.");
+            if (_testBuildTheme)
+            {
+                var layout = ReadDrawerLayout();
+                AssertNative(layout.Scroll && ScrollView.DrawerTheme(_scroll) == _selectedBuildTheme &&
+                    ApplyDrawerLayout(layout with { Points = layout.Points == 21 ? 22 : 21 }) &&
+                    ScrollView.DrawerTheme(null) == _selectedBuildTheme && NextBridge.Latest?.SameInput(frame) == true,
+                    "Mount or font edit replaced the theme selected during startup.");
+                GD.Print("ERATW_BOOT_THEME:PASS mounted=true persisted=true sameWait=true");
+            }
             if (OS.GetCmdlineUserArgs().Contains("--next-content-checkpoints"))
                 await CheckCheckpointReturnAsync(frame);
             GD.Print($"ERATW_MODERN_ENTRY:PASS root={SceneFilePath} stage={_scroll.Name} vm={frame.InputType} clip={_boot.OriginalPlaying}");

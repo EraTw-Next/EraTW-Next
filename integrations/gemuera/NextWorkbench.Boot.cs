@@ -86,6 +86,7 @@ public partial class NextWorkbench
         if (_closing || !IsInsideTree()) return false;
         // The film pumps after ProcessFrame. Return to the tree between
         // costly construction steps without flashing a new status label.
+        if (_testBuildTheme && probe == "scene") SelectThemeDuringBuild();
         bool testClose = probe != null && probe == _closeDuringBuild;
         if (!testClose && budgeted && System.Diagnostics.Stopwatch.GetElapsedTime(_buildSlice).TotalMilliseconds < 24)
             return true;

@@ -70,11 +70,11 @@ public partial class NextWorkbench
             t.Id, t.Name, new(t.Panel), new(t.Ink), new(t.Muted), new(t.Accent), new(t.Secondary),
             new(t.Border), new(t.ScrimRgb), t.Radius, t.Pattern)).ToArray();
 
-        internal static int DrawerTheme(ScrollView? view)
+        internal static int DrawerTheme(ScrollView? view, int fallback = 0)
         {
             if (view != null) return view._themeIndex;
             using var prefs = new ConfigFile();
-            if (prefs.Load(ScrollPrefs) != Error.Ok) return 0;
+            if (prefs.Load(ScrollPrefs) != Error.Ok) return fallback;
             var id = prefs.GetValue("appearance", "theme", "").AsString();
             return Math.Max(0, Array.FindIndex(BetaThemes, theme => theme.Id == id));
         }
