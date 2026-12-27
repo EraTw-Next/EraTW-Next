@@ -275,7 +275,11 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
                    (79, "集市　单程 8 分"), (100, "返回")]
         rows = "".join(f'PRINTBUTTON "[{n}] - {title}", {n}\nPRINTL\n' for n, title in choices)
         homes = "".join(f'PRINTBUTTON "[{i}] - 临水住处 {i}", {i}\nPRINTL\n' for i in range(26))
-        source.write_text("@SYSTEM_TITLE\nCALL SET_MAINHOME\nCALL 引っ越し初期位置設定\nCALL SHOW_USERCOM\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nCALL OTHERREGIONS\nRETURN\n\n" +
+        long_answer = "出发前整理随身物品" * 32
+        answers = "".join(f'PRINTBUTTON "[{value}] {title}", {value}\nPRINTL\n'
+                          for value, title in [(1, "整理"), (4, long_answer), (3, "查看"), (5, long_answer), (2, "整理")])
+        source.write_text("@SYSTEM_TITLE\nCALL SET_MAINHOME\nCALL 引っ越し初期位置設定\nCALL SHOW_USERCOM\nCALL ASK_CHOICES\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nCALL OTHERREGIONS\nRETURN\n\n" +
+                          '@ASK_CHOICES\n' + answers + 'INPUT\nRETURN\n\n'
                           '@SHOW_USERCOM\nPRINTBUTTON "整理[7101]", 7101\nPRINTL\nPRINTBUTTON "整理[7102]", 7102\nPRINTL\n'
                           'PRINTBUTTON "查看[7103]", 7103\nPRINTL\nINPUT\nPRINTBUTTON "整理[7102]", 7102\nPRINTL\n'
                           'PRINTBUTTON "查看[7103]", 7103\nPRINTL\nINPUT\nRETURN\n\n'

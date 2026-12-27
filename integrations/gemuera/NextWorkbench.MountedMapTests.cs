@@ -339,6 +339,24 @@ public partial class NextWorkbench
         var unique = W1BoundButton(next, "7102");
         AssertNative(unique.Text == "整理" && unique != second, "A previous title collision survived its wait");
         PressW1Button(unique);
+        var question = await WaitFor(f => f.FunctionName == "ASK_CHOICES" && f.Choices.Length == 5);
+        await WaitForPresentationAsync(question);
+        var answers = ScrollAnswerButtons(question);
+        string longName = question.Choices[1].Label[4..].Trim();
+        string[] names = ["整理 [1]", longName + " [4]", "查看", longName + " [5]", "整理 [2]"];
+        for (int i = 0; i < answers.Length; ++i)
+        {
+            var answer = answers[i];
+            answer.GrabFocus();
+            await WaitForLayout();
+            AssertNative(answer.HasFocus() && answer.AccessibilityName == names[i] && answer.TooltipText == names[i] &&
+                (i is 1 or 3 ? W1Scroll.FixtureBody.Text.StartsWith(names[i], StringComparison.Ordinal) :
+                    answer.Text == names[i]), $"Question page lost label {i}: {answer.Text} / {answer.AccessibilityName}");
+            AssertPendingScroll(question);
+        }
+        W1Key(Key.Enter);
+        var submitted = await WaitFor(f => f.Receipt?.RequestId == question.RequestId);
+        AssertNative(submitted.Receipt is { Value: "2", Outcome: "handled" }, "Question chose a namesake");
         GD.Print("ERATW_DISTINCT_COMMANDS:PASS names=true keyboard=true freshWait=true");
     }
 

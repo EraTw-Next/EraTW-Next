@@ -509,6 +509,24 @@ public partial class NextWorkbench
             return "已启用 · " + (title.StartsWith(mark, StringComparison.Ordinal) ? title[mark.Length..].TrimStart() : title);
         }
 
+        // Compare final captions across all pages, including state marks. Only
+        // restore keys verified on this button. Never derive a key from its index.
+        private static void RestoreDistinctKeys(List<int> abbreviated, int count,
+            Func<int, (string Title, string Value)> read, Action<int, string> rename)
+        {
+            var titles = new Dictionary<string, string?>(StringComparer.Ordinal);
+            for (int i = 0; i < count; ++i)
+            {
+                var (title, value) = read(i);
+                if (!titles.TryAdd(title, value) && titles[title] != value) titles[title] = null;
+            }
+            foreach (int i in abbreviated)
+            {
+                var (title, value) = read(i);
+                if (titles[title] == null) rename(i, $"{title} [{value}]");
+            }
+        }
+
         private void BindOptions(NativeFrame frame)
         {
             _options.Clear();
@@ -590,21 +608,10 @@ public partial class NextWorkbench
                 var option = new Option(choice, title, group == "交流", index, group, active, switched);
                 _options.Add(option);
             }
-            // Compare the final captions, including state marks. Only restore keys
-            // verified on this very button, never a guessed value or source index.
             if (abbreviated != null)
-            {
-                var titles = new Dictionary<string, string?>(StringComparer.Ordinal);
-                foreach (var option in _options)
-                    if (!titles.TryAdd(option.Title, option.Choice.Value) && titles[option.Title] != option.Choice.Value)
-                        titles[option.Title] = null;
-                foreach (int i in abbreviated)
-                {
-                    var option = _options[i];
-                    if (titles[option.Title] == null)
-                        _options[i] = option with { Title = $"{option.Title} [{option.Choice.Value}]" };
-                }
-            }
+                RestoreDistinctKeys(abbreviated, _options.Count,
+                    i => (_options[i].Title, _options[i].Choice.Value),
+                    (i, title) => _options[i] = _options[i] with { Title = title });
             // Timed local travel already exposes the live choices on the scroll.
             // Don't mount a second, hidden set of buttons on every native tick.
             if (PaperMenu || frame is not { FunctionName: "COM400", TimeoutMs: > 0 })

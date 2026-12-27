@@ -686,9 +686,9 @@ public partial class NextWorkbench
                 c.Source is { File.Length: > 0, Line: > 0 });
         }
 
-        private static string QuestionCaption(NativeFrame frame, NativeChoice choice, out bool active)
+        private static string QuestionCaption(NativeFrame frame, NativeChoice choice, out bool active, out bool strippedKey)
         {
-            string title = AskChoiceCaption(frame, choice, ChoiceCaption(frame, choice), out active);
+            string title = AskChoiceCaption(frame, choice, ChoiceCaption(frame, choice, out strippedKey), out active);
             if (!IsAskMenu(frame) || choice.Value.Length == 0 || !choice.Value.All(char.IsAsciiDigit) ||
                 frame.Choices.Count(c => c.Value == choice.Value) != 1) return title;
             string label = choice.Label.Trim();
@@ -696,7 +696,9 @@ public partial class NextWorkbench
             if (bracket <= 0 || label[..bracket].Trim() != choice.Value || !label.EndsWith(']') ||
                 label.IndexOf(']') != label.Length - 1 || label.LastIndexOf('[') != bracket) return title;
             string body = label[(bracket + 1)..^1].Trim();
-            return body.Length == 0 ? title : body;
+            if (body.Length == 0) return title;
+            strippedKey = true;
+            return body;
         }
 
         // Only an identified dedicated surface keeps its own entries. In
@@ -989,10 +991,12 @@ public partial class NextWorkbench
                 _confirmButtons.Add(_sendAnswer);
                 return;
             }
+            List<int>? abbreviated = null;
             for (int i = 0; i < frame.Choices.Length; i++)
             {
                 var choice = frame.Choices[i];
-                string label = QuestionCaption(frame, choice, out bool active);
+                string label = QuestionCaption(frame, choice, out bool active, out bool strippedKey);
+                if (strippedKey) (abbreviated ??= []).Add(i);
                 var surface = frame.ButtonSurface;
                 Texture2D? icon = surface is null ? null : _owner._answerIcons[i];
                 if (surface is not null && string.IsNullOrWhiteSpace(label))
@@ -1066,7 +1070,7 @@ public partial class NextWorkbench
                     if (!shortened && _confirmBody.Text == _answerBody && (!bar.Visible ||
                         bar.Value <= _questionOffset + 1 && bar.Value + bar.Page > _questionOffset)) return;
                     _revealedAnswer = index;
-                    _confirmBody.Text = shortened ? label + "\n\n" + _answerBody : _answerBody;
+                    _confirmBody.Text = shortened ? key.AccessibilityName + "\n\n" + _answerBody : _answerBody;
                     _confirmBody.ScrollToParagraph(shortened ? 0 : _promptParagraph);
                     revealing = true;
                 }
@@ -1115,6 +1119,10 @@ public partial class NextWorkbench
                     PageAnswers(input);
                 };
             }
+            if (abbreviated != null)
+                RestoreDistinctKeys(abbreviated, frame.Choices.Length,
+                    i => (_confirmButtons[i].AccessibilityName, frame.Choices[i].Value),
+                    (i, title) => _confirmButtons[i].AccessibilityName = _confirmButtons[i].TooltipText = title);
             if (frame.Choices.Length > _answerCapacity)
             {
                 KeyButton(host, "‹", pagerX, 8, 44, 34, () => TurnAnswers(-1), 22, _confirmButtons).AccessibilityName = "上一组";
