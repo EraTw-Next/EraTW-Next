@@ -242,6 +242,8 @@ public partial class NextWorkbench
         AssertNative(find.HasFocus() && !_tools.Visible, "Search lost the page control on return.");
         Verify(0);
         GD.Print("ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true riskParity=true");
+        heading.GrabFocus();
+        TapShortcut(Key.Ctrl);
         keys[0].GrabFocus();
         keys[0].EmitSignal(BaseButton.SignalName.ButtonDown);
         TapShortcut(Key.Pagedown);
@@ -250,6 +252,10 @@ public partial class NextWorkbench
         await WaitForLayout();
         Verify(capacity);
         AssertNative(heading.HasFocus(), "Paging left the focus on a clipped answer.");
+        TapShortcut(Key.Right);
+        Verify(capacity);
+        AssertNative(keys[capacity].HasFocus(), "Direction after PageDown used the previous group.");
+        heading.GrabFocus();
         TapShortcut(Key.Tab);
         Verify(capacity);
         AssertNative(keys[capacity].HasFocus(), "Tab after PageDown jumped to the first group.");
@@ -267,6 +273,20 @@ public partial class NextWorkbench
         }
         TapShortcut(Key.Pageup);
         await WaitForLayout();
+        Verify(0);
+        // Simulate the disabled-to-ready transition of a graphical choice
+        // without depending on the worker finishing on a particular frame.
+        keys[0].Disabled = true;
+        CancelShortcut();
+        heading.GrabFocus();
+        TapShortcut(Key.Ctrl);
+        using (var icon = new PlaceholderTexture2D { Size = new Vector2(12, 12) })
+        {
+            view.ShowReadyIcon(_boundScroll!, 0, icon);
+            TapShortcut(Key.Right);
+            AssertNative(!keys[0].Disabled && keys[0].HasFocus(), "Ready icon was skipped by cached shortcuts.");
+            keys[0].Icon = null;
+        }
         Verify(0);
         for (int offset = capacity; offset < keys.Length; offset += capacity)
         {

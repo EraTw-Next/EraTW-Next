@@ -625,8 +625,11 @@ public partial class NextWorkbench
                 (uint)index >= (uint)_confirmButtons.Count) return;
             var key = _confirmButtons[index];
             key.Icon = icon;
+            bool wasDisabled = key.Disabled;
             key.Disabled = frame.Choices.Count(c => c.Value == frame.Choices[index].Value) != 1 ||
                 !CardTargetAllowed(frame, index);
+            if (wasDisabled != key.Disabled && ReferenceEquals(_owner._choiceBinding, frame))
+                _owner.CancelShortcut();
             RefreshAnswerIcon(frame, index);
             LayoutAnswers(_answerStart);
         }
@@ -766,6 +769,9 @@ public partial class NextWorkbench
         {
             int next = _answerStart + delta * _answerCapacity;
             if (_question is null || (uint)next >= (uint)_question.Choices.Length) return;
+            // Only an explicit group change abandons the old preview.
+            // Focus-driven layout (including a numeric jump) retains its digits.
+            _owner.CancelShortcut();
             _confirmTitle.GrabFocus();
             LayoutAnswers(next);
         }
