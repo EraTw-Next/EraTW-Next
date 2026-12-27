@@ -5,6 +5,19 @@ internal static class SettingsPageChecks
 {
     public static void Run()
     {
+        var display = new BackendSettingsBridge();
+        bool fullscreen = true;
+        int height = 900;
+        display.Switch(0, "Display", "Fullscreen", "全屏", "", () => fullscreen, value => fullscreen = value, false);
+        display.Choice(0, "Display", "Resolution", "窗口高度", "", () => height, value => height = value,
+            [720, 900], 720, ready: () => !fullscreen);
+        var limited = SettingsPages.ResetNotice(0, display);
+        Check(limited.Prompt.Contains("窗口高度") && limited.Success.Contains("窗口高度已保留") &&
+            display.Reset(0) && !fullscreen && height == 900, "Reset expanded beyond the fullscreen confirmation");
+        var windowed = SettingsPages.ResetNotice(0, display);
+        Check(windowed != limited && !windowed.Success.Contains("窗口高度已保留") && display.Reset(0) &&
+            height == 720, "Windowed reset did not restore the available height");
+        Check(SettingsPages.ResetNotice(0, null) == windowed, "Headless reset invented a window height");
         var custom = new PresentationPreferences
         {
             BootVideo = "keep.mp4", ShowBootHint = false, SettingsPage = 2, ScalePercent = 175,

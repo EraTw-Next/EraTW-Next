@@ -87,17 +87,22 @@ internal sealed partial class PresentationDrawer
         int page = CurrentPage;
         int request = _positionRequest;
         if (!_reset.Visible) return;
+        var notice = SettingsPages.ResetNotice(page, _backend);
         ConfirmRequested?.Invoke($"将「{SettingsPages.Titles[page]}」恢复为默认值？",
-            page == 4 ? "仅恢复可调整的全局项目。保留需要单独确认的设置与正在采集的输入回放，不更改存档。" :
-                "确认后将替换本页的自定义设置。其他页面保持不变。", "恢复默认", () =>
+            notice.Prompt, "恢复默认", () =>
         {
             if (!Visible || !_scrim.Visible || page != CurrentPage || _directory.Visible ||
                 request != _positionRequest) return;
+            if (notice != SettingsPages.ResetNotice(page, _backend))
+            {
+                Status("窗口状态已变化，请重新确认恢复范围");
+                return;
+            }
             bool saved = _backend?.Reset(page) != false;
             RefreshBackend();
             if (page == 0 && _read != null) saved &= ApplyReading(_read().Defaults);
             _settings.Update(SettingsPages.Reset(page, _settings.Current));
-            Status(saved ? SettingsPages.Titles[page] + "已恢复默认值" : "部分设置未能保存");
+            Status(saved ? notice.Success : "部分设置未能保存");
         });
     }
 
