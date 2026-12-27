@@ -165,6 +165,10 @@ public partial class NextWorkbench
             TapShortcut(Key.F10);
             await WaitForLayout();
             AssertNative(_privacy && !button.IsVisibleInTree(), "Unfocused map was not hidden.");
+            AssertNative(!await TrialAction(frame, "dismiss") && !await TrialAction(frame, "move", 0) &&
+                _privacy && MapNavigationOpen && _overlays.Top == UiLayer.Map,
+                "Trial action altered a concealed map.");
+            AssertPendingScroll(frame);
             TapShortcut(Key.F10);
             await WaitForLayout();
             AssertPendingScroll(frame);
@@ -282,6 +286,12 @@ public partial class NextWorkbench
             await WaitForLayout();
             AssertNative(_overlays.Top == UiLayer.Map && title.HasFocus() &&
                 NextBridge.Latest?.Receipt == risk.Receipt, "Confirmation cancellation escaped the map.");
+            PhysicalClick(title);
+            await WaitForLayout();
+            AssertNative(!await TrialAction(risk, "move", 0) && _overlays.Top == UiLayer.Confirmation &&
+                await TrialAction(risk, "dismiss") && _overlays.Top == UiLayer.Map && title.HasFocus(),
+                "Trial input escaped a confirmation or closed its parent.");
+            AssertPendingScroll(risk);
             PhysicalClick(title);
             await WaitForLayout();
             PhysicalClick(UiControl<Button>(_confirm, "ConfirmAction"));

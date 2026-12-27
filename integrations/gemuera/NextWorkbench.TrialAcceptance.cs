@@ -142,6 +142,13 @@ public partial class NextWorkbench
             frame.Revision != command.GetProperty("revision").GetInt64() ||
             NextBridge.Latest is not { } latest || latest.SessionId != frame.SessionId || latest.Revision != frame.Revision)
             return new { ok = false, reason = "stale UI frame" };
+        // A masked map remains mounted. Its controls cannot receive trial
+        // gestures until the curtain is gone and no confirmation covers it.
+        if (action is not ("capture" or "decorations") &&
+            (_privacy || _closing || _transitioning || _overlays.Concealed))
+            return new { ok = false, reason = "presentation unavailable" };
+        if (_overlays.Top == UiLayer.Confirmation && action is not ("capture" or "decorations" or "dismiss"))
+            return new { ok = false, reason = "confirmation open" };
         switch (action)
         {
             case "latency_arm" when ScrollReady() && GetWindow().HasFocus():
@@ -228,6 +235,7 @@ public partial class NextWorkbench
                 return new { ok = named != null && _scroll!.AtlasPanel.IsAncestorOf(named)
                     ? ActivateVisibleButton(named) : Click(named) };
             case "dismiss":
+                if (_overlays.Top == UiLayer.Confirmation) return new { ok = _overlays.Back() };
                 if (MapNavigationOpen && _overlays.Top == UiLayer.Map) CloseMapNavigation();
                 else if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
                 else if (ReadingHistory) CloseHistory();
@@ -252,7 +260,6 @@ public partial class NextWorkbench
                 _scroll!.TrialAdvance();
                 return new { ok = true, submitted = _submittedRevision == frame.Revision };
             case "atlas":
-                if (_privacy || _closing || _transitioning) return new { ok = false };
                 if (MapNavigationOpen || Visible(_scroll?.AtlasPanel))
                     return new { ok = _overlays.Top == (MapNavigationOpen ? UiLayer.Map : UiLayer.Menu) };
                 if (!ScrollReady() || _overlays.BlocksFloating) return new { ok = false };
@@ -260,7 +267,6 @@ public partial class NextWorkbench
                 return new { ok = ActivateVisibleButton(opener as Button) &&
                     (MapNavigationOpen || Visible(_scroll.AtlasPanel)) };
             case "reading":
-                if (_privacy || _closing || _transitioning) return new { ok = false };
                 if (MapNavigationOpen && _overlays.Top == UiLayer.Map)
                     CloseMapNavigation();
                 else if (Visible(_scroll?.AtlasPanel) && _overlays.Top == UiLayer.Menu)
@@ -279,7 +285,8 @@ public partial class NextWorkbench
                         return new { ok = false };
                     destination.GrabFocus();
                     await WaitForLayout(3);
-                    if (!MapNavigationOpen || !ReferenceEquals(frame, _shown) || !IsInstanceValid(destination) ||
+                    if (!MapNavigationOpen || _overlays.Top != UiLayer.Map || !ReferenceEquals(frame, _shown) ||
+                        CurrentCommandWait() != KeyOf(frame) || !IsInstanceValid(destination) ||
                         !destination.HasFocus()) return new { ok = false };
                     return new { ok = ActivateVisibleButton(destination) && _submittedRevision == frame.Revision };
                 }
