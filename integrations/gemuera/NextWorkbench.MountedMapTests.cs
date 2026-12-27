@@ -112,12 +112,28 @@ public partial class NextWorkbench
         await WaitForLayout();
         var report = UiControl<Panel>(ui, "BetaReport");
         AssertNative(report.IsVisibleInTree() && !ui.AtlasPanel.Visible, "Map notice did not open.");
-        if (mouse) PhysicalClick(report.FindChildren("*", "Button", true, false).OfType<Button>()
-            .Single(b => b.AccessibilityName == "关闭"));
+        var close = report.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.AccessibilityName == "关闭");
+        close.ReleaseFocus();
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(_privacy && _overlays.Concealed, "Notice did not enter privacy.");
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(!_privacy && close.HasFocus(), "Notice lost its local close control.");
+        if (mouse) PhysicalClick(close);
         else TapShortcut(Key.Escape);
         await WaitForLayout();
         AssertNative(_overlays.Top == UiLayer.Menu && ui.AtlasPanel.IsVisibleInTree() && notice!.HasFocus() &&
             !report.Visible && list.ScrollVertical == offset, "Notice discarded map, scroll position or focus.");
+        AssertPendingScroll(wait);
+        notice!.ReleaseFocus();
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(!_privacy && FocusOwner is Button { Text: "收起" } local && !local.HasMeta("native_value") &&
+            list.ScrollVertical == offset, "Unfocused atlas armed a game action on reveal.");
         AssertPendingScroll(wait);
         TapShortcut(Key.Escape);
         await WaitForLayout();

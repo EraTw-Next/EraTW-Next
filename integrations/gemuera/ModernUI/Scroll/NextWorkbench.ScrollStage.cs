@@ -130,7 +130,8 @@ public partial class NextWorkbench
 
         private void ShowLayer(Panel page, Button? profileEntry = null)
         {
-            if (!_veil.Visible && !_owner.OpenPanel(UiLayer.Menu, () => CloseOverlay(true))) return;
+            if (!_veil.Visible && !_owner.OpenPanel(UiLayer.Menu, () => CloseOverlay(true),
+                focusFallback: RestoreOverlayFocus)) return;
             CancelGesture();
             _atlasReportReturn = null;
             // A portrait's secondary menu has no direct toolbar entry to return to.
@@ -145,6 +146,16 @@ public partial class NextWorkbench
         }
 
         private void UpdateOverlayInput() => _veil.MouseFilter = ScrollModal ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+
+        private void RestoreOverlayFocus()
+        {
+            if (!_veil.IsVisibleInTree()) return;
+            // An authored "return" can be a VM choice. Recover to the local
+            // dismissal control, even when the first visible pin is enabled.
+            if (_atlas.IsVisibleInTree() && _atlasDismiss is { } close && ReturnFocus(close)) return;
+            if (_profile.IsVisibleInTree() && ReturnFocus(_profileClose)) return;
+            FocusOverlay(false);
+        }
 
         private void FocusOverlay(bool reverse)
         {

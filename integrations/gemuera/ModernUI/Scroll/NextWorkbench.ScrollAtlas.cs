@@ -156,7 +156,7 @@ public partial class NextWorkbench
         private readonly List<Button> _mapKeys=[];
         private Button? _atlasPress;
         private readonly List<(Button Button, Vector2 Cell)> _pins=[];
-        private Button? _returnKey, _areaConfirm;
+        private Button? _returnKey, _areaConfirm, _atlasDismiss;
         private ScrollContainer _travelList=null!;
         private VBoxContainer _travelRows=null!;
         private string? _listDecision;
@@ -358,7 +358,7 @@ public partial class NextWorkbench
             _atlasNote.Text=!travel?"查看地图 · 仅浏览":encounter?
                 "请选择下一步。":"请选择目的地。";
             foreach (var old in _mapKeys) old.Name="Retired_"+old.GetInstanceId();
-            ClearButtons(_mapKeys); _pins.Clear(); _returnKey=_areaConfirm=null;
+            ClearButtons(_mapKeys); _pins.Clear(); _returnKey=_areaConfirm=_atlasDismiss=null;
             _travelList.Hide();
             if (!home && _listDecision!=f.DecisionId) _travelList.ScrollVertical=0;
             ShowLayer(_atlas);
@@ -483,7 +483,7 @@ public partial class NextWorkbench
                 {
                     _returnKey.Name="ScrollExit_"+f.Choices.IndexOf(back);
                     _returnKey.SetMeta("native_value",back.Value);
-                    Tool("关闭",CloseOverlay);
+                    _atlasDismiss = Tool("关闭",CloseOverlay);
                 }
                 // An outing marker and a region number are not local room coordinates.
                 bool localMap=f.FunctionName=="COM400" && f.InputType=="StrValue" && region.MapMode=="LOCAL";
@@ -595,6 +595,7 @@ public partial class NextWorkbench
                 _mode.Text = _storyMode = (encounter ? "途中" : "地图选择") + timer;
                 _hint.Text = _storyHint = "收起后可从「" + _allActions.Text + "」重新查看";
             }
+            _atlasDismiss ??= _returnKey;
             LayoutAtlas(); Refresh();
             if (IsVisibleInTree()) FocusOverlay(false);
             if (home && (scroll > 0 || focus is not null))
