@@ -16,13 +16,15 @@ internal static class SnakeMediaChecks
                 SnakeMediaCatalog.ChooseRoot(temp, root) != (temp, "环境指定") ||
                 SnakeMediaCatalog.ChooseRoot("relative", root) != ("relative", "环境指定 · 请使用本地绝对路径"))
                 throw new InvalidOperationException("Scene source did not describe the selected local path.");
-            if (!SnakeMediaCatalog.Load(root).IsEmpty)
+            var absent = SnakeMediaCatalog.Load(root);
+            if (!absent.IsEmpty || absent.SourceDetail != "目录不存在或不可访问 · 未找到可用素材")
                 throw new InvalidOperationException("Missing media directory must be optional.");
             Directory.CreateDirectory(root);
             const string key = "正常位_stand_挿入";
             string clip = Path.Combine(root, key + ".gif");
             WriteGif(clip);
             var catalog = SnakeMediaCatalog.Load(root);
+            if (catalog.SourceDetail.Length != 0) throw new InvalidOperationException("Usable scene directory reported unavailable.");
             Hit(catalog, key, clip);
             for (int i = 0; i <= 3; i++) Hit(catalog, key + "_" + i, clip);
             Miss(catalog, key + "_0_1", key + "_a", key + "_", "COM60", "60", "../" + key,
@@ -152,7 +154,8 @@ internal static class SnakeMediaChecks
         WriteGif(replacement);
         Hit(SnakeMediaCatalog.Load(directory), "registered_1", replacement);
         Hit(SnakeMediaCatalog.Load(directory, pak, default), "registered", replacement);
-        if (SnakeMediaCatalog.Load(Path.Combine(temp, "absent"), pak, default).Resolve("registered") != clip)
+        var fallback = SnakeMediaCatalog.Load(Path.Combine(temp, "absent"), pak, default);
+        if (fallback.Resolve("registered") != clip || fallback.SourceDetail != "目录不存在或不可访问 · 已使用备用资源包")
             throw new InvalidOperationException("A missing loose directory suppressed the pack.");
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();

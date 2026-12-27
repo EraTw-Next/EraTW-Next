@@ -52,6 +52,7 @@ internal sealed class SceneMediaEpoch
 internal interface ISceneMediaCatalog
 {
     bool IsEmpty { get; }
+    string SourceDetail => "";
     SnakeMedia? Resolve(string sprite, bool allowAtlas);
 }
 
@@ -97,6 +98,13 @@ internal sealed class SceneMediaSession : IDisposable
 
     private ISceneMediaCatalog? Catalog =>
         !_lifetime.IsCancellationRequested && _scan.IsCompletedSuccessfully ? _scan.Result : null;
+
+    internal string DescribeSource(string source)
+    {
+        if (!_scan.IsCompleted) return source + " · 正在查找素材";
+        if (Catalog is not { } catalog) return source + " · 无法读取素材";
+        return catalog.SourceDetail.Length == 0 ? source : source + " · " + catalog.SourceDetail;
+    }
 
     public bool Covers(string[] keys, bool atlas)
     {

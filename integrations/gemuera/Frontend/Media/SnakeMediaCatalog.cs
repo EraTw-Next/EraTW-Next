@@ -15,6 +15,7 @@ internal sealed class SnakeMediaCatalog : ISceneMediaCatalog
     private readonly Dictionary<string, SnakeMedia> _clips = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SnakeMedia> _frames = new(StringComparer.OrdinalIgnoreCase);
     private SnakeMediaCatalog? _fallback;
+    public string SourceDetail { get; private set; } = "";
 
     private SnakeMediaCatalog() { }
     public bool IsEmpty => _clips.Count == 0 && _frames.Count == 0 && (_fallback?.IsEmpty ?? true);
@@ -45,16 +46,28 @@ internal sealed class SnakeMediaCatalog : ISceneMediaCatalog
                             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                         catalog._fallback = FromPack(localPack, token);
                 }
-                else if (IsPack(mediaRoot)) return FromPack(mediaRoot, token);
+                else if (IsPack(mediaRoot))
+                {
+                    var selected = FromPack(mediaRoot, token);
+                    if (selected.IsEmpty) selected.SourceDetail = "资源包不可用或没有可用素材";
+                    return selected;
+                }
+                else catalog.SourceDetail = root.Exists ? "目录不可用" : "目录不存在或不可访问";
             }
             catch (Exception e) when (Unavailable(e))
             {
                 // An incomplete index might omit the crop records that identify atlas files.
-                catalog = new SnakeMediaCatalog();
+                catalog = new SnakeMediaCatalog { SourceDetail = "目录读取失败" };
             }
         }
+        bool empty = catalog.IsEmpty;
         if (fallbackPak != null && LocalPath(fallbackPak) && IsPack(fallbackPak))
             (catalog._fallback ?? catalog)._fallback = FromPack(fallbackPak, token);
+        if (empty)
+        {
+            string result = catalog.IsEmpty ? "未找到可用素材" : "已使用备用资源包";
+            catalog.SourceDetail = catalog.SourceDetail.Length == 0 ? result : catalog.SourceDetail + " · " + result;
+        }
         return catalog;
     }
 
