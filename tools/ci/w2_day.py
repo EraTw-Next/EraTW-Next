@@ -23,6 +23,8 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.modern_entry import verify_modern_entries
+from tools.ci.native import probe_environment
+from tools.compose_gemuera import agent_prompt_source
 from tools.native_client import NativeClient
 
 BASE = "7d5ed067f6b590c5b9757f23d3bfe88395bb96f6"
@@ -163,6 +165,24 @@ def note(report: dict, name: str, frame: dict, expected: dict | None = None) -> 
         expect(frame, expected)
 
 
+def verify_overlay(overlay: Path, files: dict[str, str]) -> None:
+    for source in overlay.rglob("*"):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(overlay).as_posix()
+        # The host embeds the prompt as generated C# and ships no loose Markdown.
+        managed = "Next/" + relative
+        if relative == "agent.md":
+            managed = "Next/AgentPrompt.Default.g.cs"
+            raw = agent_prompt_source(source)
+        else:
+            raw = source.read_bytes()
+        if relative.startswith("fixture/"):
+            raw = raw.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
+        if files.get(managed) != hashlib.sha256(raw).hexdigest():
+            raise Blocked("Assembled overlay does not match this source tree: " + relative)
+
+
 def preflight(project: Path) -> dict:
     missing = []
     godot = os.environ.get("GODOT_BIN", "")
@@ -205,15 +225,7 @@ def preflight(project: Path) -> dict:
             raise Blocked("Managed source changed or unavailable: " + name)
     # Do not accidentally test a later UI/backend tree from the moving branch.
     overlay = ROOT / "integrations/gemuera"
-    for source in overlay.rglob("*"):
-        if not source.is_file():
-            continue
-        relative = source.relative_to(overlay).as_posix()
-        raw = source.read_bytes()
-        if relative.startswith("fixture/"):
-            raw = raw.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")
-        if files.get("Next/" + relative) != hashlib.sha256(raw).hexdigest():
-            raise Blocked("Assembled overlay does not match this source tree: " + relative)
+    verify_overlay(overlay, files)
     if not (project / "project.godot").is_file():
         raise Blocked("Godot project missing")
     return {"godotVersion": version, "upstreamHead": head,
@@ -296,11 +308,7 @@ def native_session(project: Path, folder: Path, game: Path, profile: Path,
                    watch: Path, number: int, report: dict):
     verify_modern_entries(project)
     endpoint, log = folder / f"endpoint-{number}.json", folder / f"host-{number}.log"
-    environment = os.environ.copy()
-    for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
-        location = folder / "settings" / key
-        location.mkdir(parents=True, exist_ok=True)
-        environment[key] = str(location)
+    environment = probe_environment(folder / "settings")
     args = [os.environ["GODOT_BIN"], "--headless", "--path", str(project),
             "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
             "--next-control=" + str(endpoint), "--next-watch=" + str(watch),
