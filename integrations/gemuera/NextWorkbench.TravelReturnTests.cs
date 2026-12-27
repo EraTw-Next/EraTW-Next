@@ -521,9 +521,25 @@ public partial class NextWorkbench
         OpenW1Atlas();
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
-        await WaitForFreshW1TimedMapAsync(map);
-        Guid intent = EmueraThread.instance.AssertNextObservedChoiceStales(() =>
-            PressW1Button(W1Button("ConfirmWorldExit")));
+        var selected = _exitIntent ?? throw new InvalidOperationException("Missing route inspection.");
+        var ready = await WaitForFreshW1TimedMapAsync(map);
+        AssertNative(MatchesExit(selected, ready) && !MatchesExit(selected, ready with {
+            ContentEpoch = ready.ContentEpoch + 1 }) && !MatchesExit(selected, ready with {
+            LoadEpoch = ready.LoadEpoch + 1 }) && !MatchesExit(selected, ready with {
+            RequestId = selected.Wait.Request }) && !MatchesExit(selected, ready with {
+            Revision = selected.Wait.Revision }), "Route binding accepted a partial or cross-epoch refresh.");
+        // Replay the actual earlier display state while the owner already holds
+        // its next timed request. Only the latter can enter the real mailbox.
+        var bound = _shown;
+        Guid intent;
+        try
+        {
+            _shown = map;
+            _exitIntent = selected;
+            intent = EmueraThread.instance.AssertNextObservedChoiceStales(() =>
+                PressW1Button(W1Button("ConfirmWorldExit")));
+        }
+        finally { _shown = bound; }
         var refused = await WaitFor(f => f.Receipt?.IntentId == intent);
         await WaitForPresentationAsync(refused);
         AssertNative(refused.Receipt is { Outcome: "stale-before-consumption", Value: "22" } &&

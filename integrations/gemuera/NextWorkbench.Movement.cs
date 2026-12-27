@@ -8,7 +8,10 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private sealed record ExitIntent(Guid Session, string Decision, long Request, long Revision, RegionPosition Origin, RegionCandidate Candidate);
+    private sealed record ExitIntent(PresentationWaitKey Wait, RegionPosition Origin, RegionCandidate Candidate)
+    {
+        public string Decision => Wait.Decision!;
+    }
     private sealed record ExitSubmission(Guid Session, long Request, long Revision, string Decision,
         RegionPosition Origin, RegionCandidate Candidate, string? ObservedPlace);
     private ExitSubmission? _recentExitSubmission;
@@ -85,20 +88,8 @@ public partial class NextWorkbench
         ObserveTargetSelection(frame);
         if (_exitIntent is { } old)
         {
-            if (old.Session != frame.SessionId || old.Decision != frame.DecisionId ||
-                frame is not { Ended: false, Region: { Status: "observed", Current: { } current } region } ||
-                current.Area != old.Origin.Area || current.Room != old.Origin.Room ||
-                !region.Candidates.Contains(old.Candidate) || !HasObservedExitChoice(frame, old.Candidate))
-                ClearExitInspection();
-            else if (old.Request != frame.RequestId || old.Revision != frame.Revision)
-            {
-                // Timed redisplay of the same observed route is not a new selection.
-                // Confirmation still requires the exact latest request and revision.
-                if (frame is { FunctionName: "COM400", TimeoutMs: > 0, RequestId: >= 0 })
-                    _exitIntent = old with { Request = frame.RequestId, Revision = frame.Revision };
-                else
-                    ClearExitInspection();
-            }
+            if (!MatchesExit(old, frame)) ClearExitInspection();
+            else if (old.Wait != KeyOf(frame)) _exitIntent = old with { Wait = KeyOf(frame) };
         }
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
         // A local map's timed redraw still belongs to the current inspection.
@@ -350,8 +341,7 @@ public partial class NextWorkbench
                     !entry.IsVisibleInTree() || entry.Disabled ||
                     _shown is not { Ended: false, RequestId: >= 0,
                         Region: { Status: "observed", Current: not null } } shown ||
-                    NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
-                    live.RequestId != shown.RequestId || live.Revision != shown.Revision)
+                    NextBridge.Latest is not { Ended: false, Error: null } live || !SameRouteWait(KeyOf(shown), live))
                     return;
                 GoToWorld(WorldPage.Reading, true);
             };
@@ -418,14 +408,30 @@ public partial class NextWorkbench
             NativeRegion.Resolve(choice.Source) == candidate.Source;
     }
 
+    // The journal and the owner can observe the same timed redraw in either
+    // order. Never carry an inspection across a load or content replacement.
+    private static bool SameRouteWait(PresentationWaitKey before, NativeFrame live)
+    {
+        var now = KeyOf(live);
+        return before == now || live is { FunctionName: "COM400", TimeoutMs: > 0 } &&
+            before.SameDecision(now) && now.Request > before.Request && now.Revision > before.Revision;
+    }
+
+    private static bool MatchesExit(ExitIntent intent, NativeFrame frame) =>
+        frame is { Ended: false, Error: null, RequestId: >= 0,
+            Region: { Status: "observed", Current: { } current } region } &&
+        SameRouteWait(intent.Wait, frame) && current.Area == intent.Origin.Area &&
+        current.Room == intent.Origin.Room && region.Candidates.Contains(intent.Candidate) &&
+        HasObservedExitChoice(frame, intent.Candidate);
+
     private void SelectObservedExit(string? id)
     {
         _exitIntent = null;
-        if (_shown is { DecisionId: { } decision, Region: { Status: "observed", Current: { } place } data } frame &&
+        if (_shown is { DecisionId: not null, Region: { Status: "observed", Current: { } place } data } frame &&
             data.Candidates.FirstOrDefault(c => $"native_{c.ChoiceIndex}" == id && c.Kind == "exit") is { } candidate &&
             HasObservedExitChoice(frame, candidate) &&
             candidate.Availability is "not-evaluated" or "gate-accepted-at-sample")
-            _exitIntent = new(frame.SessionId, decision, frame.RequestId, frame.Revision, place, candidate);
+            _exitIntent = new(KeyOf(frame), place, candidate);
         UpdateDepartureControl();
     }
 
@@ -439,9 +445,7 @@ public partial class NextWorkbench
         UpdateDepartureControl();
         // A timer redraw can preserve the same decision; a changed menu may
         // reuse a list index, so do not restore focus by index alone.
-        if (NextBridge.Latest is { Ended: false, Region: { Status: "observed" } region } live &&
-            live.SessionId == inspected.Session && live.DecisionId == inspected.Decision &&
-            region.Candidates.Contains(inspected.Candidate) &&
+        if (NextBridge.Latest is { } live && MatchesExit(inspected, live) &&
             _worldAtlas?.FocusExitRow($"native_{inspected.Candidate.ChoiceIndex}") == true)
             return true;
         _worldHeading.GrabFocus();
@@ -483,11 +487,7 @@ public partial class NextWorkbench
             ReadingHistory || EditingPalette || _transitioning || _closing) return;
 
         var latest = NextBridge.Latest;
-        if (latest is not { Ended: false, RequestId: >= 0, Region: { Status: "observed", Current: { } from } data } ||
-            latest.SessionId != intent.Session || latest.DecisionId != intent.Decision ||
-            latest.RequestId != intent.Request || latest.Revision != intent.Revision ||
-            !HasObservedExitChoice(latest, intent.Candidate) || from.Area != intent.Origin.Area || from.Room != intent.Origin.Room ||
-            !data.Candidates.Contains(intent.Candidate) ||
+        if (latest is not { Region: { } data } || !MatchesExit(intent, latest) ||
             !DispatchChoice(latest, intent.Decision, intent.Candidate.Value))
         {
             ClearExitInspection();
