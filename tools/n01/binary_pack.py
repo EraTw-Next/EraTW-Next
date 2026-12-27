@@ -1095,7 +1095,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     from .symbols import canonical_key
     from .terms import (BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
                         Expr, Fill, Index, Method, PostIncrementIndex, RandomIndex, RandomRange, RemoveArray,
-                        SharedTextSlot, SplitText, TextChoice, _index_shadowed, is_text, stable_index)
+                        QUERY_TEXT_VECTORS, SharedTextSlot, SplitText, TextChoice, _index_shadowed, is_text, stable_index)
     from .w3_s16_split_tail import prepare_frame
     from . import w3_boot22_arrays
     boot22 = isinstance(defaults, _SystemFrameSizes)
@@ -1938,15 +1938,16 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 if (v.name in ('CMATCH', 'FINDCHARA', 'SUMARRAY', 'MATCH', 'FINDELEMENT', 'FINDLASTELEMENT')
                         and isinstance(head, Slot) and canonical_key(head.bank) not in bound_names):
                     bounds = v.args[1 if v.name == 'SUMARRAY' else 2:]
-                    if head.bank in CSV_NAME_BANKS:
-                        if (type(head) is not SharedTextSlot or head.indices != (0,) or not symbols
+                    if head.bank in QUERY_TEXT_VECTORS:
+                        owner = SharedTextSlot if head.bank in CSV_NAME_BANKS else Slot
+                        if (type(head) is not owner or head.indices != (0,) or not symbols
                                 or _index_shadowed(head.bank, symbols) or _index_shadowed(v.name, symbols)):
-                            raise ValueError('CAPABILITY_DENIED: unregistered name column')
+                            raise ValueError('CAPABILITY_DENIED: unregistered text vector')
                         # Missing end is the current token length, even for an
                         # explicit exact flag. Read it between start and exact.
                         defaults_by_position = (0, Builtin(f'query.VARSIZE.{head.bank}.0', ()), 0)
                         if len(bounds) > len(defaults_by_position):
-                            raise ValueError('SPEC_CONFLICT: name column bounds')
+                            raise ValueError('SPEC_CONFLICT: text vector bounds')
                         bounds = tuple(defaults_by_position[i] if a is None else a for i, a in enumerate(bounds))
                     wire = f'query.{v.name}.{head.bank}.{len(bounds)}'
                     if pure_signature(wire) and None not in bounds:
@@ -1979,10 +1980,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     wire = f'bulk.{v.name}{len(bounds)}.{head.bank}'
                     shape = _bulk_signature(wire)
                     # The complete, authenticated ERH vector has no live row
-                    # or range validation to precede the indexed needle read.
+                    # or range validation to precede the needle. A linked
+                    # method runs once, before E reads any array contents.
                     fixed = (needle and boot22 and not bounds and bank in _ERH and not _ERH[bank].chara
                              and _ERH[bank].size > 0 and checked_erh and checked_erh(bank))
                     if (not shape or None in bounds or needle and not (type(needle[0]) in (int, Literal)
+                            or fixed and isinstance(needle[0], Method) and is_text(needle[0]) == (bank in _TEXT_READS)
                             or isinstance(needle[0], Slot) and (all(type(i) is int for i in needle[0].indices)
                                                               or fixed and stable_index(needle[0])))):
                         raise ValueError('SPEC_CONFLICT: unsupported array search shape')

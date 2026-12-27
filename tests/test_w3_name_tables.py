@@ -1,4 +1,4 @@
-"""Immutable Str1DConstantToken columns remain live, typed host reads."""
+"""Native name columns and text vectors keep the original storage and search semantics."""
 import pytest
 
 from tests.n01_linked import linked_public_package
@@ -49,6 +49,56 @@ def test_name_search_retains_bank_identity_and_optional_bounds(tmp_path):
         'query.FINDELEMENT.BASENAME.1': ((1, 1, 2), 1),
     }
     assert not any(b.access == 'write' for b in grants)
+
+
+def test_result_search_preserves_the_missing_endpoint(tmp_path):
+    raw = b'@SYSTEM_TITLE\n#DIMS L_RS\nRETURN FINDELEMENT(RESULTS, L_RS, , , 1)\n'
+    _, _, grants = linked_public_package(tmp_path, raw)
+    assert {b.name: b.parameters for b in grants if b.name.startswith('query.')} == {
+        'query.VARSIZE.RESULTS.0': (), 'query.FINDELEMENT.RESULTS.3': (1, 1, 1, 1, 2)}
+    assert not any(b.access == 'write' for b in grants)
+    for wire in ('query.MATCH.RESULTS.3', 'query.SUMARRAY.RESULTS.0', 'query.FINDELEMENT.RESULT.3'):
+        with pytest.raises(ValueError):
+            native_policy([wire])
+
+
+def test_original_page_range_and_linked_method_search():
+    from hashlib import sha256
+    import os
+    from pathlib import Path
+    from tests.n01_linked import bind_public, original_scripts, public_package
+    from tools.n01 import batch
+
+    if not (source := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the original text search callers')
+    root = Path(source)
+    folder = 'ERB/fromEN/Custom_Commands/'
+    entries = {
+        'ERB/ステータス表示関連/QOL_能力表示.ERB': ('get_disp_page_range',),
+        'ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT_FUNC.ERB': (
+            'get_name_by_name_elem', 'list_by_dt_add_any_column', 'ask_m_ref', 'inputs_no_brank'),
+        folder + 'Add_Custom_Commands.ERB': ('add_custom_scom11_modularcheck',),
+        folder + 'Add_Custom_SCOM11 Reverse Spitroast Fingering.ERB': ('add_custom_scom_module11',),
+        folder + 'Sex Modules/ADD_SEX_MODULES.ERB': (
+            'add_sex_module_start', 'add_sex_module_add_action', 'add_sex_module_finish',
+            'add_current_pose', 'add_sex_module_actionstring', 'get_valid_targetnum',
+            'add_sex_module_chara_valid', 'add_sex_module_actor_valid'),
+        'ERB/COMMON.ERB': ('get_targetnum', 'ask_yn'),
+        'ERB/魔改内容/TRANSLATION/CSV.ERB': ('name_tr',),
+    }
+    raw, manifest, symbols, package = original_scripts(root, entries)
+    title = 'ERB/LookupEntry.ERB'
+    raw[title] = b'@SYSTEM_TITLE\nCALL LIST_BY_DT_ADD_ANY_COLUMN(0)\nCALL GET_DISP_PAGE_RANGE(6)\nRETURN RESULT:1\n'
+    manifest[title] = batch.Source(title, sha256(raw[title]).hexdigest(), 'utf-8')
+    files = {}
+    for path, names in (entries | {title: ('system_title',)}).items():
+        units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
+        files[path] = tuple(u for u in units if u.name in names)
+        assert len(files[path]) == len(names)
+    order = (title, *batch.engine_order(root, set(entries), sorted_mode=False))
+    _, _, grants = public_package(bind_public(files, raw, manifest, symbols, package, order))
+    assert {'bulk.FINDELEMENT0.ADD_SEX_MODULE_ACTION', 'SPLIT_ITEM'} <= {g.name for g in grants}
+    assert not any('DISP_MEMO' in g.name for g in grants)
 
 
 def test_csv_text_uses_the_current_roster_number_and_live_column(tmp_path):

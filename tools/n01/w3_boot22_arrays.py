@@ -208,11 +208,11 @@ def const_cell(cells, text, axis):
 
 def const_operand(value, declarations, rewrite, fresh, checked_erh=None, symbols=None):
     """In _frame_unit.rewrite, before generic slot/builtin handling. No access to write grants."""
-    find = type(value) is Builtin and value.name == 'FINDELEMENT' and len(value.args) == 2
+    find = type(value) is Builtin and value.name == 'FINDELEMENT' and 2 <= len(value.args) <= 5
     head = value.args[0] if find else value
     if not isinstance(head, Slot) or len(head.indices) != 1:
         return None
-    if (find and type(head) is SharedTextSlot and head == SharedTextSlot('SORT_TARGET', (0,))
+    if (find and len(value.args) == 2 and type(head) is SharedTextSlot and head == SharedTextSlot('SORT_TARGET', (0,))
             and head.bank not in declarations and checked_erh and checked_erh('erh.SORT_TARGET')
             and type(value.args[1]) is SharedTextSlot and value.args[1].bank == 'COLUMN_NAME'
             and 'COLUMN_NAME' not in declarations and checked_erh('erh.COLUMN_NAME')):
@@ -238,11 +238,23 @@ def const_operand(value, declarations, rewrite, fresh, checked_erh=None, symbols
         return const_cell(cells, False, x)
     if head.indices != (0,) or is_text(value.args[1]) != text:
         return None
-    needle = value.args[1]
+    needle, *bounds = value.args[1:]
     if text:
-        # Plain alphanumeric patterns only: ordinal substring equals E's unanchored .NET regex.
-        if type(needle) is Literal and needle.text.isalnum():
-            return next((i for i, s in enumerate(cells) if needle.text in s), -1)
+        # Without regex operators the first match has the literal's length.
+        # Keep the last legal start (size) and let const_cell check the
+        # signed index once. No transient copy of the table in a private frame.
+        if type(needle) is not Literal or any(c in r'\.^$|?*+()[]{}' for c in needle.text):
+            return None
+        start, end, exact = (bounds[i] if i < len(bounds) and bounds[i] is not None else default
+                             for i, default in enumerate((0, len(cells), 0)))
+        if type(end) is not int or not 0 <= end <= len(cells) or type(exact) is not int:
+            return None
+        first = [-1] * (len(cells) + 1)
+        for i in reversed(range(end)):
+            match = needle.text == cells[i] if exact else needle.text in cells[i]
+            first[i] = i if match else first[i + 1]
+        return const_cell(first, False, rewrite(start))
+    if bounds:
         return None
     if type(needle) is int:
         return cells.index(needle) if needle in cells else -1

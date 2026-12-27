@@ -1552,19 +1552,19 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             string[] p = wire.Split('.');
             if (p.Length != 4 || p[3] is not ("0" or "1" or "2" or "3")) return 0;
             string bank = p[2];
-            bool names = CsvNameBank(bank);
-            if (p[3] == "3" && (!names || p[1] is not ("FINDELEMENT" or "FINDLASTELEMENT"))) return 0;
+            bool textVector = CsvNameBank(bank) || bank == "RESULTS";
+            if (p[3] == "3" && (!textVector || p[1] is not ("FINDELEMENT" or "FINDLASTELEMENT"))) return 0;
             bool vector = bank is "ITEM" or "TARGET" or "FLAG" or "TFLAG" or "GLOBAL" or "RESULT" or "UP" or "DOWN";
             bool column = ReadArity(bank) == 2 && !Layout(bank, out _) && !TextBank(bank);
             if (p[1] == "VARSIZE" && p[3] == "0" && args.IsEmpty &&
-                (vector || column || names || bank is "STR" or "TSTR" or "SAVESTR")) return 1;
+                (vector || column || textVector || bank is "STR" or "TSTR" or "SAVESTR")) return 1;
             bool text = bank is "NAME" or "CALLNAME" or "NICKNAME" or "MASTERNAME" or "CSTR";
             bool valid = p[1] switch {
                 "CMATCH" or "FINDCHARA" => column || text || bank == "NO",
                 "SUMCARRAY" or "MAXCARRAY" or "INRANGEARRAY" or "INRANGECARRAY" => column,
                 "SUMARRAY" => vector || column,
-                "MATCH" or "FINDELEMENT" => vector || column || names,
-                "FINDLASTELEMENT" => names,
+                "MATCH" or "FINDELEMENT" => vector || column || textVector,
+                "FINDLASTELEMENT" => textVector,
                 _ => false
             };
             int values = p[1] switch
@@ -1576,7 +1576,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             int size = p[3][0] - '0' + ReadArity(bank) + values;
             if (!valid || args.Length != size) return 0;
             for (int i = 0; i < size; i++)
-                if (args[i] != ((text || names) && i == size - 1 ? 2 : 1)) return 0;
+                if (args[i] != ((text || textVector) && i == size - 1 ? 2 : 1)) return 0;
             return 1;
         }
         if (wire == "format.integer" && args is [1, 1, 1]) return 2;

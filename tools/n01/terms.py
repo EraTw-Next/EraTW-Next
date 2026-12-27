@@ -436,7 +436,8 @@ CSV_NAME_BANKS = _SEARCH_NAMES | {'ABLNAME', 'BASENAME'}
 # Query grants bind the method AND the audited system bank. A caller
 # supplies only values, never a variable name or a writable reference.
 _QUERY_ARRAYS = frozenset('ITEM TARGET FLAG TFLAG GLOBAL RESULT UP DOWN'.split())
-_QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | CSV_NAME_BANKS | {'STR', 'TSTR', 'SAVESTR'}
+QUERY_TEXT_VECTORS = CSV_NAME_BANKS | {'RESULTS'}
+_QUERY_SIZES = _QUERY_ARRAYS | CHAR_ARRAYS | QUERY_TEXT_VECTORS | {'STR', 'TSTR', 'SAVESTR'}
 _QUERY_START = {
     'SUMCARRAY': 1, 'MAXCARRAY': 1,
     'MATCH': 2, 'CMATCH': 2, 'FINDCHARA': 2, 'FINDELEMENT': 2,
@@ -455,11 +456,11 @@ def query_signature(wire):
         return None
     _, op, bank, count = parts
     bounds = (1,) * int(count)
-    if bank in CSV_NAME_BANKS and op in ('FINDELEMENT', 'FINDLASTELEMENT'):
+    if bank in QUERY_TEXT_VECTORS and op in ('FINDELEMENT', 'FINDLASTELEMENT'):
         return (*bounds, 1, 2), 1
     if count == '3':
         return None
-    if bank in CSV_NAME_BANKS and op == 'MATCH':
+    if bank in QUERY_TEXT_VECTORS and op == 'MATCH':
         return (*bounds, 1, 2), 1
     if op == 'VARSIZE' and bank in _QUERY_SIZES and not bounds:
         return (), 1

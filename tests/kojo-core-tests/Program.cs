@@ -411,6 +411,12 @@ internal static partial class Program
         Assert(!CompatDispatch.Authorize(cell, "TCVARNAME2", text) &&
                !CompatDispatch.Authorize(cell, "OTHERNAME", text), "closed name table list");
         var search = new Signature(1, [1, 1, 1, 1, 2], 1);
+        Assert(CompatDispatch.Authorize(query, "query.FINDELEMENT.RESULTS.3", search) &&
+               CompatDispatch.Authorize(query, "query.VARSIZE.RESULTS.0", search with { Parameters = [] }) &&
+               !CompatDispatch.Authorize(query, "query.FINDELEMENT.RESULTS.3", search with { Parameters = [1, 1, 1, 1, 1] }) &&
+               !CompatDispatch.Authorize(query, "query.MATCH.RESULTS.3", search) &&
+               !CompatDispatch.Authorize(query, "query.SUMARRAY.RESULTS.0", search with { Parameters = [1] }),
+               "RESULTS search uses live text storage");
         Assert(CompatDispatch.Authorize(query, "query.FINDELEMENT.TCVARNAME.3", search) &&
                CompatDispatch.Authorize(query, "query.FINDLASTELEMENT.EXPNAME.3", search) &&
                CompatDispatch.Authorize(query, "query.MATCH.ABLNAME.0", search with { Parameters = [1, 2] }) &&

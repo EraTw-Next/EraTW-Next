@@ -1157,7 +1157,10 @@ def _native_reachable(nodes, block, ops, labels, ref, *, single_entry):
     # Keep each real entry. A live TRY elsewhere in the function doesn't make
     # a disconnected NEXT reachable. Its hit/miss edges are already in the
     # graph above. CATCH itself is a marker which normal fallthrough skips.
-    _check(all(ref(i) in seen for i in labels.values()), 'unreachable core records')
+    # When the linker proves the header is the only entry, local labels
+    # have no callers except the already checked edges. A disconnected
+    # GOTO cycle after RETURN cannot make a second entry into this block.
+    _check(single_entry or all(ref(i) in seen for i in labels.values()), 'unreachable core records')
     for i, op in enumerate(ops, 1):
         if op.kind == 'catch':
             _check(ref(i + 1) in seen, 'unreachable catch entry')

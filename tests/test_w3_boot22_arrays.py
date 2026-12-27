@@ -86,6 +86,22 @@ def test_const_arrays_read_once_and_find_the_first_matching_element():
     assert len(program.nodes) and {'TOINT', 'SPLIT_ITEM'} <= caps and v.args[0].args[3] == 128
 
 
+def test_const_text_find_samples_start_once_and_keeps_the_empty_suffix():
+    cells = ('---abc', '---', 'a', '---')
+    table = PrivateText('PAGES', 4, False, AT, cells, True)
+    axis = Method('GET_START', ())
+    def find(pattern, start, end, exact):
+        query = Builtin('FINDELEMENT', (SharedTextSlot('PAGES', (0,)), Literal(pattern), start, end, exact))
+        return const_operand(query, {'PAGES': (table, (4,), True)}, lambda x: x, None)
+    assert find('---', axis, None, 1) == Builtin('TOINT', (
+        Builtin('SPLIT_ITEM', (Literal('1/1/3/3/-1'), Literal('/'), axis, 5)),))
+    assert find('---', 0, 4, 0) == 0
+    assert find('---', 2, 3, 1) == find('---', 4, 4, 1) == -1
+    assert find('---|a', 0, 4, 1) is None
+    with pytest.raises(ValueError, match='CONST selector'):
+        find('---', -1, 4, 1)
+
+
 def test_live_const_text_lookup_preserves_slashes_and_empty_fields():
     axis = Slot('LOCAL', (0,))
     # Trait descriptions contain literal slashes. An escaped delimiter or

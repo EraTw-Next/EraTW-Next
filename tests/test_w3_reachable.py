@@ -175,6 +175,20 @@ def test_closed_procedures_park_neither_after_a_jump_nor_after_two_returns(tmp_p
     assert live == dict(State=1, Code='OK', Scalar=0, Text='')
 
 
+def test_only_proved_header_entry_may_discard_a_disconnected_local_cycle(tmp_path):
+    from tests.n01_linked import run_frame_packages
+
+    loop = b'$RETRY\nWAIT\nGOTO RETRY\n'
+    raw = b'@SYSTEM_TITLE\nCALL Closed\nRETURN RESULT\n@Closed\nRETURN 7\n' + loop
+    live = b'@SYSTEM_TITLE\nCALL Closed\nRETURN RESULT\n@Closed\nGOTO RETRY\nRETURN 7\n' + loop
+    _, (done, parked) = run_frame_packages(tmp_path, [
+        linked_public_package(tmp_path / 'dead', raw), linked_public_package(tmp_path / 'live', live)])
+    assert done['State'] == 2 and done['Scalar'] == 7
+    assert parked['State'] == 1
+    with pytest.raises(CoreLoweringError, match='unreachable core records'):
+        compile_body(b'@SYSTEM_TITLE\nRETURN 7\n' + loop)
+
+
 def test_ablup_only_enters_canonical_parameterless_slots_at_the_header(tmp_path):
     from tools.n01.binary_pack import full_layout
 
