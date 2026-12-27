@@ -3,19 +3,19 @@ import json
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import Builtin, Index, Literal, RandomIndex, SharedTextSlot, Slot, Store
 
 
 class TagSearch(unittest.TestCase):
-    def packet(self, source):
+    def proof(self, source):
         result = build({'a.erb': source})
         self.assertFalse([(u.name, issue.code, issue.at.line) for u in result.files['a.erb'] for issue in u.issues])
         result.draft('a.erb')
-        return result, json.loads(_pack(result))['units']
+        return result, _rule_proof(result)['units']
 
     def test_tag_methods(self):
-        result, wire = self.packet('''@SYSTEM_TITLE
+        result, proof_ops = self.proof('''@SYSTEM_TITLE
 LOCALS = %MakeTags(1)%
 LOCAL = ScoreTags(LOCALS, "A/B") * 2
 RETURN
@@ -85,14 +85,14 @@ RETURNF SCORE
                 self.assertEqual(clear.value.dest.indices, (Index(Slot(axis, (0,))),))
                 self.assertEqual(clear.value.value, '')
                 self.assertTrue(any(op.kind == 'split-text' for op in ops[:writes[0]]))
-        self.assertEqual(json.dumps(wire[1]['ops']).count('RandomIndex'), 1)
-        self.assertEqual(json.dumps(wire[2]['ops']).count('FINDELEMENT'), 1)
+        self.assertEqual(json.dumps(proof_ops[1]['ops']).count('RandomIndex'), 1)
+        self.assertEqual(json.dumps(proof_ops[2]['ops']).count('FINDELEMENT'), 1)
 
     def test_debugger_extents(self):
         banks = ('FLAG TFLAG CFLAG BASE MAXBASE EXP ABL TALENT PALAM JUEL EX SOURCE EQUIP TEQUIP ITEM MARK '
                  'RELATION STAIN GOTJUEL NOWEX TCVAR STR CSTR TSTR TRAINNAME').split()
         body = ''.join(f'REPEAT VARSIZE("{bank}")\nLOCAL = COUNT\nREND\n' for bank in banks)
-        result, _ = self.packet('@SYSTEM_TITLE\nVARSIZE TFLAG\nLOCAL:9 = RESULT\n' + body + 'RETURN\n')
+        result, _ = self.proof('@SYSTEM_TITLE\nVARSIZE TFLAG\nLOCAL:9 = RESULT\n' + body + 'RETURN\n')
         ops = unit(result).ops
         self.assertEqual(ops[0].value, Store(Slot('RESULT', (0,)), Builtin('VARSIZE', (Literal('TFLAG'),))))
         self.assertEqual(ops[1].value.value, Slot('RESULT', (0,)))

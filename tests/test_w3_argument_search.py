@@ -52,6 +52,59 @@ def test_argument_search_runs_in_the_binary_vm(tmp_path):
     assert [int(row[4:]) for row in run.stdout.splitlines() if row.startswith('I64 ')] == [c[-1] for c in cases]
 
 
+def test_result_commands_use_typed_operands_and_the_live_borrowed_vector(tmp_path):
+    from tests.n01_linked import linked_public_package, run_frame_packages
+
+    raw = b"""@SYSTEM_TITLE
+#DIM DYNAMIC Choices, 4
+Choices:0 = 8
+Choices:1 = 7
+Choices:2 = 7
+Choices:3 = 2
+CALL FindMatches(Choices)
+RETURN RESULT
+@FindMatches(Items)
+#DIM REF Items
+#DIM DYNAMIC Hits
+RESULT = 7
+MATCH Items, RESULT
+Hits = RESULT
+FINDELEMENT Items, RESULT
+RETURN Hits * 10 + RESULT
+"""
+    package = linked_public_package(tmp_path / 'ref', raw)
+    grants, outcomes = run_frame_packages(tmp_path, [package])
+    assert {'frame.d.i.range', 'frame.d.i.match', 'frame.d.i.find'} <= grants[0].keys()
+    assert outcomes == [dict(State=2, Code='OK', Scalar=23, Text='')]
+
+    _, _, bindings = linked_public_package(tmp_path / 'query', b"""@SYSTEM_TITLE
+CALL ReadLevel("500")
+RETURN RESULT
+@ReadLevel(ARGS)
+ISNUMERIC ARGS
+SIF !RESULT
+    RETURN -1
+TOINT ARGS
+GETPALAMLV RESULT, 15
+RETURN RESULT
+""")
+    assert {'ISNUMERIC', 'TOINT', 'GETPALAMLV', 'write.RESULT'} <= {b.name for b in bindings}
+
+
+def test_query_statements_require_fixed_unshadowed_types():
+    def parse(line, macros=()):
+        symbols = Symbols(native=True, game=True, engine_ordered=True, builtins=BUILTINS, macro_names=set(macros))
+        raw = f'@Probe(Items)\n#DIM REF Items\n{line}\nRETURN RESULT\n'.encode()
+        return lower(raw, author=False, aliases={}, symbols=symbols)[0]
+
+    assert not parse('MATCH Items, 2').issues
+    for line in ('MATCH Items:1, 2', 'MATCH Items, "2"', 'FINDELEMENT Items, 1, 0',
+                 'ISNUMERIC ARG', 'TOINT ARG', 'TOINT ARGS, 1', 'GETPALAMLV ARG', 'GETPALAMLV ARGS, 2'):
+        assert parse(line).issues, line
+    for name in ('RESULT', 'MATCH'):
+        assert parse('MATCH Items, 2', (name,)).issues
+
+
 def test_argument_search_refuses_unproved_operands():
     for query in ('-1, 0, 201', '-1, LOCAL', 'ARG:1'):
         with pytest.raises(ValueError, match='unproved ARG search operands'):

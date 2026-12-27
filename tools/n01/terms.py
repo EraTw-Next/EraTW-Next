@@ -1579,7 +1579,9 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
                 valid = (type(size) is int and size > 0 and
                          (type(head) is SharedTextSlot and symbols.private_text[key] == head.bank
                           if key in symbols.private_text else type(head) is Slot and not is_text(head)))
-                if ordered and name == 'FINDELEMENT' and size is None:
+                # REF borrows its extent at link time. Only a rank-one head
+                # reaches this branch, and frame.range checks the actual bounds.
+                if ordered and size is None and (name == 'FINDELEMENT' or symbols.game and not symbols.author_source):
                     valid = (type(head) is SharedTextSlot if key in symbols.private_text else type(head) is Slot)
                 if valid and size is not None:
                     # UserDefinedVariableToken checks each endpoint independently, including length.

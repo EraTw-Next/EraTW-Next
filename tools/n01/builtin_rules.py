@@ -54,7 +54,8 @@ VARIABLE_READS = frozenset(('EXISTVAR', 'GETVAR', 'GETVARS'))
 
 # Command spellings with the same RESULT:0 effect as a checked integer call.
 # VARSIZE must stay one-dimensional: higher ranks also write RESULT:1/2.
-RESULT_QUERIES = {'VARSIZE': ('TFLAG',), 'FINDELEMENT': ('text-head', 'text-cell')}
+RESULT_QUERIES = frozenset(('VARSIZE', 'FINDELEMENT'))
+GAME_RESULT_QUERIES = frozenset(('ISNUMERIC', 'TOINT', 'GETPALAMLV', 'MATCH'))
 
 # (native head family, required and optional integer operands after the head)
 ARRAY_QUERIES = {

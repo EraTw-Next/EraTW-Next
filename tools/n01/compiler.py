@@ -13,7 +13,7 @@ from .ref_rules import CELL_NAME, COMMAND_SELECTORS, LOCAL_BORROWS, ORDERED_ARIT
 from .dispatch_rules import OFFSET_BANKS, REQUIRED_FORMS
 from .timed_input import TIMED_INPUTS, parse_timed_input
 from .core_actions import CORE_ACTIONS, FORM_COMMANDS, parse_core_action
-from .builtin_rules import INPUT_MACROS, MACRO_SOURCE, RESULT_QUERIES, macro_site
+from .builtin_rules import GAME_RESULT_QUERIES, INPUT_MACROS, MACRO_SOURCE, RESULT_QUERIES, macro_site
 from .expression_rules import BIT_OFFSET, INTEGER_ACTIONS, LIST_BANKS, POSTFIX_AXES
 from .symbol_rules import MASK_COUNT
 from .format_rules import MISSING_DISPLAY
@@ -6221,26 +6221,31 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 op = Op('host.regex_photo', (text, pattern), at)
             else:
                 raise Unsupported('regex-destination')
-        elif symbols.native and symbols.engine_ordered and key in RESULT_QUERIES:
+        elif (symbols.native and symbols.engine_ordered and key in RESULT_QUERIES
+              or ordered_game and key in GAME_RESULT_QUERIES):
             if key not in symbols.builtins or _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):
                 raise Unsupported('builtin-shadow')
             fields = arguments(',' + arg)
-            signature = RESULT_QUERIES[key]
-            if len(fields) != len(signature):
-                raise Invalid('builtin-arguments')
             if key == 'VARSIZE':
+                if len(fields) != 1:
+                    raise Invalid('builtin-arguments')
                 bank = canonical_key(fields[0])
-                if bank not in signature or _index_shadowed(bank, symbols):
+                if bank != 'TFLAG' or _index_shadowed(bank, symbols):
                     raise Unsupported('varsize-bank')
                 operands = (Literal(bank),)
             else:
-                # Native METHOD writes RESULT only after the search. Pass the
-                # original array token and the live needle, never copied values.
-                if not NAME.fullmatch(fields[0]):
+                # METHOD_Instruction evaluates the same typed expression before
+                # replacing RESULT:0. Searches must retain their array identity.
+                if key in ('MATCH', 'FINDELEMENT') and (len(fields) != 2 or not NAME.fullmatch(fields[0])):
                     raise Invalid('builtin-arguments')
-                operands = tuple(expression(field, symbols, actual=True) for field in fields)
-                if any(type(v) is not SharedTextSlot or symbols.private_text.get(canonical_key(v.bank)) != v.bank
-                       or type(symbols.private.get(canonical_key(v.bank))) is not int for v in operands):
+                operands = tuple(call_value(field, symbols) for field in fields)
+                # The statement checks the native string argument before any
+                # expression-only simplification of TOINT can take place.
+                if key == 'TOINT' and (len(operands) != 1 or not is_text(operands[0])):
+                    raise Invalid('builtin-arguments')
+                if not ordered_game and any(
+                        type(v) is not SharedTextSlot or symbols.private_text.get(canonical_key(v.bank)) != v.bank
+                        or type(symbols.private.get(canonical_key(v.bank))) is not int for v in operands):
                     raise Invalid('builtin-arguments')
             op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, operands, symbols)), at)
         elif (ordered_game
