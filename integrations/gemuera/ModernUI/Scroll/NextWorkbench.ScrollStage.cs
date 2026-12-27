@@ -209,6 +209,7 @@ public partial class NextWorkbench
 
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
         {
+            bool renewSide = menu && RenewSide(frame);
             bool keepCatalogue = _timedCatalogue && _windowPanel.IsVisibleInTree() &&
                 _owner._overlays.Top == UiLayer.Menu && !_owner._privacy && menu &&
                 _frame is { } prior && frame.TimeoutMs > 0 && SameMapWait(prior, frame) &&
@@ -232,7 +233,7 @@ public partial class NextWorkbench
             if (keepMap) CancelReadingGesture();
             else
             {
-                CancelGesture();
+                CancelGesture(renewSide);
                 if (!keepCatalogue)
                 {
                     _timedCatalogue = false;
@@ -298,7 +299,7 @@ public partial class NextWorkbench
             ObserveAiMemory(frame);
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
-            FillSides();
+            FillSides(renewSide);
             if (keepCatalogue)
             {
                 // Keep the reading position only. Old buttons are disabled and

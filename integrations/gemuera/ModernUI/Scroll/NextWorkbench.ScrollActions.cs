@@ -683,13 +683,54 @@ public partial class NextWorkbench
             if (LocationModeKey(frame, option.Choice) is string watch) BindLocationText(key, frame, watch);
         }
 
-        private void FillSides()
+        private (Button Key, Option Option, Rect2 Bounds)? _sidePress;
+
+        private bool RenewSide(NativeFrame next) =>
+            _sidePress != null && !_owner._privacy && !_owner._transitioning && !OutsideDialog && !ScrollModal &&
+            _frame is { FunctionName: "COM400", TimeoutMs: > 0 } prior && next.TimeoutMs == prior.TimeoutMs &&
+            SameMapWait(prior, next) && KeyOf(prior).SameDecision(KeyOf(next)) &&
+            next.RequestId > prior.RequestId && next.Revision > prior.Revision;
+
+        private void BindTimedSide(Button key, Option option)
+        {
+            var port = _targetList.GetParent<ScrollContainer>();
+            UiButtons.GuardPress(key, () =>
+            {
+                if (_owner.ScrollReady() && !OutsideDialog && !ScrollModal && !key.Disabled &&
+                    port.GetGlobalRect().HasPoint(key.GetGlobalRect().GetCenter()))
+                    _sidePress = (key, option, key.GetGlobalRect());
+            }, () => { if (_sidePress?.Key == key) _sidePress = null; });
+            key.VisibilityChanged += () => { if (_sidePress?.Key == key) _sidePress = null; };
+        }
+
+        private void SubmitTimedSide(Button key)
+        {
+            if (_sidePress is not { } held || held.Key != key) return;
+            _sidePress = null;
+            if (key.Disabled || !key.HasFocus() || !key.IsVisibleInTree() || key.GetGlobalRect() != held.Bounds ||
+                !_targetList.GetParent<ScrollContainer>().GetGlobalRect().HasPoint(held.Bounds.GetCenter())) return;
+            var live = _options.FirstOrDefault(o => o.Index == held.Option.Index);
+            if (live != null && live == held.Option) _owner.DispatchScroll(_frame, live.Choice);
+        }
+
+        private void FillSides(bool renewSide = false)
         {
             var focus = IsInsideTree() ? GetViewport().GuiGetFocusOwner() as Button : null;
             int restore = focus is not null && _rows.Contains(focus) && focus.HasMeta("native_index")
                 ? focus.GetMeta("native_index").AsInt32() : -1;
+            // Retain only the physical control. No old permit, frame or command is replayed.
+            var held = renewSide ? _sidePress : null;
+            if (held is { } old && !_rows.Remove(old.Key)) held = null;
+            if (held == null) _sidePress = null;
             ClearButtons(_rows);
             var frame = _frame;
+            bool timedSide = Menu && !PaperMenu && !BrowsingItems && !AtlasMenu(frame) &&
+                !IsNativeConfirmation(frame) && frame is { FunctionName: "COM400", TimeoutMs: > 0 };
+            if (!timedSide && held is { } stale)
+            {
+                ClearButtons([stale.Key]);
+                held = _sidePress = null;
+            }
             SyncInventoryTabs();
             var master = NativeStatus.ReadNumber(frame, "master");
             var people = (frame.Region ?? UnmappedRegion).People.Where(p => p.Index != master).ToArray();
@@ -838,8 +879,19 @@ public partial class NextWorkbench
                 int height = Math.Max(44, 16 + Mathf.CeilToInt(_sans.GetMultilineStringSize(caption,
                     HorizontalAlignment.Left, textWidth, 17, -1,
                     TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive).Y));
-                var key = KeyButton(list, caption, 0, y, 296, height,
-                    () => _owner.DispatchScroll(frame, option.Choice), 19, _rows);
+                if (held is { } press && press.Option == option && press.Key.Text == caption &&
+                    press.Key.Position == new Vector2(0, y) && press.Key.Size == new Vector2(296, height) &&
+                    !press.Key.Disabled && ScrollOptionAllowed(frame, option.Choice))
+                {
+                    _rows.Add(press.Key);
+                    held = null;
+                    y += height + 5;
+                    return;
+                }
+                Button key = null!;
+                key = KeyButton(list, caption, 0, y, 296, height,
+                    timedSide ? () => SubmitTimedSide(key) : () => _owner.DispatchScroll(frame, option.Choice), 19, _rows);
+                if (timedSide) BindTimedSide(key, option);
                 key.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 key.Alignment = HorizontalAlignment.Left;
                 if (note.Length > 0) key.SetMeta("cost_label", true);
@@ -870,6 +922,11 @@ public partial class NextWorkbench
                 if (PaperMenu && (option.Group != "日常" || option.Interaction || IsTimeEntry(option.Choice) || ReferenceEquals(option.Choice, _mindEntry))) continue;
                 if (!PaperMenu && (option.Group == "切换对象" || ReferenceEquals(option.Choice, _moveEntry))) continue;
                 Row(PaperMenu ? _selfActions : _targetList, option, Suggested(option));
+            }
+            if (held is { } unmatched)
+            {
+                ClearButtons([unmatched.Key]);
+                _sidePress = null;
             }
             _emptyGroup.Visible = PaperMenu && y == 0;
             if (!PaperMenu) _targetList.CustomMinimumSize = new Vector2(0, y);

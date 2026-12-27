@@ -309,7 +309,7 @@ public partial class NextWorkbench
                 !_owner._privacy && !_owner._transitioning && latest != null &&
                 SameEmptyTravelPage(_frame, latest))
                 CancelReadingGesture();
-            else CancelGesture();
+            else CancelGesture(latest != null && RenewSide(latest));
         }
 
         private void OpenAtlas()

@@ -923,7 +923,16 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(backMenu);
         EnsureW1Reading();
         var backWait = await WaitForFreshW1TimedMapAsync(backMenu);
-        await PressW1BoundChoiceAsync(backWait, "100");
+        var returnKey = W1BoundButton(backWait, "100");
+        var point = returnKey.GetGlobalRect().GetCenter();
+        ReadingPointer(point, true);
+        AssertNative(returnKey.HasFocus() && W1InView(returnKey), "Pointer missed COM400 return");
+        var renewed = await WaitForFreshW1TimedMapAsync(backWait);
+        AssertNative(ReferenceEquals(returnKey, W1BoundButton(renewed, "100")) &&
+            renewed.Receipt == backWait.Receipt, "COM400 replaced or submitted a held return");
+        ReadingPointer(point, false);
+        AssertNative(_submittedRevision == renewed.Revision, "Return did not use the refreshed wait");
+        GD.Print("ERATW_W1_HELD_RETURN:PASS");
         var back = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.RequestId != first.RequestId);
         await WaitForPresentationAsync(back);
