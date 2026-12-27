@@ -306,7 +306,7 @@ public partial class NextWorkbench
                 EnsureCatalogue(frame);
                 foreach (var card in _catalogue) card.Show();
                 _items.AddRange(_catalogue);
-                Refresh();
+                if (!RefreshTimedWorldRows()) Refresh();
                 Zoom(0);
                 _port.ScrollVertical = catalogueOffset;
                 if ((uint)activeCard < (uint)_items.Count && !_items[activeCard].Disabled)

@@ -135,7 +135,7 @@ public partial class NextWorkbench
         // actions, status and input identity for this particular wait.
         private bool RefreshTimedWorldRows()
         {
-            if (_paintedTheme != _themeIndex || _question != null || PaperMenu || _veil.Visible ||
+            if (_paintedTheme != _themeIndex || _question != null || PaperMenu || (_veil.Visible && !_timedCatalogue) ||
                 _frame.TimeoutMs <= 0 || _frame.Primitive != null || _frame.ButtonSurface != null) return false;
             bool local = _frame is { FunctionName: "COM400", Region: { Status: "observed", MapMode: "LOCAL" } }
                 && !AtlasMenu(_frame);

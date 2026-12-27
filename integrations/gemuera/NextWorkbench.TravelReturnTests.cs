@@ -136,6 +136,7 @@ public partial class NextWorkbench
         internal Label W1Location => _locNameLabel;
         internal StyleBox W1NoticeThumb => _systemBody.GetVScrollBar().GetThemeStylebox("grabber");
         internal string W1Archive => _noticeBody.Text;
+        internal StyleBox W1CatalogueStyle => _windowPanel.GetThemeStylebox("panel");
         internal int W1CatalogueSize => _catalogue.Count;
         internal string W1CatalogueTrace => string.Join(",", _catalogue.Select(card =>
             $"{card.GetMeta("native_value", "?").AsString()}/{card.IsVisibleInTree()}/{card.Disabled}"));
@@ -882,10 +883,12 @@ public partial class NextWorkbench
         PressW1Button(allActions);
         AssertNative(W1Scroll.W1CatalogueMatches(inspected), $"Timed catalogue lost route order or duplicate locks: bound={KeyOf(_boundScroll!) == KeyOf(inspected)} controls={W1Scroll.W1CatalogueTrace} focus={FocusOwner?.Name}");
         var selected = W1Scroll.MiniKeys.Single(card => card.GetMeta("native_value").AsString() == "22");
+        var catalogueStyle = W1Scroll.W1CatalogueStyle;
         selected.GrabFocus();
         SendShortcut(Key.Enter, true);
         var refreshed = await WaitForFreshW1TimedMapAsync(inspected);
         SendShortcut(Key.Enter, false);
+        AssertNative(W1Scroll.W1CatalogueStyle == catalogueStyle, "Timed refresh rebuilt catalogue chrome");
         AssertNative(W1Scroll.W1CatalogueMatches(refreshed) && _overlays.Top == UiLayer.Menu &&
             FocusOwner is Button current && current != selected && current.GetMeta("native_value").AsString() == "22" &&
             NextBridge.Latest?.Receipt == originalMap.Receipt, "Timed refresh lost the catalogue or replayed a press");
@@ -893,6 +896,7 @@ public partial class NextWorkbench
         await WaitForFreshW1TimedMapAsync(refreshed);
         AssertNative(!_overlays.BlocksFloating && W1Scroll.W1CatalogueSize == 0 &&
             NextBridge.Latest?.Receipt == originalMap.Receipt, "Closed catalogue reopened or sent a command");
+        GD.Print("ERATW_W1_CATALOGUE:PASS sameDecision=true rebound=true cancelled=true dismissed=true");
         var alreadyRedisplayed = await WaitFor(f => f.SessionId == originalMap.SessionId &&
             f.DecisionId == originalMap.DecisionId && f.RequestId > originalMap.RequestId);
         var readyToDeliver = await WaitForFreshW1TimedMapAsync(originalMap);
