@@ -24,6 +24,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private double _elapsed;
     public BootPhase Phase => _flow.Phase;
     public long FrameIndex => OriginalPlaying ? _original.FrameIndex : _film.FrameIndex;
+    internal int? PcmSkips => _film.PcmSkips;
     public int? DecoderId => _film.DecoderId;
     public long PlayedFrames => OriginalPlaying ? _original.PlayedFrames : _film.PlayedFrames;
     public bool IsFallback => _landscape.Visible;

@@ -275,6 +275,7 @@ public partial class NextWorkbench
                 _answer.Clear(); DialogueInput.Clear(); _localWords = "";
                 if (_intent.Visible) ToggleIntent(false, restoreFocus: false);
             }
+            timing?.Part("retire");
             bool keepDirectory = sameWait && _directoryView.IsVisibleInTree() &&
                 _group is ("全部" or "交流" or "日常" or "休憩") && NativeDecision.KeepsChoicePage(_frame, frame) &&
                 !_intent.Visible && !_answer.HasFocus() && _inventoryStep is null;
@@ -311,14 +312,19 @@ public partial class NextWorkbench
             _emblem = ScrollPaper.ResolveEmblem(speaker);
             // Avoid resolving a retired portrait against the incoming cast.
             if (inspectedSlot != null && BetaProfileVisible) _profilePerson = null;
+            timing?.Part("decision");
             BindCast(frame);
+            timing?.Part("cast");
             SetLocationCard(frame, location, title);
             timing?.Mark("reset");
             BindOptions(frame);
+            timing?.Part("commands");
             ResetReading(speaker, raw);
             timing?.Mark("options");
             SyncStatusTools(frame);
+            timing?.Part("tools");
             BindWorldHud(frame);
+            timing?.Part("world");
             ObserveAiMemory(frame);
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
@@ -406,6 +412,7 @@ public partial class NextWorkbench
                 }
             }
             else if (!RefreshTimedWorldRows()) Refresh();
+            timing?.Part("paint");
             if (keepEntry && _allActions.IsVisibleInTree() && !_allActions.Disabled && !_owner.PresentationOwnsInput &&
                 !_owner._privacy)
             {

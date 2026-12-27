@@ -273,7 +273,8 @@ public partial class NextWorkbench : Control
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         bool worked = false;
-        NativeFrame? timedBinding = null;
+        NativeFrame? timedBinding = null, titleBinding = null;
+        int? skipsBeforeTitle = null;
         long? beforeBinding = null;
         ProjectionTrace? timing = null, stateTiming = null;
         NativeFrame? tracedState = null;
@@ -356,8 +357,16 @@ public partial class NextWorkbench : Control
                     timedBinding = timed;
                     beforeBinding = NextBridge.RemainingMs(timed);
                 }
+                // The journal omits the live-only scripted title flag.
+                else if (_shown is { } title && !ReferenceEquals(title, _boundScroll) &&
+                    NextBridge.Latest is { } liveTitle && (liveTitle.AtBuiltInTitle || liveTitle.AtScriptedTitle) &&
+                    liveTitle.SameInput(title))
+                {
+                    titleBinding = title;
+                    skipsBeforeTitle = _boot?.PcmSkips;
+                }
             }
-            if (timedBinding != null) timing = new ProjectionTrace();
+            if (timedBinding != null || titleBinding != null) timing = new ProjectionTrace();
             if (!SyncPrimitiveInput()) SyncScrollView(timing);
             timing?.Mark("finish");
             if (_traceProjection) scrollMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -408,6 +417,11 @@ public partial class NextWorkbench : Control
                 GD.Print(FormattableString.Invariant($"ERATW_TIMED_BIND revision={timedBinding.Revision} timeout={timedBinding.TimeoutMs} before={beforeBinding ?? -1} after={remaining ?? -1} scroll={scrollMs - journalMs:F1} frame={elapsed:F1}"));
                 timing?.Report(timedBinding.Revision);
                 if (ReferenceEquals(tracedState, timedBinding)) stateTiming?.Report(timedBinding.Revision, "WAIT_STATE");
+            }
+            if (titleBinding != null && ReferenceEquals(titleBinding, _boundScroll))
+            {
+                timing?.Report(titleBinding.Revision, "TITLE_BIND");
+                GD.Print($"ERATW_TITLE_PCM revision={titleBinding.Revision} skipsBefore={skipsBeforeTitle ?? -1} skipsAfter={_boot?.PcmSkips ?? -1}");
             }
             // Opt-in timing only. Never include command values, text or asset paths.
             if (_traceProjection && elapsed >= 40 && scrollMs >= journalMs && journalMs > 0)

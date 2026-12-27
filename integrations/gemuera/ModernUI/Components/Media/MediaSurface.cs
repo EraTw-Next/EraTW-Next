@@ -50,6 +50,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
 
     public string? Failure { get; private set; }
     public int? DecoderId => _stream?.DecoderId;
+    internal int? PcmSkips => _playback?.GetSkips();
     public long FrameIndex { get; private set; } = -1;
     public event Action<string>? Failed;
 
