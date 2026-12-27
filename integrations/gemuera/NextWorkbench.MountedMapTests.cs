@@ -65,12 +65,53 @@ public partial class NextWorkbench
         }
     }
 
+    private async Task TestHomeNoticeAsync(string function, string label, string choice, bool mouse)
+    {
+        var wait = await WaitFor(f => f.FunctionName == function && f.InputType == "IntValue");
+        await WaitForPresentationAsync(wait);
+        await WaitForLayout();
+        var ui = W1Scroll;
+        var notice = ui.MapKeys.SingleOrDefault(b => b.Text == label);
+        AssertNative(notice != null && notice.IsVisibleInTree(), $"No {label} in {function}: {ui.MapKeys.Length} keys.");
+        var list = ui.AtlasPanel.FindChildren("*", "ScrollContainer", true, false)
+            .OfType<ScrollContainer>().Single(n => n.IsVisibleInTree());
+        list.ScrollVertical = 180;
+        await WaitForLayout();
+        int offset = list.ScrollVertical;
+        AssertNative(mouse || offset > 0, "Residence list was not scrollable.");
+        if (mouse) PhysicalClick(notice!);
+        else PressW1Button(notice!);
+        await WaitForLayout();
+        var report = UiControl<Panel>(ui, "BetaReport");
+        AssertNative(report.IsVisibleInTree() && !ui.AtlasPanel.Visible, "Map notice did not open.");
+        if (mouse) PhysicalClick(report.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.AccessibilityName == "关闭"));
+        else TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(_overlays.Top == UiLayer.Menu && ui.AtlasPanel.IsVisibleInTree() && notice!.HasFocus() &&
+            !report.Visible && list.ScrollVertical == offset, "Notice discarded map, scroll position or focus.");
+        AssertPendingScroll(wait);
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(!_overlays.BlocksFloating && !ui.AtlasPanel.Visible, "Second Escape did not leave the map.");
+        AssertPendingScroll(wait);
+        PressW1Button(UiControl<Button>(ui, "BetaAllActions"));
+        await WaitForLayout();
+        PressW1Button(ui.MapKeys.Single(b => b.HasMeta("native_value") && b.GetMeta("native_value").AsString() == choice));
+        var after = await WaitFor(f => f.RequestId > wait.RequestId && f.Receipt?.RequestId == wait.RequestId);
+        AssertNative(after.Receipt is { Outcome: "handled" } receipt && receipt.Value == choice,
+            "Map notice changed the original choice.");
+    }
+
     // Headless real-VM coverage. Force a rejection only at the final proxy
     // boundary, after hit testing, projection and host checks have passed.
     private async Task TestMapInputAsync()
     {
         try
         {
+            await TestHomeNoticeAsync("SET_MAINHOME", "地区介绍", "1999", true);
+            await TestHomeNoticeAsync("引っ越し初期位置設定", "入住条件", "0", false);
+            GD.Print("ERATW_HOME_NOTICE:PASS mouse=true keyboard=true offset=true focus=true");
             var frame = await WaitFor(f => f.FunctionName == "OTHERREGIONS" && f.Choices.Length == 6);
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));

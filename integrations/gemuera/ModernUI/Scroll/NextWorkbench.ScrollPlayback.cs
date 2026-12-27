@@ -346,7 +346,7 @@ public partial class NextWorkbench
             {
                 if (_answer.HasImeText() || DialogueInput.HasImeText()) return false;
                 if (_questPage.IsVisibleInTree()) SetQuestPage(false);
-                else if (_veil.Visible) CloseOverlay(input is InputEventKey { Keycode: Key.Escape });
+                else if (_veil.Visible) { if (!BackToAtlas()) CloseOverlay(input is InputEventKey { Keycode: Key.Escape }); }
                 else if (_intent.Visible) ToggleIntent(false);
                 else if (_manualAnswerExpanded && _answerToggle.IsVisibleInTree() &&
                     (focus == _answer || focus == _sendAnswer)) SetLookup(false);

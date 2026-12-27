@@ -62,6 +62,7 @@ public partial class NextWorkbench
                 MouseForcePassScrollEvents = false, Visible = false }, 0, 0, 1920, 1080);
             _veil.VisibilityChanged += () => {
                 CancelGesture();
+                if (!_veil.Visible) _atlasReportReturn = null;
                 if (!_veil.IsVisibleInTree()) _profileReturn = null;
                 if (AtlasMenu(_frame)) _allActions.Visible = !_veil.Visible;
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
@@ -131,6 +132,7 @@ public partial class NextWorkbench
         {
             if (!_veil.Visible && !_owner.OpenPanel(UiLayer.Menu, () => CloseOverlay(true))) return;
             CancelGesture();
+            _atlasReportReturn = null;
             // A portrait's secondary menu has no direct toolbar entry to return to.
             _profileReturn = _veil.Visible ? null : profileEntry;
             if (_intent.Visible) ToggleIntent(false);
@@ -153,7 +155,27 @@ public partial class NextWorkbench
             else GrabFocus();
         }
 
-        internal void CloseOverlay() => CloseOverlay(false);
+        private (NativeFrame Frame, Button Entry)? _atlasReportReturn;
+
+        internal bool BackToAtlas()
+        {
+            if (_atlasReportReturn is not { } origin || !_report.IsVisibleInTree() ||
+                _owner._overlays.Top != UiLayer.Menu || !ReferenceEquals(_frame, origin.Frame) ||
+                !_owner.ScrollReady() || !IsInstanceValid(origin.Entry) || origin.Entry.IsQueuedForDeletion() ||
+                !_mapKeys.Contains(origin.Entry) || origin.Entry.Disabled) return false;
+            _atlasReportReturn = null;
+            CancelGesture();
+            _report.Hide();
+            _atlas.Show();
+            UpdateOverlayInput();
+            origin.Entry.GrabFocus();
+            return true;
+        }
+
+        internal void CloseOverlay()
+        {
+            if (!BackToAtlas()) CloseOverlay(false);
+        }
 
         private void CloseOverlay(bool restoreProfileFocus)
         {

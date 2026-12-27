@@ -235,7 +235,11 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
                    (58, "雾之湖　单程 25 分"), (61, "寺子屋　单程 30 分"),
                    (79, "集市　单程 8 分"), (100, "返回")]
         rows = "".join(f'PRINTBUTTON "[{n}] - {title}", {n}\nPRINTL\n' for n, title in choices)
-        source.write_text("@SYSTEM_TITLE\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nRETURN\n\n@OTHERREGIONS\n" +
+        homes = "".join(f'PRINTBUTTON "[{i}] - 临水住处 {i}", {i}\nPRINTL\n' for i in range(26))
+        source.write_text("@SYSTEM_TITLE\nCALL SET_MAINHOME\nCALL 引っ越し初期位置設定\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nRETURN\n\n" +
+                          '@SET_MAINHOME\nPRINTL 请查看地区介绍再决定。\nPRINTBUTTON "湖区", 2000\nPRINTL\n'
+                          'PRINTBUTTON "山地", 2001\nPRINTL\nPRINTBUTTON "确定地区", 1999\nPRINTL\nINPUT\nRETURN\n\n'
+                          '@引っ越し初期位置設定\nPRINTL 请阅读入住条件。\n' + homes + 'INPUT\nRETURN\n\n@OTHERREGIONS\n' +
                           rows + "INPUT\nPRINTFORML 已选择 {RESULT}\nWAIT\nRETURN\n\n"
                           '@COM604(ARG)\nIF ARG == 0\n    PRINTL 路线未开放\n$REFRESH\n'
                           '    TINPUT 80, -1, 0, ""\n    GOTO REFRESH\nENDIF\n'

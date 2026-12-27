@@ -390,6 +390,14 @@ public partial class NextWorkbench
                 _atlasNote.Position+=new Vector2(width+8,0);
                 return key;
             }
+            void Notice(string title)
+            {
+                Button? entry = null;
+                entry = Tool(title, () => {
+                    OpenReport(title, _owner._scrollNotice);
+                    _atlasReportReturn = (_frame, entry!);
+                }, local: true);
+            }
             if (home)
             {
                 bool area = f.FunctionName == "SET_MAINHOME";
@@ -440,7 +448,7 @@ public partial class NextWorkbench
                 if (_owner._scrollNotice.Length > 0)
                 {
                     string title = area ? "地区介绍" : "入住条件";
-                    Tool(title, () => OpenReport(title, _owner._scrollNotice));
+                    Notice(title);
                 }
             }
             else if (encounter)
@@ -579,7 +587,7 @@ public partial class NextWorkbench
             if (!home && AtlasMenu(f))
             {
                 if (_owner._scrollNotice.Length > 0)
-                    Tool("本次提示", () => OpenReport("本次提示", _owner._scrollNotice), local: true);
+                    Notice("本次提示");
                 bool available = _mapKeys.Any(key => !key.Disabled && key.HasMeta("native_value"));
                 if (!available) _atlasNote.Text = here == null
                     ? "未提供位置资料，仅可查看提示。"
