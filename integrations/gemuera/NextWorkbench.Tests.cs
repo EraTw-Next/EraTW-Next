@@ -336,6 +336,8 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
             AssertModernTree();
+            TestWaitClock();
+            AssertPendingScroll(frame);
             // Offline projection contracts use synthetic frames. Never mount
             // an add-on, change the real menu or publish a player command.
             ModContractTests.RunBinding();

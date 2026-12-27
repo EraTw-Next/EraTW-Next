@@ -61,6 +61,9 @@ def validate_run(result: subprocess.CompletedProcess[str]) -> dict:
     if any(records["SHUTDOWN"].get(key) is not True
            for key in ("nativeStopped", "processingStopped", "readerReleased")):
         raise RuntimeError("Native shutdown did not release all owned resources.")
+    if result.stdout.splitlines().count(
+            'ERATW_WAIT_CLOCK:PASS deadline=80 period=20 lateBind=true reload=true') != 1:
+        raise RuntimeError('Missing wait clock boundary evidence.')
     # A healthy VM alone cannot certify that the modern frontend is usable.
     if result.stdout.splitlines().count(
             'ERATW_SHORT_READING:PASS passage=true action=true input=true reflow=true sameVM=true') != 1:
