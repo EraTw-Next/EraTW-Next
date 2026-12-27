@@ -80,6 +80,17 @@ internal sealed partial class ErbLoader
                 Line = line, Start = start, Stop = stop, Types = "i", Sql = "", Operation = operation, Column = column
             });
         }
+        Step(0, 299, 6699, 6730, "next");
+        Step(0, 300, 6732, 6778, "columnLong", 0);
+        Step(0, 301, 6780, 6824, "columnLong", 1);
+        Step(0, 309, 7001, 7026, "close");
+        Step(2, 32, 904, 934, "next");
+        Step(2, 33, 936, 978, "columnLong", 0);
+        Step(2, 34, 980, 1028, "columnText", 1);
+        Step(2, 51, 1465, 1489, "close");
+        Step(12, 840, 35863, 35893, "next");
+        Step(12, 846, 36267, 36324, "columnLong", 0);
+        Step(12, 849, 36345, 36369, "close");
         Step(14, 94, 3780, 3811, "next");
         Step(14, 95, 3813, 3862, "columnLong", 0);
         Step(14, 96, 3864, 3924, "columnLong", 1);
@@ -100,6 +111,39 @@ internal sealed partial class ErbLoader
         Step(18, 310, 10452, 10483, "next");
         Step(18, 311, 10485, 10549, "columnLong", 0);
         Step(18, 314, 10565, 10590, "close");
+        Step(27, 303, 15774, 15800, "next");
+        Step(27, 304, 15802, 15862, "columnText", 1);
+        Step(27, 305, 15864, 15921, "columnLong", 2);
+        Step(27, 306, 15923, 15985, "columnText", 3);
+        Step(27, 307, 15987, 16047, "columnText", 4);
+        Step(27, 308, 16049, 16108, "columnLong", 5);
+        Step(27, 309, 16110, 16167, "columnLong", 8);
+        Step(27, 310, 16169, 16222, "columnLong", 9);
+        Step(27, 311, 16224, 16279, "columnLong", 10);
+        Step(27, 312, 16281, 16336, "columnLong", 11);
+        Step(27, 313, 16338, 16396, "columnText", 12);
+        Step(27, 315, 16405, 16428, "close");
+        Step(33, 77, 3529, 3560, "next");
+        Step(33, 78, 3562, 3606, "columnLong", 0);
+        Step(33, 79, 3608, 3663, "columnText", 1);
+        Step(33, 81, 3671, 3696, "close");
+        Step(34, 163, 5991, 6022, "next");
+        Step(34, 164, 6024, 6077, "columnLong", 0);
+        Step(34, 167, 6103, 6128, "close");
+        Step(35, 183, 6686, 6717, "next");
+        Step(35, 184, 6719, 6765, "columnLong", 0);
+        Step(35, 185, 6767, 6811, "columnLong", 1);
+        Step(35, 192, 6961, 6986, "close");
+        Step(36, 209, 7572, 7603, "next");
+        Step(36, 210, 7605, 7651, "columnLong", 0);
+        Step(36, 211, 7653, 7701, "columnText", 1);
+        Step(36, 212, 7703, 7747, "columnLong", 2);
+        Step(36, 215, 7808, 7833, "close");
+        Step(37, 239, 8598, 8629, "next");
+        Step(37, 240, 8631, 8676, "columnLong", 0);
+        Step(37, 253, 9031, 9075, "columnLong", 1);
+        Step(37, 254, 9077, 9130, "columnText", 2);
+        Step(37, 264, 9326, 9351, "close");
         return sites;
     }
     private static (string Args, char Result, int Mode) BatchMethod(string s) => s switch {

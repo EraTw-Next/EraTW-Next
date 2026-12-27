@@ -161,36 +161,69 @@ def test_map_reader_pins_the_opener_slot_operation_and_column():
     assert not link(replace(get, args=(t.Slot('LOCAL', (2,)), 0)))[1]
 
 
-def test_original_map_routes_use_one_reader_each_including_both_close_paths():
-    from tools.n01.compiler import lower
-    from tools.n01.symbols import GAME_QUERIES
+def test_original_readers_only_pass_the_handle_and_return_the_selected_column_type():
+    from tools.n01 import batch
 
     if not ROOT.is_dir():
         pytest.skip('4.981 originals required')
-    path = 'ERB/魔改内容/qol/qol_graph_query.ERB'
-    header = 'ERB/魔改内容/qol/qol_graph.ERH'
-    raw = (ROOT / path).read_bytes()
-    routes = {'movement_next_locations': (14, (94, 95, 96, 97, 99)),
-              'movement_cross_map_distance': (15, (147, 148, 153, 154, 155)),
-              'graph_visible_from': (17, (273, 274, 277)),
-              'graph_can_see_from': (18, (310, 311, 314))}
-    sym = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(),
-                  methods=('get_mapid', *routes), builtins=BUILTINS | GAME_QUERIES)
-    sym.header(header, (ROOT / header).read_bytes())
-    src = NS(path=path, kind='erb', digest=sha256(raw).hexdigest())
-    units = {u.name: u for u in lower(raw, author=False, aliases={}, symbols=sym, source_path=path)}
-    for name, (query, lines) in routes.items():
-        u = units[name]
-        assert not u.issues
-        target = NS(unit=u)
-        inv = NS(linked=True, symbols=sym, manifest=[], units=[(src, u, None)])
-        grants = link_batch(inv, {1: target}, ())
-        assert {g.name for g in grants} == {f'qol.w52.sql{query}', *(f'qol.w52.reader{query}.{n}' for n in lines)}
-        if query == 15:
-            for close in (148, 155):
-                op, = (o for o in target.unit.ops if o.at.line == close)
-                assert op.value == t.Store(t.Slot('RESULT', (0,)), t.Builtin(
-                    f'qol.w52.reader15.{close}', (t.Slot('L_READER', (0,)),)))
+    routes = {
+        'get_index': (0, (299, 300, 301, 309)),
+        'qol_dishtaste_search': (2, (32, 33, 34, 51)),
+        'qol_dish_snap_build': (12, (840, 846, 849)),
+        'movement_next_locations': (14, (94, 95, 96, 97, 99)),
+        'movement_cross_map_distance': (15, (147, 148, 153, 154, 155)),
+        'movement_nearest_valid': (16, (196, 197, 199, 201)),
+        'graph_visible_from': (17, (273, 274, 277)),
+        'graph_can_see_from': (18, (310, 311, 314)),
+        'qol_mushi_load': (27, (*range(303, 314), 315)),
+        'img_sql_get_names': (33, (77, 78, 79, 81)),
+        'img_sql_find_by_name': (34, (163, 164, 167)),
+        'img_sql_batch_set_diff': (35, (183, 184, 185, 192)),
+        'img_sql_list': (36, (209, 210, 211, 212, 215)),
+        'img_sql_list_names': (37, (239, 240, 253, 254, 264)),
+    }
+    # Read actual ERH constants (including the gap between MUSHI_FIELD and
+    # MUSHI_SIZE) and declarations for methods nested in the query bodies.
+    queries = {q for q, _ in routes.values()}
+    paths = {p for (p, _), (_, query, *_) in SQL.items() if query in queries}
+    dependencies = {'ERB/COMMON.ERB', 'ERB/MOVEMENTS/物件関連/COMMON2.ERB', 'ERB/fromEN/MISC.ERB',
+                    'ERB/魔改内容/TRANSLATION/DISH_TASTE.ERB', 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB'}
+    files = {}
+    for item in batch.game_inputs(ROOT):
+        path = item.relative_to(ROOT).as_posix()
+        if path.lower().endswith('.erb') and path not in paths and path not in dependencies:
+            continue
+        raw = item.read_bytes()
+        encoding = 'utf-8-sig' if raw.startswith(b'\xef\xbb\xbf') else 'utf-8'
+        files[batch.Source(path, sha256(raw).hexdigest(), encoding)] = raw
+    profile = replace(batch.Profile.native_rules(), load_order='emuera-enumerated-v1', baseline='phase-a-game-4981')
+    sym, _ = batch.scan_game_symbols(files, files.__getitem__, profile)
+    found = set()
+    for src, raw in files.items():
+        if src.path not in paths:
+            continue
+        doc = raw.splitlines()
+        for u in batch.lower(raw, author=False, aliases={}, symbols=sym, source_path=src.path):
+            if u.name not in routes:
+                continue
+            assert not u.issues, (u.name, u.issues)
+            found.add(u.name)
+            query, lines = routes[u.name]
+            target = NS(unit=u)
+            inv = NS(linked=True, symbols=sym, manifest=files, units=[(src, u, None)])
+            grants = link_batch(inv, {1: target}, ())
+            assert {g.name for g in grants} == {f'qol.w52.sql{query}', *(f'qol.w52.reader{query}.{n}' for n in lines)}
+            for g in grants:
+                if g.name.startswith('qol.w52.reader'):
+                    line = int(g.name.rsplit('.', 1)[1])
+                    kind = 2 if b'SQL_READER_GET_STRING' in doc[line - 1] else 1
+                    assert (g.parameters, g.result, g.mode) == ((1,), kind, 4)
+            if query == 15:
+                for close in (148, 155):
+                    op, = (o for o in target.unit.ops if o.at.line == close)
+                    assert op.value == t.Store(t.Slot('RESULT', (0,)), t.Builtin(
+                        f'qol.w52.reader15.{close}', (t.Slot('L_READER', (0,)),)))
+    assert found == routes.keys()
 
 
 def test_sender_does_not_claim_unregistered_author_or_unknown_method():
