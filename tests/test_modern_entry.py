@@ -214,3 +214,20 @@ for module in (launch, native_client, modern_entry, run_mounted_trial):
                             build_host(project, "godot", "dotnet", native_pack=False)
                     self.assertEqual(run.call_count, count)
                     self.assertEqual(run.call_args_list[-1].args[0][0], "dotnet" if count == 2 else "godot")
+
+    def test_prepared_native_instances_recheck_project_before_opening(self):
+        from tools.ci import n01_runtime
+        from tools import phase_a_e2e
+
+        project = self.project()
+        (project / "override.cfg").write_text('[autoload]\nPlugin="*res://alternate.tscn"\n', encoding="utf8")
+        with patch("subprocess.Popen") as popen, patch("tools.n01.launch.prepare") as prepare:
+            with self.assertRaisesRegex(ValueError, "startup service"):
+                with n01_runtime.native(project, "godot", project, project / "game", {}):
+                    self.fail("Unverified prepared host started.")
+            args = ["phase_a_e2e", "--native-instance", str(project), "game", "package", "store"]
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(ValueError, "startup service"):
+                phase_a_e2e.main()
+            prepare.assert_not_called()
+            popen.assert_not_called()
+            self.assertFalse((project / "host.log").exists())
