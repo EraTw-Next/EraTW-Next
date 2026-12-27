@@ -1695,7 +1695,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return bank != "MASTERNAME";
         }
         row = text = false;
-        if (bank == "NEW_SAVE_MARK" || ReadOnlyState.ContainsKey(bank) && !(bank == "M_CFLAG" && action == "column0") ||
+        if (bank == "NEW_SAVE_MARK" || bank == "CHILDNAME" && action != "set0" ||
+            ReadOnlyState.ContainsKey(bank) && !(bank == "M_CFLAG" && action == "column0") ||
             !Erh.TryGetValue(bank, out var field) || field.Lengths.Length != 1) return false;
         row = field.Character;
         text = field.Text;

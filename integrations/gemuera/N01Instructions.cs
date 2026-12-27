@@ -592,7 +592,8 @@ internal sealed partial class ErbLoader
                 args.Length != 0 && args[^1].Kind == 2 && args[^1].Text == null)
                 return new(1, default, "CAPABILITY_DENIED");
             string action = parts[1];
-            if (parts[2] == "M_CFLAG" && (action != "column0" || args is not [_, { Kind: 1, Scalar: 0 }]))
+            if (parts[2] == "M_CFLAG" && (action != "column0" || args is not [_, { Kind: 1, Scalar: 0 }]) ||
+                parts[2] == "CHILDNAME" && args is not [_, { Kind: 1, Scalar: 0 }, { Kind: 2, Text: "" }])
                 return new(1, default, "CAPABILITY_DENIED");
             var token = Resolve(parts[2], action);
             if (token == null) return new(1, default, "CAPABILITY_DENIED");
@@ -603,6 +604,16 @@ internal sealed partial class ErbLoader
                     args[1].Scalar < 0 || args[1].Scalar >= token.GetLength(0)) ||
                 column && (args[0].Scalar < 0 || args[0].Scalar >= token.GetLength(0)))
                 return new(1, default, "CAPABILITY_DENIED");
+            if (action == "set0")
+            {
+                // Whole-vector VARSET. Resolve and the two checks above already
+                // validate the exact token and the fixed character/cell indices.
+                int actor = axes == 0 ? 0 : (int)args[0].Scalar;
+                int length = token.GetLength(0);
+                if (token.IsString) token.SetValueAll(args[^1].Text, 0, length, actor);
+                else token.SetValueAll(args[^1].Scalar, 0, length, actor);
+                return new(0, default, "OK");
+            }
             IOperandTerm[] indices = token.IsCharacterData
                 ? [new SingleTerm(column ? 0 : args[0].Scalar), new SingleTerm(column ? 0 : args[1].Scalar)]
                 : [new SingleTerm(0)];

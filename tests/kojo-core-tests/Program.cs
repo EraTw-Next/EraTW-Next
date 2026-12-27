@@ -373,6 +373,15 @@ internal static partial class Program
         var cell = query with { Permission = 1 };
         var text = new Signature(1, [1], 2);
         var titleWrite = cell with { Mode = 3, Scope = 4, Permission = 2 };
+        var childRow = titleWrite with { Scope = 2 };
+        var clearNames = new Signature(1, [1, 1, 2], 0);
+        Assert(CompatDispatch.Authorize(childRow, "bulk.set0.CHILDNAME", clearNames) &&
+               !CompatDispatch.Authorize(titleWrite, "bulk.set0.CHILDNAME", clearNames) &&
+               !CompatDispatch.Authorize(childRow, "bulk.set0.CHILDNAME", clearNames with { Parameters = [1, 1, 1] }) &&
+               !CompatDispatch.Authorize(childRow, "bulk.set1.CHILDNAME", clearNames with { Parameters = [1, 1, 1, 2] }) &&
+               !CompatDispatch.Authorize(childRow, "bulk.shift0.CHILDNAME", clearNames with { Parameters = [1, 1, 1, 2] }) &&
+               !CompatDispatch.Authorize(childRow, "bulk.column0.CHILDNAME", clearNames with { Parameters = [1, 2] }),
+               "CHILDNAME only allows a complete character row reset");
         var singleText = new Signature(1, [2], 0);
         foreach (string bank in new[] { "GAMEBASE_TITLE", "GAMEBASE_YEAR", "GAMEBASE_INFO", "GAMEBASE_VERSION" })
         {

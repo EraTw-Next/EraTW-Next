@@ -427,9 +427,9 @@ _COM_RESULT = 'kojo.com-result'  # CSV/TFLAG.csv:192, a single scalar, never a b
 
 
 def _bulk_bank(name, action=None):
-    # Legacy M_CFLAG is read-only. Only its audited ERH column reset
-    # may use the bulk service, never a row edit, fill or sort.
-    if name == 'M_CFLAG' and action == 'column0':
+    # These legacy read aliases have independently verified ERH storage.
+    # Only the corresponding whole-column or whole-row reset can write it.
+    if (name, action) in (('M_CFLAG', 'column0'), ('CHILDNAME', 'set0')):
         return 'erh.' + name
     # Only fixed, audited vector owners. A second axis on a character bank
     # selects a column, not an independently addressable matrix.
@@ -1522,8 +1522,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     bound_names = declarations.keys() | hosted.keys()
     window = None
 
-    def bulk_axes(head):
-        if canonical_key(head.bank) in frame_names or not (bank := _bulk_bank(head.bank)):
+    def bulk_axes(head, action=None):
+        if canonical_key(head.bank) in frame_names or not (bank := _bulk_bank(head.bank, action)):
             raise ValueError('SPEC_CONFLICT: unavailable whole-bank owner ' + head.bank)
         if len(head.indices) != _READS[bank] or _READS[bank] == 1 and head.indices != (0,):
             raise ValueError('SPEC_CONFLICT: whole-bank axes')
@@ -2400,12 +2400,17 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 # the range. No scalar SET expansion or synthetic RESULT write.
                 ops.append(Op(f'fill.{len(bounds)}.{name}', rewrite((*bounds, rhs)), op.at))
                 continue
-            if defaults is not None and not unit.author and isinstance(name, str) and (bank := _bulk_bank(name)):
-                axes = bulk_axes(v.dest if isinstance(v, RowFill) else Slot(name, (0,)))
+            if defaults is not None and not unit.author and isinstance(name, str):
                 bounds = tuple(x for x in (v.end, v.start) if x is not None) if isinstance(v, RowFill) else ()
-                rhs = v.value if isinstance(v, (Fill, RowFill)) else Literal('') if bank in _TEXT_READS else 0
-                bulk('set' + str(len(bounds)), name, (*axes, *bounds, rhs))
-                continue
+                action = 'set' + str(len(bounds))
+                if bank := _bulk_bank(name, action):
+                    axes = bulk_axes(v.dest if isinstance(v, RowFill) else Slot(name, (0,)), action)
+                    rhs = v.value if isinstance(v, (Fill, RowFill)) else Literal('') if bank in _TEXT_READS else 0
+                    if name == 'CHILDNAME' and (not boot22 or not checked_erh or not checked_erh(bank)
+                                                or axes[1] != 0 or rhs != Literal('')):
+                        raise ValueError('CAPABILITY_DENIED: invalid child name reset')
+                    bulk(action, name, (*axes, *bounds, rhs))
+                    continue
         if defaults is not None and not unit.author:
             if op.kind == 'character-column':
                 head, column, rhs, *tail = v
