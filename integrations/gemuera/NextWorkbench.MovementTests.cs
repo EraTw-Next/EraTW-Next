@@ -781,6 +781,20 @@ public partial class NextWorkbench
             NextBridge.Latest?.Receipt == original.Receipt,
             $"Read-only people visit lost atlas scroll {dwell}→{_worldScroll.ScrollVertical} or revived an old departure.");
 
+        GetWindow().Size = new Vector2I(720, 420);
+        await WaitForLayout(4);
+        _worldScroll.ScrollVertical = (int)scrollbar.MaxValue;
+        await WaitForLayout();
+        var person = FindChild("AtlasPeopleEntries", true, false)!.GetChildren().OfType<Button>().First();
+        AssertNative(!ChoiceVisibility.Readable(_worldScroll, person), "Atlas bookmark fixture did not clip the first person.");
+        PressW1Button(_worldPeople);
+        await WaitForLayout();
+        PressW1Button(W1Button("WorldBack"));
+        person.GrabFocus();
+        await WaitForLayout(4);
+        AssertNative(person.HasFocus() && ChoiceVisibility.Readable(_worldScroll, person) &&
+            NextBridge.Latest?.DecisionId == original.DecisionId && NextBridge.Latest?.Receipt == original.Receipt,
+            "Late atlas scroll restoration covered a newly focused person.");
         PressW1Button(W1Button("WorldBack"));
         await WaitForFreshW1TimedMapAsync(original);
         OpenW1Atlas();

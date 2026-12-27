@@ -260,13 +260,14 @@ public partial class NextWorkbench
         return new(atlas, shown.SessionId, decision, GetWindow().Size, _worldScroll.ScrollVertical, returnFocus);
     }
 
-    private async Task RestoreAtlasScrollAsync(AtlasBrowseReturn saved, long navigation)
+    private async Task RestoreAtlasScrollAsync(AtlasBrowseReturn saved, long navigation, Control? restoredFocus)
     {
         // The shared scroll container must first size its newly visible atlas.
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if (_closing || _transitioning || ReadingHistory || EditingPalette ||
             _worldNavigationVersion != navigation || _worldPage != WorldPage.Atlas ||
+            !ReferenceEquals(FocusOwner, restoredFocus) ||
             !ReferenceEquals(_worldAtlas, saved.Atlas) || !saved.Atlas.IsVisibleInTree() ||
             GetWindow().Size != saved.Window || _worldScroll.ScrollVertical != 0 ||
             NextBridge.Latest is not { Ended: false } live || live.SessionId != saved.Session ||
@@ -326,7 +327,6 @@ public partial class NextWorkbench
         RenderInput();
         trace?.Mark("input");
         trace?.Report(_shown!.Revision, "ATLAS");
-        if (browse is not null) _ = RestoreAtlasScrollAsync(browse, _worldNavigationVersion);
         if (!focus) return;
         if (page == WorldPage.Reading)
         {
@@ -346,6 +346,9 @@ public partial class NextWorkbench
                 entry.IsVisibleInTree() && !entry.Disabled)
                 entry.GrabFocus();
             else _worldPeople.GrabFocus();
+            // Never scroll a newly focused route or person out of view when
+            // the old bookmark becomes applicable two frames later.
+            if (browse != null) _ = RestoreAtlasScrollAsync(browse, _worldNavigationVersion, FocusOwner);
         }
         else if (_worldFallback.IsVisibleInTree()) _worldFallbackNative.GrabFocus();
         else _worldHeading.GrabFocus();
