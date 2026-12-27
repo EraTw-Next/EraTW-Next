@@ -1002,6 +1002,7 @@ public partial class NextWorkbench
         static (string, string) Neighbors(Button button) =>
             (Neighbor(button.FindPrevValidFocus()), Neighbor(button.FindNextValidFocus()));
         var tabOrder = Neighbors(returnKey);
+        var oldRiverside = W1BoundButton(backWait, "22");
         var point = returnKey.GetGlobalRect().GetCenter();
         ReadingPointer(point, true);
         AssertNative(returnKey.HasFocus() && W1InView(returnKey), "Pointer missed COM400 return");
@@ -1017,6 +1018,8 @@ public partial class NextWorkbench
         AssertNative(ReferenceEquals(returnKey, W1BoundButton(renewed, "100")) &&
             renewed.Receipt == backWait.Receipt, "COM400 replaced or submitted a held return");
         var riverside = W1BoundButton(renewed, "22");
+        AssertNative(ReferenceEquals(oldRiverside, riverside) && riverside.GetParent() == returnKey.GetParent(),
+            "Identical timed choices rebuilt an untouched sibling.");
         var currentOrder = Neighbors(returnKey);
         AssertNative(tabOrder == currentOrder && riverside.GetParent() == returnKey.GetParent() &&
             riverside.GetIndex() < returnKey.GetIndex(),

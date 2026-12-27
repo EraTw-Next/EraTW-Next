@@ -711,9 +711,32 @@ public partial class NextWorkbench
         }
 
         private (Button Key, Option Option, Rect2 Bounds)? _sidePress;
+        private readonly List<(Button Key, Option Option)> _timedRows = [];
+
+        private bool SideOption(Option option) =>
+            !ReferenceEquals(option.Choice, _inventoryEdge) && option.Group != "切换对象" &&
+            !ReferenceEquals(option.Choice, _moveEntry);
+
+        // Only identical rows in the same order may survive. Recheck the live
+        // permit even when the source label and value have not changed.
+        private bool CanKeepTimedRows()
+        {
+            if (_timedRows.Count == 0 || _suggestions is { Length: > 0 }) return false;
+            int i = 0;
+            foreach (var option in _options)
+            {
+                if (!SideOption(option)) continue;
+                if (i == _timedRows.Count) return false;
+                var (key, prior) = _timedRows[i++];
+                if (prior != option || !IsInstanceValid(key) || key.IsQueuedForDeletion() ||
+                    key.GetParent() != _targetList || key.Disabled == ScrollOptionAllowed(_frame, option.Choice) ||
+                    LocationModeKey(_frame, option.Choice) != null) return false;
+            }
+            return i == _timedRows.Count;
+        }
 
         private bool RenewSide(NativeFrame next) =>
-            _sidePress != null && !_owner._privacy && !_owner._transitioning && !OutsideDialog && !ScrollModal &&
+            !_owner._privacy && !_owner._transitioning && !OutsideDialog && !ScrollModal &&
             _frame is { FunctionName: "COM400", TimeoutMs: > 0 } prior && next.TimeoutMs == prior.TimeoutMs &&
             SameMapWait(prior, next) && KeyOf(prior).SameDecision(KeyOf(next)) &&
             next.RequestId > prior.RequestId && next.Revision > prior.Revision;
@@ -745,19 +768,20 @@ public partial class NextWorkbench
             var focus = IsInsideTree() ? GetViewport().GuiGetFocusOwner() as Button : null;
             int restore = focus is not null && _rows.Contains(focus) && focus.HasMeta("native_index")
                 ? focus.GetMeta("native_index").AsInt32() : -1;
-            // Retain only the physical control. No old permit, frame or command is replayed.
-            var held = renewSide ? _sidePress : null;
-            if (held is { } old && !_rows.Remove(old.Key)) held = null;
-            if (held == null) _sidePress = null;
-            ClearButtons(_rows);
             var frame = _frame;
             bool timedSide = Menu && !PaperMenu && !BrowsingItems && !AtlasMenu(frame) &&
                 !IsNativeConfirmation(frame) && frame is { FunctionName: "COM400", TimeoutMs: > 0 };
-            if (!timedSide && held is { } stale)
+            bool keepRows = renewSide && timedSide && CanKeepTimedRows();
+            // Retain only the physical controls. No old permit, frame or command is replayed.
+            var held = renewSide && timedSide && !keepRows ? _sidePress : null;
+            if (keepRows) _rows.RemoveAll(key => key.GetParent() == _targetList);
+            else
             {
-                ClearButtons([stale.Key]);
-                held = _sidePress = null;
+                _timedRows.Clear();
+                if (held is { } old && !_rows.Remove(old.Key)) held = null;
+                if (held == null) _sidePress = null;
             }
+            ClearButtons(_rows);
             SyncInventoryTabs();
             var master = NativeStatus.ReadNumber(frame, "master");
             var people = (frame.Region ?? UnmappedRegion).People.Where(p => p.Index != master).ToArray();
@@ -925,6 +949,7 @@ public partial class NextWorkbench
                     // Reinsert it at this row before appending later actions.
                     list.MoveChild(press.Key, list.GetChildCount() - 1);
                     _rows.Add(press.Key);
+                    _timedRows.Add((press.Key, option));
                     held = null;
                     y += height + 5;
                     return;
@@ -936,7 +961,11 @@ public partial class NextWorkbench
                     if (timedSide) SubmitTimedSide(key);
                     else if (AcceptAction(key, sidePort, frame)) _owner.DispatchScroll(frame, option.Choice);
                 }, 19, _rows);
-                if (timedSide) BindTimedSide(key, option);
+                if (timedSide)
+                {
+                    BindTimedSide(key, option);
+                    _timedRows.Add((key, option));
+                }
                 else GuardAction(key, sidePort, frame);
                 key.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 key.Alignment = HorizontalAlignment.Left;
@@ -962,13 +991,19 @@ public partial class NextWorkbench
                 _noInteraction.Visible = y == 0 && _mindEntry is null;
                 y = 0;
             }
-            foreach (var option in _options)
+            if (keepRows)
+            {
+                foreach (var row in _timedRows) _rows.Add(row.Key);
+                y = (int)_targetList.CustomMinimumSize.Y;
+            }
+            else foreach (var option in _options)
             {
                 if (ReferenceEquals(option.Choice, _inventoryEdge)) continue;
                 if (PaperMenu && (option.Group != "日常" || option.Interaction || IsTimeEntry(option.Choice) || ReferenceEquals(option.Choice, _mindEntry))) continue;
-                if (!PaperMenu && (option.Group == "切换对象" || ReferenceEquals(option.Choice, _moveEntry))) continue;
+                if (!PaperMenu && !SideOption(option)) continue;
                 Row(PaperMenu ? _selfActions : _targetList, option, Suggested(option));
             }
+            if (_suggestions is { Length: > 0 }) _timedRows.Clear();
             if (held is { } unmatched)
             {
                 ClearButtons([unmatched.Key]);
