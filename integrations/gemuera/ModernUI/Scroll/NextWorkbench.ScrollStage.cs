@@ -381,6 +381,8 @@ public partial class NextWorkbench
                 scrimMat.SetShaderParameter("panel_size", _scrimRect.Size);
             }
             TintAtlas();
+            TintNoticeBar(p, _systemBody.GetVScrollBar());
+            TintWorldNotice(p);
             _shopEnergyBar.Color = p.AccentBar;
             _baseBars[0].Color = p.AccentBar;
             _baseBars[1].Color = p.AccentText;

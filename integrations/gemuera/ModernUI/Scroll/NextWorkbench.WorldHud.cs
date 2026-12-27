@@ -12,6 +12,7 @@ public partial class NextWorkbench
 
     private sealed partial class ScrollView
     {
+        private bool _worldNoticeStyled;
         private Label _worldNotice = null!;
         private Button _roleToggle = null!;
         private NextPortraitStage? _speakingPortrait;
@@ -43,6 +44,16 @@ public partial class NextWorkbench
             }
         }
 
+        private void TintWorldNotice(Palette p)
+        {
+            if (_worldNoticeStyled || _worldNotice is not { Visible: true }) return;
+            _worldNotice.AddThemeStyleboxOverride("normal", Box(new Color(p.ChromeBg, .97f),
+                p.ChromeBorder, 1, BetaThemes[_themeIndex].Radius, 12, 7, p.ChromeShadow, 6));
+            _worldNotice.AddThemeColorOverride("font_color", p.Ink);
+            _worldNotice.Size = new Vector2(960, 44);
+            _worldNoticeStyled = true;
+        }
+
         internal void BindWorldHud(NativeFrame frame)
         {
             if (_worldNotice is null) BuildWorldHud();
@@ -50,14 +61,7 @@ public partial class NextWorkbench
             string? notice = _owner.ObservedWorldNotice(frame) ?? (shop ? "原生商店" : null);
             _worldNotice.Text = notice ?? "";
             _worldNotice.Visible = notice != null;
-            if (notice != null)
-            {
-                var p = CurrentLook;
-                _worldNotice.AddThemeStyleboxOverride("normal", Box(new Color(p.ChromeBg, .97f),
-                    p.ChromeBorder, 1, BetaThemes[_themeIndex].Radius, 12, 7, p.ChromeShadow, 6));
-                _worldNotice.AddThemeColorOverride("font_color", p.Ink);
-                _worldNotice.Size = new Vector2(960, 44);
-            }
+            if (notice != null) TintWorldNotice(CurrentLook);
             _roleToggle.Visible = !Menu && _owner.LiveRolesAvailable &&
                 frame is { InputType: "EnterKey" or "AnyKey", FunctionName: "COM300", Region.Action.Function: "COM300" };
             _roleToggle.Disabled = frame.TimeoutMs > 0;

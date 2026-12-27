@@ -57,6 +57,8 @@ public partial class NextWorkbench
         }
         private string _liveNotice = "";
         private bool _restoredNotice;
+        private bool _noticeBarStyled;
+        private string? _renderedNotice;
         private readonly Queue<string> _noticeLog = new();
         private NativeFrame? _question;
         private (NativeFrame Frame, string Text)? _questionResult;
@@ -1341,17 +1343,25 @@ public partial class NextWorkbench
             _skillPalette = look;
         }
 
+        private void TintNoticeBar(Palette look, VScrollBar bar)
+        {
+            if (!_noticeBarStyled)
+            {
+                var track = new Color(look.ChromeBg, 1);
+                var thumb = Box(WorkbenchSurface.Legible(look.AccentText, track), radius: 4, padX: 8, padY: 8);
+                bar.AddThemeStyleboxOverride("scroll", Box(track, look.ChromeBorder, 1, 4, 8, 3));
+                bar.AddThemeStyleboxOverride("grabber", thumb);
+                bar.AddThemeStyleboxOverride("grabber_highlight", thumb);
+                bar.AddThemeStyleboxOverride("grabber_pressed", thumb);
+                _noticeBarStyled = true;
+            }
+        }
+
         private void RememberNotice(NativeFrame frame, string page, bool toast)
         {
             var before = _noticeFrame;
-            var look = CurrentLook;
-            var track = new Color(look.ChromeBg, 1);
-            var thumb = Box(WorkbenchSurface.Legible(look.AccentText, track), radius: 4, padX: 8, padY: 8);
             var bar = _systemBody.GetVScrollBar();
-            bar.AddThemeStyleboxOverride("scroll", Box(track, look.ChromeBorder, 1, 4, 8, 3));
-            bar.AddThemeStyleboxOverride("grabber", thumb);
-            bar.AddThemeStyleboxOverride("grabber_highlight", thumb);
-            bar.AddThemeStyleboxOverride("grabber_pressed", thumb);
+            TintNoticeBar(CurrentLook, bar);
             bool question = IsNativeConfirmation(frame);
             bool wasQuestion = _question is not null && !_interactionPrompt.Visible;
             bool branch = before is not null && before.SessionId == frame.SessionId &&
@@ -1364,6 +1374,7 @@ public partial class NextWorkbench
                 _noticeEnters = _noticeExits = 0;
                 _noticeTween?.Kill();
                 _noticeLog.Clear();
+                _renderedNotice = null;
                 _returnToReader = false;
                 ReplaceSkillBars(0, false);
                 _readingNotice = false;
@@ -1414,7 +1425,10 @@ public partial class NextWorkbench
             }
             if (!carry) _returnToReader = false;
             if (branch && !carry && _liveNotice.Length > 0)
+            {
                 _noticeLog.Enqueue(_liveNotice);
+                _renderedNotice = null;
+            }
             _hasNoticePage = present;
             _noticeFrame = frame;
             _noticeAction = action;
@@ -1693,20 +1707,25 @@ public partial class NextWorkbench
                 }
                 if (_interactionPrompt.Visible) _mode.Text = _storyMode = "人物互动";
             }
+            bool hadBaseEdit = _baseEdit.Visible;
             string current = BindBaseEdit(frame, _liveNotice);
-            var history = _noticeLog.Reverse();
-            string archive = string.Join("\n\n", history);
-            string body = current + (archive.Length == 0 ? "" :
-                (current.Length == 0 ? "" : "\n\n") + "之前的消息\n\n" + archive);
-            if (string.IsNullOrWhiteSpace(body)) body = "还没有消息";
-            if (_noticeBody.Text != body)
+            if (hadBaseEdit != _baseEdit.Visible) LayoutNoticeBody();
+            // Only a new message or a history mutation requires rebuilding the archive.
+            if (_renderedNotice != current)
             {
-                var scrollbar = _noticeBody.GetVScrollBar();
-                double offset = _notice.Visible ? scrollbar.Value : 0;
-                _noticeBody.Text = body;
-                scrollbar.Value = offset;
+                string archive = string.Join("\n\n", _noticeLog.Reverse());
+                string body = current + (archive.Length == 0 ? "" :
+                    (current.Length == 0 ? "" : "\n\n") + "之前的消息\n\n" + archive);
+                if (string.IsNullOrWhiteSpace(body)) body = "还没有消息";
+                if (_noticeBody.Text != body)
+                {
+                    var scrollbar = _noticeBody.GetVScrollBar();
+                    double offset = _notice.Visible ? scrollbar.Value : 0;
+                    _noticeBody.Text = body;
+                    scrollbar.Value = offset;
+                }
+                _renderedNotice = current;
             }
-            LayoutNoticeBody();
             _playerKey.Disabled = timed || !_owner._playerInfo.Button.Visible;
             _saveKey.Disabled = timed || !HasCheckpointProfile;
         }

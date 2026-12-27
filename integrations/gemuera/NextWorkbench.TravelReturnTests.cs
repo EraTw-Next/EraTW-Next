@@ -134,6 +134,8 @@ public partial class NextWorkbench
     {
         // Read-only access to the actual scroll widgets and their bound choices.
         internal Label W1Location => _locNameLabel;
+        internal StyleBox W1NoticeThumb => _systemBody.GetVScrollBar().GetThemeStylebox("grabber");
+        internal string W1Archive => _noticeBody.Text;
         internal bool W1TripAvailable => _tripKey.Visible;
         internal StyleBox W1TopStyle => _topPanel.GetThemeStylebox("panel");
         internal TextureRect W1Sky => _sky;
@@ -832,6 +834,9 @@ public partial class NextWorkbench
             f.FunctionName == "COM400" && f.RequestId >= 0 && f.Region?.Candidates.Count(c => c.Value == "99") == 2);
         await WaitForPresentationAsync(originalMap);
         AssertNative(!W1Scroll.W1TripAvailable, "Timed COM400 retained the previous trip shortcut");
+        var noticeThumb = W1Scroll.W1NoticeThumb;
+        var worldStyle = W1Notice.GetThemeStylebox("normal");
+        string archive = W1Scroll.W1Archive;
         var oldSize = GetWindow().Size;
         var exitCount = originalMap.Region!.Candidates.Count(candidate => candidate.Kind == "exit");
         foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
@@ -840,6 +845,9 @@ public partial class NextWorkbench
             await WaitForLayout(4);
             await WaitForFreshW1TimedMapAsync(originalMap);
             EnsureW1Reading();
+            AssertNative(W1Scroll.W1NoticeThumb == noticeThumb && W1Notice.GetThemeStylebox("normal") == worldStyle,
+                "Timed refresh rebuilt the notice styles");
+            AssertNative(W1Scroll.W1Archive == archive, "Timed refresh reordered or lost the notice archive");
             AssertNative(!W1Scroll.W1TripAvailable, "Timed refresh resurrected the trip shortcut");
             AssertNative(W1Scroll.W1TopStyle == topStyle, "Timed travel rebuilt the surrounding theme.");
             AssertNative(W1InView(W1Notice) && W1Scroll.W1Location.Text == "Lantern room" &&

@@ -230,6 +230,7 @@ public partial class NextWorkbench
                 };
                 _actionStyles.Clear();
                 _hudStyle = null;
+                _noticeBarStyled = _worldNoticeStyled = false;
                 _paletteKey = key;
                 return _palette;
             }
