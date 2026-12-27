@@ -52,6 +52,7 @@ def test_original_presentations_require_the_right_sites_and_live_queries():
         for f,row,kind in [('SEX_TATTOO.ERB',741,'center'),('MISC.ERB',183,'right'),('MISC.ERB',199,'left'),
                            ('TITLE.ERB',19,'resetbg'),('TITLE.ERB',63,'center'),('TITLE.ERB',75,'left'),
                            ('TITLE.ERB',95,'center'),('TITLE.ERB',111,'left'),
+                           ('TITLE.ERB',22,'timer100'),('EVENTCOMEND.ERB',24,'timer100'),('OPTION.ERB',1005,'timer100'),
                            ('TUTORIAL.ERB',901,'resetbg'),('开锁系统.ERB',230,'clearbox')]:
             op, = original(f,row)
             path, _, _ = source(f)

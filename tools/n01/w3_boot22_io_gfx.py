@@ -9,7 +9,9 @@ from .terms import (Builtin, Choice, Expr, Format, Literal, Slot,
 
 # The game manifest owns these instructions; neither a basename nor a .story is sufficient.
 SOURCES = {
-    'ERB/TITLE.ERB': (TITLE_DIGEST, (19, 63, 75, 95, 111)),
+    'ERB/TITLE.ERB': (TITLE_DIGEST, (19, 22, 63, 75, 95, 111)),
+    'ERB/イベント関連/EVENTCOMEND.ERB': ('c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006', (24,)),
+    'ERB/SHOP関連/OPTION.ERB': ('07ed5482621572a6305a7dde5bbe5565517b433d23ceeddac8bdda8220ce362b', (1005,)),
     'ERB/CASINO/CASINO.ERB': ('54a7d73c623c6fa07ea5d6becf7725bd91deb98989661e1e863b8eee838ac702', (14,)),
     'ERB/DLC/魔法DLC/魔法相关函数.ERB': ('b86fe961dcbfd635636df2cc64bafdd88bf2fa9f8c7208852b0472a138dee650',(122,125)),
     'ERB/BBAS_MOB/MOB_SYSTEM_HELPERS.ERB': ('90929f7a9375189f11ab4fb938a14437624b807ee55b21dc6b5ba208b508b8a5', (527, 553, 554)),
@@ -56,6 +58,8 @@ PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row
     'host.boot22.right': (('ERB/fromEN/MISC.ERB', 183, 5608, 5625),),
     'host.boot22.clearbox': (('ERB/DLC/开锁系统.ERB', 230, 10803, 10817),),
     'host.boot22.resetbg': (('ERB/SHOP関連/TUTORIAL.ERB', 901, 78464, 78476), ('ERB/TITLE.ERB', 19, 303, 315)),
+    'host.boot22.timer100': (('ERB/TITLE.ERB', 22, 337, 354), ('ERB/イベント関連/EVENTCOMEND.ERB', 24, 769, 786),
+                             ('ERB/SHOP関連/OPTION.ERB', 1005, 29231, 29249)),
     SPRITE + '.child': (('ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB', 206, 6684, 6736),),
     SPRITE + '.mob': [('ERB/ステータス表示関連/モブ子表示.ERB', 159+i, 6714+52*i, 6764+52*i) for i in range(12)],
     SPRITE + '.shop': [('ERB/ステータス表示関連/モブ店員関連.ERB', 568+i, 21701+50*i, 21749+50*i) for i in range(6)],
@@ -170,7 +174,7 @@ def roster(path, raw, owner, at, line, s):
     return Op('store', Store(Slot('RESULT',(0,)), value), at)
 
 
-UI = {'ALIGNMENT': 'align', 'RESETBGCOLOR': 'resetbg', 'CLEARTEXTBOX': 'clearbox'}
+UI = {'ALIGNMENT': 'align', 'RESETBGCOLOR': 'resetbg', 'CLEARTEXTBOX': 'clearbox', 'SETANIMETIMER': 'timer100'}
 DEBUG = {'DEBUGPRINT', 'DEBUGPRINTL', 'DEBUGPRINTFORM', 'DEBUGPRINTFORML'}
 METHODS = {'SPRITECREATED', 'HTML_POPPRINTINGSTR', 'GETSOUNDORBGMINFO'}
 COMMANDS = set(UI) | DEBUG | METHODS | {'INPUT','SPRITEDISPOSE','SETCOLOR','PRINTFORM','PRINTFORML','PRINTPLAINFORM','LOCALS'}
@@ -183,7 +187,7 @@ def descriptors(effects, pure):
         BATCH[wire] = ('effect', args, 1, 4, 4, 1)
     effects[BAD_CONTINUE] = ((), 0, 4)
     pure[TIMER] = ((), 1)
-    effects.update({'host.boot22.'+v: ((), 0, 6) for v in ('left','center','right','resetbg','clearbox')})
+    effects.update({name: ((), 0, 6) for name in PINS if name.startswith('host.boot22.') and name != BAD_CONTINUE})
 
 @lru_cache(maxsize=4)
 def _digest(raw):
@@ -215,6 +219,9 @@ def statement(path, raw, at, line, s, *, author, method, release, spell_columns=
         if key == 'ALIGNMENT':
             if arg not in ('LEFT','CENTER','RIGHT'): return None
             wire = arg.lower()
+        elif key == 'SETANIMETIMER':
+            if arg != '100' or method: return None
+            wire = UI[key]
         elif arg: return None
         else: wire = UI[key]
         return op('host.boot22.' + wire)

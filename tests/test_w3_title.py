@@ -20,7 +20,7 @@ def startup():
         Path(root), {path, 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB'})
     units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
     title, = (u for u in units if u.name == 'system_title')
-    prefix = replace(title, ops=tuple(o for o in title.ops if o.at.line <= 19))
+    prefix = replace(title, ops=tuple(o for o in title.ops if o.at.line <= 22))
     linked = batch.bind({path: (prefix,)}, package=package, sources=raw, writer_symbols=symbols,
                         engine_order=(path,))
     unit, = linked[path]
@@ -36,6 +36,7 @@ def test_title_uses_one_closed_global_slot_operation(startup):
     assert [(g.name, g.parameters, g.result) for g in grants if g.name.startswith('system.')] == [
         ('system.title-globals', (), 0)]
     assert not {'GLOBAL', 'write.GLOBAL'} & {g.name for g in grants}
+    assert {'host.boot22.timer100', 'audio.stopbgm', 'audio.stopsound'} <= {g.name for g in grants}
     verify_package(data, native=True, tables=bp.runtime_tables(startup))
 
 

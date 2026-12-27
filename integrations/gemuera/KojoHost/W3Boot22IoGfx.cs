@@ -28,7 +28,8 @@ internal sealed partial class ErbLoader
             ListWire + "cell" => s.Parameters is [2, 1, 1, 1, 1, 2, 2],
             _ => false });
         return b.Mode == 6 && (Boot22Pattern(n) != null ? s.Result == 1 && s.Parameters is [2] :
-            n is ("host.boot22.left" or "host.boot22.center" or "host.boot22.right" or "host.boot22.resetbg" or "host.boot22.clearbox") && s.Result == 0 && s.Parameters.IsEmpty);
+            n is ("host.boot22.left" or "host.boot22.center" or "host.boot22.right" or "host.boot22.resetbg" or
+                "host.boot22.clearbox" or "host.boot22.timer100") && s.Result == 0 && s.Parameters.IsEmpty);
     }
     private static string Boot22Pattern(string n) => n switch {
         "qol.w52.boot22_sprite.child" => @"\Amob_appearance_-?[0-9]{1,19}_-?[0-9]{1,19}\z",
@@ -199,6 +200,9 @@ internal sealed partial class ErbLoader
                 "host.boot22.clearbox" => pin("ERB/DLC/开锁系统.ERB","C4998D8834EF6EF7554681060A732F2D91ABE468973CE84C3058F4AA0486A722",(230,10803,10817)),
                 "host.boot22.resetbg" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (19,303,315)) ||
                     pin("ERB/SHOP関連/TUTORIAL.ERB","347FB282609423AE6AC9C19A55E371741DF3750557A7CAB53E04EFD3161ACDDF",(901,78464,78476)),
+                "host.boot22.timer100" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (22,337,354)) ||
+                    pin("ERB/イベント関連/EVENTCOMEND.ERB","C2B31AC69523074A8B4EFD3810D7E1F29200619AB581914E1948961E9E13E006",(24,769,786)) ||
+                    pin("ERB/SHOP関連/OPTION.ERB","07ED5482621572A6305A7DDE5BBE5565517B433D23CEEDDAC8BDDA8220CE362B",(1005,29231,29249)),
                 "host.boot22.right" => pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(183,5608,5625)),
                 "qol.w52.boot22_sprite.mob" => pin("ERB/ステータス表示関連/モブ子表示.ERB","BBEF87154FAEDA98D7FD83615CDC779BA0C7DD4A0A9CC45E3D32E085A720082D",(159,6714,6764),(160,6766,6816),(161,6818,6868),(162,6870,6920),(163,6922,6972),(164,6974,7024),(165,7026,7076),(166,7078,7128),(167,7130,7180),(168,7182,7232),(169,7234,7284),(170,7286,7336)),
                 "qol.w52.boot22_sprite.shop" => pin("ERB/ステータス表示関連/モブ店員関連.ERB","52D7D2912E27802FDFAFBDF38B13931731C1DC61E5277BE3FAA8E9FC6C01DB24",(568,21701,21749),(569,21751,21799),(570,21801,21849),(571,21851,21899),(572,21901,21949),(573,21951,21999)),
@@ -224,6 +228,7 @@ internal sealed partial class ErbLoader
                 case "host.boot22.right": GlobalStatic.Console.Alignment = DisplayLineAlignment.RIGHT; break;
                 case "host.boot22.clearbox": GlobalStatic.MainWindow.clear_richText(); break;
                 case "host.boot22.resetbg": GlobalStatic.Console.SetBgColor(Config.BackColor); break;
+                case "host.boot22.timer100": GlobalStatic.Console.setRedrawTimer(100); break;
                 default: return denied;
             }
             return new(0,default,"OK");
