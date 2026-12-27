@@ -12,10 +12,8 @@ public partial class NextWorkbench
     private bool _privacy;
     private Guid? _warnedSceneSession;
 
-    private void BuildSceneMedia()
+    private IWindowMediaPlayer<SnakeMedia> MountSceneMediaWindow()
     {
-        string root = System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") ??
-            ProjectSettings.GlobalizePath("user://media/snake");
         var window = _mediaWindow = new SceneMediaWindow { ZIndex = 29 };
         window.SetSafeArea(default);
         _modernSlots.Media.AddChild(window);
@@ -35,9 +33,16 @@ public partial class NextWorkbench
             _warnedSceneSession = shown.SessionId;
             view.ShowBetaMessage("场景媒体未播放，请检查素材和解码设置。");
         };
+        return window;
+    }
+
+    private void BuildSceneMedia()
+    {
+        string root = System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") ??
+            ProjectSettings.GlobalizePath("user://media/snake");
         string? archive = _referenceMedia == null ? null : _referenceMedia.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)
             ? _referenceMedia : System.IO.Path.Combine(_referenceMedia, "resources.pak");
-        _sceneMedia = new SceneMediaSession((ISceneMediaPlayer)_modernSlots.Movie()!, token => SnakeMediaCatalog.Load(root, archive, token), _preferences);
+        _sceneMedia = new SceneMediaSession(_modernSlots.Movie(), token => SnakeMediaCatalog.Load(root, archive, token), _preferences);
         TreeExiting += _sceneMedia.Dispose;
     }
 

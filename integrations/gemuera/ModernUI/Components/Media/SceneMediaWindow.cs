@@ -5,7 +5,7 @@ using Godot;
 namespace EraTW.Next.GEmuera;
 
 /// <summary>UI-thread overlay. Each epoch admits one open, including an unsuccessful one.</summary>
-internal sealed partial class SceneMediaWindow : Control, ISceneMediaPlayer
+internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer<SnakeMedia>
 {
     private readonly MediaSurface _surface = new();
     private bool _claimed, _enabled = true, _muted;

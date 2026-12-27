@@ -3,6 +3,54 @@ using static Program;
 
 internal static class PresentationChecks
 {
+    private sealed class TestCatalog : ISceneMediaCatalog
+    {
+        public bool IsEmpty => false;
+        public SnakeMedia? Resolve(string sprite, bool allowAtlas) =>
+            allowAtlas && sprite is "first" or "second" ? new("clip", null,
+                new SnakeFrame("sequence", sprite == "first" ? 0 : 1, 0, 0, 16, 16)) : null;
+    }
+
+    // No Godot control or native session is required to consume media boundaries.
+    private sealed class TestPlayer : IWindowMediaPlayer<object>
+    {
+        public long Epoch { get; private set; } = -1;
+        public bool IsPlaying { get; private set; }
+        public readonly List<int> Frames = [];
+        public int Stops;
+        public bool Play(string path, long epoch) => throw new NotSupportedException();
+        public void Show(object media, long epoch)
+        {
+            Check(epoch == Epoch, "Displayed before invalidating the old media");
+            Frames.Add(((SnakeMedia)media).Frame!.Index);
+            IsPlaying = true;
+        }
+        public void Stop() { IsPlaying = false; Stops++; }
+        public void InvalidateEpoch(long epoch) => Epoch = epoch;
+        public void SetVisible(bool visible) { }
+        public void SetMuted(bool muted) { }
+        public void SetVolume(float volume) { }
+        public void SetLayout(WindowMediaLayout layout) { }
+        public event Action<WindowMediaLayout>? LayoutChanged { add { } remove { } }
+        public event Action<bool>? MuteChanged { add { } remove { } }
+        public event Action<string>? PlaybackFailed { add { } remove { } }
+    }
+
+    private static void CheckMediaPort(IPresentationSettings store)
+    {
+        var player = new TestPlayer();
+        using var session = new SceneMediaSession(player, _ => new TestCatalog(), store);
+        var first = new MediaBoundary(Guid.NewGuid(), 1, 1, 0, 0, "scene", "PRINT_IMAGE_ANIMATION", true);
+        Check(SpinWait.SpinUntil(() => session.Covers(["first"], true), 5000), "Media scan did not settle");
+        session.Observe(first, ["first"]);
+        session.Observe(first with { Revision = 2, Request = 2 }, ["second"]);
+        session.Observe(first, ["first"]);
+        Check(player.Frames.SequenceEqual([0, 1]) && player.Epoch == 0, "Typed scene port restarted or replayed an atlas");
+        session.Dispose();
+        Check(!player.IsPlaying && player.Stops == 1 && !session.Observe(first, ["first"]),
+            "Disposed scene port accepted late frames");
+    }
+
     public static void Run()
     {
         using var temp = new MediaFixtures();
@@ -78,6 +126,7 @@ internal static class PresentationChecks
         Check(temporary.SavePending && temporary.Current.PrivacyKey == 7 && File.ReadAllText(file) == original,
             "Disposable preferences were reported as persistent");
         CheckConcurrentWriters(file);
+        CheckMediaPort(store);
         var gate = new SceneMediaEpoch();
         var a = new MediaBoundary(Guid.NewGuid(), 1, 10, 0, 0, "ANIMATION.ERB", "PRINT_IMAGE_ANIMATION", true);
         Check(gate.Observe(a, "x.gif") && gate.Epoch == 0, "first request");

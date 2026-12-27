@@ -29,7 +29,7 @@ public partial class NextWorkbench
         GetWindow().ContentScaleMode = Window.ContentScaleModeEnum.Disabled;
         _modernSlots = new(Slot("Play"), Slot("Hud"), Slot("Media"), Slot("Panels", 84), Slot("Privacy", 120),
             new HostCommandProxy(CurrentCommandWait), _overlays, new MapNavigationPresenter(),
-            () => new BackendSettingsBridge(), () => new PythonAuthoringWorkbenchHost(), () => _mediaWindow);
+            CreateBackendSettings, () => new PythonAuthoringWorkbenchHost(), MountSceneMediaWindow);
         _commands = _modernSlots.Commands;
         _modernSlots.Play.Resized += FitScroll;
     }

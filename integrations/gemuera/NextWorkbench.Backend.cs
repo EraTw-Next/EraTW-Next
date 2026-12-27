@@ -11,7 +11,16 @@ public partial class NextWorkbench
 
     private void BindBackendSettings()
     {
-        var bridge = (BackendSettingsBridge)_modernSlots.Settings();
+        var bridge = _modernSlots.Settings();
+        // A replacement settings provider need not own the backdrop cache.
+        _backdropWorkingSet ??= new BackdropWorkingSet();
+        _drawer.BindBackend(bridge, () => _backdropWorkingSet.ReclaimableBytes(_localBackdrop?.Texture),
+            () => _backdropWorkingSet.TryClearIdle(_localBackdrop?.Texture));
+    }
+
+    private IBackendSettingsBridge CreateBackendSettings()
+    {
+        var bridge = new BackendSettingsBridge();
         string path = PlayerSettingPath("next-backend.cfg");
         int[] budgets = [16, 32, 64, 128, 256];
         int[] batches = PlayerHistoryPaging.Sizes;
@@ -77,8 +86,7 @@ public partial class NextWorkbench
         else bridge.Info(4, "性能观测", "Measure", "宿主帧采样", "启动环境已指定", () => OnOff(_w3MeasurementEnabled));
         RegisterCompatibility(bridge);
         RegisterLogging(bridge);
-        _drawer.BindBackend(bridge, () => _backdropWorkingSet.ReclaimableBytes(_localBackdrop?.Texture),
-            () => _backdropWorkingSet.TryClearIdle(_localBackdrop?.Texture));
+        return bridge;
     }
 
     private static string VsyncName(int mode) => mode switch { 0 => "关闭", 1 => "开启", 2 => "自适应", _ => "邮箱" };

@@ -8,4 +8,4 @@ internal sealed record ModernSlots(
     Control Play, Control Hud, Control Media, Control Panels, Control Privacy,
     IHostCommandProxy Commands, IUiOverlayStack<Control> Overlays,
     IMapNavigationPresenter Map, Func<IBackendSettingsBridge> Settings,
-    Func<IAuthoringWorkbenchHost> Authoring, Func<IWindowMediaPlayer?> Movie);
+    Func<IAuthoringWorkbenchHost> Authoring, Func<IWindowMediaPlayer<SnakeMedia>> Movie);

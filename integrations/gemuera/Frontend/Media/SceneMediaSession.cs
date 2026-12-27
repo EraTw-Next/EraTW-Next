@@ -55,21 +55,16 @@ internal interface ISceneMediaCatalog
     SnakeMedia? Resolve(string sprite, bool allowAtlas);
 }
 
-internal interface ISceneMediaPlayer : IWindowMediaPlayer
-{
-    void Show(SnakeMedia media, long epoch);
-}
-
 internal sealed class SceneMediaSession : IDisposable
 {
-    private readonly ISceneMediaPlayer _player;
+    private readonly IWindowMediaPlayer<SnakeMedia> _player;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Task<ISceneMediaCatalog> _scan;
     private readonly IPresentationSettings _settings;
     private readonly SceneMediaEpoch _gate = new();
     private bool _visible = true;
 
-    public SceneMediaSession(ISceneMediaPlayer player, Func<CancellationToken, ISceneMediaCatalog> scan,
+    public SceneMediaSession(IWindowMediaPlayer<SnakeMedia> player, Func<CancellationToken, ISceneMediaCatalog> scan,
         IPresentationSettings settings)
     {
         _player = player;

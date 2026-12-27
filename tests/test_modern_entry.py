@@ -67,6 +67,10 @@ class ModernEntryTest(unittest.TestCase):
         for port in ("IHostCommandProxy", "IUiOverlayStack", "IWindowMediaPlayer",
                      "IMapNavigationPresenter", "IBackendSettingsBridge", "IAuthoringWorkbenchHost"):
             self.assertIn(port, slots)
+        for source in OVERLAY.glob("NextWorkbench*.cs"):
+            self.assertNotRegex(source.read_text(encoding="utf8"),
+                                r"\([\w.<>?, ]+\)\s*_modernSlots\.(?:Settings|Movie|Authoring)\(\)",
+                                f"Slot consumers must accept the declared interface: {source.name}")
 
     def project(self):
         host = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

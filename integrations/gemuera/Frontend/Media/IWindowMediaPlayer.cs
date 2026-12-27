@@ -32,3 +32,9 @@ internal interface IWindowMediaPlayer
     event Action<bool>? MuteChanged;
     event Action<string>? PlaybackFailed;
 }
+
+// A scene can supply a sprite atlas as well as a single video file.
+internal interface IWindowMediaPlayer<in TMedia> : IWindowMediaPlayer
+{
+    void Show(TMedia media, long epoch);
+}
