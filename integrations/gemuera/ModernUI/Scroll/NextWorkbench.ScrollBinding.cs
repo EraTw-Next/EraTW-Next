@@ -578,7 +578,7 @@ public partial class NextWorkbench
 
     // Opt-in diagnostics for short waits. Record durations in memory so no
     // logging or string formatting runs between binding and the clock sample.
-    private sealed class ScrollBindingTrace
+    private sealed class ProjectionTrace
     {
         private long _start = System.Diagnostics.Stopwatch.GetTimestamp();
         private readonly List<(string Stage, double Ms)> _stages = new(8);
@@ -590,11 +590,11 @@ public partial class NextWorkbench
             _start = now;
         }
 
-        internal void Report(long revision) => GD.Print($"ERATW_SCROLL_TIMING revision={revision} " +
+        internal void Report(long revision, string surface = "SCROLL") => GD.Print($"ERATW_{surface}_TIMING revision={revision} " +
             string.Join(" ", _stages.Select(s => FormattableString.Invariant($"{s.Stage}={s.Ms:F2}"))));
     }
 
-    private void SyncScrollView(ScrollBindingTrace? timing = null)
+    private void SyncScrollView(ProjectionTrace? timing = null)
     {
         if (_scroll is not { } ui || ReadingHistory || MediaPanelOpen) return;
         bool active = false;

@@ -9,9 +9,15 @@ public partial class NextWorkbench
     private void AssertModernTree()
     {
         var nodes = GetTree().Root.FindChildren("*", "", true, false);
-        var offender = nodes.FirstOrDefault(n => n is EmueraContent or FirstWindow or NextNativeSurface);
+        Node? offender = null;
+        int scrolls = 0;
+        foreach (var node in nodes)
+        {
+            if (node is EmueraContent or FirstWindow or NextNativeSurface) offender ??= node;
+            if (node is ScrollView) ++scrolls;
+        }
         AssertNative(offender == null && _scroll != null && _modernSlots.Play.IsAncestorOf(_scroll) &&
-            nodes.OfType<ScrollView>().Count() == 1, $"Forbidden or missing surface: {offender?.GetPath()}");
+            scrolls == 1, $"Forbidden or missing surface: {offender?.GetPath()}");
     }
 
     private async System.Threading.Tasks.Task CheckOverwriteGesturesAsync(NativeFrame frame)

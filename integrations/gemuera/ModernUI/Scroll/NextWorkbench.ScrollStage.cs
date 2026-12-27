@@ -207,7 +207,7 @@ public partial class NextWorkbench
             _owner._overlays.Closed(UiLayer.Menu);
         }
 
-        internal void Present(NativeFrame frame, bool menu, string speaker, string raw, ScrollBindingTrace? timing)
+        internal void Present(NativeFrame frame, bool menu, string speaker, string raw, ProjectionTrace? timing)
         {
             bool renewSide = menu && RenewSide(frame);
             bool keepCatalogue = _timedCatalogue && _windowPanel.IsVisibleInTree() &&

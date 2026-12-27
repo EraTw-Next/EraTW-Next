@@ -281,6 +281,8 @@ public partial class NextWorkbench
     {
         if (page != WorldPage.Reading && (OpeningWait || ReadingHistory || EditingPalette ||
             _transitioning || _closing || _shown is not { Ended: false })) return;
+        var trace = _traceProjection && page == WorldPage.Atlas && _shown is { TimeoutMs: > 0 }
+            ? new ProjectionTrace() : null;
         var previous = _worldPage;
         var browse = previous == WorldPage.People && page == WorldPage.Atlas ? _atlasBrowseReturn : null;
         if (previous != page)
@@ -296,10 +298,12 @@ public partial class NextWorkbench
             _peopleFromScroll = page == WorldPage.People && previous == WorldPage.Reading && _scroll is { Visible: true };
         _worldPage = page;
         if (Exploring && _scroll is { Visible: true }) SyncScrollView();
+        trace?.Mark("leave");
         if (Exploring)
         {
             if (_originalWorld) PrepareOriginalWorld(_shown!.SessionId);
             else PresentObservedWorld(_shown!);
+            trace?.Mark("observe");
             _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
             _worldBack.Text = _peopleFromScroll ? "返回绘卷" :
                 page == WorldPage.People && _fromReading == null ? "返回地图" : "返回阅读";
@@ -308,15 +312,21 @@ public partial class NextWorkbench
                 : WorldPageStatus(_shown!);
             if (previous != page) _worldScroll.ScrollVertical = 0;
         }
+        trace?.Mark("heading");
         if (_worldAtlas is not null) _worldAtlas.Visible = page == WorldPage.Atlas;
         if (_worldRoster is not null) _worldRoster.Visible = page == WorldPage.People;
+        trace?.Mark("visibility");
         UpdateDepartureControl();
         UpdateTargetAction();
         Array.Clear(_pressedChoices);
+        trace?.Mark("actions");
         ApplyModernCanvas();
+        trace?.Mark("canvas");
         RefreshWorldFallback();
         RenderChoices();
         RenderInput();
+        trace?.Mark("input");
+        trace?.Report(_shown!.Revision, "ATLAS");
         if (browse is not null) _ = RestoreAtlasScrollAsync(browse, _worldNavigationVersion);
         if (!focus) return;
         if (page == WorldPage.Reading)

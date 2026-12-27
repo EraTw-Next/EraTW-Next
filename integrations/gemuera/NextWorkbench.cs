@@ -275,7 +275,7 @@ public partial class NextWorkbench : Control
         bool worked = false;
         NativeFrame? timedBinding = null;
         long? beforeBinding = null;
-        ScrollBindingTrace? timing = null;
+        ProjectionTrace? timing = null;
         double journalMs = 0, scrollMs = 0, panelsMs = 0;
         double eventsMs = 0, screenMs = 0;
         var activeAtStart = _traceProjection && _shown is { TimeoutMs: > 0 } ? _shown : null;
@@ -350,7 +350,7 @@ public partial class NextWorkbench : Control
                     beforeBinding = NextBridge.RemainingMs(timed);
                 }
             }
-            if (timedBinding != null) timing = new ScrollBindingTrace();
+            if (timedBinding != null) timing = new ProjectionTrace();
             if (!SyncPrimitiveInput()) SyncScrollView(timing);
             timing?.Mark("finish");
             if (_traceProjection) scrollMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
