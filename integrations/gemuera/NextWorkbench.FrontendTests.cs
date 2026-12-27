@@ -93,6 +93,16 @@ public partial class NextWorkbench
         var film = _boot.GetNode<AudioStreamPlayer>("MediaSurface/MediaSound");
         AssertNative(bgm?.Bus == "NextBgm" && film.Playing && film.Bus == "NextMedia",
             $"Invalid native audio routes: BGM={bgm?.Bus} media={film.Bus} playing={film.Playing}");
+        // The first decoded frame can precede the end of the title fade.
+        // Measure both buses at full gain, within the original startup budget.
+        float initialGain = film.VolumeLinear;
+        while (film.Playing && film.VolumeLinear < .999f && clock.Elapsed.TotalSeconds < 5)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        AssertNative(film.Playing && film.VolumeLinear >= .999f && _boot.Phase == BootPhase.TitleOverlay &&
+            NextBridge.Latest?.SameInput(frame) == true, "Title audio did not finish fading in at the same wait.");
+        var playback = (AudioStreamGeneratorPlayback)film.GetStreamPlayback();
+        int skips = playback.GetSkips();
+        long played = _boot.PlayedFrames;
         int music = AudioServer.GetBusIndex("NextBgm"), media = AudioServer.GetBusIndex("NextMedia");
         using var low = new AudioEffectCapture { BufferLength = 1 };
         using var high = new AudioEffectCapture { BufferLength = 1 };
@@ -118,6 +128,7 @@ public partial class NextWorkbench
             }
             var a = low.GetBuffer(length);
             var b = high.GetBuffer(length);
+            GD.Print($"ERATW_HOST_PCM_WINDOW initial={initialGain:F3} gain={film.VolumeLinear:F3} skips={playback.GetSkips() - skips} played={_boot.PlayedFrames - played} captured={length}");
             GD.Print($"ERATW_HOST_PCM driver={AudioServer.GetDriverName()} bgm={bgm!.Stream.GetType().Name} NextBgm 440/660={Tone(a,440):F5}/{Tone(a,660):F5} NextMedia 440/660={Tone(b,440):F5}/{Tone(b,660):F5}");
             AssertNative(a.Length == length && b.Length == length && Tone(a,440) > .03 && Tone(a,660) < .01 &&
                 Tone(b,660) > .03 && Tone(b,440) < .01, "Missing or misrouted host PCM.");

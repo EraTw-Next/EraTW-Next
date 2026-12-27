@@ -15,13 +15,15 @@
 | 设置、老板键与作者 | 2be99c1 四入口验证改绑。867e538 验证断开再连接后草稿和撤销栈保留。c77bcf6 模拟设备掉线。d89e790 验批量恢复，12b29ef 验目录弹窗失效，4c29d28 隔离包内选图。 | 物理音频、Windows 输入法及显示器缩放须实机。 |
 | 启动与退出 | dcd5f32、f0912a7、6d0b581 复查导入与复用入口。02c9e60 在 Linux 暂停自有监护者后清组。3a6e8ed 覆盖继承管道，aa4466f 验启动失败页退出，a4ce526 验打包前入口，ba0df21 验暂停中断回收。 | 老内核、无 pidfd、Windows JobObject 分开验收。 |
 
-近期复核见红队记录第二十五至二十八轮。诊断退栈查 `ERATW_W1_DIAGNOSTICS`，存档返回与覆盖手势查 `CheckCheckpointReturnAsync`、`CheckOverwriteGesturesAsync`。跨刷新返回和权限转交查 `ERATW_W1_HELD_RETURN`、`ERATW_W1_RETURN_AUTHORITY`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
+近期复核见红队记录第二十九至三十一轮。诊断退栈查 `ERATW_W1_DIAGNOSTICS`，临时游戏实际保存、覆盖、读回查 `ERATW_GALLERY_ROUNDTRIP`。存档返回与覆盖手势查 `CheckCheckpointReturnAsync`、`CheckOverwriteGesturesAsync`。跨刷新返回和权限转交查 `ERATW_W1_HELD_RETURN`、`ERATW_W1_RETURN_AUTHORITY`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
 
 打开 `ERATW_TRACE_PROJECTION=1` 时，把同一进程、同一 revision 的 `ERATW_TIMED_BIND`、`ERATW_TIMED_ATTACHMENT` 和 `ERATW_TIMED_FOLLOWUP` 一起读。绑定时的 -1 表示当前没有可用时钟，不能记为超时。挂接记录中的 relativeMs 是相对绑定结束的时间，availableMs 是首次挂接时的剩余量。后续读到零仍要记录，按时序区分原因。进程重启后不跨日志拼接计时样本。
 
 `ERATW_SCROLL_TIMING` 按 prepare、reset、options、hud、sides、layout、travel 和 finish 分段。若时钟在绑定后挂接，`entryAge` 是同一次绑定到后续帧入口的毫秒数，`entryRemaining` 是入口时对该等待的读数。正数在帧内变为零记作 `zero_during_frame`，入口已归零记作 `zero_at_frame_entry`，-1 不用于推断阶段。两项均为 `expired_after_bind` 的子集，不重复加总。
 
-固定版 `8444b3e` 在独立副本串行通过原生五轮、三种 W1、30 组前端测试、慢启动组件、组合 W1 和四个媒体入口。功能断言通过与时间预算分开记录。密集图曾在绑定期间过期一次，组合图绑定后两次，后续性能改动需单独复验。
+固定版 `a01379c` 在独立副本串行通过原生五轮、三种 W1、30 组前端测试、慢启动组件和组合 W1。四轮 W1 共 100 条短等待观察，普通地图一次初挂后下一帧入口过期。四入口媒体首次在标题重启后失败（NextMedia 660 Hz 幅值 0.01344，门槛 0.03），原版单独复跑四入口通过。新增 `ERATW_HOST_PCM_WINDOW` 在原 5 秒预算内等淡入完成再取样，不降低阈值。
+
+`ERATW_ATLAS_TIMING` 拆分地图离开绘卷、投影模型、旧图移除、挂载、构建、上下文、输入等阶段。与同一进程的 `ERATW_W1_ROUTE_TIMING`、`ERATW_W1_TREE_TIMING` 联读。跨运行的 revision 号可能对应不同操作。
 
 完整串行结果按构建提交记录在下方 Linux 复验日志。上游版本、Godot、SDK 和媒体工具都应固定。不要把旧预制目录当作已验证的新合成宿主。
 
@@ -335,3 +337,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 场景媒体空白覆盖使用默认目录，非本地绝对路径提示修正，设置显示本次实际解析的来源。BootShellChecks、SettingsPageChecks、SnakeMediaChecks 通过。
 - W1 密集地图实跑验证方向键和映射的手柄左右键都能从交流跳过空类别到移动再返回，只改变焦点，目录、等待和回执不变。实体手柄待 Windows 验证。
 - 合并地图图钉和出口行的初始主题通知，保留原挂载顺序与选中边框。密集图开图 38.61 ms，其中构建 32.35 ms。25 条 80 ms 观察无过期，含 6 条等待被替换，单轮不作时限保证。
+- 标题实测首次增益 1.000，重启首帧仅 0.680。等到 1.000 后两次 PCM 检查均通过，未出现欠载，保留原阈值和等待上限。红队第三十一轮及验收索引已更新。
