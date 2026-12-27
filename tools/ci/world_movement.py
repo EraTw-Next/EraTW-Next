@@ -72,6 +72,7 @@ def validate_movement_evidence(output: str, dense_atlas: bool) -> None:
         "ERATW_W1_CONVERSATION_REFUSAL:PASS nativeReceipt=true sameWait=true noHistory=true noRetry=true explicitReturn=true",
     ]
     if dense_atlas:
+        required.append("ERATW_W1_FIXED_SHORTCUT:PASS cancel=true drag=true enterOnce=true sameWait=true")
         required.append("ERATW_W1_EXPIRED_EXIT:PASS realReceipt=true noMove=true redrawStable=true explicitBack=true")
     for expected in required:
         matches = [line for line in lines if line.startswith(expected.split(" ", 1)[0])]
@@ -281,6 +282,13 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
         if dense_atlas:
             original = b"COLUMN = 9\nCALL GETMAP(99)"
             normalized = script.replace(b"\r\n", b"\n")
+            # A fixed paper shortcut has no scroll container. Use the real
+            # source function and label so the probe exercises its native binding.
+            hook = b'PRINTBUTTON "Native loop", 604'
+            if normalized.count(hook) != 1 or b"@INFO_TIMESTOP" in normalized:
+                raise RuntimeError("Review the original fixed shortcut fixture.")
+            normalized = normalized.replace(hook, hook + b"\nCALL INFO_TIMESTOP", 1)
+            normalized += '\n@INFO_TIMESTOP\nPRINTBUTTON "[催眠発動可]", 666\nRETURN\n'.encode()
             if normalized.count(original) != 1:
                 raise RuntimeError("Review the original atlas crowding fixture.")
             script = normalized.replace(original, b"COLUMN = 6\nCALL GETMAP(23)\nCOLUMN = 21\nCALL GETMAP(99)", 1)

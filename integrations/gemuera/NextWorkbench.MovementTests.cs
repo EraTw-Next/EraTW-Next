@@ -177,6 +177,13 @@ public partial class NextWorkbench
         var first = W1Scroll.W1Control(_boundScroll!, "300") ??
             throw new InvalidOperationException("Missing original Talk action");
         TestActionInterruption(first, menu, "common action");
+        if (menu.Choices.Any(c => c.Value == "666" && c.Source?.Function == "INFO_TIMESTOP"))
+        {
+            var shortcut = W1Scroll.W1Control(_boundScroll!, "666");
+            AssertNative(shortcut?.Text == "催眠", "Missing fixed command shortcut");
+            TestActionInterruption(shortcut!, menu, "fixed shortcut");
+            GD.Print("ERATW_W1_FIXED_SHORTCUT:PASS cancel=true drag=true enterOnce=true sameWait=true");
+        }
         var grid = first.GetParent<GridContainer>();
         var port = grid.GetParent<ScrollContainer>();
         var prior = grid.CustomMinimumSize;

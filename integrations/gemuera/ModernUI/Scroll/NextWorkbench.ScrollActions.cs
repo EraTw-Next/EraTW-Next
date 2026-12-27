@@ -600,26 +600,26 @@ public partial class NextWorkbench
 
         private (Button Key, Rect2 Bounds)? _actionPress;
 
-        private void GuardAction(Button key, ScrollContainer port, NativeFrame frame)
+        private void GuardAction(Button key, ScrollContainer? port, NativeFrame frame)
         {
             void Cancel() { if (_actionPress?.Key == key) _actionPress = null; }
             UiButtons.GuardPress(key, () =>
             {
                 _actionPress = null;
                 if (ReferenceEquals(_frame, frame) && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
-                    !key.Disabled && ChoiceVisibility.EnsureReadable(port, key))
+                    !key.Disabled && key.IsVisibleInTree() && (port is null || ChoiceVisibility.EnsureReadable(port, key)))
                     _actionPress = (key, key.GetGlobalRect());
             }, Cancel);
             key.VisibilityChanged += Cancel;
         }
 
-        private bool AcceptAction(Button key, ScrollContainer port, NativeFrame frame)
+        private bool AcceptAction(Button key, ScrollContainer? port, NativeFrame frame)
         {
             if (_actionPress is not { } press || press.Key != key) return false;
             _actionPress = null;
             return ReferenceEquals(_frame, frame) && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
-                !key.Disabled && key.HasFocus() && key.GetGlobalRect() == press.Bounds &&
-                ChoiceVisibility.Readable(port, key);
+                !key.Disabled && key.IsVisibleInTree() && key.HasFocus() && key.GetGlobalRect() == press.Bounds &&
+                (port is null || ChoiceVisibility.Readable(port, key));
         }
 
         private void EnsureCatalogue(NativeFrame frame)
@@ -830,10 +830,16 @@ public partial class NextWorkbench
                 void Shortcut(NativeChoice? choice, string label, int top)
                 {
                     var option = _options.FirstOrDefault(o => ReferenceEquals(o.Choice, choice));
-                    var key = KeyButton(_common, label, top == 0 && paired ? 190 : 316, top, 166, 34, () => {
-                        if (option is not null) _owner.DispatchScroll(frame, option.Choice);
+                    Button key = null!;
+                    key = KeyButton(_common, label, top == 0 && paired ? 190 : 316, top, 166, 34, () => {
+                        if (option is not null && AcceptAction(key, null, frame))
+                            _owner.DispatchScroll(frame, option.Choice);
                     }, 17, _rows);
-                    if (option is not null) BindNativeKey(key, option, frame);
+                    if (option is not null)
+                    {
+                        GuardAction(key, null, frame);
+                        BindNativeKey(key, option, frame);
+                    }
                     else key.Disabled = true;
                     bool insufficient = label == "催眠" && option is null &&
                         NativeStatus.ReadNumber(frame, "timeStopped") == 0 &&
