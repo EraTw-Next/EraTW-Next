@@ -249,7 +249,7 @@ public partial class NextWorkbench
                     LayoutAnswers(previousStart / _answerCapacity * _answerCapacity);
                 StyleActionButtons(_rows.Concat(_confirmButtons));
             }
-            else if (!sameWait || !RefreshTimedWorldRows()) Refresh();
+            else if (!RefreshTimedWorldRows()) Refresh();
             if (!_owner.PresentationOwnsInput && IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {
                 if ((uint)focusedAnswer < (uint)_confirmButtons.Count && !_confirmButtons[focusedAnswer].Disabled)
@@ -398,6 +398,7 @@ public partial class NextWorkbench
             _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder,
                 p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);
             TintModernHud();
+            _paintedTheme = _themeIndex;
         }
     }
 }

@@ -124,22 +124,29 @@ public partial class NextWorkbench
             RefreshWorldArt();
         }
 
-        // A transport-only map redraw has already rebuilt its rows against
-        // the current frame. Restyle only those rows, so a short timed wait
-        // is still actionable after the host replaces its request identity.
+        private int _paintedTheme = -1;
+
+        // Even the first local route can have an 80 ms deadline. Reuse
+        // only the surrounding theme. Present has already rebound the
+        // actions, status and input identity for this particular wait.
         private bool RefreshTimedWorldRows()
         {
-            if (_frame is not { FunctionName: "COM400", TimeoutMs: > 0,
-                    Region: { Status: "observed", MapMode: "LOCAL" } } ||
-                AtlasMenu(_frame) || _question != null || PaperMenu || _veil.Visible) return false;
+            if (_paintedTheme != _themeIndex || _question != null || PaperMenu || _veil.Visible ||
+                _frame.TimeoutMs <= 0 || _frame.Primitive != null || _frame.ButtonSurface != null) return false;
+            bool local = _frame is { FunctionName: "COM400", Region: { Status: "observed", MapMode: "LOCAL" } }
+                && !AtlasMenu(_frame);
+            bool empty = _frame is { FunctionName: "COM604" or "OTHERREGIONS", Choices.Length: 0 };
+            if (!local && !empty) return false;
+
+            ApplyStageLight();
+            Paper.SetScene(_locale, _emblem);
+            Paper.SetLook(_night, _still, Speaker.Visible);
             var p = CurrentLook;
-            foreach (var row in _rows)
-            {
-                bool marked = row.HasMeta("native_active");
-                StyleButton(row, Colors.Transparent, null, marked ? p.AccentText : p.Ink,
-                    p.AccentText, 0, BetaThemes[_themeIndex].Radius, marked);
-                if (row.HasMeta("native_checked")) SwitchInk(row, p, row.GetMeta("native_checked").AsBool());
-            }
+            _tspText.AddThemeColorOverride("font_color",
+                NativeStatus.ReadNumber(_frame, "timeStopped") is > 0 ? p.AccentText : p.Ink);
+            StyleActionButtons(_rows);
+            StyleActionButtons(_items);
+            TintModernHud();
             return true;
         }
 

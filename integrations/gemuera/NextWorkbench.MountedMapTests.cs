@@ -192,6 +192,7 @@ public partial class NextWorkbench
                 returned.Receipt is { Outcome: "handled", Value: "99" } accepted &&
                 accepted.RequestId == risk.RequestId && accepted.Revision == risk.Revision,
                 "Confirmed map tool did not submit its original wait.");
+            var topStyle = W1Scroll.W1TopStyle;
             await AdvanceW1ReadingAsync(returned);
             long lastRequest = -1;
             int observed = 0;
@@ -202,6 +203,7 @@ public partial class NextWorkbench
                     tick.RequestId == lastRequest) continue;
                 lastRequest = tick.RequestId;
                 observed++;
+                AssertNative(W1Scroll.W1TopStyle == topStyle, "Empty travel timer rebuilt the surrounding theme.");
                 AssertNative(!MapNavigationOpen && !_scroll!.AtlasPanel.Visible && !_overlays.BlocksFloating &&
                     UiControl<Button>(_scroll, "BetaAllActions").IsVisibleInTree() &&
                     tick.Receipt?.RequestId == returned.RequestId,

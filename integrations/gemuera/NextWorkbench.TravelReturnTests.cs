@@ -134,6 +134,7 @@ public partial class NextWorkbench
     {
         // Read-only access to the actual scroll widgets and their bound choices.
         internal Label W1Location => _locNameLabel;
+        internal StyleBox W1TopStyle => _topPanel.GetThemeStylebox("panel");
         internal TextureRect W1Sky => _sky;
         internal Button W1QuickMotion => _quickMotion;
         internal Button W1Settings => _settingsKey;
@@ -817,6 +818,7 @@ public partial class NextWorkbench
         GD.Print("ERATW_W1_ATLAS_ROSTER:PASS originalNames=true unseenHidden=true twoSizes=true sameWait=true fullRoster=true");
         GD.Print("ERATW_W1_ROUTE_PANEL:PASS observedLocation=true candidatesUnknown=true returnToGame=true noInput=true twoSizes=true");
         LeaveW1WorldForReading();
+        var topStyle = W1Scroll.W1TopStyle;
         await PressW1BoundChoiceAsync(_shown!, "400");
         var originalMap = await WaitFor(f => f.SessionId == first.SessionId &&
             f.FunctionName == "COM400" && f.RequestId >= 0 && f.Region?.Candidates.Count(c => c.Value == "99") == 2);
@@ -829,6 +831,7 @@ public partial class NextWorkbench
             await WaitForLayout(4);
             await WaitForFreshW1TimedMapAsync(originalMap);
             EnsureW1Reading();
+            AssertNative(W1Scroll.W1TopStyle == topStyle, "Timed travel rebuilt the surrounding theme.");
             AssertNative(W1InView(W1Notice) && W1Scroll.W1Location.Text == "Lantern room" &&
                 W1Notice.Text.Contains("当前位置：Lantern room", StringComparison.Ordinal) &&
                 W1Notice.Text.Contains($"当前有 {exitCount} 个出口选项", StringComparison.Ordinal) &&
