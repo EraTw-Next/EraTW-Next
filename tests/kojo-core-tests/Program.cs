@@ -683,6 +683,27 @@ internal static partial class Program
         Console.WriteLine("KojoCore: closed dispatch, suspended continuations and NF restore passed");
     }
 
+    private static void TitleSaveSlots()
+    {
+        var pin = TitleLoadSite.Pin;
+        var loop = (pin.Path, pin.Digest, 98u, 98u, 1u, 3296UL, 3319UL);
+        var last = (pin.Path, pin.Digest, 103u, 103u, 1u, 3378UL, 3392UL);
+        int slot = 0;
+        for (int i = 0; i < 20; ++i)
+        {
+            Rejected(() => TitleStartSite.NextSlot(slot, i + 1, loop), "CAPABILITY_DENIED");
+            Rejected(() => TitleStartSite.NextSlot(slot, i, last), "CAPABILITY_DENIED");
+            slot = TitleStartSite.NextSlot(slot, i, loop);
+        }
+        Assert(slot == 99 && TitleStartSite.NextSlot(slot, 99, last) == -1, "title CHKDATA fallback");
+        Rejected(() => TitleStartSite.NextSlot(99, 99, loop), "CAPABILITY_DENIED");
+        Rejected(() => TitleStartSite.NextSlot(-1, -1, last), "CAPABILITY_DENIED");
+        Rejected(() => TitleStartSite.NextSlot(0, 1L << 32, loop), "CAPABILITY_DENIED");
+        Rejected(() => TitleStartSite.NextSlot(0, 0, loop with { Item5 = 2u }), "CAPABILITY_DENIED");
+        Rejected(() => TitleStartSite.NextSlot(0, 0, loop with { Digest = RestoreSite.CommonHash }), "CAPABILITY_DENIED");
+        Rejected(() => TitleStartSite.NextSlot(99, 99, last with { Item7 = 3391UL }), "CAPABILITY_DENIED");
+    }
+
     private static void LiveRandomRange()
     {
         var grant = new Binding(1, 1, 2, 7, 1, 4);
@@ -910,6 +931,7 @@ internal static partial class Program
             WaitAndFrames();
             DispatchAndFocus();
             TimedInputModes();
+            TitleSaveSlots();
             LiveRandomRange();
             Console.WriteLine("KojoCoreTests: operators, depth, verification, waits and cold frames passed");
             return 0;

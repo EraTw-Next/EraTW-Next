@@ -821,11 +821,14 @@ public sealed partial class PackageSession : IDisposable
         Check(reached.Count == children.Count, "PACK_CAPABILITY");
     }
 
+    internal bool HasTitleLoad => bindings.Count != 0 && bindings[0].Mode == 5 && Name(bindings[0]) == TitleLoadSite.Name;
+
+    // Selecting a menu entry is independent of the D1 CALL for loading.
     // Resolve only a cursor already returned by the live verified title graph.
     // The CALL pin excludes indentation; core spans include the physical tabs.
     internal bool TitleWaitAt(NodeRef cursor, bool call)
     {
-        if (bindings.Count == 0 || bindings[0].Mode != 5 || Name(bindings[0]) != TitleLoadSite.Name ||
+        if (call && !HasTitleLoad ||
             !held.TryGetValue(cursor.Block, out var page) || reader.Kind(cursor.Block) != 1) return false;
         var r = new Cursor(page.Record(cursor.Node), this);
         if (r.B() != 4 || r.B() != 0 || r.H() != 1) return false;

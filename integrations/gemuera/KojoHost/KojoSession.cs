@@ -14,6 +14,25 @@ internal interface IPinnedEffect : IAtomicHost
     bool Allows(DataRef source);
 }
 
+// SYSTEM_TITLE checks 0..19 in order, then 99 only if there was no hit.
+// Validate the physical CHKDATA and its live operand before touching a slot.
+internal static class TitleStartSite
+{
+    internal static int NextSlot(int expected, long actual, (string Path, string Digest, uint First, uint Last,
+        uint Occurrence, ulong Start, ulong Stop) source)
+    {
+        if (actual != expected || source.Path != TitleLoadSite.Pin.Path || source.Digest != TitleLoadSite.Pin.Digest ||
+            source.Occurrence != 1 || source.First != source.Last)
+            throw new CoreException("CAPABILITY_DENIED");
+        return (expected, source.First, source.Start, source.Stop) switch
+        {
+            (>= 0 and < 20, 98, 3296, 3319) => expected == 19 ? 99 : expected + 1,
+            (99, 103, 3378, 3392) => -1,
+            _ => throw new CoreException("CAPABILITY_DENIED")
+        };
+    }
+}
+
 internal interface IArtEffect : IAtomicHost
 {
     ServiceResult Present(PackageKey route, DataRef source, object activation, ReadOnlySpan<Value> args);
@@ -651,7 +670,8 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
     private bool IsOwner => !retired && Environment.CurrentManagedThreadId == ownerThread;
     private bool AtTitleRoot => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
         Depth == 1 && !execution.HasDispatch && routes.Package is { } package && activeRoute == package.Title;
-    internal bool AtTitleInput => AtTitleRoot && Waiting is { Kind: 3 } && routes.Package!.TitleWaitAt(waitingCursor, false);
+    internal bool AtTitleMenu => AtTitleRoot && Waiting is { Kind: 3 } && routes.Package!.TitleWaitAt(waitingCursor, false);
+    internal bool AtTitleInput => AtTitleMenu && routes.Package!.HasTitleLoad;
     internal bool AtSystemWait => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
         !execution.HasDispatch && Waiting != null && routes.Gate != null &&
         graphReady && activeRoute is { } root && routes.Package is { } package &&
@@ -783,7 +803,7 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
         routes.Package!.WaitSource(waitingCursor) is ("ERB/COMMON.ERB", RestoreSite.CommonHash, 84, 84, 1, 2641, 2646);
     internal bool AtSlotChoice => Depth == 2 && AtSystemWait &&
         routes.Package!.WaitSource(waitingCursor) is (RestoreSite.SavePath, RestoreSite.SaveHash, 31, 31, 1, 1047, 1062);
-    internal bool AtLoadConfirmation => Depth == 4 && AtSystemWait &&
+    internal bool AtSaveConfirmation(int depth) => Depth == depth && AtSystemWait &&
         routes.Package!.WaitSource(waitingCursor) is ("ERB/COMMON.ERB", RestoreSite.CommonHash, 1559, 1559, 1, 49655, 49660);
 
     internal void SnapshotMob()
@@ -1113,7 +1133,8 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
             !package.SystemGraph(program, root) || !package.CanEnterSystem(capability))
             throw new CoreException("CAPABILITY_DENIED");
         var owner = execution.FrameOwner(capability);
-        if (operation == "system.title-globals" && (root != package.Title || Depth != 1 ||
+        if ((operation == "system.title-globals" || operation == "system.check-save" && root == package.Title && Depth == 1) &&
+            (root != package.Title || Depth != 1 ||
             !package.Index.Resolve(root, out var entry) || entry != owner.Entry))
             throw new CoreException("CAPABILITY_DENIED");
         guard.RequireRoot(this, package, root, dispatch: false);

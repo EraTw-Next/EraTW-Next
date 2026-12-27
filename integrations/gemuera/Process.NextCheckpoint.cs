@@ -258,14 +258,16 @@ internal sealed partial class Process
         }
         if (step.State == 1 && systemSave is { Checking: true } save)
         {
-            if (!(save.Writing ? NextShopRoot() : save.Loading && NextLoadRoot() && owner.AtLoadConfirmation) ||
+            if (!NextConfirmationRoot(save, owner) ||
                 !owner.AtSystemWait || owner.Waiting is not { Kind: 3, Timing: 0, NoFocus: false,
                     DefaultValue.Kind: 0, Prompt.IsEmpty: true, Options.IsEmpty: true } confirm)
                 throw new Core.CoreException("CAPABILITY_DENIED");
             save.Checking = false;
             save.Confirmation = confirm.Key;
-            console.PrintSingleLine(save.Writing ? $"确认写入存档 {save.Slot}？[0] 是  [1] 否" :
-                $"确认读取存档 {save.Slot}？[0] 是  [1] 否");
+            // SYSTEM_TITLE prints its own question and both ASK_YN buttons.
+            if (!save.NewGame)
+                console.PrintSingleLine(save.Writing ? $"确认写入存档 {save.Slot}？[0] 是  [1] 否" :
+                    $"确认读取存档 {save.Slot}？[0] 是  [1] 否");
         }
         if (step.State == 1 && owner.AtButtonInput && owner.Waiting is { } button)
         {
@@ -330,7 +332,7 @@ internal sealed partial class Process
         internal readonly bool Writing = writing;
         internal bool Fresh = true;
         internal int Page = 1, Slot = -1;
-        internal bool Checking, Confirmed, Marked, Loading;
+        internal bool Checking, Confirmed, Marked, Loading, NewGame;
         internal Core.WaitKey? Confirmation;
         internal Sub.EraDataState State;
         internal string? Note;
@@ -338,6 +340,11 @@ internal sealed partial class Process
         internal long PreviousMark;
     }
     private SystemSave? systemSave;
+    private bool NextConfirmationRoot(SystemSave save, KojoSession owner) =>
+        save.Writing ? NextShopRoot() : NextLoadRoot() && (save.NewGame
+            ? nextSceneLine == null && owner.AtSaveConfirmation(2)
+            : save.Loading && owner.AtSaveConfirmation(4));
+
     internal void NextEndSystemSave(bool completed = false)
     {
         var save = systemSave;
@@ -356,7 +363,7 @@ internal sealed partial class Process
         }
         if (systemSave is { Writer: not null, Marked: false } && wait is { Kind: 1, Timing: 0 }) return;
         if (systemSave?.Writer != null) throw new Core.CoreException("CAPABILITY_DENIED");
-        if (value.Kind != 1 || wait.Kind != 3 || wait.Timing != 0 && !NextKojo.AtTitleInput)
+        if (value.Kind != 1 || wait.Kind != 3 || wait.Timing != 0 && !NextKojo.AtTitleMenu)
         {
             systemSave = null;
             return;
@@ -364,7 +371,8 @@ internal sealed partial class Process
         long choice = value.Scalar;
         if (systemSave == null)
         {
-            if (NextKojo.AtTitleInput && choice == 1 && NextLoadRoot()) systemSave = new(false) { Loading = true };
+            if (choice == 0 && NextKojo.AtTitleMenu && NextLoadRoot()) systemSave = new(false) { NewGame = true, Slot = 0 };
+            if (choice == 1 && NextKojo.AtTitleInput && NextLoadRoot()) systemSave = new(false) { Loading = true };
             return;
         }
         var save = systemSave;
@@ -372,10 +380,11 @@ internal sealed partial class Process
         if (save.Confirmation is { } key)
         {
             save.Confirmation = null;
-            if (key != wait.Key || !(save.Writing ? NextShopRoot() : save.Loading && NextLoadRoot() && NextKojo.AtLoadConfirmation))
+            if (key != wait.Key || !NextConfirmationRoot(save, NextKojo))
                 throw new Core.CoreException("CAPABILITY_DENIED");
             if (choice is not (0 or 1)) { save.Checking = true; return; }
             save.Confirmed = choice == 0;
+            if (!save.Confirmed && save.NewGame) { NextEndSystemSave(); return; }
             if (!save.Confirmed) save.Slot = -1;
             return;
         }
@@ -412,6 +421,20 @@ internal sealed partial class Process
             throw new Core.CoreException("CAPABILITY_DENIED");
         save.Fresh = false;
         long index = args.IsEmpty ? save.Slot : args[0].Scalar;
+        if (save.NewGame)
+        {
+            if (name != "system.check-save" || args is not [{ Kind: 1 }] || !NextLoadRoot() || nextSceneLine != null ||
+                NextKojo?.Depth != 1 || save.Checking || save.Confirmed || save.Confirmation != null)
+                throw new Core.CoreException("CAPABILITY_DENIED");
+            int next = TitleStartSite.NextSlot(save.Slot, index, nextMount!.Routes.Package!.ExecutedSource(source));
+            save.Checking = NextCheckData(save.Slot, true) == Sub.EraDataState.OK;
+            if (!save.Checking)
+            {
+                save.Slot = next;
+                save.Confirmed = next == -1;
+            }
+            return default;
+        }
         if (index is < 0 or > 1000 || !OnSavePage(save.Page, (int)index)) throw new Core.CoreException("CAPABILITY_DENIED");
         int slot = (int)index;
         if (name == "system.chkdata" && save.Writer == null && !save.Checking && !save.Confirmed && save.Confirmation == null)
