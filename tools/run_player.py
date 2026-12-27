@@ -267,7 +267,24 @@ def main() -> int:
             session.verify()
         command = host_command(project, godot, session.game if session else game, render, options)
         if session is not None:
-            return session.run(command, cwd=project, env=session.env)
+            # Automated control runs keep their isolated settings. Interactive
+            # pack launches use the same per-user preferences and writer lock
+            # as the mounted player, outside the disposable game directory.
+            if args.control is not None:
+                return session.run(command, cwd=project, env=session.env)
+            from tools.run_mounted_trial import preference_directory
+            home = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home())
+            try:
+                target = (home / "EraTW-Next" / "preferences").resolve()
+                for tree in (project, game, store.resolve(), session.game.parent):
+                    if target.is_relative_to(tree) or tree.is_relative_to(target):
+                        raise ValueError("Player preferences overlap session data.")
+                prefs = preference_directory(home)
+            except (OSError, ValueError):
+                print("User preferences unavailable; using session defaults.", file=sys.stderr)
+                return session.run(command, cwd=project, env=session.env)
+            with launch.exclusive(prefs.parent / "mounted-player.lock"):
+                return session.run(command, cwd=project, env=dict(session.env, ERATW_N01_PREFERENCES=str(prefs)))
         return subprocess.call(command, cwd=project, env=launch.clean_environment())
 
 

@@ -1,9 +1,11 @@
 """U01 launch routing only. No native game, compiler or Godot is run here."""
 import io
+import os
+from contextlib import nullcontext
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools import run_player
 
@@ -25,6 +27,35 @@ class PlayerLaunchTests(unittest.TestCase):
     def invoke(self, *args):
         with patch("sys.argv", ["run_player.py", *args]):
             return run_player.main()
+
+    def test_pack_preferences_survive_the_session_without_mutating_snapshot(self):
+        home = self.root / "user"
+        game = self.root / "game"
+        project = self.root / "host"
+        for path in (home, game, project):
+            path.mkdir()
+        session = Mock(game=self.root / "session" / "game", env={"ERATW_N01_PACK": "test"})
+        session.run.return_value = 7
+        argv = ["--upstream", str(project), "--game", str(game), "--n01-pack", str(self.root / "test.json"),
+                "--n01-save-root", str(self.root / "store")]
+        with patch.object(run_player, "player_session", return_value=nullcontext(session)), \
+                patch.dict(os.environ, LOCALAPPDATA=str(home)), patch.object(run_player.launch, "exclusive") as lock:
+            self.assertEqual(self.invoke(*argv), 7)
+            prefs = home / "EraTW-Next" / "preferences"
+            self.assertTrue(prefs.is_dir())
+            lock.assert_called_with(prefs.parent / "mounted-player.lock")
+            lock.reset_mock()
+            self.assertEqual(session.run.call_args.kwargs["env"]["ERATW_N01_PREFERENCES"], str(prefs))
+            self.assertNotIn("ERATW_N01_PREFERENCES", session.env)
+            self.assertEqual(self.invoke(*argv, "--control", str(self.root / "endpoint")), 7)
+            self.assertNotIn("ERATW_N01_PREFERENCES", session.run.call_args.kwargs["env"])
+            with patch.dict(os.environ, LOCALAPPDATA=str(game)):
+                self.assertEqual(self.invoke(*argv), 7)
+                self.assertNotIn("ERATW_N01_PREFERENCES", session.run.call_args.kwargs["env"])
+                self.assertFalse((game / "EraTW-Next").exists())
+            self.assertEqual([entry.args[0] for entry in lock.call_args_list],
+                             [project / ".next-player.lock"] * 2)
+        self.launch.assert_not_called()
 
     def test_choice_one_cannot_open_the_synthetic_project(self):
         self.ask.side_effect = ["1", "2"]
