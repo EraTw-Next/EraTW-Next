@@ -1,5 +1,6 @@
 """ARG search uses the real caller's defaults and the callee's typed v1 locals."""
 from hashlib import sha256
+import os
 from pathlib import Path
 import subprocess
 
@@ -55,6 +56,40 @@ def test_argument_search_refuses_unproved_operands():
     for query in ('-1, 0, 201', '-1, LOCAL', 'ARG:1'):
         with pytest.raises(ValueError, match='unproved ARG search operands'):
             search('5', query)
+
+
+def test_original_sentinel_loops_compile_with_current_character_axes(tmp_path):
+    from tests.n01_linked import linked_public_package
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for COMMON.ERB')
+    root = Path(root)
+    lines = (root / 'ERB/COMMON.ERB').read_bytes().splitlines(keepends=True)
+    methods = b''.join(lines[3819:3886])
+    assert [line.split(b'(')[0] for line in methods.splitlines() if line.startswith(b'@')] == [
+        b'@IS_HERE', b'@IS_MET', b'@IS_ENABLED', b'@IS_MET_ENABLED', b'@IS_MASTER']
+    tables = {name: (root / 'CSV' / name).read_bytes()
+              for name in ('VariableSize.csv', 'CFLAG.csv', 'CFLAG.als', 'FLAG.csv', 'FLAG.als')}
+    _, _, grants = linked_public_package(tmp_path, b'@SYSTEM_TITLE\r\nRETURN IS_HERE(1,-1,100)\r\n' + methods,
+                                         tables=tables)
+    assert {g.name for g in grants} == {'CFLAG', 'FLAG', 'MASTER', 'SPLIT_ITEM', 'frame.s.i.get', 'frame.s.i.set'}
+
+
+@pytest.mark.parametrize('old,new', [('LOCAL:1 = 2', 'LOCAL:1 = 3'), ('-1)', '0)'),
+                                     ('NEXT', 'LOCAL:1 = 3\nNEXT')])
+def test_changed_sentinel_or_loop_write_cannot_prove_index(old, new):
+    from tools.n01.kojo_core import CoreLoweringError
+    source = ('@CheckArgs(ARG, ARG:1)\n#FUNCTION\nLOCAL:1 = FINDELEMENT(ARG, -1)\n'
+              'SIF LOCAL:1 == -1\nLOCAL:1 = 2\nFOR LOCAL, 0, LOCAL:1\n'
+              'SIF ARG:LOCAL\nRETURNF 1\nNEXT\nRETURNF 0\n')
+    symbols = Symbols(native=True, game=True, engine_ordered=True, builtins=BUILTINS,
+                      macro_names=set(), methods=frozenset({'checkargs'}))
+    symbols.table('CSV/VariableSize.csv', b'ARG,200\nLOCAL,50\nLOCALS,50\n')
+    unit, = lower(source.replace(old, new).encode(), author=False, aliases={}, symbols=symbols)
+    assert not unit.issues
+    frame = _frame_unit(unit, defaults=symbols.sum_sizes, symbols=symbols)
+    grants = read_requirements([(1, frame)])
+    with pytest.raises(CoreLoweringError, match='frame slot must be fixed'):
+        lower_units([frame], bindings=grants)
 
 
 def test_private_regex_search_reports_real_operand_tags(tmp_path):

@@ -1150,7 +1150,10 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     high = {bank: size or 1 for bank, size in extent.items()}
     frame_names = seen | extent.keys()
     indexed_args = False
+    arg_end = 0
     for v in _private_terms((unit.params, *(op.value for op in unit.ops))):
+        if isinstance(v, Slot) and v.bank == 'ARG' and len(v.indices) == 1 and type(v.indices[0]) is int:
+            arg_end = max(arg_end, v.indices[0] + 1)
         if (defaults is not None and not unit.author and isinstance(v, Slot) and v.bank in ('ARG', 'ARGS')
                 and len(v.indices) == 1 and isinstance(v.indices[0], (str, Index))):
             indexed_args = True
@@ -1289,13 +1292,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             # Use every live destination, even out-of-order or missing formals.
             # For a nonzero needle, the untouched zero-initialized suffix cannot
             # match. All accepted dynamic ARG accesses are reads of proved formals.
-            for term in _private_terms(unit.ops):
-                if (isinstance(term, Slot) and term.bank == 'ARG' and len(term.indices) == 1
-                        and type(term.indices[0]) is int):
-                    positions.append(term.indices[0])
             # For zero, include the first untouched slot in the interval.
-            last = max(positions, default=-1) + 1
-            end = min(end, last if needle else max(last, start) + 1)
+            end = min(end, arg_end if needle else max(arg_end, start) + 1)
             if start >= end:
                 return -1
             if end - start <= 16:
@@ -1398,6 +1396,25 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             left, right = map(fixed_bound, value.args)
             if left is not None and right is not None and 0 <= left <= left + right < 1 << 63:
                 return left + right
+        return None
+
+    def loop_bound(i, loop):
+        limit = fixed_bound(loop.limit)
+        if limit is not None:
+            return limit
+        # The initial FINDELEMENT stops at the first sentinel. A miss is
+        # replaced by the declared argument count. Keep both instructions
+        # and use the maximum solely to prove the indexed read in the loop.
+        count = loop.limit
+        if (i != 4 or not unit.method or type(count) is not Slot or count.bank != 'LOCAL'
+                or count == loop.counter or len(count.indices) != 1 or type(count.indices[0]) is not int):
+            return None
+        miss = Expr('-', (1,))
+        find = Builtin('FINDELEMENT', (Slot('ARG', (0,)), miss))
+        if tuple((o.kind, o.value) for o in unit.ops[:i]) == (
+                ('store', Store(count, find, '=')), ('if', Expr('==', (count, miss))),
+                ('store', Store(count, arg_end, '=')), ('end', None)):
+            return arg_end
         return None
 
     def guarded_result(test):
@@ -2053,7 +2070,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             if op.kind == 'for' and isinstance(v, Counted):
                 loop = None
                 if (v.counter.bank == 'LOCAL' and len(v.counter.indices) == 1 and type(v.counter.indices[0]) is int
-                        and type(v.start) is int and v.step == 1 and (limit := fixed_bound(v.limit)) is not None):
+                        and type(v.start) is int and v.step == 1 and (limit := loop_bound(i, v)) is not None):
                     loop = i, (v.counter, v.start, limit)
             elif loop and op.kind == 'next':
                 windows.update(dict.fromkeys(range(loop[0] + 1, i), loop[1]))
