@@ -383,3 +383,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - art428 Linux 无界面宿主实测快照 driver=Dummy、audio=false，舞台轨道、设置及画布通过。policy428 七组通过，含 Dummy 驱动配 Default 设备禁用路由。混音率标为引擎内部值。
 - ac429 作者组件注入筛选框组字中状态，Tab、Ctrl+2、Ctrl+O 不切焦、不换页、不打开选择器、不生成正文草稿；结束后 Tab 正常进入文件树。路径框也复用保护，真实中文输入法待 Windows。
 - 第四十一轮已记录。portrait430 在隔离用户目录实测立绘方向键滚出、滚出再回均无偏好文件，正常操作写入第二套偏好，等待与回执不变。W1 热恢复、冷恢复均通过。
+- lease431 为每次归档播放保留对应解码器完成任务，任务完成后才删除临时文件。门控文件生命周期测试、五格式解码和 Godot 完整组件通过。Windows 文件占用仍待实机。

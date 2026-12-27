@@ -8,6 +8,17 @@ internal static class SnakeMediaChecks
 {
     public static void Run()
     {
+        using (var clip = SnakePrepared.FromPack(".gif", [1, 2, 3], default))
+        {
+            var decoder = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = clip.ReleaseAfterAsync(decoder.Task);
+            if (release.IsCompleted || !File.Exists(clip.PlaybackPath))
+                throw new InvalidOperationException("Temporary clip removed during decoder shutdown.");
+            decoder.SetResult();
+            if (!release.Wait(5000) || File.Exists(clip.PlaybackPath) ||
+                Directory.Exists(Path.GetDirectoryName(clip.PlaybackPath)))
+                throw new InvalidOperationException("Temporary clip survived decoder shutdown.");
+        }
         string temp = Directory.CreateTempSubdirectory("eratw-snake-").FullName;
         string root = Path.Combine(temp, "snake");
         try

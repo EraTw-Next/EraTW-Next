@@ -82,9 +82,14 @@ internal sealed partial class SceneMediaWindow
         if (_source is not { } source) return;
         _source = null;
         // Wait for a late ZIP read even if its epoch never reached the presentation thread.
+        var decoder = _surface.DecoderRelease;
         var release = Task.Run(async () =>
         {
-            try { (await source.ConfigureAwait(false)).Clip?.Dispose(); }
+            try
+            {
+                if ((await source.ConfigureAwait(false)).Clip is { } clip)
+                    await clip.ReleaseAfterAsync(decoder).ConfigureAwait(false);
+            }
             catch (Exception e) when (SnakeMediaCatalog.Unavailable(e) || e is OperationCanceledException) { }
         });
         _releasing = _releasing.IsCompleted ? release : Task.WhenAll(_releasing, release);

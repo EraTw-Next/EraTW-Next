@@ -44,6 +44,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     private PcmPlaybackClock _clock;
     private long _submitted;
     private Task _retiring = Task.CompletedTask;
+    internal Task DecoderRelease { get; private set; } = Task.CompletedTask;
     private float _gain = 1;
     private bool _muted, _paused;
 
@@ -154,7 +155,11 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     public void EndDecoding()
     {
         SetProcess(false);
-        if (_stream != null) TrackRelease(_stream.ShutdownAsync());
+        if (_stream != null)
+        {
+            DecoderRelease = _stream.ShutdownAsync();
+            TrackRelease(DecoderRelease);
+        }
         _stream = null;
     }
 

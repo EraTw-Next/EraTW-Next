@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.IO;
 using System.IO.Compression;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace EraTW.Next.GEmuera;
 
@@ -126,6 +127,14 @@ internal sealed class SnakePrepared(string? playbackPath, DirectoryInfo? owned =
             lease.Dispose();
             throw;
         }
+    }
+
+    // A cancelled launch can still register a file handle after the surface
+    // stops. Keep this epoch's temporary clip alive until its readers retire.
+    internal async Task ReleaseAfterAsync(Task decoder)
+    {
+        try { await decoder.ConfigureAwait(false); }
+        finally { Dispose(); }
     }
 
     // Disposal runs on a worker. A terminated decoder can briefly retain the file on Windows.
