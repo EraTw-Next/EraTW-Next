@@ -369,6 +369,13 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 if (kind != 2 || session.ports is not IHtmlTags || args is not [_, _, { Kind: 2, Text: not null }])
                     return denied;
             }
+            else if (action == "captures")
+            {
+                if (kind != 2 || grant is not { Mode: 3, Permission: 2, Limit: 1000 } || id <= 2 || index == id ||
+                    args is not [_, _, { Kind: 1, Scalar: >= 3 and <= 512 }, { Kind: 2, Text: not null }, { Kind: 2, Text: not null }] ||
+                    !origins.IsLiteral(0) || !origins.IsLiteral(1) || !origins.IsLiteral(2) || !origins.IsLiteral(4))
+                    return denied;
+            }
             else if (action == "split")
             {
                 if (args is not [_, _, { Kind: 2, Text: not null }, { Kind: 2, Text: { Length: > 0 } }]) return denied;
@@ -524,6 +531,22 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                     if (tags == null) return new(0, Value.I64(-1), "OK");
                     for (int i = 0; i < Math.Min(tags.Length, size); i++) cells[i] = Value.String(tags[i]);
                     return new(0, Value.I64(tags.Length), "OK");
+                case "captures":
+                    // Both static destinations belong to this exact entry.
+                    if (banks.TryGetValue(index, out var groups) && (groups.Length != 1 || groups[0].Kind is not (0 or 1)))
+                        return denied;
+                    foreach (var prior in cells)
+                        if (prior.Kind is not (0 or 2)) return denied;
+                    try
+                    {
+                        var found = RegexRuntime.Captures(args[3].Text!, args[4].Text!, size, true);
+                        if (groups == null) banks.Add(index, groups = new Value[1]);
+                        groups[0] = Value.I64(found.Groups);
+                        for (int i = 0; i < found.Values.Length; i++) cells[i] = Value.String(found.Values[i]);
+                        return new(0, Value.I64(found.Count), "OK");
+                    }
+                    catch (Exception e) when (e is ArgumentException or System.Text.RegularExpressions.RegexMatchTimeoutException)
+                    { return new(2, default, "HOST_FAULT"); }
                 case "split":
                     // The preceding split_count stored the full count. Only the
                     // clipped prefix is replaced; unused tail cells survive.

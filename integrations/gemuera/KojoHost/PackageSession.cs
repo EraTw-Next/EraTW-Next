@@ -465,6 +465,8 @@ public sealed partial class PackageSession : IDisposable
                         if (name.StartsWith("frame.", StringComparison.Ordinal))
                         {
                             Check(e.Args[0] is Literal cell && cell.Value.Scalar != bank, "PACK_CAPABILITY");
+                            if (name == "frame.s.s.captures")
+                                Check(e.Args is [_, _, Literal count, _, _] && count.Value.Scalar != bank, "PACK_CAPABILITY");
                             guarded |= grant.Mode == 2; // core dynamic checkpoint barrier on this entry
                         }
                         if (!name.StartsWith("wide.", StringComparison.Ordinal)) break;

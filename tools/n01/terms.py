@@ -1226,8 +1226,14 @@ def _builtin(name: str, args: tuple[Operand | None, ...], symbols: Symbols) -> O
             fallback = args[1] if len(args) > 1 else Literal('') if name == 'GETMETHS' else 0
             return method_dispatch(args[0], fallback, args[2:], required=len(args) == 1)
         if name == 'REGEXPMATCH':
-            # A two-operand expression returns only the match count. Statement
-            # forms and explicit destinations must never enter a pure expression.
+            # Four arguments write two private destinations before returning
+            # the count. Retain both identities for the frame binder.
+            if (kinds == 'ssis' and not symbols.author_source and not _index_shadowed(name, symbols)
+                    and type(args[1]) is Literal and type(args[2]) is Slot and type(args[3]) is SharedTextSlot
+                    and args[2].indices == args[3].indices == (0,)
+                    and symbols.private.get(canonical_key(args[2].bank)) == 1
+                    and symbols.private_text.get(canonical_key(args[3].bank)) == args[3].bank):
+                return Builtin('closed.captures', args)
             if kinds != 'ss':
                 raise Unsupported('regex-expression-write')
             if 'STRCOUNT' not in symbols.builtins:
@@ -1785,6 +1791,7 @@ def stable_index(value) -> bool:
         if isinstance(value, Expr) and value.op in ('++', '--', 'predec', 'preinc'):
             return False
         if isinstance(value, Builtin) and (value.name.startswith(('host.', 'dt.', 'map.', 'qol.', 'dispatch.'))
+                                           or value.name == 'closed.captures'
                                            or value.name == 'ERDNAME' or value.name in NON_RESTRUCTURABLE_BUILTINS):
             return False
         return all(map(stable_index, value.args))

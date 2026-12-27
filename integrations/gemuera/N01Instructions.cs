@@ -727,25 +727,12 @@ internal sealed partial class ErbLoader
             capture.IsConst || capture.IsForbid || !capture.IsArray1D || capture.GetLength() != 1))
             return new(1, default, "CAPABILITY_DENIED");
         int capacity = capture?.GetLength() ?? strings.Length;
-        var values = new List<string>();
+        string[] values;
         int count, groups;
         try
         {
-            var re = EraTW.Next.GEmuera.RegexRuntime.Cache.Get(pattern, false);
-            var matches = re.Matches(text);
-            count = matches.Count;
-            var names = re.GetGroupNames();
-            groups = names.Length;
-            if (output)
-                foreach (Match match in matches)
-                {
-                    foreach (string name in names)
-                    {
-                        if (values.Count == capacity) break;
-                        values.Add(match.Groups[name].Value);
-                    }
-                    if (values.Count == capacity) break;
-                }
+            (count, groups, values) = EraTW.Next.GEmuera.RegexRuntime.Captures(
+                text, pattern, output ? capacity : 0, false);
         }
         catch (Exception error) when (error is ArgumentException or RegexMatchTimeoutException)
         { return new(2, default, "HOST_FAULT"); }
@@ -753,9 +740,9 @@ internal sealed partial class ErbLoader
         if (output && !explicitResult) numbers[1] = groups;
         if (capture != null)
         {
-            if (values.Count != 0) capture.SetValue(values[0], [0]);
+            if (values.Length != 0) capture.SetValue(values[0], [0]);
         }
-        else for (int i = 0; i < values.Count; ++i) strings[i] = values[i];
+        else for (int i = 0; i < values.Length; ++i) strings[i] = values[i];
         numbers[0] = count;
         return new(0, default, "OK");
     }

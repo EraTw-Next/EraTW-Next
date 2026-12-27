@@ -1760,6 +1760,16 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 return operand
         if isinstance(v, Builtin) and v.args:
             head = v.args[0]
+            if v.name == 'closed.captures':
+                text, pattern, groups, matches = v.args
+                counter = hosted.get(canonical_key(groups.bank))
+                array = hosted.get(canonical_key(matches.bank))
+                if (not boot22 or not counter or counter[0] != 'frame.s.i' or counter[2] != (1,)
+                        or not array or array[0] != 'frame.s.s' or len(array[2]) != 1
+                        or not 1 <= array[2][0] <= 1000 or min(array[1], counter[1]) < 3
+                        or groups.indices != (0,) or matches.indices != (0,) or type(pattern) is not Literal):
+                    raise ValueError('CAPABILITY_DENIED: unbound private regex destinations')
+                return Builtin('frame.s.s.captures', (array[1], array[2][0], counter[1], rewrite(text), pattern))
             if v.name == 'STRJOIN':
                 key = canonical_key(head.bank) if isinstance(head, Slot) else None
                 if (key not in hosted or head.indices != (0,) or len(v.args) not in (3, 4)

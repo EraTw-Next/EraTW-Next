@@ -587,6 +587,13 @@ class _Graph:
                               'PACK_CAPABILITY', 'matrix shape')
                     elif action in ('match', 'find', 'last'):
                         _need(raw[22] != 1, 'PACK_CAPABILITY', 'unchecked search range')
+                    elif action == 'captures':
+                        _need(number > 2 and b.limit == 1000 and len(raw) >= 31 and raw[22] == 1,
+                              'PACK_CAPABILITY', 'private capture vector')
+                        groups = unpack_from('<q', raw, 23)[0]
+                        _need(2 < groups <= 512 and groups != number and
+                              self.banks.setdefault(groups, (3, 1, 1)) == (3, 1, 1),
+                              'PACK_CAPABILITY', 'private capture count')
                     elif action in ('join', 'joinrest'):
                         loan = self.loans.get(self.start, {}).get(number)
                         _need(not large and (not loan or loan[1][2] == 0), 'PACK_CAPABILITY', 'join vector')
@@ -634,6 +641,11 @@ class _Graph:
                     selectors.append(unpack_from('<q', r.data, pos+1)[0] if r.data[pos] == 1 else None)
                 self.loan_calls.append((self.start, target, selectors))
                 args = tuple(kinds)
+            elif cap and b.name == 'frame.s.s.captures':
+                _need(r.u() == 5, 'PACK_CAPABILITY', 'private capture arity')
+                args = tuple(self.expr(r) for _ in range(4))
+                _need(r.pos < len(r.data) and r.data[r.pos] == 2, 'PACK_CAPABILITY', 'literal regex')
+                args += (self.expr(r),)
             elif cap and b.name.endswith(('.join', '.joinrest')) and b.name.startswith('frame.'):
                 _need(r.u() == len(params), 'PACK_CAPABILITY', 'frame join arity')
                 kinds = []
@@ -902,7 +914,7 @@ class _Graph:
 
 
 def _legacy_frame_profile(grants):
-    if any(g.name.startswith('frame.') and g.name.endswith(('.bind', '.lend', '.offset')) for g in grants):
+    if any(g.name.startswith('frame.') and g.name.endswith(('.bind', '.lend', '.offset', '.captures')) for g in grants):
         return grants
     return tuple(g._replace(limit=512) if g.name.startswith('frame.') else g for g in grants)
 

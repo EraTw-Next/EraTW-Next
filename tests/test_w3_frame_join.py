@@ -1,4 +1,4 @@
-"""STRJOIN consumes the current frame and only the selected vector slice."""
+"""Host operations on bound private text arrays and selected vector slices."""
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -8,11 +8,31 @@ import subprocess
 import pytest
 
 from tests.n01_linked import linked_public_package
-from tools.n01.binary_pack import _frame_unit, encode_programs, read_requirements
+from tools.n01.binary_pack import _SystemFrameSizes, _frame_unit, encode_programs, read_requirements
 from tools.n01.binary_verify import verify_package
 from tools.n01.compiler import lower
 from tools.n01.kojo_core import lower_unit
-from tools.n01.symbols import BUILTINS, Symbols
+from tools.n01.symbols import BUILTINS, GAME_QUERIES, Symbols
+
+
+def _frame_output(tmp_path, samples):
+    paths, bindings = [], []
+    for i, sample in enumerate(samples):
+        root = tmp_path / str(i)
+        data, identity, grants = linked_public_package(root, sample.encode())
+        bindings.append({g.name: g for g in grants})
+        path = root / 'frames.etw'
+        path.write_bytes(data)
+        paths.extend((identity['hostAbiAndTablesSha256'], str(path)))
+    base = Path(__file__).resolve().parents[1]
+    sdk = base / '.local/win-wave1/sdk9/dotnet.exe'
+    run = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project',
+                          str(base / 'tests/kojo-core-tests'), '--', '--frame-output', *paths],
+                         capture_output=True, text=True, timeout=90)
+    assert run.returncode == 0, run.stdout + run.stderr
+    outcomes = [json.loads(line) for line in run.stdout.splitlines() if line.startswith('{')]
+    assert len(outcomes) == len(samples)
+    return bindings, outcomes
 
 
 def test_frame_join_round_trip_and_live_bounds(tmp_path):
@@ -37,7 +57,6 @@ RETURN LOCAL
 PRINTS STRJOIN(Items, "@", 1, 3)
 RETURN 0
 """
-    paths = []
     bad = ('-1, 2', '1, -1', '4, 0', '2, 2', '1, 9223372036854775807')
     samples = [raw] + [f"""@SYSTEM_TITLE
 #DIM DYNAMIC Hits, 3
@@ -45,26 +64,58 @@ LOCAL = {pair}
 PRINTS STRJOIN(Hits, "", LOCAL, LOCAL:1)
 RETURN 0
 """ for pair in bad]
-    for i, sample in enumerate(samples):
-        root = tmp_path / str(i)
-        data, identity, grants = linked_public_package(root, sample.encode())
-        if i == 0:
-            by_name = {g.name: g for g in grants}
-            assert {'frame.d.s.bind', 'frame.d.s.lend', 'frame.s.s.join',
-                    'frame.d.s.joinrest', 'frame.d.i.join', 'frame.d.i.joinrest'} <= by_name.keys()
-            assert all(g.permission == 1 and g.result == 2 for g in grants if '.join' in g.name)
-        path = root / 'join.etw'
-        path.write_bytes(data)
-        paths.extend((identity['hostAbiAndTablesSha256'], str(path)))
-    base = Path(__file__).resolve().parents[1]
-    sdk = base / '.local/win-wave1/sdk9/dotnet.exe'
-    run = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project',
-                          str(base / 'tests/kojo-core-tests'), '--', '--frame-output', *paths],
-                         capture_output=True, text=True, timeout=90)
-    assert run.returncode == 0, run.stdout + run.stderr
-    first, *failures = [json.loads(line) for line in run.stdout.splitlines() if line.startswith('{')]
+    bindings, (first, *failures) = _frame_output(tmp_path, samples)
+    assert {'frame.d.s.bind', 'frame.d.s.lend', 'frame.s.s.join',
+            'frame.d.s.joinrest', 'frame.d.i.join', 'frame.d.i.joinrest'} <= bindings[0].keys()
+    assert all(g.permission == 1 and g.result == 2 for n, g in bindings[0].items() if '.join' in n)
     assert first == dict(State=2, Code='OK', Scalar=1, Text='A,,雨,-12|0|8,雨,-12.0X--@雨@')
     assert [(x['State'], x['Code'], x['Text']) for x in failures] == [(3, 'HOST_FAULT', '')] * len(bad)
+
+
+CAPTURES = """@SYSTEM_TITLE
+#DIM GROUPS
+#DIMS KEYS, 3
+LOCAL = REGEXPMATCH("a1a2a3", "a([0-9])", GROUPS, KEYS)
+LOCAL:1 = GROUPS
+LOCAL:2 = REGEXPMATCH("b", "(z)(z*)", GROUPS, KEYS)
+PRINTFORML %KEYS%/%KEYS:1%/%KEYS:2%
+RETURN LOCAL * 1000 + LOCAL:1 * 100 + LOCAL:2 * 10 + GROUPS
+"""
+
+
+def test_capture_count_and_groups_survive_clipped_and_empty_writes(tmp_path):
+    bindings, (ok, failed) = _frame_output(tmp_path, [CAPTURES, CAPTURES.replace('a([0-9])', '[')])
+    service = bindings[0]['frame.s.s.captures']
+    assert (service.permission, service.result, service.limit) == (2, 1, 1000)
+    assert ok == dict(State=2, Code='OK', Scalar=3203, Text='a1/1/a2')
+    assert (failed['State'], failed['Code'], failed['Text']) == (3, 'HOST_FAULT', '')
+
+
+def _capture_unit(raw):
+    profile = Symbols(native=True, engine_ordered=True, game=True, headers_known=True,
+                      macro_names=set(), builtins=BUILTINS | GAME_QUERIES)
+    unit, = lower(raw.encode(), author=False, aliases={}, symbols=profile)
+    return unit, profile
+
+
+@pytest.mark.parametrize(('token', 'replaced'), [
+    ('"a([0-9])"', 'LOCALS'), (', GROUPS,', ', RESULT,'), (', KEYS)', ', KEYS:1)'),
+    ('#DIM GROUPS', '#DIM GROUPS, 2'),
+])
+def test_captures_reject_unbound_writes(token, replaced):
+    unit, _ = _capture_unit(CAPTURES.replace(token, replaced))
+    assert (unit.issues[0].code, unit.issues[0].at.line) == ('regex-expression-write', 4)
+
+
+@pytest.mark.parametrize(('token', 'replaced'), [
+    ('#DIM GROUPS', '#DIM DYNAMIC GROUPS'), ('#DIMS KEYS', '#DIMS DYNAMIC KEYS'),
+    ('#DIMS KEYS, 3', '#DIMS CONST KEYS, 3 = "x","y","z"'), ('KEYS, 3', 'KEYS, 1001'),
+])
+def test_captures_require_static_private_arrays(token, replaced):
+    unit, profile = _capture_unit(CAPTURES.replace(token, replaced))
+    assert not unit.issues
+    with pytest.raises(ValueError, match='CAPABILITY_DENIED: (unbound private regex destinations|unregistered wide frame layout)'):
+        _frame_unit(unit, defaults=_SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {}), symbols=profile)
 
 
 @pytest.mark.parametrize('args', ['"text"', 'RESULTS', 'ARG', 'FLAG', 'LOCAL:1', 'LOCALS, 3',

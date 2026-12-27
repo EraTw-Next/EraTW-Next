@@ -228,6 +228,33 @@ internal static partial class Program
         Rejected(() => Read(1, long.MaxValue), "PACK_DECODE");
     }
 
+    private static void FrameCaptures()
+    {
+        const string name = "frame.s.s.captures";
+        var grant = new Binding(1, 1, 2, 3, 1, 2, 0, 1000);
+        var signature = new Signature(2, [1, 1, 1, 2, 2], 1);
+        Assert(CompatDispatch.Authorize(grant, name, signature) &&
+            !CompatDispatch.Authorize(grant with { Mode = 2 }, "frame.d.s.captures", signature) &&
+            !CompatDispatch.Authorize(grant with { Permission = 1 }, name, signature) &&
+            !CompatDispatch.Authorize(grant with { Limit = 512 }, name, signature), "private regex write scope");
+        CoreProgram Capture(Expr groups, Expr pattern) => new(new("package", "tables", 1),
+            [new(Root, new Effect(1, [N(3), N(2), groups, T("a1a2"), pattern], 1, At(2))
+                { Entry = new(1, 1, [1, 2]), Sources = [new(10, 1)] }),
+             new(At(2), new Return(1, N(0)) { Sources = [new(10, 2)] })],
+            [Root], [new(1, [], 1), signature], [grant],
+            (b, sig) => CompatDispatch.Authorize(b, name, sig), null, _ => name);
+        Capture(N(4), T("a(.)"));
+        foreach (var bank in new[] { 0, 1, 2, 3, 513 })
+            Rejected(() => Capture(N(bank), T("a(.)")), "PACK_DECODE");
+        Rejected(() => Capture(new Local(1), T("a(.)")), "CAPABILITY_DENIED");
+        Rejected(() => Capture(N(4), new Local(2)), "CAPABILITY_DENIED");
+        var hits = RegexRuntime.Captures("a1a2", "a(?<digit>.)", 3, true);
+        Assert(hits.Count == 2 && hits.Groups == 2 && hits.Values.SequenceEqual(["a1", "1", "a2"]),
+            "capture prefix clips inside a match without clipping the count");
+        Assert(RegexRuntime.Captures("b", "a(.)", 2, false) is { Count: 0, Groups: 2, Values.Length: 0 },
+            "no match preserves the array and still reports the group count");
+    }
+
     private static void QolSort()
     {
         var grant = new Binding(1, 1, 1, 2, 1, 2, 0, 1000);
@@ -777,6 +804,7 @@ internal static partial class Program
             ButtonSources();
             SenderRoots();
             FrameJoin();
+            FrameCaptures();
             QolSort();
             DepthLimit();
             Verification();

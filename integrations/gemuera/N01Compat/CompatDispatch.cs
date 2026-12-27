@@ -1778,6 +1778,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             if (parts[3] is "postinc" or "postdec")
                 return kind == 1 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 1];
             if (parts[3] == "html") return kind == 2 && b.Permission == 2 && sig.Result == 1 && sig.Parameters is [1, 1, 2];
+            if (parts[3] == "captures")
+                return kind == 2 && b is { Mode: 3, Permission: 2, Limit: 1000 } && sig.Result == 1 &&
+                    sig.Parameters is [1, 1, 1, 2, 2];
             if (b.Permission != 2 || sig.Result != 0) return false;
             return parts[3] switch
             {

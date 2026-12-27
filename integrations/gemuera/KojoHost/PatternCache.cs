@@ -125,4 +125,20 @@ internal sealed class PatternCache
 internal static class RegexRuntime
 {
     internal static readonly PatternCache Cache = new();
+
+    // E enumerates matches, then group names (including group zero). The
+    // destination clips only the writes, never the returned match count.
+    internal static (int Count, int Groups, string[] Values) Captures(string text, string pattern,
+        int capacity, bool constant)
+    {
+        var regex = Cache.Get(pattern, constant);
+        var matches = regex.Matches(text);
+        int count = matches.Count;
+        var names = regex.GetGroupNames();
+        int length = (int)Math.Min(capacity, (long)count * names.Length);
+        string[] values = length == 0 ? [] : new string[length];
+        for (int i = 0; i < values.Length; i++)
+            values[i] = matches[i / names.Length].Groups[names[i % names.Length]].Value;
+        return (count, names.Length, values);
+    }
 }

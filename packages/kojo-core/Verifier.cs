@@ -461,6 +461,17 @@ public sealed class CoreProgram
                                     remaining -= bound.Value.Scalar;
                                 }
                         }
+                        else if (parts[3] == "captures")
+                        {
+                            if (number <= 2 || kind != 2 || binding is not { Mode: 3, Permission: 2, Limit: 1000 } ||
+                                Service(a.Capability) is not { Parameters: [1, 1, 1, 2, 2], Result: 1 } ||
+                                a.Args is not [_, _, Literal counter, _, Literal])
+                                throw new CoreException("CAPABILITY_DENIED");
+                            long counterBank = counter.Value.Scalar;
+                            var scalar = (binding.Mode, (byte)1, 1L);
+                            Check(counterBank is > 2 and <= 512 && counterBank != number &&
+                                  (banks.TryAdd(counterBank, scalar) || banks[counterBank] == scalar));
+                        }
                         else if (parts[3] == "remove")
                             // E validates the pair after narrowing; zero count has no cell access.
                             Check(binding.Permission == 2 && a.Args.Length == 4 && a.Destination == 0 &&
