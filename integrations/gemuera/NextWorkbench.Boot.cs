@@ -50,10 +50,13 @@ public partial class NextWorkbench
     }
 
     private string? _referenceMedia;
+    private string _bootSource = "自动查找";
     private void BeginClip()
     {
         var prefs = _preferences.Current;
-        var clip = System.Environment.GetEnvironmentVariable("ERATW_BOOT_MEDIA") ?? prefs.BootVideo;
+        var choice = BootMedia.Choose(System.Environment.GetEnvironmentVariable("ERATW_BOOT_MEDIA"), prefs.BootVideo);
+        _bootSource = choice.Source;
+        var clip = choice.Clip;
         if (clip != null && (clip.StartsWith("res://", StringComparison.Ordinal) ||
             clip.StartsWith("user://", StringComparison.Ordinal))) clip = ProjectSettings.GlobalizePath(clip);
         string? selected = OS.GetCmdlineUserArgs().FirstOrDefault(s => s.StartsWith("--game-root=", StringComparison.Ordinal));

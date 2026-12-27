@@ -44,6 +44,10 @@ internal sealed class BootFlow
 
 internal static class BootMedia
 {
+    internal static (string? Clip, string Source) Choose(string? environment, string? user) =>
+        !string.IsNullOrWhiteSpace(environment) ? (environment, "环境指定") :
+        !string.IsNullOrWhiteSpace(user) ? (user, "用户指定") : (null, "自动查找");
+
     internal static (string? Clip, bool Rejected) Resolve(string? configured, string user, string resources)
     {
         var clip = Find(configured, user, resources);

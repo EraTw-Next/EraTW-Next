@@ -26,12 +26,8 @@ public partial class NextWorkbench
         b.DecoderInfo(() => _boot.OriginalPlaying);
         b.Info(1, media, "MediaBuffer", "视频缓冲", "每路使用双帧 RGBA 和固定 PCM 队列", () => "2 帧 / 48 块");
         b.Info(1, media, "AudioStream", "视频音轨", "按已播放的音频采样对齐画面", () => MediaInfo.SampleRate + " Hz");
-        b.Info(1, media, "BootSource", "片头来源", "启动参数优先，未指定时自动查找", () =>
-        {
-            string source = System.Environment.GetEnvironmentVariable("ERATW_BOOT_MEDIA") != null ? "环境指定" :
-                string.IsNullOrWhiteSpace(_preferences.Current.BootVideo) ? "自动查找" : "用户指定";
-            return _boot.ClipRejected ? source + " · 路径或格式无效" : source;
-        });
+        b.Info(1, media, "BootSource", "片头来源", "依次检查环境变量、用户设置和默认目录", () =>
+            _boot.ClipRejected ? _bootSource + " · 路径或格式无效" : _bootSource);
         b.Info(1, media, "SceneSource", "场景媒体来源", "可在启动环境指定场景素材目录", () =>
             System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA") == null ? "默认目录" : "环境指定");
         b.Info(1, media, "ArchiveBudget", "单项解压上限", "原版资源包中每项媒体的读取限制", () => "64 MiB");

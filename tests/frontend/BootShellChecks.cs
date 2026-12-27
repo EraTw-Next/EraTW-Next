@@ -14,6 +14,9 @@ internal static class BootShellChecks
         var external = Path.Combine(folder, "bad_apple.mp4");
         File.Copy(fixture.Clip("mp4"), external);
         Check(BootMedia.Find(null, folder, fixture.Root) == external, "user should override resource");
+        Check(BootMedia.Choose(packaged, external) == (packaged, "环境指定"), "Environment takes precedence");
+        Check(BootMedia.Choose("   ", external) == (external, "用户指定"), "Blank override masked user video");
+        Check(BootMedia.Choose(" ", "\t") == (null, "自动查找"), "Blank sources must use discovery");
         Check(BootMedia.Find(packaged, folder, fixture.Root) == packaged, "configured clip");
         Check(BootMedia.Find("https://example.invalid/bad_apple.mp4", folder, fixture.Root) == null, "external URLs");
         foreach (var invalid in new[] { Path.Combine(folder, "opening.mkv"), "opening.mp4" })
