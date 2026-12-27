@@ -322,9 +322,9 @@ public partial class NextWorkbench
             "Map notice changed the original choice.");
     }
 
-    private void TestAmbiguousAtlasCells()
+    private async Task TestAmbiguousAtlasCellsAsync()
     {
-        var viewport = new SubViewport { Size = new(1280, 720) };
+        var viewport = new SubViewport { Size = new(1280, 720), HandleInputLocally = true };
         AddChild(viewport);
         var map = new NextRegionMap { Size = viewport.Size };
         viewport.AddChild(map);
@@ -339,7 +339,9 @@ public partial class NextWorkbench
                 Exit(6, "unknown", null), Exit(7, "first", new(1, 1)),
                 Exit(8, "other", new(4, 4)), Exit(7, "second", new(1, 1)), Exit(8, "otherB", null)
             ];
-            map.Build(new("区域", "当前位置", "", "", exits, Vector2.Zero, NativeGeometry: true));
+            map.Build(new("区域", "当前位置", "", "", exits, Vector2.Zero, NativeGeometry: true,
+                Plot: new NativeAtlasPlot(new Rect2(0, 0, 5, 5), [])));
+            await WaitForLayout(4);
             var pins = map.FindChildren("Map_*", "Button", true, false).OfType<Button>().ToArray();
             AssertNative(pins.Length == 2 && pins[0].Name == "Map_test_7" && pins[0].Text == "01" &&
                 pins[1].Name == "Map_test_8" && pins[1].Text == "02" &&
@@ -347,12 +349,22 @@ public partial class NextWorkbench
                 "Conflicting or missing map coordinates changed the ordered pins or original route list");
             string? selected = null;
             map.CandidateSelected += id => selected = id;
-            pins[1].EmitSignal(BaseButton.SignalName.Pressed);
+            void Inspect(Button button)
+            {
+                button.GrabFocus();
+                AssertNative(button.IsVisibleInTree() && button.HasFocus(), $"Map fixture could not focus {button.Name}");
+                foreach (bool down in new[] { true, false })
+                {
+                    using var input = new InputEventKey { Keycode = Key.Enter, Pressed = down };
+                    viewport.PushInput(input, true);
+                }
+            }
+            Inspect(pins[1]);
             var unplaced = UiControl<Button>(map, "List_otherB");
             AssertNative(selected == null && map.Selection == null && pins[1].AccessibilityName.Contains("2 条路线") &&
                 UiControl<Button>(map, "List_other").HasFocus() && unplaced.Text.Contains("未标到地图"),
-                "A partial map marker silently selected the only plotted route");
-            unplaced.EmitSignal(BaseButton.SignalName.Pressed);
+                $"Ambiguous marker changed selection or focus: selected={selected}, focus={viewport.GuiGetFocusOwner()?.Name}");
+            Inspect(unplaced);
             AssertNative(selected == "otherB", "The unplaced route lost its explicit action");
         }
         finally { viewport.Free(); }
@@ -711,7 +723,7 @@ public partial class NextWorkbench
                 "Trial move changed the displayed destination or wait.");
             // A SubViewport still shares keyboard focus with this window.
             // Exercise the independent map only after the last live input.
-            TestAmbiguousAtlasCells();
+            await TestAmbiguousAtlasCellsAsync();
             AssertNative(NextBridge.Latest?.SameInput(arrival) == true && NextBridge.Latest.Receipt == arrival.Receipt,
                 "Fixture pins altered the active native wait");
             GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1");

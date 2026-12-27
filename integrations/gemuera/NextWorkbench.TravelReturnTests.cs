@@ -498,6 +498,7 @@ public partial class NextWorkbench
         AssertNative(_depart.IsVisibleInTree() && !_depart.Disabled && row.HasFocus() && zoom.ButtonPressed,
             "The original map did not start with an inspected route and nearby view.");
         long? initialTime = map.Region.Current?.Time;
+        SendShortcut(Key.Enter, true);
         var tick = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
             f.RequestId >= 0 && f.Region?.Current?.Time == initialTime + 1);
         await WaitForPresentationAsync(tick);
@@ -512,6 +513,13 @@ public partial class NextWorkbench
         AssertNative(ReferenceEquals(atlas, _worldAtlas) && zoom.ButtonPressed && row.HasFocus() &&
             status is not null && status.Text.Contains($"时刻读数 {initialTime + 1}", StringComparison.Ordinal),
             "Native time refresh rebuilt the map and lost view or focus instead of updating the header.");
+        SendShortcut(Key.Enter, false);
+        AssertNative(_worldAtlas is { Selection: null } && _exitIntent == null && !_depart.IsVisibleInTree() &&
+            row.HasFocus() && NextBridge.Latest?.Receipt == tick.Receipt,
+            "Releasing Enter after a clock change reselected an expired route");
+        PressW1Button(row);
+        AssertNative(_worldAtlas is { Selection: not null } && _exitIntent != null && _depart.IsVisibleInTree() &&
+            NextBridge.Latest?.Receipt == tick.Receipt, "New inspection did not select the refreshed route");
 
         LeaveW1WorldForReading();
         await WaitForFreshW1TimedMapAsync(tick);

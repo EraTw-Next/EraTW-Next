@@ -523,6 +523,10 @@ public partial class NextWorkbench : Control
                 }
                 if (!SameVisibleDecision(_shown, frame)) CancelShortcut();
                 if (_waitPress is { } press && !press.Wait.SameInput(frame)) _waitPress = null;
+                // Atlas rows can outlive the native decision even when no
+                // route is selected yet. Keep presses only on equivalent polls.
+                if (!_originalWorld && _worldAtlas != null && _shown is { } priorMap &&
+                    !SameRouteWait(KeyOf(priorMap), frame)) _worldAtlas.CancelInspectionPress();
                 _shown = frame;
                 if (loaded)
                 {

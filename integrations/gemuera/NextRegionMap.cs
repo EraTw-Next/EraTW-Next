@@ -250,7 +250,7 @@ public partial class NextRegionMap : VBoxContainer
                 ? $"{number:D2}  " : "";
             string unplaced = view.NativeGeometry && exit.Marker is null ? "  ·  未标到地图" : "";
             var row = Entry($"List_{id}", $"{prefix}{Title(exit.Access)}  ·  {exit.Name}{unplaced}", exit);
-            row.Pressed += () => Select(exit);
+            BindInspection(row, () => Select(exit));
             _rows.AddChild(row);
             _candidateRows.Add(id, row);
         }
@@ -270,13 +270,13 @@ public partial class NextRegionMap : VBoxContainer
                 marker.TooltipText = count == 1 ? first.Name : $"{first.Name} · 有多条路线，请查看列表";
             }
             marker.AccessibilityName = count == 1 ? marker.AccessibilityName : $"{first.Name}，{count} 条路线，查看列表";
-            marker.Pressed += () =>
+            BindInspection(marker, () =>
             {
                 var known = place.Routes.Where(exit => exit.CandidateId is { } id && unique.Contains(id)).ToArray();
                 if (count == 1 && known.Length == 1) Select(known[0]);
                 else if (known.Length > 0) _candidateRows[known[0].CandidateId!].GrabFocus();
                 else _detail.Text = "这里没有可确认的路线。";
-            };
+            });
             _chart.AddChild(marker);
             _markers.Add(place.Key, marker);
         }
@@ -425,8 +425,25 @@ public partial class NextRegionMap : VBoxContainer
         return row.HasFocus();
     }
 
+    private Button? _inspectionPress;
+    internal void CancelInspectionPress() => _inspectionPress = null;
+
+    private void BindInspection(Button button, Action inspect)
+    {
+        void Cancel() { if (_inspectionPress == button) CancelInspectionPress(); }
+        UiButtons.GuardPress(button, () => _inspectionPress = button, Cancel);
+        button.VisibilityChanged += Cancel;
+        button.Pressed += () =>
+        {
+            if (_inspectionPress != button) return;
+            CancelInspectionPress();
+            inspect();
+        };
+    }
+
     internal void ClearSelection()
     {
+        CancelInspectionPress();
         _selection = null;
         UpdateSelectionStyles();
         _detail.Text = "选择路线可查看出口信息，不会移动。";

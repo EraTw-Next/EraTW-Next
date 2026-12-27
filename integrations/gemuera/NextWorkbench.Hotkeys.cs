@@ -132,6 +132,7 @@ public partial class NextWorkbench
     {
         _waitPress = null;
         _routePress = null;
+        _worldAtlas?.CancelInspectionPress();
         _checkpointPress = null;
         _peoplePress = null;
         CancelShortcut();
