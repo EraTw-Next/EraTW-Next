@@ -168,6 +168,23 @@ public partial class FrontendProbe
         search.EmitSignal(LineEdit.SignalName.TextSubmitted, search.Text);
         Require(search.HasFocus() && selected.Text.Contains("同名") && sent == 4,
             "Ambiguous exact destination selected a route");
+        var distant = Enumerable.Range(100, 40).Select(i =>
+            new MapNode($"id{i}", $"驿站{i}", MapAccess.Offered, i, $"{i}")).Append(rows[1]).ToArray();
+        overlay.Bind(map with { Nodes = distant });
+        search.GrabFocus();
+        Filter("驿站1");
+        for (int i = 0; i < 4; ++i) await Frame();
+        viewport.ScrollVertical = 0;
+        var blocked = (Button)overlay.FindChild("MapPlace_40", true, false);
+        Require(blocked.Disabled && !ChoiceVisibility.Readable(viewport, blocked),
+            "Denied exact result fixture started in view");
+        Tap(Key.Enter);
+        await Frame();
+        Require(search.HasFocus() && selected.Text.Contains("禁止通行") &&
+            ChoiceVisibility.Readable(viewport, blocked) && sent == 4,
+            "Denied exact result stayed offscreen or armed a route");
+        Tap(Key.Enter);
+        Require(search.HasFocus() && sent == 4, "Repeated search submitted a denied destination");
         var plain = map with { Nodes = [
             new("first", "渡口", MapAccess.Tool, 0, "23"), new("second", "回去", MapAccess.Tool, 1, "100")] };
         overlay.Bind(plain);

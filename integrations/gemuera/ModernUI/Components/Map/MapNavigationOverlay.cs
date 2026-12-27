@@ -309,8 +309,24 @@ internal sealed partial class MapNavigationOverlay : Control
             }
             if (exact.Length == 1)
             {
-                if (exact[0].Key.Disabled) Preview(exact[0].Value);
-                else exact[0].Key.GrabFocus();
+                var (button, node) = exact[0];
+                if (!button.Disabled) button.GrabFocus();
+                else
+                {
+                    // Disabled cards cannot trigger FollowFocus. Reveal the match
+                    // without giving a different route keyboard authorization.
+                    Preview(node);
+                    _scroll.EnsureControlVisible(button);
+                    if (!MapReadable(button))
+                    {
+                        int generation = _generation;
+                        Callable.From(() => {
+                            if (generation == _generation && IsVisibleInTree() && _search.HasFocus() &&
+                                ReferenceEquals(_preview, node))
+                                _scroll.EnsureControlVisible(button);
+                        }).CallDeferred();
+                    }
+                }
                 return;
             }
         }
