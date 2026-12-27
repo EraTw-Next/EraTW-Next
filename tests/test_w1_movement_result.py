@@ -34,9 +34,14 @@ class MovementResultTests(unittest.TestCase):
         sample = [bind(1, 80, 45, 0), bind(2, 80, -1, -1), follow(2, 60),
                   bind(3, 900, -1, -1), follow(3, -1), bind(4, 80, 62, 50),
                   bind(5, 80, -1, -1), follow(5, 0), bind(6, 80, -1, -1)]
+        for missing in ["", "ERATW_W1_TIMED_FIXTURE:PASS anchor=9 ready=10", bind(1, 900, 860, 800)]:
+            with self.subTest(missing=missing), self.assertRaisesRegex(RuntimeError, "Missing 80 ms"):
+                timed_bindings(missing)
         counts = timed_bindings("\n".join(sample))
         self.assertEqual(counts[80], dict(positive=1, expired=1, later=1, later_expired=1, replaced=0, unknown=1))
         self.assertEqual(counts[900]["replaced"], 1)
-        for invalid in [bind(7, 80, 20, 21), bind(7, 80, -1, 81), follow(6, 81), follow(3, 60), follow(7, 70)]:
+        for invalid in [bind(7, 0, 0, 0), bind(6, 80, -1, -1),
+                        bind(7, 80, 50, 20).replace("frame=2.0", "frame=0.5"),
+                        bind(7, 80, 20, 21), bind(7, 80, -1, 81), follow(6, 81), follow(3, 60), follow(7, 70)]:
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 timed_bindings("\n".join([*sample, invalid]))

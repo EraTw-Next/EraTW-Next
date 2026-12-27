@@ -25,10 +25,14 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
     for line in output.splitlines():
         if line.startswith("ERATW_TIMED_BIND "):
             match = re.fullmatch(r"ERATW_TIMED_BIND revision=(\d+) timeout=(\d+) before=(-?\d+) after=(-?\d+) "
-                                 r"scroll=\d+\.\d frame=\d+\.\d", line)
+                                 r"scroll=(\d+\.\d) frame=(\d+\.\d)", line)
             if not match:
                 raise RuntimeError("Invalid timed bind evidence")
-            revision, duration, before, after = map(int, match.groups())
+            revision, duration, before, after = map(int, match.groups()[:4])
+            if duration <= 0 or float(match[5]) > float(match[6]):
+                raise RuntimeError("Invalid native duration or projection timing")
+            if revision in pending:
+                raise RuntimeError("Unresolved clock sample overwritten")
             if not (-1 <= before <= duration and -1 <= after <= duration) or (before >= 0 and after > before):
                 raise RuntimeError("Remaining time increased during presentation")
             counts = totals.setdefault(duration, dict(positive=0, expired=0, later=0, later_expired=0, replaced=0, unknown=0))
@@ -50,6 +54,10 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
             counts = totals[duration]
             counts["unknown"] -= 1
             counts["replaced" if remaining < 0 else "later" if remaining else "later_expired"] += 1
+    # This fixture always exercises TINPUT 80. A different timed prompt or
+    # an empty trace cannot stand in for its measurements.
+    if 80 not in totals:
+        raise RuntimeError("Missing 80 ms W1 binding trace")
     return totals
 
 
