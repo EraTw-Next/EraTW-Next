@@ -5522,28 +5522,27 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if source and source[1] not in (params[0].dest.bank, params[1].dest.bank):
                         raise Invalid('ref-read')
                 post = re.fullmatch(r':\(\s*(\w+)\s*\+\+\s*\)', indices)
-                if (post and symbols.game and symbols.engine_ordered and not author and not aliases
-                        and operator == "'=" and symbols.headers_known and symbols.macro_names is not None):
+                if (post and symbols.engine_ordered and (not method and operator == '=' or
+                        operator == "'=" and symbols.game and not author and not aliases
+                        and symbols.headers_known and symbols.macro_names is not None)):
                     # Like integer SET: preserve RHS-before-address and increment
                     # the writable frame counter exactly once, even under SIF.
                     local = {canonical_key(d.name): d for d in private
                              if type(d) in (Private, PrivateText) and d.dynamic and not d.const
-                             or not method and type(d) is PrivateRef and d.text and d.rank == 1}
+                             or not method and type(d) is PrivateRef and d.rank == 1}
                     dst, idx = canonical_key(bank), canonical_key(post[1])
-                    if (type(local.get(dst)) not in (PrivateText, PrivateRef) or type(local.get(idx)) is not Private
-                            or local[idx].size != 1 or {dst, idx}.intersection(symbols.macro_names)):
+                    dest, counter = local.get(dst), local.get(idx)
+                    if operator == "'=" and {dst, idx}.intersection(symbols.macro_names):
                         raise Invalid('postfix-destination')
-                    counter = _write_slot(post[1], symbols)
-                    # The lexical destination is indexed even when resolving
-                    # its REF name alone would produce a bare loan operand.
-                    target = SharedTextSlot(_text_target(bank, '', symbols).bank, (Index(Expr('++', (counter,))),))
-                elif post and symbols.engine_ordered and not method and operator == '=':
-                    refs = {canonical_key(d.name): d for d in private if isinstance(d, PrivateRef) and d.rank == 1}
-                    dest_ref = refs.get(canonical_key(bank))
-                    counter = refs.get(canonical_key(post[1]))
-                    if not dest_ref or not dest_ref.text or not counter or counter.text:
-                        raise Invalid('ref-write')
-                    target = SharedTextSlot(dest_ref.name, (PostIncrementIndex(Slot(counter.name, (0,))),))
+                    if type(dest) is PrivateRef and dest.text and type(counter) is PrivateRef and not counter.text:
+                        # Form and expression SET use the same bound REF cell.
+                        target = SharedTextSlot(dest.name, (PostIncrementIndex(Slot(counter.name, (0,))),))
+                    elif (operator == "'=" and (type(dest) is PrivateText or type(dest) is PrivateRef and dest.text)
+                          and type(counter) is Private and counter.size == 1):
+                        axis = Index(Expr('++', (_write_slot(post[1], symbols),)))
+                        target = SharedTextSlot(_text_target(bank, '', symbols).bank, (axis,))
+                    else:
+                        raise Invalid('ref-write' if operator == '=' else 'postfix-destination')
                 elif writer and (operator == '=' or source):
                     cell = bank + indices
                     target = slot(cell if author else _writer_operand(cell, bank), symbols, string=True)

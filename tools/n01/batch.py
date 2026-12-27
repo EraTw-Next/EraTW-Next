@@ -2467,18 +2467,24 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                     return False
         return True
 
-    def format_actual(value):
+    def format_actual(value, owner):
         if value is None or stable_index(value):
             return True
         # An ordered game interpolation may consume a single by-value integer
         # method. Keep it nested: never hoist it across GETTIMES or padding.
+        negated = type(value) is Expr and value.op == '!' and len(value.args) == 1
+        if negated:
+            value = value.args[0]
         if not (writer_symbols and writer_symbols.game and engine_order and type(value) is Method
-                and not value.args and package and not package.opaque and package.labels[value.name] == 1
+                and package and not package.opaque and package.labels[value.name] == 1
                 and len(names.get(value.name, ())) == 1):
             return False
         path, slot = names[value.name][0]
         child = files[path][slot]
-        return (not child.author and child.returns == 'int' and not child.params
+        return (not child.author and child.returns == 'int' and len(child.params) == len(value.args)
+                and (not owner.author or not (negated or value.args))
+                and all(type(p.default) is int and not is_text(p.dest) and stable_index(a) and not is_text(a)
+                        for p, a in zip(child.params, value.args))
                 and _closed_method_graph(child, files, names, package, padded=True))
 
     def equivalent_direct_targets(name: str, caller=None):
@@ -2721,7 +2727,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                    and all(not is_text(p.dest) for p in target.params))
                               and (not package or package.opaque or package.labels[call.name] != 1
                                    or not engine_order and len(call.args) != len(target.params)
-                                   or engine_order and not all(map(format_actual, call.args))
+                                   or engine_order and not all(format_actual(a, unit) for a in call.args)
                                    or not (_format_method(target, files, names, package, ordered=bool(engine_order))
                                            or ordered_text_method(unit, target, (dest, index))))):
                             fail(loc, Issue('format-method', op.at, via=(dest, index)))

@@ -35,6 +35,48 @@ def _frame_output(tmp_path, samples):
     return bindings, outcomes
 
 
+def test_score_writer_reads_the_borrowed_counter_before_postincrement(tmp_path):
+    # QOL_DISPLAY_SCORE_MAKE_HTML: the mask method and both reads must
+    # precede the single address update. A skipped SIF must leave it alone.
+    raw = """@SYSTEM_TITLE
+#DIMS Scores, 3
+#DIM Hits
+CALL AppendCell(Scores, Hits, 0)
+CALL AppendCell(Scores, Hits, 1)
+CALL AppendCell(Scores, Hits, 1)
+PRINTS STRJOIN(Scores, "|")
+RETURN Hits
+@AppendCell(Pages, Cursor, Active)
+#DIMS REF Pages
+#DIM REF Cursor
+#DIM Active
+#DIMS DYNAMIC Words, 3
+Words:0 '= "first"
+Words:1 '= "second"
+Words:2 '= "last"
+SIF Active
+    Pages:(Cursor++) '= @"%Words:Cursor%-%PageName(Cursor, !HasPage(Cursor))%"
+RETURN 0
+@HasPage(Id)
+#FUNCTION
+#DIM Id
+RETURNF Id > 0
+@PageName(Id, Mask=0)
+#FUNCTIONS
+#DIM Id
+#DIM Mask
+IF Mask
+    RETURNF "?"
+ELSE
+    RETURNF "page"
+ENDIF
+"""
+    (grants,), (result,) = _frame_output(tmp_path, [raw])
+    assert {'frame.s.i.lend', 'frame.s.s.lend', 'frame.d.i.bind', 'frame.d.s.bind',
+            'frame.d.i.postinc'} <= grants.keys()
+    assert result == dict(State=2, Code='OK', Scalar=2, Text='first-?|second-page|')
+
+
 def test_frame_join_round_trip_and_live_bounds(tmp_path):
     raw = """@SYSTEM_TITLE
 #DIMS DYNAMIC Parts, 4
