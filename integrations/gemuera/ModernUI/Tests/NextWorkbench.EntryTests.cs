@@ -14,6 +14,43 @@ public partial class NextWorkbench
             nodes.OfType<ScrollView>().Count() == 1, $"Forbidden or missing surface: {offender?.GetPath()}");
     }
 
+    private async System.Threading.Tasks.Task CheckOverwriteGesturesAsync()
+    {
+        int commits = 0;
+        _saveCheckpoint.GrabFocus();
+        ConfirmCheckpoint("手动槽 01", false, false, () => ++commits);
+        await WaitForLayout(4);
+        var ok = UiControl<Button>(_confirm, "ConfirmAction");
+        AssertNative(UiControl<Button>(_confirm, "SheetBack").HasFocus() && W1InView(ok),
+            "Overwrite did not start on cancel.");
+        var point = ok.GetGlobalRect().GetCenter();
+        ReadingPointer(point, true);
+        foreach (var position in new[] { Vector2.Zero, point })
+        {
+            using var drag = new InputEventMouseMotion { Position = position, GlobalPosition = position,
+                ButtonMask = MouseButtonMask.Left };
+            GetViewport().PushInput(drag, true);
+        }
+        ReadingPointer(point, false);
+        AssertNative(_confirm.Visible && commits == 0, "Returning drag confirmed overwrite.");
+        ReadingPointer(point, true);
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        AssertNative(_privacy && !ok.IsVisibleInTree(), "Privacy exposed checkpoint confirmation.");
+        TapShortcut(Key.F10);
+        await WaitForLayout();
+        ReadingPointer(point, false);
+        AssertNative(_confirm.Visible && commits == 0, "Interrupted overwrite committed after privacy.");
+        await CancelFromController();
+        AssertNative(!_confirm.Visible && _checkpointPanel.Visible && _saveCheckpoint.HasFocus() &&
+            _overlays.Top == UiLayer.Secondary && commits == 0, "Cancel lost the checkpoint gallery.");
+        ConfirmCheckpoint("手动槽 01", false, false, () => ++commits);
+        await WaitForLayout();
+        PressW1Button(UiControl<Button>(_confirm, "ConfirmAction"));
+        AssertNative(commits == 1 && !_confirm.Visible && _saveCheckpoint.HasFocus(),
+            "Fresh confirmation did not complete exactly once.");
+    }
+
     private async System.Threading.Tasks.Task CheckCheckpointReturnAsync(NativeFrame frame)
     {
         var system = UiControl<Button>(_scroll!, "ScrollSystem");
@@ -42,7 +79,11 @@ public partial class NextWorkbench
                         $"last={_manualSlots[19].GetGlobalRect()}, slot={_checkpointSlot.GetGlobalRect()}.");
                 }
             }
-            if (method == "controller") await CancelFromController();
+            if (method == "controller")
+            {
+                await CheckOverwriteGesturesAsync();
+                await CancelFromController();
+            }
             else if (method == "escape") TapShortcut(Key.Escape);
             else
             {

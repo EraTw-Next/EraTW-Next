@@ -444,23 +444,21 @@ public partial class NextWorkbench
             }
             string target = automatic ? "滚动档" :
                 $"手动槽 {slot:00} · {(previous ? "上一版 " : "")}{stamp?.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
-            var confirm = new ConfirmationDialog {
-                Title = previous ? "读取上一版" : load ? "确认读取" : "确认覆盖",
-                OkButtonText = load ? "放弃进度并读取" : "覆盖存档", CancelButtonText = "取消",
-                DialogText = target + "\n" + (previous ? "未保存进度和当前会话记忆将丢失。不会覆盖当前手动档。" :
-                    load ? "读取将替换当前进度和会话记忆。" : "将用当前进度覆盖此槽位的存档。"),
-                Exclusive = true, Transient = true
-            };
-            _checkpointPanel.AddChild(confirm);
-            confirm.Confirmed += () => {
+            ConfirmCheckpoint(target, load, previous, () =>
+            {
                 if (Stamp() == stamp) SubmitCheckpoint();
                 else _checkpointStatus.Text = "存档已变化，请重新选择。";
-            };
-            confirm.VisibilityChanged += () => { if (!confirm.Visible) confirm.QueueFree(); };
-            confirm.PopupCentered();
-            confirm.GetCancelButton().GrabFocus();
+            });
         };
         return button;
+    }
+
+    private void ConfirmCheckpoint(string target, bool load, bool previous, Action submit)
+    {
+        string detail = previous ? "未保存进度和当前会话记忆将丢失。不会覆盖当前手动档。" :
+            load ? "读取将替换当前进度和会话记忆。" : "将用当前进度覆盖此槽位的存档。";
+        ConfirmUi(previous ? "读取上一版" : load ? "确认读取" : "确认覆盖",
+            target + "\n" + detail, load ? "放弃进度并读取" : "覆盖存档", submit);
     }
 
     private void RenderCheckpointPanel()

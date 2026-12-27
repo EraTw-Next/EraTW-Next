@@ -299,9 +299,7 @@ public partial class NextWorkbench
             case "save":
             case "load":
                 int slot = command.GetProperty("slot").GetInt32();
-                ConfirmationDialog? Confirmation() => _checkpointPanel.GetChildren().OfType<ConfirmationDialog>()
-                    .SingleOrDefault(window => window.Visible);
-                if (slot < 0 || _checkpointAction is not null || Confirmation() is not null ||
+                if (slot < 0 || _checkpointAction is not null || SheetOpen ||
                     !(Visible(_scroll) ? _scroll!.TrialOpenCheckpoint() : Click(_checkpoints)))
                     return new { ok = false, reason = "checkpoint toolbar unavailable" };
                 if (slot < _manualSlots.Length)
@@ -312,7 +310,8 @@ public partial class NextWorkbench
                 else _checkpointSlot.Value = slot;
                 RenderCheckpointPanel();
                 if (_checkpointSlot.Value != slot || !Click(action == "save" ? _saveCheckpoint : _readCheckpoint) ||
-                    (Confirmation() is { } dialog && !Click(dialog.GetOkButton())) || _checkpointAction is not { } pending)
+                    (_confirm.Visible && !ActivateVisibleButton(UiControl<Button>(_confirm, "ConfirmAction"))) ||
+                    _checkpointAction is not { } pending)
                     return new { ok = false, reason = "checkpoint action unavailable" };
                 var completed = await pending;
                 _checkpointPanel.Hide();

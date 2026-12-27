@@ -31,6 +31,7 @@ public partial class NextWorkbench
         InterruptGesture();
         _mapNavigation?.SetProcessInput(!_confirm.Visible && !_privacy);
         _drawer.SetProcessInput(!_confirm.Visible && !_privacy);
+        _checkpointPanel?.SetProcessInput(!_confirm.Visible && !_privacy);
         _diagnosticSheet.SetProcessInput(!_confirm.Visible && !_privacy);
         _tools.SetProcessInput(!_confirm.Visible && !_privacy);
         _boot.SetDrawerOpen(DrawerOpen || SheetOpen || AuthorOpen);

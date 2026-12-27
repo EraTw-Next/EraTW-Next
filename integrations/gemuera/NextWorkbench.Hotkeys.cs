@@ -63,6 +63,7 @@ public partial class NextWorkbench
             if (_privacy) _workbench.CancelPicker();
             _workbench.Visible = !_privacy;
         }
+        _checkpointPanel?.SetProcessInput(!_confirm.Visible && !_privacy);
         _diagnosticSheet.SetProcessInput(!_privacy && !_confirm.Visible);
         _tools.SetProcessInput(!_privacy && !_confirm.Visible);
         _mapNavigation?.SetProcessInput(!_confirm.Visible && !_privacy);
