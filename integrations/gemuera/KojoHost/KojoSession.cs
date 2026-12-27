@@ -29,6 +29,13 @@ internal interface IQolCharacterFields
     ServiceResult ReadField(QolField field, bool check);
 }
 
+internal interface ITargetRoster
+{
+    bool TargetReady { get; }
+    bool ClearTarget();
+    bool ReorderTarget(IReadOnlyList<KeyValuePair<long, int>> order);
+}
+
 internal readonly record struct QolField(string Bank, long Actor, long Column)
 {
     internal static bool Parse(string? text, out QolField field)
@@ -56,9 +63,15 @@ internal static class QolPermutation
     // Mirror E's integer BuildSortedIndices and ApplySortedIndices. List.Sort
     // intentionally has no index tie-breaker. Only the linked REF is permuted.
     internal static ServiceResult Apply(Value[] target, Value[] keys, Value[] names, long order, long count)
+        => Permute(target, null, keys, names, order, count);
+
+    internal static ServiceResult ApplyTarget(ITargetRoster target, Value[] keys, Value[] names, long order, long count)
+        => Permute(null, target, keys, names, order, count);
+
+    private static ServiceResult Permute(Value[]? target, ITargetRoster? live, Value[] keys, Value[] names, long order, long count)
     {
-        if (target == keys || target == names || keys == names ||
-            target.Length is 0 or > 1000 || keys.Length is 0 or > 1000 || names.Length is 0 or > 1000)
+        if (target == keys || target == names || keys == names || target == null && live is not { TargetReady: true } ||
+            target?.Length is 0 or > 1000 || keys.Length is 0 or > 1000 || names.Length is 0 or > 1000)
             return new(1, default, "CAPABILITY_DENIED");
         if (count == 0) return new(0, Value.I64(0), "OK");
         if (count is < -1 or > int.MaxValue) return new(2, default, "HOST_FAULT");
@@ -73,8 +86,10 @@ internal static class QolPermutation
             if (count == -1 && keys[i].Scalar == 0) break;
             indices.Add(new(keys[i].Scalar, i));
         }
-        if (indices.Count > target.Length) return new(0, Value.I64(0), "OK");
+        if (indices.Count > (target?.Length ?? 300)) return new(0, Value.I64(0), "OK");
         indices.Sort(order != 0 ? static (a, b) => a.Key.CompareTo(b.Key) : static (a, b) => b.Key.CompareTo(a.Key));
+        if (target == null) return live!.ReorderTarget(indices)
+            ? new(0, Value.I64(1), "OK") : new(1, default, "CAPABILITY_DENIED");
         var prefix = target[..indices.Count];
         for (int i = 0; i < prefix.Length; ++i)
             if (prefix[i].Kind is not (0 or 1)) return new(1, default, "CAPABILITY_DENIED");
@@ -209,20 +224,27 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
     private readonly Dictionary<NodeRef, Dictionary<long, Value[]>> statics = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Dictionary<long, Value[]>> dynamics = new();
 
-    // A card REF carries no copied value. Only the two audited ERH endpoints
-    // can dereference it, and the activation owns the lifetime of the binding.
-    private sealed record CardLoan(long Number, bool Formal, uint Read, uint Write);
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, CardLoan> cardLoans = new();
+    // A shared REF carries the audited endpoints, never a cached engine array.
+    // The activation owns the alias. Position zero is the original lender.
+    private sealed record SharedLoan(long Number, long Position, int Size, uint Read, uint Write);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, SharedLoan> sharedLoans = new();
 
     private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IAtomicHostWithOrigins
     {
         private readonly string action = name.Split('.')[3];
         private readonly byte kind = name.Split('.')[2] == "s" ? (byte)2 : (byte)1;
 
-        private bool CurrentSystemFrame(uint capability) =>
+        private bool CurrentSystemGraph() =>
             session.parents == 0 && session.nativeParent == null && !session.execution.HasDispatch &&
             session.activeRoute is { } root && session.routes.Package is { } package &&
-            package.SystemGraph(session.program, root) && package.CanEnterSystem(capability);
+            package.SystemGraph(session.program, root);
+
+        private bool CurrentSystemFrame(uint capability) =>
+            CurrentSystemGraph() && session.routes.Package!.CanEnterSystem(capability);
+
+        private ITargetRoster? Target(SharedLoan loan) =>
+            loan.Size == 300 && CurrentSystemGraph() &&
+            session.services[loan.Write].Endpoint is ITargetRoster { TargetReady: true } roster ? roster : null;
 
         private Value[]? Bank(NodeRef entry, object activation, long number, long mode) =>
             mode == 2 && session.dynamics.TryGetValue(activation, out var local) ? local.GetValueOrDefault(number) :
@@ -256,8 +278,16 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 var owner = session.execution.FrameOwner(capability);
                 var lender = session.execution.BorrowOwner(capability, id);
                 var list = Bank(owner.Entry, owner.Activation, id, 2);
-                if (list == null || list.Length != size ||
-                    list != Bank(lender.Entry, lender.Activation, lender.Number, lender.Mode)) return denied;
+                ITargetRoster? live = null;
+                if (session.sharedLoans.TryGetValue(owner.Activation, out var bound) && bound.Number == id)
+                {
+                    if (list != null || size != 300 || bound.Position != 2 || lender.Mode != 2 || lender.Number != 512 ||
+                        !session.sharedLoans.TryGetValue(lender.Activation, out var actual) ||
+                        actual != (bound with { Number = 512, Position = 0 }) ||
+                        (live = Target(bound)) == null) return denied;
+                }
+                else if (list == null || list.Length != size ||
+                         list != Bank(lender.Entry, lender.Activation, lender.Number, lender.Mode)) return denied;
                 // E returns before it even enumerates the links for length zero.
                 if (args[10].Scalar == 0) return new(0, Value.I64(0), "OK");
                 if (args[10].Scalar is < -1 or > int.MaxValue) return new(2, default, "HOST_FAULT");
@@ -275,7 +305,8 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                     storage.Add(args[3].Scalar, keys = new Value[args[4].Scalar]);
                 }
                 if (keys.Length != args[4].Scalar) return denied;
-                return QolPermutation.Apply(list, keys, links, args[9].Scalar, args[10].Scalar);
+                return live != null ? QolPermutation.ApplyTarget(live, keys, links, args[9].Scalar, args[10].Scalar)
+                                    : QolPermutation.Apply(list!, keys, links, args[9].Scalar, args[10].Scalar);
             }
             int bits = size > 1000 ? 12 : 10; // inclusive upper endpoint can be 2048
             long mask = (1L << bits) - 1;
@@ -354,26 +385,40 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 if (!session.statics.TryGetValue(entry, out var owned)) session.statics.Add(entry, owned = new());
                 banks = owned;
             }
-            if (action == "lend" && id == 512 && grant.Mode == 2 && kind == 1 && size == 1 &&
+            if (action == "lend" && id == 512 && grant.Mode == 2 && kind == 1 && size is 1 or 300 &&
                 session.routes.Package is { } package && package.ExecutedSource(session.execution.EffectSource(capability)) is
-                { Path: "ERB/コマンド関連/COMF/日常系/DANMAKU.ERB", First: 89 } site)
+                { } site && (site is { Path: "ERB/コマンド関連/COMF/日常系/DANMAKU.ERB", First: 89 } ||
+                             site is { Path: "ERB/COMMON.ERB", First: 543 }))
             {
-                if (site.Digest != "79c7dee36e4b399323a3d63451c0fec4e915d6d8f86fc2a8b1d2e82f79372c65" ||
-                    site.Last != 89 || site.Start != 2690 || site.Stop != 2727) return denied;
+                if (size == 300 ? !CurrentSystemGraph() || site is not
+                    ("ERB/COMMON.ERB", "2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c", 543, 543, 1, 16038, 16058) :
+                    site is not ("ERB/コマンド関連/COMF/日常系/DANMAKU.ERB",
+                        "79c7dee36e4b399323a3d63451c0fec4e915d6d8f86fc2a8b1d2e82f79372c65", 89, 89, 1, 2690, 2727)) return denied;
+                string bank = size == 300 ? "TARGET" : "erh.CARD_TRIGGER_DUMMY";
+                string writer = "write." + bank;
                 uint read = 0, write = 0;
                 foreach (var b in package.Grants)
                 {
-                    if (b.Mode == 1 && b.Permission == 1 && package.Name(b) == "erh.CARD_TRIGGER_DUMMY") read = b.Id;
-                    if (b.Mode == 3 && b.Permission == 2 && package.Name(b) == "write.erh.CARD_TRIGGER_DUMMY") write = b.Id;
+                    if (b.Mode == 1 && b.Permission == 1 && package.Name(b) == bank) read = b.Id;
+                    if (b.Mode == 3 && b.Permission == 2 && package.Name(b) == writer) write = b.Id;
                 }
-                if (index != 0 || args[3].Scalar != 0 || !session.services.ContainsKey(read) || !session.services.ContainsKey(write)
-                    || banks.ContainsKey(id) || !session.cardLoans.TryAdd(activation, new(id, false, read, write))) return denied;
+                var shared = new SharedLoan(id, 0, size, read, write);
+                if (index != 0 || args[3].Scalar != 0 || !session.services.ContainsKey(read) || !session.services.ContainsKey(write) ||
+                    banks.ContainsKey(id) || size == 300 && Target(shared) == null ||
+                    !session.sharedLoans.TryAdd(activation, shared)) return denied;
                 return new(0, default, "OK");
             }
-            if (session.cardLoans.TryGetValue(activation, out var loan) && loan.Number == id)
+            if (session.sharedLoans.TryGetValue(activation, out var loan) && loan.Number == id)
             {
-                if (!loan.Formal || grant.Mode != 2 || kind != 1 || size != 1 || index != 0 || action is not ("get" or "set"))
-                    return denied;
+                if (loan.Position == 0 || grant.Mode != 2 || kind != 1 || size != loan.Size) return denied;
+                if (size == 300)
+                {
+                    if (Target(loan) is not { } live) return denied;
+                    if (loan.Position == 3 && action == "fill" && index == 0 && args[3].Scalar == 300 && args[4].Scalar == 0)
+                        return live.ClearTarget() ? new(0, default, "OK") : denied;
+                    if (action != (loan.Position == 3 ? "set" : "get")) return denied;
+                }
+                else if (index != 0 || action is not ("get" or "set")) return denied;
                 uint service = action == "get" ? loan.Read : loan.Write;
                 return session.services[service].Endpoint.Invoke(service, args[2..], invocationId);
             }
@@ -382,19 +427,32 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 // A weak activation key owns the alias, never a static table or a
                 // return value. Forwarding reuses exactly the original array.
                 var parent = session.execution.BorrowOwner(capability, id);
-                if (session.cardLoans.TryGetValue(parent.Activation, out var actual) && actual.Number == parent.Number)
+                if (session.sharedLoans.TryGetValue(parent.Activation, out var actual) && actual.Number == parent.Number)
                 {
-                    if (actual.Formal || parent.Mode != 2 || parent.Number != 512 || grant.Mode != 2 || kind != 1 ||
-                        size != 1 || index != 0 || args[3].Scalar != 2 || banks.ContainsKey(id) ||
-                        session.routes.Package?.ExecutedSource(session.execution.EffectSource(capability)) is not
-                        ("ERB/魔改内容/qol/qol_card_effect.ERB", "03c4c7dc3d4df7ddd0bb641bb095812b047f578dfddbb409a845add6340064fa", 38, 38, _, 2043, 2061) ||
-                        !session.cardLoans.TryAdd(activation, actual with { Number = id, Formal = true })) return denied;
+                    if (actual.Position != 0 || parent.Mode != 2 || parent.Number != 512 || grant.Mode != 2 || kind != 1 ||
+                        size != actual.Size || index != 0 || banks.ContainsKey(id) || session.routes.Package is not { } mountedLoan)
+                        return denied;
+                    long position = args[3].Scalar;
+                    var sourceSite = mountedLoan.ExecutedSource(session.execution.EffectSource(capability));
+                    bool match = (size, position) switch
+                    {
+                        (1, 2) => sourceSite is ("ERB/魔改内容/qol/qol_card_effect.ERB",
+                            "03c4c7dc3d4df7ddd0bb641bb095812b047f578dfddbb409a845add6340064fa", 38, 38, 1, 2043, 2061),
+                        (300, 3) => sourceSite is ("ERB/CHARA_LIST.ERB",
+                            "2266472faeaf88cecc85611ef57e08ac655e800135aa377136e3c2e6b8dd51f7", 10, 10, 1, 301, 334),
+                        (300, 2) => sourceSite is ("ERB/ステータス表示関連/QOL_能力表示.ERB",
+                            "8f871acefa95faa22f3058f314a26ecc36d079e0191491529b1f55f1f92e12cc", 274, 274, 1, 8310, 8366),
+                        _ => false
+                    };
+                    if (!match || size == 300 && Target(actual) == null ||
+                        !session.sharedLoans.TryAdd(activation, actual with { Number = id, Position = position })) return denied;
                     return new(0, default, "OK");
                 }
-                // A missing lender at the shared card site must never fall back
-                // to an ordinary dynamic array with the same number.
+                // A missing shared lender cannot turn into an ordinary array.
                 if (parent.Number == 512 && session.routes.Package?.ExecutedSource(session.execution.EffectSource(capability)) is
-                    { Path: "ERB/魔改内容/qol/qol_card_effect.ERB", First: 38 }) return denied;
+                    { Path: "ERB/魔改内容/qol/qol_card_effect.ERB", First: 38 } or
+                    { Path: "ERB/CHARA_LIST.ERB", First: 10 } or
+                    { Path: "ERB/ステータス表示関連/QOL_能力表示.ERB", First: 274 }) return denied;
                 var owner = parent.Mode == 2 ? session.dynamics.GetOrCreateValue(parent.Activation)
                                              : session.statics[parent.Entry];
                 if (grant.Mode != 2 || !owner.TryGetValue(parent.Number, out var source) || source.Length != size ||
@@ -803,7 +861,7 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
             throw new CoreException(Violation);
         statics.Clear();
         dynamics.Clear();
-        cardLoans.Clear();
+        sharedLoans.Clear();
         lastResult = default;
         lastCapability = 0;
         executionParents = 0;

@@ -659,8 +659,37 @@ internal sealed partial class ErbLoader
         }
     }
 
-    private sealed class BinaryWrite(string bank, byte scope) : EraTW.Next.KojoCore.IAtomicHost
+    private sealed class BinaryWrite(string bank, byte scope) : EraTW.Next.KojoCore.IAtomicHost, EraTW.Next.GEmuera.ITargetRoster
     {
+        private VariableToken Target()
+        {
+            if (bank != "TARGET" || scope != 4 || !EraTW.Next.GEmuera.CompatDispatch.CellWritable(bank)) return null;
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+            return BinaryCell(token, bank, false, 1) && token.GetLength(0) == 300 &&
+                token.GetArray() is SparseArray<long> { Length: 300 } ? token : null;
+        }
+
+        public bool TargetReady => Target() != null;
+
+        public bool ClearTarget()
+        {
+            if (Target() is not { } token) return false;
+            token.SetValueAll(0L, 0, 300, 0);
+            return true;
+        }
+
+        public bool ReorderTarget(IReadOnlyList<KeyValuePair<long, int>> order)
+        {
+            if (Target()?.GetArray() is not SparseArray<long> cells || order.Count > cells.Length) return false;
+            // Match E's ApplySortedIndicesToSparseArray. Copy only the active
+            // prefix and leave the backing store and overflow keys in place.
+            var prefix = cells.ToArray(order.Count);
+            for (int i = 0; i < prefix.Length; i++)
+                if ((uint)order[i].Value >= (uint)prefix.Length) return false;
+            for (int i = 0; i < prefix.Length; i++) cells[i] = prefix[order[i].Value];
+            return true;
+        }
+
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
             int axes = EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);

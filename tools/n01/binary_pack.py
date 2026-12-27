@@ -553,6 +553,9 @@ def read_requirements(ordered, *, system_requests=None):
             if (unit.name == 'danmaku_battle' and op.kind == 'frame.d.i.lend'
                     and op.value == (512, 1, 0, 0) and op.at == unit.header and not unit.author):
                 extra.update(('erh.CARD_TRIGGER_DUMMY', 'write.erh.CARD_TRIGGER_DUMMY'))
+            if (unit.name == 'targetset_check' and op.kind == 'frame.d.i.lend'
+                    and op.value == (512, 300, 0, 0) and op.at == unit.header and not unit.author):
+                extra.update(('TARGET', 'write.TARGET'))
             if not unit.author and op.kind == 'strlen-form':
                 extra.update(('write.RESULT', 'STRLENS', 'TOSTR'))
             if isinstance(op.value, BitWrite) and not all(map(checked_bit, op.value.bits)):
@@ -1115,6 +1118,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 or len(declarations) >= 510):
             raise ValueError('SPEC_CONFLICT: card loan owner')
         hosted[dummy] = ('frame.d.i', 512, (1,))
+    # Only REF operands use the handle. Ordinary reads, searches and shifts
+    # in the lender must still address the engine's live TARGET array.
+    target_loan = 'TARGET' in loans and 'TARGET' not in declarations
+    if target_loan and (not boot22 or unit.source_name != 'TARGETSET_CHECK' or unit.header != (543, 16038, 16058)
+                        or array_sizes.get('TARGET') != 300 or len(declarations) >= 510):
+        raise ValueError('SPEC_CONFLICT: TARGET loan owner')
     bound_names = declarations.keys() | hosted.keys()
 
     def host_cell(key, indices):
@@ -1166,7 +1175,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     or hosted[key][0] != 'frame.d.s'):
                 raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
         if (isinstance(v, (BorrowedIntVector, BorrowedTextVector)) and id(v) not in captures
-                and canonical_key(v.bank) not in hosted):
+                and canonical_key(v.bank) not in hosted and not (target_loan and v.bank == 'TARGET')):
             raise ValueError(f'SPEC_CONFLICT: unbound private borrow {v.bank}')
         if isinstance(v, Slot) and v.bank in high and v.bank not in hosted:
             if len(v.indices) != 1 or type(v.indices[0]) is not int or v.indices[0] < 0:
@@ -1679,6 +1688,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             return Choice(test, Builtin(v.name, (name, *map(rewrite, v.args[1:]))), -1)
         if isinstance(v, (BorrowedIntVector, BorrowedTextVector)):
             key = canonical_key(v.bank)
+            if target_loan and type(v) is BorrowedIntVector and key == 'TARGET':
+                return _FrameBorrow(512, 300, 0, False)
             if key not in loans or key not in hosted or hosted[key][0].endswith('.s') != isinstance(v, BorrowedTextVector):
                 raise ValueError('SPEC_CONFLICT: frame loan type')
             bank, number, shape = hosted[key]
@@ -2487,7 +2498,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     _prove_static_cells(params, ops, static)
     # W2 clears frame slots, then binds the actuals. Never overwrite a parameter
     # with its declaration initializer. Anchor generated stores to the first op;
-    # both pack paths attach all declaration origins to the entry node.
+    # declaration origins stay with the first executable statement when
+    # a formal's own declaration is the source of a generated bind.
     for p in params:
         initial.pop(p.dest, None)
     if initial and ops:
@@ -2497,6 +2509,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     if loans:
         declarations_ops = []
         for key in sorted(loans):
+            if target_loan and key == 'TARGET' and ops:
+                declarations_ops.append(Op('frame.d.i.lend', (512, 300, 0, 0), unit.header))
+                continue
             if key not in hosted or not ops:
                 raise ValueError('SPEC_CONFLICT: no loan owner')
             bank, number, shape = hosted[key]
@@ -2505,7 +2520,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             at = ops[0].at
             if card_loan and key == dummy:
                 at = unit.header
-            elif unit.name == 'card_trigger' and key == 'MOD_VALUE' and position == 2:
+            elif (unit.name, key, position) in (('card_trigger', 'MOD_VALUE', 2),
+                                                ('make_chara_list', 'CHARA_LIST', 3),
+                                                ('qol_sort_list', 'CHARA_LIST', 2)):
                 at = declarations[key][0].at
             declarations_ops.append(Op(bank + ('.bind' if position else '.lend'),
                                        (number, size, shape[1] if len(shape) == 2 else 0, position), at))
@@ -4440,7 +4457,13 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         spans = {op.at: [(src.path, src.digest, op.at)] for op in targets[block].unit.ops}
         if u.private:
             first = program.nodes[0].sources[0]
-            spans[first].extend((src.path, src.digest, d.at) for d in u.private)
+            declarations = [d.at for d in u.private]
+            if first in declarations and u.ops and u.ops[0].at in spans:
+                # The formal's bind must have one unique physical source. Keep
+                # the remaining origins on the first non-declaration node.
+                declarations.remove(first)
+                first = u.ops[0].at
+            spans[first].extend((src.path, src.digest, at) for at in declarations)
         if len(u.ops) >= 2 and u.ops[-2].kind == 'local-retry-edge' and u.ops[-1].at not in spans:
             spans[u.ops[-2].at].append((src.path, src.digest, u.ops[-1].at))
         provenance[block] = spans

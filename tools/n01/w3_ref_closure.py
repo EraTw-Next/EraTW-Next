@@ -31,6 +31,49 @@ _LIST_METHODS = {
 _ROSTER_CALLS = _LIST_METHODS.keys() | {'make_chara_list'}
 _ROSTER_HEADER = ('ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERH',
                   '901d6e5e17b23117b6406a526361c046eb17f3c2d3a778d97f44b719045e2eef')
+_MAKE_LIST = ('ERB/CHARA_LIST.ERB', '2266472faeaf88cecc85611ef57e08ac655e800135aa377136e3c2e6b8dd51f7')
+
+
+def _target_loans(src, owner, op, dest, target, inventory, loans):
+    """The native TARGET and private 300-cell lists use the same REF bodies."""
+    from .terms import Builtin, Expr, Literal
+    from .w3_boot22_arrays import native
+    from .w3_boot22_io_gfx import SOURCES
+    from .w3_f0d1 import QOL, QOL_SHA
+
+    common = 'ERB/COMMON.ERB'
+    build = target.name == 'make_chara_list'
+    pos = 2 if build else 1
+    refs = _formals(target)
+    symbols = inventory.symbols
+    if (not native(symbols) or not inventory.linked or not src or not dest
+            or (src.path, src.digest) != (common, SOURCES[common][0])
+            or (dest.path, dest.digest) != (_MAKE_LIST if build else (QOL, QOL_SHA))
+            or not inventory.scopes or not inventory.public_actor_nos
+            or any(s not in inventory.manifest or u.author or u.method or not u.ops
+                   or inventory.scopes.get((s.path, u.header.line)) != _PUBLIC
+                   or inventory.public_actor_nos.get((s.path, u.header.line)) != _PUBLIC[1]
+                   for s, u in ((src, owner), (dest, target)))
+            or (owner.source_name, owner.header) != ('TARGETSET_CHECK', (543, 16038, 16058))
+            or target.source_name != target.name.upper() or target.header.line != (4 if build else 272)
+            or op.kind != 'call' or op.exact_target is not None or type(op.value) is not Call
+            or op.at != ((554, 16516, 16578) if build else (557, 16606, 16717))
+            or type(op.value.args) is not tuple or len(target.params) != (4 if build else 3)
+            or 'TARGET' in symbols.macro_names or symbols.has_shared('TARGET') or symbols.readonly_integer('TARGET')
+            or any(key(d.name) == 'TARGET' for d in owner.private)
+            or pos not in refs or refs[pos].text or refs[pos].rank != 1 or refs[pos].name != 'CHARA_LIST'
+            or refs[pos].at != ((10, 301, 334) if build else (274, 8310, 8366))):
+        return None
+    if build:
+        args = (Literal('TARGET列表'), BorrowedIntVector('L_ID'), BorrowedIntVector('TARGET'),
+                BorrowedIntVector('TARGET_CNT'))
+        expected = {1: _Loan('L_ID', False, (1,)), 2: None, 3: _Loan('TARGET_CNT', False, (1,))}
+    else:
+        column = Builtin('FINDELEMENT', (SharedTextSlot('DISP_MEMO', (0,)), Literal('好感')))
+        args = (Expr('+', (Expr('+', (column, 1032)), 100)), BorrowedIntVector('TARGET'), Slot('TARGET_CNT', (0,)))
+        expected = {1: None}
+    if loans == expected and op.value.args == args and all(type(a) is type(b) for a, b in zip(op.value.args, args)):
+        return loans | {pos: _Loan('TARGET', False, (300,))}
 
 
 def _roster_loans(src, owner, op, call, dest, target, symbols, *, sources=None, inventory=None):
@@ -41,8 +84,7 @@ def _roster_loans(src, owner, op, call, dest, target, symbols, *, sources=None, 
     from .w3_boot22_io_gfx import ROSTER, ROSTER_FUNC, SOURCES
 
     method = _LIST_METHODS.get(target.name)
-    expected = ((ROSTER_FUNC, SOURCES[ROSTER_FUNC][0]) if method else
-                ('ERB/CHARA_LIST.ERB', '2266472faeaf88cecc85611ef57e08ac655e800135aa377136e3c2e6b8dd51f7'))
+    expected = (ROSTER_FUNC, SOURCES[ROSTER_FUNC][0]) if method else _MAKE_LIST
     if (not src or not dest or (src.path, src.digest) != (ROSTER, SOURCES[ROSTER][0])
             or (dest.path, dest.digest) != expected or (owner.source_name, owner.header.line) != ('SHOW_CHARA_LIST_DT', 51)
             or owner.name != 'show_chara_list_dt' or owner.method or target.name not in _ROSTER_CALLS
@@ -530,7 +572,8 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                 continue
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}
-            if u.name == 'show_chara_list_dt' and name in _ROSTER_CALLS:
+            target_list = u.name == 'targetset_check' and name in ('make_chara_list', 'qol_sort_list')
+            if target_list or u.name == 'show_chara_list_dt' and name in _ROSTER_CALLS:
                 # Unlike plain frame layouts, this capture must never be installed
                 # from a retired prefix, an unlinked inventory or a public fallback.
                 if (not local or scopes[i] != _PUBLIC or books[i] is not None or inventory is None
@@ -538,12 +581,13 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                         or units[i-1][2] or u.issues or units[child-1][2] or target.issues):
                     continue
                 src, dest = units[i-1][0], units[child-1][0]
-                loans = _roster_loans(src, u, op, call, dest, target, inventory.symbols, inventory=inventory)
+                loans = (_target_loans(src, u, op, dest, target, inventory, loans) if target_list else
+                         _roster_loans(src, u, op, call, dest, target, inventory.symbols, inventory=inventory))
                 if not loans:
                     continue
                 # No incoming REF or forwarding. Allocate this variant last so
                 # private callers retain their original static entry, not a clone.
-                if not method:
+                if not method and not target_list:
                     roster_site = i, op.at, child
             elif (local and scopes[i] == _PUBLIC and books[i] is None and len(formals) == 1
                     and counts[name] == counts[u.name] == 1
