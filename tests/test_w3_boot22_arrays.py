@@ -164,6 +164,32 @@ def test_split_results_keeps_full_count_and_writes_only_bounded_prefix():
     assert not lower_op(op._replace(value=op.value._replace(dest='SAVESTR')), sym)[0]
 
 
+def test_shared_split_uses_the_exact_writable_text_declaration():
+    # _List.ERB:349,378,407,434. The following RESULT check must see a
+    # count over 100 even though only the first 100 elements can be written.
+    name = '_LIST_ELEMENT'
+    text = Literal('x,' * 100)
+    op = Op('split-text', SplitText(text, Literal(','), name, None), AT)
+    ok, ops = lower_op(op, syms(name))
+    assert ok
+    snap, preflight, store, loop, item, end = ops
+    _, _, size, total = preflight.value
+    assert size == 100 and snap.value.value == text
+    assert store.value == Store(Slot('RESULT', (0,)), total)
+    assert loop.value.limit == Choice(Expr('<', (total, 100)), total, 100)
+    i = loop.value.counter
+    assert item.value == TextStore(SharedTextSlot('erh._LIST_ELEMENT', (Index(i),)),
+                                   Builtin('SPLIT_ITEM', (snap.value.dest, Literal(','), i, 100)))
+    assert end.kind == 'next'
+    assert {'write.erh._LIST_ELEMENT', 'host.split_count', 'SPLIT_ITEM', 'write.RESULT'} <= compile_ops(ops)[1]
+    drift = syms(name)
+    drift.shared[name] = replace(drift.shared[name], size=101)
+    for symbols in (drift, syms(), syms(name, methods={name.casefold()})):
+        assert lower_op(op, symbols) == (False, [])
+    for key in (name, 'RESULT'):
+        assert lower_op(op, syms(name), {key: ()}) == (False, [])
+
+
 @pytest.mark.parametrize('source,dest,size,storage,limit', [
     ('TEMP_EFFECT', 'RESULTS', 7, '', 7),
     ('RESULTS', 'TEMP_EFFECT', 201, 'DYNAMIC ', 200),

@@ -270,6 +270,22 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
     v = op.value
     def private(name):
         return canonical_key(name) in declarations
+
+    def shared_vector(name, kind):
+        wire = 'erh.' + name
+        d = _ERH.get(wire)
+        if (not d or d.kind != kind or d.chara or d.second is not None or d.third is not None
+                or d.const_values is not None or d.const_strings is not None
+                or private(name) or _index_shadowed(name, sym, shared=True)
+                or wire not in _WRITABLE or not checked_erh or not checked_erh(wire)):
+            return None
+        # Existing game banks have one wire, including for their ERH declarations.
+        if name in _WRITABLE:
+            if not checked_erh(name):
+                return None
+            wire = name
+        return wire, d.size
+
     if op.kind == 'array-shift' and len(v) == 4:
         head, delta, fill, start = v
         key = canonical_key(head.bank)
@@ -285,8 +301,6 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         return True
     if op.kind == 'swap-int' and len(v) == 2 and all(type(x) is Slot and len(x.indices) == 1 for x in v):
         name = v[0].bank
-        wire = 'erh.' + name
-        d = _ERH.get(wire)
         if (v[1] == Slot('RESULT', (0,)) and v[0].indices == (0,) and name in hosted
                 and name in declarations and type(declarations[name][0]) is Private
                 and hosted[name][0] == 'frame.s.i' and hosted[name][2] == (1,)
@@ -297,16 +311,10 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
             put(left, b)
             put(right, a)
             return True
-        if (v[1].bank != name or private(name) or not d or d.chara or d.second is not None or d.kind != 'int'
-                or wire not in _WRITABLE or not checked_erh or not checked_erh(wire)
-                or not all(stable_index(x) for x in v)):
+        if (v[1].bank != name or not all(stable_index(x) for x in v)
+                or not (owner := shared_vector(name, 'int'))):
             return False
-        # Match _frame_unit: an existing writable game bank has one wire,
-        # even when its declaration was authenticated via its ERH record.
-        if name in _WRITABLE:
-            if not checked_erh(name):
-                return False
-            wire = name
+        wire, _ = owner
         pair = []
         for x in v:
             axis, = x.indices
@@ -422,18 +430,27 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
         for dest, item in zip(dst, src):
             put(dest, item)
         return True
-    if (type(v) is SplitText and v.dest == 'RESULTS'
-            and not any(private(n) or sym.has_shared(n) or n in sym.macro_names for n in ('RESULT', 'RESULTS'))
-            and defaults.get('RESULTS') == 200 and v.count is None and is_text(v.text)
+    if (type(v) is SplitText and v.count is None and is_text(v.text)
+            and not private('RESULT') and not _index_shadowed('RESULT', sym)
             and type(v.delimiter) is Literal and v.delimiter.text):
+        if v.dest == 'RESULTS':
+            if defaults.get('RESULTS') != 200 or private(v.dest) or _index_shadowed(v.dest, sym):
+                return False
+            bank, size, cell = v.dest, 200, Slot
+        else:
+            owner = shared_vector(v.dest, 'str')
+            if not owner or not 1 <= owner[1] <= 1000:
+                return False
+            bank, size = owner
+            cell = SharedTextSlot
         text = save(rewrite(v.text))
         count, i = fresh(), fresh()
-        ops.append(Op('host.split_count', (text, v.delimiter, 200, count), op.at))
+        ops.append(Op('host.split_count', (text, v.delimiter, size, count), op.at))
         put(Slot('RESULT', (0,)), count)
-        # Fixed RESULTS owner; only the compiler's private induction variable can select [0,200).
-        stop = Choice(Expr('<', (count, 200)), count, 200)
+        # E reports the full field count, then replaces only the fitting prefix.
+        stop = Choice(Expr('<', (count, size)), count, size)
         ops.append(Op('for', Counted(i, 0, stop, 1), op.at))
-        put(Slot('RESULTS', (Index(i),)), Builtin('SPLIT_ITEM', (text, v.delimiter, i, 200)))
+        put(cell(bank, (Index(i),)), Builtin('SPLIT_ITEM', (text, v.delimiter, i, size)))
         ops.append(Op('next', None, op.at))
         return True
     return False
