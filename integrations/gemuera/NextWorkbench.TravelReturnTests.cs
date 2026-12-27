@@ -518,6 +518,8 @@ public partial class NextWorkbench
         var map = await WaitFor(f => f.SessionId == session && f.FunctionName == "COM400" &&
             f.RequestId >= 0 && f.Region?.Candidates.Any(c => c.Value == "22") == true);
         await WaitForPresentationAsync(map);
+        AssertNative(!_routesButton.Visible && !_routesDialog.Visible && _routeList.GetChildCount() == 0,
+            "The hidden shortcut dialog retained duplicate COM400 actions.");
         OpenW1Atlas();
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));

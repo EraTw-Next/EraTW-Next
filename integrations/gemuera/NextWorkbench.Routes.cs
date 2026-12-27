@@ -36,7 +36,7 @@ public partial class NextWorkbench
         _renderedRouteAuthority = active;
         foreach (Node node in _routeList.GetChildren()) { _routeList.RemoveChild(node); node.QueueFree(); }
         var frame = _shown;
-        (NativeChoice Choice, long Area, long Room)[] exits = frame is null ? [] :
+        (NativeChoice Choice, long Area, long Room)[] exits = !offered || frame is null ? [] :
             frame.Region is not null ? LocalRoutes.NativeExits(frame) :
             _localRoutes?.Exits(frame).Select(exit => (exit.Choice, exit.Route.ToArea, exit.Route.ToRoom)).ToArray() ?? [];
         _routesButton.Visible = offered && exits.Length != 0;
