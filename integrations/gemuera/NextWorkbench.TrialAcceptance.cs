@@ -71,6 +71,14 @@ public partial class NextWorkbench
             node.EmitSignal(BaseButton.SignalName.Pressed);
             return true;
         }
+        bool ActivateAtlasButton(Button? node)
+        {
+            if (!Visible(node) || node!.Disabled) return false;
+            node.GrabFocus();
+            if (!node.HasFocus()) return false;
+            W1Key(Godot.Key.Enter);
+            return true;
+        }
         Button? Key(string text)
         {
             if (_scroll is not { } scroll) return null;
@@ -215,7 +223,9 @@ public partial class NextWorkbench
                 }
                 return new { ok = grip.GetGlobalRect().GetCenter().DistanceTo(to) < 1 };
             case "key" when ScrollReady():
-                return new { ok = Click(Key(command.GetProperty("text").GetString()!)) };
+                var named = Key(command.GetProperty("text").GetString()!);
+                return new { ok = named != null && _scroll!.AtlasPanel.IsAncestorOf(named)
+                    ? ActivateAtlasButton(named) : Click(named) };
             case "dismiss":
                 if (MapNavigationOpen && _overlays.Top == UiLayer.Map) CloseMapNavigation();
                 else if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
@@ -261,7 +271,7 @@ public partial class NextWorkbench
                     return new { ok = Click(destination) && _submittedRevision == frame.Revision };
                 }
                 if (_scroll is { } scroll && Visible(scroll.AtlasPanel))
-                    return new { ok = Click(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
+                    return new { ok = ActivateAtlasButton(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
                         && _submittedRevision == frame.Revision };
                 var button = _worldAtlas?.FindChild($"List_native_{index}", true, false) as Button;
                 return new { ok = _worldPage == WorldPage.Atlas && Click(button) &&

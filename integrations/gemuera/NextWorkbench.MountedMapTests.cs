@@ -234,7 +234,23 @@ public partial class NextWorkbench
             await NextEmptyTick();
             await NextEmptyTick();
             AssertNative(collapse.HasFocus() && collapse.IsVisibleInTree(), "An empty map poll evicted the reader.");
-            PressW1Button(collapse);
+            var center = collapse.GetGlobalRect().GetCenter();
+            ReadingPointer(center, true);
+            foreach (var point in new[] { Vector2.Zero, center })
+            {
+                using var drag = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                    ButtonMask = MouseButtonMask.Left, Relative = point == center ? -center : center };
+                GetViewport().PushInput(drag, true);
+            }
+            ReadingPointer(center, false);
+            AssertNative(collapse.IsVisibleInTree(), "Drag-return collapsed the map.");
+            ReadingPointer(center, true);
+            InterruptGesture();
+            ReadingPointer(center, false);
+            AssertNative(collapse.IsVisibleInTree(), "Interrupted press collapsed the map.");
+            ReadingPointer(center, true);
+            await NextEmptyTick();
+            ReadingPointer(center, false);
             await NextEmptyTick();
             AssertNative(entry.HasFocus() && !_overlays.BlocksFloating, "Local collapse lost the map opener.");
             PressW1Button(entry);

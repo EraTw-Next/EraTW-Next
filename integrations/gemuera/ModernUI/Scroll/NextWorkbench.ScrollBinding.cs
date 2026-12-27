@@ -599,7 +599,7 @@ public partial class NextWorkbench
             NextBridge.Latest is not { Ended: true } && MountedScroll(pending))
         {
             // Hold an inert composition while the VM advances or the cursor catches up.
-            ui.CancelGesture();
+            ui.HoldInertPage(NextBridge.Latest);
             return;
         }
         RefreshWorldHud();

@@ -154,6 +154,7 @@ public partial class NextWorkbench
         private Control _atlasRim=null!, _atlasTitle=null!, _atlasGrip=null!, _chart=null!;
         private Label _atlasNote=null!, _atlasHeadline=null!;
         private readonly List<Button> _mapKeys=[];
+        private Button? _atlasPress;
         private readonly List<(Button Button, Vector2 Cell)> _pins=[];
         private Button? _returnKey, _areaConfirm;
         private ScrollContainer _travelList=null!;
@@ -301,6 +302,15 @@ public partial class NextWorkbench
             before.TimeoutMs == next.TimeoutMs && before.AuthorShowsTimer == next.AuthorShowsTimer &&
             next.RequestId > before.RequestId && next.Revision > before.Revision;
 
+        internal void HoldInertPage(NativeFrame? latest)
+        {
+            if (_atlas.Visible && _veil.Visible && _owner._overlays.Top == UiLayer.Menu &&
+                !_owner._privacy && !_owner._transitioning && latest != null &&
+                SameEmptyTravelPage(_frame, latest))
+                CancelReadingGesture();
+            else CancelGesture();
+        }
+
         private void OpenAtlas()
         {
             if (!_owner.ScrollReady()) return;
@@ -352,25 +362,29 @@ public partial class NextWorkbench
             _travelList.Hide();
             if (!home && _listDecision!=f.DecisionId) _travelList.ScrollVertical=0;
             ShowLayer(_atlas);
-            Button Make(Control parent,string text,Action action)
+            Button Make(Control parent,string text,Action action, bool local = false)
             {
                 Button? button=null;
                 button=AddButton(parent,ScrollText(text),0,0,154,50,()=>{
-                    if (button==null || !_mapKeys.Contains(button) || !button.IsVisibleInTree() || button.Disabled || OutsideDialog) return;
-                    if (!travel && EmptyTravelPage(f) && (ReferenceEquals(f, _frame) || SameEmptyTravelPage(f, _frame)) &&
+                    var pressed = _atlasPress;
+                    _atlasPress = null;
+                    if (pressed != button || button==null || !_mapKeys.Contains(button) || !button.IsVisibleInTree() || button.Disabled || OutsideDialog) return;
+                    if (local && !travel && EmptyTravelPage(f) && (ReferenceEquals(f, _frame) || SameEmptyTravelPage(f, _frame)) &&
                         _owner._overlays.Top == UiLayer.Menu && !_owner._privacy && !_owner._closing)
                         action(); // Only collapse or display the current notice. No native choice.
                     else if (ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
                     else if (AtlasMenu(f)) ShowBetaMessage("当前选择已刷新，请重新选择。");
                 },18);
+                UiButtons.GuardPress(button, () => _atlasPress = button,
+                    () => { if (_atlasPress == button) _atlasPress = null; });
                 button.MouseForcePassScrollEvents=parent==_travelRows;
                 _mapKeys.Add(button);
                 return button;
             }
             _atlasNote.Position = new Vector2(28, 65);
-            Button Tool(string title,Action action,float width=108)
+            Button Tool(string title,Action action,float width=108, bool local=false)
             {
-                var key=Make(_atlas,title,action);
+                var key=Make(_atlas,title,action,local);
                 key.Position=_atlasNote.Position-new Vector2(10,1);
                 key.Size=new Vector2(width,40);
                 _atlasNote.Position+=new Vector2(width+8,0);
@@ -442,7 +456,7 @@ public partial class NextWorkbench
             }
             else if (region == null || here == null || EmptyTravelPage(f))
             {
-                _returnKey = Make(_atlas, "收起", CloseOverlay);
+                _returnKey = Make(_atlas, "收起", CloseOverlay, local: true);
                 _returnKey.Name = "CloseUnlocatedAtlas";
                 _atlasNote.Text = "尚无位置资料，请收起绘卷查看本次提示。";
             }
@@ -565,7 +579,7 @@ public partial class NextWorkbench
             if (!home && AtlasMenu(f))
             {
                 if (_owner._scrollNotice.Length > 0)
-                    Tool("本次提示", () => OpenReport("本次提示", _owner._scrollNotice));
+                    Tool("本次提示", () => OpenReport("本次提示", _owner._scrollNotice), local: true);
                 bool available = _mapKeys.Any(key => !key.Disabled && key.HasMeta("native_value"));
                 if (!available) _atlasNote.Text = here == null
                     ? "未提供位置资料，仅可查看提示。"

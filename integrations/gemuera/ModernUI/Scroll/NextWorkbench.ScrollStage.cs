@@ -173,12 +173,14 @@ public partial class NextWorkbench
 
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
         {
-            CancelGesture();
             bool continued = SameEmptyTravelPage(_frame, frame);
             bool keepEntry = continued && _allActions.HasFocus();
             bool keepMap = continued && _atlas.Visible && _veil.Visible && _owner._overlays.Top == UiLayer.Menu;
-            if (!keepMap)
+            // Only the same read-only page can retain an in-flight local click.
+            if (keepMap) CancelReadingGesture();
+            else
             {
+                CancelGesture();
                 _veil.Hide(); _atlas.Hide();
                 _owner._overlays.Closed(UiLayer.Menu);
             }
@@ -206,7 +208,7 @@ public partial class NextWorkbench
                 if (_answer.HasImeText()) _answer.CancelIme();
                 if (DialogueInput.HasImeText()) DialogueInput.CancelIme();
                 _answer.Clear(); DialogueInput.Clear(); _localWords = "";
-                ToggleIntent(false, restoreFocus: false);
+                if (_intent.Visible) ToggleIntent(false, restoreFocus: false);
             }
             bool keepDirectory = sameWait && _directoryView.IsVisibleInTree() &&
                 _group is ("全部" or "交流" or "日常" or "休憩") && NativeDecision.KeepsChoicePage(_frame, frame) &&
