@@ -78,6 +78,23 @@ class ModernEntryTest(unittest.TestCase):
             '[application]\nrun/main_scene="res://Next/NextWorkbench.tscn"\n', encoding="utf8")
         return host
 
+    def test_native_kit_checks_modern_routes_before_creating_archives(self):
+        from tools.ci import native_kit
+        host = self.project()
+        output = host / "kit"
+        with patch.object(sys, "argv", ["native_kit", str(host), str(output)]), \
+                patch("subprocess.check_output") as git, patch("zipfile.ZipFile") as archive:
+            git.return_value = b"project.godot\0main.tscn\0"
+            with self.assertRaisesRegex(ValueError, "Missing tracked"):
+                native_kit.main()
+            git.reset_mock()
+            (host / "main.tscn").write_text('[node name="Other" type="Node"]', encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "scene alias"):
+                native_kit.main()
+            git.assert_not_called()
+            archive.assert_not_called()
+            self.assertFalse(output.exists())
+
     def test_validate_before_loading_any_scene(self):
         host = self.project()
         verify_modern_entries(host)
