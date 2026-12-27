@@ -20,6 +20,51 @@ public partial class FrontendProbe
         };
     }
 
+    private void ProbeOutputHotplug(PresentationSettings settings)
+    {
+        var bridge = new BackendSettingsBridge();
+        string[] devices = ["Default"];
+        int writes = 0;
+        bridge.AudioOutput(() => "Test", () => devices, () => "Default",
+            _ => writes++, _ => { writes++; return true; });
+        var drawer = new PresentationDrawer();
+        AddChild(drawer);
+        try
+        {
+            drawer.Bind(settings, [new("test", "Test", Colors.White, Colors.Black, Colors.Gray,
+                Colors.Blue, Colors.Gold, Colors.Gray, Colors.Black, 4, 0)], () => 0);
+            drawer.BindBackend(bridge, () => 0, () => false);
+            drawer.Toggle();
+            drawer.SelectPage(1);
+            var next = (Button)drawer.FindChild("BackendOutputDeviceNext", true, false);
+            var row = next.GetParent();
+            var timer = row.FindChildren("*", "Timer", true, false).OfType<Godot.Timer>().Single();
+            void Verify(bool locked)
+            {
+                string reason = "当前没有其他可用的音频输出";
+                string copy = locked ? "受限 · " + reason : "本次有效 · 切换前核对目标设备与音量";
+                Require(!timer.IsStopped() && row.FindChildren("*", "Label", true, false).OfType<Label>()
+                    .Any(label => label.IsVisibleInTree() && label.Text == copy), "output hotplug explanation");
+                foreach (var button in row.GetChildren().OfType<Button>())
+                    Require(button.Disabled == locked && button.TooltipText == button.AccessibilityDescription &&
+                        button.TooltipText.Contains(locked ? reason : "系统默认"), "output hotplug controls");
+                Require(writes == 0, "hotplug poll wrote output state");
+            }
+            Verify(true);
+            devices = ["Default", "USB"];
+            timer.EmitSignal(Godot.Timer.SignalName.Timeout);
+            Verify(false);
+            next.GrabFocus();
+            devices = ["Default"];
+            timer.EmitSignal(Godot.Timer.SignalName.Timeout);
+            Verify(true);
+            Require(((Button)drawer.FindChild("SettingsPage1", true, false)).HasFocus(), "hotplug focus");
+            drawer.Dismiss();
+            Require(timer.IsStopped(), "hidden output selector polling");
+        }
+        finally { drawer.Free(); }
+    }
+
     private async Task ProbeMixer(string root)
     {
         Require(AudioServer.GetDriverName() == "Dummy", "run with --headless --audio-driver Dummy");
@@ -36,6 +81,7 @@ public partial class FrontendProbe
         float original = AudioServer.GetBusVolumeDb(master);
         string path = Path.Combine(root, $"mixer-{System.Environment.ProcessId}-{Time.GetTicksUsec()}.json");
         var settings = new PresentationSettings(path);
+        ProbeOutputHotplug(settings);
         using var capture = new AudioEffectCapture { BufferLength = 2 };
         var mixer = new PresentationMixer();
         AddChild(mixer);

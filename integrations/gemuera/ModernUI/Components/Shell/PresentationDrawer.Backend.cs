@@ -106,14 +106,16 @@ internal sealed partial class PresentationDrawer
             else if (item.Write != null || item.Route != null)
             {
                 int start = _order.Count;
-                var value = Selector(card, id, item.Title, note, Adjust, Restriction);
+                var value = Selector(card, id, item.Title, note, Adjust, out var describe);
                 var buttons = _order.Skip(start).OfType<Button>().ToArray();
                 void SyncValue()
                 {
                     string current = item.Value;
                     value.Text = current;
                     bool editable = item.Editable;
-                    string reason = editable ? note : Restriction() ?? note;
+                    string? limitation = editable ? null : Restriction();
+                    describe(limitation);
+                    string reason = limitation ?? note;
                     bool lostFocus = !editable && buttons.Any(button => button.HasFocus());
                     foreach (var button in buttons)
                         UiButtons.Availability(button, editable, button.AccessibilityName + " · " + current, reason);

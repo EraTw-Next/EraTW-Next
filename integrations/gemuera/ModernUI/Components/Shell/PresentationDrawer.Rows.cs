@@ -63,7 +63,14 @@ internal sealed partial class PresentationDrawer
 
     private HBoxContainer Field(Container card, string title, string note, Func<string?>? lockedReason = null)
     {
+        var row = Field(card, title, note, out var describe);
+        if (lockedReason != null)
+            SyncBackend += _ => { if (card.IsVisibleInTree()) describe(lockedReason()); };
+        return row;
+    }
 
+    private HBoxContainer Field(Container card, string title, string note, out Action<string?> describe)
+    {
         var row = Row(card);
         var copy = Column(row);
         copy.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -74,15 +81,12 @@ internal sealed partial class PresentationDrawer
         var description = Text(note, 14, "FolioNote");
         description.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         copy.AddChild(description);
-        if (lockedReason != null)
-            SyncBackend += _ =>
-            {
-                if (!card.IsVisibleInTree()) return;
-                var reason = lockedReason();
-                bool limited = !string.IsNullOrEmpty(reason);
-                description.Text = limited ? "受限 · " + reason : note;
-                description.ThemeTypeVariation = limited ? "FolioValue" : "FolioNote";
-            };
+        describe = reason =>
+        {
+            bool limited = !string.IsNullOrEmpty(reason);
+            description.Text = limited ? "受限 · " + reason : note;
+            description.ThemeTypeVariation = limited ? "FolioValue" : "FolioNote";
+        };
         Fit += small =>
         {
             label.AddThemeFontSizeOverride("font_size", small ? 16 : 18);
@@ -137,10 +141,13 @@ internal sealed partial class PresentationDrawer
         };
     }
 
+    private Label Selector(Container card, string id, string title, string note, Action<int> adjust) =>
+        Selector(card, id, title, note, adjust, out _);
+
     private Label Selector(Container card, string id, string title, string note, Action<int> adjust,
-        Func<string?>? lockedReason = null)
+        out Action<string?> describe)
     {
-        var row = Field(card, title, note, lockedReason);
+        var row = Field(card, title, note, out describe);
         void Arrow(int step)
         {
             var button = ActionButton(row, id + (step < 0 ? "Prev" : "Next"), step < 0 ? "−" : "+", () => adjust(step));
