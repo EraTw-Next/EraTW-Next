@@ -112,7 +112,7 @@ def register_candidate(bundle: Path, game: Path, pack: Path) -> dict:
     bundle, game, pack = map(launch._local, (bundle, game, pack))
     if (bundle / 'mount').exists() or bundle.is_relative_to(game) or game.is_relative_to(bundle) or pack.is_relative_to(bundle):
         raise ValueError('Expected a separate bundle with no existing mount')
-    tables = launch._csv(game)
+    tables = launch._csv(game, binary=True)
     with launch._stable_pack(pack):
         raw = launch._read(pack, limit=171_000_000)
         identity = launch.verify_native(raw, tables)
@@ -258,7 +258,7 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     checkpoints = launch._local(data / "n01-checkpoints")
     if binary_pack and (args.list_recovery or args.recover is not None):
         stack.enter_context(launch._stable_pack(pack))
-        identity, _, _ = launch._binary_selection(pack, store, launch._csv(game))
+        identity, _, _ = launch._binary_selection(pack, store, launch._csv(game, binary=True))
         if identity['packageSha256'] != declared:
             raise ValueError(f'PACK_DIGEST file={pack} mismatched recovery version')
     if args.list_recovery:

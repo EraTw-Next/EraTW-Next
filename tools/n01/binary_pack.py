@@ -4568,6 +4568,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
 
 
 def runtime_tables(build):
-    # Only CSV/ and CSV/Chara are mounted by launch. ERB/resources are provenance.
+    # ConstantData loads the paired name and alias tables before Chara.
+    # Hash both original byte streams. ERB/resources are provenance only.
     return (('CSV/' + s.path.split('/', 1)[1], bytes.fromhex(s.digest)) for s in build.manifest
-            if s.kind == 'csv' and s.path[:4].casefold() == 'csv/')
+            if s.kind in ('csv', 'als') and s.path[:4].casefold() == 'csv/')

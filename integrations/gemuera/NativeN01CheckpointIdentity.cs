@@ -42,36 +42,11 @@ internal static class NativeN01CheckpointIdentity
                 if (dir.Attributes != (FileAttributes)(-1) && (dir.Attributes & FileAttributes.ReparsePoint) != 0)
                     return null;
 
-            var tables = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var csv = Path.Combine(root, "CSV");
-            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
-                (File.GetAttributes(csv) & FileAttributes.ReparsePoint) != 0) return null;
-            foreach (string entry in Directory.EnumerateFileSystemEntries(csv))
-            {
-                var attributes = File.GetAttributes(entry);
-                if ((attributes & FileAttributes.ReparsePoint) != 0) return null;
-                if ((attributes & FileAttributes.Directory) != 0)
-                {
-                    if (!Path.GetFileName(entry).Equals("Chara", StringComparison.OrdinalIgnoreCase)) return null;
-                    foreach (string character in Directory.EnumerateFileSystemEntries(entry))
-                        if (!Add(character)) return null;
-                }
-                else if (!Add(entry)) return null;
-            }
-            if (!tables.ContainsKey("GAMEBASE.CSV")) return null;
+            var tables = TableDigests(root, binary != null);
             if (binary != null)
                 return HostHash(tables) == binary.HostAbiAndTablesSha256
                     ? $"{binary.Format}:{binary.PackageSha256}:{binary.HostAbiAndTablesSha256}:{binary.SourceManifestSha256}" : null;
             return JsonSerializer.Serialize(new { digest, tables });
-
-            bool Add(string file)
-            {
-                if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
-                    !Path.GetExtension(file).Equals(".csv", StringComparison.OrdinalIgnoreCase)) return false;
-                using var stream = File.OpenRead(file);
-                return tables.TryAdd(Path.GetRelativePath(csv, file).Replace('\\', '/'),
-                    Convert.ToHexString(SHA256.HashData(stream)));
-            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -79,22 +54,56 @@ internal static class NativeN01CheckpointIdentity
         }
     }
 
-    internal static string HostHash(string root)
+    internal static string HostHash(string root) => HostHash(TableDigests(root, true));
+
+    // Admission and checkpoint recovery must bind the same tables. The binary
+    // mount includes the CSV aliases consumed before parsing Chara rows.
+    private static SortedDictionary<string, string> TableDigests(string root, bool binary)
     {
-        string csv = Path.Combine(root, "CSV");
-        var files = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string file in Directory.EnumerateFiles(csv, "*", new EnumerationOptions
-            { RecurseSubdirectories = true, MaxRecursionDepth = 1, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false }))
+        var tables = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var csv = Path.Combine(root, "CSV");
+        if (((File.GetAttributes(root) | File.GetAttributes(csv)) & FileAttributes.ReparsePoint) != 0)
+            throw new PackageException("PACK_CAPABILITY", "CSV");
+        bool chara = false;
+        foreach (string entry in Directory.EnumerateFileSystemEntries(csv))
         {
+            var attributes = File.GetAttributes(entry);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new PackageException("PACK_CAPABILITY", Path.GetFileName(entry));
+            if ((attributes & FileAttributes.Directory) == 0)
+            {
+                Add(entry, binary);
+                continue;
+            }
+            if (chara || !Path.GetFileName(entry).Equals("Chara", StringComparison.OrdinalIgnoreCase))
+                throw new PackageException("PACK_CAPABILITY", Path.GetFileName(entry));
+            chara = true;
+            foreach (string character in Directory.EnumerateFileSystemEntries(entry))
+                Add(character, false);
+        }
+        if (!tables.ContainsKey("GAMEBASE.CSV")) throw new PackageException("PACK_MISSING", "CSV/GAMEBASE.CSV");
+        foreach (string name in tables.Keys)
+            if (name.EndsWith(".als", StringComparison.OrdinalIgnoreCase) && !tables.ContainsKey(Path.ChangeExtension(name, ".csv")))
+                throw new PackageException("PACK_MISSING", "CSV/" + Path.ChangeExtension(name, ".csv"));
+        return tables;
+
+        void Add(string file, bool allowAlias)
+        {
+            if (Path.GetFileName(file).IndexOfAny([':', '\\']) >= 0)
+                throw new PackageException("PACK_CAPABILITY", "CSV");
             string name = Path.GetRelativePath(csv, file).Replace('\\', '/');
-            if (!name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains('/') && !name.StartsWith("Chara/", StringComparison.OrdinalIgnoreCase))
+            bool alias = allowAlias && name.EndsWith(".als", StringComparison.OrdinalIgnoreCase) &&
+                name.All(char.IsAscii) && Path.GetFileNameWithoutExtension(name).ToUpperInvariant() is
+                    "ABL" or "EXP" or "TALENT" or "PALAM" or "MARK" or "BASE" or "EQUIP" or "TEQUIP" or
+                    "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE" or "EX" or "STAIN" or "CSTR" or
+                    "ITEM" or "TRAIN" or "DAY" or "TIME";
+            if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
+                !alias && !Path.GetExtension(file).Equals(".csv", StringComparison.OrdinalIgnoreCase))
                 throw new PackageException("PACK_CAPABILITY", name);
             using var stream = File.OpenRead(file);
-            files.Add(name, Convert.ToHexString(SHA256.HashData(stream)));
+            if (!tables.TryAdd(name, Convert.ToHexString(SHA256.HashData(stream))))
+                throw new PackageException("PACK_CAPABILITY", name);
         }
-        if (!files.ContainsKey("GAMEBASE.CSV")) throw new PackageException("PACK_MISSING", "CSV/GAMEBASE.CSV");
-        return HostHash(files);
     }
 
     // Match binary_pack.host_digest using trusted host constants and actual staged CSV bytes.

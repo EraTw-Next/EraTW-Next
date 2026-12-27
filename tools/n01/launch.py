@@ -137,20 +137,23 @@ def _check_tables(sources: list[dict], files: dict[str, bytes]) -> None:
         seen.add(key)
 
 
-def _csv(root: Path) -> dict[str, bytes]:
-    # Only base CSV plus the engine’s standard Chara directory; no scripts or saves.
+def _csv(root: Path, *, binary=False) -> dict[str, bytes]:
+    # Only the CSV tree. No scripts, saves or external dependencies.
     entries = list(root.iterdir())
     if len(entries) != 1 or entries[0].name.upper() != 'CSV' or not _local(entries[0]).is_dir():
         raise ValueError('N01 --game must contain only the CSV directory')
-    return _tables(entries[0])
+    return _tables(entries[0], binary=binary)
 
 
-def _tables(directory: Path) -> dict[str, bytes]:
+def _tables(directory: Path, *, binary=False) -> dict[str, bytes]:
+    from .symbols import TABLES
     files = {}
     def add(item: Path, prefix: str = '') -> None:
         relative = prefix + item.name
         key = relative.casefold()
-        if item.suffix.lower() != '.csv' or ':' in key or key in files:
+        alias = (binary and not prefix and key.endswith('.als') and item.name.isascii()
+                 and item.stem.upper() in TABLES)
+        if (item.suffix.lower() != '.csv' and not alias) or ':' in key or '\\' in key or key in files:
             raise ValueError('Expected unique CSV files only')
         files[key] = (relative, _read(item))
     seen_chara = False
@@ -165,6 +168,8 @@ def _tables(directory: Path) -> dict[str, bytes]:
             add(item)
     if 'gamebase.csv' not in files:
         raise ValueError('N01 requires CSV/GAMEBASE.CSV')
+    if any(k.endswith('.als') and k[:-4] + '.csv' not in files for k in files):
+        raise ValueError('Missing CSV table for N01 alias')
     return dict(files.values())
 
 
@@ -323,7 +328,7 @@ def _check_snapshot(root: Path, digest: str, identity: str, *, kojo_pair: bool =
         if (root.parent / 'native.json').exists():
             raise ValueError('PACK_VERSION ambiguous snapshot')
         fields = _receipt(_read(receipt, limit=1024).decode('ascii'))
-        files = _tables(root / 'CSV')
+        files = _tables(root / 'CSV', binary=True)
         _check_native_profile(pack, files, fields)
         if (kojo_pair or fields['packageSha256'] != digest or any(_local(root / 'ERB').iterdir())
                 or _identity(digest, files) != identity):
@@ -449,7 +454,7 @@ def _selection(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | N
     if pack.suffix.lower() == '.etw':
         if kojo_pair_sha256 is not None:
             raise ValueError('PACK_VERSION invalid paired binary selection')
-        files = _csv(game)
+        files = _csv(game, binary=True)
         identity, version, cold = _binary_selection(pack, store, files)
         digest = identity['packageSha256']
         return store / _identity(digest, files), (_wire(identity), version, cold), digest, files
