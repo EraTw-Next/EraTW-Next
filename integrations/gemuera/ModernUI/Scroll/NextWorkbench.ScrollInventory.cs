@@ -99,8 +99,8 @@ public partial class NextWorkbench
                     if (press is { } down && down.Key == key && ReferenceEquals(down.Frame, _frame) && key.IsVisibleInTree())
                         SelectInventoryTab(label);
                 }, 17);
-                key.ButtonDown += () => _inventoryPress = (_frame, key);
-                key.FocusExited += () => { if (_inventoryPress?.Key == key) _inventoryPress = null; };
+                UiButtons.GuardPress(key, () => _inventoryPress = (_frame, key),
+                    () => { if (_inventoryPress?.Key == key) _inventoryPress = null; });
                 key.MouseForcePassScrollEvents = false;
                 key.AccessibilityName = label;
                 key.Hide();

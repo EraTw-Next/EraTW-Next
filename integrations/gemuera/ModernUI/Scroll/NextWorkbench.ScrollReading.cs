@@ -368,7 +368,7 @@ public partial class NextWorkbench
             _advanceKey = null;
         }
 
-        internal void CancelGesture() { CancelPagePress(); CancelAnswerPress(); _drag = null; }
+        internal void CancelGesture() { CancelPagePress(); CancelAnswerPress(); _inventoryPress = null; _drag = null; }
         internal void LeaveScrollWait()
         {
             CancelGesture();

@@ -26,6 +26,20 @@ public partial class NextWorkbench
         var move = W1Scroll.W1Category("移动");
         AssertNative(W1Scroll.W1Category("休憩").Disabled && W1Scroll.W1Category("日常").Disabled &&
             !talk.Disabled && !move.Disabled, $"Unexpected categories: talk={talk.Disabled} move={move.Disabled} {W1Scroll.W1CategoryTrace}");
+        var center = move.GetGlobalRect().GetCenter();
+        ReadingPointer(center, true);
+        AssertNative(move.HasFocus(), "Move tab did not receive pointer down.");
+        foreach (var point in new[] { Vector2.Zero, center })
+        {
+            using var drag = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                ButtonMask = MouseButtonMask.Left, Relative = point == center ? center : -center };
+            GetViewport().PushInput(drag, true);
+        }
+        ReadingPointer(center, false);
+        AssertNative(ScrollReady(), "Returning drag consumed the pending move wait.");
+        await WaitForLayout();
+        AssertNative(NextBridge.Latest?.SameInput(menu) == true && NextBridge.Latest.Receipt == menu.Receipt,
+            "Returning drag submitted the move command.");
         talk.GrabFocus();
         W1Key(Key.Right);
         AssertNative(move.HasFocus(), "Right arrow stopped at an empty category.");
