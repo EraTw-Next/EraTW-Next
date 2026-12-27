@@ -304,8 +304,13 @@ public partial class NextWorkbench
                     "确认发送", () =>
                     {
                         if (!ReferenceEquals(wait, _frame) || !_owner.ScrollReady() || OutsideDialog ||
-                            !DialogueInput.IsVisibleInTree() || DialogueInput.HasImeText() ||
-                            DialogueInput.Text != draft || DialogueAudience() != audience) return;
+                            !DialogueInput.IsVisibleInTree() || DialogueInput.HasImeText()) return;
+                        if (DialogueInput.Text != draft || DialogueAudience() != audience)
+                        {
+                            ShowBetaMessage("草稿或发送范围已变化，未发送。请重新核对。");
+                            DialogueInput.GrabFocus();
+                            return;
+                        }
                         PublishDialogue(text, audience);
                     });
                 return;

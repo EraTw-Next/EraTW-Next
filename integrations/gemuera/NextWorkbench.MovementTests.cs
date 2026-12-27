@@ -42,7 +42,32 @@ public partial class NextWorkbench
                 AssertNative(DialogueInput.HasFocus() && DialogueInput.Text == "本地草稿" && calls == _aiUsed &&
                     NextBridge.Latest!.SameInput(wait) && NextBridge.Latest.Receipt == wait.Receipt,
                     "Cancelled draft sharing lost text, focus or the original wait.");
-                GD.Print("ERATW_W1_DRAFT_AUDIENCE:PASS local=true concealed=true calls=0 sameWait=true");
+                async Task RejectChange(Action change)
+                {
+                    _owner.W1Key(Key.Enter);
+                    await _owner.WaitForLayout();
+                    AssertNative(_owner._overlays.Top == UiLayer.Confirmation && cancel.HasFocus(),
+                        "A changed audience bypassed the draft review.");
+                    change();
+                    string expected = DialogueInput.Text;
+                    _owner.PhysicalClick(UiControl<Button>(_owner._confirm, "ConfirmAction"));
+                    await _owner.WaitForLayout();
+                    AssertNative(!_owner._confirm.Visible && DialogueInput.HasFocus() &&
+                        DialogueInput.Text == expected && _aiUsed == calls && NextBridge.Latest!.SameInput(wait) &&
+                        NextBridge.Latest.Receipt == wait.Receipt, "Stale draft approval was consumed.");
+                }
+                await RejectChange(() => DialogueInput.Text = "已修改的草稿");
+                await RejectChange(() => ++_connectionVersion);
+                // A new connection requires confirmation even for the same actor.
+                DialogueInput.Clear();
+                ToggleIntent(false);
+                ToggleIntent(true);
+                DialogueInput.Text = "新草稿";
+                ToggleIntent(false);
+                ++_connectionVersion;
+                ToggleIntent(true);
+                await RejectChange(() => _focusPerson = null);
+                GD.Print("ERATW_W1_DRAFT_AUDIENCE:PASS local=true concealed=true stale=3 calls=0 sameWait=true");
             }
             finally
             {

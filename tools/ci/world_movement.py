@@ -22,6 +22,7 @@ def validate_movement_evidence(output: str, dense_atlas: bool) -> None:
     lines = output.splitlines()
     required = [
         "ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true",
+        "ERATW_W1_DRAFT_AUDIENCE:PASS local=true concealed=true stale=3 calls=0 sameWait=true",
         "ERATW_W1_CONVERSATION_REFUSAL:PASS nativeReceipt=true sameWait=true noHistory=true noRetry=true explicitReturn=true",
     ]
     if dense_atlas:
