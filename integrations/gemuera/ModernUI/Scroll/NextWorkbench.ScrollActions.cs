@@ -432,8 +432,12 @@ public partial class NextWorkbench
 
         // Display only. The command lists print a trailing key; menu prompts
         // also print padded leading keys. A residence's [room] is not its key.
-        private static string ChoiceCaption(NativeFrame frame, NativeChoice choice)
+        private static string ChoiceCaption(NativeFrame frame, NativeChoice choice) =>
+            ChoiceCaption(frame, choice, out _);
+
+        private static string ChoiceCaption(NativeFrame frame, NativeChoice choice, out bool strippedKey)
         {
+            strippedKey = false;
             string text = ScrollText(choice.Label);
             // The built-in opening has an explicit contract. Never assign its
             // values to the independent, script-authored SYSTEM_TITLE.
@@ -484,7 +488,8 @@ public partial class NextWorkbench
                 string body = prefix ? name.TrimStart(name[0]) : name.TrimEnd(name[^1]);
                 if (name.Length - body.Length >= 3) name = body.Trim();
             }
-            return name.Any(char.IsLetter) ? name : text;
+            strippedKey = name.Any(char.IsLetter);
+            return strippedKey ? name : text;
         }
 
         private static string AskChoiceCaption(NativeFrame frame, NativeChoice choice, string title, out bool active)
@@ -527,13 +532,16 @@ public partial class NextWorkbench
             _moveTab.TooltipText = _moveEntry is null ? "当前无法移动" : ChoiceCaption(frame, _moveEntry);
             if (IsNativeConfirmation(frame) || AtlasMenu(frame) && !HomeMenu(frame)) return;
             var switchContext = ReadChoiceSwitchContext(frame);
+            List<int>? abbreviated = null;
             for (int index = 0; index < frame.Choices.Length; ++index)
             {
                 var choice = frame.Choices[index];
                 if (HomeMenu(frame) && !ScrollOptionAllowed(frame, choice)) continue;
                 string? decoration = BetaDecoration(choice.Label);
                 string label = choice.Label.Trim();
-                string title = decoration is null ? ChoiceCaption(frame, choice) : label[..4] + " " + decoration;
+                bool strippedKey = false;
+                string title = decoration is null ? ChoiceCaption(frame, choice, out strippedKey) : label[..4] + " " + decoration;
+                if (strippedKey) (abbreviated ??= []).Add(_options.Count);
                 bool active = false;
                 bool? switched;
                 // These four PRINTBUTTON_EX rows encode the hidden flag in a
@@ -581,6 +589,21 @@ public partial class NextWorkbench
                 string group = GroupOf(frame, choice, index, decoration is not null);
                 var option = new Option(choice, title, group == "交流", index, group, active, switched);
                 _options.Add(option);
+            }
+            // Compare the final captions, including state marks. Only restore keys
+            // verified on this very button, never a guessed value or source index.
+            if (abbreviated != null)
+            {
+                var titles = new Dictionary<string, string?>(StringComparer.Ordinal);
+                foreach (var option in _options)
+                    if (!titles.TryAdd(option.Title, option.Choice.Value) && titles[option.Title] != option.Choice.Value)
+                        titles[option.Title] = null;
+                foreach (int i in abbreviated)
+                {
+                    var option = _options[i];
+                    if (titles[option.Title] == null)
+                        _options[i] = option with { Title = $"{option.Title} [{option.Choice.Value}]" };
+                }
             }
             // Timed local travel already exposes the live choices on the scroll.
             // Don't mount a second, hidden set of buttons on every native tick.

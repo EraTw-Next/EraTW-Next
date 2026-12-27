@@ -45,6 +45,8 @@ public partial class NextWorkbench
             AssertNative(PortraitCandidates([], null, null).Count == 0, "Empty scene retained a portrait.");
         }
 
+        internal void SearchFixtureCommands(string query) => SearchActions(query);
+
         internal void TestActionStyles()
         {
             var a = new Button();
@@ -302,6 +304,44 @@ public partial class NextWorkbench
             "Map notice changed the original choice.");
     }
 
+    private async Task TestDuplicateCommandsAsync()
+    {
+        var menu = await WaitFor(f => f.FunctionName == "SHOW_USERCOM" && f.Choices.Length == 3);
+        await WaitForPresentationAsync(menu);
+        async Task OpenDirectory()
+        {
+            PressW1Button(W1Scroll.W1Directory!);
+            await WaitForLayout();
+        }
+        await OpenDirectory();
+        foreach (var (value, title) in new[] { ("7101", "整理 [7101]"), ("7102", "整理 [7102]"), ("7103", "查看") })
+        {
+            var key = W1BoundButton(menu, value);
+            AssertNative(key.Text == title && key.TooltipText == title && key.AccessibilityName == title,
+                $"Command {value} displayed as {key.Text} / {key.TooltipText} / {key.AccessibilityName}");
+        }
+        W1Scroll.SearchFixtureCommands("整理");
+        await WaitForLayout();
+        Button FindLink(string value) => W1Scroll.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.IsVisibleInTree() && b.Text == $"定位 · 整理 [{value}]" &&
+                b.AccessibilityName == b.Text && b.TooltipText == $"整理 [{value}]");
+        _ = FindLink("7101");
+        PressW1Button(FindLink("7102"));
+        await WaitForLayout();
+        var second = W1BoundButton(menu, "7102");
+        AssertNative(second.HasFocus() && NextBridge.Latest?.SameInput(menu) == true,
+            "Offline lookup submitted or selected a different command");
+        W1Key(Key.Enter);
+        var next = await WaitFor(f => f.Receipt?.RequestId == menu.RequestId && f.Choices.Length == 2);
+        await WaitForPresentationAsync(next);
+        AssertNative(next.Receipt is { Value: "7102", Outcome: "handled" }, "Duplicate title changed the command");
+        if (W1Scroll.W1Directory != null) await OpenDirectory();
+        var unique = W1BoundButton(next, "7102");
+        AssertNative(unique.Text == "整理" && unique != second, "A previous title collision survived its wait");
+        PressW1Button(unique);
+        GD.Print("ERATW_DISTINCT_COMMANDS:PASS names=true keyboard=true freshWait=true");
+    }
+
     // Headless real-VM coverage. Force a rejection only at the final proxy
     // boundary, after hit testing, projection and host checks have passed.
     private async Task TestMapInputAsync()
@@ -311,6 +351,7 @@ public partial class NextWorkbench
             await TestHomeNoticeAsync("SET_MAINHOME", "地区介绍", "1999", true);
             await TestHomeNoticeAsync("引っ越し初期位置設定", "入住条件", "0", false);
             GD.Print("ERATW_HOME_NOTICE:PASS mouse=true keyboard=true offset=true focus=true");
+            await TestDuplicateCommandsAsync();
             var frame = await WaitFor(f => f.FunctionName == "OTHERREGIONS" && f.Choices.Length == 6);
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));

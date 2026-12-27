@@ -43,6 +43,7 @@ class NativeResultTests(unittest.TestCase):
             "ERATW_MOD_TAB:PASS draft=true undo=true explicitRefresh=true sameWait=true",
             "ERATW_MOD_PREVIEW:PASS quick=true reading=true modal=true sameWait=true",
             "ERATW_HOME_NOTICE:PASS mouse=true keyboard=true offset=true focus=true",
+            "ERATW_DISTINCT_COMMANDS:PASS names=true keyboard=true freshWait=true",
             "ERATW_SCROLL_MAP_PROJECTION:PASS neutral=true mountedN01=false realScrollView=true "
             "preferred=COM400,OTHERREGIONS fallback=true focus=true reopened=false sameWait=true",
             "ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1",
