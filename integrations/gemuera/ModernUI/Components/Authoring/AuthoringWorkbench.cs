@@ -698,9 +698,11 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
                 _conflict = false;
                 _dirty = _editor.Text != disk.Text;
                 _version++;
-                _debounce = _dirty ? 0 : -1;
+                bool writable = _project is { Writable: true } && _host.Connected;
+                _debounce = _dirty && writable ? 0 : -1;
                 RenderAnalysis(_dirty ? null : disk.Analysis);
-                Status(_dirty ? "草稿已保留。按 Ctrl+S 核对新差异后保存。" : "编辑内容与磁盘一致。");
+                Status(!_dirty ? "编辑内容与磁盘一致。" : writable ? "草稿已保留。按 Ctrl+S 核对新差异后保存。" :
+                    "工程只读。草稿已保留，恢复写入权限后请重新连接。");
                 Refresh();
             });
         }
@@ -712,7 +714,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     {
         if (AwaitComposition()) return;
         Edited();
-        if (_busy || _picker is { Visible: true } || (!_dirty && !_conflict) || _story == null || _project?.Writable != true || _question.Visible ||
+        if (_busy || _picker is { Visible: true } || (!_dirty && !_conflict) || _story == null || _project == null || !_host.Connected || _question.Visible ||
             !IsVisibleInTree()) return;
         if (_project.Root != _story.Root || _path.Text != _project.Root)
         {
@@ -721,6 +723,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             return;
         }
         if (_conflict) { CheckDisk(_story); return; }
+        if (!_project.Writable) return;
         if (_analysis?.Proposal is not { } proposal)
         {
             _saveWanted = true;

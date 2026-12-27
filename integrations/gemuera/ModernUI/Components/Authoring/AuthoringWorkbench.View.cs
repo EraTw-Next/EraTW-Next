@@ -276,7 +276,7 @@ internal sealed partial class AuthoringWorkbench
         _editor.Editable = !_busy && _story != null && online && _project!.Writable;
         _save.Text = _conflict ? "核对磁盘" : "保存草稿";
         _save.TooltipText = _conflict ? "读取磁盘版本，保留编辑内容   Ctrl+S" : "核对差异后保存   Ctrl+S";
-        _save.Disabled = !_editor.Editable || (!_dirty && !_conflict);
+        _save.Disabled = _conflict ? _busy || !online || _story == null : !_editor.Editable || !_dirty;
         _file.Text = _story == null ? "选择 .story 文稿" : (_conflict ? "● 待核对    " : _dirty ? "● 未保存    " : "") + _story.Path;
         _file.AddThemeColorOverride("font_color", _conflict || _dirty ? Rose : Ink);
         _encoding.Text = _story?.Encoding.ToUpperInvariant() ?? "";

@@ -47,7 +47,7 @@ public partial class FrontendProbe
         public void Dispose() => Disconnect();
     }
 
-    private async Task ProbeAuthorReadFocus(bool moveAway)
+    private async Task ProbeAuthorReadFocus(bool moveAway, bool readOnly = false)
     {
         var host = new DelayedAuthorHost();
         var workbench = new AuthoringWorkbench(() => false) { Size = new(1280, 720) };
@@ -82,11 +82,11 @@ public partial class FrontendProbe
         workbench.RequestClose();
         workbench.Activate();
         Require(cancel.HasFocus() && workbench.HasDraft, "Pending draft reconnect lost cancel");
-        void Tap(Key code)
+        void Tap(Key code, bool ctrl = false)
         {
             foreach (bool down in new[] { true, false })
             {
-                using var key = new InputEventKey { Keycode = code, Pressed = down };
+                using var key = new InputEventKey { Keycode = code, Pressed = down, CtrlPressed = ctrl };
                 GetViewport().PushInput(key, true);
             }
         }
@@ -96,9 +96,35 @@ public partial class FrontendProbe
             await Frame();
             Require(close.HasFocus(), "Tab did not reach return during draft reconnect");
         }
-        host.Reconnect.SetResult(host.Project);
+        if (readOnly) host.Story = host.Story with { Revision = "C", Text = "磁盘版本 C" };
+        host.Reconnect.SetResult(host.Project with { Writable = !readOnly });
         await Frame();
-        Require(editor.Editable && (moveAway ? close.HasFocus() : editor.HasFocus()),
+        if (readOnly)
+        {
+            var save = Find("AuthorSave");
+            var review = (TextEdit)workbench.FindChild("AuthorReview", true, false);
+            Require(!editor.Editable && !save.Disabled && save.Text == "核对磁盘",
+                "Read-only conflict cannot inspect the current revision");
+            Tap(Key.S, true);
+            await Frame();
+            Require(review.IsVisibleInTree() && review.Text.Contains(host.Story.Text) && host.Writes == 0,
+                "Read-only comparison did not show the current disk text");
+            workbench.RequestClose();
+            Require(editor.HasFocus() && !save.Disabled && editor.Text == draft && editor.HasUndo() &&
+                editor.GetCaretColumn() == caret, "Cancelling a read-only comparison changed the draft");
+            Tap(Key.S, true);
+            await Frame();
+            Find("AuthorConfirm").GrabFocus();
+            Tap(Key.Enter);
+            await Frame();
+            Tap(Key.S, true);
+            await Frame();
+            var status = (Label)workbench.FindChild("AuthorStatus", true, false);
+            Require(!editor.Editable && save.Disabled && !review.IsVisibleInTree() && status.Text.Contains("只读") &&
+                host.Reviewing == null && host.Conflicts == 0 && host.Writes == 0,
+                "Read-only comparison offered a write or requested a proposal");
+        }
+        else Require(editor.Editable && (moveAway ? close.HasFocus() : editor.HasFocus()),
             $"Draft reconnect moved focus to {GetViewport().GuiGetFocusOwner()?.Name}");
         if (moveAway) Tap(Key.Enter);
         else workbench.RequestClose();
@@ -113,6 +139,7 @@ public partial class FrontendProbe
     {
         await ProbeAuthorReadFocus(false);
         await ProbeAuthorReadFocus(true);
+        await ProbeAuthorReadFocus(false, readOnly: true);
         var service = new DelayedAuthorHost();
         bool composing = false;
         var panel = new AuthoringWorkbench(() => composing) { Size = new(1280, 720) };
