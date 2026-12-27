@@ -943,10 +943,11 @@ public partial class NextWorkbench
         EnsureW1Reading();
         var allActions = UiControl<Button>(W1Scroll, "BetaAllActions");
         var inspected = await WaitForFreshW1TimedMapAsync(originalMap);
+        var catalogueStyle = W1Scroll.W1CatalogueStyle;
         PressW1Button(allActions);
+        AssertNative(W1Scroll.W1CatalogueStyle == catalogueStyle, "Timed opening rebuilt catalogue chrome");
         AssertNative(W1Scroll.W1CatalogueMatches(inspected), $"Timed catalogue lost route order or duplicate locks: bound={KeyOf(_boundScroll!) == KeyOf(inspected)} controls={W1Scroll.W1CatalogueTrace} focus={FocusOwner?.Name}");
         var selected = W1Scroll.MiniKeys.Single(card => card.GetMeta("native_value").AsString() == "22");
-        var catalogueStyle = W1Scroll.W1CatalogueStyle;
         selected.GrabFocus();
         SendShortcut(Key.Enter, true);
         var refreshed = await WaitForFreshW1TimedMapAsync(inspected);

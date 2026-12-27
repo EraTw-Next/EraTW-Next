@@ -305,11 +305,8 @@ public partial class NextWorkbench
                 options = options.Where(o => InCategory(o, category));
             var rows = options.ToArray();
             ShowOptions(suggest ? "行动建议" : PaperMenu ? category : "请选择",
-                $"当前选项 · {rows.Length}", rows, locate: suggest);
+                $"当前选项 · {rows.Length}", rows, locate: suggest, catalogue: !suggest);
             _showingAdvice = suggest;
-            _timedCatalogue = !suggest && !PaperMenu && !AtlasMenu(_frame) &&
-                _frame is { FunctionName: "COM400", TimeoutMs: > 0 } && _windowPanel.IsVisibleInTree() &&
-                _items.Count > 0 && _items.Count == _options.Count;
         }
 
         private void LocateAction(NativeFrame frame, Option option)
@@ -388,7 +385,7 @@ public partial class NextWorkbench
         }
 
         private void ShowOptions(string caption, string note, IEnumerable<Option> options, bool locate = false,
-            bool popup = false)
+            bool popup = false, bool catalogue = false)
         {
             if (!_owner.ScrollReady() || IsNativeConfirmation(_frame)) return;
             if (AtlasMenu(_frame)) { OpenAtlas(); return; }
@@ -422,7 +419,14 @@ public partial class NextWorkbench
                 card.Show();
                 _items.Add(card);
             }
-            Refresh(); Zoom(0); _port.ScrollVertical = 0;
+            // The first opening of a timed list needs the same card styling
+            // as a redisplay, without repainting the entire surrounding HUD.
+            _timedCatalogue = catalogue && !PaperMenu && !AtlasMenu(frame) &&
+                frame is { FunctionName: "COM400", TimeoutMs: > 0 } && _windowPanel.IsVisibleInTree() &&
+                _items.Count > 0 && _items.Count == _options.Count;
+            if (!_timedCatalogue || !RefreshTimedWorldRows()) Refresh();
+            Zoom(0);
+            _port.ScrollVertical = 0;
             if (PaperMenu && caption == "工具")
             {
                 _caption.FocusMode = FocusModeEnum.All;
