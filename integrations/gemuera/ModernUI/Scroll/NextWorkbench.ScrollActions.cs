@@ -924,9 +924,14 @@ public partial class NextWorkbench
                     return;
                 }
                 Button key = null!;
-                key = KeyButton(list, caption, 0, y, 296, height,
-                    timedSide ? () => SubmitTimedSide(key) : () => _owner.DispatchScroll(frame, option.Choice), 19, _rows);
+                var sidePort = list.GetParent<ScrollContainer>();
+                key = KeyButton(list, caption, 0, y, 296, height, () =>
+                {
+                    if (timedSide) SubmitTimedSide(key);
+                    else if (AcceptAction(key, sidePort, frame)) _owner.DispatchScroll(frame, option.Choice);
+                }, 19, _rows);
                 if (timedSide) BindTimedSide(key, option);
+                else GuardAction(key, sidePort, frame);
                 key.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 key.Alignment = HorizontalAlignment.Left;
                 if (note.Length > 0) key.SetMeta("cost_label", true);

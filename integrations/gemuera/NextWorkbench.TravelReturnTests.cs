@@ -404,6 +404,36 @@ public partial class NextWorkbench
         }
         GetWindow().Size = original;
         await WaitForLayout(4);
+        var resume = W1BoundButton(encounter, "1");
+        TestActionInterruption(resume, encounter, "journey side");
+        var list = resume.GetParent<Control>();
+        var port = list.GetParent<ScrollContainer>();
+        var previousSize = list.CustomMinimumSize;
+        var originalProxy = _commands;
+        int attempts = 0;
+        _commands = new HostCommandProxy(() => { ++attempts; return null; });
+        try
+        {
+            list.CustomMinimumSize = new Vector2(0, port.Size.Y + 180);
+            await WaitForLayout(3);
+            resume.GrabFocus();
+            port.ScrollVertical = 160;
+            await WaitForLayout(3);
+            AssertNative(resume.HasFocus() && !ChoiceVisibility.Readable(port, resume), "Expected a clipped journey action");
+            W1Key(Key.Enter);
+            await WaitForLayout(3);
+            AssertNative(attempts == 0 && ChoiceVisibility.Readable(port, resume), "Hidden journey action submitted");
+            W1Key(Key.Enter);
+            AssertNative(attempts == 1 && NextBridge.Latest?.SameInput(encounter) == true &&
+                NextBridge.Latest.Receipt == encounter.Receipt, "Revealed journey action did not dispatch once");
+        }
+        finally
+        {
+            _commands = originalProxy;
+            list.CustomMinimumSize = previousSize;
+            port.ScrollVertical = 0;
+        }
+        await WaitForLayout(3);
         GD.Print("ERATW_W1_ENCOUNTER_ROUTE:PASS origin=true intendedNotArrived=true actualInputSurface=true twoSizes=true separateSource=true");
     }
 
