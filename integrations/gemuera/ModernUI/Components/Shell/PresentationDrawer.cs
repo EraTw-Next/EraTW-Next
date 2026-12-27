@@ -114,12 +114,29 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             _reset.CustomMinimumSize = new(small ? 134 : 224, small ? 34 : 40);
         };
         _scrim.Resized += Arrange;
+        GetWindow().SizeChanged += QueueDisplayRefresh;
+        TreeExiting += () => GetWindow().SizeChanged -= QueueDisplayRefresh;
         _port.Resized += RevealFocus;
         _scrim.GuiInput += OnBackdrop;
         _settings.Changed += Refresh;
         CurrentPage = settings.Current.SettingsPage;
         UseTreeOrder();
         Arrange();
+    }
+
+    private bool _displayPending;
+
+    // A mode notification and a resize can arrive together, or separately
+    // when a compositor applies a delayed window size.
+    internal async void QueueDisplayRefresh()
+    {
+        if (_displayPending || !Visible || !_scrim.Visible || CurrentPage is not (0 or 4)) return;
+        _displayPending = true;
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        _displayPending = false;
+        if (!IsInstanceValid(this) || !IsInsideTree() || !Visible || !_scrim.Visible) return;
+        if (CurrentPage == 0) SyncBackend?.Invoke(0);
+        else if (CurrentPage == 4) ReadDisplay();
     }
 
     private void Arrange()
@@ -214,6 +231,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         }
         _scrim.Visible = !hidden;
         if (hidden || !Visible) return;
+        QueueDisplayRefresh();
         if (_resume is { } target && IsInstanceValid(target) && !target.IsQueuedForDeletion() &&
             Focusable(target) && target.FocusMode != Control.FocusModeEnum.None) target.GrabFocus();
         else FocusCurrentTab();

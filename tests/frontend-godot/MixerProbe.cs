@@ -73,6 +73,58 @@ public partial class FrontendProbe
         finally { drawer.Free(); }
     }
 
+    private async Task ProbeDisplayRefresh(PresentationSettings settings)
+    {
+        bool fullscreen = false;
+        int height = 720, writes = 0, reads = 0;
+        var bridge = new BackendSettingsBridge();
+        bridge.Switch(0, "显示", "Fullscreen", "全屏", "", () => { reads++; return fullscreen; },
+            _ => writes++, false, BackendTiming.Session);
+        bridge.Choice(0, "显示", "Resolution", "窗口高度", "", () => height, _ => writes++,
+            [720, 900], 720, h => h + "p", ready: () => !fullscreen);
+        var drawer = new PresentationDrawer();
+        AddChild(drawer);
+        try
+        {
+            drawer.Bind(settings, [new("test", "Test", Colors.White, Colors.Black, Colors.Gray,
+                Colors.Blue, Colors.Gold, Colors.Gray, Colors.Black, 4, 0)], () => 0);
+            drawer.BindBackend(bridge, () => 0, () => false);
+            drawer.Toggle();
+            drawer.SelectPage(0);
+            var toggle = (Button)drawer.FindChild("BackendFullscreen", true, false);
+            var next = (Button)drawer.FindChild("BackendResolutionNext", true, false);
+            await Frame();
+            await Frame();
+            Require(!toggle.ButtonPressed && !next.Disabled, "Display did not read the initial mode");
+            reads = 0;
+            fullscreen = true;
+            drawer.QueueDisplayRefresh();
+            drawer.QueueDisplayRefresh();
+            await Frame();
+            await Frame();
+            Require(toggle.ButtonPressed && next.Disabled && reads == 1 && writes == 0,
+                $"Mode refresh failed or wrote preferences: reads={reads} writes={writes}");
+            fullscreen = false;
+            height = 900;
+            GetWindow().EmitSignal(Viewport.SignalName.SizeChanged);
+            await Frame();
+            await Frame();
+            Require(!toggle.ButtonPressed && !next.Disabled && next.TooltipText.Contains("900p") && writes == 0,
+                "Window restore did not read actual height");
+            drawer.Suspend(true);
+            fullscreen = true;
+            drawer.QueueDisplayRefresh();
+            await Frame();
+            Require(!toggle.ButtonPressed, "Concealed drawer refreshed before reveal");
+            drawer.Suspend(false);
+            await Frame();
+            await Frame();
+            Require(toggle.ButtonPressed && next.Disabled && writes == 0, "Reveal lost a display change");
+            drawer.Dismiss();
+        }
+        finally { drawer.Free(); }
+    }
+
     private async Task ProbeMixer(string root)
     {
         Require(AudioServer.GetDriverName() == "Dummy", "run with --headless --audio-driver Dummy");
@@ -90,6 +142,7 @@ public partial class FrontendProbe
         string path = Path.Combine(root, $"mixer-{System.Environment.ProcessId}-{Time.GetTicksUsec()}.json");
         var settings = new PresentationSettings(path);
         ProbeOutputHotplug(settings);
+        await ProbeDisplayRefresh(settings);
         using var capture = new AudioEffectCapture { BufferLength = 2 };
         var mixer = new PresentationMixer();
         AddChild(mixer);

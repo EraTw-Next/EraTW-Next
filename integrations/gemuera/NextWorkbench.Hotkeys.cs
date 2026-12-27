@@ -21,6 +21,7 @@ public partial class NextWorkbench
         _shortcuts.Bind(_hotkeys, _preferences, ShortcutFocus, ShortcutIndex);
         _shortcuts.Privacy += TogglePrivacy;
         _shortcuts.Settings += ToggleSettings;
+        _shortcuts.FullscreenChanged += _drawer.QueueDisplayRefresh;
         BindOverlayInput();
         _shortcuts.CancelPreview += CancelShortcut;
         _shortcuts.FocusLost += InterruptGesture;
