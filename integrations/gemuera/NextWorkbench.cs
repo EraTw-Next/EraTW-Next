@@ -241,6 +241,8 @@ public partial class NextWorkbench : Control
         }
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         bool worked = false;
+        NativeFrame? timedBinding = null;
+        long? beforeBinding = null;
         double journalMs = 0, scrollMs = 0, panelsMs = 0;
         try
         {
@@ -300,7 +302,15 @@ public partial class NextWorkbench : Control
             }
             PumpBackdrop();
             PumpOfflineReview();
-            if (_traceProjection) journalMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (_traceProjection)
+            {
+                journalMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (_shown is { TimeoutMs: > 0 } timed && !ReferenceEquals(timed, _boundScroll))
+                {
+                    timedBinding = timed;
+                    beforeBinding = NextBridge.RemainingMs(timed);
+                }
+            }
             if (!SyncPrimitiveInput()) SyncScrollView();
             if (_traceProjection) scrollMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             UpdateMapNavigation();
@@ -338,6 +348,13 @@ public partial class NextWorkbench : Control
             RenderTimedInputNotice();
             PlaceFloatingWindows();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            // A short frame can still bind late if the journal was already behind.
+            // A missing clock sample is not an expiry or a renewed input interval.
+            if (timedBinding != null && ReferenceEquals(timedBinding, _boundScroll))
+            {
+                long? remaining = NextBridge.RemainingMs(timedBinding);
+                GD.Print(FormattableString.Invariant($"ERATW_TIMED_BIND revision={timedBinding.Revision} timeout={timedBinding.TimeoutMs} before={beforeBinding ?? -1} after={remaining ?? -1} scroll={scrollMs - journalMs:F1} frame={elapsed:F1}"));
+            }
             // Opt-in timing only. Never include command values, text or asset paths.
             if (_traceProjection && elapsed >= 40 && scrollMs >= journalMs && journalMs > 0)
                 GD.Print(FormattableString.Invariant($"ERATW_SLOW_PROJECTION ms={elapsed:F1} journal={journalMs:F1} scroll={scrollMs - journalMs:F1} panels={panelsMs - scrollMs:F1} finish={elapsed - panelsMs:F1} worked={worked} timeout={_shown?.TimeoutMs ?? 0} revision={_shown?.Revision ?? -1}"));
