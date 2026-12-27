@@ -113,6 +113,43 @@ public partial class NextWorkbench
                 await WaitForLayout();
             }
             if (page >= 0) PressW1Button(UiControl<Button>(ui, $"SettingsTab{page}"));
+            if (page == 1)
+            {
+                PressW1Button(VisibleKey("模组管理"));
+                await WaitForLayout();
+                var dialog = (AcceptDialog)ui.FindChild("ModManager", true, false);
+                Button ModKey(string caption) => dialog.FindChildren("*", "Button", true, false)
+                    .OfType<Button>().Single(b => b.Text == caption);
+                const string debug = "调试与高风险";
+                ModKey(debug).EmitSignal(BaseButton.SignalName.Pressed);
+                await WaitForLayout();
+                var tab = ModKey(debug);
+                var heading = dialog.FindChildren("*", "Label", true, false).OfType<Label>()
+                    .Single(l => l.Text.StartsWith("开发 · COM300"));
+                // A local editor in the real list exercises its lifetime without granting developer access.
+                var edit = new LineEdit();
+                heading.GetParent().AddChild(edit);
+                await WaitForLayout();
+                edit.GrabFocus();
+                edit.Edit();
+                foreach (var c in "候选")
+                {
+                    using var key = new InputEventKey { Pressed = true, Unicode = c };
+                    dialog.PushInput(key, true);
+                }
+                await WaitForLayout();
+                AssertNative(edit.Text == "候选" && edit.HasUndo(),
+                    $"Mod draft fixture text={edit.Text} undo={edit.HasUndo()} focus={edit.HasFocus()}");
+                tab.EmitSignal(BaseButton.SignalName.Pressed);
+                AssertNative(dialog.Visible && ModKey(debug) == tab && edit.IsInsideTree() &&
+                    edit.Text == "候选" && edit.HasUndo(), $"Mod tab refreshed={ModKey(debug) != tab} undo={edit.HasUndo()}");
+                ModKey("刷新状态").EmitSignal(BaseButton.SignalName.Pressed);
+                AssertNative(!edit.IsInsideTree() && ModKey(debug) != tab, "Explicit mod refresh retained stale controls");
+                dialog.Hide();
+                await WaitForLayout();
+                AssertPendingScroll(wait);
+                GD.Print("ERATW_MOD_TAB:PASS draft=true undo=true explicitRefresh=true sameWait=true");
+            }
             var entry = VisibleKey("Mod 外观");
             PressW1Button(entry);
             await WaitForLayout();

@@ -268,6 +268,7 @@ def validate_map_input(result: subprocess.CompletedProcess[str]) -> None:
     check_clean_exit(result)
     lines = result.stdout.splitlines()
     for witness in (
+        "ERATW_MOD_TAB:PASS draft=true undo=true explicitRefresh=true sameWait=true",
         "ERATW_MOD_PREVIEW:PASS quick=true reading=true modal=true sameWait=true",
         "ERATW_HOME_NOTICE:PASS mouse=true keyboard=true offset=true focus=true",
         "ERATW_SCROLL_MAP_PROJECTION:PASS neutral=true mountedN01=false realScrollView=true "

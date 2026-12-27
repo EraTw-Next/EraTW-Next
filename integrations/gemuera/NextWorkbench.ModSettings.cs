@@ -186,7 +186,7 @@ public partial class NextWorkbench
                 {
                     int group = i;
                     ButtonFor(tabs, groups[i], () => {
-                        if (current != generation) return;
+                        if (current != generation || selectedGroup == group) return;
                         selectedGroup = group;
                         scroll.ScrollVertical = 0;
                         RefreshMods();
