@@ -202,26 +202,9 @@ public partial class NextPeoplePanel : VBoxContainer
     internal void Present(Guid session, VisibleRoster snapshot, string? nativeTarget,
         string? originalPortraitId = null)
     {
-        _originalPortraitId = originalPortraitId;
-        if (_session != session)
-        {
-            _session = session;
-            InspectedId = null;
-            if (GetViewport().GuiGetFocusOwner() is { } owner && _roster.IsAncestorOf(owner)) _heading.GrabFocus();
-            foreach (var stale in _buttons.Values) { _roster.RemoveChild(stale); stale.QueueFree(); }
-            _buttons.Clear();
-        }
-        _snapshot = snapshot;
+        SyncIdentities(session, snapshot);
         _nativeTarget = nativeTarget;
-        if (InspectedId is not null && !_snapshot.ById.ContainsKey(InspectedId)) InspectedId = null;
-        foreach (var id in _buttons.Keys.Where(id => !_snapshot.ById.ContainsKey(id)).ToArray())
-        {
-            var row = _buttons[id];
-            if (row.HasFocus()) _heading.GrabFocus();
-            _roster.RemoveChild(row);
-            row.QueueFree();
-            _buttons.Remove(id);
-        }
+        _originalPortraitId = originalPortraitId;
         int index = 0;
         foreach (var person in snapshot.People)
         {
@@ -244,6 +227,32 @@ public partial class NextPeoplePanel : VBoxContainer
             UpdateRowIdentity(person, row);
         }
         RefreshDetails();
+    }
+
+    // Hidden dossiers must forget departed identities immediately. Building
+    // rows, projecting details and displaying portraits can wait until entry.
+    internal void SyncIdentities(Guid session, VisibleRoster snapshot)
+    {
+        _originalPortraitId = null;
+        if (_session != session)
+        {
+            _session = session;
+            InspectedId = null;
+            if (GetViewport().GuiGetFocusOwner() is { } owner && _roster.IsAncestorOf(owner)) _heading.GrabFocus();
+            foreach (var stale in _buttons.Values) { _roster.RemoveChild(stale); stale.QueueFree(); }
+            _buttons.Clear();
+        }
+        _snapshot = snapshot;
+        _nativeTarget = null;
+        if (InspectedId is not null && !_snapshot.ById.ContainsKey(InspectedId)) InspectedId = null;
+        foreach (var id in _buttons.Keys.Where(id => !_snapshot.ById.ContainsKey(id)).ToArray())
+        {
+            var row = _buttons[id];
+            if (row.HasFocus()) _heading.GrabFocus();
+            _roster.RemoveChild(row);
+            row.QueueFree();
+            _buttons.Remove(id);
+        }
     }
 
     internal bool Inspect(string id, bool focus)

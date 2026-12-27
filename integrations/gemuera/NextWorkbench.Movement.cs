@@ -309,6 +309,8 @@ public partial class NextWorkbench
             HasObservedExitChoice(frame, c) ? $"native_{c.ChoiceIndex}" : null)).ToArray();
         var roster = new VisibleRoster(observed.People.Select(p =>
         {
+            if (_worldPage != WorldPage.People)
+                return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null, null);
             var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
                 (f.Indices[1] == 0 || f.Indices[1] == 1)).Select(f =>
                     $"{(f.Indices[1] == 0 ? "体力" : "精神")}：{Convert.ToString(f.Value, CultureInfo.InvariantCulture)}");
@@ -376,6 +378,12 @@ public partial class NextWorkbench
             _worldAtlas.UpdateObservedContext(view);
         }
         _lastObservedMap = view;
+        if (_worldPage != WorldPage.People)
+        {
+            _worldRoster?.SyncIdentities(frame.SessionId, roster);
+            ShareExplorationBackdrop(_localBackdrop.Texture);
+            return;
+        }
         if (_worldRoster is null)
         {
             _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", PortraitAssets = _originalPortraitAssets,

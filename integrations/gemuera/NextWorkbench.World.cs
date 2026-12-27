@@ -241,7 +241,7 @@ public partial class NextWorkbench
             live.SessionId != shown.SessionId || live.RequestId != shown.RequestId ||
             live.DecisionId != shown.DecisionId || live.Revision != shown.Revision ||
             region.People.Count(person => person.Id == id) != 1 ||
-            _worldRoster?.ObservedDisplayName(id) is null)
+            _lastObservedMap?.PeopleLinks?.Any(link => link.Id == id) != true)
             return;
 
         GoToWorld(WorldPage.People, focus: false, atlasReturnFocus: entry);
