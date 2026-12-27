@@ -267,6 +267,7 @@ public partial class NextWorkbench : Control
         bool worked = false;
         NativeFrame? timedBinding = null;
         long? beforeBinding = null;
+        ScrollBindingTrace? timing = null;
         double journalMs = 0, scrollMs = 0, panelsMs = 0;
         double eventsMs = 0, screenMs = 0;
         var activeAtStart = _traceProjection && _shown is { TimeoutMs: > 0 } ? _shown : null;
@@ -341,7 +342,9 @@ public partial class NextWorkbench : Control
                     beforeBinding = NextBridge.RemainingMs(timed);
                 }
             }
-            if (!SyncPrimitiveInput()) SyncScrollView();
+            if (timedBinding != null) timing = new ScrollBindingTrace();
+            if (!SyncPrimitiveInput()) SyncScrollView(timing);
+            timing?.Mark("finish");
             if (_traceProjection) scrollMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             UpdateMapNavigation();
             if (_searchWait != null && !_privacy && !ReferenceEquals(_searchWait, _shown) && _overlays.Top == UiLayer.Search &&
@@ -388,6 +391,7 @@ public partial class NextWorkbench : Control
                     _pendingClockSample = (KeyOf(timedBinding), System.Diagnostics.Stopwatch.GetTimestamp(),
                         System.Environment.TickCount64);
                 GD.Print(FormattableString.Invariant($"ERATW_TIMED_BIND revision={timedBinding.Revision} timeout={timedBinding.TimeoutMs} before={beforeBinding ?? -1} after={remaining ?? -1} scroll={scrollMs - journalMs:F1} frame={elapsed:F1}"));
+                timing?.Report(timedBinding.Revision);
             }
             // Opt-in timing only. Never include command values, text or asset paths.
             if (_traceProjection && elapsed >= 40 && scrollMs >= journalMs && journalMs > 0)

@@ -576,7 +576,25 @@ public partial class NextWorkbench
         ui.BindAtlas(frame, ready);
     }
 
-    private void SyncScrollView()
+    // Opt-in diagnostics for short waits. Record durations in memory so no
+    // logging or string formatting runs between binding and the clock sample.
+    private sealed class ScrollBindingTrace
+    {
+        private long _start = System.Diagnostics.Stopwatch.GetTimestamp();
+        private readonly List<(string Stage, double Ms)> _stages = new(8);
+
+        internal void Mark(string stage)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            _stages.Add((stage, System.Diagnostics.Stopwatch.GetElapsedTime(_start, now).TotalMilliseconds));
+            _start = now;
+        }
+
+        internal void Report(long revision) => GD.Print($"ERATW_SCROLL_TIMING revision={revision} " +
+            string.Join(" ", _stages.Select(s => FormattableString.Invariant($"{s.Stage}={s.Ms:F2}"))));
+    }
+
+    private void SyncScrollView(ScrollBindingTrace? timing = null)
     {
         if (_scroll is not { } ui || ReadingHistory || MediaPanelOpen) return;
         bool active = false;
@@ -589,8 +607,11 @@ public partial class NextWorkbench
                 _boundScroll = f;
                 bool reading = f.InputType is "EnterKey" or "AnyKey" or "Void";
                 string speaker = reading && _scrollLine is { } line ? LiveSpeakerName(line) ?? "" : "";
-                ui.Present(f, !reading, speaker, _scrollText);
+                timing?.Mark("prepare");
+                ui.Present(f, !reading, speaker, _scrollText, timing);
+                timing?.Mark("layout");
                 if (AtlasMenu(f)) BindTravelSurface(ui, f, HomeMenu(f) || TravelReady(f));
+                timing?.Mark("travel");
                 TrialInteractionTiming.Mark(f, TrialInteractionTiming.Stage.Bound);
             }
         }

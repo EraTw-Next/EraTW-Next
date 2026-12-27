@@ -207,7 +207,7 @@ public partial class NextWorkbench
             _owner._overlays.Closed(UiLayer.Menu);
         }
 
-        internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
+        internal void Present(NativeFrame frame, bool menu, string speaker, string raw, ScrollBindingTrace? timing)
         {
             bool renewSide = menu && RenewSide(frame);
             bool keepCatalogue = _timedCatalogue && _windowPanel.IsVisibleInTree() &&
@@ -292,14 +292,18 @@ public partial class NextWorkbench
             _emblem = ScrollPaper.ResolveEmblem(speaker);
             BindCast(frame);
             SetLocationCard(frame, location, title);
+            timing?.Mark("reset");
             BindOptions(frame);
             ResetReading(speaker, raw);
+            timing?.Mark("options");
             SyncStatusTools(frame);
             BindWorldHud(frame);
             ObserveAiMemory(frame);
             ObserveAiPlan(frame);
             ObserveAiNarration(frame);
+            timing?.Mark("hud");
             FillSides(renewSide);
+            timing?.Mark("sides");
             if (keepCatalogue)
             {
                 // Keep the reading position only. Old buttons are disabled and
