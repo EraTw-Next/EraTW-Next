@@ -14,6 +14,12 @@ public partial class EmueraThread
         NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) &&
         TimedInputWindow.Open(NextBridge.RemainingMs(frame));
 
+    // At consumption the owner can also see a native expiry before the
+    // timeout callback publishes a replacement wait.
+    private static bool NextOwnerWindowOpen(NativeFrame frame, EmueraConsole console) =>
+        frame.TimeoutMs <= 0 || TimedInputWindow.Open(NextBridge.RemainingMs(frame)) &&
+            !console.NextTimerExpired(frame.RequestId, MinorShift._Library.WinmmTimer.TickCount);
+
     internal void ResetNextAuthority() { lock (inputGate) _nextAuthority.Reset(); }
     internal void PublishNextInput(NativeFrame? frame, EmueraConsole? console = null)
     {
@@ -29,9 +35,8 @@ public partial class EmueraThread
     internal bool CanSubmitNextPlayer(NativeFrame displayed)
     {
         lock (inputGate)
-            return !NextMailboxBusy &&
-                NextBridge.Matches(displayed.SessionId, displayed.RequestId, displayed.Revision) &&
-                _nextAuthority.PlayerMaySubmit(NextBridge.Latest);
+            return !NextMailboxBusy && NextBridge.Latest is { } live && live.SameInput(displayed) &&
+                NextWindowOpen(live) && _nextAuthority.PlayerMaySubmit(live);
     }
     internal NativeFrame? ObserveNextInput()
     {
@@ -229,9 +234,7 @@ public partial class EmueraThread
             if (!NextBridge.Enabled) return input.NextAccess is null;
             if (!ReferenceEquals(pendingInput, input) || input.NextFrame is not { } frame ||
                 !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
-                !console.NextAccepts(frame.RequestId) ||
-                (frame.TimeoutMs > 0 && (NextBridge.RemainingMs(frame) == 0 ||
-                    console.NextTimerExpired(frame.RequestId, MinorShift._Library.WinmmTimer.TickCount)))) return false;
+                !console.NextAccepts(frame.RequestId) || !NextOwnerWindowOpen(frame, console)) return false;
             // This is the final authorization point, on the VM owner thread.
             // After it returns true the operation has begun; revocation cannot
             // retroactively roll back game rules or authorize a resend.

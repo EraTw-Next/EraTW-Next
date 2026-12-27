@@ -62,7 +62,7 @@ public partial class EmueraThread
     }
 
     private bool NextCommitCheckpoint(Process process, EmueraConsole console, NativeFrame frame,
-        ulong epoch, Action commit)
+        ulong epoch, Action commit, bool automatic = false)
     {
         lock (inputGate)
         {
@@ -71,6 +71,9 @@ public partial class EmueraThread
                 frame.ContentEpoch != NativeKojo.ContentEpoch || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
                 !console.NextAccepts(frame.RequestId) || !process.NextCheckpointDecision(pendingInput is not null).Allowed)
                 return false;
+            // A manual action can outlive its prompt during serialization or
+            // restore preparation. Automatic captures follow their own policy.
+            if (!automatic && !NextOwnerWindowOpen(frame, console)) return false;
             if (process.NextKojo is { } owner) return owner.CommitIfCurrent(epoch, commit);
             if (epoch != 0) return false;
             commit();
@@ -99,7 +102,7 @@ public partial class EmueraThread
         lock (inputGate)
         {
             if (!running || nextCheckpointStore is null || slot is < 0 || (!load && slot is null) || (previous && (!load || slot is null)) ||
-                NextMailboxBusy || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+                NextMailboxBusy || !NextWindowOpen(frame) ||
                 !_nextAuthority.PlayerMaySubmit(NextBridge.Latest))
                 return Task.FromResult(false);
             nextPendingCheckpoint = request = new(frame, slot, load, previous);
@@ -118,7 +121,7 @@ public partial class EmueraThread
         {
             var frame = request.Frame;
             lock (inputGate)
-                if (!running || !NextBridge.Matches(frame.SessionId, frame.RequestId, frame.Revision) ||
+                if (!running || !NextWindowOpen(frame) ||
                     !_nextAuthority.PlayerMaySubmit(NextBridge.Latest)) return;
             if (console is null || !console.NextAccepts(frame.RequestId) ||
                 MinorShift.Emuera.GlobalStatic.Process is not { } process) return;
@@ -268,7 +271,7 @@ public partial class EmueraThread
         try
         {
             bool written = store.SaveAutomatic(node, () => JsonSerializer.SerializeToUtf8Bytes(saved),
-                commit => NextCommitCheckpoint(process, console, frame, epoch, commit));
+                commit => NextCommitCheckpoint(process, console, frame, epoch, commit, automatic: true));
             if (written) nextObservedWait = id;
             if (written && n01Day is long day)
             {
