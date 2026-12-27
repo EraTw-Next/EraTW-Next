@@ -89,9 +89,16 @@ public partial class NextWorkbench
                 Refresh();
                 var key = _rows.FirstOrDefault(row => row.IsVisibleInTree() && !row.Disabled &&
                     row.HasMeta("native_index") && row.GetMeta("native_index").AsInt32() == _lastCommon);
-                (key ?? _directory).GrabFocus();
                 actors.ScrollVertical = _actorOffset;
                 self.ScrollVertical = _selfOffset;
+                // Wheel scrolling can leave the last keyboard action clipped.
+                // Keep the player's position without arming an invisible action.
+                if (key != null && key.GetParent() is GridContainer grid &&
+                    grid.GetParent() is ScrollContainer port &&
+                    (key.Position.Y < port.ScrollVertical ||
+                     key.Position.Y + key.Size.Y > port.ScrollVertical + port.Size.Y))
+                    key = null;
+                (key ?? _directory).GrabFocus();
                 return;
             }
 

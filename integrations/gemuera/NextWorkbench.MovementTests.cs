@@ -143,6 +143,45 @@ public partial class NextWorkbench
         W1Key(Key.Enter);
     }
 
+    private async Task TestCommonReturnAsync(NativeFrame menu)
+    {
+        var first = W1Scroll.W1Control(_boundScroll!, "300") ??
+            throw new InvalidOperationException("Missing original Talk action");
+        var grid = first.GetParent<GridContainer>();
+        var port = grid.GetParent<ScrollContainer>();
+        var prior = grid.CustomMinimumSize;
+        var directory = W1Scroll.W1Directory!;
+        try
+        {
+            // Extend only the scroll range. Keep the original button and command.
+            grid.CustomMinimumSize = new Vector2(prior.X, port.Size.Y + 160);
+            await WaitForLayout(3);
+            first.GrabFocus();
+            port.ScrollVertical = 150;
+            await WaitForLayout(3);
+            int offset = port.ScrollVertical;
+            AssertNative(!port.GetGlobalRect().Intersects(first.GetGlobalRect()), "The first action must be clipped");
+            PressW1Button(directory);
+            await WaitForLayout();
+            W1Key(Key.Escape);
+            await WaitForLayout(3);
+            AssertNative(directory.HasFocus() && W1InView(directory) && port.ScrollVertical == offset,
+                $"Directory restored a clipped action: focus={FocusOwner?.Name} scroll={port.ScrollVertical}/{offset}");
+            W1Key(Key.Enter);
+            await WaitForLayout();
+            AssertNative(W1Scroll.W1Directory == null && NextBridge.Latest?.SameInput(menu) == true &&
+                NextBridge.Latest.Receipt == menu.Receipt, "Return activated a clipped choice");
+            W1Key(Key.Escape);
+            await WaitForLayout();
+        }
+        finally
+        {
+            port.ScrollVertical = 0;
+            grid.CustomMinimumSize = prior;
+        }
+        await WaitForLayout(3);
+    }
+
     private async Task TestW1LocateTargetAsync(NativeFrame menu)
     {
         var talk = W1Scroll.W1Category("交流");
@@ -535,6 +574,7 @@ public partial class NextWorkbench
             NextBridge.Latest?.RequestId == frame.RequestId && NextBridge.Latest?.Receipt == frame.Receipt,
             "Returning to actual game actions must not send a command.");
         VerifyW1PersonText(frame);
+        await TestCommonReturnAsync(frame);
         OpenW1Atlas();
         PressW1Button(_worldPeople);
         AssertNative(_worldPage == WorldPage.People && _worldHeading.HasFocus() &&
