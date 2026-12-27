@@ -773,6 +773,14 @@ def _private_terms(value):
             pending.extend(getattr(v, f.name) for f in fields(v))
 
 
+def _full_static_fill(op):
+    if op.kind in ('frame.s.s.fill', 'frame.s.i.fill'):
+        number, size, start, count, _ = op.value
+        if start == 0 and count == size:
+            return op.kind.removesuffix('.fill'), number, size
+    return None
+
+
 def _prove_static_cells(params, ops, static, *, closed_methods=False):
     """A static cell needs no cross-call storage only if its old value is unobservable."""
     from .terms import Counted, Method
@@ -781,12 +789,19 @@ def _prove_static_cells(params, ops, static, *, closed_methods=False):
     defined = {p.dest for p in params if p.dest in static}
     written = set(defined)
     counters = set()
-    for op in ops:
+    fills = {}
+    for position, op in enumerate(ops):
         v = op.value
         if isinstance(v, (Store, TextStore)) and v.dest in static:
             written.add(v.dest)
         elif isinstance(v, Counted) and v.counter in static:
             counters.add(v.counter)
+        elif fill := _full_static_fill(op):
+            # Only cells actually read by this body need tracking. A full
+            # VARSET defines them together, after evaluating its source.
+            cells = {c for c in static if (c.bank, *c.indices[:2]) == fill}
+            fills[position] = cells
+            written.update(cells)
     written.update(counters)
     for cell in written:
         if getattr(static[cell], 'const', False):
@@ -809,7 +824,7 @@ def _prove_static_cells(params, ops, static, *, closed_methods=False):
     # Keep the definitions dominating each structured arm independently.
     # An inner IF must preserve an enclosing FOR's initialized counter.
     prefixes = []
-    for op in ops:
+    for position, op in enumerate(ops):
         k, v = op.kind, op.value
         if k in ('local-label', 'local-point') or calls and k in ('while', 'do', 'for', 'repeat'):
             defined.clear()
@@ -841,6 +856,8 @@ def _prove_static_cells(params, ops, static, *, closed_methods=False):
                 prefix.clear()
         if dest is not None:
             defined.add(dest)
+        if position in fills:
+            defined.update(fills[position])
         if k in ('if', 'if-flag', 'select', 'for', 'repeat', 'while', 'do', 'try-catch-form'):
             prefixes.append(defined.copy())
 

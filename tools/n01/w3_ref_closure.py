@@ -289,13 +289,13 @@ class _Proof:
         if self.destinations[site] in self.origins:
             # Static banks are keyed by entry, not by declaration. Only clone
             # cells whose previous activation cannot affect this call.
-            from .binary_pack import _private_terms, _prove_static_cells
+            from .binary_pack import _full_static_fill, _private_terms, _prove_static_cells
             from .compiler import BitWrite
             from .terms import Builtin
             static = {}
             for op in frame.ops:
-                if op.kind.startswith('frame.s.') or (isinstance(op.value, BitWrite)
-                        and op.value.dest.bank.startswith('frame.s.')):
+                if (op.kind.startswith('frame.s.') and not _full_static_fill(op)
+                        or isinstance(op.value, BitWrite) and op.value.dest.bank.startswith('frame.s.')):
                     raise ValueError('SPEC_CONFLICT: shared static REF bank')
                 for cell in _private_terms(op.value):
                     if isinstance(cell, Builtin) and cell.name.startswith('frame.s.'):
@@ -304,7 +304,7 @@ class _Proof:
                         if not all(type(i) is int for i in cell.indices):
                             raise ValueError('SPEC_CONFLICT: indexed static REF cell')
                         static[cell] = u
-            if (static and static_checks is not None and not u.method
+            if (static and static_checks is not None
                     and any(isinstance(edge, Method) for op in frame.ops for edge in calls(op.value))):
                 # The resolved graph is available only after all physical and
                 # specialized targets have been compiled. No clone is exported

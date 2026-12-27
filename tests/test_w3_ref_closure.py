@@ -400,6 +400,67 @@ def test_full_layout_routes_two_extents_through_one_reborrow_without_counting_cl
     assert metrics['refSpecializedUnits'] == metrics['compiledRefExtraBlocks'] == 2
     verify_package(data, native=True, tables=())
 
+def test_ref_method_clones_require_a_dominating_clear_and_no_reentry(tmp_path):
+    from tests.n01_linked import public_inventory, public_package, run_frame_packages
+    from tools.n01.binary_pack import full_layout
+
+    raw = """@SYSTEM_TITLE
+#DIM DYNAMIC FirstArray, 2
+#DIM DYNAMIC SecondArray, 5
+FirstArray:0 = 3
+SecondArray:0 = 4
+RETURN ShowList(FirstArray) == "a" && ShowList(SecondArray) == "b" && ShowList(FirstArray) == "a"
+@ShowList(RefMembers)
+#FUNCTIONS
+#DIM REF RefMembers
+VARSET LOCALS
+FOR LOCAL,0,1
+ IF RefMembers:LOCAL == 3
+  LOCALS += @"a"
+ ELSE
+  LOCALS += @"b"
+ ENDIF
+NEXT
+RETURNF Decorate(LOCALS)
+@Decorate(ARGS)
+#FUNCTIONS
+RETURNF ARGS
+"""
+    inv = public_inventory(tmp_path / 'safe', raw.encode())
+    _, (result,) = run_frame_packages(tmp_path, [public_package(inv)])
+    assert result == dict(State=2, Code='OK', Scalar=1, Text='')
+    for i, unsafe in enumerate((
+        raw.replace('VARSET LOCALS', ''),
+        raw.replace('VARSET LOCALS', 'SIF RefMembers:0 == 3\n    VARSET LOCALS'),
+        raw.replace('RETURNF ARGS', '#DIM DYNAMIC RecursiveArray, 5\nRETURNF ShowList(RecursiveArray)'),
+    )):
+        altered = public_inventory(tmp_path / str(i), unsafe.encode())
+        _, counts, _ = full_layout(altered, {'op': {}})
+        assert not counts['titleBound'] and counts['compiledRefExtraBlocks'] == 0
+        assert ('ERB/Dispatch.ERB', 1, 'blocked dependency: showlist') in altered.blocked
+
+
+def test_original_bets_borrow_both_member_lists_on_one_line():
+    from tests.n01_linked import original_public, public_package
+
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for original dual REF list calls')
+    folder = 'ERB/fromEN/Custom_Commands/'
+    entries = {
+        folder + 'Add_CUSTOM_COM0 Game List.ERB': ('add_game_bet_money', 'add_game_bet_charisma',
+            'add_game_bet_bigmoney', 'add_game_bet_bigcharisma'),
+        folder + 'Add_CUSTOM_COM0 Play Game.ERB': ('add_game_list_names',),
+        'ERB/COMMON.ERB': ('get_money_yen', 'get_money_cm', 'lost_money_yen', 'lost_money_cm',
+                           '金額表示', 'list_in_string'),
+        'ERB/ステータス表示関連/INFO.ERB': ('tokanji', 'tokanjit', 'tokanjis'),
+        'ERB/魔改内容/PRINT系/Print_&_Input.ERB': ('colormessage',),
+    }
+    inv = original_public(Path(root), entries, b'@SYSTEM_TITLE\nCALL ADD_GAME_BET_CHARISMA()\nRETURN 0\n')
+    _, _, grants = public_package(inv)
+    assert {'erh.ADD_GAME_WINNERS', 'erh.ADD_GAME_LOSERS', 'frame.s.s.fill'} <= {g.name for g in grants}
+    assert not any(g.name.startswith('write.erh.ADD_GAME_') for g in grants)
+
+
 def test_original_roster_methods_share_live_columns_and_keep_the_dtname_value():
     from tests.n01_linked import original_scripts
     from tools.n01 import batch, binary_pack as bp, w3_ref_closure as ref
