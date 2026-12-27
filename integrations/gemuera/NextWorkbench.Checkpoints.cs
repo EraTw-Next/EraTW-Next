@@ -46,6 +46,7 @@ public partial class NextWorkbench
     private Task<bool>? _checkpointAction;
     private bool _checkpointReading, _readingPrevious, _hasPrevious;
     private Button _readPrevious = null!;
+    private GridContainer _manualGrid = null!;
     private readonly Button[] _manualSlots = new Button[100];
     private readonly Button[] _galleryPages = new Button[5];
     private int _galleryPage;
@@ -189,7 +190,7 @@ public partial class NextWorkbench
         _readPrevious.Visible = false;
 
         // 槽位网格（每页显示 5×4 = 20 格，全部 100 节点保留在场景树内兼容测试探针）
-        var grid = new GridContainer { Columns = 5, SizeFlagsVertical = SizeFlags.ExpandFill };
+        var grid = _manualGrid = new GridContainer { Columns = 5, SizeFlagsVertical = SizeFlags.ExpandFill };
         grid.AddThemeConstantOverride("h_separation", 10);
         grid.AddThemeConstantOverride("v_separation", 10);
         controls.AddChild(grid);
@@ -340,16 +341,16 @@ public partial class NextWorkbench
         raised.BorderWidthBottom = 2;
         raised.BorderColor = bevelHi;
 
-        foreach (var tile in _manualSlots)
-        {
-            tile.AddThemeStyleboxOverride("normal", recessed);
-            tile.AddThemeStyleboxOverride("hover", hovered);
-            tile.AddThemeStyleboxOverride("pressed", raised);
-            tile.AddThemeStyleboxOverride("hover_pressed", raised);
-            tile.AddThemeColorOverride("font_color", ink);
-            tile.AddThemeColorOverride("font_hover_color", ink);
-            tile.AddThemeColorOverride("font_pressed_color", ink);
-        }
+        // Build off-tree so the 100 slots inherit a single theme change.
+        var slots = new Theme();
+        slots.SetStylebox("normal", "Button", recessed);
+        slots.SetStylebox("hover", "Button", hovered);
+        slots.SetStylebox("pressed", "Button", raised);
+        slots.SetStylebox("hover_pressed", "Button", raised);
+        slots.SetColor("font_color", "Button", ink);
+        slots.SetColor("font_hover_color", "Button", ink);
+        slots.SetColor("font_pressed_color", "Button", ink);
+        _manualGrid.Theme = slots;
 
         foreach (var btn in new[] { _galleryClose, _saveCheckpoint, _readCheckpoint, _readAutomatic, _readPrevious })
         {

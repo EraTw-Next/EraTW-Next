@@ -128,6 +128,13 @@ public partial class NextWorkbench
                 $"Checkpoint gallery via {method}: focus={FocusOwner?.Name}, top={_overlays.Top}, open={_checkpointPanel.Visible}, visible={_checkpointPanel.IsVisibleInTree()}, close={_galleryClose.IsVisibleInTree()}, profile={HasCheckpointProfile}.");
             if (method == "mouse")
             {
+                var normal = _manualSlots[0].GetThemeStylebox("normal");
+                var pressed = _manualSlots[0].GetThemeStylebox("pressed");
+                AssertNative(normal != pressed && _manualGrid.Theme != null &&
+                    _manualSlots.All(tile => tile.GetThemeStylebox("normal") == normal &&
+                        tile.GetThemeStylebox("pressed") == pressed && tile.GetThemeStylebox("hover_pressed") == pressed &&
+                        tile.GetThemeColor("font_pressed_color") == _galleryHeading.GetThemeColor("font_color")),
+                    "Checkpoint pages lost the shared selection style.");
                 foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
                 {
                     await ResizeReadingFixtureAsync(size);
