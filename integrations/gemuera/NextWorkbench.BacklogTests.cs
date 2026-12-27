@@ -13,7 +13,9 @@ public partial class NextWorkbench
         var live = NextBridge.Latest!;
         var original = _historyText.Text;
         AssertNative(_backlog.IsVisibleInTree(), "Missing search on the original conversation.");
-        _backlog.Query.GrabFocus();
+        TapShortcut(Key.F, ctrl: true);
+        AssertNative(_backlog.Query.HasFocus() && _overlays.Top == UiLayer.Search,
+            "Ctrl+F did not open the player search layer");
         foreach (char ch in "river")
         {
             using var key = new InputEventKey { Pressed = true, Unicode = ch, Keycode = (Key)char.ToUpperInvariant(ch) };
@@ -27,8 +29,9 @@ public partial class NextWorkbench
             !_backlog.Result.Text.Contains("H04_STATE:", StringComparison.Ordinal), "Review did not match original dialogue.");
         _backlog.Query.Clear();
         _backlog.Query.EmitSignal(LineEdit.SignalName.TextChanged, "");
-        _historyText.GrabFocus();
-        AssertNative(_historyText.IsVisibleInTree() && _historyText.Text == original &&
+        TapShortcut(Key.Tab);
+        AssertNative(_historyText.HasFocus() && _overlays.Top == UiLayer.History &&
+            _historyText.IsVisibleInTree() && _historyText.Text == original &&
             NextBridge.Latest?.SameInput(live) == true && NextBridge.Latest.Receipt == live.Receipt,
             "Leaving player search lost text or changed input.");
         GD.Print("ERATW_PLAYER_BACKLOG:PASS original=true sameWait=true");

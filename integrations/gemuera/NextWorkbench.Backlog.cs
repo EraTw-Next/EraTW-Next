@@ -24,6 +24,13 @@ public partial class NextWorkbench
         {
             if (ReadingHistory) _overlays.Open(UiLayer.Search, _historyText, _backlog.ExitSearch);
         };
+        _historyText.FocusEntered += () =>
+        {
+            // Clearing the query reveals the original body. Once the reader
+            // returns there, Back must not pop an invisible search first.
+            if (ReadingHistory && _overlays.Top == UiLayer.Search && !_backlog.Result.Visible &&
+                string.IsNullOrWhiteSpace(_backlog.Query.Text)) _overlays.Closed(UiLayer.Search);
+        };
     }
 
     // If the reviewed history is empty, offer a separate, clearly scoped

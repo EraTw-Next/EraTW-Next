@@ -1736,7 +1736,8 @@ public partial class NextWorkbench
                     $"The first bookmark page overlapped its successor: {firstHistoryRange}.");
                 GD.Print("ERATW_W1_BOOKMARK_ROUNDTRIP:PASS firstPagePartition=true exactPage=true sameVM=true");
             }
-            PressW1Button(W1Button("HistoryReturn"));
+            if (_playerHistory) W1Key(Key.Escape);
+            else PressW1Button(W1Button("HistoryReturn"));
             AssertNative(!ReadingHistory && jump.HasFocus() && NextBridge.Latest?.RequestId == talked.RequestId,
                 "Reviewing recent native output consumed input or lost exploration focus.");
             LeaveW1WorldForReading();
