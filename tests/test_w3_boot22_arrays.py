@@ -288,6 +288,25 @@ RETURN 0
     with pytest.raises(ValueError, match='graphics lazy operands'):
         compile_loop(raw, False)
 
+    actor = """@SYSTEM_TITLE
+#DIM Person
+#DIM Offset
+IF CFLAG:Person:923 != 0 && GCREATED(CFLAG:Person:923)
+    FOR Offset, 0, 6
+        GDISPOSE CFLAG:Person:(923 + Offset)
+        CFLAG:Person:(923 + Offset) = 0
+    NEXT
+ENDIF
+RETURN 1
+"""
+    assert {'CFLAG', 'host.gcreated', 'gfx.gdispose.i', 'write.CFLAG'} <= compile_loop(actor)
+    for invalid in (actor.replace('GCREATED(CFLAG:Person:923)', 'GCREATED(CFLAG:Person:924)'),
+                    actor.replace('FOR Offset', 'Person += 1\nFOR Offset'),
+                    actor.replace('0, 6', '0, 78'), actor.replace('FOR Offset', 'FOR Person'),
+                    actor.replace('NEXT', 'Offset -= 1\nNEXT')):
+        with pytest.raises(ValueError, match='graphics lazy operands'):
+            compile_loop(invalid)
+
 
 def test_score_search_reads_the_character_once_after_proving_the_vector():
     from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes

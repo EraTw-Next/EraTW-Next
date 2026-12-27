@@ -8,21 +8,52 @@ from .terms import (Builtin, Choice, CopyArray, Counted, Expr, Index, Literal, S
                     Slot, SplitText, Fill, arguments, expression, is_text, stable_index)
 
 
-def bounded_disposal(ops, i, checked_erh, symbols):
-    """Prove a total matrix read at the head of a counted clear loop."""
+def bounded_disposal(ops, i, checked_erh, symbols, declarations):
+    """Prove the ID read at the head of a counted clear loop."""
     from .binary_pack import _ERH
-    from .terms import Store, TextStore, _index_shadowed
+    from .terms import Format, Store, TextStore, _index_shadowed
+    from .w3_boot22_io_gfx import SPRITE
     gid = ops[i].value
     if not (i and checked_erh and type(gid) is Slot and len(gid.indices) == 2 and ops[i-1].kind == 'for'):
         return False
     row, col = gid.indices
     loop = ops[i-1].value
+    if not (loop.step == 1 and type(loop.start) is type(loop.limit) is int and 0 <= loop.start < loop.limit):
+        return False
+    if gid.bank == 'CFLAG':
+        # The guard checks the live character and drawing mode. Between it
+        # and the loop only pinned sprite releases may write RESULT.
+        def scalar(cell):
+            return (type(cell) is Slot and cell.indices == (0,) and
+                    type(declarations.get(canonical_key(cell.bank), (None,))[0]) is Private)
+
+        if (type(row) is not Index or not scalar(row.value) or not scalar(loop.counter)
+                or canonical_key(row.value.bank) == canonical_key(loop.counter.bank)
+                or type(col) is not Index or type(col.value) is not Expr or col.value.op != '+'
+                or len(col.value.args) != 2 or col.value.args[1] != loop.counter
+                or any(_index_shadowed(n, symbols) for n in ('CFLAG', 'GCREATED', 'RESULT'))):
+            return False
+        start = col.value.args[0]
+        if type(start) is not int or not 0 <= start < start + loop.limit <= symbols.sum_sizes.get('CFLAG', 0):
+            return False
+        first = Slot('CFLAG', (row, start))
+        guard = Expr('&&', (Expr('!=', (first, 0)), Builtin('GCREATED', (first,))))
+        j = i - 2
+        while j >= 0 and ops[j].kind == 'store':
+            store = ops[j].value
+            if (store.dest != Slot('RESULT', (0,)) or store.operator != '=' or type(store.value) is not Builtin
+                    or not store.value.name.startswith(SPRITE + '.') or len(store.value.args) != 1
+                    or type(store.value.args[0]) is not Format
+                    or not all(type(x) is str or x == row.value for x in store.value.args[0].fragments)):
+                return False
+            j -= 1
+        return (j >= 0 and ops[j][:2] == ('if', guard) and i + 3 < len(ops)
+                and ops[i+1][:2] == ('store', Store(gid, 0)) and ops[i+2].kind == 'next' and ops[i+3].kind == 'end')
     bank = 'erh.' + gid.bank
     field = _ERH.get(bank)
     if not (field and field.kind == 'int' and not field.chara and field.second and field.third is None
             and type(row) is int and 0 <= row < field.size and col == Index(Slot('COUNT', (0,)))
-            and loop.counter == col.value and loop.step == 1 and type(loop.start) is type(loop.limit) is int
-            and 0 <= loop.start < loop.limit <= field.second and checked_erh(bank)
+            and loop.counter == col.value and loop.limit <= field.second and checked_erh(bank)
             and not _index_shadowed('COUNT', symbols)):
         return False
     # No other entry, callback or counter mutation before the back edge.

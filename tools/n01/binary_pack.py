@@ -2179,7 +2179,8 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             ops.append(Op('end', None, op.at))
             continue
         if (boot22 and op.kind == 'gdispose' and type(v) is Slot and canonical_key(v.bank) not in bound_names
-                and 'COUNT' not in bound_names and w3_boot22_arrays.bounded_disposal(unit.ops, i, checked_erh, symbols)):
+                and 'COUNT' not in bound_names
+                and w3_boot22_arrays.bounded_disposal(unit.ops, i, checked_erh, symbols, declarations)):
             ops.append(op._replace(value=save(rewrite(v))))
             continue
         if (boot22 and op.kind == 'gdraw-sprite' and len(v) == 2 and frame_scalar(v[0])
