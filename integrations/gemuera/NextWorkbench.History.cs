@@ -127,8 +127,8 @@ public partial class NextWorkbench
         };
         _historyTabs = [_historySessions, _historyTechnical, _historyPerformancePreview, .. _backlog.Tabs, _historyText, _historyPrevious, _historyNext,
             _historyLatest, back];
-        GetWindow().SizeChanged += ReflowHistory;
-        ReflowHistory();
+        // ShowHistoryPage always sizes the panel before making it visible.
+        GetWindow().SizeChanged += () => { if (ReadingHistory) ReflowHistory(); };
         Directory.CreateDirectory(NextBridge.HistoryDirectory);
         foreach (string path in Directory.EnumerateFiles(NextBridge.HistoryDirectory, "*.etnlog").OrderBy(File.GetLastWriteTimeUtc))
             AddHistoryPath(path);

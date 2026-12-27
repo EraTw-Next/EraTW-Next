@@ -71,7 +71,7 @@ public partial class NextWorkbench
     private void ApplyModernCanvas()
     {
         FitScroll();
-        ReflowHistory();
+        if (ReadingHistory) ReflowHistory();
         ReflowAppearancePreview();
         _modern.Hide();
         _worldShell.Visible = Exploring;

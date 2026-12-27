@@ -37,6 +37,11 @@ public partial class FrontendProbe
         shell.Leave();
         Require(shell.DecoderId is null && process.WaitForExit(1000), "live game kept a decoder");
         await Wait(() => !shell.Visible && shell.FrameIndex < 0, "fade");
+        var word = (Label)shell.FindChild("TitleWordmark", true, false);
+        var wide = word.Position;
+        owner.Size = new Vector2(720, 600);
+        await Frame();
+        Require(word.Position == wide, "Inactive title responded to an in-game resize");
         shell.ShowTitle(options, 9);
         await Wait(() => shell.DecoderId is not null && shell.FrameIndex > 0, "back");
         using var replay = Process.GetProcessById(shell.DecoderId!.Value);
@@ -45,6 +50,11 @@ public partial class FrontendProbe
         shell.Skipped += () => skipped++;
         shell.Chosen += (revision, value) => { ++submits; chosen = (revision, value); };
         var first = (Button)shell.FindChild("TitleChoice0", true, false);
+        Require(word.Position != wide && owner.GetGlobalRect().Encloses(first.GetGlobalRect()),
+            "Returning title did not adopt the smaller viewport");
+        owner.Size = viewport.Size;
+        await Frame();
+        Require(word.Position == wide, "Live title did not update after widening");
         shell.Skip();
         shell.Skip();
         Require(replay.WaitForExit(1000) && shell.DecoderId is null, "skip");

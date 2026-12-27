@@ -91,7 +91,7 @@ internal sealed partial class BootTitleMediaShell : Control
         AddCorner(_exit, "退出游戏 · Esc", Back);
         _exit.Text = "退出   Esc";
         AddChild(_pulse);
-        Resized += Arrange;
+        Resized += () => { if (Phase != BootPhase.InGame) Arrange(); };
     }
 
     private void AddCorner(Button button, string tooltip, Action action)

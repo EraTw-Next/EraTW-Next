@@ -63,7 +63,8 @@ internal sealed partial class TitleNavigation : Control
         Link("TitleAuthor", "工作台", "编辑本地故事工程", () => AuthorRequested?.Invoke());
         Link("TitleMore", "系统", "保存管理与退出", () => SystemRequested?.Invoke());
         Link("TitleSkip", "跳过", "跳过片头 · Esc", () => SkipRequested?.Invoke());
-        Resized += Arrange;
+        // Bind lays out the menu after Show, including resizes during play.
+        Resized += () => { if (Visible) Arrange(); };
         // Font fallback and CJK glyph shaping can settle after the first sort.
         // Follow the actual title extent on both enlargement and contraction.
         _word.Resized += PlaceMark;

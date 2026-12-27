@@ -396,11 +396,17 @@ public partial class NextWorkbench
             var view = _scroll!;
             Rect2? measured = null;
             int type = view.DrawerSize;
+            var wordmark = UiControl<Label>(_boot, "TitleWordmark");
+            var bootSettings = UiControl<Button>(_boot, "BootSettings");
+            var inactive = (wordmark.Position, bootSettings.Position, _historyPanel.CustomMinimumSize);
             foreach (var size in new Vector2I[] { new(1920, 1080), new(1280, 720), new(1280, 800),
                 new(3840, 2160), new(1920, 800), new(1280, 720) })
             {
                 await ResizeReadingFixtureAsync(size);
                 AssertScrollFit(size);
+                AssertNative(_boot.Phase == BootPhase.InGame && !ReadingHistory &&
+                    inactive == (wordmark.Position, bootSettings.Position, _historyPanel.CustomMinimumSize),
+                    $"Resizing during play relaid out hidden title or history at {size}");
                 var passage = view.Passage;
                 var local = view.GetGlobalTransform().AffineInverse() * passage.GetGlobalRect();
                 measured ??= local;
