@@ -211,6 +211,8 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
     print(result.stderr)
     check_clean_exit(result)
     lines = result.stdout.splitlines()
+    if args and lines.count("ERATW_MEDIA_PICKER:PASS guarded=true staleIgnored=true local=true linkRejected=true sameWait=true") != 1:
+        raise RuntimeError("Missing guarded local file selection checks.")
     if args and lines.count("ERATW_STAGE_SETTINGS:PASS missing=true mute=true duck=true saved=true refused=true") != 1:
         raise RuntimeError("Missing stage settings checks.")
     if args and lines.count("ERATW_PAUSED_LOG:PASS categories=2 consent=true master=false module=true") != 1:

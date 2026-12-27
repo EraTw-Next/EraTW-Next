@@ -266,18 +266,37 @@ public partial class NextWorkbench
         AssertNative(!_privacy && choose.HasFocus() && _mediaBackdropChoice == original &&
             !_mediaPreferences.ContainsKey("scene:picker-test"), "Late selection changed the hidden scene or lost focus");
         dialog = await OpenPicker();
-        dialog.EmitSignal(FileDialog.SignalName.FileSelected, sample);
-        await WaitForLayout();
+        dialog.CurrentPath = sample;
+        await WaitForLayout(3);
+        dialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
+        await WaitForLayout(3);
         var status = UiControl<Label>(panel, "MediaEditStatus");
         AssertNative(_mediaBackdropChoice?.File == sample && choose.HasFocus(),
             $"Selection saved={_mediaBackdropChoice?.File == sample} focus={panel.GuiGetFocusOwner()?.Name} " +
             $"preferences={_mediaPreferencePath != null} status={status.Text}");
-        UiControl<Button>(panel, "MediaClose").EmitSignal(BaseButton.SignalName.Pressed);
+        var path = _mediaPreferencePath!;
+        var saved = File.ReadAllBytes(path);
+        string link = sample + ".link.png";
+        File.CreateSymbolicLink(link, sample);
+        dialog = await OpenPicker();
+        dialog.EmitSignal(FileDialog.SignalName.FileSelected, link);
+        await WaitForLayout();
+        AssertNative(status.Text.Contains("图片不可用") && _mediaBackdropChoice?.File == sample &&
+            saved.SequenceEqual(File.ReadAllBytes(path)), "Rejected picture replaced a valid choice");
+        dialog = await OpenPicker();
+        MediaSceneKey = "picker-changed";
+        dialog.EmitSignal(FileDialog.SignalName.FileSelected, sample);
+        await WaitForLayout();
+        var close = UiControl<Button>(panel, "MediaClose");
+        AssertNative(choose.Disabled && close.HasFocus() && status.Text.Contains("已变化") &&
+            !_mediaPreferences.ContainsKey("scene:picker-changed") && saved.SequenceEqual(File.ReadAllBytes(path)),
+            "Open chooser retargeted another scene");
+        close.EmitSignal(BaseButton.SignalName.Pressed);
         RefreshMedia(frame);
         await WaitForLayout();
         AssertNative(MediaSceneKey == scene && !MediaPanelOpen && ScrollReady(), "Image picker retained game input");
         AssertPendingScroll(frame);
-        GD.Print("ERATW_MEDIA_PICKER:PASS guarded=true staleIgnored=true local=true sameWait=true");
+        GD.Print("ERATW_MEDIA_PICKER:PASS guarded=true staleIgnored=true local=true linkRejected=true sameWait=true");
     }
 
     private async Task TestFixedCanvasAsync()

@@ -247,3 +247,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 独立 native_kit 打包先核验现代入口，再检查 project.godot 和两个别名均在受跟踪清单。混合入口时未调用 Git，无输出目录或归档。现代入口 16 项 25 子例通过，未生成或分发验证包。
 - 同一 COM400 决策换请求保留已打开目录和焦点，重新绑定整套按钮。组合 W1 在 22 上按住 Enter 跨刷新后松开不提交，Esc 后新等待不再打开，冷热恢复通过。21 次 80 ms 样本有 1 次后续读数为零，5 次采样前替换，未放宽原生截止。
 - 美术面板改用受保护的 Godot 文件选择器，老板键关闭并丢弃迟到回调，场景绑定增加读档代次。修复 Linux 新偏好路径 DriveType=NoRootDirectory，首次创建只检查已有父目录磁盘，实际读图仍校验文件和祖先。隔离目录 ERATW_MEDIA_PICKER、缺场景、画布实测通过，Windows 文件窗口实机待验。
+- 隔离画布测试通过 Godot 选择器确认按钮选入临时 PNG，再分别注入符号链接和场景变化后的回调。两次均拒绝且偏好文件字节不变，原生等待保留。Linux 固定画布联验要求 ERATW_MEDIA_PICKER。
