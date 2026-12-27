@@ -281,7 +281,9 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
         observed_backdrops=False, original_portrait=False, buffered_person_output=False, speaker_portrait=False,
-        dense_atlas=False, author_title=False, gpu_baseline=False, full_size_backdrops=False):
+        dense_atlas=False, author_title=False, gpu_baseline=False, full_size_backdrops=False, portrait_controls=False):
+    if portrait_controls and (window or capture_dir):
+        raise ValueError("Portrait controls require a disposable headless profile.")
     if full_size_backdrops and (not window or not gpu_baseline or not observed_backdrops or capture_dir is not None):
         raise ValueError("--full-size-backdrops requires --window, --gpu-baseline and --observed-backdrops; no PNG capture.")
     if gpu_baseline and (not window or capture_dir is not None):
@@ -442,6 +444,17 @@ ADDCHARA 0"""
                          "--next-background-map=" + str(backdrops)])
         if original_portrait:
             args.append("--next-w1-original-portrait")
+        if portrait_controls:
+            # Two disposable choices use the original neutral fixture's local layers.
+            actors = root / "media" / "actors"
+            actors.mkdir(parents=True)
+            variants = []
+            for i, image in enumerate(sorted((project / "Next/w1-original-portrait").glob("sprite-*.png"))[:2]):
+                shutil.copyfile(image, actors / image.name)
+                variants.append({"file": "actors/" + image.name, "label": f"Sample {i}"})
+            (actors / "index.json").write_text(json.dumps({"actors": {"1": {
+                "label": "Gardener", "variants": variants}}}), encoding="utf-8")
+            args.extend(["--next-w1-portrait-controls", "--next-media=" + str(actors.parent)])
         if speaker_portrait:
             args.append("--next-w1-speaker-portrait-test")
         if dense_atlas:
@@ -480,6 +493,9 @@ ADDCHARA 0"""
                 raise RuntimeError("Missing original person text evidence from " + flag)
             if flag == "--next-w1-movement-test":
                 validate_movement_evidence(completed.stdout, dense_atlas)
+                if portrait_controls and completed.stdout.splitlines().count(
+                        "ERATW_W1_PORTRAIT_INPUT:PASS clipped=true returned=true visible=true sameWait=true") != 1:
+                    raise RuntimeError("Missing portrait preference gesture evidence.")
                 if os.environ.get("ERATW_TRACE_PROJECTION") == "1":
                     print("ERATW_W1_BINDINGS", json.dumps(timed_bindings(completed.stdout), sort_keys=True))
             if control and not any(line.startswith("ERATW_W1_MENU_WIRE:PASS ")
@@ -565,6 +581,7 @@ if __name__ == "__main__":
                         help="Use original backdrop samples keyed to native locations.")
     parser.add_argument("--full-size-backdrops", action="store_true",
                         help="Opt into textured original 1920x1080 PNGs on a manual graphics baseline.")
+    parser.add_argument("--portrait-controls", action="store_true", help="Check portrait gestures in a disposable media profile.")
     parser.add_argument("--original-portrait", action="store_true",
                         help="Display the labeled original portrait on the observed fixture Gardener.")
     parser.add_argument("--buffered-person-output", action="store_true",
@@ -588,4 +605,5 @@ if __name__ == "__main__":
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
         args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output, args.speaker_portrait, args.dense_atlas,
-        args.author_title, gpu_baseline=args.gpu_baseline, full_size_backdrops=args.full_size_backdrops)
+        args.author_title, gpu_baseline=args.gpu_baseline, full_size_backdrops=args.full_size_backdrops,
+        portrait_controls=args.portrait_controls)

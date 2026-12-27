@@ -167,6 +167,9 @@ public partial class NextWorkbench
         internal Button W1InspectProfile => _actorMenu.GetChildren().OfType<Button>().Single(b => b.Text == "查看档案");
         internal bool W1ActorMenu => _actorMenu.IsVisibleInTree() && _actorMenuName.Text == "Gardener" &&
             _sceneNames.Any(slot => ReferenceEquals(slot.Person, _inspected));
+        internal Button? W1PortraitArrow => _portraitRows.Values.FirstOrDefault(row =>
+            row.Number == "1" && row.Next.IsVisibleInTree() && !row.Next.Disabled)?.Next;
+        internal bool W1PortraitHeld => _portraitPress != null;
         internal Button W1ActorRow() => _sceneList.GetChildren().OfType<Button>()
             .Single(row => row.IsVisibleInTree() && !row.Disabled && row.Text.Contains("Gardener", StringComparison.Ordinal));
         internal string W1CurrentMessage => _noticeBody.Text.Split("之前的消息", StringSplitOptions.None)[0];
@@ -734,6 +737,44 @@ public partial class NextWorkbench
         return ready;
     }
 
+    private async Task CheckPortraitScrollAsync(NativeFrame frame)
+    {
+        var root = System.IO.Path.GetDirectoryName(_gameRoot)! + System.IO.Path.DirectorySeparatorChar;
+        AssertNative(_mediaPreferencePath is { } path && path.StartsWith(root, StringComparison.Ordinal) &&
+            !System.IO.File.Exists(path), "Expected an empty disposable portrait preference.");
+        await UiWait(() => W1Scroll.W1PortraitArrow != null, "Portrait variants did not become ready.", 8);
+        var arrow = W1Scroll.W1PortraitArrow!;
+        var port = arrow.GetParent<Control>().GetParent<ScrollContainer>();
+        var bar = port.GetVScrollBar();
+        double maximum = bar.MaxValue;
+        int offset = port.ScrollVertical, top = Mathf.RoundToInt(arrow.Position.Y);
+        arrow.GrabFocus();
+        await WaitForLayout();
+        try
+        {
+            bar.MaxValue = Math.Max(maximum, top + 16 + bar.Page);
+            foreach (bool returnBeforeRelease in new[] { false, true })
+            {
+                SendShortcut(Key.Right, true);
+                AssertNative(W1Scroll.W1PortraitHeld, "The visible portrait arrow did not arm.");
+                port.ScrollVertical = top + 8;
+                AssertNative(!ChoiceVisibility.Readable(port, arrow), "Expected a pending clipped portrait.");
+                if (returnBeforeRelease) port.ScrollVertical = offset;
+                SendShortcut(Key.Right, false);
+                AssertNative(!W1Scroll.W1PortraitHeld && !System.IO.File.Exists(_mediaPreferencePath) &&
+                    !_mediaPreferences.ContainsKey("actor:1"), "A scrolled portrait press saved a preference.");
+                port.ScrollVertical = offset;
+            }
+        }
+        finally { bar.MaxValue = maximum; port.ScrollVertical = offset; }
+        await WaitForLayout();
+        TapShortcut(Key.Right);
+        AssertNative(_mediaPreferences.GetValueOrDefault("actor:1") == _mediaPeople["1"].Variants[1].File &&
+            System.IO.File.Exists(_mediaPreferencePath) && NextBridge.Latest?.SameInput(frame) == true &&
+            NextBridge.Latest?.Receipt == frame.Receipt, "Visible portrait change did not persist independently.");
+        GD.Print("ERATW_W1_PORTRAIT_INPUT:PASS clipped=true returned=true visible=true sameWait=true");
+    }
+
     private async Task TestW1VisibleNamesakesAsync(Guid session)
     {
         W1FixtureInput("608");
@@ -744,6 +785,7 @@ public partial class NextWorkbench
         GetWindow().Size = new Vector2I(1280, 720);
         await WaitForLayout(6);
         EnsureW1Reading();
+        if (OS.GetCmdlineUserArgs().Contains("--next-w1-portrait-controls")) await CheckPortraitScrollAsync(shared);
         var master = NativeStatus.ReadNumber(shared, "master");
         var namesakes = shared.Region!.People.Where(p => p.Name == "Gardener").ToArray();
         AssertNative(namesakes.Length == 2 && namesakes.Count(p => p.Index == master) == 1,

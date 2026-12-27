@@ -117,6 +117,11 @@ public partial class NextWorkbench
                 return body;
             }
             _sceneList = ListArea(_left, 12, 12, 172, 462);
+            _sceneList.GetParent<ScrollContainer>().GetVScrollBar().ValueChanged += _ =>
+            {
+                _portraitPress = null;
+                _sceneNamePress = null;
+            };
             // Inside the original 211..1709 reading band. No additional panel, frame or scrim.
             _paperActions = At(_reading, new Control { Name = "PaperActions", Visible = false,
                 ClipContents = true, MouseForcePassScrollEvents = false }, ActionStart, 18, 489, 258);

@@ -272,7 +272,8 @@ public partial class NextWorkbench
         private bool PortraitPressCurrent(PortraitPress press)
         {
             var row = press.Row;
-            return LivePortraitRow(row) && press.Trigger.IsVisibleInTree() && !press.Trigger.Disabled &&
+            return LivePortraitRow(row) && !press.Trigger.Disabled && press.Trigger.HasFocus() &&
+                ChoiceVisibility.Readable(_sceneList.GetParent<ScrollContainer>(), press.Trigger) &&
                 GetWindow().HasFocus() && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
                 _question is null && NextBridge.Latest is { } live && live.SessionId == row.Frame.SessionId &&
                 live.Revision == row.Frame.Revision && live.LoadEpoch == row.Frame.LoadEpoch &&
@@ -285,7 +286,8 @@ public partial class NextWorkbench
         private void ArmPortraitPress(PortraitRow row, Button button, int delta, Key? direction)
         {
             _portraitPress = null;
-            if (!LivePortraitRow(row) || DisplayedPortrait(row) is not { } current) return;
+            if (!LivePortraitRow(row) || DisplayedPortrait(row) is not { } current ||
+                !ChoiceVisibility.EnsureReadable(_sceneList.GetParent<ScrollContainer>(), button)) return;
             var choices = row.Check.Result;
             int at = Array.FindIndex(choices, item => item.File == current.File);
             if (at < 0 || choices.Length < 2) return;
