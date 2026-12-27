@@ -907,6 +907,20 @@ class Symbols:
             return self.time_macros.get(key if self.engine_ordered else name)
         return self.macros.get(key)
 
+    def assignment_target(self, name: str) -> str:
+        """Resolve a direct SET macro to its live cell before ordinary write checks."""
+        if not self.engine_ordered or not self.headers_known:
+            return name
+        if 'TIME' not in self.reserved and (clock := self.macro(name, clock=True)) is not None:
+            return f'TIME:{clock.number}'
+        key = canonical_key(name)
+        if (self.game and not self.author_source and self.macro_names and key in self.macro_names
+                and key not in self.private and key not in self.private_text
+                and (alias := self.game_macros.get(key)) and (decl := self.shared_decl(alias))
+                and decl.kind == 'int' and not decl.chara and decl.size == 1 and decl.second is None):
+            return decl.name
+        return name
+
     def _resolve_header_rows(self, package: PackageNames, forbidden, strict: bool) -> None:
         # Session calls this after whole-manifest conflict filtering and aliases.
         for spelling in self.constants:

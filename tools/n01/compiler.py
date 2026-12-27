@@ -7504,10 +7504,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif assign:
                 target, operator, source = assign.groups()
                 if symbols.native and not author and operator == '=':
-                    target = _digit_cell(target, symbols)
-                    if (symbols.engine_ordered and 'TIME' not in symbols.reserved
-                            and (clock := symbols.macro(target, clock=True)) is not None):
-                        target = f'TIME:{clock.number}'
+                    target = symbols.assignment_target(_digit_cell(target, symbols))
                     source = _digit_cell(source, symbols)
                 dest = _write_slot(target, symbols, update=operator, tcvar_owners=tcvar_owners)
                 if (symbols.native and symbols.engine_ordered and not author and operator == '='

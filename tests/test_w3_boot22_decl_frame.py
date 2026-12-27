@@ -107,6 +107,52 @@ def test_roster_methods_accept_the_two_getmeths_operands():
         assert bind_frames(invalid, src, sy.sum_sizes) is invalid
 
 
+def test_grouped_prefix_and_assignment_alias_keep_the_original_cells():
+    from tools.n01.terms import Unsupported, expression
+
+    cell = Shared('Cell', 'int', 1, True, 0, 2)
+    sy = Symbols(native=True, engine_ordered=True, game=True, macro_names={'WIDTH'},
+                 game_macros={'WIDTH': 'Cell'}, shared={'Cell': cell})
+    assert expression('++(LOCAL:1)', sy) == expression('++LOCAL:1', sy)
+    assert expression('--(LOCAL:9)', sy) == expression('--LOCAL:9', sy)
+    for text in ('++(LOCAL:1+2)', '++(LOCAL:COUNT)', '++(ARG:1)', '++(TARGET:1)', '++(LOCAL:1)++'):
+        with pytest.raises(Unsupported):
+            expression(text, sy)
+
+    def lower(symbols):
+        u, = c.lower(b'@SYSTEM_TITLE\nWIDTH = 180\nRETURN 0\n', author=False, aliases={},
+                     symbols=symbols, source_path='ERB/Test.ERB')
+        return u
+
+    assert lower(sy).ops[0].value.dest == Slot('Cell', (0,))
+    for target in ('FLAG', 'TARGET', 'RESULT', 'Cell:0', 'Cell + 1'):
+        assert lower(replace(sy, game_macros={'WIDTH': target})).issues
+    for changed in (replace(cell, size=2), replace(cell, chara=True), replace(cell, const_values=(180,))):
+        assert lower(replace(sy, shared={'Cell': changed})).issues
+
+
+@pytest.mark.skipif(ROOT is None, reason='PA_SOURCE required for menu scripts')
+def test_native_menu_guards_increment_one_fixed_local():
+    from tests.n01_linked import original_scripts
+
+    sites = {SHOP: ('qol_allitemsort', 197, 1),
+             'ERB/fromEN/QOL/QoL_Roster-Stalker.ERB': ('print_roster', 85, 1),
+             'ERB/コマンド関連/COMF/日常系/COMF422 天の声を聞く.ERB': ('広域チェック', 161, 9)}
+    deps = {'ERB/COMMON.ERB', 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB',
+            'ERB/魔改内容/TRANSLATION/CSV.ERB', 'ERB/fromEN/QOL/QoL_Misc.ERB',
+            'ERB/ステータス表示関連/IMAGE.ERB', 'ERB/MOVEMENTS/物件関連/COMMON2.ERB'}
+    raw, _, sy, _ = original_scripts(ROOT, sites.keys() | deps)
+    for path, (name, line, index) in sites.items():
+        u, = (u for u in c.lower(raw[path], author=False, aliases={}, symbols=sy, source_path=path)
+              if u.name == name)
+        assert not u.issues
+        ops = {o.at.line: o.value for o in u.ops if o.kind in ('if', 'store')}
+        assert ops[line].args[0].args[0] == Expr('preinc', (Slot('LOCAL', (index,)),))
+        if name == 'print_roster':
+            assert ops[23].value == ops[25].dest == ops[97].dest == Slot('默认角色画像横幅', (0,))
+            assert ops[23].dest == ops[97].value
+
+
 def test_three_pinned_value_frames_select_real_supplied_arguments():
     rows = (
         ('ERB/COMMON.ERB','2d9835abb58299c7913d7e573f4bd30f168e988e07a0cbd30cd0a1f27d1a479c','choice',37,

@@ -2283,7 +2283,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             if type(child) is not Slot or canonical_key(child.bank) != key or child.indices != (0,):
                 raise Unsupported('prefix-destination')
             left = Expr('preinc', (child,))
-        elif token in ('++', '--') and ordered and symbols.game and canonical_key(tokens[pos]) == 'LOCAL':
+        elif (token in ('++', '--') and ordered and symbols.game
+              and (canonical_key(tokens[pos]) == 'LOCAL' or not symbols.author_source and tokens[pos] == '(')):
+            # ReduceUnaryTerm examines the reduced variable. Grouping may
+            # enclose a single fixed LOCAL, never a computed destination.
             if _index_shadowed('LOCAL', symbols):
                 raise Unsupported('prefix-destination')
             child = parse(8)
