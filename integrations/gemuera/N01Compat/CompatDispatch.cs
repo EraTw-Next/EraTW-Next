@@ -1944,7 +1944,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
                 "tooltip-delay" or "tooltip-setduration" or "tooltip-setfontsize" or "tooltip-custom"
                     or "tooltip-format" or "tooltip-img" => sig.Parameters is [1],
                 "format-c" or "format-lc" or "format-ck" or "format-lck" or "format-cd" or "format-lcd"
-                    or "reuse-line" or "custom-bar" => sig.Parameters is [2],
+                    or "reuse-line" or "custom-bar" or "single-format" => sig.Parameters is [2],
                 "animation-await.i" or "print-rect.i" => sig.Parameters is [1],
                 "print-rect.iiii" => sig.Parameters is [1, 1, 1, 1],
                 "sprite-create.si" => sig.Parameters is [2, 1],

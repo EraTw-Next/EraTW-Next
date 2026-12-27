@@ -1777,15 +1777,16 @@ class Stage10Wave1Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'frame extent'):
             _frame_unit(replace(unit, private=(unit.private[0]._replace(size=1001),)), defaults=self.defaults)
 
-    def test_skip_precedes_column_reuse_and_bar_operands(self):
-        unit, _ = self.source(b'SKIPDISP 1\nPRINTFORMLC {LOCAL}\nREUSELASTLINE {LOCAL}\nDRAWLINEFORM -')
+    def test_skip_precedes_formatted_output_operands(self):
+        unit, _ = self.source(b'SKIPDISP 1\nPRINTFORMLC {LOCAL}\nREUSELASTLINE {LOCAL}\nDRAWLINEFORM -\n'
+                              b'PRINTSINGLEFORM {LOCAL}')
         self.assertFalse(unit.issues, unit.issues)
         p, grants, effects = self.compile_frame(unit)
         self.assertEqual(p.nodes[0].value.args[0].value, 1)
         self.assertEqual(grants[p.nodes[0].value.capability-1].name, 'skip-display')
         guards = [n.value for n in p.nodes if n.tag == 2]
-        self.assertEqual(len(guards), 3)
-        for guard, name in zip(guards, ('format-lc', 'reuse-line', 'custom-bar')):
+        self.assertEqual(len(guards), 4)
+        for guard, name in zip(guards, ('format-lc', 'reuse-line', 'custom-bar', 'single-format')):
             test, skipped = guard.arms[0]
             self.assertEqual(grants[test.args[0].value-1].name, 'ISSKIP')
             effect, = [e for g, e in effects if g.name == name]

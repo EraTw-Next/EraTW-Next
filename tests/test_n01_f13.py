@@ -1,9 +1,8 @@
 """Ordered output: bind once, preserve the native instruction and its arguments."""
-import json
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import ConditionalText, DataGroups, Draw, Format, Slot
 
 
@@ -12,7 +11,7 @@ class OrderedOutput(unittest.TestCase):
         result = build({'a.erb': '@SYSTEM_TITLE\n' + body + '\nRETURN\n' + more})
         self.assertFalse([(u.name, e.at.line, e.code) for u in result.files['a.erb'] for e in u.issues])
         result.draft('a.erb')
-        return unit(result), json.loads(_pack(result))['units']
+        return unit(result), _rule_proof(result)['units']
 
     def test_static_second_stage(self):
         for mask in ['150', 'MAX((LOCAL - STRLENS(ARGS)),0)']:

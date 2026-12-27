@@ -854,7 +854,7 @@ _NF = {'timed-int-nofocus': 3, 'timed-text-nofocus': 4}
 _MARKERS = {'catch', 'end-catch', 'else', 'end', 'default', 'end-select', 'do', 'local-label', 'local-point'}
 _LABELS = {'local-label', 'local-point'}
 _PRINT_EFFECTS = {'format-c', 'format-lc', 'format-ck', 'format-lck', 'format-cd', 'format-lcd',
-                  'reuse-line', 'custom-bar'}
+                  'reuse-line', 'custom-bar', 'single-format'}
 _PAUSE = {'pause-line', 'default-pause-line', 'print-string-wait'}
 _OUTPUT = {'text', 'format', 'print-string', 'print-string-line', 'print-string-wait', 'line', 'sif-line', 'newline',
            'default-text', 'default-line', 'pause-line', 'default-pause-line'}

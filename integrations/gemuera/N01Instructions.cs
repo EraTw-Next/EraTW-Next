@@ -1485,7 +1485,7 @@ internal sealed partial class ErbLoader
                     return new(0, default, "OK");
                 }
                 case "format-c" or "format-lc" or "format-ck" or "format-lck" or "format-cd" or "format-lcd"
-                        or "reuse-line" or "custom-bar" when args is [{ Kind: 2, Text: not null }]:
+                        or "reuse-line" or "custom-bar" or "single-format" when args is [{ Kind: 2, Text: not null }]:
                 {
                     if (GlobalStatic.Process.SkipPrint) return new(0, default, "OK");
                     var output = GlobalStatic.Console;
@@ -1501,7 +1501,8 @@ internal sealed partial class ErbLoader
                         output.UseUserStyle = true;
                         output.UseSetColorStyle = !service.EndsWith("d", StringComparison.Ordinal);
                         if (service.EndsWith("k", StringComparison.Ordinal)) text = GlobalStatic.EMediator.ConvertStringType(text);
-                        output.PrintC(text, service.StartsWith("format-c", StringComparison.Ordinal));
+                        if (service == "single-format") output.PrintSingleLine(text, false);
+                        else output.PrintC(text, service.StartsWith("format-c", StringComparison.Ordinal));
                         output.UseSetColorStyle = true;
                     }
                     return new(0, default, "OK");
