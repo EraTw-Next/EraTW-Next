@@ -156,8 +156,27 @@ public partial class NextWorkbench
             await WaitForLayout(2);
             _drawer.SelectPage(2);
             await WaitForLayout(2);
-            ((Button)_drawer.FindChild("PrivacyPrev", true, false)!).GrabFocus();
+            var previousKey = (Button)_drawer.FindChild("PrivacyPrev", true, false)!;
+            previousKey.GrabFocus();
             await WaitForLayout(2);
+            if (i == 0)
+            {
+                TapShortcut(Key.F10);
+                SendShortcut(Key.Left, true);
+                TapShortcut(Key.F10);
+                SendShortcut(Key.Left, true, echo: true);
+                AssertNative(!_privacy && previousKey.HasFocus() && _preferences.Current.PrivacyKey == 10,
+                    "An arrow held behind the curtain changed the privacy shortcut.");
+                SendShortcut(Key.Left, false);
+                SendShortcut(Key.Left, true);
+                AssertNative(_preferences.Current.PrivacyKey == 9, "A fresh left press did not change the shortcut.");
+                SendShortcut(Key.Left, true, echo: true);
+                SendShortcut(Key.Left, false);
+                AssertNative(_preferences.Current.PrivacyKey == 8, "A held adjustment stopped repeating.");
+                TapShortcut(Key.Right);
+                TapShortcut(Key.Right);
+                AssertNative(_preferences.Current.PrivacyKey == 10, "Could not restore the privacy shortcut.");
+            }
             if (!hidden) TapShortcut(Key.F10);
             AssertNative(_privacy != hidden && AudioServer.IsBusMute(0) == (manual || !hidden),
                 "Original privacy shortcut failed");

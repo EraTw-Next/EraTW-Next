@@ -11,6 +11,7 @@ internal sealed partial class PresentationDrawer
     private readonly List<Control> _order = [];
     private readonly Dictionary<Control, Action<int>> _steps = [];
     private readonly HashSet<Key> _revealKeys = [];
+    private (Key Code, Control Owner)? _adjustment;
     private HSlider? _drag;
 
     private void OnBackdrop(InputEvent input)
@@ -67,6 +68,7 @@ internal sealed partial class PresentationDrawer
     internal void InterruptDrag()
     {
         _outsidePress = false;
+        _adjustment = null;
         if (_drag is not { } slider) return;
         _drag = null;
         // The privacy curtain can consume the native mouse-up.
@@ -109,6 +111,21 @@ internal sealed partial class PresentationDrawer
         }
         var code = key.Keycode;
         if (code == Key.Escape) return; // The overlay stack arbitrates Back.
+        // The curtain can swallow either half of a stroke. Only repeat
+        // adjustments begun on this control after the last interruption.
+        if (code is Key.Left or Key.Right)
+        {
+            if (key.Pressed && key.Echo)
+            {
+                if (_adjustment is not { } held || held.Code != code || held.Owner != owner)
+                {
+                    _adjustment = null;
+                    viewport.SetInputAsHandled();
+                    return;
+                }
+            }
+            else _adjustment = key.Pressed && owner != null ? (code, owner) : null;
+        }
         // A hidden target consumes the entire stroke, even when layout has caught up by the next repeat.
         if ((!key.Pressed || key.Echo) && _revealKeys.Contains(code))
         {
