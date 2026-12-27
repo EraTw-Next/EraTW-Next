@@ -43,15 +43,15 @@ public partial class NextWorkbench
         InstallDisplayControls();
         InstallShortcuts();
         BuildMapNavigation();
-        BeginClip();
         var arg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--game-root=", StringComparison.Ordinal));
         string requested = arg == null ? ProjectSettings.GlobalizePath("res://Next/fixture") : arg["--game-root=".Length..];
+        BeginClip(arg == null ? null : requested);
         _ = PrepareWorkbenchAsync(requested, arg != null);
     }
 
     private string? _referenceMedia;
     private string _bootSource = "自动查找";
-    private void BeginClip()
+    private void BeginClip(string? selected)
     {
         var prefs = _preferences.Current;
         var choice = BootMedia.Choose(System.Environment.GetEnvironmentVariable("ERATW_BOOT_MEDIA"), prefs.BootVideo);
@@ -59,8 +59,7 @@ public partial class NextWorkbench
         var clip = choice.Clip;
         if (clip != null && (clip.StartsWith("res://", StringComparison.Ordinal) ||
             clip.StartsWith("user://", StringComparison.Ordinal))) clip = ProjectSettings.GlobalizePath(clip);
-        string? selected = OS.GetCmdlineUserArgs().FirstOrDefault(s => s.StartsWith("--game-root=", StringComparison.Ordinal));
-        _referenceMedia = MediaSourceRoot.Find(ProjectSettings.GlobalizePath("res://"), selected?["--game-root=".Length..]);
+        _referenceMedia = MediaSourceRoot.Find(ProjectSettings.GlobalizePath("res://"), selected);
         var opening = BootMedia.Resolve(clip, ProjectSettings.GlobalizePath("user://media"),
             ProjectSettings.GlobalizePath("res://assets/boot"));
         _boot.Begin(opening.Clip, 1f, prefs.ShowBootHint, _referenceMedia, opening.Rejected);

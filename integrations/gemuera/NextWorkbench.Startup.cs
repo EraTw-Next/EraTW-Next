@@ -105,7 +105,7 @@ public partial class NextWorkbench
                 _startupPicker = null;
                 recovery.Hide();
                 recovery.QueueFree();
-                BeginClip();
+                BeginClip(_gameRoot);
                 _ = PrepareWorkbenchAsync(_gameRoot, true);
             };
             pick = new Button { Name = "StartupChooseGame", Text = "选择游戏目录…" };
@@ -181,6 +181,8 @@ public partial class NextWorkbench
             AssertNative(_startupRecovery is not null && _nativeMain is null && NextBridge.Journal is null,
                 "An invalid second selection reached the native host.");
             picker.EmitSignal(FileDialog.SignalName.DirSelected, fixture);
+            AssertNative(_referenceMedia == Path.GetFullPath(fixture),
+                "Recovery retained media from the rejected game directory.");
             var ready = await WaitFor(frame => frame.RequestId >= 0 && frame.FunctionName == "NEXT_MENU");
             await WaitForPresentationAsync(ready);
             AssertModernTree();

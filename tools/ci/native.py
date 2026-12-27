@@ -326,9 +326,15 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
         invalid.mkdir()
         reviewed_fixture = root / "original-fixture"
         shutil.copytree(fixture, reviewed_fixture)
+        # Both candidates are recognized media roots. Recovery must switch
+        # sources even though the original command line still names the first.
+        for candidate in (invalid, reviewed_fixture):
+            (candidate / "bad").mkdir(exist_ok=True)
         entry = [executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
                  "--", "--game-root=" + str(invalid)]
         environment = probe_environment(root)
+        environment.pop("ERATW_MEDIA_ROOT", None)
+        environment.pop("PA_SOURCE", None)
 
         def run_args(*options):
             verify_modern_entries(project)
