@@ -77,7 +77,19 @@ public partial class NextWorkbench
     private async Task<bool> LoadingStep(string label)
     {
         _boot.Progress(label);
+        return await YieldBootFrame();
+    }
+
+    private long _buildSlice;
+    private async Task<bool> YieldBootFrame(bool budgeted = false)
+    {
+        if (_closing || !IsInsideTree()) return false;
+        // The film pumps after ProcessFrame. Return to the tree between
+        // costly construction steps without flashing a new status label.
+        if (budgeted && System.Diagnostics.Stopwatch.GetElapsedTime(_buildSlice).TotalMilliseconds < 24)
+            return true;
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        _buildSlice = System.Diagnostics.Stopwatch.GetTimestamp();
         return IsInsideTree() && !_closing;
     }
 

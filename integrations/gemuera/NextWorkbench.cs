@@ -122,8 +122,12 @@ public partial class NextWorkbench : Control
         startup?.Mark("configure");
         BuildSceneToolbar(layout);
         startup?.Mark("toolbar");
+        if (!await YieldBootFrame(budgeted: true)) return;
+        startup?.Mark("yieldToolbarBuild");
         BuildCheckpointPanel(_sceneToolbar);
         startup?.Mark("slots");
+        if (!await YieldBootFrame(budgeted: true)) return;
+        startup?.Mark("yieldSlotsBuild");
         BuildInfoPanels(_sceneToolbar);
         BuildRoutePanel(_sceneToolbar);
         _newGame = new Button { Text = "开始新游戏", Visible = false };
@@ -151,13 +155,19 @@ public partial class NextWorkbench : Control
         BuildWorldNavigation(_hostArea,
             _test || (!explicitGameRoot && OS.GetCmdlineUserArgs().Contains("--next-w1-original")));
         startup?.Mark("navigation");
+        if (!await YieldBootFrame(budgeted: true)) return;
+        startup?.Mark("yieldNavigationBuild");
         BuildHistory();
         BuildReadingSize();
         _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
         ApplyModernCanvas();
         startup?.Mark("history");
+        if (!await YieldBootFrame(budgeted: true)) return;
+        startup?.Mark("yieldHistoryBuild");
         BuildScrollView();
         startup?.Mark("scroll");
+        if (!await YieldBootFrame(budgeted: true)) return;
+        startup?.Mark("yieldScrollBuild");
         BuildCharacterArt();
         BuildReadingContextBar();
         BuildSceneMedia();
