@@ -2566,9 +2566,15 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     number = int(tokens[pos])
                     pos += 1
                 elif symbols.native and NAME.fullmatch(tokens[pos]):
-                    # CsvText is a stable leaf: only a direct integer cell, never a computed axis.
                     number = parse(1)
-                    if type(number) is not Slot or is_text(number) or not all(type(i) is int for i in number.indices):
+                    if type(number) is not Slot or is_text(number):
+                        raise Unsupported('csv-text')
+                    # CsvcstrMethod takes the template number. Resolve the
+                    # current roster entry through NO at the point of use.
+                    if not all(type(i) is int for i in number.indices) and not (
+                            ordered and symbols.game and not symbols.author_source and number.bank == 'NO'
+                            and not _index_shadowed('NO', symbols) and not _index_shadowed(builtin, symbols)
+                            and stable_index(number)):
                         raise Unsupported('csv-text')
                 else:
                     raise Unsupported('csv-text')

@@ -3,7 +3,7 @@ import pytest
 
 from tests.n01_linked import linked_public_package
 from tools.n01.binary_pack import native_policy
-from tools.n01.symbols import Symbols
+from tools.n01.symbols import BUILTINS, Symbols
 from tools.n01.terms import CSV_NAME_BANKS, Unsupported, expression
 
 
@@ -31,6 +31,30 @@ def test_name_search_retains_bank_identity_and_optional_bounds(tmp_path):
         'query.FINDELEMENT.BASENAME.1': ((1, 1, 2), 1),
     }
     assert not any(b.access == 'write' for b in grants)
+
+
+def test_csv_text_uses_the_current_roster_number_and_live_column(tmp_path):
+    raw = b"""@SYSTEM_TITLE
+#DIM Owner
+Owner = 1
+LOCAL = 10
+PRINTFORML %CSVCSTR(NO:Owner, LOCAL,)%
+RETURN 0
+"""
+    _, _, grants = linked_public_package(tmp_path, raw)
+    by_name = {grant.name: grant for grant in grants}
+    assert (by_name['NO'].parameters, by_name['NO'].result) == ((1,), 1)
+    assert (by_name['CSVCSTR'].parameters, by_name['CSVCSTR'].result) == ((1, 1), 2)
+    assert 'CSTR' not in by_name
+
+
+def test_csv_text_requires_stable_and_unshadowed_template_access():
+    for axis, overrides in [('(++LOCAL)', {}), ('ARG', {'author_source': True}),
+                            ('ARG', {'macro_names': {'NO'}}), ('ARG', {'macro_names': {'CSVCSTR'}})]:
+        symbols = Symbols(native=True, game=True, engine_ordered=True, headers_known=True,
+                          builtins=BUILTINS, **({'macro_names': set()} | overrides))
+        with pytest.raises(Unsupported, match='csv-text'):
+            expression(f'CSVCSTR(NO:{axis},10)', symbols, actual=True)
 
 
 def test_no_new_writes_or_unregistered_name_lookups():
