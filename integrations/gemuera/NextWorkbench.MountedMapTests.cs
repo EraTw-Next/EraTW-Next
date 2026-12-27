@@ -9,6 +9,24 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
+        internal static void TestEmptyMapBoundary(NativeFrame current)
+        {
+            var next = current with { RequestId = current.RequestId + 1, Revision = current.Revision + 1 };
+            AssertNative(SameEmptyTravelPage(current, next), "Fresh empty poll lost local continuity.");
+            var map = NeutralMapFrame();
+            NativeFrame[] boundaries = [
+                current, next with { RequestId = current.RequestId }, next with { Revision = current.Revision },
+                next with { SessionId = Guid.Empty }, next with { LoadEpoch = current.LoadEpoch + 1 },
+                next with { ContentEpoch = current.ContentEpoch + 1 }, next with { InputType = "StrValue" },
+                next with { FunctionName = "OTHERREGIONS" }, next with { SourceFile = "" },
+                next with { SourceLine = current.SourceLine + 1 }, next with { TimeoutMs = 81 },
+                next with { AuthorShowsTimer = !current.AuthorShowsTimer }, next with { Choices = map.Choices },
+                next with { Region = map.Region }, next with { Ended = true }, next with { Error = "stopped" }
+            ];
+            foreach (var boundary in boundaries)
+                AssertNative(!SameEmptyTravelPage(current, boundary), "A changed map inherited a local gesture.");
+        }
+
         internal static void TestPortraitCandidates()
         {
             static RegionPerson Person(long index, long? number) =>
@@ -274,6 +292,7 @@ public partial class NextWorkbench
                     $"Timed map {observed}: open={MapNavigationOpen} atlas={_scroll!.AtlasPanel.Visible} top={_overlays.Top} receipt={tick.Receipt?.RequestId} expected={returned.RequestId}.");
             }
             AssertNative(observed == 3, $"Expected three timed map prompts, saw {observed}.");
+            ScrollView.TestEmptyMapBoundary(_boundScroll!);
             var entry = UiControl<Button>(_scroll!, "BetaAllActions");
             // Compare owner receipts to the same owner, not to the journal's
             // deserialized world arrays. Capture once before any local gesture.
@@ -336,6 +355,24 @@ public partial class NextWorkbench
             await NextEmptyTick();
             AssertNative(entry.HasFocus() && !_overlays.BlocksFloating && !W1Scroll.AtlasPanel.Visible,
                 "Escape reopened the empty atlas or lost focus.");
+            // Hold a real mouse press through the transition. Only the next
+            // map should own focus, and the old release must be inert.
+            PressW1Button(entry);
+            await NextEmptyTick();
+            var oldKey = UiControl<Button>(W1Scroll, "CloseUnlocatedAtlas");
+            var held = oldKey.GetGlobalRect().GetCenter();
+            ReadingPointer(held, true);
+            AssertNative(oldKey.HasFocus(), "Pointer missed the last empty atlas.");
+            var routes = await WaitFor(f => f.FunctionName == "OTHERREGIONS" && f.Choices.Length == 6 &&
+                f.RequestId > returned.RequestId);
+            await WaitForPresentationAsync(routes);
+            await WaitForLayout();
+            ReadingPointer(held, false);
+            await WaitForLayout();
+            AssertNative(MapNavigationOpen && _overlays.Top == UiLayer.Map && !W1Scroll.AtlasPanel.Visible &&
+                UiControl<Button>(_mapNavigation, "MapDestination_0").HasFocus() &&
+                NextBridge.Latest?.Receipt == idleReceipt, "New routes inherited an empty map gesture.");
+            AssertPendingScroll(routes);
             GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1");
             await CloseAsync(0);
         }

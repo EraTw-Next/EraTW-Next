@@ -236,13 +236,13 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
                    (79, "集市　单程 8 分"), (100, "返回")]
         rows = "".join(f'PRINTBUTTON "[{n}] - {title}", {n}\nPRINTL\n' for n, title in choices)
         homes = "".join(f'PRINTBUTTON "[{i}] - 临水住处 {i}", {i}\nPRINTL\n' for i in range(26))
-        source.write_text("@SYSTEM_TITLE\nCALL SET_MAINHOME\nCALL 引っ越し初期位置設定\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nRETURN\n\n" +
+        source.write_text("@SYSTEM_TITLE\nCALL SET_MAINHOME\nCALL 引っ越し初期位置設定\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nCALL OTHERREGIONS\nRETURN\n\n" +
                           '@SET_MAINHOME\nPRINTL 请查看地区介绍再决定。\nPRINTBUTTON "湖区", 2000\nPRINTL\n'
                           'PRINTBUTTON "山地", 2001\nPRINTL\nPRINTBUTTON "确定地区", 1999\nPRINTL\nINPUT\nRETURN\n\n'
                           '@引っ越し初期位置設定\nPRINTL 请阅读入住条件。\n' + homes + 'INPUT\nRETURN\n\n@OTHERREGIONS\n' +
                           rows + "INPUT\nPRINTFORML 已选择 {RESULT}\nWAIT\nRETURN\n\n"
-                          '@COM604(ARG)\nIF ARG == 0\n    PRINTL 路线未开放\n$REFRESH\n    CALL ROUTE_NOTICE\n'
-                          '    TINPUT 80, -1, 0, ""\n    GOTO REFRESH\nENDIF\n'
+                          '@COM604(ARG)\nIF ARG == 0\n    PRINTL 路线未开放\n    REPEAT 64\n        CALL ROUTE_NOTICE\n'
+                          '        TINPUT 80, -1, 0, ""\n    REND\n    RETURN\nENDIF\n'
                           'PRINTBUTTON "渡口", 23\nPRINTL\nIF ARG == 99\n    PRINTBUTTON "返回标题", ARG\nELSE\n    PRINTBUTTON "回去", ARG\nENDIF\nPRINTL\n'
                           "INPUT\nPRINTFORML 已返回 {RESULT}\nWAIT\nRETURN\n\n@ROUTE_NOTICE\nPRINTL 暂无通行路线\nRETURN\n", encoding="utf-8-sig")
         region = root / "region.json"
