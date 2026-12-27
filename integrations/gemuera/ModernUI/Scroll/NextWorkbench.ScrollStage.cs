@@ -411,8 +411,8 @@ public partial class NextWorkbench
                     if (_owner._hotkeys.PreviewIndex >= 0) return;
                 }
             }
-            else if (!RefreshTimedWorldRows()) Refresh();
-            timing?.Part("paint");
+            else if (!RefreshTimedWorldRows()) Refresh(timing);
+            timing?.Mark("paint");
             if (keepEntry && _allActions.IsVisibleInTree() && !_allActions.Disabled && !_owner.PresentationOwnsInput &&
                 !_owner._privacy)
             {
@@ -469,7 +469,7 @@ public partial class NextWorkbench
             }
         }
 
-        private void Refresh()
+        private void Refresh(ProjectionTrace? timing = null)
         {
             var p = CurrentLook;
             var token = BetaThemes[_themeIndex];
@@ -489,6 +489,7 @@ public partial class NextWorkbench
                 scrimMat.SetShaderParameter("pattern_mode", token.Pattern);
                 scrimMat.SetShaderParameter("panel_size", _scrimRect.Size);
             }
+            timing?.Part("paper");
             TintAtlas();
             TintNoticeBar(p, _systemBody.GetVScrollBar());
             TintWorldNotice(p);
@@ -496,6 +497,7 @@ public partial class NextWorkbench
             _baseBars[0].Color = p.AccentBar;
             _baseBars[1].Color = p.AccentText;
             // 保留 StyleBoxFlat 与真实 BgColor.A，确保 HudSnapshot().opacity 等测试探针兼容
+            timing?.Part("tints");
             var style = Box(p.ChromeBg, p.ChromeBorder, token.Width, token.Radius, 0, 0, p.ChromeShadow, 8);
             foreach (var panel in new[] { _left, _right, _quickSettings, _settings, _windowPanel, _atlas, _actorMenu, _profile, _report, _notice, _confirm, _intent })
             {
@@ -517,6 +519,7 @@ public partial class NextWorkbench
             _topDeco.QueueRedraw();
             _message.AddThemeStyleboxOverride("normal", Box(new Color(p.ChromeBg, .95f), p.ChromeBorder, 1, token.Radius, 12, 6, p.ChromeShadow, 6));
             _message.AddThemeColorOverride("font_color", p.Ink);
+            timing?.Part("relief");
             foreach (var r in _rules) r.Color = p.Rule;
             foreach (var l in _inkLabels) l.AddThemeColorOverride("font_color", p.Ink);
             foreach (var l in _accentLabels) l.AddThemeColorOverride("font_color", p.AccentText);
@@ -534,7 +537,9 @@ public partial class NextWorkbench
             if (_question is { } ask && _owner.ScrollReady() &&
                 _confirmButtons[0].GetThemeFontSize("font_size") != Math.Clamp(_type - 4, 19, 32))
                 BindConfirmation(ask, _questionText);
+            timing?.Part("labels");
             StyleActionButtons(_buttons.Concat(_rows).Concat(_items).Concat(_directoryItems).Concat(_confirmButtons));
+            timing?.Part("buttons");
             // These controls sit over illustrated scenery rather than on a panel.
             foreach (var tab in new[] { _toolsKey, _itemLookup, _inventoryStop })
             {
@@ -557,21 +562,27 @@ public partial class NextWorkbench
                 input.AddThemeColorOverride("caret_color", p.Ink);
             }
             Speaker.AddThemeColorOverride("font_color", p.SpeakerInk);
+            timing?.Part("inputs");
             RefreshSettingsLabels();
+            timing?.Part("settings");
             var readingFont = _sansReading ? _sans : _song;
             Passage.AddThemeFontOverride("normal_font", readingFont);
             Passage.AddThemeFontSizeOverride("normal_font_size", _type);
             Passage.AddThemeConstantOverride("line_separation", Mathf.RoundToInt(_type * 1.65f - readingFont.GetHeight(_type)));
             foreach (var body in new[] { Passage, _noticeBody, _systemBody, _rolePromptBody, _reportText, _profileText })
                 body.AddThemeColorOverride("default_color", p.Ink);
+            timing?.Part("font");
             _owner.StyleScrollPassage(Passage);
             _noticeBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             _systemBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             _rolePromptBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
+            timing?.Part("passage");
             TintProfile();
             _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder,
                 p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);
+            timing?.Part("gallery");
             TintModernHud();
+            timing?.Part("chrome");
             _paintedTheme = _themeIndex;
         }
     }
