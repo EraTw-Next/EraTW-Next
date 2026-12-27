@@ -256,9 +256,20 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
             text=True, encoding="utf-8", errors="replace", timeout=80)
     print(result.stdout)
     print(result.stderr)
+    validate_map_input(result)
+
+
+def validate_map_input(result: subprocess.CompletedProcess[str]) -> None:
     check_clean_exit(result)
-    if result.stdout.splitlines().count("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1") != 1:
-        raise RuntimeError("Missing live map input checks.")
+    lines = result.stdout.splitlines()
+    for witness in (
+        "ERATW_HOME_NOTICE:PASS mouse=true keyboard=true offset=true focus=true",
+        "ERATW_SCROLL_MAP_PROJECTION:PASS neutral=true mountedN01=false realScrollView=true "
+        "preferred=COM400,OTHERREGIONS fallback=true focus=true reopened=false sameWait=true",
+        "ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1",
+    ):
+        if lines.count(witness) != 1:
+            raise RuntimeError("Missing or repeated live map check: " + witness)
 
 
 def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> None:

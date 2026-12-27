@@ -3,7 +3,7 @@ import json
 import subprocess
 import unittest
 
-from tools.ci.native import required_scroll_markers, validate_preview, validate_run
+from tools.ci.native import required_scroll_markers, validate_map_input, validate_preview, validate_run
 
 
 class NativeResultTests(unittest.TestCase):
@@ -30,6 +30,22 @@ class NativeResultTests(unittest.TestCase):
             if preview:
                 stdout += "\n" + "\n".join(required_scroll_markers("write"))
         return subprocess.CompletedProcess(["godot"], code, stdout, stderr)
+
+    def test_map_requires_each_real_surface_once(self):
+        rows = [
+            "ERATW_HOME_NOTICE:PASS mouse=true keyboard=true offset=true focus=true",
+            "ERATW_SCROLL_MAP_PROJECTION:PASS neutral=true mountedN01=false realScrollView=true "
+            "preferred=COM400,OTHERREGIONS fallback=true focus=true reopened=false sameWait=true",
+            "ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1",
+        ]
+        output = "\n".join(rows)
+        validate_map_input(self.result(stdout=output))
+        for row in rows:
+            for changed in ("", row + "\n" + row, row.replace("true", "false", 1)):
+                with self.subTest(row=row, changed=changed), self.assertRaises(RuntimeError):
+                    validate_map_input(self.result(stdout=output.replace(row, changed)))
+        with self.assertRaises(RuntimeError):
+            validate_map_input(self.result(stdout=output, stderr="ERROR: late shutdown failure"))
 
     def test_clean_run(self):
         self.assertEqual(validate_run(self.result()), {"expectedWelcome": "NEXT_READY"})
