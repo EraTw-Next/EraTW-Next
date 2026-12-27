@@ -39,10 +39,19 @@ internal sealed class InteractionMap : IInteractionMap
     public PresentedCommand Route(string function, string label, string value, int count)
     {
         var caption = label.Trim();
-        int end = caption.IndexOf(']');
+        int start = caption.IndexOf('['), end = caption.IndexOf(']');
         if (end > 1 && caption[0] == '[' && caption[1..end].Trim() == value &&
-            caption[(end + 1)..].TrimStart() is { Length: > 0 } body) caption =
-                body.StartsWith("- ", StringComparison.Ordinal) && body.Length > 2 ? body[2..].TrimStart() : body;
+            caption[(end + 1)..].TrimStart() is { Length: > 0 } body)
+        {
+            var name = function is "COM400" or "COM604" or "OTHERREGIONS"
+                ? body.TrimStart('-').TrimStart() : body;
+            caption = name.Length == 0 ? body : name;
+        }
+        // The original COM400 text navigator also prints name[n]. Only
+        // remove a single matching suffix, never derive a value from it.
+        else if (function == "COM400" && end == caption.Length - 1 &&
+            start > 0 && end > start + 1 && caption[(start + 1)..end].Trim() == value)
+            caption = caption[..start].TrimEnd();
         bool risk = caption is "退出游戏" or "返回标题" or "退出至标题" or "结束游戏" or "删除存档" or
             "清空缓存" or "重置默认" or "恢复默认" or "タイトルに戻る" or "ゲーム終了" or "Exit Game";
         CommandArea area = function.ToUpperInvariant() switch
