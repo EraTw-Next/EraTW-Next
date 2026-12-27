@@ -1278,7 +1278,11 @@ public partial class NextWorkbench
             {
                 GetWindow().Size = viewportSize;
                 await WaitForLayout(4);
+                var routePort = selectedRoute.GetParent().GetParent<ScrollContainer>();
                 PressW1Button(selectedRoute);
+                AssertNative(_depart.IsVisibleInTree() && _exitIntent != null,
+                    $"Resized route at {viewportSize} did not select: {selectedRoute.GetGlobalRect()} in " +
+                    $"{routePort.GetGlobalRect()} offset={routePort.ScrollVertical} focus={FocusOwner?.Name}.");
                 _depart.GrabFocus();
                 var observed = NextBridge.Latest!;
                 using var escDown = new InputEventKey { Keycode = Key.Escape, Pressed = true };

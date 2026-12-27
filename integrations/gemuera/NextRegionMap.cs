@@ -204,6 +204,13 @@ public partial class NextRegionMap : VBoxContainer
         _rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _rows.AddThemeConstantOverride("separation", 5);
         _scroll.AddChild(_rows);
+        // A responsive layout can clip a focused row without moving focus.
+        // Re-align on resize only, so normal wheel browsing remains free.
+        _scroll.Resized += () =>
+        {
+            if (_scroll.IsInsideTree() && _scroll.GetViewport().GuiGetFocusOwner() is Button focused &&
+                focused.GetParent() == _rows) ChoiceVisibility.Reveal(_scroll, focused);
+        };
         _scroll.GetVScrollBar().ValueChanged += _ =>
         {
             if (_inspectionPress?.GetParent() == _rows) CancelInspectionPress();
