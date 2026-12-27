@@ -60,7 +60,7 @@ public partial class NextWorkbench
     private (Button Button, NativeFrame Frame, int Slot)? _checkpointPress;
     private (Guid Session, long Revision)? _savingWait, _savedWait;
 
-    private void BuildCheckpointPanel(HBoxContainer toolbar)
+    private async Task<bool> BuildCheckpointPanelAsync(HBoxContainer toolbar)
     {
         _checkpoints = new Button { Text = "存读档", Disabled = true, Visible = false };
         toolbar.AddChild(_checkpoints);
@@ -194,32 +194,41 @@ public partial class NextWorkbench
         grid.AddThemeConstantOverride("h_separation", 10);
         grid.AddThemeConstantOverride("v_separation", 10);
 
-        _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = -1, MaxValue = int.MaxValue, Step = 1, Value = 1, CustomMinimumSize = new Vector2(96, 32) };
-        for (int index = 0; index < _manualSlots.Length; index++)
+        try
         {
-            int slot = index;
-            var tile = new Button
+            for (int index = 0; index < _manualSlots.Length; index++)
             {
-                Name = $"BetaSlot{slot:00}",
-                Text = $"槽位 {slot:00}",
-                AccessibilityName = $"手动槽 {slot:00}",
-                CustomMinimumSize = new Vector2(128, 50),
-                SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                ToggleMode = true,
-                ButtonPressed = slot == 1,
-                Visible = slot < 20,
-                MouseDefaultCursorShape = CursorShape.PointingHand
-            };
-            tile.Pressed += () =>
-            {
-                _checkpointSlot.Value = slot;
-                tile.SetPressedNoSignal(true);
-            };
-            _manualSlots[index] = tile;
-            grid.AddChild(tile);
+                int slot = index;
+                var tile = new Button
+                {
+                    Name = $"BetaSlot{slot:00}",
+                    Text = $"槽位 {slot:00}",
+                    AccessibilityName = $"手动槽 {slot:00}",
+                    CustomMinimumSize = new Vector2(128, 50),
+                    SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                    ToggleMode = true,
+                    ButtonPressed = slot == 1,
+                    Visible = slot < 20,
+                    MouseDefaultCursorShape = CursorShape.PointingHand
+                };
+                tile.Pressed += () =>
+                {
+                    _checkpointSlot.Value = slot;
+                    tile.SetPressedNoSignal(true);
+                };
+                _manualSlots[index] = tile;
+                grid.AddChild(tile);
+                if ((index + 1) % 10 == 0 && !await YieldBootFrame(budgeted: true, probe: "slots"))
+                    return false;
+            }
+            // Enter the tree together instead of reflowing the grid for each slot.
+            controls.AddChild(grid);
         }
-        // Enter the tree together instead of reflowing the grid for each slot.
-        controls.AddChild(grid);
+        finally
+        {
+            if (grid.GetParent() == null) grid.Free();
+        }
+        _checkpointSlot = new SpinBox { Name = "BetaSlot", MinValue = -1, MaxValue = int.MaxValue, Step = 1, Value = 1, CustomMinimumSize = new Vector2(96, 32) };
         _checkpointSlot.ValueChanged += value => {
             _checkpointPress = null;
             if (value < 0) _checkpointSlot.GetLineEdit().Clear();
@@ -265,6 +274,7 @@ public partial class NextWorkbench
             ui.CancelGesture();
         };
         _checkpoints.Pressed += OpenCheckpointModal;
+        return true;
     }
 
     private void SelectGalleryPage(int page)

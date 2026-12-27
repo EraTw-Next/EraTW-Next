@@ -6,6 +6,15 @@ using System.Linq;
 
 public partial class NextWorkbench
 {
+    private string? _closeDuringBuild;
+    private void ConfigureBootCloseProbe()
+    {
+        const string prefix = "--next-close-during-build=";
+        var args = OS.GetCmdlineUserArgs();
+        if (DisplayServer.GetName() == "headless" && args.Contains("--next-modern-entry-test"))
+            _closeDuringBuild = args.FirstOrDefault(x => x.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..];
+    }
+
     private static bool ForbiddenSurface(Node node) => node is EmueraContent or FirstWindow or NextNativeSurface;
 
     private void AssertModernTree()

@@ -225,7 +225,7 @@ public partial class NextWorkbench
         column.AddThemeConstantOverride("separation", 8);
         _readingRail.AddChild(column);
         BuildInlinePlaceStrip(column);
-        column.AddChild(_mediaBay);
+        column.AddChild(new Control { Name = "MediaBay", MouseFilter = MouseFilterEnum.Ignore, Visible = false });
         var title = _storyHeading = new Label { Name = "StoryHeading", Text = "叙事记录" };
         title.AddThemeFontSizeOverride("font_size", 14);
         _railAccentLabels.Add(title);

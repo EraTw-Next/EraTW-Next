@@ -113,6 +113,17 @@ def run(project: Path) -> None:
             if evidence != [expected] or "leaked at exit" in log:
                 raise RuntimeError(f"Modern entry failed {route!r} {result.returncode}\n{log}")
             print(route or "default", evidence[0])
+        for stage in ("slots",):
+            result = subprocess.run([env["GODOT_BIN"], "--headless", "--audio-driver", "Dummy",
+                                     "--path", str(project), "--", "--next-modern-entry-test",
+                                     "--next-close-during-build=" + stage], cwd=project, env=env,
+                                    text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=60)
+            check_clean_exit(result)
+            log = result.stdout + result.stderr
+            marker = "ERATW_BOOT_CLOSE:PASS stage=" + stage
+            if log.splitlines().count(marker) != 1 or "ERATW_MODERN_ENTRY:" in log or "leaked at exit" in log:
+                raise RuntimeError(f"Close during {stage} did not stop startup cleanly\n{log}")
+            print(marker)
     checkpoint_roundtrip(project)
 
 

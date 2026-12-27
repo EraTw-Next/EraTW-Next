@@ -62,8 +62,6 @@ public partial class NextWorkbench
     }
 
     // FramePreDraw also covers the final deferred Container sort on a resize.
-    private readonly Control _mediaBay = new() { Name = "MediaBay", MouseFilter = MouseFilterEnum.Ignore, Visible = false };
-
     private void PlaceFloatingWindows()
     {
         UpdateReadingContextBar();

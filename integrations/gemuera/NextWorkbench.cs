@@ -52,6 +52,7 @@ public partial class NextWorkbench : Control
         _fixedCanvasPreview = true;
         _previewOriginalW1Portrait = OS.GetCmdlineUserArgs().Contains("--next-w1-original-portrait");
         _showLiveRoles = _startWithLiveRoles = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
+        ConfigureBootCloseProbe();
         BeginPresentation();
     }
 
@@ -124,7 +125,7 @@ public partial class NextWorkbench : Control
         startup?.Mark("toolbar");
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldToolbarBuild");
-        BuildCheckpointPanel(_sceneToolbar);
+        if (!await BuildCheckpointPanelAsync(_sceneToolbar)) return;
         startup?.Mark("slots");
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldSlotsBuild");

@@ -81,14 +81,17 @@ public partial class NextWorkbench
     }
 
     private long _buildSlice;
-    private async Task<bool> YieldBootFrame(bool budgeted = false)
+    private async Task<bool> YieldBootFrame(bool budgeted = false, string? probe = null)
     {
         if (_closing || !IsInsideTree()) return false;
         // The film pumps after ProcessFrame. Return to the tree between
         // costly construction steps without flashing a new status label.
-        if (budgeted && System.Diagnostics.Stopwatch.GetElapsedTime(_buildSlice).TotalMilliseconds < 24)
+        bool testClose = probe != null && probe == _closeDuringBuild;
+        if (!testClose && budgeted && System.Diagnostics.Stopwatch.GetElapsedTime(_buildSlice).TotalMilliseconds < 24)
             return true;
+        if (testClose) Callable.From(() => Notification((int)NotificationWMCloseRequest)).CallDeferred();
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (testClose && _closing && _nativeMain == null) GD.Print($"ERATW_BOOT_CLOSE:PASS stage={probe}");
         _buildSlice = System.Diagnostics.Stopwatch.GetTimestamp();
         return IsInsideTree() && !_closing;
     }
