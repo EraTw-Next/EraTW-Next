@@ -65,6 +65,44 @@ RETURN TAG_COUNT
         assert 'postfix-destination' in {i.code for i in script(raw.replace('#DIM DYNAMIC TAG_COUNT', invalid))[1].issues}
 
 
+def test_local_method_exit_preserves_borrowed_vector_and_skips_rest_of_loop(tmp_path):
+    from tests.n01_linked import linked_public_package, run_frame_packages
+
+    raw = """@SYSTEM_TITLE
+#DIM DYNAMIC Staff, 4
+#DIM DYNAMIC Matched
+Matched = CheckStaff(Staff, 3)
+RETURN Matched * 100 + Staff:2 * 10 + Staff:3
+@CheckStaff(StaffRef, ARG)
+#FUNCTION
+#DIM REF StaffRef
+SIF ARG == 0
+    GOTO Done
+FOR LOCAL, 0, 4
+    StaffRef:LOCAL = LOCAL + 1
+    SIF StaffRef:LOCAL == ARG
+        GOTO Done
+NEXT
+RETURNF -1
+$DONE
+RETURNF 1
+"""
+    packages = (linked_public_package(tmp_path / str(n), raw.replace('Staff, 3', f'Staff, {n}').encode())
+                for n in (0, 3, 5))
+    grants, outcomes = run_frame_packages(tmp_path, packages)
+    assert {'frame.d.i.bind', 'frame.d.i.lend'} <= grants[0].keys()
+    assert outcomes == [dict(State=2, Code='OK', Scalar=n, Text='') for n in (100, 130, -66)]
+
+
+def test_ref_methods_still_require_bound_local_edges_and_cannot_restart_or_yield():
+    body = '@CheckStaff(StaffRef)\n#FUNCTION\n#DIM REF StaffRef\n'
+    for invalid in ('GOTO Missing', 'GOTO Done\n$done\n$DONE', '$done\nGOTO done',
+                    'GOTO Done\nFOR LOCAL, 0, 2\n$Done\nNEXT', 'GOTO Done\n$Done\nRESTART',
+                    'GOTO Done\nWAIT\n$Done', 'GOTOFORM %ARGS%\n$Done'):
+        method, = script(body + invalid + '\nRETURNF StaffRef:0\n')
+        assert method.issues, invalid
+
+
 def test_preview_disposal_requires_the_guard_on_the_same_borrowed_cell(tmp_path):
     from tests.n01_linked import linked_public_package
 

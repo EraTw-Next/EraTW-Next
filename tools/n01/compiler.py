@@ -3790,7 +3790,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
     release = None
     boot22 = False
     qol_sort = False
-    if symbols.native and symbols.game and symbols.engine_ordered and not author:
+    ordered_game = symbols.native and symbols.engine_ordered and symbols.game and not author
+    if ordered_game:
         from .binary_pack import system_source
         from . import w3_boot22_arrays, w3_boot22_decl_frame, w3_boot22_io_gfx
         boot22 = not aliases and system_source(source_path)
@@ -3803,8 +3804,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         release = ReleasePP(symbols.macro_names or ())
         # Native quoted FORM operands use the same live name tokens as PRINTFORM.
         symbols.dialogue_operands = True
-    title_source = (symbols.game and symbols.game_title and not author and not aliases
-                    and symbols.native and symbols.engine_ordered and sha256(raw).hexdigest() == TITLE_DIGEST)
+    title_source = (ordered_game and symbols.game_title and not aliases
+                    and sha256(raw).hexdigest() == TITLE_DIGEST)
     private: list[Private | PrivateText | PrivateMatrix | PrivateRef] = []
     # The same list is cleared (not rebound) at each unit boundary. VARSIZE
     # needs the storage class, not just the bounds used for checking indices.
@@ -3909,14 +3910,14 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                             for d in private if not isinstance(d, PrivateRef))
                     and all(bare and default is None for bank, _, default, bare in specs if bank in refs))
                 ordered_ref_method = (
-                    method is not None and (returns == 'int' or returns == 'str' and symbols.game and not author)
+                    method is not None and (returns == 'int' or returns == 'str' and ordered_game)
                     and symbols.native and symbols.engine_ordered
                     and len(private) >= 1 and 1 <= len(specs) <= ORDERED_ARITY
                     and all(d.name in placed for d in all_refs.values())
                     and all(isinstance(d, (Private, PrivateText, PrivateMatrix))
                             for d in private if not isinstance(d, PrivateRef))
                     and all(bare and default is None for bank, _, default, bare in specs if bank in refs))
-                if (not ordered_writer and not (ordered_ref_method and symbols.game and not author)
+                if (not ordered_writer and not (ordered_ref_method and ordered_game)
                         and any(d.rank != 1 for d in all_refs.values())):
                     reject('ref-signature', header)
                     return
@@ -4512,8 +4513,11 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or o.kind in LOCAL_KINDS and ('「' in o.value
                         or canonical_key(o.value) in symbols.private or canonical_key(o.value) in symbols.reserved)
                     for o in ops)):
-                if (not errors and ordered and not (method and restart) and (not has_ref or _ordered_writer_body(
-                        private, params, method, returns, symbols))):
+                # A bound GOTO stays in this frame. REF shape and ownership
+                # still have to close across every caller before relocation.
+                if (not errors and ordered and not (method and restart)
+                        and (not has_ref or method and ordered_game
+                             or _ordered_writer_body(private, params, method, returns, symbols))):
                     structured = _native_local(ops, symbols)
             elif method:
                 # ff3ce7e GOTO is METHOD_SAFE; the native forward opcode is not.
@@ -4619,7 +4623,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         if not errors and any(isinstance(d, PrivateRef) for d in private):
             ordered_writer = _ordered_writer_body(private, params, method, returns, symbols)
             ordered_ref_method = (method is not None and symbols.native and symbols.engine_ordered
-                                  and (returns == 'int' or returns == 'str' and symbols.game and not author))
+                                  and (returns == 'int' or returns == 'str' and ordered_game))
             if (not params or lengths and not ordered_writer and not ordered_ref_method or not (
                     ordered_writer or ordered_ref_method
                     or not method and returns is None and _writer_extent(ops, params, symbols=symbols)
@@ -4641,7 +4645,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                           source_name, returns, empty_candidate, adapted_return,
                           lengths.get('#LOCALSIZE'), lengths.get('#LOCALSSIZE'), tuple(prefix_calls),
                           author=author, native_end=native_end,
-                          ordered_compounds=symbols.native and symbols.engine_ordered and symbols.game and not author))
+                          ordered_compounds=ordered_game))
         prefix_calls.clear()
         lengths.clear()
         tcvar_owners.clear()
@@ -5281,7 +5285,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op(kind, value if isinstance(value, Format) else Format((value,)), at))
             return
-        if (symbols.native and symbols.engine_ordered and symbols.game and not author and key in (
+        if (ordered_game and key in (
                 'TOOLTIP_SETDELAY', 'TOOLTIP_SETDURATION', 'TOOLTIP_SETCOLOR', 'TOOLTIP_SETFONT',
                 'TOOLTIP_SETFONTSIZE', 'TOOLTIP_CUSTOM', 'TOOLTIP_FORMAT', 'TOOLTIP_IMG')):
             if _index_shadowed(key, symbols):
@@ -5660,7 +5664,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                                     if isinstance(form, Format):
                                         if any(calls(form)):
                                             raise Unsupported('text-list')
-                                    elif not (symbols.native and symbols.engine_ordered and symbols.game and not author):
+                                    elif not ordered_game:
                                         raise Unsupported('text-list')
                                     values.append(form)
                                 else:
@@ -5721,7 +5725,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not errors:
                 ops.append(Op('catch' if key == 'CATCH' else 'end-catch', None, at))
             return
-        if symbols.native and symbols.game and symbols.engine_ordered and not author and key == 'TRYCCALL':
+        if ordered_game and key == 'TRYCCALL':
             # A procedure name is not a FORM. Only the literal, empty-argument
             # variant has the same dispatch and CATCH edges as TRYCCALLFORM.
             if not NAME.fullmatch(arg) or _index_shadowed(key, symbols) or canonical_key(arg) in symbols.macro_names:
@@ -5905,7 +5909,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 target = target.lstrip(' \t')
             if method and not native_edge and not (
                     symbols.engine_ordered
-                    and not any(isinstance(d, PrivateRef) for d in private)):
+                    and (ordered_game or not any(isinstance(d, PrivateRef) for d in private))):
                 # Only a single native SIF GOTO from and to the empty stack.
                 # No unguarded jump, backward edge, second jump or arm crossing.
                 if (not symbols.native or blocks or (label and not transfer)
@@ -5996,7 +6000,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         elif key == 'SELECTCASE':
             selection = Block('select', at)
             blocks.append(selection)
-            if (symbols.native and symbols.engine_ordered and symbols.game and not author and not method
+            if (ordered_game and not method
                     and (post := re.fullmatch(r'(CFLAG:[\w:]+)[ \t]*(\+\+|--)', arg))):
                 # This is the whole selector, never a reusable expression or a pure call.
                 update = post[2][0] + '='
@@ -6046,7 +6050,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             loop = counted(key, arg, symbols)
             reused = any(b.counter == loop.counter for b in blocks)
             block = Block(key.lower(), at, counter=loop.counter)
-            if (key == 'FOR' and symbols.native and symbols.engine_ordered and symbols.game and not author
+            if (key == 'FOR' and ordered_game
                     and not method and not errors and any(b.kind == 'for' for b in blocks)
                     and (reused or type(loop.step) is Slot and symbols.private.get(canonical_key(loop.step.bank)) == 1)):
                 # SP_FOR_NEXT assigns the real counter (even when shared with
@@ -6239,7 +6243,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                        or type(symbols.private.get(canonical_key(v.bank))) is not int for v in operands):
                     raise Invalid('builtin-arguments')
             op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, operands, symbols)), at)
-        elif (symbols.native and symbols.engine_ordered and symbols.game and not author
+        elif (ordered_game
               and key == 'HTML_TAGSPLIT' and len(parts := arguments(',' + arg)) == 3):
             source = call_value(parts[0], symbols)
             bank, element = _writable_vector(parts[1].strip(), symbols)
@@ -6307,13 +6311,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             # E SP_INPUT checks both integer terms but installs only the first
             # as the default. Retain the original pair until the wait boundary.
             op = Op('input-int', (999999, 1), at)
-        elif (key == 'INPUT' and symbols.native and symbols.engine_ordered and symbols.game and not author
+        elif (key == 'INPUT' and ordered_game
               and not method and not aliases and not _index_shadowed(key, symbols)
               and (options := re.fullmatch(r'(-[0-9]{1,19})[ \t]*,[ \t]*1', arg))
               and integer_literal(options[1])):
             # Signed cancel defaults are still INPUT, not a synthetic RESULT write.
             op = Op('input-int', (int(options[1]), 1), at)
-        elif (key == 'INPUTS' and symbols.native and symbols.engine_ordered and symbols.game and not author
+        elif (key == 'INPUTS' and ordered_game
               and not method and not _index_shadowed(key, symbols) and re.fullmatch(r'"[\w ]*"[ \t]*,[ \t]*1', arg)
               and re.fullmatch(r'[ \t]*INPUTS[ \t]+' + re.escape(arg), physical_lines[at.line - 1].removesuffix('\r'))):
             # SP_INPUTS reads a FormStrEndWith.EoL. Only the omitted-default
@@ -6583,7 +6587,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif not 0 <= wait <= 2147483647:
                 raise Invalid('timed-wait')
             op = Op('timed-wait', (wait, int(fields[1])), at)
-        elif (symbols.native and symbols.engine_ordered and symbols.game and not author
+        elif (ordered_game
               and key.lower() in GRAPHICS and key not in ('CBGCLEAR', 'GCREATE', 'GDISPOSE')):
             if (not symbols.headers_known or symbols.macro_names is None or token != key
                     or key in symbols.reserved or key in symbols.macro_names or key in symbols.private
@@ -6781,7 +6785,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     or key.casefold() in symbols.methods):
                 raise Unsupported('method-instruction-shadow')
             op = Op(FORM_COMMANDS[key][0], formatted(arg, symbols, dialogue=not author), at)
-        elif symbols.native and symbols.game and symbols.engine_ordered and not author and key == 'BITMAP_CACHE_ENABLE':
+        elif ordered_game and key == 'BITMAP_CACHE_ENABLE':
             if arg not in ('0', '1') or _index_shadowed(key, symbols) or _index_shadowed('RESULT', symbols):
                 raise Unsupported('bitmap-cache')
             op = Op('store', Store(Slot('RESULT', (0,)), Builtin('host.bitmap_cache', (int(arg),))), at)
@@ -6809,7 +6813,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                            for k in (key, 'RESULT'))):
                 raise Unsupported('builtin-shadow')
             op = Op('store', Store(Slot('RESULT', (0,)), _builtin(key, (), symbols)), at)
-        elif (symbols.native and symbols.game and symbols.engine_ordered and not author
+        elif (ordered_game
               and key in ('HTML_PRINTC', 'HTML_PRINTLC')):
             html = call_value(arg, symbols)
             # E checks SkipPrint before evaluating the text. Only a direct
@@ -6830,7 +6834,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not is_text(html):
                 raise Invalid('expected-string')
             op = Op('html-buffer' if buffered else 'html-print', html, at)
-        elif (symbols.native and symbols.game and symbols.engine_ordered and not author and not aliases
+        elif (ordered_game and not aliases
               and key == 'GCREATEFROMFILE' and method and source_name == '生成图片' and at.line == 150
               and source_path == 'ERB/魔改内容/Misc.ERB' and line == 'GCREATEFROMFILE NEXT_GID, ARGS'
               and sha256(raw).hexdigest() == '61e7d37de13e7cfb3c5e65813ca1b5dc1eed79285b7b8bd07983e3d9de51ee7e'):
@@ -6893,7 +6897,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         values = (gid, sprite_name, *axes, matrix)
             op = Op(key.lower().replace('gdrawsprite', 'gdraw-sprite').replace('spritecreate', 'sprite-create')
                     .replace('spritedispose', 'sprite-dispose'), values, at)
-        elif (key == 'SQL_READER_CLOSE' and symbols.native and symbols.game and symbols.engine_ordered and not author
+        elif (key == 'SQL_READER_CLOSE' and ordered_game
               and key in symbols.builtins and not _index_shadowed('RESULT', symbols) and not _index_shadowed(key, symbols)):
             # The method instruction publishes E's return value in RESULT:0.
             # Only a pinned close in the same query can receive a host binding.
@@ -6916,7 +6920,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             op = Op('limit', values, at)
         elif key == 'WAIT' and not arg:
             op = Op('wait', None, at)
-        elif (symbols.native and symbols.game and symbols.engine_ordered and not author and not method
+        elif (ordered_game and not method
               and (wire := 'audio.' + key.lower()) in AUDIO_EFFECTS):
             if _index_shadowed(key, symbols):
                 raise Unsupported('audio-shadow')
@@ -7520,7 +7524,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             elif (not method and params and params[0].default is None
                   and symbols.private.get(params[0].dest.bank.upper(), 0) is None
                   and (step or assign)[1].partition(':')[0] == params[0].dest.bank
-                  and not (symbols.native and symbols.engine_ordered and symbols.game and not author
+                  and not (ordered_game
                            and assign and assign[2] == '=' and ',' in source
                            and len(arguments(',' + source)) > 1)):
                 # No general REF lvalue capability. finish seals the entire writer body.
@@ -7624,7 +7628,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                         or symbols.readonly_integer(rhs.bank) or _index_shadowed('ITEM', symbols)):
                     raise Unsupported('unstable-index')
                 kind = 'character-update'
-            elif (symbols.native and symbols.engine_ordered and symbols.game and not author
+            elif (ordered_game
                     and dest.bank in ('CUP', 'CDOWN') and operator in ('*=', '/=')
                     and all(type(i) is int or i == 'ARG' for i in dest.indices)):
                 # The callee has its own ARG frame. E reads the cell before the
@@ -7634,7 +7638,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     and dest.bank not in ('STAIN', 'EXP') and not any(isinstance(i, KeywordIndex) for i in dest.indices)):
                 # Keep one VariableTerm for native PlusValue or read -> RHS -> SetValue.
                 kind = 'store'
-            elif (symbols.native and symbols.game and symbols.engine_ordered and not author
+            elif (ordered_game
                   and operator == '^=' and dest == Slot('RESULT', (0,)) and not _index_shadowed('RESULT', symbols)):
                 kind = 'store'
             elif symbols.native and operator in ('|=', '&=', '^='):
@@ -8072,7 +8076,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     continue
             # DRAWLINEFORM consumes the rest of the physical line as a format too.
             command = re.split(r'[ \t]', line, maxsplit=1)[0].upper()
-            if (symbols.native and symbols.game and symbols.engine_ordered and not author
+            if (ordered_game
                     and command.endswith(';') and command[:-1] in TEXT):
                 # LogicalLineParser consumes ';' as the first separator, then
                 # skips whitespace. A space *before* ';' keeps the raw payload.
