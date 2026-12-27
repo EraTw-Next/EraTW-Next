@@ -4406,6 +4406,24 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
             denied_blocks.add(block)
+    # Use one candidate set for dynamic method closure and the final route
+    # table. Failure propagation and scene ownership can only shrink this set.
+    procedures = any(b.name in _DISPATCH for b in bindings)
+    methods = {(b.parameters[2:], b.result) for b in bindings if b.mode == 5 and b.result in (1, 2)}
+    dispatchable, method_targets = {}, defaultdict(set)
+    if inventory.linked and (procedures or methods):
+        for p in compiled.values():
+            u = targets[p.block].unit
+            eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
+            if (eligible and p.block not in failed and p.block in system_requests and p.block not in protected
+                    and p.block not in origins and names[u.name] == 1
+                    and all(param.default is not None for param in physical[p.block-1][1].params)
+                    and public_blocks[u.name] == [p.block]
+                    and u.name not in EVENTS and u.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(u.name)
+                    and dispatch_name(u.source_name)):
+                dispatchable[p.block] = ('system', PUBLIC, '', 'dispatch', u.source_name, '')
+                if u.method:
+                    method_targets[p.parameters, p.result].add(p.block)
     roster_owners = {}
     if ref_layouts:
         for dest, capture in ref_layouts.shared.items():
@@ -4414,7 +4432,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             owner = ref_layouts.entries[dest][0]
             roster_owners[dest] = owner
             if (reverse.get(dest) != {owner} or not ref_layouts.roster_lifetime(
-                    dest, graph, targets, compiled, phase_sites)):
+                    dest, graph, targets, compiled, phase_sites, bindings, method_targets)):
                 failed.setdefault(dest, 'SPEC_CONFLICT: unproved roster loan lifetime')
     for block in _suspending(compiled.values()):
         # Hosted banks survive suspension; capture/restore must still reject
@@ -4477,24 +4495,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 routes.append((key, block))
             else:
                 inventory.blocked.append((*loc, 'ambiguous author/event or parameterized route'))
-    # Public by-value methods use the same exact lookup key as procedures.
-    # Never register a private book, shadowed name, REF, event or system hook.
-    dispatch = []
     scheduled = {block for key, block in routes if key[0] == 'system' and key[3] == 'scene'}
-    procedures = any(b.name in _DISPATCH for b in bindings)
-    methods = {(b.parameters[2:], b.result) for b in bindings if b.mode == 5 and b.result in (1, 2)}
-    if inventory.linked and (procedures or methods):
-        for p in programs:
-            u = targets[p.block].unit
-            eligible = ((p.parameters, p.result) in methods if u.method else procedures and not p.parameters)
-            if (eligible and p.block in system_requests and p.block not in protected
-                    and p.block not in origins and names[u.name] == 1
-                    and all(param.default is not None for param in physical[p.block-1][1].params)
-                    and public_blocks[u.name] == [p.block]
-                    and u.name not in EVENTS and u.name not in SYSTEM and not SYSTEM_NUMBER.fullmatch(u.name)
-                    and p.block not in scheduled
-                    and dispatch_name(u.source_name)):
-                dispatch.append((('system', PUBLIC, '', 'dispatch', u.source_name, ''), p.block))
+    dispatch = [(dispatchable[p.block], p.block) for p in programs
+                if p.block in dispatchable and p.block not in scheduled]
     title = next((p for p in programs if p.source_name.casefold() == 'system_title'), None)
     if title and title.parameters:
         title_failure = 'parameterized SYSTEM_TITLE'

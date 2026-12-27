@@ -301,16 +301,15 @@ class _Proof:
                         static[cell] = u
             _prove_static_cells(frame.params, frame.ops, static)
         return frame
-    def roster_lifetime(self, dest, graph, targets, compiled, phase_sites):
+    def roster_lifetime(self, dest, graph, targets, compiled, phase_sites, bindings, method_targets):
         """Prove the actual borrow interval, not the caller's later menu loop."""
-        from .binary_pack import _private_terms, system_port
-        from .terms import Builtin
+        from .binary_pack import dispatch_signature, system_port
         site = self.entries[dest]
         owner, _, origin = site
         if (site not in self.edges or owner not in compiled
                 or not any(t.block == dest for t in graph[owner].values())):
             return False
-        pending, seen = [dest], set()
+        pending, seen, expanded = [dest], set(), set()
         while pending:
             block = pending.pop()
             if block in seen:
@@ -320,13 +319,27 @@ class _Proof:
                 return False
             # Check the resolved methods as well as every emitted procedure edge.
             children = {t.block for t in graph[block].values()}
-            if any(n.tag == 4 or n.tag == 7 and n.value.target.block not in children for n in compiled[block].nodes):
-                return False
+            for node in compiled[block].nodes:
+                if node.tag == 4 or node.tag == 7 and node.value.target.block not in children:
+                    return False
+                if node.tag != 5 or not node.value.capability:
+                    continue
+                grant = bindings[node.value.capability - 1]
+                if grant.mode != 5:
+                    continue
+                # A typed method can enter only a registered by-value body
+                # with this signature. Include every possible name once.
+                if (grant.result not in (1, 2)
+                        or dispatch_signature(grant.name) != (grant.parameters, grant.result)):
+                    return False
+                signature = grant.parameters[2:], grant.result
+                if signature not in expanded:
+                    expanded.add(signature)
+                    children.update(method_targets.get(signature, ()))
             if any(self.origins.get(child, child) in (owner, origin) for child in children):
                 return False
-            # An open dispatch or checkpoint port cannot prove a closed interval.
+            # An open procedure dispatch or checkpoint cannot cross the loan.
             if any(system_port(o) or o.kind in ('try-form', 'try-catch-form', 'call-form')
-                   or any(isinstance(v, Builtin) and v.name.startswith('dispatch.') for v in _private_terms(o.value))
                    for o in targets[block].unit.ops):
                 return False
             pending.extend(children - seen)
