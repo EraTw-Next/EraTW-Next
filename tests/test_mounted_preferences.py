@@ -2,6 +2,10 @@ from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
 import json
+import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,7 +100,34 @@ class MountedPreferencesTests(unittest.TestCase):
         (mount / 'media').rename(mount / 'absent-media')
         with redirect_stdout(StringIO()):
             self.assertEqual(main(args + ['--check']), 0)
+        # Run the packaged check with no checkout imports, no media and no
+        # executable engine. The stub engine can only be hashed, never run.
+        repo = Path(__file__).resolve().parents[1]
+        stage = runpy.run_path(str(repo / ".github/release-030/package.py"))["stage_runtime_tools"]
+
+        def put(source, relative):
+            target = host / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+
+        stage(repo, put)
+        def packaged_check():
+            return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "runtime"))
+from tools.run_mounted_trial import main
+raise SystemExit(main(sys.argv[1:]))
+""", *args, "--check"], cwd=host, capture_output=True, timeout=25)
+
+        checked = packaged_check()
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn(b"History: temporary", checked.stdout)
+        self.assertFalse((host / 'host/.next-player.lock').exists())
         (host / 'host/main.tscn').write_bytes(b'bad scene')
+        rejected = packaged_check()
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b"alias", rejected.stderr)
         with self.assertRaisesRegex(ValueError, 'alias'):
             main(args + ['--check'])
         (host / 'host/main.tscn').write_bytes(scene)
