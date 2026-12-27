@@ -113,7 +113,8 @@ def validate_transition_trace(stdout: str) -> None:
 def probe_environment(root: Path, preferences: Path | None = None) -> dict[str, str]:
     """Give a disposable fixture its own profile and only explicit EraTW inputs."""
     env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith("ERATW_") or key in ("ERATW_FFMPEG_DIR", "ERATW_TRACE_PROJECTION")}
+           if not key.upper().startswith("ERATW_") or key in (
+               "ERATW_FFMPEG_DIR", "ERATW_TRACE_PROJECTION", "ERATW_RESOURCE_REPORT")}
     for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
         # The stage settings probe also checks this exact disposable user:// boundary.
         location = root / "data" if key == "XDG_DATA_HOME" else root / "app-profile" / key

@@ -62,7 +62,7 @@ class NativeResultTests(unittest.TestCase):
         paths = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
                  "XDG_CACHE_HOME", "ERATW_N01_PREFERENCES")
         parent = dict.fromkeys(inputs + paths, "/player")
-        parent.update(ERATW_FFMPEG_DIR="decoder", ERATW_TRACE_PROJECTION="1")
+        parent.update(ERATW_FFMPEG_DIR="decoder", ERATW_TRACE_PROJECTION="1", ERATW_RESOURCE_REPORT="ci.jsonl")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, parent):
             root = Path(tmp)
             first = native.probe_environment(root / "write", root / "prefs")
@@ -71,6 +71,7 @@ class NativeResultTests(unittest.TestCase):
                 self.assertTrue(set(inputs).isdisjoint(env))
                 self.assertEqual(env["ERATW_FFMPEG_DIR"], "decoder")
                 self.assertEqual(env["ERATW_TRACE_PROJECTION"], "1")
+                self.assertEqual(env["ERATW_RESOURCE_REPORT"], "ci.jsonl")
                 for key in paths:
                     self.assertTrue(Path(env[key]).is_relative_to(root) and Path(env[key]).is_dir())
                     self.assertEqual(os.environ[key], "/player")
