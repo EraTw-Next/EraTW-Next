@@ -203,7 +203,8 @@ public partial class NextWorkbench
 
         musicMode.ItemSelected += index =>
         {
-            if (CanEdit()) { SelectSceneMusic((int)index); RefreshLabels("配乐仅对当前地点生效。"); }
+            if (CanEdit()) RefreshLabels(SelectSceneMusic((int)index)
+                ? "配乐仅对当前地点生效。" : "无法读取所选配乐，已保留原曲。");
         };
         filter.TextChanged += FilterPresets;
         presets.ItemSelected += selected =>

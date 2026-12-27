@@ -83,6 +83,7 @@ internal sealed partial class PresentationDrawer
                 RefreshBackend();
                 if (item.Page == 0) ShowReading();
                 Status(!ok && review?.Route != null ? "未完成切换 · " + item.Value + " · 请重新确认" :
+                    !ok && item.Id == "SceneMusic" ? "无法读取所选配乐，已保留原曲。" :
                     !ok ? (previous != item.Value ? Unsaved : "设置未能保存") : item.Title + "  " + item.Value +
                     (item.Timing == BackendTiming.Restart ? " · 重启生效" : ""));
             }

@@ -49,6 +49,7 @@ public partial class NextWorkbench
             "Session mix controls diverged from stage state.");
         // Use a real loaded stream without starting the audio device.
         var scene = _sceneMusic;
+        var originalMusic = (MediaSceneKey, _sceneMusicMode, _sceneMusicFile);
         var probe = new AudioStreamPlayer { Stream = _stageAudio["track.ogg"], Bus = PresentationBuses.Music };
         var probeId = probe.GetInstanceId();
         AddChild(probe);
@@ -62,9 +63,29 @@ public partial class NextWorkbench
             TickSceneMusic();
             AssertNative(baseline > -10 && Mathf.IsEqualApprox(probe.VolumeDb, baseline) &&
                 bridge.Change(Find("Stagemusic"), 0), "Stage music suppressed scene music.");
+            MediaSceneKey = "0:22";
+            _sceneMusicMode = 0;
+            var current = _sceneMusicFile = SceneMusicPath(0);
+            int reads = 0;
+            AudioStreamOggVorbis? Unavailable(string file)
+            {
+                AssertNative(file.EndsWith("00-lively.ogg", StringComparison.Ordinal), "Wrong scene file.");
+                if (++reads == 1) return null;
+                throw new IOException("Unreadable candidate");
+            }
+            for (int attempt = 1; attempt <= 2; ++attempt)
+                AssertNative(!ChangeSceneMusic(1, false, true, Unavailable) && reads == attempt &&
+                    _sceneMusicMode == 0 && _sceneMusicFile == current && probe.Stream == _stageAudio["track.ogg"] &&
+                    IsInstanceValid(probe.Stream), "A missing track disabled the active music selection.");
+            // The stage owns its original track. Give the scene a private copy to retire.
+            probe.Stream = (AudioStream)_stageAudio["track.ogg"].Duplicate();
+            MediaSceneKey = "";
+            RefreshSceneMusic(restart: false);
+            AssertNative(probe.Stream == null && _sceneMusicFile == null, "Old music leaked into an unknown place.");
         }
         finally
         {
+            (MediaSceneKey, _sceneMusicMode, _sceneMusicFile) = originalMusic;
             _sceneMusic = scene;
             probe.Free();
         }

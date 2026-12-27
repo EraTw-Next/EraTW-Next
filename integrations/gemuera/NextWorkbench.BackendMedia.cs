@@ -13,7 +13,10 @@ public partial class NextWorkbench
             () => ReadGameMute() == true, v => TrySetGameMute(v), false, BackendTiming.Session,
             () => ReadGameMute() != null && !EditingPalette);
         b.Choice(1, "所在地点", "SceneMusic", "场景配乐", "进入其他地点后恢复按时段播放",
-            () => _sceneMusicMode, SelectSceneMusic, [0, 1, 2], 0,
+            () => _sceneMusicMode, mode =>
+            {
+                if (!SelectSceneMusic(mode)) throw new System.IO.InvalidDataException("场景配乐不可用");
+            }, [0, 1, 2], 0,
             n => n switch { 1 => "热闹", 2 => "紧张", _ => "按时段" }, BackendTiming.Session,
             () => !_closing && !_transitioning && MediaEnabled && !MediaPanelOpen &&
                 MediaSceneKey.Length != 0 && _sceneMusic?.Stream != null);
