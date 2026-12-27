@@ -60,15 +60,19 @@ class NativeResultTests(unittest.TestCase):
         inputs = ("ERATW_BOOT_MEDIA", "ERATW_N01_PACK", "ERATW_N01_MOD_COMMUNITY",
                   "ERATW_SCENE_MEDIA", "ERATW_AUTHOR_PROJECT", "ERATW_N01_HISTORY")
         paths = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
-                 "XDG_CACHE_HOME", "ERATW_N01_PREFERENCES")
+                 "XDG_CACHE_HOME", "ERATW_N01_PREFERENCES", "ERATW_MEDIA_ROOT")
         parent = dict.fromkeys(inputs + paths, "/player")
-        parent.update(ERATW_FFMPEG_DIR="decoder", ERATW_TRACE_PROJECTION="1", ERATW_RESOURCE_REPORT="ci.jsonl")
+        parent.update(PA_SOURCE="/reference", ERATW_FFMPEG_DIR="decoder", ERATW_TRACE_PROJECTION="1", ERATW_RESOURCE_REPORT="ci.jsonl")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, parent):
             root = Path(tmp)
             first = native.probe_environment(root / "write", root / "prefs")
             second = native.probe_environment(root / "read", root / "prefs")
             for env in (first, second):
                 self.assertTrue(set(inputs).isdisjoint(env))
+                self.assertEqual(env["PA_SOURCE"], "/reference")
+                sentinel = Path(env["ERATW_MEDIA_ROOT"]) / "bad"
+                self.assertTrue(sentinel.is_absolute() and sentinel.is_dir())
+                self.assertFalse(list(sentinel.iterdir()))
                 self.assertEqual(env["ERATW_FFMPEG_DIR"], "decoder")
                 self.assertEqual(env["ERATW_TRACE_PROJECTION"], "1")
                 self.assertEqual(env["ERATW_RESOURCE_REPORT"], "ci.jsonl")

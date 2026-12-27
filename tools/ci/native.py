@@ -120,6 +120,11 @@ def probe_environment(root: Path, preferences: Path | None = None) -> dict[str, 
         location = root / "data" if key == "XDG_DATA_HOME" else root / "app-profile" / key
         location.mkdir(parents=True, exist_ok=True)
         env[key] = str(location)
+    # MediaSourceRoot skips an unrecognised empty directory and continues to
+    # PA_SOURCE or a neighbouring developer checkout. Keep a recognised empty root.
+    media = root.resolve() / "empty-media"
+    (media / "bad").mkdir(parents=True, exist_ok=True)
+    env["ERATW_MEDIA_ROOT"] = str(media)
     preferences = preferences or root / "preferences"
     preferences.mkdir(parents=True, exist_ok=True)
     env["ERATW_N01_PREFERENCES"] = str(preferences)

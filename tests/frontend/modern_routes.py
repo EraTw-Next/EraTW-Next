@@ -17,8 +17,6 @@ def run(project: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="modern-route-") as temporary:
         root = Path(temporary)
         env = probe_environment(root)
-        env["ERATW_MEDIA_ROOT"] = str(root / "empty-media")
-        (root / "empty-media").mkdir()
         for route in ("", *ALIASES, WORKBENCH):
             command = [env["GODOT_BIN"], "--headless", "--audio-driver", "Dummy", "--path", str(project)]
             if route:
