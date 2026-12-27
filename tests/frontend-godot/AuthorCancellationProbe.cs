@@ -139,6 +139,16 @@ public partial class FrontendProbe
         await Frame();
         Require(picker.Visible && !confirm.IsVisibleInTree() && service.Writes == 0, "Review prompted behind picker");
         picker.Hide();
+        var caret = (editor.GetCaretLine(), editor.GetCaretColumn());
+        picker.EmitSignal(FileDialog.SignalName.DirSelected, service.Project.Root);
+        await Frame();
+        Require(!confirm.IsVisibleInTree() && editor.Text == draft && editor.HasUndo() && editor.HasFocus() &&
+            (editor.GetCaretLine(), editor.GetCaretColumn()) == caret && service.Writes == 0,
+            "Choosing the active directory asked to discard the current draft or lost the editor");
+        Shortcut(Key.O);
+        await Frame();
+        Require(picker.Visible, "Cannot switch after choosing active directory");
+        picker.Hide();
         picker.EmitSignal(FileDialog.SignalName.DirSelected, "/other");
         await Frame();
         Require(confirm.IsVisibleInTree() && confirm.Text == "放弃修改", "Directory selection lost draft guard");

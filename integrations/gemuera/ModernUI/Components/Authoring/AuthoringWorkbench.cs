@@ -231,12 +231,27 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             _picker.DirSelected += directory =>
             {
                 if (_busy || _question.Visible || !IsVisibleInTree()) return;
+                // Selecting the active directory is not a project change. Keep the
+                // current document, caret, draft and undo history in this editor.
+                if (_story is { } current && SameDirectory(current.Root, directory))
+                {
+                    _editor.GrabFocus();
+                    return;
+                }
                 // A candidate is never the active path until the draft guard accepts it.
                 GuardDraft(() => { _path.Text = directory; LoadStory(null); });
             };
             AddChild(_picker);
         }
         _picker.PopupCenteredRatio(.8f);
+    }
+
+    private static bool SameDirectory(string root, string directory)
+    {
+        static string Normalize(string path) => System.IO.Path.TrimEndingDirectorySeparator(
+            path.Replace(System.IO.Path.AltDirectorySeparatorChar, System.IO.Path.DirectorySeparatorChar));
+        return string.Equals(Normalize(root), Normalize(directory),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
     private void Connect()
