@@ -5092,7 +5092,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             raise Invalid('missing-case')
         if single and key in FLOW:
             raise Invalid('partial-sif')
-        if boot22 and not errors and not debug_statement and not paired:
+        if ((boot22 or ordered_game and not aliases and key == 'ALIGNMENT')
+                and not errors and not debug_statement and not paired):
             if (not method and source_path in (w3_boot22_io_gfx.ROSTER, w3_boot22_io_gfx.ROSTER_FUNC)
                     and (key != 'CONTINUE' or single and not any(b.kind in LOOPS for b in blocks))):
                 item = w3_boot22_io_gfx.roster(source_path, raw, name, at, line, symbols)

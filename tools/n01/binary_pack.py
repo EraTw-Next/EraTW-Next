@@ -4160,12 +4160,14 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     system_requests = {}
     title_globals = title_first = None
     personal_cells = {}
+    display_requests = {}
     event_headers = set()
     personal_root = (BASE / PERSONAL).as_posix() + '/'
     for block in host_bound:
         src, caller, _ = inventory.units[block-1]
         loc = src.path, caller.header.line
         book, scope = books[block], scope_by_block[block]
+        presentation = block in boot22_blocks
         if (book and type(book[0]) is int and book[1] and native_source(src, caller)
                 and isinstance(scope, tuple) and len(scope) == 3 and scope[:2] == book
                 and src.path.startswith(personal_root)):
@@ -4176,6 +4178,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             if (tuple(owner) == scope[2] and len(parts) > len(owner) and number.isdecimal()
                     and int(number) == book[0] and (parts[0].partition('】')[2] if old else parts[1]) == book[1]
                     and all(p and p not in ('.', '..') and '\\' not in p for p in parts)):
+                presentation = boot22_native(table)
                 # A canonical event and its sender adapter enter at the same
                 # header. This is only a CFG proof, independent of publication.
                 key = event_routes.get(block)
@@ -4191,6 +4194,14 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 if cells:
                     cells.difference_update(canonical_key(d.name) for d in caller.private)
                     personal_cells[block] = {n for n in cells if not _index_shadowed(n, table)}
+        # Alignment changes only the display. Neither a caller of FULLCUTIN
+        # nor a book with its own ALIGNMENT gets system-service privileges.
+        if presentation and src.path in boot22.SOURCES and block not in origins and not caller.method:
+            ports = {o.kind for o in caller.ops if o.kind in boot22.ALIGNMENTS
+                     and (src.path, src.digest, *o.at) in boot22.ALIGNMENTS[o.kind]}
+            if ports:
+                display_requests[block] = ports
+                writes.update(ports)
         if system_unit(block, src, caller):
             ports = system_requests[block] = set()
             if (block in boot22_blocks and names[caller.name] == 1 and not caller.method
@@ -4223,7 +4234,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                         wire = op.value[0].name
                     if wire == 'closed.list_cell':
                         wire = boot22.LIST + 'cell'
-                    if (src.path, src.digest, op.at.line, op.at.start, op.at.stop) in boot22.PINS.get(wire, ()):
+                    if wire not in boot22.ALIGNMENTS and (src.path, src.digest, *op.at) in boot22.PINS.get(wire, ()):
                         if wire == boot22.LIST + 'cell':
                             helper = 'get_int_by_name_elem'
                             child = declarations.get(helper)
@@ -4328,6 +4339,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             form_sites = {o.at for o in original.ops if o.routes is not None}
             form_sites.update(o.at for o in t.unit.ops if o.kind == 'select' and o.routes is not None)
             for op_index, op in enumerate(t.unit.ops):
+                if op.kind in boot22.ALIGNMENTS and (
+                        op != Op(op.kind, None, op.at) or op not in original.ops
+                        or (owner_src.path, owner_src.digest, *op.at) not in boot22.ALIGNMENTS[op.kind]):
+                    raise ValueError('CAPABILITY_DENIED: unbound display alignment')
                 if op.kind == 'title-globals' and (t.block != title_globals or op_index != 1):
                     raise ValueError('CAPABILITY_DENIED: title global slot outside startup')
                 if op.kind in INPUT_MACROS.values() and (
@@ -4675,8 +4690,9 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 # rejected ERH collisions. No other public or system grants.
                 allowed = allowed | {(access, n): trusted[access, n] for n in cells
                                      for access in ('read', 'write') if (access, n) in trusted}
-            if ports := system_requests.get(block):
-                allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
+            for ports in (system_requests.get(block), display_requests.get(block)):
+                if ports:
+                    allowed = allowed | _bindings(restricted[n] for n in ports if n in restricted)
             header_only = (t.unit.name not in scene_members or not t.unit.params
                            and t.unit.source_name in ABLUP_PROCEDURES and t.unit.name == t.unit.source_name.casefold())
             compiled[block] = _compile(t, resolved, allowed, wide_frame=block in wide_blocks,

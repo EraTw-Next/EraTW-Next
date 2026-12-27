@@ -194,6 +194,71 @@ internal sealed partial class ErbLoader
 
     private sealed class Boot22Ui(string n) : IAtomicHost, Host.IPinnedEffect {
         private static readonly string TitleDigest = Host.TitleLoadSite.Pin.Digest.ToUpperInvariant();
+        // The packer reads the same literal list. Only active 4.981 statements
+        // are included, with their original spelling before comment stripping.
+        private static (string Hash, string Path, (uint Row, ulong Start, ulong Stop, string Text)[] Sites)[] AlignmentFiles() =>
+        [
+            ("34BD0AA95F255AB9694892A8E9003D55F55A89E55F594B242831319A4292915A", "ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERB",
+             [(1053, 43565, 43581, "ALIGNMENT CENTER"),
+              (1056, 43638, 43652, "ALIGNMENT LEFT")]),
+            ("F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF", "ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB",
+             [(741, 19339, 19357, "ALIGNMENT CENTER"),
+              (745, 19440, 19456, "ALIGNMENT LEFT")]),
+            ("02DF4FCF559B7EEBD3E42C135D8A4E5930E2676F0847B3FB2E2BC6FA74E47EB5", "ERB/TITLE.ERB",
+             [(63, 1676, 1693, "ALIGNMENT CENTER"),
+              (75, 2301, 2316, "ALIGNMENT LEFT"),
+              (95, 3228, 3247, "ALIGNMENT CENTER"),
+              (111, 3593, 3610, "ALIGNMENT LEFT")]),
+            ("A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33", "ERB/fromEN/MISC.ERB",
+             [(183, 5608, 5625, "ALIGNMENT RIGHT"),
+              (199, 6165, 6180, "ALIGNMENT LEFT")]),
+            ("83F78A7B95089499BC78B030E9D59E622614FDE3995347167B060EDA339E480C", "ERB/口上・メッセージ関連/個人口上/011 Marisa [魔理沙]/雾雨迷境/M_KOJO_K11_2_イベント.ERB",
+             [(4401, 168789, 168808, "ALIGNMENT CENTER"),
+              (4405, 168989, 169006, "ALIGNMENT LEFT"),
+              (4467, 172925, 172946, "ALIGNMENT CENTER"),
+              (4470, 173030, 173049, "ALIGNMENT LEFT"),
+              (4473, 173129, 173149, "ALIGNMENT RIGHT"),
+              (4476, 173232, 173253, "ALIGNMENT CENTER"),
+              (4479, 173334, 173353, "ALIGNMENT LEFT")]),
+            ("473B1674DFA499CB754FDFD6DC2B0108D0255E8084BC051FF7F7BD3875471132", "ERB/口上・メッセージ関連/個人口上/011 Marisa [魔理沙]/雾雨迷境/帮助少女行动☆！/M_KOJO_K11_1_帮助行动代码.ERB",
+             [(29, 741, 761, "alignment center"),
+              (34, 949, 967, "alignment LEFT")]),
+            ("A9198A850172DDA94107080112EE73B6EFA8273E65C085BEE213FC16B10B0E6B", "ERB/口上・メッセージ関連/個人口上/011 Marisa [魔理沙]/雾雨迷境/自定义类/M_KOJO_K11_2_自制.ERB",
+             [(90, 2654, 2670, "ALIGNMENT CENTER"),
+              (95, 2738, 2752, "ALIGNMENT LEFT")]),
+            ("E6A7CEBB16C7E1E678A440C4BBD5ACE227625CC8A27C1DD5F622CC582FA68189", "ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/M_KOJO_K49_イベント_1001(UPDATE.erb",
+             [(18, 628, 645, "ALIGNMENT CENTER"),
+              (19, 647, 662, "ALIGNMENT LEFT")]),
+            ("7698AF05BB43C41A2BB68DAE76089008711DB090734D7C4B59DEA1F6EE2A6EDA", "ERB/口上・メッセージ関連/個人口上/062 Kaguya [輝夜]/輝夜-天朝自制/M_KOJO_K62_1_日常系コマンド.ERB",
+             [(2396, 96423, 96442, "ALIGNMENT CENTER"),
+              (2399, 96557, 96574, "ALIGNMENT LEFT")]),
+            ("1513188967267A0FBE545E2A4E0BD9386C2A0147C67B9D1DCAF25923DBC7AAB9", "ERB/口上・メッセージ関連/個人口上/070 Kosuzu [小鈴]/小鈴/M_KOJO_K70_02_日常系コマンド.ERB",
+             [(9931, 399757, 399776, "ALIGNMENT CENTER"),
+              (9934, 399903, 399920, "ALIGNMENT LEFT")]),
+            ("E95E23B5C337A81FBB567A3FD038053BC44560DF276CAD6D5E3B3B56B223C35C", "ERB/口上・メッセージ関連/個人口上/111 Clownpiece [クラウンピース]/クラウンピース/M_KOJO_K111_日常系コマンド.ERB",
+             [(5689, 217955, 217973, "ALIGNMENT CENTER"),
+              (5692, 218095, 218111, "ALIGNMENT LEFT")]),
+            ("83EF80BF7280FA9C926677FEA4260C0D8770A04F6003348E160D8F738CF32298", "ERB/口上・メッセージ関連/個人口上/140 Megumu [龍]/夜空的碎片龙/M_KOJO_K140_イベント.ERB",
+             [(222, 11606, 11622, "ALIGNMENT CENTER"),
+              (237, 12119, 12133, "ALIGNMENT LEFT"),
+              (241, 12318, 12334, "ALIGNMENT CENTER"),
+              (255, 12942, 12956, "ALIGNMENT LEFT")]),
+            ("3A86CCDB0EEDC3AE346BDB041092C1AAF96E1ACB4D77266DE6B151FAA46BF5B1", "ERB/魔改内容/PRINT系/Visual_Effects_&_Animations.ERB",
+             [(816, 25497, 25567, "ALIGNMENT CENTER"),
+              (868, 27215, 27229, "ALIGNMENT LEFT")]),
+        ];
+
+        private static readonly (string Hash, byte[] Path, (uint, ulong, ulong, string)[] Sites)[] AlignmentPins =
+            Array.ConvertAll(AlignmentFiles(), f => (f.Hash, Encoding.UTF8.GetBytes(f.Path), f.Sites));
+
+        private static bool AlignmentSource(DataRef src, string text) {
+            foreach (var (hash, path, sites) in AlignmentPins)
+                foreach (var (row, start, stop, original) in sites)
+                    if (original.Equals(text, Config.SCVariable) && BinarySource(src, row, start, stop, hash, path))
+                        return true;
+            return false;
+        }
+
         public bool Allows(DataRef src) {
             bool pin(string path, string hash, params (uint row, ulong start, ulong stop)[] spans) {
                 foreach (var (r,a,b) in spans)
@@ -210,10 +275,9 @@ internal sealed partial class ErbLoader
                 ListWire + "column" => pin(ListSave, SaveDigest, (875,27624,27768)),
                 ListWire + "attr" => pin(ListSave, SaveDigest, (876,27770,27915),(877,27917,28069),(878,28071,28225),(879,28227,28382)),
                 "qol.w52.boot22_sprite.child" => pin("ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB","0B58BA623F9020FE868C964094FB1AEE271ABCD82FDA77C14C50675E5D246B4D",(206,6684,6736)),
-                "host.boot22.center" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (63,1676,1693), (95,3228,3247)) ||
-                    pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(741,19339,19357)),
-                "host.boot22.left" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (75,2301,2316), (111,3593,3610)) ||
-                    pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(745,19440,19456)) || pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(199,6165,6180)),
+                "host.boot22.center" => AlignmentSource(src, "ALIGNMENT CENTER"),
+                "host.boot22.left" => AlignmentSource(src, "ALIGNMENT LEFT"),
+                "host.boot22.right" => AlignmentSource(src, "ALIGNMENT RIGHT"),
                 "host.boot22.clearbox" => pin("ERB/DLC/开锁系统.ERB","C4998D8834EF6EF7554681060A732F2D91ABE468973CE84C3058F4AA0486A722",(230,10803,10817)),
                 "host.boot22.resetbg" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (19,303,315)) ||
                     pin("ERB/SHOP関連/TUTORIAL.ERB","347FB282609423AE6AC9C19A55E371741DF3750557A7CAB53E04EFD3161ACDDF",(901,78464,78476)),
@@ -227,7 +291,6 @@ internal sealed partial class ErbLoader
                 "host.boot22.timer100" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (22,337,354)) ||
                     pin("ERB/イベント関連/EVENTCOMEND.ERB","C2B31AC69523074A8B4EFD3810D7E1F29200619AB581914E1948961E9E13E006",(24,769,786)) ||
                     pin("ERB/SHOP関連/OPTION.ERB","07ED5482621572A6305A7DDE5BBE5565517B433D23CEEDDAC8BDDA8220CE362B",(1005,29231,29249)),
-                "host.boot22.right" => pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(183,5608,5625)),
                 "qol.w52.boot22_sprite.mob" => pin("ERB/ステータス表示関連/モブ子表示.ERB","BBEF87154FAEDA98D7FD83615CDC779BA0C7DD4A0A9CC45E3D32E085A720082D",(159,6714,6764),(160,6766,6816),(161,6818,6868),(162,6870,6920),(163,6922,6972),(164,6974,7024),(165,7026,7076),(166,7078,7128),(167,7130,7180),(168,7182,7232),(169,7234,7284),(170,7286,7336)),
                 "qol.w52.boot22_sprite.shop" => pin("ERB/ステータス表示関連/モブ店員関連.ERB","52D7D2912E27802FDFAFBDF38B13931731C1DC61E5277BE3FAA8E9FC6C01DB24",(568,21701,21749),(569,21751,21799),(570,21801,21849),(571,21851,21899),(572,21901,21949),(573,21951,21999)),
                 "qol.w52.boot22_sprite.cache" => pin("ERB/魔改内容/DAIRICN_PLAYER_SPRITE.ERB","91D22A4A21F5061B91EB97F404954DE64B7CD7977381552F1E480B0D36556BB5",(70,3644,3715),(79,3836,3884),(84,3962,4010),(91,4111,4148)),

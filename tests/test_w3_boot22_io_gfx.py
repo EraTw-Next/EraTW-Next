@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from tools.n01 import binary_pack as bp, terms as t
 from tools.n01.compiler import Op, Span, Unit
 from tools.n01.kojo_core import CoreLoweringError, Interact, lower_unit, lower_expr
 from tools.n01.symbols import Symbols, Shared
-from tools.n01.w3_boot22_io_gfx import METHODS, PINS, SOURCES, SPRITES, TIMER_WRITE, statement
+from tools.n01.w3_boot22_io_gfx import ALIGNMENTS, METHODS, PINS, SOURCES, SPRITES, TIMER_WRITE, statement
 
 ROOT = source_root()
 
@@ -75,6 +76,50 @@ def test_original_presentations_require_the_right_sites_and_live_queries():
         bp.native_policy({'GETKEYTRIGGERED'})
     rgb, = original('SHOW_PANTIES.ERB',114,sym(private=dict.fromkeys(('RED','GREEN','BLUE'),1)))
     assert rgb.value == t.Builtin('COLOR_FROMRGB',tuple(t.Slot(k,(0,)) for k in ('RED','GREEN','BLUE')))
+
+def test_original_alignment_scopes_and_active_spans():
+    from tests.n01_linked import original_scripts
+    from tools.n01.compiler import lower
+    from tools.n01.kojo_candidate import FullInventory
+    from tools.n01.kojo_relink import book
+
+    if not ROOT.is_dir():
+        pytest.skip('requires the 4.981 source named by PA_SOURCE')
+    paths = {p for group in ALIGNMENTS.values() for p, *_ in group}
+    raw, manifest, symbols, _ = original_scripts(ROOT, paths | {
+        'ERB/COMMON.ERB', 'ERB/魔改内容/PRINT系/UI_Components_&_Tables.ERB'})
+    for wire, sites in ALIGNMENTS.items():
+        for path, sha, row, start, stop in sites:
+            assert manifest[path].digest == sha
+            line = raw[path][start:stop].decode().partition(';')[0].strip()
+            assert line.upper() == 'ALIGNMENT ' + wire.split('.')[-1].upper()
+            at = Span(row, start, stop)
+            assert statement(path, raw[path], at, line, symbols, author=False, method=False,
+                             release=True) == (Op(wire, None, at),)
+            assert statement(path, raw[path], at, line, symbols, author=True, method=False, release=True) is None
+
+    selected = {p for p in paths if (book(p) or (None,))[0] in (11, 62) or 'Visual_Effects' in p}
+    aligned = {u.name: (p, u) for p in selected
+               for u in lower(raw[p], author=False, aliases={}, symbols=symbols, source_path=p)
+               if any(o.kind in ALIGNMENTS for o in u.ops)}
+    assert {name: [o.at.line for o in u.ops if o.kind in ALIGNMENTS] for name, (_, u) in aligned.items()} == {
+        'update_tongkuan_guolv': [29, 34], 'k11_updatedate': [90, 95],
+        'm_kojo_雾雨迷境_event_k11_31': [4401, 4405, 4467, 4470, 4473, 4476, 4479],
+        'm_kojo_plus_message_com_k62_414_1': [2396, 2399], 'fullcutin': [816, 868]}
+    path, u = aligned['m_kojo_plus_message_com_k62_414_1']
+    key, owner = (path, u.header.line), book(path)
+    inv = FullInventory(tuple(manifest.values()), [(manifest[path], u, None)], [], {key: owner[:2]},
+                        {}, {}, {}, {}, True, symbols=symbols, scopes={key: owner})
+    data, counts, grants = bp.full_layout(inv, {'op': {}})
+    assert not data and counts['compiledUnits'] == 1 and not inv.blocked
+    assert {b.name for b in grants if b.name in PINS} == {'host.boot22.center', 'host.boot22.left'}
+    assert not any(b.name.startswith('system.') for b in grants)
+    wrong = replace(u, ops=tuple(o._replace(kind='host.boot22.left') if o.at.line == 2396 else o for o in u.ops))
+    for changes in (dict(scopes={}), dict(owners={}), dict(manifest=()), dict(units=[(manifest[path], wrong, None)])):
+        altered = replace(inv, blocked=[], **changes)
+        _, counts, _ = bp.full_layout(altered, {'op': {}})
+        assert counts['compiledUnits'] == 0 and altered.blocked
+
 
 @pytest.mark.parametrize('file,set_at,restore_at', [('Chara_data_25_藍.ERB', 280, 282),
                                                    ('Chara_data_2_る～こと.ERB', 255, 257),

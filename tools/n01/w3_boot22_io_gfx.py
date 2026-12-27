@@ -1,6 +1,8 @@
 """Release-native presentation imports. Unhandled instructions stay on the rejecting path."""
+import ast
 from functools import lru_cache
 from hashlib import sha256
+from pathlib import Path
 import re
 
 from .compiler import Op, TITLE_DIGEST
@@ -9,7 +11,7 @@ from .terms import (Builtin, Choice, Expr, Format, Literal, Slot,
 
 # The game manifest owns these instructions; neither a basename nor a .story is sufficient.
 SOURCES = {
-    'ERB/TITLE.ERB': (TITLE_DIGEST, (19, 22, 63, 75, 95, 111)),
+    'ERB/TITLE.ERB': (TITLE_DIGEST, (19, 22)),
     'ERB/イベント関連/EVENTCOMEND.ERB': ('c2b31ac69523074a8b4efd3810d7e1f29200619ab581914e1948961e9e13e006', (24,)),
     'ERB/SHOP関連/OPTION.ERB': ('07ed5482621572a6305a7dde5bbe5565517b433d23ceeddac8bdda8220ce362b', (1005,)),
     'ERB/CASINO/CASINO.ERB': ('54a7d73c623c6fa07ea5d6becf7725bd91deb98989661e1e863b8eee838ac702', (14,)),
@@ -23,12 +25,10 @@ SOURCES = {
     'ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB': ('0b58ba623f9020fe868c964094fb1aee271abcd82fda77c14c50675e5d246b4d', (206,)),
     'ERB/DLC/MEDICINE/DRUG_MENU.ERB': ('da292f32060e5c5e2dc9587484b3886b771d7de483452cf0420d88d744755574', (290, 292, 293, 318, 321, 322, 323, 340, 341)),
     'ERB/DLC/MEDICINE/MEDICAL_BILLS.ERB': ('f0a25628c65471bdb771054bcb0c952a5366ba683ff9edd27fd142f8abdb75e3', (85,)),
-    'ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB': ('f8cbd0782e2512f5d752f3ae064a9ee4024af27da8ae671b5634333f333617ef', (741, 745)),
     'ERB/DLC/开锁系统.ERB': ('c4998d8834ef6ef7554681060a732f2d91abe468973ce84c3058f4aa0486a722', (230,)),
     'ERB/DLC/音乐补丁/音乐播放.ERB': ('16d13836081293452f19ad9ebc3d6731524991157bcb9d5b4f39fe5e8f1eef8c', (469, 471)),
     'ERB/SHOP関連/TUTORIAL.ERB': ('347fb282609423ae6ac9c19a55e371741df3750557a7cab53e04efd3161acddf', (901,)),
     'ERB/fromEN/DEBUG/DEBUG_MENU.ERB': ('1799085e8363d15abe52a9337729814c37b3653ffe3c3843c88d20bc7532f4f5', (1151,)),
-    'ERB/fromEN/MISC.ERB': ('a49ab9a582fc16a9574fd2984f2e5479dc5c7e080eace77ec3c30ec285e47b33', (183, 199)),
     'ERB/コマンド関連/COMF/依頼/FUNC_IRAI.ERB': ('87bfbea1d8436d0bf846115233ca6ac400dd77c43070de95b1fec83ae07aef81', (1269,)),
     'ERB/ステータス表示関連/モブ子表示.ERB': ('bbef87154faeda98d7fd83615cdc779ba0c7dd4a0a9cc45e3d32e085a720082d', (159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170)),
     'ERB/ステータス表示関連/モブ店員関連.ERB': ('52d7d2912e27802fdfafbdf38b13931731c1dc61e5277be3faa8e9fc6c01db24', (568, 569, 570, 571, 572, 573)),
@@ -60,12 +60,6 @@ SOURCES.update({path: (sha, (start[0], restore[0])) for path, (sha, start, resto
 # Mirror Boot22Ui.Allows: multiple source rows may share one zero-argument effect.
 PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row, start, stop in sites)
         for wire, sites in {
-    'host.boot22.center': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 741, 19339, 19357),
-                           ('ERB/TITLE.ERB', 63, 1676, 1693), ('ERB/TITLE.ERB', 95, 3228, 3247)),
-    'host.boot22.left': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 745, 19440, 19456),
-                         ('ERB/fromEN/MISC.ERB', 199, 6165, 6180),
-                         ('ERB/TITLE.ERB', 75, 2301, 2316), ('ERB/TITLE.ERB', 111, 3593, 3610)),
-    'host.boot22.right': (('ERB/fromEN/MISC.ERB', 183, 5608, 5625),),
     'host.boot22.clearbox': (('ERB/DLC/开锁系统.ERB', 230, 10803, 10817),),
     'host.boot22.resetbg': (('ERB/SHOP関連/TUTORIAL.ERB', 901, 78464, 78476), ('ERB/TITLE.ERB', 19, 303, 315)),
     TIMER_WRITE: [(path, *span) for path, (_, start, restore) in _INTERVALS.items() for span in (start, restore)],
@@ -105,6 +99,34 @@ for _path, _sha, _kinds in (
     for _k in _kinds:
         PINS[_k] = frozenset((_path, _sha, *span) for span in _LIST_SITES[_k])
         _LIST_LINES.update({(_path, *span): _k for span in _LIST_SITES[_k]})
+
+
+def _alignments():
+    # The host's typed collection expression is a literal list of tuples in
+    # both languages. Read only that literal, never a file named by the game.
+    host = Path(__file__).resolve().parents[2] / 'integrations/gemuera/KojoHost/W3Boot22IoGfx.cs'
+    _, begin, body = host.read_text(encoding='utf-8-sig').partition(' AlignmentFiles() =>\n')
+    rows, end, _ = body.partition('\n        ];')
+    if not begin or not end:
+        raise ValueError('PACK_CAPABILITY: missing display alignment sites')
+    pins = {'host.boot22.' + d: set() for d in ('center', 'left', 'right')}
+    for path_sha, path, sites in ast.literal_eval(rows.strip() + ']'):
+        digest = path_sha.lower()
+        expected, lines = SOURCES.get(path, (digest, ()))
+        if digest != expected or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise ValueError('PACK_CAPABILITY: mismatched display source')
+        for row, start, stop, text in sites:
+            name, direction = text.lower().split()
+            if name != 'alignment' or row in lines or not 0 <= start < stop:
+                raise ValueError('PACK_CAPABILITY: invalid display site')
+            pins['host.boot22.' + direction].add((path, digest, row, start, stop))
+            lines += (row,)
+        SOURCES[path] = digest, lines
+    return {name: frozenset(sites) for name, sites in pins.items()}
+
+
+ALIGNMENTS = _alignments()
+PINS.update(ALIGNMENTS)
 
 
 # Only the formal declaration can write this role. Ordinary SET still
@@ -251,8 +273,12 @@ def statement(path, raw, at, line, s, *, author, method, release, spell_columns=
     pin = SOURCES.get(path)
     if (key not in COMMANDS or author or s.author_source or not (s.native and s.game and s.engine_ordered and s.headers_known)
             or not pin or at.line not in pin[1] or _digest(raw) != pin[0]
-            or raw[at.start:at.stop].decode('utf-8').strip() != line.strip()
             or _index_shadowed(key, s) and key != 'LOCALS'):
+        return None
+    original = raw[at.start:at.stop].decode('utf-8').strip()
+    if key == 'ALIGNMENT':
+        original = original.partition(';')[0].rstrip()
+    if original != line.strip():
         return None
     arg = token[1] if len(token) == 2 else ''
     def op(kind, value=None): return (Op(kind, value, at),)
@@ -260,8 +286,9 @@ def statement(path, raw, at, line, s, *, author, method, release, spell_columns=
         return () if release else None
     if key in UI:
         if key == 'ALIGNMENT':
-            if arg not in ('LEFT','CENTER','RIGHT'): return None
             wire = arg.lower()
+            if method or (path, pin[0], *at) not in ALIGNMENTS.get('host.boot22.' + wire, ()):
+                return None
         elif key == 'SETANIMETIMER':
             if path in _INTERVALS and not method:
                 if (arg not in ('30', 'L_TIMER') or s.private.get('L_TIMER') != 1
