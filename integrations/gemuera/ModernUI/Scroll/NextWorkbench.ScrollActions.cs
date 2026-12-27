@@ -710,7 +710,13 @@ public partial class NextWorkbench
             if (LocationModeKey(frame, option.Choice) is string watch) BindLocationText(key, frame, watch);
         }
 
-        private (Button Key, Option Option, Rect2 Bounds)? _sidePress;
+        private (Button Key, Option Option, Rect2 Bounds, long Epoch)? _sidePress;
+
+        // An agent can take and return control between two UI frames without
+        // changing the decision or the visible choices.
+        private long? PlayerGestureEpoch() =>
+            NextBridge.Observe() is { InputControl: { Owner: "player", Pending: false, Permit: null } access } live &&
+            live.SameInput(_frame) ? access.Epoch : null;
         private readonly List<(Button Key, Option Option)> _timedRows = [];
 
         private bool SideOption(Option option) =>
@@ -747,8 +753,8 @@ public partial class NextWorkbench
             UiButtons.GuardPress(key, () =>
             {
                 if (_owner.ScrollReady() && !OutsideDialog && !ScrollModal && !key.Disabled &&
-                    ChoiceVisibility.EnsureReadable(port, key))
-                    _sidePress = (key, option, key.GetGlobalRect());
+                    ChoiceVisibility.EnsureReadable(port, key) && PlayerGestureEpoch() is long epoch)
+                    _sidePress = (key, option, key.GetGlobalRect(), epoch);
             }, () => { if (_sidePress?.Key == key) _sidePress = null; });
             key.VisibilityChanged += () => { if (_sidePress?.Key == key) _sidePress = null; };
         }
@@ -757,7 +763,8 @@ public partial class NextWorkbench
         {
             if (_sidePress is not { } held || held.Key != key) return;
             _sidePress = null;
-            if (key.Disabled || !key.HasFocus() || !key.IsVisibleInTree() || key.GetGlobalRect() != held.Bounds ||
+            if (PlayerGestureEpoch() != held.Epoch || key.Disabled || !key.HasFocus() || !key.IsVisibleInTree() ||
+                key.GetGlobalRect() != held.Bounds ||
                 !ChoiceVisibility.Readable(_targetList.GetParent<ScrollContainer>(), key)) return;
             var live = _options.FirstOrDefault(o => o.Index == held.Option.Index);
             if (live != null && live == held.Option) _owner.DispatchScroll(_frame, live.Choice);

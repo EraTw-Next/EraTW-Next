@@ -996,6 +996,24 @@ public partial class NextWorkbench
         AssertNative(_submittedRevision != backWait.Revision && NextBridge.Latest?.Receipt == backWait.Receipt,
             "An interrupted COM400 press submitted on release");
         backWait = await WaitForFreshW1TimedMapAsync(backWait);
+        var interrupted = W1BoundButton(backWait, "100");
+        var pressedAt = interrupted.GetGlobalRect().GetCenter();
+        ReadingPointer(pressedAt, true);
+        var observed = NextBridge.Observe();
+        var permit = observed?.SameInput(backWait) == true ? RequestAgentPermit(observed, "player") : null;
+        AssertNative(permit != null && RevokePlanPermit(permit), "Failed to exercise player authority turnover.");
+        var returned = await WaitForFreshW1TimedMapAsync(backWait);
+        AssertNative(ReferenceEquals(interrupted, W1BoundButton(returned, "100")) && interrupted.HasFocus(),
+            "Authority turnover test did not keep the same physical return.");
+        var proxy = _commands;
+        int releases = 0;
+        _commands = new HostCommandProxy(() => { ++releases; return null; });
+        try { ReadingPointer(pressedAt, false); }
+        finally { _commands = proxy; }
+        AssertNative(releases == 0 && NextBridge.Latest?.Receipt == backWait.Receipt,
+            "An interrupted press survived a change of input owner.");
+        GD.Print("ERATW_W1_RETURN_AUTHORITY:PASS transferred=true released=true staleDispatches=0");
+        backWait = await WaitForFreshW1TimedMapAsync(returned);
         var returnKey = W1BoundButton(backWait, "100");
         static string Neighbor(Control? control) => control is Button key
             ? $"{key.Text}/{key.Disabled}" : control?.GetClass() ?? "none";
