@@ -247,6 +247,15 @@ internal static class DecoderProcessChecks
                     SpinWait.SpinUntil(() => WaitChild(decoder.Id, out result, NoHang) == decoder.Id, 3000) &&
                     (result & 127) == 9, "Direct decoder survived loss of its Linux supervisor.");
             }
+            CheckInheritedPipe(polling: true);
+            using (var polling = PollingTree("tree"))
+            using (var output = new StreamReader(polling.Output))
+            {
+                int helper = int.Parse(ReadLine(output)!);
+                polling.Dispose();
+                Check(SpinWait.SpinUntil(() => !Directory.Exists($"/proc/{helper}"), 3000),
+                    "Polling supervisor failed to reap the helper on dispose.");
+            }
             CheckSupervisorTreeExit();
             CheckPausedSupervisor();
             foreach (string role in new[] { "abandon", "abandon-paused" })
@@ -280,15 +289,27 @@ internal static class DecoderProcessChecks
     {
         // Only this test sends SIGSTOP. If the test runner dies before its
         // finally block, the kernel must resume the subreaper to handle EOF.
-        var request = LinuxDecoderSupervisor.Request(Executable);
-        int script = request.ArgumentList.IndexOf("-c") + 1;
-        Check(script > 0, "Missing Linux supervisor script.");
-        request.ArgumentList[script] = """
+        return SupervisorTree("tree", """
             import ctypes, signal
             if ctypes.CDLL(None).prctl(1, signal.SIGCONT, 0, 0, 0) != 0:
                 raise OSError("PR_SET_PDEATHSIG")
-            """ + "\n" + request.ArgumentList[script];
-        foreach (var arg in Arguments("tree")) request.ArgumentList.Add(arg);
+            """);
+    }
+
+    private static DecoderProcess PollingTree(string role) => SupervisorTree(role, """
+        import os
+        def unavailable(pid):
+            raise OSError("pidfd unavailable")
+        os.pidfd_open = unavailable
+        """);
+
+    private static DecoderProcess SupervisorTree(string role, string prelude)
+    {
+        var request = LinuxDecoderSupervisor.Request(Executable);
+        int script = request.ArgumentList.IndexOf("-c") + 1;
+        Check(script > 0, "Missing Linux supervisor script.");
+        request.ArgumentList[script] = prelude + "\n" + request.ArgumentList[script];
+        foreach (var arg in Arguments(role)) request.ArgumentList.Add(arg);
         request.UseShellExecute = false;
         request.RedirectStandardInput = request.RedirectStandardOutput = request.RedirectStandardError = true;
         return DecoderProcess.AttachChild(Process.Start(request)!, supervise: true, isolate: false);
@@ -434,9 +455,9 @@ internal static class DecoderProcessChecks
         Check(bytes.SequenceEqual(new byte[] { 254, 0, 10, 13 }) && child.Error.ReadByte() == -1, "Invalid stderr.");
     }
 
-    private static void CheckInheritedPipe()
+    private static void CheckInheritedPipe(bool polling = false)
     {
-        using var child = DecoderProcess.Start(Executable, Arguments("inherited-pipe"));
+        using var child = polling ? PollingTree("inherited-pipe") : DecoderProcess.Start(Executable, Arguments("inherited-pipe"));
         using var reader = new StreamReader(child.Output);
         int leaf = int.Parse(ReadLine(reader)!);
         string payload = reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
