@@ -1,8 +1,54 @@
 """Original title services and the native launcher's save boundary."""
+from dataclasses import replace
+import os
+from pathlib import Path
+
 import pytest
 
-from tests.n01_linked import linked_public_package
-from tools.n01 import launch
+from tests.n01_linked import linked_public_package, original_scripts
+from tools.n01 import batch, binary_pack as bp, launch
+from tools.n01.binary_verify import verify_package
+from tools.n01.kojo_candidate import FullInventory
+
+
+@pytest.fixture(scope='module')
+def startup():
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the original SYSTEM_TITLE')
+    path = 'ERB/TITLE.ERB'
+    raw, manifest, symbols, package = original_scripts(
+        Path(root), {path, 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB'})
+    units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
+    title, = (u for u in units if u.name == 'system_title')
+    prefix = replace(title, ops=tuple(o for o in title.ops if o.at.line <= 19))
+    linked = batch.bind({path: (prefix,)}, package=package, sources=raw, writer_symbols=symbols,
+                        engine_order=(path,))
+    unit, = linked[path]
+    assert not unit.issues
+    loc = path, unit.header.line
+    return FullInventory(tuple(manifest.values()), [(manifest[path], unit, None)], [], {}, {}, {}, {}, {},
+                         True, symbols=symbols, scopes={loc: ('public', bp.PUBLIC)}, public_actor_nos={loc: bp.PUBLIC})
+
+
+def test_title_uses_one_closed_global_slot_operation(startup):
+    data, counts, grants = bp.full_layout(replace(startup, blocked=[]), {'op': {}})
+    assert counts['compiledUnits'] == 1
+    assert [(g.name, g.parameters, g.result) for g in grants if g.name.startswith('system.')] == [
+        ('system.title-globals', (), 0)]
+    assert not {'GLOBAL', 'write.GLOBAL'} & {g.name for g in grants}
+    verify_package(data, native=True, tables=bp.runtime_tables(startup))
+
+
+def test_title_global_slot_requires_the_entire_original_sequence(startup):
+    src, unit, _ = startup.units[0]
+    clear, load, copy, save, reload, *tail = unit.ops
+    for ops in ((clear, load, save, reload, *tail),
+                (clear, reload, copy, save, load, *tail),
+                (clear, load, copy, save, reload, load, *tail),
+                (clear._replace(value=2), load, copy, save, reload, *tail)):
+        inv = replace(startup, blocked=[], units=[(src, replace(unit, ops=ops), None)])
+        _, counts, _ = bp.full_layout(inv, {'op': {}})
+        assert counts['compiledUnits'] == 0 and 'load-global' in counts['titleFailure']
 
 
 @pytest.mark.parametrize('directory', ['', 'sav'])

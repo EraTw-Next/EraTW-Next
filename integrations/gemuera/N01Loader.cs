@@ -128,6 +128,7 @@ namespace MinorShift.Emuera.GameProc
         {
             private CharacterData tail, backup, destination;
             private object owner;
+            private object initializedTitle;
             private long number;
             private int slot;
             private bool creating;
@@ -397,6 +398,20 @@ namespace MinorShift.Emuera.GameProc
                 var list = data.CharacterList;
                 if (pendingDrop || rebuild != null && name != "system.add-character")
                     throw new Core.CoreException("CAPABILITY_DENIED");
+                if (name == "system.title-globals")
+                {
+                    if (!args.IsEmpty || tail != null || restoringCsv || !process.NextDispatchAllowed ||
+                        ReferenceEquals(initializedTitle, activation))
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    initializedTitle = activation;
+                    // TITLE.ERB:12-15. SAVEGLOBAL has no RESULT assignment.
+                    evaluator.RESULT = evaluator.LoadGlobal() ? 1 : 0;
+                    evaluator.RESULT = Host.NativeRegion.ReadValue("GLOBAL", 0) is long value
+                        ? value : throw new Core.CoreException("CAPABILITY_DENIED");
+                    evaluator.SaveGlobal();
+                    evaluator.RESULT = evaluator.LoadGlobal() ? 1 : 0;
+                    return default;
+                }
                 if (name is "system.disable-input-macro" or "system.enable-input-macro")
                 {
                     string command = name == "system.disable-input-macro" ? "DISABLE_INPUT_MACRO" : "ENABLE_INPUT_MACRO";

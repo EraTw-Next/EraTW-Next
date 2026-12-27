@@ -26,6 +26,7 @@ SYSTEM_EFFECTS = {
     'system.check-save': ((1,), 0, 4),
     'system.save-live': ((1, 2), 0, 4),
     'system.save-global': ((), 0, 4),
+    'system.title-globals': ((), 0, 4),
     'system.disable-input-macro': ((), 0, 4),
     'system.enable-input-macro': ((), 0, 4),
     'system.add-character': ((1,), 0, 4),

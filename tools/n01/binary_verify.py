@@ -324,7 +324,16 @@ class _Graph:
                 _need(shape == (grant.parameters, grant.result, grant.mode) and grant.access == 'effect'
                       and (grant.scope, grant.permission, grant.owner, grant.limit) == (1, 4, 0, 0),
                       'PACK_CAPABILITY', 'ordered service')
-                if grant.name in SYSTEM_EFFECTS:
+                if grant.name == 'system.title-globals':
+                    from .binary_pack import _TITLE_LOAD, _TITLE_START
+                    _need(count == 4 and not flags, 'PACK_CAPABILITY', 'title global sequence')
+                    for (block, row), op in zip((first_source, *extra), _TITLE_START[1:]):
+                        path, sha, *site = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+                        at = op.at
+                        _need((self.symbol(path, 7), sha.hex()) == _NATIVE_SITES[_TITLE_LOAD][2:4] and
+                              site == [at.line, at.line, 1, at.start, at.stop],
+                              'PACK_CAPABILITY', 'title global source')
+                elif grant.name in SYSTEM_EFFECTS:
                     block, row = first_source
                     origin = tuple(records(self.view.block(block)))[row-1]
                     path, sha, first, last, occurrence, start, stop = SOURCE.unpack(origin)
@@ -529,6 +538,12 @@ class _Graph:
                 _need(not self.pure)
                 b = self.bindings.get(cap)
                 _need(b and (b.mode != 5 or dispatch_signature(b.name)), 'PACK_CAPABILITY', 'scheduler binding')
+                if b.name == 'system.title-globals':
+                    entry_tag, prefix = self.nodes[self.start]
+                    _need(self.start == self.title and entry_tag == 5 and len(prefix) == 29 and
+                          getattr(self.bindings.get(unpack_from('<I', prefix)[0]), 'name', '') == 'clear-lines' and
+                          unpack_from('<IBqIII', prefix, 4) == (1, 1, 1, 0, *key),
+                          'PACK_CAPABILITY', 'title global entry')
                 from .terms import QOL_TABLES
                 if b.name.startswith('host.xml.') or b.name in QOL_TABLES:
                     # Only a literal package text page can stand for an asset.
@@ -822,7 +837,7 @@ class _Graph:
                 _need(map_writes(grant.name) <= writes, 'PACK_CAPABILITY', 'map destination')
         for key, data in core:
             self.prefix(key, data)
-        title = None
+        self.title = None
         roots, dynamic = set(), set()
         procedures = any(g.name in _DISPATCH for g in self.grants)
         methods = {(g.parameters[2:], g.result) for g in self.grants if g.mode == 5 and g.result in (1, 2)}
@@ -854,9 +869,9 @@ class _Graph:
                     continue
                 _need(ref in self.entries and (ref in dynamic or not self.entries[ref][1]), 'PACK_ROUTE', f'entry={ref}')
                 if row[1] == 0xffffffff and key == ('system', '', 'scene', 'SYSTEM_TITLE', ''):
-                    title = ref[0]
+                    self.title = ref
         _need(not legacy and not permits, 'PACK_CAPABILITY', 'unmatched legacy routes')
-        _need(title in view.boot, 'PACK_ROUTE', 'SYSTEM_TITLE not in BOOT')
+        _need(self.title and self.title[0] in view.boot, 'PACK_ROUTE', 'SYSTEM_TITLE not in BOOT')
         covered = {}
         self.loans, self.loan_calls = {}, []
         self.loan_targets = {k for k in self.entries if self.nodes[k][0] == 5 and len(self.nodes[k][1]) >= 4

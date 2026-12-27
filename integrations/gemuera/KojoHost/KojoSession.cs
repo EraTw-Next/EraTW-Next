@@ -1050,6 +1050,9 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
             !package.SystemGraph(program, root) || !package.CanEnterSystem(capability))
             throw new CoreException("CAPABILITY_DENIED");
         var owner = execution.FrameOwner(capability);
+        if (operation == "system.title-globals" && (root != package.Title || Depth != 1 ||
+            !package.Index.Resolve(root, out var entry) || entry != owner.Entry))
+            throw new CoreException("CAPABILITY_DENIED");
         guard.RequireRoot(this, package, root, dispatch: false);
         var source = operation is "system.check-save" or "system.delete-character" or
             "system.copy-character" or "system.character-no" ||

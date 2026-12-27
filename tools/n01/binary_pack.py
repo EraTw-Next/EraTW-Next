@@ -13,7 +13,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 
 from .builtin_rules import IFRAND_EFFECTS, INPUT_MACROS, MACRO_SOURCE, SYSTEM_EFFECTS, VARIABLE_READS, macro_site
 from .timed_input import WAIT_SETTINGS, wait_marker
-from .compiler import (BitWrite, Span, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
+from .compiler import (BitWrite, Op, Span, TITLE_DIGEST, SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, DENIED_SITES,
                        K49_BOOK, K49_DENIED, K49_SOURCE, K49_DIGEST, TIER_SEND, TIER_OWNERS)
 from .kojo_relink import SENDER, SENDER_SHA
 from .kojo_core import WIDE_LAYOUTS, WIDE_SERVICES
@@ -2957,9 +2957,17 @@ class LegacyService:
 _TITLE_LOAD = 'title.real_time_save'
 _SHOP_MANAGE = 'shop.real_time_save'
 _TITLE_CALL = 'CALL Real_Time_Save(1002, -1)'
+# The original title loads, snapshots GLOBAL:0 into RESULT, saves and reloads
+# the engine's own global slot. No individual LOADGLOBAL port is exposed.
+_TITLE_START = (
+    Op('clear-lines', 1, Span(11, 199, 210)),
+    Op('load-global', None, Span(12, 212, 222)),
+    Op('store', Store(Slot('RESULT', (0,)), Slot('GLOBAL', (0,))), Span(13, 224, 239)),
+    Op('save-global', None, Span(14, 241, 251)),
+    Op('load-global', None, Span(15, 253, 263)),
+)
 _NATIVE_SITES = {
-    _TITLE_LOAD: (16, 'SYSTEM_TITLE', 'ERB/TITLE.ERB',
-                  '02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5', Span(120, 3728, 3757)),
+    _TITLE_LOAD: (16, 'SYSTEM_TITLE', 'ERB/TITLE.ERB', TITLE_DIGEST, Span(120, 3728, 3757)),
     'current-redraw': (36, 'QOL_KOJO_SELECTION', 'ERB/魔改内容/qol/qol_update.ERB',
                        '1f42e2289abc9258ed11aba9babe016a5bffe0be9b8ebebbec60f2e6a225bacd', Span(20, 784, 797)),
     'get-millisecond': (89, 'BATTLE_ATK', 'ERB/BATTLE.ERB',
@@ -3933,6 +3941,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     # can request a system port. A scope override or an owner-less draft is
     # insufficient. The host still authenticates the active stack and state.
     system_requests = {}
+    title_globals = None
     personal_cells = {}
     personal_root = (BASE / PERSONAL).as_posix() + '/'
     for block in host_bound:
@@ -3960,6 +3969,14 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                     personal_cells[block] = {n for n in cells if not _index_shadowed(n, table)}
         if system_unit(block, src, caller):
             ports = system_requests[block] = set()
+            if (caller.name == 'system_title' and not caller.method and not caller.params
+                    and block not in origins and names[caller.name] == 1 and caller.header.line == 3
+                    and (caller.source_name, src.path, src.digest) == _NATIVE_SITES[_TITLE_LOAD][1:4]
+                    and caller.ops[:5] == targets[block].unit.ops[:5] == _TITLE_START):
+                title_globals = block
+                unit = targets[block].unit
+                init = Op('title-globals', None, _TITLE_START[1].at)
+                targets[block].unit = replace(unit, ops=(unit.ops[0], init, *unit.ops[5:]))
             if block in boot22_blocks and src.path in boot22.SOURCES:
                 for op in caller.ops:
                     wire = op.kind
@@ -4064,6 +4081,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             form_sites = {o.at for o in original.ops if o.routes is not None}
             form_sites.update(o.at for o in t.unit.ops if o.kind == 'select' and o.routes is not None)
             for op_index, op in enumerate(t.unit.ops):
+                if op.kind == 'title-globals' and (t.block != title_globals or op_index != 1):
+                    raise ValueError('CAPABILITY_DENIED: title global slot outside startup')
                 if op.kind in INPUT_MACROS.values() and (
                         t.block not in system_requests or (owner_src.path, owner_src.digest) != MACRO_SOURCE
                         or original.name != 'macro_preset_set' or original.header.line != 782 or original.method
@@ -4497,6 +4516,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         program = compiled[block]
         programs.append(program)
         spans = {op.at: [(src.path, src.digest, op.at)] for op in targets[block].unit.ops}
+        if block == title_globals:
+            spans[_TITLE_START[1].at].extend((src.path, src.digest, op.at) for op in _TITLE_START[2:])
         if u.private:
             first = program.nodes[0].sources[0]
             declarations = [d.at for d in u.private]

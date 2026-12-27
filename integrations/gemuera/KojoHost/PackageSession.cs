@@ -654,6 +654,20 @@ public sealed partial class PackageSession : IDisposable
             if (entry != default && node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
             if (node is not Effect { Capability: > 0 } effect) continue;
             string service = Name(bindings[checked((int)effect.Capability - 1)]);
+            if (service == "system.title-globals")
+            {
+                var pin = TitleLoadSite.Pin;
+                Check(Index.Resolve(Title, out var title) && (entry == default || title == entry) &&
+                    nodes.TryGetValue(title, out var start) && start is Effect { Capability: > 0, Destination: 0,
+                        Args: [Literal { Value.Kind: 1, Value.Scalar: 1 }] } clear &&
+                    Name(bindings[checked((int)clear.Capability - 1)]) == "clear-lines" && clear.Next == key &&
+                    effect.Sources.Length == 4 &&
+                    ExecutedSource(effect.Sources[0]) == (pin.Path, pin.Digest, 12u, 12u, 1u, 212UL, 222UL) &&
+                    ExecutedSource(effect.Sources[1]) == (pin.Path, pin.Digest, 13u, 13u, 1u, 224UL, 239UL) &&
+                    ExecutedSource(effect.Sources[2]) == (pin.Path, pin.Digest, 14u, 14u, 1u, 241UL, 251UL) &&
+                    ExecutedSource(effect.Sources[3]) == (pin.Path, pin.Digest, 15u, 15u, 1u, 253UL, 263UL),
+                    "PACK_CAPABILITY");
+            }
             uint line = QolFrameLine(service);
             if (line != 0)
             {
@@ -1081,7 +1095,8 @@ public sealed partial class PackageSession : IDisposable
             // Enter/ResolveDispatch graph represents a single execution domain.
             if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
             else if (dynamicRoots == null) CheckSystemEdges(nodes, false, roots.Single());
-            else if (bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal) || QolFrameLine(Name(b)) != 0))
+            else if (bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal) ||
+                Name(b) == "system.title-globals" || QolFrameLine(Name(b)) != 0))
                 CheckSystemEdges(nodes, false);
             if (dynamicRoots is { Count: > 0 })
             {
