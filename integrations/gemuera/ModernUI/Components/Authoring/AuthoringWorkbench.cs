@@ -259,6 +259,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _checking = _saveWanted = false;
         _debounce = -1;
         _project = null;
+        PopulateTree();
         RenderAnalysis(null);
         Refresh();
         Status("正在重新连接并核对磁盘版本…");
@@ -488,13 +489,16 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         if (!IsVisibleInTree() || _busy || _question.Visible || _project == null) return;
         if (!_host.Connected)
         {
+            bool reconnect = _files.HasFocus() || _filter.HasFocus() || _save.HasFocus();
             _project = null;
+            PopulateTree();
             _debounce = -1;
             _visit++;
             _checking = _saveWanted = false;
             RenderAnalysis(null);
             Status(_dirty ? "服务已断开。重新连接原工程可恢复当前草稿。" : "服务已断开，请重新连接。", true);
             Refresh();
+            if (reconnect) _connect.GrabFocus();
             return;
         }
         if (_debounce < 0 || _checking) return;

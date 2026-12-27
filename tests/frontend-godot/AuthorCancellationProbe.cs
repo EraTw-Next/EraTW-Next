@@ -83,6 +83,22 @@ public partial class FrontendProbe
             "Cancelled reconnect lost the draft or enabled a stale service");
         connect.EmitSignal(BaseButton.SignalName.Pressed);
         Require(editor.Editable && panel.HasDraft && editor.Text == draft, "Retry did not preserve the draft");
+        var files = (Tree)panel.FindChild("AuthorFiles", true, false);
+        Require(files.IsVisibleInTree(), "Reconnected project lost its files.");
+        panel.Hide();
+        service.Disconnect();
+        panel.Show();
+        files.GrabFocus();
+        await Frame();
+        await Frame();
+        Require(!files.Visible && files.GetRoot().GetChildCount() == 0 && connect.HasFocus(),
+            "A disconnected project left stale files or lost focus.");
+        Require(!editor.Editable && panel.HasDraft && editor.Text == draft && editor.HasUndo() && service.Writes == 0,
+            "A concealed disconnect changed the draft.");
+        connect.EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        Require(files.IsVisibleInTree() && editor.Editable && editor.Text == draft && editor.HasUndo() &&
+            service.Writes == 0, "Reconnect did not restore files and the unmodified draft.");
         var save = KeyButton("AuthorSave");
         var confirm = KeyButton("AuthorConfirm");
         editor.GrabFocus();
