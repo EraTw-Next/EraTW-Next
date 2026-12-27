@@ -15,6 +15,25 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.modern_entry import verify_modern_entries
+from tools.ci.native import check_clean_exit
+
+
+def validate_movement_evidence(output: str, dense_atlas: bool) -> None:
+    lines = output.splitlines()
+    required = [
+        "ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true",
+        "ERATW_W1_CONVERSATION_REFUSAL:PASS nativeReceipt=true sameWait=true noHistory=true noRetry=true explicitReturn=true",
+    ]
+    if dense_atlas:
+        required.append("ERATW_W1_EXPIRED_EXIT:PASS realReceipt=true noMove=true redrawStable=true explicitBack=true")
+    for expected in required:
+        matches = [line for line in lines if line.startswith(expected.split(" ", 1)[0])]
+        if matches != [expected]:
+            raise RuntimeError("Missing, inconsistent or repeated W1 evidence: " + expected)
+    timed = [line for line in lines if line.startswith("ERATW_W1_TIMED_FIXTURE:")]
+    match = re.fullmatch(r"ERATW_W1_TIMED_FIXTURE:PASS anchor=([0-9]+) ready=([0-9]+)", timed[0]) if len(timed) == 1 else None
+    if not match or int(match[2]) <= int(match[1]):
+        raise RuntimeError("W1 timed map did not demonstrate a newer wait after redisplay.")
 
 
 def equipment_fixture(script):
@@ -358,18 +377,16 @@ ADDCHARA 0"""
                                        text=True, encoding="utf-8", errors="replace", timeout=60)
             print(completed.stdout)
             print(completed.stderr)
-            completed.check_returncode()
+            check_clean_exit(completed)
             records = [line[len(marker):] for line in completed.stdout.splitlines() if line.startswith(marker)]
-            if len(records) != 1 or "ERATW_W1_MOVEMENT:FAIL" in completed.stderr or "ERATW_W1_RESTORE:FAIL" in completed.stderr:
+            if len(records) != 1:
                 raise RuntimeError("Did not obtain a real workbench state from " + flag)
             person_output = "ERATW_W1_PERSON_OUTPUT_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
                 else "ERATW_W1_PERSON_OUTPUT:PASS"
             if not any(line.startswith(person_output + " ") for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing original person text evidence from " + flag)
-            if flag == "--next-w1-movement-test" and completed.stdout.splitlines().count(
-                "ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true"
-            ) != 1:
-                raise RuntimeError("Missing or repeated target lookup evidence.")
+            if flag == "--next-w1-movement-test":
+                validate_movement_evidence(completed.stdout, dense_atlas)
             if control and not any(line.startswith("ERATW_W1_MENU_WIRE:PASS ")
                                    for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing private journal/local history boundary evidence.")
@@ -413,7 +430,7 @@ ADDCHARA 0"""
                                       encoding="utf-8", errors="replace", timeout=40)
             print(fallback.stdout)
             print(fallback.stderr)
-            fallback.check_returncode()
+            check_clean_exit(fallback)
             if "ERATW_W1_WORLD_FALLBACK:PASS " not in fallback.stdout:
                 raise RuntimeError("Missing the real projection-free original fallback.")
         saved = phase("--next-w1-movement-test", "ERATW_W1_SAVED:")
