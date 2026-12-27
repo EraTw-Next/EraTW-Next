@@ -246,6 +246,17 @@ public partial class FrontendProbe
             selected.Text.StartsWith("回去") && sent == 6, "Current location displaced exact command focus");
         Tap(Key.Enter);
         Require(sent == 7 && value == "100", "Location context changed the selected command");
+        port.Size = new(1280, 720);
+        var local = map with { Mode = MapMode.Local, Nodes = [
+            new("here", "林间驿站", MapAccess.Current, Column: 0, Row: 0),
+            map.Nodes[0] with { Column = 1, Row = 0, Connected = true }] };
+        overlay.Bind(local);
+        Filter("渡口");
+        await Frame();
+        var status = (Label)Card(0).FindChild("PlaceStatus", true, false);
+        Require(summary.IsVisibleInTree() && summary.Text.Contains("直通 1 处") && status.Text == "直通" &&
+            presenter.Present(local, new("渡口", false, false)).Connections.Length == 0 && sent == 7,
+            "Filtering out the origin hid a direct route or drew a dangling line");
         overlay.Dismiss();
         port.QueueFree();
         await Frame();

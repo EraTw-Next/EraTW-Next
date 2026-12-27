@@ -12,6 +12,7 @@ internal sealed record MapNode(string Id, string Name, MapAccess Access, int? Ch
     string? Value = null, long? Column = null, long? Row = null, string? Cost = null,
     string[]? People = null, bool Connected = false, bool SharedName = false)
 {
+    public bool Direct => Connected && Access == MapAccess.Offered;
     public bool CanFavorite => Access != MapAccess.Tool && !SharedName;
     public bool CanChoose => Access is MapAccess.Offered or MapAccess.Tool &&
         ChoiceIndex is >= 0 && !string.IsNullOrEmpty(Value);
@@ -94,7 +95,7 @@ internal sealed class MapNavigationPresenter : IMapNavigationPresenter
             .OrderByDescending(IsFavorite).ToArray();
         var current = shown.FirstOrDefault(n => n.Access == MapAccess.Current);
         MapConnection[] connections = mode != MapMode.Local || current == null ? [] :
-            shown.Where(n => n.Connected && n.Access == MapAccess.Offered)
+            shown.Where(n => n.Direct)
                 .Select(n => new MapConnection(current.Id, n.Id)).ToArray();
         return new(mode, shown, connections);
     }

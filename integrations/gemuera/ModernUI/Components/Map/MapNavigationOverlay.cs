@@ -215,7 +215,7 @@ internal sealed partial class MapNavigationOverlay : Control
         if (_list) _page = _page with { Mode = MapMode.List, Connections = [] };
         string view = _page.Mode switch
         {
-            MapMode.Local => $"直通 {_page.Connections.Length} 处",
+            MapMode.Local => $"直通 {_page.Nodes.Count(n => n.Direct)} 处",
             MapMode.Regions => "跨区行程",
             _ => "分组列表"
         };
