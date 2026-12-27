@@ -45,6 +45,8 @@ public partial class NextWorkbench
 
     private void ShowStartupRecovery(string reason, string? detailText = null)
     {
+        SetProcess(false);
+        SetProcessInput(false);
         if (MinorShift.Emuera.GameProc.ErbLoader.BinarySelected)
         {
             Console.Error.WriteLine($"Native player could not start: {reason} {detailText}");
@@ -55,8 +57,6 @@ public partial class NextWorkbench
         string[] args = OS.GetCmdlineUserArgs();
         bool headless = DisplayServer.GetName() == "headless";
         string? probe = headless ? args.FirstOrDefault(a => a.StartsWith(probePrefix, StringComparison.Ordinal)) : null;
-        SetProcess(false);
-        SetProcessInput(false);
         if (headless && probe is null)
         {
             GD.PushError(detailText ?? reason);

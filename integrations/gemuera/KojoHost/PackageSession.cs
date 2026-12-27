@@ -339,8 +339,13 @@ public sealed partial class PackageSession : IDisposable
                     string name = Symbol(b.NameId, 6);
                     if (RefusalSite.Known(name) || name is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or SharpSite.First or SharpSite.Second)
                         Check(b.Mode == 5 && signatures[b.SignatureId] is { Parameters.IsEmpty: true, Result: 0 }, "PACK_CAPABILITY");
-                    Check((b.Mode != 3 || (reader.Caps & 16) != 0) &&
-                        reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) == true, "PACK_CAPABILITY");
+                    if (b.Mode == 3 && (reader.Caps & 16) == 0 ||
+                        reader.Authorize?.Invoke(b, name, signatures[b.SignatureId]) != true)
+                    {
+                        string label = name.Length <= 128 && !name.Any(char.IsControl) ? name : $"symbol#{b.NameId}";
+                        throw new PackageException("PACK_CAPABILITY",
+                            $"block={id} offset={reader.Offset(id)} record={n} binding={code} name={label} mode={b.Mode} signature={b.SignatureId}");
+                    }
                     if (b.Mode == 5) Check(b is { Scope: 1, Permission: 4, Owner: 0, Limit: 0 } &&
                         (reader.Caps & 2) != 0 && (IsDispatch(name)
                             ? CoreProgram.DispatchSignature(name, signatures[b.SignatureId])
