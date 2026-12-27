@@ -110,6 +110,21 @@ def validate_transition_trace(stdout: str) -> None:
         raise RuntimeError(f"Unexpected native session transition order: {actual!r}")
 
 
+def probe_environment(root: Path, preferences: Path | None = None) -> dict[str, str]:
+    """Give a disposable fixture its own profile and only explicit EraTW inputs."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith("ERATW_") or key in ("ERATW_FFMPEG_DIR", "ERATW_TRACE_PROJECTION")}
+    for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        # The stage settings probe also checks this exact disposable user:// boundary.
+        location = root / "data" if key == "XDG_DATA_HOME" else root / "app-profile" / key
+        location.mkdir(parents=True, exist_ok=True)
+        env[key] = str(location)
+    preferences = preferences or root / "preferences"
+    preferences.mkdir(parents=True, exist_ok=True)
+    env["ERATW_N01_PREFERENCES"] = str(preferences)
+    return env
+
+
 def execute(executable: str, project: Path, game: Path, expected: str,
             appearance: Path, appearance_mode: str) -> dict:
     verify_modern_entries(project)
@@ -117,9 +132,8 @@ def execute(executable: str, project: Path, game: Path, expected: str,
     # Keep these with the disposable test preferences, including across the two
     # processes that prove a fresh launch reads the selected theme.
     settings = appearance.parent / (appearance.stem + "-scroll")
-    settings.mkdir(parents=True, exist_ok=True)
-    environment = dict(os.environ, ERATW_N01_PREFERENCES=str(settings))
     with tempfile.TemporaryDirectory(prefix="eratw-backdrop-probe-") as assets:
+        environment = probe_environment(Path(assets), settings)
         from tools.authoring.editor_service import EditorService
         workspace = Path(assets).resolve() / "author"
         EditorService.create_project(workspace).call("create_document", path="test.story",
@@ -205,9 +219,8 @@ def exercise_scroll_canvas(executable: str, project: Path, fixture: Path) -> Non
         game = root / "original"
         shutil.copytree(fixture, game)
         args = []
-        env = dict(os.environ, ERATW_N01_PREFERENCES=str(root))
+        env = probe_environment(root, root)
         if sys.platform == "linux":
-            env["XDG_DATA_HOME"] = str(root / "data")
             shutil.copyfile(OWN_ROOT / "integrations/gemuera/media/bgm/00-day.ogg", root / "track.ogg")
             score = root / "stage.json"
             source = {"File": "stage.ERB", "Function": "CHECK", "Line": 1}
@@ -272,7 +285,7 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
             executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
             "--", "--next-map-input-test", "--next-window-size=1280x720", "--game-root=" + str(game),
             "--next-region=" + str(region)
-        ], cwd=project, env=dict(os.environ, ERATW_N01_PREFERENCES=str(root)), capture_output=True,
+        ], cwd=project, env=probe_environment(root, root), capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=80)
     print(result.stdout)
     print(result.stderr)
@@ -305,9 +318,11 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
         shutil.copytree(fixture, reviewed_fixture)
         entry = [executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
                  "--", "--game-root=" + str(invalid)]
+        environment = probe_environment(root)
+
         def run_args(*options):
             verify_modern_entries(project)
-            return subprocess.run([*entry, *options], cwd=project, capture_output=True,
+            return subprocess.run([*entry, *options], cwd=project, env=environment, capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=30)
         normal = run_args()
         if normal.returncode != 2 or "invalid_era_game_directory" not in normal.stderr:

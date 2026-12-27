@@ -15,7 +15,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.modern_entry import verify_modern_entries
-from tools.ci.native import check_clean_exit
+from tools.ci.native import check_clean_exit, probe_environment
 
 
 def timed_bindings(output: str) -> dict[int, dict[str, int]]:
@@ -380,11 +380,7 @@ ADDCHARA 0"""
         display = ["--resolution", window] if window else (["--headless"] if capture_dir is None else [])
         run_env = None
         if window is None or gpu_baseline:
-            run_env = os.environ.copy()
-            for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
-                location = root / "app-profile" / key
-                location.mkdir(parents=True)
-                run_env[key] = str(location)
+            run_env = probe_environment(root)
         args = [os.environ["GODOT_BIN"], *display, "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
                 "--next-region=" + str(profile)]

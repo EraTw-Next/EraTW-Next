@@ -1,7 +1,13 @@
 """The modern UI and native lifecycle must both succeed, including shutdown."""
 import json
+import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
+
+from tools.ci import native
 
 from tools.ci.native import required_scroll_markers, validate_map_input, validate_preview, validate_run, validate_transition_trace
 
@@ -49,6 +55,38 @@ class NativeResultTests(unittest.TestCase):
                     validate_map_input(self.result(stdout=output.replace(row, changed)))
         with self.assertRaises(RuntimeError):
             validate_map_input(self.result(stdout=output, stderr="ERROR: late shutdown failure"))
+
+    def test_fixture_profile_never_inherits_player_inputs(self):
+        inputs = ("ERATW_BOOT_MEDIA", "ERATW_N01_PACK", "ERATW_N01_MOD_COMMUNITY",
+                  "ERATW_SCENE_MEDIA", "ERATW_AUTHOR_PROJECT", "ERATW_N01_HISTORY")
+        paths = ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+                 "XDG_CACHE_HOME", "ERATW_N01_PREFERENCES")
+        parent = dict.fromkeys(inputs + paths, "/player")
+        parent.update(ERATW_FFMPEG_DIR="decoder", ERATW_TRACE_PROJECTION="1")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, parent):
+            root = Path(tmp)
+            first = native.probe_environment(root / "write", root / "prefs")
+            second = native.probe_environment(root / "read", root / "prefs")
+            for env in (first, second):
+                self.assertTrue(set(inputs).isdisjoint(env))
+                self.assertEqual(env["ERATW_FFMPEG_DIR"], "decoder")
+                self.assertEqual(env["ERATW_TRACE_PROJECTION"], "1")
+                for key in paths:
+                    self.assertTrue(Path(env[key]).is_relative_to(root) and Path(env[key]).is_dir())
+                    self.assertEqual(os.environ[key], "/player")
+            self.assertNotEqual(first["XDG_DATA_HOME"], second["XDG_DATA_HOME"])
+            self.assertEqual(first["ERATW_N01_PREFERENCES"], second["ERATW_N01_PREFERENCES"])
+        self.assertFalse(root.exists())
+
+    def test_failed_and_timed_out_startup_dispose_profile(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native, "verify_modern_entries"):
+            for failure in (subprocess.TimeoutExpired("probe", 30), subprocess.CompletedProcess([], 1, "", "")):
+                with self.subTest(failure=failure), patch.object(native.subprocess, "run", side_effect=[failure]) as run:
+                    with self.assertRaises((subprocess.TimeoutExpired, RuntimeError)):
+                        native.exercise_startup_recovery("probe", Path(tmp), Path(tmp))
+                    env = run.call_args.kwargs["env"]
+                    self.assertFalse(Path(env["ERATW_N01_PREFERENCES"]).exists())
+                    self.assertFalse(Path(env["XDG_DATA_HOME"]).exists())
 
     def test_session_trace_requires_each_restart_in_order(self):
         rows = ["unrelated diagnostic"]
