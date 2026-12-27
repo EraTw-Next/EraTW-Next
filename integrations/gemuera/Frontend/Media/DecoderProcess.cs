@@ -25,13 +25,13 @@ internal sealed class DecoderProcess : IDisposable
     public Stream Output { get; }
     public Stream Error { get; }
 
-    private DecoderProcess(Process child, int? decoderId = null, bool isolate = false)
+    private DecoderProcess(Process child, Stream output, Stream error, int? decoderId, bool isolate)
     {
         _child = child;
         Id = decoderId ?? child.Id;
         SupervisorId = decoderId.HasValue ? child.Id : null;
-        Output = child.StandardOutput.BaseStream;
-        Error = child.StandardError.BaseStream;
+        Output = output;
+        Error = error;
         if (isolate || decoderId.HasValue) _group = LinuxDecoderGroup.Attach(child, decoderId);
     }
 
@@ -67,17 +67,29 @@ internal sealed class DecoderProcess : IDisposable
             request.ArgumentList.Add(executable);
         }
         foreach (string arg in arguments) request.ArgumentList.Add(arg);
-        var child = Process.Start(request)!;
+        return AttachChild(Process.Start(request)!, supervise, isolate);
+    }
+
+    internal static DecoderProcess AttachChild(Process child, bool supervise, bool isolate)
+    {
+        Stream? output = null, error = null;
         try
         {
-            if (supervise)
-                return new DecoderProcess(child, LinuxDecoderSupervisor.ReadIdentity(child.StandardOutput.BaseStream));
-            child.StandardInput.Close();
-            return new DecoderProcess(child, isolate: isolate);
+            output = child.StandardOutput.BaseStream;
+            error = child.StandardError.BaseStream;
+            int? decoderId = supervise ? LinuxDecoderSupervisor.ReadIdentity(output) : null;
+            if (!supervise) child.StandardInput.Close();
+            return new DecoderProcess(child, output, error, decoderId, isolate);
         }
         catch
         {
-            Stop(child, supervise);
+            // Process.Dispose leaves synchronous redirected readers to their caller.
+            try { Stop(child, supervise); }
+            finally
+            {
+                output?.Dispose();
+                error?.Dispose();
+            }
             throw;
         }
     }

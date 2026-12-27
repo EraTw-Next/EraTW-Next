@@ -20,11 +20,12 @@ internal static class DecoderProcessChecks
         Path.GetFileNameWithoutExtension(Executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
             ? [Assembly.GetEntryAssembly()!.Location, .. args] : args;
 
-    private static Process Spawn(string role)
+    private static Process Spawn(string role, bool redirectAll = false)
     {
         var info = new ProcessStartInfo(Executable)
         {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            RedirectStandardInput = redirectAll, RedirectStandardError = redirectAll
         };
         info.Environment[TestHost] = "1";
         foreach (var argument in Arguments(role)) info.ArgumentList.Add(argument);
@@ -69,6 +70,27 @@ internal static class DecoderProcessChecks
         finally { StopTestProcess(host); }
     }
 
+    private static void CheckFailedHandshake()
+    {
+        using var child = Spawn("no-header", redirectAll: true);
+        using var output = child.StandardOutput.BaseStream;
+        using var error = child.StandardError.BaseStream;
+        try
+        {
+            using var unexpected = DecoderProcess.AttachChild(child, supervise: true, isolate: false);
+            throw new InvalidOperationException("Missing supervisor identity accepted.");
+        }
+        catch (EndOfStreamException)
+        {
+            foreach (var pipe in new[] { output, error })
+            {
+                try { pipe.ReadByte(); }
+                catch (ObjectDisposedException) { continue; }
+                throw new InvalidOperationException("Failed handshake retained decoder pipe.");
+            }
+        }
+    }
+
     private static void RunChild(string[] args)
     {
         switch (args[1])
@@ -80,6 +102,7 @@ internal static class DecoderProcessChecks
                 Console.OpenStandardError().Write([254, 0, 10, 13]);
                 Environment.Exit(23);
                 break;
+            case "no-header": return;
             case "sleep":
                 Thread.Sleep(30000);
                 break;
@@ -106,6 +129,7 @@ internal static class DecoderProcessChecks
                 CheckDispose();
                 if (OperatingSystem.IsLinux())
                 {
+                    CheckFailedHandshake();
                     CheckHelperPermissions();
                     if (LinuxDecoderSupervisor.Supported || LinuxDecoderSupervisor.CanExecute(LinuxDecoderSupervisor.Setsid))
                         CheckLinuxGroup();

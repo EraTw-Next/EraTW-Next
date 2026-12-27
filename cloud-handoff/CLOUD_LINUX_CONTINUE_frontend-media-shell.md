@@ -194,3 +194,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 绘卷失焦后老板键恢复到本地收起或关闭按钮，区分有回执的原版返回。真实选区、住处及提示逐次失焦后遮蔽和恢复，焦点、列表位置及原等待核对通过。
 - 42 行入住说明实测 Tab 在关闭和正文间循环，PageUp、PageDown、Home、End 局部阅读，返回原列表偏移且等待不变。4eb959f 已完成五轮预览、三种 W1、30 组测试、慢启动及四入口串行验证。
 - 真实宿主新建独立 WaitClock 逐毫秒复验 20 ms 刷新与 80 ms 到期、迟绑定、载入隔离。原生冒烟、地图和 12 项输出校验通过。另测独立 KojoCoreTests 原项目缺 PatternCache.cs 引用，临时补引用后既有 service widened 断言失败，已撤销临时改动，未更改 W3。
+- Linux 解码器身份握手在头部前遇 EOF 时显式释放 stdout/stderr。子进程无头退出后无需 GC 即验证两条流读取均抛 ObjectDisposedException，进程专项连续 8 轮通过。Windows JobObject 真机仍待验。
