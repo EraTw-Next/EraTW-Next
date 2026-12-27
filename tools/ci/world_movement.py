@@ -42,6 +42,12 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
                 pending[revision] = (duration, before)
             else:
                 counts["positive" if after else "expired"] += 1
+                if after == 0:
+                    # The first sample is taken after journal application. A
+                    # missing timer there cannot prove when it reached zero.
+                    stage = ("zero_before_bind" if before == 0 else
+                             "zero_during_bind" if before > 0 else "zero_first_seen_at_bind_end")
+                    counts[stage] = counts.get(stage, 0) + 1
         elif line.startswith("ERATW_TIMED_ATTACHMENT "):
             match = re.fullmatch(r"ERATW_TIMED_ATTACHMENT revision=(\d+) relativeMs=(-?\d+) availableMs=(\d+)", line)
             if not match:

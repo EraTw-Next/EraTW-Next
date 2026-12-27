@@ -43,8 +43,12 @@ class MovementResultTests(unittest.TestCase):
             with self.subTest(missing=missing), self.assertRaisesRegex(RuntimeError, "Missing 80 ms"):
                 timed_bindings(missing)
         counts = timed_bindings("\n".join(sample))
-        self.assertEqual(counts[80], dict(positive=1, expired=1, later=1, later_expired=1, replaced=0, unknown=1))
+        self.assertEqual(counts[80], dict(positive=1, expired=1, zero_during_bind=1, later=1,
+                                          later_expired=1, replaced=0, unknown=1))
         self.assertEqual(counts[900]["replaced"], 1)
+        edge = timed_bindings("\n".join(bind(i, 80, before, 0) for i, before in enumerate([-1, 0, 1, 80])))[80]
+        self.assertEqual(edge, dict(positive=0, expired=4, zero_before_bind=1, zero_during_bind=2,
+                                    zero_first_seen_at_bind_end=1, later=0, later_expired=0, replaced=0, unknown=0))
         for invalid in [bind(7, 0, 0, 0), bind(6, 80, -1, -1),
                         bind(7, 80, 50, 20).replace("frame=2.0", "frame=0.5"),
                         bind(7, 80, 20, 21), bind(7, 80, -1, 81), follow(6, 81), follow(3, 60), follow(7, 70)]:
