@@ -982,6 +982,36 @@ public partial class NextWorkbench
         var originalMap = await WaitFor(f => f.SessionId == menu.SessionId && f.FunctionName == "COM400" &&
             f.RequestId >= 0 && f.Region?.People.Any(p => p.IsTarget && p.Name == "Gardener") == true);
         await WaitForPresentationAsync(originalMap);
+        OpenW1Atlas();
+        var target = originalMap.Region!.People.Single(p => p.IsTarget).Id;
+        var link = FindChild("AtlasPeopleEntries", true, false)!.GetChildren().OfType<Button>()
+            .Single(button => button.Text == "Gardener");
+        link.GrabFocus();
+        await WaitForFreshW1TimedMapAsync(originalMap);
+        AssertNative(link.HasFocus(), "Timed map refresh moved the focused person shortcut.");
+        W1Key(Key.Enter);
+        AssertNative(_worldPage == WorldPage.People && _worldRoster?.InspectedId == target &&
+            _worldRoster.Entry(target).HasFocus(), "Timed map shortcut did not open the displayed person.");
+        await WaitForFreshW1TimedMapAsync(originalMap);
+        W1Key(Key.Escape);
+        await WaitForLayout(4);
+        AssertNative(_worldPage == WorldPage.Atlas && link.HasFocus() &&
+            NextBridge.Latest is { } after && SameRouteWait(KeyOf(originalMap), after) &&
+            after.Receipt == originalMap.Receipt && after.Region?.People.Single(p => p.IsTarget).Id == target,
+            "Timed map inspection lost its entry or changed the native target.");
+        // Deliberately let the VM advance before Godot projects its poll.
+        var leaving = _shown!;
+        AssertNative(System.Threading.SpinWait.SpinUntil(() => NextBridge.Latest is { } next &&
+            next.RequestId > leaving.RequestId && SameRouteWait(KeyOf(leaving), next), 4000),
+            "Timed atlas did not publish a replacement poll.");
+        W1Key(Key.Escape);
+        AssertNative(_worldPage == WorldPage.Reading && W1Scroll.IsVisibleInTree() && W1ScrollFocus &&
+            !_worldShell.Visible && _boundScroll == null && !ScrollReady(),
+            $"Returning between polls lost the inert page: {_worldPage}, focus={FocusOwner?.Name}.");
+        await WaitForFreshW1TimedMapAsync(originalMap);
+        AssertNative(W1Reading && NextBridge.Latest?.Receipt == originalMap.Receipt,
+            "Fresh poll did not rebind the reading page.");
+        GD.Print("ERATW_W1_TIMED_ATLAS_PERSON:PASS sameTarget=true sameReceipt=true returnFocus=true");
         var timedActor = W1Scroll.W1ActorRow();
         timedActor.GrabFocus();
         var refreshedActor = await WaitForFreshW1TimedMapAsync(originalMap);

@@ -236,10 +236,9 @@ public partial class NextWorkbench
             _transitioning || _closing ||
             _shown is not { Ended: false, RequestId: >= 0,
                 Region: { Status: "observed", Current: not null } } shown ||
-            NextBridge.Latest is not { Ended: false, TimeoutMs: <= 0,
+            NextBridge.Latest is not { Ended: false, Error: null, RequestId: >= 0,
                 Region: { Status: "observed", Current: not null } region } live ||
-            live.SessionId != shown.SessionId || live.RequestId != shown.RequestId ||
-            live.DecisionId != shown.DecisionId || live.Revision != shown.Revision ||
+            !SameRouteWait(KeyOf(shown), live) ||
             region.People.Count(person => person.Id == id) != 1 ||
             _lastObservedMap?.PeopleLinks?.Any(link => link.Id == id) != true)
             return;
@@ -332,6 +331,11 @@ public partial class NextWorkbench
         if (page == WorldPage.Reading)
         {
             SyncScrollView();
+            if (previous != WorldPage.Reading && _scroll is { Visible: false } pageView &&
+                _boundScroll == null && !_closing && _presentationFailure == null &&
+                _shown is { Ended: false, Error: null, FunctionName: "COM400", TimeoutMs: > 0 } shown &&
+                NextBridge.Latest is { Ended: false, Error: null, RequestId: >= 0 } latest &&
+                SameRouteWait(KeyOf(shown), latest) && pageView.ResumeTimedPage(latest)) return;
             if (_scroll is not { Visible: true }) _worldOpen.GrabFocus();
         }
         else if (previous == WorldPage.People && page == WorldPage.Atlas)

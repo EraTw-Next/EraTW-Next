@@ -304,6 +304,18 @@ public partial class NextWorkbench
             before.TimeoutMs == next.TimeoutMs && before.AuthorShowsTimer == next.AuthorShowsTimer &&
             next.RequestId > before.RequestId && next.Revision > before.Revision;
 
+        // A timed poll can advance after the atlas closes but before the
+        // next projection. Reuse only the same decision's already painted
+        // page. The owner leaves _boundScroll unset until the fresh bind.
+        internal bool ResumeTimedPage(NativeFrame latest)
+        {
+            if (!RenewSide(latest)) return false;
+            HoldInertPage(latest);
+            Visible = true;
+            GrabFocus();
+            return true;
+        }
+
         internal void HoldInertPage(NativeFrame? latest)
         {
             if (_atlas.Visible && _veil.Visible && _owner._overlays.Top == UiLayer.Menu &&
