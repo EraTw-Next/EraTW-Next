@@ -336,6 +336,12 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
             AssertModernTree();
+            // Offline projection contracts use synthetic frames. Never mount
+            // an add-on, change the real menu or publish a player command.
+            ModContractTests.RunBinding();
+            AssertNative(NextBridge.Latest?.SameInput(frame) == true && NextBridge.Latest.Receipt == frame.Receipt,
+                "Projecting mod hints changed the live player wait.");
+            GD.Print("ERATW_MOD_BINDING:PASS projection=true sameWait=true mounted=false");
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             await WaitForPresentationAsync(frame);
             await TestResourceWorkingSetAsync(frame);

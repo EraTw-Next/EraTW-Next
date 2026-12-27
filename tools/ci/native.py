@@ -137,6 +137,7 @@ def execute(executable: str, project: Path, game: Path, expected: str,
 
 def required_scroll_markers(appearance_mode: str) -> list[str]:
     markers = [
+        'ERATW_MOD_BINDING:PASS projection=true sameWait=true mounted=false',
         f'ERATW_APPEARANCE_DEFAULT:PASS mode={appearance_mode} sameVM=true',
         'ERATW_APPEARANCE_KEYS:PASS compact=true forward=true reverse=true escape=true sameVM=true',
         'ERATW_READING_TOOLBAR:PASS order=true compact=true sameVM=true',
