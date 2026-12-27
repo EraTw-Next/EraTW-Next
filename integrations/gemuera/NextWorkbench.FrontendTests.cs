@@ -65,7 +65,7 @@ public partial class NextWorkbench
                 "Tab did not continue inside settings after the opener was disabled.");
         }
         finally { opener.Disabled = disabled; }
-        TapShortcut(Key.Escape);
+        await TestSettingsControllerAsync(frame);
         await WaitForLayout(1);
         WithinMenu("drawer close");
         AssertModernTree();

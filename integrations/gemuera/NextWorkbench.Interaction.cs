@@ -59,15 +59,20 @@ public partial class NextWorkbench
         };
     }
 
+    private bool BackFromOverlay()
+    {
+        if (FocusOwner is LineEdit edit && edit.HasImeText()) { edit.CancelIme(); return true; }
+        if (FocusOwner is TextEdit text && text.HasImeText()) { text.CancelIme(); return true; }
+        if (_overlays.Top == UiLayer.Menu &&
+            (_scroll?.CloseQuestPage() == true || _scroll?.BackFromReport() == true)) return true;
+        if (_overlays.Top == UiLayer.Authoring) { _workbench?.RequestClose(); return true; }
+        if (_overlays.Top == UiLayer.Settings && _drawer.CloseDirectory()) return true;
+        return _overlays.Back();
+    }
+
     private void BackFromPresentation(InputEventKey key)
     {
-        if (FocusOwner is LineEdit edit && edit.HasImeText()) { edit.CancelIme(); return; }
-        if (FocusOwner is TextEdit text && text.HasImeText()) { text.CancelIme(); return; }
-        if (_overlays.Top == UiLayer.Menu &&
-            (_scroll?.CloseQuestPage() == true || _scroll?.BackFromReport() == true)) return;
-        if (_overlays.Top == UiLayer.Authoring) { _workbench?.RequestClose(); return; }
-        if (_overlays.Top == UiLayer.Settings && _drawer.CloseDirectory()) return;
-        if (_overlays.Back()) return;
+        if (BackFromOverlay()) return;
         if (IsFloatingKey(FocusOwner)) { LeaveFloating(); return; }
         if (BootOwnsInput) { _boot.Back(); return; }
         if (_nativeMain == null || _closing) return;

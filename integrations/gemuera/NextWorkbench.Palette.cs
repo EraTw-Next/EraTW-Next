@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using EraTW.Next.GEmuera;
 using Godot;
 
 public partial class NextWorkbench
@@ -366,6 +367,16 @@ public partial class NextWorkbench
     public override void _Input(InputEvent @event)
     {
         if (_waitPress.HasValue && @event.IsPressed()) _waitPress = null;
+        // Settings and command sheets own input while visible. Cancel only
+        // their top layer, never the waiting game or the title behind them.
+        if (@event is InputEventJoypadButton && (DrawerOpen || SheetOpen) &&
+            _overlays.Top is UiLayer.Settings or UiLayer.Confirmation or UiLayer.Tools &&
+            IsReadingPanelCancel(@event))
+        {
+            GetViewport().SetInputAsHandled();
+            if (!_privacy && !_shortcuts.Covered) BackFromOverlay();
+            return;
+        }
         if (PresentationOwnsInput) return;
         // The gesture belongs to the opener, not to the viewport it brings into focus.
         // Consume both halves before the focused control can receive the next key.
