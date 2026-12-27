@@ -7,7 +7,7 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
-        private (NativeFrame Frame, Button Key)? _inventoryPress;
+        private (NativeFrame Frame, Button Key, long Epoch)? _inventoryPress;
         private NativeChoice? _inventoryEdge;
         private (NativeFrame Frame, NativeChoice Choice)? _inventoryStep;
         private string? _inventoryDestination, _inventoryCaller;
@@ -96,10 +96,12 @@ public partial class NextWorkbench
                 key = AddButton(this, label, x, y, width, 40, () => {
                     var press = _inventoryPress;
                     _inventoryPress = null;
-                    if (press is { } down && down.Key == key && ReferenceEquals(down.Frame, _frame) && key.IsVisibleInTree())
+                    if (press is { } down && down.Key == key && ReferenceEquals(down.Frame, _frame) &&
+                        key.IsVisibleInTree() && !key.Disabled && PlayerGestureEpoch() == down.Epoch)
                         SelectInventoryTab(label);
                 }, 17);
-                UiButtons.GuardPress(key, () => _inventoryPress = (_frame, key),
+                UiButtons.GuardPress(key, () => _inventoryPress = PlayerGestureEpoch() is long epoch
+                        ? (_frame, key, epoch) : null,
                     () => { if (_inventoryPress?.Key == key) _inventoryPress = null; });
                 key.MouseForcePassScrollEvents = false;
                 key.AccessibilityName = label;

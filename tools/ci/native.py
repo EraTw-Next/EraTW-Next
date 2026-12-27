@@ -281,8 +281,8 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
         source.write_text("@SYSTEM_TITLE\nCALL SET_MAINHOME\nCALL 引っ越し初期位置設定\nCALL SHOW_USERCOM\nCALL ASK_CHOICES\nCALL OTHERREGIONS\nCALL COM604, 100\nCALL COM604, -1\nCALL COM604, 99\nCALL COM604, 0\nCALL OTHERREGIONS\nRETURN\n\n" +
                           '@ASK_CHOICES\n' + answers + 'INPUT\nRETURN\n\n'
                           '@SHOW_USERCOM\nPRINTBUTTON "整理[7101]", 7101\nPRINTL\nPRINTBUTTON "整理[7102]", 7102\nPRINTL\n'
-                          'PRINTBUTTON "查看[7103]", 7103\nPRINTL\nINPUT\nPRINTBUTTON "整理[7102]", 7102\nPRINTL\n'
-                          'PRINTBUTTON "查看[7103]", 7103\nPRINTL\nINPUT\nRETURN\n\n'
+                          'PRINTBUTTON "查看物品[7103]", 7103\nPRINTL\nINPUT\nPRINTBUTTON "整理[7102]", 7102\nPRINTL\n'
+                          'PRINTBUTTON "查看物品[7103]", 7103\nPRINTL\nINPUT\nRETURN\n\n'
                           '@SET_MAINHOME\nPRINTL 请查看地区介绍再决定。\nPRINTBUTTON "湖区", 2000\nPRINTL\n'
                           'PRINTBUTTON "山地", 2001\nPRINTL\nPRINTBUTTON "确定地区", 1999\nPRINTL\nINPUT\nRETURN\n\n'
                           '@引っ越し初期位置設定\nREPEAT 42\n    PRINTFORML 入住条件 {COUNT}：请核对本项。\nREND\n' + homes + 'INPUT\nRETURN\n\n@OTHERREGIONS\n' +

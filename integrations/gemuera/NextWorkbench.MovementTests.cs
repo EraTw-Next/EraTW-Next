@@ -233,6 +233,7 @@ public partial class NextWorkbench
         var move = W1Scroll.W1Category("移动");
         AssertNative(W1Scroll.W1Category("休憩").Disabled && W1Scroll.W1Category("日常").Disabled &&
             !talk.Disabled && !move.Disabled, $"Unexpected categories: talk={talk.Disabled} move={move.Disabled} {W1Scroll.W1CategoryTrace}");
+        TestActionInterruption(move, menu, "movement tab");
         var center = move.GetGlobalRect().GetCenter();
         ReadingPointer(center, true);
         AssertNative(move.HasFocus(), "Move tab did not receive pointer down.");

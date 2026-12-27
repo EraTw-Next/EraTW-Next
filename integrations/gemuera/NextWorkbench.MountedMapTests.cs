@@ -404,8 +404,24 @@ public partial class NextWorkbench
             PressW1Button(W1Scroll.W1Directory!);
             await WaitForLayout();
         }
+        var items = W1Scroll.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.IsVisibleInTree() && b.Text == "物品检索");
+        var center = items.GetGlobalRect().GetCenter();
+        ReadingPointer(center, true);
+        var observed = NextBridge.Observe();
+        var permit = observed?.SameInput(menu) == true ? RequestAgentPermit(observed, "player") : null;
+        AssertNative(permit != null && RevokePlanPermit(permit) && items.HasFocus(),
+            "Item lookup could not transfer player control.");
+        ReadingPointer(center, false);
+        AssertNative(W1Scroll.W1ActiveCategory != "物品检索" && NextBridge.Latest?.SameInput(menu) == true,
+            "A stale press opened item lookup after the control handoff.");
+        PressW1Button(items);
+        AssertNative(W1Scroll.W1ActiveCategory == "物品检索" && NextBridge.Latest?.SameInput(menu) == true &&
+            NextBridge.Latest.Receipt == menu.Receipt, "Fresh item lookup did not stay local.");
+        W1Key(Key.Escape);
+        await WaitForLayout();
         await OpenDirectory();
-        foreach (var (value, title) in new[] { ("7101", "整理 [7101]"), ("7102", "整理 [7102]"), ("7103", "查看") })
+        foreach (var (value, title) in new[] { ("7101", "整理 [7101]"), ("7102", "整理 [7102]"), ("7103", "查看物品") })
         {
             var key = W1BoundButton(menu, value);
             AssertNative(key.Text == title && key.TooltipText == title && key.AccessibilityName == title,
