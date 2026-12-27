@@ -306,8 +306,10 @@ public partial class NextWorkbench
 
     private void TestAmbiguousAtlasCells()
     {
-        var map = new NextRegionMap { Visible = false };
-        AddChild(map);
+        var viewport = new SubViewport { Size = new(1280, 720) };
+        AddChild(viewport);
+        var map = new NextRegionMap { Size = viewport.Size };
+        viewport.AddChild(map);
         try
         {
             static MapExit Exit(int place, string id, Vector2? cell) =>
@@ -317,7 +319,7 @@ public partial class NextWorkbench
                 Exit(2, "sharedA", new(3, 3)), Exit(3, "sharedB", new(3, 3)),
                 Exit(4, "sharedC", new(3, 3)), Exit(5, "here", Vector2.Zero),
                 Exit(6, "unknown", null), Exit(7, "first", new(1, 1)),
-                Exit(8, "other", new(4, 4)), Exit(7, "second", new(1, 1))
+                Exit(8, "other", new(4, 4)), Exit(7, "second", new(1, 1)), Exit(8, "otherB", null)
             ];
             map.Build(new("区域", "当前位置", "", "", exits, Vector2.Zero, NativeGeometry: true));
             var pins = map.FindChildren("Map_*", "Button", true, false).OfType<Button>().ToArray();
@@ -325,8 +327,17 @@ public partial class NextWorkbench
                 pins[1].Name == "Map_test_8" && pins[1].Text == "02" &&
                 exits.All(exit => map.FindChild("List_" + exit.CandidateId, true, false) is Button),
                 "Conflicting or missing map coordinates changed the ordered pins or original route list");
+            string? selected = null;
+            map.CandidateSelected += id => selected = id;
+            pins[1].EmitSignal(BaseButton.SignalName.Pressed);
+            var unplaced = UiControl<Button>(map, "List_otherB");
+            AssertNative(selected == null && map.Selection == null && pins[1].AccessibilityName.Contains("2 条路线") &&
+                UiControl<Button>(map, "List_other").HasFocus() && unplaced.Text.Contains("未标到地图"),
+                "A partial map marker silently selected the only plotted route");
+            unplaced.EmitSignal(BaseButton.SignalName.Pressed);
+            AssertNative(selected == "otherB", "The unplaced route lost its explicit action");
         }
-        finally { map.Free(); }
+        finally { viewport.Free(); }
     }
 
     private async Task TestDuplicateCommandsAsync()
@@ -399,7 +410,6 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
             AssertModernTree();
-            TestAmbiguousAtlasCells();
             ScrollView.TestPortraitCandidates();
             _scroll!.TestActionStyles();
             AssertNative(MapNavigationOpen && _overlays.Top == UiLayer.Map, "Map did not own the travel wait.");
@@ -681,6 +691,11 @@ public partial class NextWorkbench
             AssertNative(arrival.Receipt is { Outcome: "handled", Value: "46" } moved &&
                 moved.RequestId == routes.RequestId && moved.Revision == routes.Revision,
                 "Trial move changed the displayed destination or wait.");
+            // A SubViewport still shares keyboard focus with this window.
+            // Exercise the independent map only after the last live input.
+            TestAmbiguousAtlasCells();
+            AssertNative(NextBridge.Latest?.SameInput(arrival) == true && NextBridge.Latest.Receipt == arrival.Receipt,
+                "Fixture pins altered the active native wait");
             GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1");
             await CloseAsync(0);
         }

@@ -114,7 +114,7 @@ public partial class NextRegionMap : VBoxContainer
                 ordered.Add(place);
             }
             else if (place.Marker != cell) place.Ambiguous = true;
-            place.Routes.Add(exit);
+            if (!view.NativeGeometry) place.Routes.Add(exit);
         }
         if (!view.NativeGeometry) return ordered.ToArray();
 
@@ -128,6 +128,11 @@ public partial class NextRegionMap : VBoxContainer
                 byCell[place.Marker].Ambiguous = place.Ambiguous = true;
         }
         ordered.RemoveAll(place => place.Ambiguous);
+        // Coordinates locate a destination, not a particular route. Keep
+        // unplotted alternatives in their original order for list navigation.
+        foreach (var exit in view.Exits)
+            if (exit.Destination is { } key && byPlace.TryGetValue(key, out var place) && !place.Ambiguous)
+                place.Routes.Add(exit);
         return ordered.ToArray();
     }
 
