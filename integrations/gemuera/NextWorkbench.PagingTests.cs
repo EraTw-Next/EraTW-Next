@@ -244,6 +244,15 @@ public partial class NextWorkbench
         await WaitForLayout();
         TapShortcut(Key.Down);
         AssertNative(UiControl<Button>(_tools, "FindAction16").HasFocus(), "Search lost the source index.");
+        await CancelFromController();
+        AssertNative(!SheetOpen && find.HasFocus(), "Controller cancel lost the action search opener.");
+        AssertPendingScroll(menu);
+        PushEnter();
+        await WaitForLayout();
+        search = UiControl<LineEdit>(_tools, "CommandSearch");
+        Filter("117");
+        await WaitForLayout();
+        TapShortcut(Key.Down);
         var hit = UiControl<Button>(_tools, "FindAction16").GetGlobalRect().GetCenter();
         ReadingPointer(hit, true);
         foreach (var point in new[] { Vector2.Zero, hit })
@@ -259,7 +268,7 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(find.HasFocus() && !_tools.Visible, "Search lost the page control on return.");
         Verify(0);
-        GD.Print("ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true riskParity=true");
+        GD.Print("ERATW_SCROLL_SEARCH:PASS empty=true filtered=117 sameWait=true focus=true riskParity=true controller=true");
         heading.GrabFocus();
         TapShortcut(Key.Ctrl);
         keys[0].GrabFocus();
