@@ -8,7 +8,8 @@ public partial class EmueraThread
 {
     // Revoke an envelope in the ACTUAL mailbox before the owner worker can
     // take it. The calling Godot test then awaits the native rejection receipt.
-    internal Guid AssertNextQueuedRevocation(NativeFrame frame)
+    internal Guid AssertNextQueuedRevocation(NativeFrame frame,
+        Func<NativeFrame, string, NativeAgentPermit, long, bool> dispatch)
     {
         lock (inputGate)
         {
@@ -18,7 +19,12 @@ public partial class EmueraThread
             if (TrySubmitNextAgent(frame.DecisionId!, value, permission.Id, Environment.TickCount64) ||
                 pendingInput is not null || GrantNextAgent(frame.DecisionId!, "player") != permission)
                 throw new InvalidOperationException("Expired intent occupied the mailbox or consumed its permit.");
-            if (!TrySubmitNextAgent(frame.DecisionId!, value, permission.Id) || pendingInput is null)
+            var stale = frame with { Revision = frame.Revision + 1 };
+            if (dispatch(stale, value, permission, long.MaxValue) ||
+                TrySubmitNextAgent(frame.DecisionId!, value, permission.Id, expected: stale) ||
+                dispatch(frame, value, permission, Environment.TickCount64) || pendingInput is not null)
+                throw new InvalidOperationException("A superseded plan or expired deadline reached the mailbox.");
+            if (!dispatch(frame, value, permission, long.MaxValue) || pendingInput is null)
                 throw new InvalidOperationException("Could not queue test intent.");
             Guid intent = pendingInput.NextIntent;
             if (TrySubmitNext(frame.SessionId, frame.RequestId, frame.Revision, value) ||

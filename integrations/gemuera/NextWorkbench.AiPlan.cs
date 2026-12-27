@@ -249,7 +249,7 @@ public partial class NextWorkbench
                 permit.Epoch != live.InputControl!.Epoch + 1 || System.Environment.TickCount64 >= p.Deadline ||
                 NextBridge.Observe() is not { } granted || !SamePlanWait(live, granted) ||
                 granted.InputControl is not { Owner: "agent", Pending: false } access || access.Permit != permit ||
-                !NextBridge.ChooseAgent(decision, p.Current.Value, permit.Id, p.Deadline))
+                !_owner.DispatchAgentChoice(granted, p.Current.Value, permit, p.Deadline))
             {
                 NextBridge.RevokeAgent(permit.SessionId, permit.Id);
                 EndPlan("原生入口拒绝提交，计划已停止。");

@@ -159,10 +159,12 @@ public partial class EmueraThread
                 input.NextCancelled = true;
     }
 
-    internal bool TrySubmitNextAgent(string context, string value, Guid permit, long? deadline = null)
+    internal bool TrySubmitNextAgent(string context, string value, Guid permit, long? deadline = null,
+        NativeFrame? expected = null)
     {
         var frame = NextBridge.Latest;
-        if (frame is null || !NativeDecision.Allows(frame, context, value) ||
+        if (frame is null || (expected != null && !frame.SameInput(expected)) ||
+            !NativeDecision.Allows(frame, context, value) ||
             !NativeInputRoles.IsCurrent(frame)) return false;
         lock (inputGate)
         {

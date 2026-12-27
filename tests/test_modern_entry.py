@@ -40,7 +40,7 @@ class ModernEntryTest(unittest.TestCase):
         proxy = OVERLAY / "NextWorkbench.CommandProxy.cs"
         views = [*OVERLAY.glob("NextWorkbench*.cs"), *(OVERLAY / "ModernUI").rglob("*.cs"),
                  *(OVERLAY / "Frontend").rglob("*.cs")]
-        direct = re.compile(r"\bNextBridge\s*\.\s*(?:Submit\w*|CancelGesture)\s*\(")
+        direct = re.compile(r"\bNextBridge\s*\.\s*(?:Submit\w*|Choose\w*|CancelGesture)\s*\(")
         engine = re.compile(r"\b(?:EmueraThread|GlobalStatic|RandomNumberGenerator)\b|"
                             r"\b(?:GD\s*\.\s*Rand\w*|WaitKey)\s*\(|\bRandom\s*(?:\.|\()")
         for path in views:
@@ -52,6 +52,7 @@ class ModernEntryTest(unittest.TestCase):
             if path.is_relative_to(OVERLAY / "ModernUI") or path.is_relative_to(OVERLAY / "Frontend"):
                 self.assertNotRegex(code, engine, str(path))
         self.assertEqual(proxy.read_text(encoding="utf8").count("NextBridge.Submit("), 1)
+        self.assertEqual(proxy.read_text(encoding="utf8").count("NextBridge.ChooseAgent("), 1)
 
     def test_unconditional_scroll(self):
         code = (OVERLAY / "ModernUI/Scroll/NextWorkbench.ScrollBinding.cs").read_text(encoding="utf8")

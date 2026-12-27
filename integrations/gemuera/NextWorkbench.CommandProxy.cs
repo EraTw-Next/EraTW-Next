@@ -48,6 +48,10 @@ public partial class NextWorkbench
         DispatchPresented(frame, value, original =>
             NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, original));
 
+    private bool DispatchAgentChoice(NativeFrame frame, string value, NativeAgentPermit permit, long deadline) =>
+        DispatchPresented(frame, value, original =>
+            NextBridge.ChooseAgent(permit.DecisionId, original, permit.Id, deadline, frame));
+
     // The immutable input permit and geometry are checked again by the engine.
     // The presentation proxy guards the wait, including release after a resize.
     private Guid? DispatchGesture(NativeFrame frame, string value, Func<Guid?> send)
