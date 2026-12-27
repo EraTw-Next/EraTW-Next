@@ -88,15 +88,16 @@ def _numeric(expr, values):
     # Substitute fixture port inputs only. Arithmetic stays in Execution.
     if expr.tag == 1:
         return expr.value
-    if expr.tag in (4, 7):
+    if expr.tag in (4, 5):
         assert not expr.args or all(i.tag == 1 and i.value == 0 for i in expr.args)
-        return values[expr.value]
+        return values[expr.tag, expr.value]
     assert expr.tag == 6
     return [expr.value, *(_numeric(arg, values) for arg in expr.args)]
 
 
 def _map_sites(erb):
-    from tools.n01.kojo_core import Binding, I64, lower_expr
+    from tools.n01.compiler import Op
+    from tools.n01.kojo_core import Binding, I64, lower_ops
     from tools.n01.wait_intent import identify_waits
 
     home = 'MOVEMENTS/物件関連/MAP_MANAGE.ERB'
@@ -111,7 +112,7 @@ def _map_sites(erb):
         ('コマンド関連/COMF/日常系/COMF400 移動.ERB', 13, 50, 186, 194, (197, 202), (195,), 'Z'),
     ]
     grants = [Binding(1, 'read', 'ANIMATERECOLOREDMAPS', (I64,), I64, 1, 1),
-              Binding(2, 'pure', 'GETMILLISECOND', (), I64, 1, 4)]
+              Binding(2, 'effect', 'host.clock.ms', (), I64, 4, 4)]
     for path, header, anchor, start, join, paint, previous, choice in sites:
         lines = [''] + (erb / path).read_text(encoding='utf-8-sig').splitlines()
         name = lines[header][1:].split('(')[0].strip()
@@ -154,7 +155,24 @@ def _map_sites(erb):
             drawing = tuple((o.kind, o.value) for o in ops[wait.refresh - 1:stop + 1])
             assert drawing[-2][0] == 'clear-lines' and drawing[-1][0] == ('break' if text else 'local-edge')
             assert wait.refresh_period == Slot('ANIMATERECOLOREDMAPS', (0,))
-            delay = _numeric(lower_expr(wait.refresh_delay, bindings=grants), {1: 80, 2: 113})
+            # The ordered clock splits the expression. Verify the saved period
+            # and single clock read before passing the arithmetic to Execution.
+            stmt = Op('return', wait.refresh_delay, ops[wait.operation_index - 1].at)
+            *effects, result = lower_ops([stmt], bindings=grants).nodes
+            values = {(4, 1): 80}
+            if text:
+                assert not effects
+            else:
+                saved, clock = effects
+                assert saved.kind == clock.kind == 'effect'
+                assert not saved.value.capability and clock.value.capability == 2 and not clock.value.args
+                assert saved.value.destination != clock.value.destination
+                period, = saved.value.args
+                assert period.tag == 4 and period.value == 1
+                values[5, saved.value.destination] = _numeric(period, values)
+                values[5, clock.value.destination] = 113
+            assert result.kind == 'return'
+            delay = _numeric(result.value.value, values)
             pair.append((wait.refresh, drawing, delay, ops[wait.guard - 1].value,
                          ops[wait.continuation - 1].value, ops[wait.operation_index - 1].value))
             yield dict(wait=wait.operation_index, timing=wait.timing, kind=4 if text else 3,

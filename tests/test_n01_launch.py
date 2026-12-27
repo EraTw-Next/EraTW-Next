@@ -469,20 +469,35 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(self.store.exists())
 
     def test_csv_bound_slot_requires_exact_runtime_table(self):
+        import io
+        from tools.n01.binary_verify import PackageView, _Cursor, native_profile, records
         from tools.n01.pack import compile_pack
         author = self.root / 'author'
         (author / 'CSV').mkdir(parents=True)
         table = b'7,GardenSeed\r\n'
+        (author / 'CSV/GAMEBASE.CSV').write_bytes(self.base.read_bytes())
         (author / 'CSV/FLAG.CSV').write_bytes(table)
         (author / 'garden.erb').write_bytes(b'@SYSTEM_TITLE\nFLAG:GardenSeed = 1\nRETURN 0\n')
-        self.pack.write_bytes(compile_pack(author))
-        op = json.loads(self.pack.read_bytes())['units'][0]['ops'][0]
-        self.assertEqual(op['value']['dest']['indices'], [7])
-        runtime = self.base.with_name('flag.csv')
+        self.pack = self.pack.with_suffix('.etw')
+        data = compile_pack(author)
+        self.pack.write_bytes(data)
+        files = {'GAMEBASE.CSV': self.base.read_bytes(), 'FLAG.CSV': table}
+        view = PackageView(io.BytesIO(data), launch.verify_native(data, files))
+        grants, _ = native_profile(view, launch._native_tables(files))
+        # The entry Effect must still write FLAG:7, even if a different CSV
+        # would assign the name to a different slot at launch.
+        entry = _Cursor(next(records(view.block(view.boot[0]))))
+        self.assertEqual((entry.u(1), entry.u(1), entry.u(2)), (5, 1, 1))
+        entry.ref()
+        entry.u()
+        entry.take(entry.u())
+        self.assertEqual((grants[entry.u() - 1].name, entry.u()), ('write.FLAG', 2))
+        self.assertEqual((entry.u(1), entry.u(8), entry.u(1), entry.u(8)), (1, 7, 1, 1))
+        runtime = self.base.with_name('FLAG.CSV')
         for data in (None, b'8,GardenSeed\r\n', b'7,GardenSeed\n'):
             if data is not None:
                 runtime.write_bytes(data)
-            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'CSV dependency'), self.select():
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY: .*CSV mismatch'), self.select():
                 self.fail('Missing or different FLAG table admitted')
             self.assertFalse(self.store.exists())
         runtime.write_bytes(table)
