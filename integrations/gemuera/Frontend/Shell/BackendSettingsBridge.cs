@@ -160,12 +160,38 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
     public void Info(int page, string group, string id, string title, string note, Func<string> read,
         BackendTiming timing = BackendTiming.ReadOnly) => _items.Add(new(page, group, id, title, note, timing, read));
 
+    // A host can apply a live value before persistence fails. Retry a matching
+    // request until the entire write succeeds, without replaying clean no-ops.
+    private static Action<T, T> DistinctWriter<T>(Action<T> apply) where T : notnull
+    {
+        T? pending = default;
+        bool failed = false;
+        return (current, next) =>
+        {
+            var comparer = EqualityComparer<T>.Default;
+            if (comparer.Equals(current, next) && !(failed && comparer.Equals(pending, next))) return;
+            pending = next;
+            failed = true;
+            apply(next);
+            failed = false;
+            pending = default;
+        };
+    }
+
     public void Switch(int page, string group, string id, string title, string note, Func<bool> read, Action<bool> apply,
         bool initial, BackendTiming timing = BackendTiming.Live, Func<bool>? ready = null, bool reset = true,
-        Func<string?>? confirmChange = null, Func<string?>? lockedReason = null, Func<string?>? stateLabel = null) =>
+        Func<string?>? confirmChange = null, Func<string?>? lockedReason = null, Func<string?>? stateLabel = null)
+    {
+        var write = DistinctWriter(apply);
         _items.Add(new(page, group, id, title, note, timing, () => stateLabel?.Invoke() ?? (read() ? "已开启" : "已关闭"),
-            step => { if (step != 0 || reset && initial != read()) apply(step == 0 ? initial : !read()); },
+            step =>
+            {
+                if (step == 0 && !reset) return;
+                bool current = read();
+                write(current, step == 0 ? initial : !current);
+            },
             ready, true, confirmChange, lockedReason) { ReadStored = () => read() });
+    }
 
     public void Choice<T>(int page, string group, string id, string title, string note, Func<T> read, Action<T> apply,
         T[] choices, T initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
@@ -176,6 +202,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
         Func<T[]> options, Func<T> initial, Func<T, string>? label = null, BackendTiming timing = BackendTiming.Live,
         Func<bool>? ready = null, Func<string?>? confirmChange = null, Func<string?>? lockedReason = null) where T : notnull
     {
+        var write = DistinctWriter(apply);
         _items.Add(new(page, group, id, title, note, timing, () => label?.Invoke(read()) ?? read().ToString()!, step =>
         {
             T[] choices = options();
@@ -187,7 +214,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             if (i < 0 && current is int or float && choices.SequenceEqual(choices.Order()))
                 candidate = ~Array.BinarySearch(choices, current) + (step < 0 ? -1 : 0);
             T next = step == 0 ? initial() : choices[(candidate + choices.Length) % choices.Length];
-            if (!EqualityComparer<T>.Default.Equals(current, next)) apply(next);
+            write(current, next);
         }, ready, ConfirmChange: confirmChange, LockedReason: lockedReason)
         {
             ReadStored = () => read(),
@@ -195,7 +222,7 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             {
                 T[] choices = options();
                 if ((uint)index >= choices.Length) return false;
-                if (!EqualityComparer<T>.Default.Equals(read(), choices[index])) apply(choices[index]);
+                write(read(), choices[index]);
                 return true;
             }
         });

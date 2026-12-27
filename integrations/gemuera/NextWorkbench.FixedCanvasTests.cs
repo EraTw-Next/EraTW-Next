@@ -81,6 +81,17 @@ public partial class NextWorkbench
         File.CreateSymbolicLink(path, copy);
         AssertNative(!bridge.Change(voice, -1) && voice.Value == "90%" && _stageMix.Voice == .9f,
             "A refused write was reported as saved or lost the session value.");
+        AssertNative(!bridge.Reset(1) && voice.Value == "100%" && !bridge.Reset(1),
+            "Repeated reset masked an unsaved stage level.");
+        File.Delete(path);
+        File.Move(copy, path);
+        AssertNative(bridge.Reset(1), "Recovered stage preferences were not writable.");
+        foreach (string file in new[] { path, PlayerSettingPath("next-backend.cfg") })
+        {
+            using var saved = new ConfigFile();
+            AssertNative(saved.Load(file) == Error.Ok && saved.GetValue("stage", "voice").AsInt32() == 100,
+                "Retry did not persist the restored stage level.");
+        }
         RegisterNativeDisplay(bridge);
         var fps = Find("Fps");
         int before = FrameRateHelper.CurrentFrameRate;

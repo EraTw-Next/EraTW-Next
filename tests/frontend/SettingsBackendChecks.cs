@@ -87,16 +87,31 @@ internal static class SettingsBackendChecks
         bindings.Switch(1, "Sound", "Muted", "Muted", "", () => false, _ => throw new IOException(), false);
         Check(!bridge.Change(bridge.Items.Last(), 1), "Failed persistence must not announce success");
 
-        int pace = 30;
+        int pace = 30, attempts = 0;
+        bool blocked = true;
         bindings.Choice(3, "Reading", "Pace", "Pace", "", () => pace, next =>
         {
             pace = next;
-            throw new UnauthorizedAccessException();
+            attempts++;
+            if (blocked) throw new UnauthorizedAccessException();
         }, [15, 30, 60], 30);
         var paceItem = bridge.Items.Last();
         Check(!bridge.Change(paceItem, 1) && paceItem.Value == "60" &&
             !bridge.Select(paceItem, 0) && paceItem.Value == "15" &&
             !bridge.Reset(3) && paceItem.Value == "30", "Unsaved live settings reported as persisted");
+
+        Check(!bridge.Reset(3) && !bridge.Select(paceItem, 1) && attempts == 5, "Same-value retry skipped a failed save");
+        blocked = false;
+        Check(bridge.Select(paceItem, 1) && bridge.Reset(3) && attempts == 6, "Retry was lost or clean reset wrote twice");
+        bool sound = true;
+        int writes = 0;
+        bindings.Switch(6, "Audio", "Sound", "Sound", "", () => sound, next =>
+        {
+            sound = next;
+            if (++writes < 3) throw new IOException();
+        }, false);
+        Check(!bridge.Reset(6) && !sound && !bridge.Reset(6) && bridge.Reset(6) && bridge.Reset(6) &&
+            writes == 3, "Switch reset did not retry only failed saves");
 
         var tools = Directory.CreateTempSubdirectory();
         try
