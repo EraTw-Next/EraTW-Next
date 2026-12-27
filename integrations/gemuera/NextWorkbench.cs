@@ -261,6 +261,9 @@ public partial class NextWorkbench : Control
         NativeFrame? timedBinding = null;
         long? beforeBinding = null;
         double journalMs = 0, scrollMs = 0, panelsMs = 0;
+        double eventsMs = 0, screenMs = 0;
+        var activeAtStart = _traceProjection && _shown is { TimeoutMs: > 0 } ? _shown : null;
+        long? clockAtStart = activeAtStart is null ? null : NextBridge.RemainingMs(activeAtStart);
         try
         {
             if (!ReferenceEquals(journal, _stream))
@@ -308,6 +311,7 @@ public partial class NextWorkbench : Control
                 if (fast && entry.State is { RequestId: >= 0 }) { CancelShortcut(); break; }
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds >= (fast ? 4 : 2)) break;
             }
+            if (_traceProjection) eventsMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             if (dirty)
             {
                 long renderStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -317,6 +321,7 @@ public partial class NextWorkbench : Control
                 _maximumRenderMs = Math.Max(_maximumRenderMs,
                     System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);
             }
+            if (_traceProjection) screenMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             PumpBackdrop();
             PumpOfflineReview();
             if (_traceProjection)
@@ -377,7 +382,13 @@ public partial class NextWorkbench : Control
             }
             // Opt-in timing only. Never include command values, text or asset paths.
             if (_traceProjection && elapsed >= 40 && scrollMs >= journalMs && journalMs > 0)
-                GD.Print(FormattableString.Invariant($"ERATW_SLOW_PROJECTION ms={elapsed:F1} journal={journalMs:F1} scroll={scrollMs - journalMs:F1} panels={panelsMs - scrollMs:F1} finish={elapsed - panelsMs:F1} worked={worked} timeout={_shown?.TimeoutMs ?? 0} revision={_shown?.Revision ?? -1}"));
+            {
+                // Sample only the wait present on entry. A replacement has its own clock.
+                long? clockAtEnd = activeAtStart is null ? null : NextBridge.RemainingMs(activeAtStart);
+                bool retained = activeAtStart != null && NextBridge.Latest is { } latest &&
+                    KeyOf(activeAtStart) == KeyOf(latest);
+                GD.Print(FormattableString.Invariant($"ERATW_SLOW_PROJECTION ms={elapsed:F1} journal={journalMs:F1} scroll={scrollMs - journalMs:F1} panels={panelsMs - scrollMs:F1} finish={elapsed - panelsMs:F1} worked={worked} timeout={_shown?.TimeoutMs ?? 0} revision={_shown?.Revision ?? -1} events={eventsMs:F1} screen={screenMs - eventsMs:F1} pump={journalMs - screenMs:F1} entry={activeAtStart?.Revision ?? -1} retained={retained} before={clockAtStart ?? -1} after={clockAtEnd ?? -1}"));
+            }
             _maximumProjectionMs = Math.Max(_maximumProjectionMs, elapsed);
             ObserveW3Frame(elapsed, worked);
             if (_test && worked) _projectionSamples.Add(elapsed);
