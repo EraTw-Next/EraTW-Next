@@ -286,9 +286,12 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
     {
         _pending = null;
         bool success = true;
-        foreach (var item in _items)
-            // A page reset cannot consent to recording or loss of a live replay buffer.
-            if (item.Page == page && item.Route == null && item.Editable && item.ConfirmChange?.Invoke() == null) success &= Change(item, 0);
+        // One reset can disable a sink and remove a later setting's consent prompt.
+        // Never expand the original eligible set. Recheck it before each write.
+        bool Eligible(BackendSetting item) => item.Page == page && item.Route == null &&
+            item.Editable && item.ConfirmChange?.Invoke() == null;
+        foreach (var item in _items.Where(Eligible).ToArray())
+            if (Eligible(item)) success &= Change(item, 0);
         return success;
     }
 }

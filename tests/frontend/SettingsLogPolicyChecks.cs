@@ -7,6 +7,18 @@ internal static class SettingsLogPolicyChecks
 {
     public static void Run()
     {
+        foreach (bool reverse in new[] { false, true })
+        {
+            bool sink = true;
+            string level = "none";
+            var page = new BackendSettingsBridge();
+            void Sink() => page.Switch(4, "Log", "Sink", "Sink", "", () => sink, v => sink = v, false);
+            void Level() => page.Choice(4, "Log", "Level", "Level", "", () => level, v => level = v,
+                ["none", "info"], "info", confirmChange: () => sink && level == "none" ? "Resume logging?" : null);
+            if (reverse) { Level(); Sink(); } else { Sink(); Level(); }
+            Check(page.Reset(4) && !sink && level == "none", "Reset bypassed initial consent through a linked toggle");
+        }
+
         bool locked = true, paused = true, stored = true, confirm = true;
         int writes = 0, count = 32;
         var bridge = new BackendSettingsBridge();
