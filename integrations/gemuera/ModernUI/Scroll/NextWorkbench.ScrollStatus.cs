@@ -1683,7 +1683,7 @@ public partial class NextWorkbench
             }
             LayoutNoticeBody();
             _playerKey.Disabled = timed || !_owner._playerInfo.Button.Visible;
-            _saveKey.Disabled = timed || !EmueraThread.instance.NextHasCheckpointProfile;
+            _saveKey.Disabled = timed || !HasCheckpointProfile;
         }
 
         private void SyncMuteKey()

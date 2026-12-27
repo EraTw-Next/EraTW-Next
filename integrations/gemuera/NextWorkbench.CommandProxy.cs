@@ -42,7 +42,9 @@ public partial class NextWorkbench
     // Resolve semantic redisplays once. Neither the mailbox nor the receipt
     // may silently move to another request after the proxy checks this key.
     private bool DispatchChoice(NativeFrame frame, string decision, string value) =>
-        NativeDecision.Allows(frame, decision, value) &&
+        NativeDecision.Allows(frame, decision, value) && DispatchWait(frame, value);
+
+    private bool DispatchWait(NativeFrame frame, string value) =>
         DispatchPresented(frame, value, original =>
             NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, original));
 

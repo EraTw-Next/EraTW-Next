@@ -135,7 +135,7 @@ public partial class NextWorkbench
             AddLabel(_quickSettings, "F6 切换操作区　　Ctrl+F 查找选项　　Esc 收起浮层", 32, 539, 876, 38, 18, _mutedLabels, true);
             KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {
                 ShowLayer(_settings);
-                _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+                _checkpointSettings.Disabled = !HasCheckpointProfile;
                 SelectSettingsPage(0);
             });
             BuildScrollSettings();
@@ -223,13 +223,13 @@ public partial class NextWorkbench
         private void OpenSettings()
         {
             ShowLayer(_quickSettings);
-            _quickCheckpoint.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+            _quickCheckpoint.Disabled = !HasCheckpointProfile;
             _quickSize.GrabFocus();
         }
 
         private void OpenGallery()
         {
-            if (!EmueraThread.instance.NextHasCheckpointProfile) return;
+            if (!HasCheckpointProfile) return;
             CloseOverlay();
             CancelBetaAdvice();
             _owner.OpenCheckpointModal();

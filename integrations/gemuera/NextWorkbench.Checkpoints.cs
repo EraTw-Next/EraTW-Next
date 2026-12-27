@@ -6,6 +6,8 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private static bool HasCheckpointProfile => EmueraThread.instance.NextHasCheckpointProfile;
+
     private sealed partial class GalleryBackdrop : Control
     {
         internal Control FirstFocus { get; set; } = null!;
@@ -480,7 +482,7 @@ public partial class NextWorkbench
             _checkpointAction = null;
             foreach (var tile in _manualSlots) tile.Disabled = false;
         }
-        _checkpoints.Visible = EmueraThread.instance.NextHasCheckpointProfile;
+        _checkpoints.Visible = HasCheckpointProfile;
         bool usable = _checkpoints.Visible && !_transitioning && !_closing && _presentationFailure is null &&
             _shown is { RequestId: >= 0, Ended: false } && _playerCanSubmit;
         _checkpoints.Disabled = !usable;

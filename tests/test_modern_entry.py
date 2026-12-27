@@ -1,5 +1,6 @@
 """All scene entrypoints must lead to the same modern shell without a native view."""
 from pathlib import Path
+import re
 import runpy
 import shutil
 import tempfile
@@ -31,6 +32,24 @@ class ModernEntryTest(unittest.TestCase):
             for forbidden in ('"res://main.tscn"', '"res://first_window.tscn"', "new NextNativeSurface",
                               "new EmueraContent(", "new FirstWindow(", "BuildLauncherUi("):
                 self.assertFalse(forbidden in code, f"{file.name} may not start {forbidden}")
+
+    def test_presentation_command_boundary(self):
+        # Catch accidental direct host calls in new controls and partials.
+        proxy = OVERLAY / "NextWorkbench.CommandProxy.cs"
+        views = [*OVERLAY.glob("NextWorkbench*.cs"), *(OVERLAY / "ModernUI").rglob("*.cs"),
+                 *(OVERLAY / "Frontend").rglob("*.cs")]
+        direct = re.compile(r"\bNextBridge\s*\.\s*(?:Submit\w*|CancelGesture)\s*\(")
+        engine = re.compile(r"\b(?:EmueraThread|GlobalStatic|RandomNumberGenerator)\b|"
+                            r"\b(?:GD\s*\.\s*Rand\w*|WaitKey)\s*\(|\bRandom\s*(?:\.|\()")
+        for path in views:
+            if path.name.endswith("Tests.cs"):
+                continue
+            code = path.read_text(encoding="utf8")
+            if path != proxy:
+                self.assertNotRegex(code, direct, str(path))
+            if path.is_relative_to(OVERLAY / "ModernUI") or path.is_relative_to(OVERLAY / "Frontend"):
+                self.assertNotRegex(code, engine, str(path))
+        self.assertEqual(proxy.read_text(encoding="utf8").count("NextBridge.Submit("), 1)
 
     def test_unconditional_scroll(self):
         code = (OVERLAY / "ModernUI/Scroll/NextWorkbench.ScrollBinding.cs").read_text(encoding="utf8")

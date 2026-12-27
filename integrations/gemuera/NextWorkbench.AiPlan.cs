@@ -428,7 +428,7 @@ public partial class NextWorkbench
             _npcConfirm.ButtonDown += ArmPlan;
             _stripOpen = KeyButton(_planStrip, "查看计划", 658, 2, 137, 38, () => {
                 ShowLayer(_settings);
-                _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+                _checkpointSettings.Disabled = !HasCheckpointProfile;
                 SelectSettingsPage(5);
             });
             _stripCancel = PermitButton(_planStrip, "撤销", 806, 2, 90, TakeOverPlan, local: true);

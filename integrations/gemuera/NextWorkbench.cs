@@ -580,8 +580,7 @@ public partial class NextWorkbench : Control
 
     private bool QueuePlayerChoice(NativeFrame frame, string value)
     {
-        bool queued = DispatchPresented(frame, value,
-            original => NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, original));
+        bool queued = DispatchWait(frame, value);
         if (queued)
         {
             _waitPress = null;
