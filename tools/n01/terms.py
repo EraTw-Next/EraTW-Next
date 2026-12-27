@@ -3012,7 +3012,7 @@ class Counted(NamedTuple):
     counter: Slot
     start: Operand
     limit: Operand
-    step: int | Slot | Expr
+    step: int | Slot | Expr | Builtin
 
     def render(self) -> str:
         return ', '.join((self.counter.render(), render(self.start), render(self.limit), render(self.step)))

@@ -1158,11 +1158,11 @@ def _count_term(value, symbols: Symbols, *, stride=False) -> bool:
     # Live operands are evaluated by SpForNextArgment, never by this predicate.
     if type(value) is int:
         return 0 <= value < 2**63
-    if symbols.game and not symbols.author_source and not stride:
+    if symbols.game and not symbols.author_source:
         if (type(value) is Slot and not is_text(value) and value.indices == (0,)
                 and symbols.private.get(canonical_key(value.bank)) == 1 and not symbols.has_shared(value.bank)):
             return True
-        if type(value) is Builtin and value.name == 'GETCONFIG':
+        if not stride and type(value) is Builtin and value.name == 'GETCONFIG':
             return (len(value.args) == 1 and type(value.args[0]) is Literal
                     and not _index_shadowed(value.name, symbols))
     if type(value) is Slot:
@@ -1173,10 +1173,12 @@ def _count_term(value, symbols: Symbols, *, stride=False) -> bool:
         return (len(value.args) == 2 and (value.op in COUNT_ARITHMETIC
                 or not stride and value.op in COUNT_COMPARISONS)
                 and all(_count_term(a, symbols, stride=stride) for a in value.args))
+    if type(value) is Builtin and value.name in COUNT_EXTREMA:
+        if stride and (not symbols.game or symbols.author_source or _index_shadowed(value.name, symbols)):
+            return False
+        return len(value.args) >= 2 and all(_count_term(a, symbols, stride=stride) for a in value.args)
     if stride:
         return False
-    if type(value) is Builtin and value.name in COUNT_EXTREMA:
-        return len(value.args) >= 2 and all(_count_term(a, symbols) for a in value.args)
     return (type(value) is Method and all(type(a) is Literal or _case_bool_atom(a) for a in value.args)
             or type(value) is Draw and value.modulo is None and 0 < value.bound < 2**63
             and not _index_shadowed('RAND', symbols))
@@ -1256,7 +1258,7 @@ def counted(key: str, arg: str, symbols: Symbols) -> Counted:
                 or (step.bank in symbols.shared and symbols.shared[step.bank].chara)
                 or any(type(i) is not int or not 0 <= i <= 2147483647 for i in step.indices)):
             raise Unsupported('for-step')
-    elif ordered and type(step) is Expr and _count_term(step, symbols, stride=True):
+    elif ordered and type(step) in (Expr, Builtin) and _count_term(step, symbols, stride=True):
         if not any(type(a) is Slot for a in step.args):
             raise Unsupported('for-step')
     elif type(step) is not int or not 0 < abs(step) < 2**63:
@@ -3747,6 +3749,14 @@ def _timed_wait_expr(value) -> bool:
             return True
         return False
     return term(value) and live
+
+
+def _timed_wait_scalar(value, symbols: Symbols) -> bool:
+    if type(value) is int:
+        return 0 <= value <= 2147483647
+    return (type(value) is Slot and not is_text(value) and len(value.indices) == 1
+            and type(value.indices[0]) is int and stable_index(value)
+            and symbols.private.get(value.bank.upper(), 0) is not None)
 
 
 def _timed_wait_vector(value: Slot, private, ordered: bool) -> bool:
@@ -6559,21 +6569,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if not symbols.headers_known or symbols.macro_names is None:
                     raise Invalid('timed-wait')
                 cell = expression(fields[0], symbols)
-                if type(cell) is int:
-                    if not 0 <= cell <= 2147483647:
-                        raise Invalid('timed-wait')
+                if _timed_wait_scalar(cell, symbols):
                     wait = cell
-                elif type(cell) is Slot and not is_text(cell):
-                    if (len(cell.indices) == 1 and type(cell.indices[0]) is int
-                            and stable_index(cell) and symbols.private.get(cell.bank.upper(), 0) is not None):
-                        wait = cell
-                    elif _timed_wait_vector(cell, private, symbols.engine_ordered):
-                        wait = cell
-                    else:
-                        raise Invalid('timed-wait')
-                elif (symbols.game and symbols.engine_ordered and not author and type(cell) is Choice
-                      and stable_index(cell.test) and all(type(n) is int and 0 <= n <= 2147483647
-                                                         for n in (cell.yes, cell.no))):
+                elif (type(cell) is Slot and not is_text(cell)
+                      and _timed_wait_vector(cell, private, symbols.engine_ordered)):
+                    wait = cell
+                elif (ordered_game and type(cell) is Choice and stable_index(cell.test)
+                      and all(_timed_wait_scalar(n, symbols) for n in (cell.yes, cell.no))):
                     wait = cell
                 elif _timed_wait_random(cell, symbols.engine_ordered) or _timed_wait_expr(cell):
                     wait = cell

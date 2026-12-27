@@ -6,6 +6,7 @@ from typing import Iterable, NamedTuple
 
 from .builtin_rules import VARIABLE_READS
 from .compiler import BitWrite, CaseTest, Inclusive, Op, PrivateText, Span, TR_SITES, Unit, _created_guard, _returns_on_all_branches
+from .control_rules import COUNT_EXTREMA
 from .format_rules import MAX_WIDTH
 from .symbols import canonical_key
 from .terms import (AUDIO_EFFECTS, GRAPHICS, graphics_operands, BareSlot, Builtin, Button, Call, Choice, ConditionalText, Counted, CsvText, DataGroups, Draw, Expr, Format,
@@ -1300,10 +1301,12 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             elif marker == 'host.wait_expiry_only' and type(op.value[0]) is not int:
                 count += 1  # sample an effectful delay before the marker
         if op.kind in ('for', 'repeat'):
-            _check(isinstance(op.value, Counted) and (type(op.value.step) is int and op.value.step != 0 or
-                   op.kind == 'for' and not unit.author and type(op.value.step) in (Slot, Expr)),
+            _check(isinstance(op.value, Counted), 'unproven loop stride')
+            step = op.value.step
+            live = type(step) in (Slot, Expr) or type(step) is Builtin and step.name in COUNT_EXTREMA
+            _check(type(step) is int and step != 0 or op.kind == 'for' and not unit.author and live,
                    'unproven loop stride')
-            count += 2 + (type(op.value.step) is not int)  # counter, limit, optional step, test
+            count += 2 + live  # counter, limit, optional step, test
         if op.kind in ('times', 'append-text'):
             dest = op.value[0]
             _check(isinstance(dest, Slot) and not isinstance(dest, BareSlot), 'update destination')

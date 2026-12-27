@@ -80,6 +80,44 @@ RETURN CountHits
                        for value in (157, 75311, 6, 246, 27)]
 
 
+def test_original_scroll_stride_and_last_character_wait():
+    from tests.n01_linked import bind_public, original_scripts
+    from tools.n01 import batch
+    from tools.n01.binary_pack import full_layout
+    from tools.n01.terms import Builtin, Choice, Slot
+    from tools.n01.trace_sources import source_root
+
+    root = source_root()
+    if not root.is_dir():
+        pytest.skip('requires the 4.981 source named by PA_SOURCE')
+    animation = 'ERB/魔改内容/PRINT系/Visual_Effects_&_Animations.ERB'
+    paths = {animation, 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB'}
+    raw, manifest, symbols, package = original_scripts(root, paths)
+    names = {'rolltext_component', 'animation_roll_text', 'scrolltext', 'scrolltextl', 'anime_config', 'maxwidth'}
+    files = {p: tuple(u for u in lower(raw[p], author=False, aliases={}, symbols=symbols, source_path=p)
+                      if u.name in names) for p in paths}
+    unit, = (u for u in files[animation] if u.name == 'rolltext_component')
+    loop, = (o.value for o in unit.ops if o.kind == 'for' and o.at.line == 318)
+    assert loop.step == Builtin('MAX', (Slot('L_SPEED', (0,)), 1))
+    (delay, flag), = (o.value for o in unit.ops if o.kind == 'timed-wait' and o.at.line == 380)
+    assert isinstance(delay, Choice) and (delay.yes, delay.no, flag) == (Slot('L_WAIT', (0,)), 200, 0)
+    order = batch.engine_order(root, paths, sorted_mode=False)
+    inv = bind_public(files, raw, manifest, symbols, package, order)
+    _, metrics, _ = full_layout(inv, {'op': {}})
+    assert not inv.blocked and metrics['compiledUnits'] == len(names)
+
+
+@pytest.mark.parametrize('body,reason', [
+    ('FOR LOCAL, 0, 4, MAX(CFLAG:TARGET:1, 1)\nNEXT', 'for-step'),
+    ('FOR LOCAL, 0, 4, MIN(ARGS, 1)\nNEXT', 'builtin-arguments'),
+    ('TWAIT (LOCAL < 5 ? LOCALS # 200), 0', 'choice-type'),
+    ('TWAIT (LOCAL < 5 ? 1 # 2147483648), 0', 'timed-wait'),
+])
+def test_scroll_uses_only_bounded_integer_inputs(body, reason):
+    unit, _ = _capture_unit(f'@SYSTEM_TITLE\n{body}\nRETURN\n')
+    assert unit.issues[0].code == reason
+
+
 def test_score_writer_reads_the_borrowed_counter_before_postincrement(tmp_path):
     # QOL_DISPLAY_SCORE_MAKE_HTML: the mask method and both reads must
     # precede the single address update. A skipped SIF must leave it alone.

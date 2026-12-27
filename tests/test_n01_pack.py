@@ -1638,10 +1638,15 @@ RETURNF ARG'''
                 compile_pack(source, profile=profile)
 
     def test_n0138_times_and_closed_for_exits(self):
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.kojo_core import CoreLoweringError
+        from tools.n01.pack import _rule_proof
+
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
         draft.mkdir()
         profile = Profile.native_rules()
+
         entry = source / 'tide.erb'
         loop = 'FOR LOCAL, 0, 2\nSIF LOCAL\nCONTINUE\nNEXT\n'
         jump = 'IF ARG\nGOTO Shore\nENDIF\n'
@@ -1649,7 +1654,9 @@ RETURNF ARG'''
                            'SIF ARG\nGOTO Reef\nWAIT\n$Reef\nIF LOCAL\nTIMES FLAG:ARG, -0.2500\nENDIF\n'
                            + loop + 'ENDSELECT\n@Passage\nSELECTCASE ARG\nCASE 1\n'
                            + jump + loop + jump + '$Shore\nRETURN 1\nENDSELECT').encode())
-        units = json.loads(compile_pack(source, profile=profile))['units']
+        verify_package(compile_pack(source, profile=profile), native=True, tables=())
+        original = Session().build(source, profile)
+        units = _rule_proof(original)['units']
         first, second = (u['ops'] for u in units)
         self.assertEqual(first[0]['value'], dict(type='Builtin', name='CSVCALLNAME', args=[7]))
         self.assertEqual(first[1]['value'], [dict(type='Literal', text='bay')])
@@ -1661,10 +1668,14 @@ RETURNF ARG'''
 
         self.assertEqual(flow(first), [('break', 'do'), ('loop', 0), ('continue', 'for')])
         self.assertEqual(flow(second), [('break', 'do'), ('continue', 'for'), ('break', 'do'), ('loop', 0)])
-        story = Session().build(source, profile).draft(entry.name)
+        story = original.draft(entry.name)
         self.assertIn('倍率写入 FLAG:ARG, -0.2500', story)
         (draft / 'tide.story').write_text(story, encoding='utf-8')
-        other = json.loads(compile_pack(draft, drafts=True, profile=profile))['units']
+        # Check exact edit round-trip separately. Author text cannot acquire
+        # the native TIMES write to FLAG by spelling the original operation.
+        other = _rule_proof(Session().build(draft, profile, drafts=True))['units']
+        with self.assertRaisesRegex(CoreLoweringError, 'native update only'):
+            compile_pack(draft, drafts=True, profile=profile)
         for a, b in zip(units, other, strict=True):
             self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
         for bad in ('TIMES FLAG, 01.0', 'TIMES FLAG, 1e2', 'TIMES ARGS, 1.0', 'TIMES FLAG:(RAND:2), 1.0',
