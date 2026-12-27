@@ -238,6 +238,7 @@ public partial class NextWorkbench
                 HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled },8,8,0,0);
             _travelRows=new VBoxContainer { SizeFlagsHorizontal=SizeFlags.ExpandFill };
             _travelList.AddChild(_travelRows);
+            _travelList.GetVScrollBar().ValueChanged += _ => _atlasPress = null;
             _atlasGrip=At(_atlas,new Control {MouseDefaultCursorShape=CursorShape.Fdiagsize},0,0,40,40);
             AddLabel(_atlasGrip,"◢",0,0,32,32,22,_accentLabels,align:HorizontalAlignment.Center);
             BindFloating(_atlas,_atlasTitle,_atlasGrip,new Vector2(690,420),LayoutAtlas);
@@ -365,20 +366,24 @@ public partial class NextWorkbench
             ShowLayer(_atlas);
             Button Make(Control parent,string text,Action action, bool local = false)
             {
+                bool row = parent == _travelRows;
                 Button? button=null;
                 button=AddButton(parent,ScrollText(text),0,0,154,50,()=>{
                     var pressed = _atlasPress;
                     _atlasPress = null;
                     if (pressed != button || button==null || !_mapKeys.Contains(button) || !button.IsVisibleInTree() || button.Disabled || OutsideDialog) return;
+                    if (row && !ChoiceVisibility.Readable(_travelList, button)) return;
                     if (local && !travel && EmptyTravelPage(f) && (ReferenceEquals(f, _frame) || SameEmptyTravelPage(f, _frame)) &&
                         _owner._overlays.Top == UiLayer.Menu && !_owner._privacy && !_owner._closing)
                         action(); // Only collapse or display the current notice. No native choice.
                     else if (ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
                     else if (AtlasMenu(f)) ShowBetaMessage("当前选择已刷新，请重新选择。");
                 },18);
-                UiButtons.GuardPress(button, () => _atlasPress = button,
-                    () => { if (_atlasPress == button) _atlasPress = null; });
-                button.MouseForcePassScrollEvents=parent==_travelRows;
+                UiButtons.GuardPress(button, () =>
+                {
+                    _atlasPress = !row || ChoiceVisibility.EnsureReadable(_travelList, button) ? button : null;
+                }, () => { if (_atlasPress == button) _atlasPress = null; });
+                button.MouseForcePassScrollEvents = row;
                 _mapKeys.Add(button);
                 return button;
             }

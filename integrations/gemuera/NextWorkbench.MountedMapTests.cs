@@ -208,6 +208,38 @@ public partial class NextWorkbench
         AssertNative(notice != null && notice.IsVisibleInTree(), $"No {label} in {function}: {ui.MapKeys.Length} keys.");
         var list = ui.AtlasPanel.FindChildren("*", "ScrollContainer", true, false)
             .OfType<ScrollContainer>().Single(n => n.IsVisibleInTree());
+        if (!mouse)
+        {
+            var row = ui.MapKeys.First(key => list.IsAncestorOf(key) && !key.Disabled);
+            row.GrabFocus();
+            await WaitForLayout();
+            list.ScrollVertical = 360;
+            await WaitForLayout();
+            AssertNative(row.HasFocus() && !ChoiceVisibility.Readable(list, row), "Residence row not clipped");
+            TapShortcut(Key.F10);
+            await WaitForLayout();
+            TapShortcut(Key.F10);
+            await WaitForLayout();
+            var original = _commands;
+            int attempts = 0;
+            _commands = new HostCommandProxy(() => { ++attempts; return null; });
+            try
+            {
+                AssertNative(row.HasFocus(), "Residence focus was lost on reveal");
+                if (ChoiceVisibility.Readable(list, row))
+                {
+                    list.ScrollVertical = 360;
+                    await WaitForLayout();
+                }
+                AssertNative(!ChoiceVisibility.Readable(list, row), "Expected clipped residence before Enter");
+                TapShortcut(Key.Enter);
+                await WaitForLayout();
+                AssertNative(attempts == 0 && ChoiceVisibility.Readable(list, row),
+                    $"Hidden residence row submitted: attempts={attempts}");
+                AssertPendingScroll(wait);
+            }
+            finally { _commands = original; }
+        }
         list.ScrollVertical = 180;
         await WaitForLayout();
         int offset = list.ScrollVertical;
