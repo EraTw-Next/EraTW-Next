@@ -32,6 +32,15 @@ internal static class HotkeyChecks
     private static void NumericPreview()
     {
         IHotkeyFocusRouter r = new HotkeyFocusRouter();
+        r.BindChoices(["1", "2", "12", ""]);
+        Tap(r, D1);
+        r.RefreshChoices(["1", "2", "12", "4"], 0);
+        Check(r.Digits == "1" && Tap(r, D2) == HotkeyAction.Preview && r.PreviewIndex == 2,
+            "An unrelated icon turned 12 into 2");
+        r.RefreshChoices(["1", "2", "", "4"], 0);
+        Check(r.Digits == "12" && Tap(r, Enter, 1) == HotkeyAction.Consume, "Lost choice confirmed the focused row");
+        r.RefreshChoices(["1", "2", "12", "4"], 0);
+        Check(Tap(r, Enter) == HotkeyAction.Confirm && r.PreviewIndex == 2, "Restored choice missed the typed value");
         r.BindChoices(["1", "10", "11", "800", "3", "3", "0"]);
         Check(Tap(r, D1) == HotkeyAction.Preview && r.PreviewIndex == 0, "1 submitted early");
         Check(Tap(r, D0) == HotkeyAction.Preview && r.PreviewIndex == 1, "10 submitted early");

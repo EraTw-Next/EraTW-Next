@@ -628,10 +628,13 @@ public partial class NextWorkbench
             bool wasDisabled = key.Disabled;
             key.Disabled = frame.Choices.Count(c => c.Value == frame.Choices[index].Value) != 1 ||
                 !CardTargetAllowed(frame, index);
-            if (wasDisabled != key.Disabled && ReferenceEquals(_owner._choiceBinding, frame))
-                _owner.CancelShortcut();
             RefreshAnswerIcon(frame, index);
             LayoutAnswers(_answerStart);
+            if (!ReferenceEquals(_owner._choiceBinding, frame)) return;
+            if (wasDisabled != key.Disabled)
+                _owner._hotkeys.RefreshChoices(ShortcutValues(frame), _answerStart);
+            if (_owner._hotkeys.Digits.Length > 0)
+                _owner._shortcuts.RefreshPreview();
         }
 
         private void DispatchCardTarget(NativeFrame frame, int index, NativeInputAccess held, int vk)

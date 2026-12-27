@@ -97,6 +97,9 @@ public partial class NextWorkbench
             return index >= 0 && index < _question.Choices.Length ? index : -1;
         }
 
+        private string[] ShortcutValues(NativeFrame question) => question.Choices
+            .Select((c, i) => _confirmButtons[i].Disabled ? "" : c.Value).ToArray();
+
         internal HotkeyFocus ShortcutScope(Control? owner, InputEvent input)
         {
             if (_veil.Visible || _intent.Visible || !_reading.Visible || _notice.Visible ||
@@ -109,8 +112,7 @@ public partial class NextWorkbench
                 if (!ReferenceEquals(_owner._choiceBinding, question))
                 {
                     _owner._choiceBinding = question;
-                    _owner._hotkeys.BindChoices(question.Choices.Select((c, i) =>
-                        _confirmButtons[i].Disabled ? "" : c.Value).ToArray(), _answerStart);
+                    _owner._hotkeys.BindChoices(ShortcutValues(question), _answerStart);
                 }
                 return HotkeyFocus.Choices;
             }

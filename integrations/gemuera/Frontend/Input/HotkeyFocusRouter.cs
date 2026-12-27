@@ -20,6 +20,7 @@ internal interface IHotkeyFocusRouter
     int ChoiceColumns { get; set; }
     string Digits { get; }
     void BindChoices(IReadOnlyList<string> values, int pageStart = 0);
+    void RefreshChoices(IReadOnlyList<string> values, int pageStart);
     HotkeyAction Route(Hotkey key, HotkeyFocus focus, long nowMs, bool pressed = true,
         bool echo = false, bool alt = false, bool modified = false, int focusedIndex = -1, int binding = 0);
     bool IsAccelerating(long nowMs);
@@ -42,8 +43,15 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
     public void BindChoices(IReadOnlyList<string> values, int pageStart = 0)
     {
         Reset();
+        RefreshChoices(values, pageStart);
+    }
+
+    // Same wait only. Re-evaluate availability without discarding a partially typed value.
+    public void RefreshChoices(IReadOnlyList<string> values, int pageStart)
+    {
         _values = values;
         _pageStart = Math.Clamp(pageStart, 0, Math.Max(0, values.Count - 1));
+        MatchDigits();
     }
 
     public void Reset(bool lostFocus = false)
@@ -155,16 +163,21 @@ internal sealed class HotkeyFocusRouter : IHotkeyFocusRouter
                 Digits += (char)('0' + (key - Hotkey.D0));
             }
             else return HotkeyAction.Pass;
-            PreviewIndex = -1;
-            // Exact, unique values only. Retain a partial or invalid number for correction.
-            for (int i = 0; Digits.Length > 0 && i < _values.Count; i++)
-            {
-                if (_values[i] != Digits) continue;
-                if (PreviewIndex >= 0) { PreviewIndex = -1; break; }
-                PreviewIndex = i;
-            }
+            MatchDigits();
         }
         return HotkeyAction.Preview;
+    }
+
+    private void MatchDigits()
+    {
+        PreviewIndex = -1;
+        // Exact, unique values only. Retain a partial or invalid number for correction.
+        for (int i = 0; Digits.Length > 0 && i < _values.Count; i++)
+        {
+            if (_values[i] != Digits) continue;
+            if (PreviewIndex >= 0) { PreviewIndex = -1; break; }
+            PreviewIndex = i;
+        }
     }
 
     private bool Valid(int index) => index >= 0 && index < _values.Count && _values[index].Length != 0;

@@ -57,6 +57,13 @@ internal sealed partial class HotkeyLayer : Node
         GetViewport().GuiFocusChanged -= OnFocusChanged;
     }
 
+    internal void RefreshPreview()
+    {
+        _selectingPreview = true;
+        try { Preview?.Invoke(); }
+        finally { _selectingPreview = false; }
+    }
+
     private void OnFocusChanged(Control owner)
     {
         // Tab, controller navigation and direct focus transfers supersede
@@ -247,9 +254,7 @@ internal sealed partial class HotkeyLayer : Node
                 FullscreenChanged?.Invoke();
                 return true;
             case HotkeyAction.Preview:
-                _selectingPreview = true;
-                try { Preview?.Invoke(); }
-                finally { _selectingPreview = false; }
+                RefreshPreview();
                 return true;
             case HotkeyAction.Confirm:
                 if (owner is not BaseButton { Disabled: false } button || _index(owner) != _router.PreviewIndex)

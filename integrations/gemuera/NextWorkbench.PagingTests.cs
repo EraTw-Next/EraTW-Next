@@ -286,6 +286,33 @@ public partial class NextWorkbench
             TapShortcut(Key.Right);
             AssertNative(!keys[0].Disabled && keys[0].HasFocus(), "Ready icon was skipped by cached shortcuts.");
             keys[0].Icon = null;
+            keys[2].Disabled = true;
+            CancelShortcut();
+            heading.GrabFocus();
+            TapShortcut(Key.Key1);
+            view.ShowReadyIcon(_boundScroll!, 2, icon);
+            AssertNative(_hotkeys.Digits == "1" && heading.Text.Contains("待补全"),
+                "Icon availability erased the pending numeric prefix");
+            TapShortcut(Key.Key0);
+            TapShortcut(Key.Key2);
+            AssertNative(_hotkeys.Digits == "102" && keys[1].HasFocus() && heading.Text.Contains("102"),
+                "Icon completion redirected the numeric shortcut");
+            AssertPendingScroll(menu);
+            TapShortcut(Key.Escape);
+            keys[2].Icon = null;
+            keys[1].Disabled = true;
+            CancelShortcut();
+            heading.GrabFocus();
+            TapShortcut(Key.Key1);
+            TapShortcut(Key.Key0);
+            TapShortcut(Key.Key2);
+            AssertNative(heading.HasFocus() && _hotkeys.PreviewIndex < 0, "A disabled icon was previewed");
+            view.ShowReadyIcon(_boundScroll!, 1, icon);
+            AssertNative(_hotkeys.Digits == "102" && keys[1].HasFocus() && heading.Text.Contains("102"),
+                "Auto-focus on the newly available exact choice cleared its digits");
+            AssertPendingScroll(menu);
+            TapShortcut(Key.Escape);
+            keys[1].Icon = null;
         }
         Verify(0);
         for (int offset = capacity; offset < keys.Length; offset += capacity)
