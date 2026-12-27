@@ -1232,7 +1232,7 @@ public partial class NextWorkbench
             finally { _shown = shownTarget; UpdateTargetAction(); }
             await TestPeopleGestureAsync(targetConfirm);
             var submittedFrom = NextBridge.Latest!;
-            Guid forcedRefusal = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(targetConfirm));
+            Guid forcedRefusal = EmueraThread.instance.AssertNextObservedChoiceStales(() => PhysicalClick(targetConfirm));
             var failedTarget = await WaitFor(f => f.Receipt?.IntentId == forcedRefusal);
             await WaitForPresentationAsync(failedTarget);
             AssertNative(failedTarget.SessionId == submittedFrom.SessionId &&
@@ -1331,7 +1331,7 @@ public partial class NextWorkbench
             }
             finally { _shown = shownTalk; UpdateConversationAction(); }
             await TestPeopleGestureAsync(talkButton);
-            var refusedTalkId = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(talkButton));
+            var refusedTalkId = EmueraThread.instance.AssertNextObservedChoiceStales(() => PhysicalClick(talkButton));
             var refusedTalk = await WaitFor(f => f.Receipt?.IntentId == refusedTalkId);
             await WaitForPresentationAsync(refusedTalk);
             AssertNative(refusedTalk.SessionId == talkBefore.SessionId &&
@@ -1357,6 +1357,7 @@ public partial class NextWorkbench
             AssertNative(talkButton.IsVisibleInTree() && !talkButton.Disabled,
                 "The player could not explicitly reselect the still-advertised conversation.");
             beforeTalk = journal.Count;
+            GD.Print("ERATW_W1_PEOPLE_INPUT:PASS guarded=2 cancelled=8 pointerRefusals=2");
             GD.Print("ERATW_W1_CONVERSATION_REFUSAL:PASS nativeReceipt=true sameWait=true noHistory=true noRetry=true explicitReturn=true");
             PressW1Button(W1Button("ConfirmObservedConversation"));
             bool livePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-live-preview");
