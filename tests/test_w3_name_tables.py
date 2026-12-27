@@ -7,6 +7,24 @@ from tools.n01.symbols import BUILTINS, Symbols
 from tools.n01.terms import CSV_NAME_BANKS, Unsupported, expression
 
 
+def test_title_reads_game_metadata_and_writes_only_the_window_caption(tmp_path):
+    raw = b"""@SYSTEM_TITLE
+IF GAMEBASE_VERSION == 0
+    WINDOW_TITLE = %GAMEBASE_TITLE% (%GAMEBASE_YEAR%)
+ENDIF
+RESULTS:1 '= GAMEBASE_INFO
+RETURN 0
+"""
+    _, _, grants = linked_public_package(tmp_path, raw)
+    metadata = {g.name: (g.parameters, g.result, g.permission) for g in grants if g.name.startswith('GAMEBASE_')}
+    assert metadata == {'GAMEBASE_VERSION': ((), 1, 1), 'GAMEBASE_INFO': ((), 2, 1),
+                        'GAMEBASE_YEAR': ((), 2, 1), 'GAMEBASE_TITLE': ((), 2, 1)}
+    # The mounted host recomputes the digest in canonical grant order.
+    assert [g.name for g in grants if g.access == 'write'] == ['write.RESULTS', 'write.WINDOW_TITLE']
+    title, = [g for g in grants if 'WINDOW_TITLE' in g.name]
+    assert (title.parameters, title.result, title.mode, title.permission, title.scope) == ((2,), 0, 3, 2, 4)
+
+
 def test_name_tables_compile_through_the_native_linker(tmp_path):
     raw = ('@SYSTEM_TITLE\n' + ''.join(f'PRINTFORML %{bank}:LOCAL%\n' for bank in sorted(CSV_NAME_BANKS))
            + 'RETURN VARSIZE("TCVARNAME")\n').encode()

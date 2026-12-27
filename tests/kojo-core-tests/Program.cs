@@ -306,6 +306,22 @@ internal static partial class Program
         var query = new Binding(1, 1, 1, 1, 1, 4);
         var cell = query with { Permission = 1 };
         var text = new Signature(1, [1], 2);
+        var titleWrite = cell with { Mode = 3, Scope = 4, Permission = 2 };
+        var singleText = new Signature(1, [2], 0);
+        foreach (string bank in new[] { "GAMEBASE_TITLE", "GAMEBASE_YEAR", "GAMEBASE_INFO", "GAMEBASE_VERSION" })
+        {
+            byte kind = bank == "GAMEBASE_VERSION" ? (byte)1 : (byte)2;
+            Assert(CompatDispatch.Authorize(cell, bank, new Signature(1, [], kind)) &&
+                   !CompatDispatch.Authorize(cell, bank, new Signature(1, [], (byte)(3-kind))) &&
+                   !CompatDispatch.Authorize(cell, bank, new Signature(1, [1], kind)) &&
+                   !CompatDispatch.Authorize(titleWrite, "write." + bank, new Signature(1, [kind], 0)),
+                   "read-only game metadata");
+        }
+        Assert(CompatDispatch.Authorize(titleWrite, "write.WINDOW_TITLE", singleText) &&
+               !CompatDispatch.Authorize(titleWrite with { Scope = 2 }, "write.WINDOW_TITLE", singleText) &&
+               !CompatDispatch.Authorize(titleWrite, "write.WINDOW_TITLE", new Signature(1, [1, 2], 0)) &&
+               !CompatDispatch.Authorize(titleWrite, "fill.0.WINDOW_TITLE", singleText) &&
+               !CompatDispatch.Authorize(cell, "WINDOW_TITLE", new Signature(1, [], 2)), "title write only");
         foreach (string bank in new[] { "TCVARNAME", "SOURCENAME", "TEQUIPNAME", "CSTRNAME",
             "CDFLAGNAME1", "CDFLAGNAME2", "STRNAME", "TSTRNAME", "SAVESTRNAME", "GLOBALNAME",
             "GLOBALSNAME", "DAYNAME", "TIMENAME", "MONEYNAME" })

@@ -157,6 +157,20 @@ internal sealed partial class ErbLoader
                 return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.EMediator.Console.LineCount), "OK");
             if (bank == "CHARANUM" && args.IsEmpty)
                 return new(0, EraTW.Next.KojoCore.Value.I64(GlobalStatic.VEvaluator.CHARANUM), "OK");
+            if (args.IsEmpty && EraTW.Next.GEmuera.CompatDispatch.GameBaseScalar(bank))
+            {
+                // Use the engine's already loaded constants, including its parsing of proto versions.
+                var scalar = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                if (scalar is not { IsConst: true, IsCalc: true, Dimension: 0, IsCharacterData: false,
+                    IsPrivate: false, IsLocal: false, IsReference: false, IsForbid: false } ||
+                    scalar.Name != bank || !GlobalStatic.VariableData.GetVarTokenDic().TryGetValue(bank, out var original) ||
+                    original != scalar ||
+                    !(bank == "GAMEBASE_VERSION" ? scalar.IsInteger : scalar.IsString))
+                    return new(1, default, "CAPABILITY_DENIED");
+                return bank == "GAMEBASE_VERSION"
+                    ? new(0, EraTW.Next.KojoCore.Value.I64(scalar.GetIntValue(GlobalStatic.EMediator, [])), "OK")
+                    : new(0, EraTW.Next.KojoCore.Value.String(scalar.GetStrValue(GlobalStatic.EMediator, [])), "OK");
+            }
             if (args.IsEmpty || args.Length != EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank) || args[0].Kind != 1 ||
                 args.Length == 2 && args[1].Kind != 1) return new(1, default, "CAPABILITY_DENIED");
             if (args[0].Scalar is < 0 or > int.MaxValue || args.Length == 2 &&
@@ -692,6 +706,16 @@ internal sealed partial class ErbLoader
 
         public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
         {
+            if (bank == "WINDOW_TITLE")
+            {
+                if (scope != 4 || args is not [{ Kind: 2, Text: not null }] ||
+                    GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false) is not
+                    { Code: VariableCode.WINDOW_TITLE, IsConst: false, IsString: true, IsCalc: true, Dimension: 0,
+                      IsCharacterData: false, IsPrivate: false, IsLocal: false, IsReference: false, IsForbid: false } title)
+                    return new(1, default, "CAPABILITY_DENIED");
+                title.SetValue(args[0].Text, []);
+                return new(0, default, "OK");
+            }
             int axes = EraTW.Next.GEmuera.CompatDispatch.ReadArity(bank);
             bool text = EraTW.Next.GEmuera.CompatDispatch.TextBank(bank);
             if (!EraTW.Next.GEmuera.CompatDispatch.CellWritable(bank) || scope != (axes == 2 || bank == "MASTERNAME" ? 2 : 4) ||

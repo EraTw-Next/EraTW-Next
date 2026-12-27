@@ -1184,9 +1184,12 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         System.Linq.Enumerable.Concat(GameState, System.Linq.Enumerable.Where(ReadOnlyState, item => !GameState.ContainsKey(item.Key)));
     internal static bool Layout(string name, out (int Size, bool Text, bool Character, bool Save) field) =>
         GameState.TryGetValue(name, out field) || ReadOnlyState.TryGetValue(name, out field);
+    private static bool GameBaseText(string name) => name is "GAMEBASE_TITLE" or "GAMEBASE_YEAR" or "GAMEBASE_INFO";
+    internal static bool GameBaseScalar(string name) => name == "GAMEBASE_VERSION" || GameBaseText(name);
     internal static int ReadArity(string name) => name switch
     {
         "CHARANUM" or "LINECOUNT" or "DRAWLINESTR" => 0,
+        _ when GameBaseScalar(name) => 0,
         "DOWNBASE" or "CUP" or "CDOWN" or "GOTJUEL" or "JUEL" or "RELATION" => 2,
         _ when Layout(name, out var field) => field.Character ? 2 : 1,
         "CHILDNAME" or "ABL" or "BASE" or "CFLAG" or "CSTR" or "EQUIP" or "EX" or "EXP" or "MARK" or "MAXBASE" or "PALAM"
@@ -1199,7 +1202,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         or "SOURCENAME" or "TEQUIPNAME" or "TCVARNAME" or "CSTRNAME" or "CDFLAGNAME1" or "CDFLAGNAME2"
         or "STRNAME" or "TSTRNAME" or "SAVESTRNAME" or "GLOBALNAME" or "GLOBALSNAME" or "DAYNAME" or "TIMENAME" or "MONEYNAME";
     internal static bool TextBank(string name) => Layout(name, out var field) ? field.Text :
-        CsvNameBank(name) || name is "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
+        GameBaseText(name) || CsvNameBank(name) || name is "DRAWLINESTR" or PhotoCapture or "CHECK_PHOTO" or "CHILDNAME" or "CALLNAME" or "MASTERNAME" or "NAME" or "NICKNAME"
         or "TSTR" or "CSTR" or "RESULTS" or "STR" or "SAVESTR";
     internal static bool CellWritable(string name) => name is "A" or "I" or "J" or "V" || Writable(name);
     internal static bool Writable(string name) => GameState.ContainsKey(name) || name is
@@ -1848,6 +1851,8 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         if (b is { Mode: 3, Permission: 2 } && name.StartsWith("write.", StringComparison.Ordinal))
         {
             string bank = name[6..];
+            if (bank == "WINDOW_TITLE")
+                return b.Scope == 4 && sig.Result == 0 && sig.Parameters is [2];
             int axes = ReadArity(bank);
             return CellWritable(bank) && b.Scope == (axes == 2 || bank == "MASTERNAME" ? 2 : 4) && sig.Result == 0 &&
                 sig.Parameters.Length == axes + 1 && sig.Parameters[0] == 1 && (axes == 1 || sig.Parameters[1] == 1) &&
@@ -1942,7 +1947,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
     internal static bool Readable(string name) => CellWritable(name) || ReadOnlyState.ContainsKey(name) || TextBank(name)
         || name is "MAIN_MAP" or "Activity_Duration" or "Activity_Type" or "CHARANUM" or "ITEM" or "MONEY" or "EX" or "DAY"
             or "PALAMLV" or "SELECTCOM" or "TIME" or "ASSI" or "NO" or "PLAYER" or "GLOBAL" or "MASTER"
-            or "PREVCOM" or "TARGET" or "NOWEX" or "LINECOUNT" or "ITEMPRICE";
+            or "PREVCOM" or "TARGET" or "NOWEX" or "LINECOUNT" or "ITEMPRICE" or "GAMEBASE_VERSION";
 
     // Supplied only by the trusted mount, never from the package, its receipt
     // or the environment. A binding grant alone does not grant any call site.

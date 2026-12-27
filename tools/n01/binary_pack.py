@@ -352,7 +352,9 @@ _ERH, _ERH_HEADERS = _erh_layout()
 _TABLE_TEXT = CSV_NAME_BANKS
 # Only single numeric cells of these engine-owned vectors. Not fills or bulk wires.
 _CELL_LETTERS = frozenset(('A', 'I', 'J', 'V'))
+_GAMEBASE_TEXT = frozenset(('GAMEBASE_TITLE', 'GAMEBASE_INFO', 'GAMEBASE_YEAR'))
 _NATIVE_READS = {**dict.fromkeys(_CELL_LETTERS, 1), 'DRAWLINESTR': 0, 'LINECOUNT': 0, 'ITEMPRICE': 1, **dict.fromkeys(_TABLE_TEXT, 1),
+                 'GAMEBASE_VERSION': 0, **dict.fromkeys(_GAMEBASE_TEXT, 0),
                  **dict.fromkeys('NOITEM LOSEBASE ITEMSALES BOUGHT PBAND EJAC EXPLV COUNT ASSIPLAY NEXTCOM'.split(), 1),
                  **dict.fromkeys('DOWNBASE CUP CDOWN GOTJUEL JUEL RELATION'.split(), 2),
                  **{n: 1 + int(v[3]) for n, v in (_GAME_STATE | _GAME_READ_ONLY).items()}}
@@ -369,7 +371,7 @@ _TYPED_NATIVE_PREFIXES = ('dt.', 'tr.', 'aa.', 'map.', 'qol.')
 _PURE = {'debug.enabled': ((), 1), 'GETDISPLAYLINE': ((1,), 2), 'GETCOLOR': ((), 1), 'GETSTYLE': ((), 1),
          'SPLIT_ITEM': ((2, 2, 1, 1), 2), 'text.mult.si': ((2, 1), 2), 'text.mult.is': ((1, 2), 2)}
 _TEXT_READS = {'CHECK_PHOTO', 'CHILDNAME', _PHOTO, 'RESULTS', 'SAVESTR', 'STR', 'MASTERNAME', 'CALLNAME', 'CSTR', 'NAME', 'NICKNAME', 'TSTR'}
-_TEXT_READS.update(_TABLE_TEXT | {'DRAWLINESTR'} | {n for n, v in _GAME_FIELDS.items() if v[0] == 'str'})
+_TEXT_READS.update(_TABLE_TEXT | _GAMEBASE_TEXT | {'DRAWLINESTR'} | {n for n, v in _GAME_FIELDS.items() if v[0] == 'str'})
 _TEXT_READS.update(wire for wire, d in _ERH.items() if d.kind == 'str')
 # A distinct write grant per fixed vector and bound count. Neither the
 # destination nor the vector length is a caller-supplied argument.
@@ -545,7 +547,8 @@ def read_requirements(ordered, *, system_requests=None):
             buffered_buttons.update(button_wire(op) for op in buffered.values())
             adjacent_buttons.update(button_wire(op) for group in adjacent.values() for op in group)
         for op in unit.ops:
-            if (not unit.author and type(op.value) is Store and op.value.dest.bank in _CELL_LETTERS
+            if (not unit.author and (type(op.value) is Store and op.value.dest.bank in _CELL_LETTERS
+                                    or type(op.value) is TextStore and op.value.dest.bank == 'WINDOW_TITLE')
                     and op.value.dest.bank not in private):
                 extra.add('write.' + op.value.dest.bank)
             if isinstance(op.value, (Store, TextStore, BitWrite)) and op.value.dest.bank in _WRITABLE:
@@ -3202,9 +3205,13 @@ def _native_descriptors(names):
         grants.append(Binding(len(grants)+1, 'pure', name, args, result, 1, 4))
     if _COM_RESULT in names:
         grants.append(Binding(len(grants)+1, 'write', _COM_RESULT, (1,), 0, 3, 2))
-    for bank in sorted(_WRITABLE | _CELL_LETTERS):
+    for bank in sorted(_WRITABLE | _CELL_LETTERS | {'WINDOW_TITLE'}):
         name = 'write.' + bank
         if name in names:
+            if bank == 'WINDOW_TITLE':
+                # A single text scalar, with no array, bulk operation or read grant.
+                grants.append(Binding(len(grants)+1, 'write', name, (2,), 0, 3, 2, 4))
+                continue
             axes = _READS[bank]
             # Each invocation may write just one checked scalar. Character
             # indices are live slots, not persistent NOs or foreign owners.
@@ -4394,7 +4401,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                              or key[1] in ('EXISTSOUND', 'EXISTFUNCTION', 'EXISTFUNCTION.si', 'MOUSEB', 'background', 'host.wait_mouse_options')
                              or key[1] in _FILLS or key[1] in VARIABLE_READS
                              or key[1] in ('host.clock.ms', 'host.key_triggered', 'host.dt_ids') or key[1].startswith('host.menu.')
-                             or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS)
+                             or key[0] == 'write' and key[1] in (_NATIVE_WRITES | _CELL_LETTERS | {'WINDOW_TITLE'})
                              or key[0] == 'read' and key[1] in _NATIVE_READS)}
     from .w3_s16_gfx_expr import DESCRIPTORS as gfx_descriptors
     scoped_grants = {key: b for key, b in trusted.items() if key[1] not in _CELL_LETTERS
