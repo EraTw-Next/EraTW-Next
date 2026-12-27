@@ -3525,6 +3525,24 @@ class Stage14Wave2Tests(unittest.TestCase):
         self.assertFalse(any(n.tag == 5 and n.value.capability and grants[n.value.capability-1].name == 'write.RESULT'
                              and unit.ops[0].at in n.sources for n in p.nodes))
 
+    def test_integer_default_preserves_supplied_arity_and_wait_identity(self):
+        for fields in [(-1,), (0,), (999999, 1), (8, 0, 1, 0)]:
+            with self.subTest(fields=fields):
+                line = ', '.join(map(str, fields))
+                unit, = self.units(f'@PromptRow\nINPUT {line}\nRETURN RESULT\n')
+                self.assertFalse(unit.issues)
+                self.assertEqual((unit.ops[0].kind, unit.ops[0].value), ('input-int', fields))
+                p, _, _ = self.compile_frame(unit)
+                wait = p.node(p.entry).value
+                self.assertEqual((wait.kind, wait.timing, wait.options, wait.default_value.tag, wait.default_value.value),
+                                 (3, 0, (), 1, fields[0]))
+        for line in ('"5"', '1,"2"', '1,,0', '1,2,3,4,5', '1,RAND:10'):
+            with self.subTest(line=line):
+                unit, = self.units(f'@PromptRow\nINPUT {line}\nRETURN RESULT\n')
+                self.assertTrue(unit.issues)
+        method, = self.units('@PromptRow\n#FUNCTION\nINPUT -1\nRETURNF RESULT\n')
+        self.assertIn('unsafe-method', {issue.code for issue in method.issues})
+
 
 class Stage14Wave3Tests(unittest.TestCase):
     units = Stage14Wave1Tests.units

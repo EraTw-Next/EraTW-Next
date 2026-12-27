@@ -6296,32 +6296,21 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             if not re.fullmatch('[0-9]', arg):
                 raise Invalid('load-slot')
             op = Op('load', int(arg), at)
-        elif (key == 'BINPUT' and symbols.native and symbols.engine_ordered and symbols.game
-              and not author and not aliases and not _index_shadowed(key, symbols)
-              and not _index_shadowed('RESULT', symbols)):
+        elif (ordered_game and (key == 'BINPUT' or key == 'INPUT' and arg) and not aliases
+              and not _index_shadowed(key, symbols) and not _index_shadowed('RESULT', symbols)):
             from .w4_d_pack import button_op
-            op = button_op(source_path, raw, at) if not method else None
+            op = button_op(source_path, raw, at) if key == 'BINPUT' else None
             if op is None:
                 # SP_INPUT type-checks every supplied integer. Only the first
-                # becomes an IntButton default; trailing operands are not evaluated.
+                # becomes the default. No trailing operand runs at the wait.
                 fields = _source_arguments(',' + arg) if arg else ()
                 if len(fields) > 4 or not all(fields):
                     raise Invalid('input-arguments')
                 values = tuple(fixed if (fixed := _static_integer(part, symbols)) is not None
                                else expression(part, symbols) for part in fields)
-                op = Op('button-input-int', values, at)
-        elif (symbols.game and symbols.native and symbols.engine_ordered and not author and not aliases and not method
-              and source_path == SAVE_SOURCE and source_name == 'Real_Time_Save' and at.line == 31
-              and key == 'INPUT' and arg == '999999,1' and sha256(raw).hexdigest() == SAVE_DIGEST):
-            # E SP_INPUT checks both integer terms but installs only the first
-            # as the default. Retain the original pair until the wait boundary.
-            op = Op('input-int', (999999, 1), at)
-        elif (key == 'INPUT' and ordered_game
-              and not method and not aliases and not _index_shadowed(key, symbols)
-              and (options := re.fullmatch(r'(-[0-9]{1,19})[ \t]*,[ \t]*1', arg))
-              and integer_literal(options[1])):
-            # Signed cancel defaults are still INPUT, not a synthetic RESULT write.
-            op = Op('input-int', (int(options[1]), 1), at)
+                if not values or is_text(values[0]) or any(type(v) is not int for v in values[1:]):
+                    raise Invalid('input-arguments')
+                op = Op('button-input-int' if key == 'BINPUT' else 'input-int', values, at)
         elif (key == 'INPUTS' and ordered_game
               and not method and not _index_shadowed(key, symbols) and re.fullmatch(r'"[\w ]*"[ \t]*,[ \t]*1', arg)
               and re.fullmatch(r'[ \t]*INPUTS[ \t]+' + re.escape(arg), physical_lines[at.line - 1].removesuffix('\r'))):

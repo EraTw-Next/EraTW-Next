@@ -30,13 +30,25 @@ def sym(**kw):
     return Symbols(native=True, game=True, engine_ordered=True, macro_names=set(),
                    builtins=frozenset(METHODS | {'TOSTR','COLOR_FROMRGB','GETANIMETIMER','GETKEYTRIGGERED','STRLENS','ERDNAME'}), **kw)
 
-def test_release_debug_does_not_read_args_and_cancel_is_a_real_focused_wait():
+def test_release_debug_does_not_read_args():
     p, _, lines = source('COMMON_J.ERB')
     row = next(r for r in SOURCES[p][1] if 'DEBUGPRINTFORML' in lines[r-1].decode().upper())
     assert original('COMMON_J.ERB',row) == ()
     assert original('COMMON_J.ERB',row,release=False) is None
     assert original('COMMON_J.ERB',row,author=True) is None
-    wait, = original('DEBUG_MENU.ERB',1151)
+
+def test_debug_menu_cancel_uses_the_actual_single_default():
+    from tests.n01_linked import original_scripts
+    from tools.n01.compiler import lower
+
+    path, raw, _ = source('DEBUG_MENU.ERB')
+    _, manifest, symbols, _ = original_scripts(ROOT, {path})
+    assert manifest[path].digest == SOURCES[path][0]
+    units = lower(raw, author=False, aliases={}, symbols=symbols, source_path=path)
+    owner, = [u for u in units if u.name == 'debug_daily_event_call']
+    assert not owner.issues
+    wait, = [op for op in owner.ops if op.at.line == 1151]
+    assert (wait.kind, wait.value) == ('input-int', (-1,))
     after = Op('return',0,wait.at)
     unit = Unit('cancel',wait.at,(wait,after),(),source_name='cancel')
     program = lower_unit(unit)

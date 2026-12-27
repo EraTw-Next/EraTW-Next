@@ -218,7 +218,7 @@ def roster(path, raw, owner, at, line, s):
 UI = {'ALIGNMENT': 'align', 'RESETBGCOLOR': 'resetbg', 'CLEARTEXTBOX': 'clearbox', 'SETANIMETIMER': 'timer100'}
 DEBUG = {'DEBUGPRINT', 'DEBUGPRINTL', 'DEBUGPRINTFORM', 'DEBUGPRINTFORML'}
 METHODS = {'SPRITECREATED', 'HTML_POPPRINTINGSTR', 'GETSOUNDORBGMINFO'}
-COMMANDS = set(UI) | DEBUG | METHODS | {'INPUT','SPRITEDISPOSE','SETCOLOR','PRINTFORM','PRINTFORML','PRINTPLAINFORM','LOCALS'}
+COMMANDS = set(UI) | DEBUG | METHODS | {'SPRITEDISPOSE','SETCOLOR','PRINTFORM','PRINTFORML','PRINTPLAINFORM','LOCALS'}
 
 def descriptors(effects, pure):
     """Call once when constructing the native registry; grants are still per witnessed use."""
@@ -274,9 +274,6 @@ def statement(path, raw, at, line, s, *, author, method, release, spell_columns=
         elif arg: return None
         else: wire = UI[key]
         return op('host.boot22.' + wire)
-    if key == 'INPUT' and arg == '-1' and not method:
-        # SP_INPUT has exactly one effective default. The existing focused v1 wait carries it.
-        return op('input-int', (-1, 1))
     if key == 'SETCOLOR' and arg == 'RED, GREEN, BLUE' and 'COLOR_FROMRGB' in s.builtins and all(
             s.private.get(k) == 1 and k not in s.macro_names and k not in s.private_text for k in ('RED','GREEN','BLUE')):
         # Three fixed frame reads (no fault or draw). E also rejects channels outside [0,255].

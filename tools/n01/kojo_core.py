@@ -1717,16 +1717,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
                        ref(intent.expired)) if intent.timing & 1 else None
             refresh = ref(intent.refresh) if intent.timing & 2 else None
             deadline = body.expr(intent.refresh_delay if intent.timing == 2 else intent.deadline)
-            if k == 'button-input-int':
+            if k == 'button-input-int' or k == 'input-int' and v is not None:
                 _check(not unit.author and not unit.method and not intent.timing and type(v) is tuple
-                       and 1 <= len(v) <= 4 and all(type(a) is int for a in v[1:]), 'button input shape')
+                       and 1 <= len(v) <= 4 and all(type(a) is int for a in v[1:]), 'integer input shape')
                 fallback = _integer(body.expr(v[0]))
-            elif k == 'input-int' and v is not None:
-                _check(not unit.author and not intent.timing and (
-                    unit.source_name == 'Real_Time_Save' and op.at.line == 31 and v == (999999, 1)
-                    or type(v) is tuple and len(v) == 2 and type(v[0]) is int and v[0] < 0 and v[1] == 1),
-                    'unsupported INPUT options')
-                fallback = body.expr(v[0])
             elif k == 'input-text' and v is not None:
                 _check(not unit.author and type(v) is Literal and not intent.timing, 'unsupported INPUTS default')
                 fallback = body.expr(v)
