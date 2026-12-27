@@ -27,6 +27,39 @@ public partial class NextWorkbench
             $"Scroll transform or centering changed: area={size} design={view.Size} stage={bounds} expected={expected}.");
     }
 
+    private void CheckSilentStageBed()
+    {
+        // Exercise the loaded streams through the real reconciler. Dummy can
+        // verify player identity and gain, not the physical signal.
+        var frame = _shown!;
+        var source = new NativeSource("stage.ERB", 1, "CHECK");
+        var anchor = new StageAnchor(frame.SessionId, 2, frame.DecisionId!, [new(1, source, "test")]);
+        var segment = StageSegment.Bind(
+            [new(frame.SessionId, 1, "append", "test", 0, source), new(frame.SessionId, 2, "state", "", 0, State: frame)],
+            anchor, [new(StageTrack.Music, 0, 600, 1, "track.ogg"),
+                     new(StageTrack.Ambience, 0, 600, 1, "track.ogg"),
+                     new(StageTrack.Voice, 100, 200, 1, "track.ogg"),
+                     new(StageTrack.Voice, 400, 100, 1, "track.ogg")]);
+        AssertNative(segment != null && _stagePlaying.Count == 0 && _stageMix.Duck == 0, "Invalid duck fixture");
+        void Sample(int ms) => ReconcileStageAudio(segment!.Project(ms, _stageAvailable,
+            _stageMix with { Device = true }, false, false, null));
+        try
+        {
+            Sample(150);
+            var music = _stagePlaying[StageTrack.Music].Player;
+            var ambience = _stagePlaying[StageTrack.Ambience].Player;
+            AssertNative(music.VolumeLinear == 0 && ambience.VolumeLinear == 0 &&
+                _stagePlaying[StageTrack.Voice].Player.VolumeLinear > 0, "Zero duck leaked a background track");
+            Sample(310);
+            AssertNative(_stagePlaying[StageTrack.Music].Player == music && _stagePlaying[StageTrack.Ambience].Player == ambience &&
+                music.VolumeLinear == 1 && ambience.VolumeLinear == 1 && !_stagePlaying.ContainsKey(StageTrack.Voice),
+                "Voice completion did not restore the same background players");
+            Sample(410);
+            AssertNative(music.VolumeLinear == 0 && ambience.VolumeLinear == 0, "Running tracks ignored zero duck");
+        }
+        finally { foreach (var track in _stagePlaying.Keys.ToArray()) StopStageTrack(track); }
+    }
+
     private void TestStageSettings()
     {
         string path = ProjectSettings.GlobalizePath(StageVolumePath);
@@ -47,6 +80,9 @@ public partial class NextWorkbench
             AudioServer.IsBusMute(0) == master && bridge.Change(mute, 1) && !_stageMuted &&
             bridge.Change(duck, 1) && _stageMix.Duck == .4f && bridge.Change(duck, 0) && _stageMix.Duck == .35f,
             "Session mix controls diverged from stage state.");
+        AssertNative(bridge.Select(duck, 0), "Zero duck was unavailable");
+        CheckSilentStageBed();
+        AssertNative(bridge.Change(duck, 0) && _stageMix.Duck == .35f, "Duck default was not restored");
         // Use a real loaded stream without starting the audio device.
         var scene = _sceneMusic;
         var originalMusic = (MediaSceneKey, _sceneMusicMode, _sceneMusicFile);

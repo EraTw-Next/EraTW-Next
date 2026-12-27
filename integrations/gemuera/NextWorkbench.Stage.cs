@@ -179,6 +179,11 @@ public partial class NextWorkbench
             if (display.Texture != texture) display.Texture = texture;
             display.Visible = texture is not null;
         }
+        ReconcileStageAudio(view);
+    }
+
+    private void ReconcileStageAudio(StageView view)
+    {
         foreach (var track in _stagePlaying.Keys.ToArray())
             if (!view.Samples.Any(s => s.Track == track && s.StartMs == _stagePlaying[track].Start
                                        && s.Value == _stagePlaying[track].Asset))
@@ -194,7 +199,7 @@ public partial class NextWorkbench
                 if (sample.Track is StageTrack.Music or StageTrack.Ambience) player.Bus = PresentationBuses.Music;
                 AddChild(player);
                 _stagePlaying[sample.Track] = playing = (sample.StartMs, sample.Value, player);
-                player.VolumeDb = Mathf.LinearToDb(Math.Max(sample.Gain, .0001f));
+                player.VolumeLinear = sample.Gain;
                 if (sample.Loop && stream.GetLength() > 0)
                 {
                     long epoch = _stageEpoch;
@@ -209,7 +214,7 @@ public partial class NextWorkbench
                 if (sample.Loop && stream.GetLength() > 0) offset %= stream.GetLength();
                 if (offset < stream.GetLength()) player.Play((float)offset);
             }
-            playing.Player.VolumeDb = Mathf.LinearToDb(Math.Max(sample.Gain, .0001f));
+            else playing.Player.VolumeLinear = sample.Gain;
         }
     }
 
