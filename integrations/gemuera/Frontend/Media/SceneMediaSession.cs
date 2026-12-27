@@ -99,6 +99,8 @@ internal sealed class SceneMediaSession : IDisposable
     private ISceneMediaCatalog? Catalog =>
         !_lifetime.IsCancellationRequested && _scan.IsCompletedSuccessfully ? _scan.Result : null;
 
+    internal bool ScanComplete => _scan.IsCompleted;
+
     internal string DescribeSource(string source)
     {
         if (!_scan.IsCompleted) return source + " · 正在查找素材";

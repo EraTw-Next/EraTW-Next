@@ -23,6 +23,8 @@ public partial class FrontendProbe
     private void ProbeOutputHotplug(PresentationSettings settings)
     {
         var bridge = new BackendSettingsBridge();
+        string source = "正在查找素材";
+        bridge.Info(1, "媒体", "SceneSource", "场景媒体来源", "", () => source);
         string[] devices = ["Default"];
         int writes = 0, enumerations = 0;
         bridge.AudioOutput(() => "Test", () => { enumerations++; return devices; }, () => "Default",
@@ -50,6 +52,11 @@ public partial class FrontendProbe
                 Require(writes == 0, "hotplug poll wrote output state");
             }
             Verify(true);
+            source = "目录不存在或不可访问 · 已使用备用资源包";
+            drawer.RefreshAudioPage();
+            Require(drawer.FindChildren("*", "Label", true, false).OfType<Label>()
+                .Any(label => label.IsVisibleInTree() && label.Text == source) && writes == 0,
+                "Visible audio settings kept a stale media scan result.");
             enumerations = 0;
             devices = ["Default", "USB"];
             timer.EmitSignal(Godot.Timer.SignalName.Timeout);

@@ -246,7 +246,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         Arrange();
         QueueDisplayRefresh();
         // Output devices can disappear while polling is suspended.
-        if (CurrentPage == 1) SyncBackend?.Invoke(CurrentPage);
+        RefreshAudioPage();
         if (_resume is { } target && IsInstanceValid(target) && !target.IsQueuedForDeletion() &&
             Focusable(target) && target.FocusMode != Control.FocusModeEnum.None) target.GrabFocus();
         else FocusCurrentTab();

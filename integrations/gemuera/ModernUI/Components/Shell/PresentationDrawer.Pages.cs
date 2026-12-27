@@ -128,6 +128,11 @@ internal sealed partial class PresentationDrawer
         _checking = false;
         if (!IsInstanceValid(_tools)) return;
         _tools.Text = result;
-        if (Visible && CurrentPage == 1) SyncBackend?.Invoke(1);
+        RefreshAudioPage();
+    }
+
+    internal void RefreshAudioPage()
+    {
+        if (Visible && _scrim.Visible && CurrentPage == 1) SyncBackend?.Invoke(1);
     }
 }

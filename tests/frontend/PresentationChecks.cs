@@ -39,9 +39,19 @@ internal static class PresentationChecks
     private static void CheckMediaPort(IPresentationSettings store)
     {
         var player = new TestPlayer();
-        using var session = new SceneMediaSession(player, _ => new TestCatalog(), store);
+        using var gate = new ManualResetEventSlim();
+        using var session = new SceneMediaSession(player, token =>
+        {
+            gate.Wait(token);
+            return new TestCatalog();
+        }, store);
+        Check(!session.ScanComplete && session.DescribeSource("默认目录") == "默认目录 · 正在查找素材",
+            "Pending scene scan was reported as available");
+        gate.Set();
         var first = new MediaBoundary(Guid.NewGuid(), 1, 1, 0, 0, "scene", "PRINT_IMAGE_ANIMATION", true);
         Check(SpinWait.SpinUntil(() => session.Covers(["first"], true), 5000), "Media scan did not settle");
+        Check(session.ScanComplete && session.DescribeSource("默认目录") == "默认目录",
+            "Completed scene scan retained its loading message");
         session.Observe(first, ["first"]);
         session.Observe(first with { Revision = 2, Request = 2 }, ["second"]);
         session.Observe(first, ["first"]);

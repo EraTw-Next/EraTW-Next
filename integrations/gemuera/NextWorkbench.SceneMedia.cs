@@ -7,6 +7,7 @@ public partial class NextWorkbench
 {
     private IPresentationSettings _preferences = null!;
     private SceneMediaSession? _sceneMedia;
+    private bool _awaitingSceneSource;
     private string _sceneSource = "默认目录";
     private SceneMediaWindow? _mediaWindow;
     private (Guid Session, long Revision)? _sceneObservation;
@@ -42,6 +43,7 @@ public partial class NextWorkbench
         var choice = SnakeMediaCatalog.ChooseRoot(System.Environment.GetEnvironmentVariable("ERATW_SCENE_MEDIA"),
             ProjectSettings.GlobalizePath("user://media/snake"));
         _sceneSource = choice.Source;
+        _awaitingSceneSource = true;
         string? archive = _referenceMedia == null ? null : _referenceMedia.EndsWith(".pak", StringComparison.OrdinalIgnoreCase)
             ? _referenceMedia : System.IO.Path.Combine(_referenceMedia, "resources.pak");
         _sceneMedia = new SceneMediaSession(_modernSlots.Movie(), token => SnakeMediaCatalog.Load(choice.Root, archive, token), _preferences);
@@ -62,6 +64,11 @@ public partial class NextWorkbench
     private void ObserveSceneMedia()
     {
         if (_sceneMedia == null) return;
+        if (_awaitingSceneSource && _sceneMedia.ScanComplete)
+        {
+            _awaitingSceneSource = false;
+            _drawer.RefreshAudioPage();
+        }
         _sceneMedia.SetVisible(FloatingAllowed);
         var frame = NextBridge.Latest;
         if (_transitioning || _closing || _presentationFailure != null || frame is null or { Ended: true }
