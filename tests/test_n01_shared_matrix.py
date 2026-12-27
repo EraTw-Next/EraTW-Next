@@ -1,17 +1,25 @@
 """Ordered frame identity and fixed/live SET paths shared by 248, 422 and 430."""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
+from tests.n01_linked import linked_public_package
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import BorrowedIntVector, Expr, Index, Method, Slot
 
 
 class SharedMatrix(unittest.TestCase):
-    def packet(self, source):
+    def packet(self, source, required):
         result = build({'a.erb': source})
         self.assertFalse([(u.name, i.code, i.at.line) for u in result.files['a.erb'] for i in u.issues])
-        return unit(result).ops, result.draft('a.erb'), json.loads(_pack(result))['units']
+        # Declaration identity is available before relocation. Check the
+        # actual binary with the linked frame registry and reader as well.
+        with TemporaryDirectory() as root:
+            _, _, grants = linked_public_package(Path(root), source.encode())
+        self.assertLessEqual(required, {g.name for g in grants})
+        return unit(result).ops, result.draft('a.erb'), _rule_proof(result)['units']
 
     def test_private_matrix_identity(self):
         ops, draft, wire = self.packet('''@SYSTEM_TITLE
@@ -56,7 +64,7 @@ a_name:a_index = Name
 a_info:a_index = Info
 a_index += 1
 RETURN
-''')
+''', {'frame.d.i.lend', 'frame.d.i.bind', 'frame.d.i.offset', 'frame.d.i.set', 'frame.d.s.bind'})
         matrix, = [d for d in wire[0]['private'] if d['type'] == 'PrivateMatrix']
         self.assertEqual((matrix['dynamic'], matrix['size'], matrix['second']), (True, 20, 10))
         self.assertIn('私有 DYNAMIC A_COST, 20, 10', draft)
@@ -86,7 +94,7 @@ RETURN
 #FUNCTION
 FLAG:1 += 1
 RETURNF FLAG:1
-''')
+''', {'ITEM', 'write.ITEM', 'write.FLAG'})
         self.assertEqual((ops[1].kind, ops[3].kind), ('store', 'character-update'))
         self.assertEqual(ops[3].value.dest, Slot('ITEM', (Index(Method('tb_item', ())),)))
         self.assertEqual(ops[3].value.value, Slot('授与個数', (0,)))
@@ -102,7 +110,7 @@ RETURNF FLAG:1
 RESULT = nXp - 21, (EXPLV:(nEffective) * 2) - 21, (EXPLV:(nEffective) * 2)
 RESULT = nXp - (EXPLV:(nEffective - 1) * 2), (EXPLV:(nEffective) * 2) - (EXPLV:(nEffective - 1) * 2), (EXPLV:(nEffective) * 2)
 RETURN
-''')
+''', {'EXPLV', 'write.RESULT', 'frame.s.i.get'})
         level = Slot('NEFFECTIVE', (0,))
         scaled = Expr('*', (Slot('EXPLV', (Index(level),)), 2))
         previous = Expr('*', (Slot('EXPLV', (Index(Expr('-', (level, 1))),)), 2))
