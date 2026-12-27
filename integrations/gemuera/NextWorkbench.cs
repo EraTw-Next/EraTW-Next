@@ -57,6 +57,8 @@ public partial class NextWorkbench : Control
 
     private async Task StartWorkbenchAsync(bool explicitGameRoot)
     {
+        ProjectionTrace? startup = _traceProjection ? new ProjectionTrace() : null;
+        int startSkips = _traceProjection ? _boot.PcmSkips ?? -1 : -1;
         var watchArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-watch="));
         if (watchArg is not null)
         {
@@ -117,8 +119,11 @@ public partial class NextWorkbench : Control
             ConfigureMedia(mediaArg[mediaPrefix.Length..]);
         else if (Directory.Exists(GensokyoArtRoot)) ConfigureMedia(GensokyoArtRoot);
         layout.Visible = false;
+        startup?.Mark("configure");
         BuildSceneToolbar(layout);
+        startup?.Mark("toolbar");
         BuildCheckpointPanel(_sceneToolbar);
+        startup?.Mark("slots");
         BuildInfoPanels(_sceneToolbar);
         BuildRoutePanel(_sceneToolbar);
         _newGame = new Button { Text = "开始新游戏", Visible = false };
@@ -128,8 +133,11 @@ public partial class NextWorkbench : Control
         _sceneToolbar.AddChild(_newGame);
         _sceneToolbar.AddChild(_legacyLoad);
         BuildStage(layout);
+        startup?.Mark("stage");
+        int stageSkips = _traceProjection ? _boot.PcmSkips ?? -1 : -1;
         if (!await LoadingStep("正在准备阅读界面")) return;
 
+        startup?.Mark("yieldStage");
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
         layout.AddChild(_hostArea);
         BuildReadingScene(_hostArea);
@@ -139,13 +147,17 @@ public partial class NextWorkbench : Control
         const string backgroundArg = "--next-background-map=";
         ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
             ?[backgroundArg.Length..]);
+        startup?.Mark("reading");
         BuildWorldNavigation(_hostArea,
             _test || (!explicitGameRoot && OS.GetCmdlineUserArgs().Contains("--next-w1-original")));
+        startup?.Mark("navigation");
         BuildHistory();
         BuildReadingSize();
         _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
         ApplyModernCanvas();
+        startup?.Mark("history");
         BuildScrollView();
+        startup?.Mark("scroll");
         BuildCharacterArt();
         BuildReadingContextBar();
         BuildSceneMedia();
@@ -154,7 +166,10 @@ public partial class NextWorkbench : Control
         MoveChild(_boot, -1);
         MoveChild(_drawer, -1);
         MoveChild(_shortcuts, -1);
+        startup?.Mark("overlays");
+        int scrollSkips = _traceProjection ? _boot.PcmSkips ?? -1 : -1;
         if (!await LoadingStep("正在连接原生宿主")) return;
+        startup?.Mark("yieldScroll");
         GetTree().AutoAcceptQuit = false;
         var controlArg = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--next-control="));
         try
@@ -189,6 +204,10 @@ public partial class NextWorkbench : Control
             return;
         }
         StartSessionServices();
+        startup?.Mark("services");
+        startup?.Report(0, "BOOT_BUILD");
+        if (_traceProjection)
+            GD.Print($"ERATW_BOOT_PCM start={startSkips} stage={stageSkips} scroll={scrollSkips} services={_boot.PcmSkips ?? -1}");
         SetProcess(true);
         SetProcessInput(true);
         SetProcessUnhandledKeyInput(true);

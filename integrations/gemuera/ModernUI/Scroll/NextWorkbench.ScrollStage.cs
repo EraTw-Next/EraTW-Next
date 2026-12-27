@@ -40,6 +40,7 @@ public partial class NextWorkbench
         internal void Build(NextWorkbench owner, string? folder)
         {
             _owner = owner;
+            ProjectionTrace? startup = owner._traceProjection ? new ProjectionTrace() : null;
             Size = new Vector2(1920, 1080);
             ClipContents = true;
             MouseForcePassScrollEvents = false;
@@ -53,9 +54,12 @@ public partial class NextWorkbench
             BuildCast();
             BuildEffects();
             BuildLocationCard();
+            startup?.Part("scene");
             BuildReading();
+            startup?.Part("text");
             BuildSides();
             BuildStatusTools();
+            startup?.Part("sidebar");
             _reading.VisibilityChanged += () => { if (_shop) _allActions.Visible = _reading.Visible; };
             // The visible panel owns its rectangle. The layer itself has no hit area.
             _veil = At(this, new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Ignore,
@@ -68,8 +72,12 @@ public partial class NextWorkbench
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
             };
             BuildWindow();
+            startup?.Part("window");
             BuildAtlas(folder);
+            startup?.Part("atlas");
             BuildBetaPanels();
+            startup?.Part("panels");
+            startup?.Report(0, "SCROLL_BUILD");
             _message = At(this, new Label { Name = "BetaMessage", MouseFilter = MouseFilterEnum.Ignore,
                 Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }, 490, 118, 940, 66);
