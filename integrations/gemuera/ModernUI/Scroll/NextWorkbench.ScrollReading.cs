@@ -12,6 +12,12 @@ public partial class NextWorkbench
         private Label _hint = null!, _mode = null!, _answerLabel = null!;
         private LineEdit _answer = null!, DialogueInput = null!;
         private RegionPerson? _dialogueRecipient;
+        private sealed record Audience(RegionPerson Actor, long Connection, bool IncludeMemory);
+        private Audience? _draftAudience;
+
+        private Audience? DialogueAudience() =>
+            _aiEnabled && _aiShare && !_veil.Visible && _dialogueRecipient is { } actor && actor == VisibleAiActor()
+                ? new(actor, _connectionVersion, _aiCarry) : null;
         private Label _recipientName = null!;
         private Button _sendAnswer = null!, DialogueSend = null!, _commandSearch = null!, _returnStory = null!, _answerToggle = null!;
         private bool _manualAnswerExpanded;
@@ -287,6 +293,28 @@ public partial class NextWorkbench
                 DialogueInput.GrabFocus();
                 return;
             }
+            var audience = DialogueAudience();
+            if (audience != null && audience != _draftAudience)
+            {
+                var wait = _frame;
+                string draft = DialogueInput.Text;
+                string memory = audience.IncludeMemory ? "，并附带已允许的本地记忆" : "";
+                _owner.ConfirmUi("将已有草稿发给 AI？",
+                    $"发送范围已变化。将向当前 AI 服务发送本句、角色「{audience.Actor.Name}」和最近两轮对话{memory}。取消可保留草稿。",
+                    "确认发送", () =>
+                    {
+                        if (!ReferenceEquals(wait, _frame) || !_owner.ScrollReady() || OutsideDialog ||
+                            !DialogueInput.IsVisibleInTree() || DialogueInput.HasImeText() ||
+                            DialogueInput.Text != draft || DialogueAudience() != audience) return;
+                        PublishDialogue(text, audience);
+                    });
+                return;
+            }
+            PublishDialogue(text, audience);
+        }
+
+        private void PublishDialogue(string text, Audience? audience)
+        {
             _localWords = text;
             SetReadingVisible(true);
             DialogueInput.Clear();
@@ -295,7 +323,7 @@ public partial class NextWorkbench
             // Capture only after releasing the editor, never while composing or searching.
             if (_aiEnabled && _aiShare && !_veil.Visible)
             {
-                if (_dialogueRecipient is not null && _dialogueRecipient == VisibleAiActor()) _ = RequestAiDialogue(text);
+                if (audience != null && DialogueAudience() == audience) _ = RequestAiDialogue(text);
                 else ShowBetaMessage("未确认对话人物，本句仅留在本地。");
             }
         }

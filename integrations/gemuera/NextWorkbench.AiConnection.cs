@@ -19,6 +19,7 @@ public partial class NextWorkbench
         private LineEdit _aiUrl = null!, _aiModel = null!, _aiSecret = null!, _aiLimit = null!;
         private Button _aiConnect = null!, _aiSpeech = null!, _aiMemorySend = null!, _aiProbe = null!;
         private Label _aiStatus = null!;
+        private long _connectionVersion;
         private bool _aiEnabled, _aiShare, _aiCarry, _aiSendTitles;
         private Button _aiTitles = null!;
         private CancellationTokenSource? _aiTest;
@@ -90,6 +91,7 @@ public partial class NextWorkbench
 
         private void ResetAiConnection()
         {
+            ++_connectionVersion;
             RevokeAgentConsent();
             _aiEnabled = _aiShare = _aiCarry = _aiSendTitles = false;
             CancelAiDialogue();

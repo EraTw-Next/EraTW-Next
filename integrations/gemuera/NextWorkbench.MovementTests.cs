@@ -8,6 +8,52 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private sealed partial class ScrollView
+    {
+        internal async Task TestDraftAudienceAsync()
+        {
+            var saved = _focusPerson;
+            int calls = _aiUsed;
+            var wait = NextBridge.Latest!;
+            AssertNative(!_aiEnabled && !_aiShare && AiEndpoint() == null, "Draft probe requires an offline fixture.");
+            try
+            {
+                ToggleIntent(true);
+                DialogueInput.Text = "本地草稿";
+                ToggleIntent(false);
+                _aiEnabled = _aiShare = true;
+                _focusPerson = _frame.Region!.People.First(p => p.Number != null &&
+                    p.Index != NativeStatus.ReadNumber(_frame, "master"));
+                ToggleIntent(true);
+                AssertNative(DialogueAudience() != null, "Draft probe requires a visible actor.");
+                _owner.W1Key(Key.Enter);
+                await _owner.WaitForLayout();
+                var cancel = UiControl<Button>(_owner._confirm, "SheetBack");
+                AssertNative(_owner._overlays.Top == UiLayer.Confirmation && cancel.HasFocus(),
+                    "A folded local draft became external speech without review.");
+                _owner.TapShortcut(Key.F10);
+                await _owner.WaitForLayout();
+                AssertNative(_owner._privacy && !cancel.IsVisibleInTree(), "Draft confirmation escaped privacy.");
+                _owner.TapShortcut(Key.F10);
+                await _owner.WaitForLayout();
+                AssertNative(cancel.HasFocus(), "Draft confirmation armed send on reveal.");
+                _owner.TapShortcut(Key.Escape);
+                await _owner.WaitForLayout();
+                AssertNative(DialogueInput.HasFocus() && DialogueInput.Text == "本地草稿" && calls == _aiUsed &&
+                    NextBridge.Latest!.SameInput(wait) && NextBridge.Latest.Receipt == wait.Receipt,
+                    "Cancelled draft sharing lost text, focus or the original wait.");
+                GD.Print("ERATW_W1_DRAFT_AUDIENCE:PASS local=true concealed=true calls=0 sameWait=true");
+            }
+            finally
+            {
+                _aiEnabled = _aiShare = false;
+                _focusPerson = saved;
+                DialogueInput.Clear();
+                ToggleIntent(false);
+            }
+        }
+    }
+
     private Button W1Button(string name) => FindChild(name, true, false) as Button
         ?? throw new InvalidOperationException("Missing W1 workbench control: " + name);
 
@@ -839,6 +885,7 @@ public partial class NextWorkbench
             await WaitForLayout(4);
             EnsureW1Reading();
             await TestW1LocateTargetAsync(first);
+            await W1Scroll.TestDraftAudienceAsync();
             if (W1Scroll.W1Directory is { } directory) PressW1Button(directory);
             await WaitForLayout(3);
             var menuActions = new[] { "400", "500", "600", "601" }

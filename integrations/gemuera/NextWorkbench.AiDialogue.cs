@@ -34,7 +34,8 @@ public partial class NextWorkbench
 
         private RegionPerson? VisibleAiActor()
         {
-            var people = _frame.Region!.People;
+            if (_frame.Region is not { } region) return null;
+            var people = region.People;
             var actor = _focusPerson;
             if (actor is null || NativeStatus.ReadNumber(_frame, "master") is not long master || actor.Index == master ||
                 !people.Contains(actor) || actor.Number is null || people.Count(p => p.Id == actor.Id) != 1 ||

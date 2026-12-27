@@ -77,6 +77,7 @@ public partial class NextWorkbench
             {
                 bool share = _aiEnabled && _aiShare && !_veil.Visible;
                 _dialogueRecipient = share ? VisibleAiActor() : null;
+                if (DialogueInput.Text.Length == 0) _draftAudience = DialogueAudience();
                 _recipientName.Visible = share;
                 _recipientName.Text = _dialogueRecipient?.Name ?? "仅本地";
                 DialogueInput.Position = new Vector2(share ? 162 : 12, 12);
