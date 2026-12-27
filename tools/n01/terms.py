@@ -52,6 +52,7 @@ READONLY = (frozenset('CHARANUM LINECOUNT ISTIMEOUT LASTLOAD_NO ITEMPRICE'.split
             | SYSTEM_SCALARS['int'] | (SYSTEM_SCALARS['str'] - {'WINDOW_TITLE'}))
 NUMBER = re.compile(r'0|[1-9][0-9]{0,18}')
 BINARY_POWER = re.compile(r'1[pP](?:[0-9]|[1-5][0-9]|6[0-2])')
+DECIMAL_POWER = re.compile(r'([1-9][0-9]{0,15})[eE]([0-9]|1[0-5])')
 NAME = re.compile(r'[^\W\d][\w？]*')
 # From OperatorCode's priority mask; equal priority reduces left-to-right.
 LEVEL = {op: level for level, group in enumerate((
@@ -2332,6 +2333,13 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                     or token.casefold() in symbols.methods):
                 raise Unsupported('operator')
             left = 1 << int(token[2:])
+        elif (ordered and symbols.game and not symbols.author_source
+              and (power := DECIMAL_POWER.fullmatch(token))):
+            # ff3ce7e ReadInt64: without a decimal point this is an integer.
+            # Keep the significand, 10**n and product exact even in binary64.
+            left = int(power[1]) * 10 ** int(power[2])
+            if left > 2**53 or _index_shadowed(token.upper(), symbols):
+                raise Unsupported('operator')
         elif (ordered and symbols.game and token.isascii() and token.isdigit() and tokens[pos] == '.'
               and tokens[pos+1].isascii() and tokens[pos+1].isdigit()):
             literal = token + '.' + tokens[pos+1]
