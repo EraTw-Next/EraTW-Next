@@ -278,13 +278,15 @@ def _preflight(build: Build):
         except KeyError:
             raise ValueError('invalid engine order') from None
         engine_order = {'sorted': profile.load_order == 'emuera-sorted-v1', 'files': files}
-    if placeholders or ordered_winners:
-        raise ValueError('SPEC_CONFLICT: explicit duplicate/placeholder routing required')
     return ordered, targets, origins, placeholders, engine_order
 
 
 def _pack(build: Build, *, routes=(), grants=()) -> bytes:
-    ordered, _, origins, _, _ = _preflight(build)
+    ordered, _, origins, placeholders, _ = _preflight(build)
+    # The editor can prove a winner while retaining each physical label.
+    # A standalone v1 pack still needs explicit executable routing.
+    if placeholders or build.ordered_labels:
+        raise ValueError('SPEC_CONFLICT: explicit duplicate/placeholder routing required')
     supplied = tuple(sorted(grants, key=lambda b: b.id))
     grants = read_requirements(ordered)
     if supplied and supplied != grants:
@@ -340,7 +342,8 @@ def _rule_proof(build: Build) -> dict:
                     raise ValueError(f'{where}: unbound TRY routes')
                 form = op.value if isinstance(op.value, FormCall) else FormCall(op.value, ())
                 value = _encode(form, targets, where, depth=5)
-                value['routes'] = [dict(target=targets[name][0], steps=steps) for name, steps in op.routes]
+                value['routes'] = [dict(target=targets[name][0], steps=None if steps is None else list(steps))
+                                   for name, steps in op.routes]
             else:
                 operand = op.value
                 if build.engine_order:

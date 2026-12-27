@@ -1,9 +1,8 @@
 """Ordered required procedure binding and strict author re-read."""
-import json
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 
 
 class RequiredDispatch(unittest.TestCase):
@@ -12,7 +11,7 @@ class RequiredDispatch(unittest.TestCase):
         self.assertFalse([(u.name, i.at.line, i.code) for group in result.files.values()
                           for u in group for i in u.issues])
         result.draft('a.erb')
-        return json.loads(_pack(result))['units']
+        return _rule_proof(result)['units']
 
     def test_ordered_numeric(self):
         for axis, bank in [('paGeNo', 'PageNo'), ('500 + TFLAG:50', 'TFLAG')]:

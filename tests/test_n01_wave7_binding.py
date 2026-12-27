@@ -1,12 +1,11 @@
 """Wave-7 engine ordering, duplicate procedures and dynamic dispatch tests."""
 from dataclasses import replace
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from tools.n01.batch import Profile, Session
-from tools.n01.pack import compile_pack
+from tools.n01.pack import _rule_proof, compile_pack
 
 
 class Wave7BindingTests(unittest.TestCase):
@@ -36,13 +35,15 @@ class Wave7BindingTests(unittest.TestCase):
         self.assertEqual(build.engine_order,
                          ('subA/a.erb', 'subB/b.erb', 'empty.erb', 'root_a.erb', 'root_z.erb'))
         self.assertEqual(build.manifest[0].path, 'empty.erb')
-        packet = json.loads(compile_pack(root, profile=profile))
+        packet = _rule_proof(build)
+        self.assertTrue(compile_pack(root, profile=profile).startswith(b'ETWKJ001'))
         by_path = {s['path']: i for i, s in enumerate(packet['sources'])}
         self.assertEqual(packet['engineOrder'],
                          {'sorted': True,
                           'files': [by_path[p] for p in build.engine_order]})
         old_root = self.make_root({'one.erb': b'@SYSTEM_TITLE\nWAIT\n'})
-        old = json.loads(compile_pack(old_root))
+        old = _rule_proof(Session().build(old_root, Profile()))
+        self.assertTrue(compile_pack(old_root).startswith(b'ETWKJ001'))
         self.assertNotIn('engineOrder', old)
 
     def test_duplicate_procedure_engine_priority_and_packet(self):
@@ -55,7 +56,9 @@ class Wave7BindingTests(unittest.TestCase):
         build = Session().build(root, profile)
         self.assertEqual(build.ordered_labels, frozenset({'leaf'}))
         self.assertEqual(build.files['z/deep.erb'][0].ops[0].value, 2)
-        packet = json.loads(compile_pack(root, profile=profile))
+        packet = _rule_proof(build)
+        with self.assertRaisesRegex(ValueError, 'explicit duplicate/placeholder routing required'):
+            compile_pack(root, profile=profile)
         leaves = [(i, u) for i, u in enumerate(packet['units']) if u['name'] == 'Leaf']
         self.assertEqual(len(leaves), 2)
         self.assertTrue(all(not u['origins'] for _, u in leaves))
@@ -77,6 +80,16 @@ class Wave7BindingTests(unittest.TestCase):
         self.assertFalse(root_leaf.issues)
         self.assertTrue(root_leaf.ops)
 
+    def test_placeholder_keeps_its_origin_but_requires_an_explicit_executable_route(self):
+        root = self.make_root({'main.erb': b'@SYSTEM_TITLE\nCALL Leaf\n@Leaf\n; reserved\n@Leaf\nRETURN 4\n'})
+        profile = Profile.native_rules()
+        entry, leaf = _rule_proof(Session().build(root, profile))['units']
+        self.assertEqual(entry['ops'][0]['value']['target'], 1)
+        self.assertEqual(leaf['placeholders'][0]['header'][0], 3)
+        self.assertEqual(leaf['header'][0], 5)
+        with self.assertRaisesRegex(ValueError, 'explicit duplicate/placeholder routing required'):
+            compile_pack(root, profile=profile)
+
     def test_dynamic_duplicate_and_com_callform(self):
         root = self.make_root({
             'a.erb': (b'@SYSTEM_TITLE\nWAIT\n@ZEntry(\xe5\x88\xa4\xe5\xae\x9a\xe5\x80\xa4)\n#DIM \xe5\x88\xa4\xe5\xae\x9a\xe5\x80\xa4\n'
@@ -90,7 +103,9 @@ class Wave7BindingTests(unittest.TestCase):
         entry = [u for u in build.files['a.erb'] if u.name == 'zentry'][0]
         self.assertFalse(entry.issues)
         self.assertEqual(build.ordered_labels, frozenset({'leaf1', 'com1'}))
-        packet = json.loads(compile_pack(root, profile=profile))
+        packet = _rule_proof(build)
+        with self.assertRaisesRegex(ValueError, 'explicit duplicate/placeholder routing required'):
+            compile_pack(root, profile=profile)
         self.assertEqual(len([u for u in packet['units'] if u['name'] == 'Leaf1']), 2)
 
     def test_duplicate_events_preserved_and_dependencies_reach_all(self):

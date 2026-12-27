@@ -1,9 +1,8 @@
 """Required form tails: keep actual evaluation and the proven name domain separate."""
-import json
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 
 
 class RequiredTail(unittest.TestCase):
@@ -11,7 +10,7 @@ class RequiredTail(unittest.TestCase):
         result = build({'a.erb': '@SYSTEM_TITLE\n' + source})
         self.assertFalse([(u.name, i.at.line, i.code) for u in result.files['a.erb'] for i in u.issues])
         result.draft('a.erb')
-        return json.loads(_pack(result))['units']
+        return _rule_proof(result)['units']
 
     def test_suffix(self):
         wire = self.packet('CALL Menu("Aa",1)\nCALL Menu("B",2)\nRETURN\n'

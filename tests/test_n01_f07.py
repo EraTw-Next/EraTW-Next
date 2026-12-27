@@ -1,11 +1,10 @@
-import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tools.n01.batch import Profile, Session
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import BorrowedIntVector, BorrowedTextVector, calls
 
 
@@ -21,7 +20,7 @@ class OrderedParameterTests(unittest.TestCase):
 
     def packet(self, build):
         self.assertFalse([(unit.name, i.code, i.at.line) for unit in build.files['test.erb'] for i in unit.issues])
-        return json.loads(_pack(build))['units']
+        return _rule_proof(build)['units']
 
     def test_ordered_matrix_and_forwarding(self):
         build = self.build('''#DIM gid
