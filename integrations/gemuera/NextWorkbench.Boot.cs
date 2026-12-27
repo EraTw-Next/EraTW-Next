@@ -38,6 +38,7 @@ public partial class NextWorkbench
         _boot.HintChanged += show => _preferences.Update(_preferences.Current with { ShowBootHint = show });
         _boot.Chosen += ChooseTitle;
         _boot.ExitRequested += AskToExit;
+        _boot.DiagnosticsRequested += ShowDiagnostics;
         _boot.Skipped += SyncPanelInput;
         InstallDisplayControls();
         InstallShortcuts();
@@ -141,7 +142,8 @@ public partial class NextWorkbench
             {
                 _title = null;
                 string? reason = _presentationFailure?.Message ?? frame?.Error;
-                _boot.ShowFailure(string.IsNullOrWhiteSpace(reason) ? "本次游玩已结束" : "无法继续 · " + reason);
+                _boot.ShowFailure(string.IsNullOrWhiteSpace(reason) ? "本次游玩已结束" : "无法继续 · " + reason,
+                    sessionAvailable: _diagnostics != null && _nativeMain != null);
             }
             return;
         }

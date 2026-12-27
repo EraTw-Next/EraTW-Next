@@ -12,6 +12,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly LoadingLandscape _landscape = new();
     private readonly TitleNavigation _menu = new();
     private readonly Button _status = new(), _skip = new(), _settings = new(), _exit = new() { Name = "BootExit", Visible = false };
+    private readonly Button _diagnostics = new() { Name = "BootDiagnostics", Visible = false, Text = "运行诊断" };
     private readonly ColorRect _pulse = new() { Color = new Color("e5b97b"), MouseFilter = MouseFilterEnum.Ignore };
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
     private string? _clip, _reference;
@@ -29,7 +30,7 @@ internal sealed partial class BootTitleMediaShell : Control
     public event Action<long, string>? Chosen;
     public event Action<bool>? HintChanged;
     public event Action? Skipped;
-    public event Action? SettingsRequested, SystemRequested, AuthorRequested, ExitRequested;
+    public event Action? SettingsRequested, SystemRequested, AuthorRequested, ExitRequested, DiagnosticsRequested;
 
     public BootTitleMediaShell()
     {
@@ -81,6 +82,11 @@ internal sealed partial class BootTitleMediaShell : Control
         _skip.Text = "跳过   Esc";
         AddCorner(_settings, "声音与显示 · F2", () => SettingsRequested?.Invoke());
         _settings.Text = "设置   F2";
+        AddCorner(_diagnostics, "查看宿主请求与会话操作", () =>
+        {
+            if (!_drawerOpen && !_hidden && Phase == BootPhase.Failed) DiagnosticsRequested?.Invoke();
+        });
+        _diagnostics.FocusMode = FocusModeEnum.All;
         AddCorner(_exit, "退出游戏 · Esc", Back);
         _exit.Text = "退出   Esc";
         AddChild(_pulse);
@@ -121,6 +127,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _original.Stop();
         _menu.Reset();
         _menu.SetClipUnavailable(false);
+        _diagnostics.Hide();
         _exit.Hide();
         _landscape.Show();
         _elapsed = _fade = _opacity = 0;
@@ -184,7 +191,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _menu.Bind(options, revision);
     }
 
-    public void ShowFailure(string message)
+    public void ShowFailure(string message, bool sessionAvailable = false)
     {
         _flow.Fail();
         _fade = 0;
@@ -196,6 +203,7 @@ internal sealed partial class BootTitleMediaShell : Control
         MouseFilter = MouseFilterEnum.Stop;
         _status.Text = message.ReplaceLineEndings(" ");
         _status.TooltipText = message;
+        _diagnostics.Visible = sessionAvailable;
         _exit.Show();
         _status.Show();
         _pulse.Hide();
@@ -239,6 +247,7 @@ internal sealed partial class BootTitleMediaShell : Control
         _skip.Hide();
         MouseFilter = MouseFilterEnum.Ignore;
         _settings.Hide();
+        _diagnostics.Hide();
         _exit.Hide();
         _fade = .1f;
         SetProcess(true);
@@ -301,6 +310,13 @@ internal sealed partial class BootTitleMediaShell : Control
             else ToggleHint();
             return;
         }
+        if (Phase == BootPhase.Failed && _diagnostics.Visible)
+        {
+            if (input is InputEventKey { Keycode: Key.Tab, Pressed: true, Echo: false })
+                _diagnostics.GrabFocus();
+            // Only the recovery control may receive activation on this screen.
+            if (_diagnostics.HasFocus() && input.IsAction("ui_accept")) return;
+        }
         if (input is InputEventKey or InputEventJoypadButton or InputEventJoypadMotion or InputEventAction &&
             (Phase != BootPhase.TitleOverlay || _menu.Capture(input)))
             GetViewport().SetInputAsHandled();
@@ -351,6 +367,9 @@ internal sealed partial class BootTitleMediaShell : Control
         _settings.AddThemeFontSizeOverride("font_size", font);
         _settings.Size = new Vector2(105 * scale, h);
         _settings.Position = new Vector2(Size.X - margin - _settings.Size.X, margin);
+        _diagnostics.AddThemeFontSizeOverride("font_size", font);
+        _diagnostics.Size = _settings.Size;
+        _diagnostics.Position = _settings.Position - new Vector2(_settings.Size.X + 8, 0);
         _skip.AddThemeFontSizeOverride("font_size", font);
         _status.AddThemeFontSizeOverride("font_size", font);
         _skip.Size = new Vector2(105 * scale, h);

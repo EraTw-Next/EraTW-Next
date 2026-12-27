@@ -119,6 +119,29 @@ public partial class NextWorkbench
         AssertNative(await StopAsync(), "Actual native stop failed.");
         AssertNative(!EmueraThread.instance.IsSessionActive, "Stopped worker still alive.");
         AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, old.Revision, "10"), "Stopped input accepted.");
+        await WaitForLayout(5);
+        var recovery = UiControl<Button>(_boot, "BootDiagnostics");
+        AssertNative(_boot.Phase == BootPhase.Failed && W1InView(recovery) &&
+            !recovery.GetGlobalRect().Intersects(UiControl<Button>(_boot, "BootSettings").GetGlobalRect()),
+            "Stopped session did not offer diagnostics.");
+        TapShortcut(Key.Tab);
+        AssertNative(recovery.HasFocus(), "Keyboard could not reach session recovery.");
+        PushEnter();
+        await WaitForLayout();
+        AssertNative(_diagnosticSheet.Visible && _overlays.Top == UiLayer.Diagnostic, "Recovery entry did not open the session diagnostics.");
+        TapShortcut(Key.F2);
+        await WaitForLayout();
+        AssertNative(DrawerOpen && !_diagnosticSheet.Visible, "Settings did not replace diagnostics.");
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(recovery.HasFocus(), "Settings lost the recovery entry.");
+        PushEnter();
+        await WaitForLayout();
+        AssertNative(_state.IsVisibleInTree() && !_restart.Disabled && _stop.Disabled &&
+            UiControl<Button>(_diagnosticSheet, "SheetBack").HasFocus() && !EmueraThread.instance.IsSessionActive,
+            $"Session recovery failed: state={_state.IsVisibleInTree()} restart={_restart.Disabled} stop={_stop.Disabled} focus={FocusOwner?.Name} top={_overlays.Top} live={EmueraThread.instance.IsSessionActive} shown={_shown?.Ended} latest={NextBridge.Latest?.Ended}.");
+        await CancelFromController();
+        AssertNative(!SheetOpen && recovery.HasFocus(), "Recovery did not return to the failed session.");
         AssertNative(await RestartAsync(), "Actual native restart failed.");
         frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
             Transcript(f).Contains(welcome));

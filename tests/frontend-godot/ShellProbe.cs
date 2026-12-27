@@ -94,6 +94,8 @@ public partial class FrontendProbe
         var exit = (Button)shell.FindChild("BootExit", true, false);
         var failure = (Button)shell.FindChild("LoadingStatus", true, false);
         await Frame();
+        var diagnostics = (Button)shell.FindChild("BootDiagnostics", true, false);
+        Require(!diagnostics.Visible, "Startup failure offered unbound session diagnostics");
         Require(exit.IsVisibleInTree() && failure.Text == "示例加载错误" &&
             !exit.GetGlobalRect().Intersects(failure.GetGlobalRect()), "Missing or obstructed failure exit");
         pos = exit.GetGlobalRect().GetCenter();
@@ -116,7 +118,7 @@ public partial class FrontendProbe
         Require(exits == 2 && submits == 1, "Escape failed to request exit after cancellation");
         shell.SetDrawerOpen(false);
         shell.Begin(null, .5f, true);
-        Require(!exit.Visible, "A new launch kept its old failure control");
+        Require(!exit.Visible && !diagnostics.Visible, "A new launch kept its old failure control");
         viewport.QueueFree();
         await Frame();
         GD.Print("ERATW_SHELL:PASS samePID=true restartCount=0 PCM=true leave=true back=true skip=true fallback=true");
