@@ -777,9 +777,11 @@ class _Body:
 
     def store(self, store, next_ref, *, capture=None, single_cell=False):
         _check(isinstance(store, (Store, TextStore)), 'invalid store')
-        dest = store.dest
-        operator = store.operator if isinstance(store, Store) else '='
-        rhs = self.expr(store.value)
+        return self.assign(store.dest, self.expr(store.value), next_ref, capture=capture,
+                           operator=store.operator if isinstance(store, Store) else '=',
+                           single_cell=single_cell or isinstance(store, Store) and store.plus_value)
+
+    def assign(self, dest, rhs, next_ref, *, operator='=', capture=None, single_cell=False):
         if not is_text(dest):
             rhs = _integer(rhs)
         if dest.bank in _FRAME:
@@ -796,7 +798,6 @@ class _Body:
             if any(type(i) is not int for i in dest.indices):
                 # PlusValue and character-update bind once. For a binary update
                 # only coalesce stable axes across a side-effect-free RHS.
-                once = single_cell or store.plus_value
                 # Immediate indices and caller-owned scalar slots cannot be
                 # changed by a nested by-value call. Never assume that for host reads.
                 local_axes = (dest.bank in ('CUP', 'CDOWN', 'A', 'I')
@@ -822,7 +823,7 @@ class _Body:
                               and all(_read_only_rhs(a) and a.tag in (1, 5) or
                                       isinstance(a, _FrameRead) and all(x.tag in (1, 5) for x in a.args)
                                       for a in axes))
-                _check(capture and (once or local_axes or (stable_index(dest) or projection or frame_axes) and _read_only_rhs(rhs)),
+                _check(capture and (single_cell or local_axes or (stable_index(dest) or projection or frame_axes) and _read_only_rhs(rhs)),
                        'unproven compound write axes')
                 axes = tuple(a if type(i) is int else capture(a) for i, a in zip(dest.indices, axes))
             old = (self.frame_read(dest.bank, axes, kind) if dest.bank.startswith('frame.') else
@@ -1299,9 +1300,10 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
             elif marker == 'host.wait_expiry_only' and type(op.value[0]) is not int:
                 count += 1  # sample an effectful delay before the marker
         if op.kind in ('for', 'repeat'):
-            _check(isinstance(op.value, Counted) and type(op.value.step) is int and op.value.step != 0,
+            _check(isinstance(op.value, Counted) and (type(op.value.step) is int and op.value.step != 0 or
+                   op.kind == 'for' and not unit.author and type(op.value.step) in (Slot, Expr)),
                    'unproven loop stride')
-            count += 2  # counter initialization, saved upper bound, test
+            count += 2 + (type(op.value.step) is not int)  # counter, limit, optional step, test
         if op.kind in ('times', 'append-text'):
             dest = op.value[0]
             _check(isinstance(dest, Slot) and not isinstance(dest, BareSlot), 'update destination')
@@ -1343,7 +1345,7 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
         arm = alternate[i]
         return ref(arm, direct=True) if ops[arm-1].kind in ('elseif', 'case') else ref(arm + 1)
 
-    nodes, selected = [], {}
+    nodes, selected, loops = [], {}, {}
     for i, number in numbers.items():
         op = ops[i-1]
         k, v = op.kind, op.value
@@ -1405,21 +1407,27 @@ def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wid
         elif k in ('local-edge', 'local-goto'):
             emit(2, Branch((), ref(labels.get(canonical_key(v)))))
         elif k in ('for', 'repeat'):
-            # Set the counter first, then sample the bound once, even on re-entry.
+            # E sets the counter before sampling the limit and then the step.
+            # Only the comparison is repeated on a NEXT or CONTINUE edge.
             emit(5, body.store(Store(v.counter, v.start), NodeRef(block, number+1)))
-            limit = body.expr(v.limit)
-            _check(limit.type == I64, 'counter bound')
-            body.types.append(I64)
-            saved = CoreExpr(5, len(body.types), (), I64)
-            emit(5, Effect(0, (limit,), saved.value, NodeRef(block, number+2)))
-            test = _operator('<' if v.step > 0 else '>', (body.expr(v.counter), saved))
+            limit = capture(body.expr(v.limit))
+            step = body.expr(v.step)
+            _check(limit.type == step.type == I64, 'counter bound or step')
+            counter = body.expr(v.counter)
+            if type(v.step) is int:
+                test = _operator('<' if v.step > 0 else '>', (counter, limit))
+            else:
+                step = capture(step)
+                forward = _operator('&&', (_operator('>', (step, _ZERO)), _operator('<', (counter, limit))))
+                backward = _operator('&&', (_operator('<', (step, _ZERO)), _operator('>', (counter, limit))))
+                test = _operator('||', (forward, backward))
+            loops[i] = NodeRef(block, len(nodes) + 1), step
             emit(2, Branch(((test, ref(i+1)),), ref(alternate[i])))
         elif k in ('next', 'rend') or k in ('break', 'continue') and v in ('for', 'repeat'):
             head = alternate[i]
-            loop = ops[head-1].value
-            dest = ref(alternate[head]) if k == 'break' else NodeRef(block, numbers[head]+2)
-            increment = Expr('+', (loop.counter, loop.step))
-            emit(5, body.store(Store(loop.counter, increment), dest))
+            test_ref, step = loops[head]
+            dest = ref(alternate[head]) if k == 'break' else test_ref
+            emit(5, body.assign(ops[head-1].value.counter, step, dest, operator='+='))
         elif k in ('continue', 'break', 'wend'):
             emit(2, Branch((), ref(alternate[i])))
         elif k in ('while', 'loop'):

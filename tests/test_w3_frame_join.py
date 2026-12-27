@@ -17,6 +17,69 @@ def _frame_output(tmp_path, samples):
     return run_frame_packages(tmp_path, packages)
 
 
+def test_for_saves_signed_step_after_initializing_counter(tmp_path):
+    # Both BREAK and CONTINUE advance by the saved step. An inner FOR must
+    # leave its parent's step intact even when the same source cell changes.
+    _, results = _frame_output(tmp_path, [
+        """@SYSTEM_TITLE
+#DIM DYNAMIC Stride
+#DIM DYNAMIC StopCell
+#DIM DYNAMIC Total
+Stride = 2
+StopCell = 8
+FOR LOCAL, 1, StopCell, Stride
+    Stride = 0
+    StopCell = 0
+    SIF LOCAL == 3
+        CONTINUE
+    Total = Total * 10 + LOCAL
+    SIF LOCAL == 5
+        BREAK
+NEXT
+RETURN Total * 10 + LOCAL
+""",
+        """@SYSTEM_TITLE
+CALL Down(-1)
+RETURN RESULT
+@Down(ARG)
+#DIM DYNAMIC SumDigits
+FOR LOCAL, 7, 0, ARG * 2
+    SumDigits = SumDigits * 10 + LOCAL
+    ARG = 0
+NEXT
+RETURN SumDigits * 10 - LOCAL
+""",
+        """@SYSTEM_TITLE
+#DIM DYNAMIC StepCell
+FOR LOCAL, 6, 0, StepCell
+    RETURN -1
+NEXT
+RETURN LOCAL
+""",
+        """@SYSTEM_TITLE
+#DIM DYNAMIC Hits
+FOR LOCAL, 2, LOCAL * 4, LOCAL
+    Hits = Hits * 10 + LOCAL
+NEXT
+RETURN Hits
+""",
+        """@SYSTEM_TITLE
+#DIM DYNAMIC CountHits
+#DIM DYNAMIC Velocity
+Velocity = 2
+FOR LOCAL, 1, 6, Velocity
+    Velocity = -1
+    FOR LOCAL:1, 2, 0, Velocity
+        CountHits += LOCAL + LOCAL:1
+    NEXT
+NEXT
+RETURN CountHits
+""",
+    ])
+    assert results == [dict(State=2, Code='OK', Scalar=value, Text='')
+                       for value in (157, 75311, 6, 246, 27)]
+
+
 def test_score_writer_reads_the_borrowed_counter_before_postincrement(tmp_path):
     # QOL_DISPLAY_SCORE_MAKE_HTML: the mask method and both reads must
     # precede the single address update. A skipped SIF must leave it alone.
