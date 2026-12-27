@@ -52,6 +52,16 @@ public partial class NextWorkbench
         var query = UiControl<LineEdit>(W1Scroll, "ScrollInput");
         AssertNative(query.HasFocus() && W1InView(query), "Ctrl+F did not focus the scroll lookup.");
         query.Text = "300";
+        SendShortcut(Key.Enter, true);
+        W1Key(Key.Escape);
+        SendShortcut(Key.Enter, false);
+        await WaitForLayout();
+        AssertNative(!query.IsVisibleInTree() && W1Button("BetaAnswerToggle").HasFocus() &&
+            ScrollReady() && NextBridge.Latest!.Receipt == menu.Receipt,
+            "Escape failed to cancel a held lookup and restore its toggle.");
+        TapShortcut(Key.F, ctrl: true);
+        await WaitForLayout();
+        AssertNative(query.HasFocus() && query.Text == "300", "Reopened lookup lost the draft.");
         W1Key(Key.Enter);
         await WaitForLayout();
         AssertNative(W1Scroll.W1ActiveCategory == "交流" && FocusOwner is Button hit && W1InView(hit) &&
@@ -99,6 +109,28 @@ public partial class NextWorkbench
             .Single(b => b.IsVisibleInTree() && b.Text.StartsWith("前往切换对象", StringComparison.Ordinal));
         PressW1Button(link);
         await CheckFocusAsync();
+        var intent = W1Scroll.FindChildren("*", "Button", true, false).OfType<Button>()
+            .Single(b => b.IsVisibleInTree() && b.Text == "意图");
+        PressW1Button(intent);
+        await WaitForLayout();
+        var dialogue = UiControl<LineEdit>(W1Scroll, "DialogueInput");
+        AssertNative(dialogue.HasFocus(), "Intent did not focus its editor.");
+        dialogue.Text = "300";
+        W1Key(Key.Tab);
+        W1Key(Key.Tab);
+        AssertNative(FocusOwner is Button { Text: "找行动" }, $"Intent Tab reached {FocusOwner?.Name}.");
+        W1Key(Key.Enter);
+        await WaitForLayout();
+        AssertNative(!dialogue.IsVisibleInTree() && dialogue.Text == "300" &&
+            W1Scroll.FindChildren("*", "Button", true, false).OfType<Button>()
+                .Any(b => b.IsVisibleInTree() && b.Text.StartsWith("定位 · ")) &&
+            NextBridge.Latest!.SameInput(menu) && NextBridge.Latest.Receipt == menu.Receipt,
+            "Intent search sent speech or failed to open the offline result.");
+        dialogue.Clear();
+        W1Key(Key.Escape);
+        await WaitForLayout();
+        AssertNative(W1Scroll.W1ActiveCategory == "行动" && W1Scroll.W1Directory != null &&
+            ScrollReady(), $"Offline search did not return to actions: {W1Scroll.W1ActiveCategory} {FocusOwner?.Name}.");
         GD.Print("ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true");
     }
 

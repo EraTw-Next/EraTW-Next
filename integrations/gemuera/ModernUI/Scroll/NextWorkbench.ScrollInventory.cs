@@ -158,11 +158,16 @@ public partial class NextWorkbench
         {
             if (!IsVisibleInTree() || OutsideDialog || ScrollModal ||
                 _answer.HasImeText() || DialogueInput.HasImeText() || !IsReadingPanelCancel(input) || input.IsEcho()) return;
+            if (BackFromDirectory()) GetViewport().SetInputAsHandled();
+        }
+
+        private bool BackFromDirectory()
+        {
             if (_inventoryDestination is not null) StopInventorySwitch();
             else if (_directoryView.IsVisibleInTree() && !_veil.Visible && !_intent.Visible && !_notice.Visible &&
-                !_answer.HasFocus() && _owner.ScrollReady()) OpenList(false, "行动");
-            else return;
-            GetViewport().SetInputAsHandled();
+                !_answer.HasFocus() && !_sendAnswer.HasFocus() && _owner.ScrollReady()) OpenList(false, "行动");
+            else return false;
+            return true;
         }
 
         private void SelectInventoryTab(string target)

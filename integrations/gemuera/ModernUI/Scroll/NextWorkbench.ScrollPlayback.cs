@@ -348,10 +348,12 @@ public partial class NextWorkbench
                 if (_questPage.IsVisibleInTree()) SetQuestPage(false);
                 else if (_veil.Visible) CloseOverlay(input is InputEventKey { Keycode: Key.Escape });
                 else if (_intent.Visible) ToggleIntent(false);
+                else if (_manualAnswerExpanded && _answerToggle.IsVisibleInTree() &&
+                    (focus == _answer || focus == _sendAnswer)) SetLookup(false);
                 else if (!_reading.Visible) SetReadingVisible(true);
                 else if (_notice.Visible) { _notice.Hide(); FocusWait(); }
                 else if (_readingNotice) ReadNotice(false);
-                else return false;
+                else return BackFromDirectory();
                 return true;
             }
             if (input is not InputEventKey key) return false;
@@ -412,7 +414,10 @@ public partial class NextWorkbench
                 CancelGesture();
                 return true;
             }
-            return _intent.Visible;
+            // Only the visible intent controls own their activation keys.
+            // Leave presses outside the panel blocked while composing.
+            return _intent.Visible && !(focus is Button { Disabled: false } action &&
+                action.IsVisibleInTree() && _intent.IsAncestorOf(action));
         }
     }
 }
