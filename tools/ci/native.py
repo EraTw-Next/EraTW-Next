@@ -241,10 +241,10 @@ def exercise_map_input(executable: str, project: Path, fixture: Path) -> None:
                           'PRINTBUTTON "山地", 2001\nPRINTL\nPRINTBUTTON "确定地区", 1999\nPRINTL\nINPUT\nRETURN\n\n'
                           '@引っ越し初期位置設定\nPRINTL 请阅读入住条件。\n' + homes + 'INPUT\nRETURN\n\n@OTHERREGIONS\n' +
                           rows + "INPUT\nPRINTFORML 已选择 {RESULT}\nWAIT\nRETURN\n\n"
-                          '@COM604(ARG)\nIF ARG == 0\n    PRINTL 路线未开放\n$REFRESH\n'
+                          '@COM604(ARG)\nIF ARG == 0\n    PRINTL 路线未开放\n$REFRESH\n    CALL ROUTE_NOTICE\n'
                           '    TINPUT 80, -1, 0, ""\n    GOTO REFRESH\nENDIF\n'
                           'PRINTBUTTON "渡口", 23\nPRINTL\nIF ARG == 99\n    PRINTBUTTON "返回标题", ARG\nELSE\n    PRINTBUTTON "回去", ARG\nENDIF\nPRINTL\n'
-                          "INPUT\nPRINTFORML 已返回 {RESULT}\nWAIT\nRETURN\n", encoding="utf-8-sig")
+                          "INPUT\nPRINTFORML 已返回 {RESULT}\nWAIT\nRETURN\n\n@ROUTE_NOTICE\nPRINTL 暂无通行路线\nRETURN\n", encoding="utf-8-sig")
         region = root / "region.json"
         region.write_text(json.dumps({"Adapter": "tw-a-4910", "Id": "ui-neutral-navigation",
             "Files": {"ERB/MAIN.ERB": hashlib.sha256(source.read_bytes()).hexdigest()}}), encoding="utf-8")

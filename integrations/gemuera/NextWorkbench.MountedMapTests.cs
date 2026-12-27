@@ -293,6 +293,19 @@ public partial class NextWorkbench
             await WaitForLayout();
             AssertNative(_overlays.Top == UiLayer.Menu && W1Scroll.AtlasPanel.IsVisibleInTree(),
                 $"Empty route was not inspectable. Top={_overlays.Top} map={MapNavigationOpen} atlas={W1Scroll.AtlasPanel.Visible} focus={FocusOwner?.Name}");
+            var notice = W1Scroll.MapKeys.SingleOrDefault(b => b.Text == "本次提示");
+            AssertNative(notice != null, $"Timed atlas lacks its notice (text length {_scrollNotice.Length}).");
+            await NextEmptyTick();
+            PressW1Button(notice!);
+            var report = UiControl<Panel>(W1Scroll, "BetaReport");
+            await NextEmptyTick();
+            await NextEmptyTick();
+            AssertNative(report.IsVisibleInTree() && _overlays.Top == UiLayer.Menu,
+                "Timed polling evicted the local map notice.");
+            TapShortcut(Key.Escape);
+            await NextEmptyTick();
+            AssertNative(W1Scroll.AtlasPanel.IsVisibleInTree() && notice!.HasFocus(),
+                "Closing a timed map notice lost the atlas.");
             var collapse = UiControl<Button>(W1Scroll, "CloseUnlocatedAtlas");
             collapse.GrabFocus();
             await NextEmptyTick();

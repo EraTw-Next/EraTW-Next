@@ -197,7 +197,16 @@ public partial class NextWorkbench
         {
             bool continued = SameEmptyTravelPage(_frame, frame);
             bool keepEntry = continued && _allActions.HasFocus();
-            bool keepMap = continued && _atlas.Visible && _veil.Visible && _owner._overlays.Top == UiLayer.Menu;
+            bool browsing = continued && _veil.Visible && _owner._overlays.Top == UiLayer.Menu;
+            bool keepMap = browsing && _atlas.Visible;
+            if (browsing && _report.Visible && _atlasReportReturn is { } origin &&
+                ReferenceEquals(_frame, origin.Frame) && _mapKeys.Contains(origin.Entry))
+            {
+                // Keep the text and reading position the player opened. Only
+                // the local return target follows a new, still empty poll.
+                _atlasReportReturn = (frame, origin.Entry);
+                keepMap = true;
+            }
             // Only the same read-only page can retain an in-flight local click.
             if (keepMap) CancelReadingGesture();
             else
