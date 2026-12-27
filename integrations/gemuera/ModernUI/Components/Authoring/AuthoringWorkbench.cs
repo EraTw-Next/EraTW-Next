@@ -27,12 +27,14 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     public event Action? CloseRequested;
 
     private readonly Func<bool> _composing;
+    private readonly Func<LineEdit, bool> _fieldComposing;
 
     public AuthoringWorkbench() : this(null) { }
 
-    internal AuthoringWorkbench(Func<bool>? composing)
+    internal AuthoringWorkbench(Func<bool>? composing, Func<LineEdit, bool>? fieldComposing = null)
     {
         _composing = composing ?? _editor.HasImeText;
+        _fieldComposing = fieldComposing ?? (field => field.HasImeText());
         Name = "AuthoringWorkbench";
         MouseFilter = MouseFilterEnum.Stop;
         MouseForcePassScrollEvents = false;

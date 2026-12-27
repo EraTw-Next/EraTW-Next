@@ -142,7 +142,8 @@ public partial class FrontendProbe
         await ProbeAuthorReadFocus(false, readOnly: true);
         var service = new DelayedAuthorHost();
         bool composing = false;
-        var panel = new AuthoringWorkbench(() => composing) { Size = new(1280, 720) };
+        bool composingField = false;
+        var panel = new AuthoringWorkbench(() => composing, _ => composingField) { Size = new(1280, 720) };
         AddChild(panel);
         panel.Bind(service, service.Project.Root);
         panel.Activate();
@@ -170,7 +171,28 @@ public partial class FrontendProbe
         await Frame();
         Require(editor.Editable && editor.Text == "原稿", "A stale read replaced the new project");
         var files = (Tree)panel.FindChild("AuthorFiles", true, false);
-        files.GrabFocus();
+        var search = (LineEdit)panel.FindChild("AuthorFilter", true, false);
+        var inspector = (TabContainer)panel.FindChild("AuthorInspector", true, false);
+        int initialTab = inspector.CurrentTab;
+        search.GrabFocus();
+        void FieldKey(Key code)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var key = new InputEventKey { Keycode = code, Pressed = down, CtrlPressed = code != Key.Tab };
+                GetViewport().PushInput(key, true);
+            }
+        }
+        composingField = true;
+        foreach (var code in new[] { Key.Tab, Key.Key2, Key.O })
+        {
+            FieldKey(code);
+            Require(search.HasFocus() && inspector.CurrentTab == initialTab && !panel.HasDraft &&
+                !panel.GetChildren().OfType<FileDialog>().Any(dialog => dialog.Visible),
+                "A workspace shortcut interrupted filter composition.");
+        }
+        composingField = false;
+        FieldKey(Key.Tab);
         Require(files.HasFocus() && !editor.HasUndo() && !panel.HasDraft, "Unexpected initial author focus or draft");
         foreach (var (down, echo) in new[] { (true, false), (true, true), (true, true), (false, false) })
         {

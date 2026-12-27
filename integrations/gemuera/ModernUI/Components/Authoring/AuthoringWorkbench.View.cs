@@ -297,10 +297,12 @@ internal sealed partial class AuthoringWorkbench
             return;
         }
         bool shortcut = (key.CtrlPressed || key.MetaPressed) && !_question.Visible;
-        if (_composing() && (key.Keycode is Key.Tab or Key.F6 ||
-            shortcut && key.Keycode is Key.S or Key.F or Key.O or Key.Key1 or Key.Key2 or Key.Key3))
+        bool workspaceKey = key.Keycode is Key.Tab or Key.F6 ||
+            shortcut && key.Keycode is Key.S or Key.F or Key.O or Key.Key1 or Key.Key2 or Key.Key3;
+        // A filter or path composition belongs to that field, never to the manuscript.
+        if (workspaceKey && (_filter.HasFocus() && _fieldComposing(_filter) ||
+            _path.HasFocus() && _fieldComposing(_path) || AwaitComposition()))
         {
-            AwaitComposition();
             GetViewport().SetInputAsHandled();
             return;
         }
