@@ -164,6 +164,8 @@ public partial class NextWorkbench
             (player ? _profilePerson is null && _questKey.IsVisibleInTree() &&
                 person.Index == NativeStatus.ReadNumber(_frame, "master") :
                 _profilePerson?.Id == person.Id && _profileName.Text == person.Name && !_questKey.IsVisibleInTree());
+        internal bool W1ActorMenu => _actorMenu.IsVisibleInTree() && _actorMenuName.Text == "Gardener" &&
+            _sceneNames.Any(slot => ReferenceEquals(slot.Person, _inspected));
         internal Button W1ActorRow() => _sceneList.GetChildren().OfType<Button>()
             .Single(row => row.IsVisibleInTree() && !row.Disabled && row.Text.Contains("Gardener", StringComparison.Ordinal));
         internal string W1CurrentMessage => _noticeBody.Text.Split("之前的消息", StringSplitOptions.None)[0];
@@ -934,6 +936,18 @@ public partial class NextWorkbench
         var refreshedActor = await WaitForFreshW1TimedMapAsync(originalMap);
         AssertNative(W1Scroll.W1ActorRow() == timedActor && timedActor.HasFocus() &&
             refreshedActor.Receipt == originalMap.Receipt, "COM400 replaced the focused actor during refresh.");
+        var center = timedActor.GetGlobalRect().GetCenter();
+        ReadingPointer(center, true);
+        var hold = Stopwatch.StartNew();
+        do { refreshedActor = await WaitForFreshW1TimedMapAsync(refreshedActor); }
+        while (hold.ElapsedMilliseconds < 460);
+        ReadingPointer(center, false);
+        AssertNative(W1Scroll.W1ActorMenu, "Holding the same actor through COM400 did not open inspection.");
+        refreshedActor = await WaitForFreshW1TimedMapAsync(refreshedActor);
+        AssertNative(W1Scroll.W1ActorMenu && refreshedActor.Receipt == originalMap.Receipt,
+            "COM400 dismissed the local inspection menu or consumed input.");
+        TapShortcut(Key.Escape);
+        AssertNative(!W1Scroll.W1ActorMenu && timedActor.HasFocus(), "Inspection did not return focus to the actor.");
         await PressW1BoundChoiceAsync(refreshedActor, "100");
         var back = await WaitFor(f => f.SessionId == menu.SessionId && f.FunctionName == "MENU" &&
             f.RequestId > refreshedActor.RequestId);

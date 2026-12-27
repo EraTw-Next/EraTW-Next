@@ -192,6 +192,8 @@ public partial class NextWorkbench
 
         private void CloseOverlay(bool restoreProfileFocus)
         {
+            var actorEntry = _actorMenu.IsVisibleInTree()
+                ? _sceneNames.Find(slot => ReferenceEquals(slot.Person, _inspected))?.Key : null;
             var entry = restoreProfileFocus && _profile.IsVisibleInTree() ? _profileReturn : null;
             var focus = GetViewport().GuiGetFocusOwner();
             _timedCatalogue = false;
@@ -202,6 +204,7 @@ public partial class NextWorkbench
                 !entry.IsQueuedForDeletion() && entry.IsVisibleInTree() && !entry.Disabled &&
                 entry.FocusMode == FocusModeEnum.All && (entry == _playerKey || entry == _actorKey))
                 entry.GrabFocus();
+            else if (actorEntry != null && _owner.ScrollReady() && CanReturnFocus(actorEntry)) ReturnFocus(actorEntry);
             else if (AtlasMenu(_frame) && _allActions.IsVisibleInTree() && _owner.ScrollReady()) _allActions.GrabFocus();
             else if (focus is null || _veil.IsAncestorOf(focus)) GrabFocus();
             _owner._overlays.Closed(UiLayer.Menu);
@@ -210,6 +213,8 @@ public partial class NextWorkbench
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw, ProjectionTrace? timing)
         {
             bool renewSide = menu && RenewSide(frame);
+            var inspectedSlot = renewSide && _actorMenu.IsVisibleInTree() && _owner._overlays.Top == UiLayer.Menu
+                ? _sceneNames.Find(slot => ReferenceEquals(slot.Person, _inspected)) : null;
             bool keepCatalogue = _timedCatalogue && _windowPanel.IsVisibleInTree() &&
                 _owner._overlays.Top == UiLayer.Menu && !_owner._privacy && menu &&
                 _frame is { } prior && frame.TimeoutMs > 0 && SameMapWait(prior, frame) &&
@@ -234,7 +239,7 @@ public partial class NextWorkbench
             else
             {
                 CancelGesture(renewSide);
-                if (!keepCatalogue)
+                if (!keepCatalogue && inspectedSlot is null)
                 {
                     _timedCatalogue = false;
                     _veil.Hide(); _atlas.Hide();
@@ -308,6 +313,16 @@ public partial class NextWorkbench
             timing?.Mark("hud");
             FillSides(renewSide);
             timing?.Mark("sides");
+            if (inspectedSlot != null)
+            {
+                if (_sceneNames.Contains(inspectedSlot))
+                {
+                    _inspected = inspectedSlot.Person;
+                    if (!RefreshTimedWorldRows()) Refresh();
+                    return;
+                }
+                CloseOverlay(false);
+            }
             if (keepCatalogue)
             {
                 // Keep the reading position only. Old buttons are disabled and
