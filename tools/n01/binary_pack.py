@@ -3796,9 +3796,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     size_csv = [(s.path, s.digest) for s in inventory.manifest if s.path.casefold() == 'csv/variablesize.csv'] == [
         ('CSV/VariableSize.csv', 'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787')]
     array_sizes = {}
-    if boot22_blocks and size_csv:  # VariableSize.csv:24,70; neither is a SUMARRAY default.
+    if boot22_blocks and size_csv:  # VariableSize.csv:24,38,70
         if not _index_shadowed('TARGET', table):
             array_sizes['TARGET'] = 300
+        if table.sum_sizes.get('RESULT') == 500 and not _index_shadowed('RESULT', table):
+            array_sizes['RESULT'] = 500
         if not _index_shadowed('RESULTS', table):
             array_sizes['RESULTS'] = 200
 

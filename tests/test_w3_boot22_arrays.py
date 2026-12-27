@@ -153,6 +153,9 @@ def test_split_results_keeps_full_count_and_writes_only_bounded_prefix():
     ('TEMP_EFFECT', 'RESULTS', 1000, 'DYNAMIC ', 200),
     ('RESULTS', 'LOCALS', 12, '', 12),
     ('TEMP_EFFECT', 'RESULTS', 1, 'DYNAMIC ', 1),
+    ('RESULT', 'CHARA_SERIES', 50, '', 50),
+    ('RESULT', 'JUDGE', 501, 'DYNAMIC ', 500),
+    ('RESULT', 'JUDGE', 1, 'DYNAMIC ', 1),
 ])
 def test_results_copy_uses_a_bounded_prefix_of_the_original_bank(source, dest, size, storage, limit):
     from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes, encode_programs
@@ -160,39 +163,42 @@ def test_results_copy_uses_a_bounded_prefix_of_the_original_bank(source, dest, s
     from tools.n01.compiler import lower
     from tools.n01.kojo_core import lower_units
 
-    decl = f'#LOCALSSIZE {size}' if dest == 'LOCALS' else f'#DIMS {storage}TEMP_EFFECT, {size}'
+    numeric = source == 'RESULT'
+    name, capacity = ('RESULT', 500) if numeric else ('RESULTS', 200)
+    decl = (f'#DIM {storage}{dest}, {size}' if numeric else
+            f'#LOCALSSIZE {size}' if dest == 'LOCALS' else f'#DIMS {storage}TEMP_EFFECT, {size}')
     raw = f'@SYSTEM_TITLE\n{decl}\nARRAYCOPY "{source}", "{dest}"\nRETURN 1\n'.encode()
     sym = syms()
     u, = lower(raw, author=False, aliases={}, symbols=sym, source_path='ERB/Effects.ERB')
     assert not u.issues
-    defaults = _SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {'RESULTS': 200})
+    defaults = _SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {name: capacity})
     f = _frame_unit(u, defaults=defaults, symbols=sym)
-    stores = [op.value for op in f.ops if op.kind == 'string-store']
+    stores = [op.value for op in f.ops if op.kind == ('store' if numeric else 'string-store')]
     store, = stores
-    cell, result = (store.dest, store.value) if source == 'RESULTS' else (store.value, store.dest)
+    cell, result = (store.dest, store.value) if source == name else (store.value, store.dest)
     if limit == 1:
-        assert result == Slot('RESULTS', (0,)) and cell.bank == 'LOCALS'
+        assert result == Slot(name, (0,)) and cell.bank == ('LOCAL' if numeric else 'LOCALS')
     else:
         loop, _, end, ret = f.ops
         assert (loop.kind, end.kind, ret.kind) == ('for', 'next', 'return')
         assert (loop.value.start, loop.value.limit, loop.value.step) == (0, limit, 1)
         axis = Index(loop.value.counter)
-        assert result == Slot('RESULTS', (axis,))
-        assert cell == SharedTextSlot('frame.d.s' if storage else 'frame.s.s',
-                                      (2 if dest == 'LOCALS' else 3, size, axis))
+        assert result == Slot(name, (axis,))
+        bank = ('frame.d.' if storage else 'frame.s.') + ('i' if numeric else 's')
+        assert cell == (Slot if numeric else SharedTextSlot)(bank, (2 if dest == 'LOCALS' else 3, size, axis))
     grants = read_requirements([(1, f)])
-    assert ('write.RESULTS' in {b.name for b in grants}) == (dest == 'RESULTS')
+    assert ('write.' + name in {b.name for b in grants}) == (dest == name)
     programs = lower_units([f], bindings=grants)
     origins = {p.block: {at: [('ERB/Effects.ERB', sha256(raw).hexdigest(), at)]
                          for n in p.nodes for at in n.sources} for p in programs}
     blob = encode_programs(programs, origins, grants=grants)
     verify_package(blob, native=True, tables=())
     assert len(blob) < 2000
-    for sizes in ({}, {'RESULTS': 199}, {'RESULTS': 201}):
-        with pytest.raises(ValueError, match='no trusted vector layout RESULTS'):
+    for sizes in ({}, {name: capacity - 1}, {name: capacity + 1}):
+        with pytest.raises(ValueError, match='no trusted vector layout ' + name):
             _frame_unit(u, defaults=_SystemFrameSizes(defaults.frame, sizes), symbols=sym)
-    with pytest.raises(ValueError, match='no trusted vector layout RESULTS'):
-        _frame_unit(u, defaults=defaults, symbols=replace(sym, macro_names={'RESULTS'}))
+    with pytest.raises(ValueError, match='no trusted vector layout ' + name):
+        _frame_unit(u, defaults=defaults, symbols=replace(sym, macro_names={name}))
 
 
 def test_results_copy_requires_fixed_typed_owners():

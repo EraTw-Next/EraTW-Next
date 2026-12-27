@@ -276,34 +276,37 @@ def emit(op, *, sym, defaults, declarations, hosted, vector, checked_erh, rewrit
                 else:
                     put(score, cell)
             return True
-        if 'RESULTS' in v and any(private(n) or n == 'LOCALS' for n in v):
+        if v.source == 'RESULT' or 'RESULTS' in v and any(private(n) or n == 'LOCALS' for n in v):
             # VariableEvaluator.CopyArray reads and writes in ascending order.
-            # The system inventory authenticates RESULTS separately from the
-            # frame bounds. Never infer either length from a scalar access.
-            read_results = v.source == 'RESULTS'
-            local = v.dest if read_results else v.source
+            # The system inventory authenticates each result bank separately
+            # from the frame bounds. Numeric RESULT is a source only.
+            text = v.source != 'RESULT'
+            name, capacity, frame = ('RESULTS', 200, 'LOCALS') if text else ('RESULT', 500, 'LOCAL')
+            read = v.source == name
+            local = v.dest if read else v.source
             key = canonical_key(local)
-            if (op.kind != 'copy-array' or defaults.get('RESULTS') != 200 or private('RESULTS')
-                    or _index_shadowed('RESULTS', sym) or sym.has_shared(key)
-                    or key == 'LOCALS' and (key not in hosted or _index_shadowed(key, sym))):
+            if (op.kind != 'copy-array' or defaults.get(name) != capacity or private(name)
+                    or _index_shadowed(name, sym) or sym.has_shared(key)
+                    or not (private(local) or key == frame and key in hosted and not _index_shadowed(key, sym))):
                 return False
             cells = vector(local)
-            if not cells or not is_text(cells[0]) or len(cells) > 1000:
-                raise ValueError('SPEC_CONFLICT: RESULTS copy owner')
-            count = min(len(cells), defaults['RESULTS'])
+            if not cells or is_text(cells[0]) != text or len(cells) > 1000:
+                raise ValueError(f'SPEC_CONFLICT: {name} copy owner')
+            count = min(len(cells), capacity)
             if count == 1:
-                cell, result = cells[0], Slot('RESULTS', (0,))
+                cell, result = cells[0], Slot(name, (0,))
             else:
                 if key not in hosted:
-                    raise ValueError('SPEC_CONFLICT: RESULTS copy layout')
+                    raise ValueError(f'SPEC_CONFLICT: {name} copy layout')
                 bank, number, shape = hosted[key]
-                if bank not in ('frame.d.s', 'frame.s.s') or shape != (len(cells),):
-                    raise ValueError('SPEC_CONFLICT: RESULTS copy layout')
+                banks = ('frame.d.s', 'frame.s.s') if text else ('frame.d.i', 'frame.s.i')
+                if bank not in banks or shape != (len(cells),):
+                    raise ValueError(f'SPEC_CONFLICT: {name} copy layout')
                 i = fresh()
                 ops.append(Op('for', Counted(i, 0, count, 1), op.at))
-                cell = SharedTextSlot(bank, (number, len(cells), Index(i)))
-                result = Slot('RESULTS', (Index(i),))
-            if read_results:
+                cell = (SharedTextSlot if text else Slot)(bank, (number, len(cells), Index(i)))
+                result = Slot(name, (Index(i),))
+            if read:
                 put(cell, result)
             else:
                 put(result, cell)
