@@ -37,7 +37,8 @@ public partial class FrontendProbe
     private async Task ProbeAuthorCancellation()
     {
         var service = new DelayedAuthorHost();
-        var panel = new AuthoringWorkbench { Size = new(1280, 720) };
+        bool composing = false;
+        var panel = new AuthoringWorkbench(() => composing) { Size = new(1280, 720) };
         AddChild(panel);
         panel.Bind(service, service.Project.Root);
         panel.Activate();
@@ -64,6 +65,13 @@ public partial class FrontendProbe
         service.First.SetResult(service.Story with { Text = "迟到的回复" });
         await Frame();
         Require(editor.Editable && editor.Text == "原稿", "A stale read replaced the new project");
+        editor.GrabFocus();
+        composing = true;
+        panel.RequestClose();
+        panel.ConfirmExit(() => throw new InvalidOperationException("Composition was discarded."));
+        Require(panel.HasDraft && panel.IsVisibleInTree() && editor.HasFocus() &&
+            !KeyButton("AuthorConfirm").IsVisibleInTree(), "Uncommitted composition was treated as a clean exit");
+        composing = false;
         editor.InsertTextAtCaret("改");
         editor.EmitSignal(TextEdit.SignalName.TextChanged);
         string draft = editor.Text;
@@ -77,6 +85,18 @@ public partial class FrontendProbe
         Require(editor.Editable && panel.HasDraft && editor.Text == draft, "Retry did not preserve the draft");
         var save = KeyButton("AuthorSave");
         var confirm = KeyButton("AuthorConfirm");
+        editor.GrabFocus();
+        composing = true;
+        using (var shortcut = new InputEventKey { Keycode = Key.S, CtrlPressed = true, Pressed = true })
+            GetViewport().PushInput(shortcut, true);
+        save.EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        await Frame();
+        Require(!confirm.IsVisibleInTree() && editor.HasFocus() && service.Writes == 0,
+            "Save reviewed an incomplete composition");
+        composing = false;
+        editor.InsertTextAtCaret("稿");
+        draft = editor.Text;
         save.EmitSignal(BaseButton.SignalName.Pressed);
         await Frame();
         await Frame();
@@ -101,6 +121,6 @@ public partial class FrontendProbe
             service.Writes == 1, "Save receipt did not settle exactly once");
         panel.QueueFree();
         await Frame();
-        GD.Print("ERATW_AUTHOR_CANCEL:PASS delayedRead=true delayedConnect=true undo=true retry=true protectedWrite=true");
+        GD.Print("ERATW_AUTHOR_CANCEL:PASS delayedRead=true delayedConnect=true undo=true retry=true protectedWrite=true compositionGuard=true");
     }
 }

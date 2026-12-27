@@ -286,6 +286,13 @@ internal sealed partial class AuthoringWorkbench
         if (!IsVisibleInTree() || _picker is { Visible: true } ||
             input is not InputEventKey { Pressed: true, Echo: false, AltPressed: false } key) return;
         bool shortcut = (key.CtrlPressed || key.MetaPressed) && !_question.Visible;
+        if (_composing() && (key.Keycode is Key.Tab or Key.F6 ||
+            shortcut && key.Keycode is Key.S or Key.F or Key.O or Key.Key1 or Key.Key2 or Key.Key3))
+        {
+            AwaitComposition();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
         if (shortcut && key.Keycode == Key.S) RequestSave();
         else if (shortcut && key.Keycode == Key.F && _filter.Editable)
             _filter.GrabFocus();

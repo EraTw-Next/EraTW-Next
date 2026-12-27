@@ -26,8 +26,13 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     public event Action? CloseRequested;
 
-    public AuthoringWorkbench()
+    private readonly Func<bool> _composing;
+
+    public AuthoringWorkbench() : this(null) { }
+
+    internal AuthoringWorkbench(Func<bool>? composing)
     {
+        _composing = composing ?? _editor.HasImeText;
         Name = "AuthoringWorkbench";
         MouseFilter = MouseFilterEnum.Stop;
         MouseForcePassScrollEvents = false;
@@ -76,7 +81,19 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     }
 
     // TextChanged can arrive after a save, switch or exit request in the same frame.
-    public bool HasDraft => _story != null && _editor.Text != _story.Text;
+    public bool HasDraft => _story != null && (_editor.Text != _story.Text || _composing());
+
+    private bool AwaitComposition()
+    {
+        if (_story == null || !_composing()) return false;
+        _saveWanted = false;
+        if (IsVisibleInTree())
+        {
+            Status("请先完成输入法选字，再继续操作。");
+            if (!_editor.HasFocus()) _editor.GrabFocus();
+        }
+        return true;
+    }
     public bool Saving => _saving;
 
     public void Activate(bool fromTitle = false)
@@ -96,7 +113,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     {
         if (_picker is { Visible: true }) { _picker.Hide(); return; }
         if (_question.Visible) { FinishQuestion(false); return; }
-        if (_saving) return;
+        if (_saving || AwaitComposition()) return;
         Suspend();
         CloseRequested?.Invoke();
     }
@@ -112,7 +129,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     public void ConfirmExit(Action exit)
     {
-        if (_busy || _question.Visible || _picker is { Visible: true }) return;
+        if (_busy || _question.Visible || _picker is { Visible: true } || AwaitComposition()) return;
         Ask("退出并放弃未保存的文稿？", "取消可继续编辑，按 Ctrl + S 核对后保存。\n\n" +
             _story?.Root + "\n" + _story?.Path, "放弃并退出", exit);
     }
@@ -193,7 +210,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private void Browse()
     {
-        if (_busy) return;
+        if (_busy || AwaitComposition()) return;
         if (_picker == null)
         {
             _picker = new FileDialog
@@ -214,7 +231,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private void Connect()
     {
-        if (_busy || _question.Visible) return;
+        if (_busy || _question.Visible || AwaitComposition()) return;
         Edited();
         if (string.IsNullOrWhiteSpace(_path.Text)) { Browse(); return; }
         if (_story is { } current && current.Root == _path.Text.Trim())
@@ -585,6 +602,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private void RequestSave()
     {
+        if (AwaitComposition()) return;
         Edited();
         if (_busy || !_dirty || _story == null || _project?.Writable != true || _question.Visible ||
             !IsVisibleInTree()) return;
@@ -633,6 +651,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private void GuardDraft(Action action)
     {
+        if (AwaitComposition()) { SelectCurrent(); return; }
         if (HasDraft) Ask("文稿尚未保存", "继续将放弃当前文稿的未保存修改。\n\n" +
             _story?.Root + "\n" + _story?.Path,
             "放弃修改", action);
