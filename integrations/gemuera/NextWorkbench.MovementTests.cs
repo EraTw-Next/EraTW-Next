@@ -82,6 +82,58 @@ public partial class NextWorkbench
     private Button W1Button(string name) => FindChild(name, true, false) as Button
         ?? throw new InvalidOperationException("Missing W1 workbench control: " + name);
 
+    private async Task TestPeopleGestureAsync(Button button)
+    {
+        await WaitForLayout();
+        var initial = NextBridge.Latest!;
+        var person = _worldRoster?.InspectedId;
+        var original = _commands;
+        int attempts = 0;
+        _commands = new HostCommandProxy(() => { ++attempts; return null; });
+        try
+        {
+            var center = button.GetGlobalRect().GetCenter();
+            ReadingPointer(center, true);
+            AssertNative(button.HasFocus() && _peoplePress?.Button == button, $"Pointer missed {button.Name}");
+            foreach (var point in new[] { Vector2.Zero, center })
+            {
+                using var motion = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                    ButtonMask = MouseButtonMask.Left, Relative = point == center ? -center : center };
+                GetViewport().PushInput(motion, true);
+            }
+            ReadingPointer(center, false);
+            AssertNative(attempts == 0, $"Drag back dispatched {button.Name}");
+            ReadingPointer(center, true);
+            InterruptGesture();
+            ReadingPointer(center, false);
+            AssertNative(attempts == 0, $"Interrupted press dispatched {button.Name}");
+            ReadingPointer(center, true);
+            var originalTarget = _shownTargetIntent;
+            var originalTalk = _shownConversation;
+            try
+            {
+                if (originalTarget != null) _shownTargetIntent = originalTarget with { PersonId = "different" };
+                if (originalTalk != null) _shownConversation = originalTalk with { Target = "different" };
+                ReadingPointer(center, false);
+                AssertNative(attempts == 0 && !button.Disabled && (_shownTargetIntent?.PersonId == "different" ||
+                    _shownConversation?.Target == "different"), $"Changed person activated {button.Name}");
+            }
+            finally { _shownTargetIntent = originalTarget; _shownConversation = originalTalk; }
+            ReadingPointer(center, true);
+            var shown = _shown!;
+            try
+            {
+                _shown = shown with { Revision = shown.Revision + 1 };
+                ReadingPointer(center, false);
+            }
+            finally { _shown = shown; }
+            AssertNative(attempts == 0 && NextBridge.Latest is { } live && live.SameInput(initial) &&
+                live.Receipt == initial.Receipt && _worldRoster?.InspectedId == person && !button.Disabled,
+                $"Stale press on {button.Name} crossed a wait or changed the inspected person");
+        }
+        finally { _commands = original; }
+    }
+
     private void PressW1Button(Button button)
     {
         AssertNative(button.IsVisibleInTree() && !button.Disabled && !button.IsQueuedForDeletion(),
@@ -1178,6 +1230,7 @@ public partial class NextWorkbench
                     "W1_AMBIGUOUS_TARGET_FOCUS: lost target focus, native wait or the original menu.");
             }
             finally { _shown = shownTarget; UpdateTargetAction(); }
+            await TestPeopleGestureAsync(targetConfirm);
             var submittedFrom = NextBridge.Latest!;
             Guid forcedRefusal = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(targetConfirm));
             var failedTarget = await WaitFor(f => f.Receipt?.IntentId == forcedRefusal);
@@ -1277,6 +1330,7 @@ public partial class NextWorkbench
                     "W1_WITHDRAWN_CONVERSATION_FOCUS: a removed action must leave focus on the people page.");
             }
             finally { _shown = shownTalk; UpdateConversationAction(); }
+            await TestPeopleGestureAsync(talkButton);
             var refusedTalkId = EmueraThread.instance.AssertNextObservedChoiceStales(() => PressW1Button(talkButton));
             var refusedTalk = await WaitFor(f => f.Receipt?.IntentId == refusedTalkId);
             await WaitForPresentationAsync(refusedTalk);

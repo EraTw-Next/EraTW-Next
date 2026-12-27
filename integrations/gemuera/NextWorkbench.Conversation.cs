@@ -32,7 +32,7 @@ public partial class NextWorkbench
         _confirmConversation = new Button { Name = "ConfirmObservedConversation", Text = "执行原生对话",
             Visible = false, Disabled = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             CustomMinimumSize = new Vector2(140, 0) };
-        _confirmConversation.Pressed += ConfirmObservedConversation;
+        BindPeoplePress(_confirmConversation, ConfirmObservedConversation);
         bar.AddChild(_confirmConversation);
         BuildConversationHistoryAction(bar);
     }
