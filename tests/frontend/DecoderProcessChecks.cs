@@ -182,6 +182,7 @@ internal static class DecoderProcessChecks
                     SpinWait.SpinUntil(() => WaitChild(decoder.Id, out result, NoHang) == decoder.Id, 3000) &&
                     (result & 127) == 9, "Direct decoder survived loss of its Linux supervisor.");
             }
+            CheckSupervisorTreeExit();
             using var host = Spawn("abandon");
             try
             {
@@ -199,6 +200,37 @@ internal static class DecoderProcessChecks
         int status = 0;
         Check(SpinWait.SpinUntil(() => WaitChild(leaf, out status, NoHang) == leaf, 3000) &&
             (status & 127) == 9, "Linux decoder descendant survived disposal.");
+    }
+
+    private static void CheckSupervisorTreeExit()
+    {
+        using var decoder = DecoderProcess.Start(Executable, Arguments("tree"));
+        using var reader = new StreamReader(decoder.Output);
+        int leaf = int.Parse(ReadLine(reader)!);
+        Console.Error.WriteLine($"Linux supervised group handle: {decoder.HasGroupHandle}");
+        if (!decoder.HasGroupHandle) return; // Unsupported kernel, libc or procfs.
+        bool reaped = false;
+        try
+        {
+            using var supervisor = Process.GetProcessById(decoder.SupervisorId!.Value);
+            supervisor.Kill();
+            Check(decoder.WaitForExit(3000), "Supervisor did not exit.");
+            Check(SpinWait.SpinUntil(() => WaitChild(decoder.Id, out _, 1) == decoder.Id, 3000),
+                "Direct decoder survived supervisor termination.");
+            int status = 0;
+            reaped = SpinWait.SpinUntil(() => WaitChild(leaf, out status, 1) == leaf, 3000);
+            Check(reaped && (status & 127) == 9, "Decoder helper survived supervisor termination.");
+        }
+        finally
+        {
+            decoder.Dispose();
+            if (!reaped && WaitChild(leaf, out _, 1) == 0)
+            {
+                using var orphan = Process.GetProcessById(leaf);
+                orphan.Kill();
+                SpinWait.SpinUntil(() => WaitChild(leaf, out _, 1) == leaf, 3000);
+            }
+        }
     }
 
     private static void CheckSetsidExit(bool leaderExits)

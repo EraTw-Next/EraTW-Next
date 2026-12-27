@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -16,28 +18,47 @@ internal sealed class LinuxDecoderGroup : IDisposable
 
     private LinuxDecoderGroup(SafeFileHandle pidfd) => _pidfd = pidfd;
 
-    internal static LinuxDecoderGroup? Attach(Process leader)
+    internal static LinuxDecoderGroup? Attach(Process owner, int? supervised = null)
     {
-        if (!OperatingSystem.IsLinux() || leader.Id <= 1) return null;
+        if (!OperatingSystem.IsLinux()) return null;
+        int leader = supervised ?? owner.Id;
+        if (leader <= 1) return null;
         SafeFileHandle? fd = null;
         try
         {
-            int raw = Open(leader.Id, 0);
+            int raw = Open(leader, 0);
             if (raw < 0) return null;
             fd = new SafeFileHandle((IntPtr)raw, ownsHandle: true);
             // Verify this descriptor still denotes our child without reaping it.
             // setsid may not have run yet, so a missing group is expected.
             const int PidFd = 3, Exited = 4, NoHang = 1, NoWait = 0x1000000, NoGroup = 3;
-            if (WaitId(PidFd, raw, out _, Exited | NoHang | NoWait) != 0 ||
+            if (supervised.HasValue)
+            {
+                // The supervisor has exactly one direct decoder child. Open its
+                // descriptor first, then confirm the relationship while the
+                // owner is still live. Never signal a recycled numeric group.
+                if (Send(fd, 0, IntPtr.Zero, ProcessGroup) != 0) return null;
+                string stat = File.ReadAllText(FormattableString.Invariant($"/proc/{leader}/stat"));
+                int end = stat.LastIndexOf(')'); // comm may contain spaces and parentheses
+                if (end < 0) return null;
+                var fields = stat[(end + 1)..].Split(' ', 5, StringSplitOptions.RemoveEmptyEntries);
+                string id = leader.ToString(CultureInfo.InvariantCulture);
+                if (fields.Length < 4 || fields[1] != owner.Id.ToString(CultureInfo.InvariantCulture) ||
+                    fields[2] != id || fields[3] != id || owner.HasExited) return null;
+            }
+            else if (WaitId(PidFd, raw, out _, Exited | NoHang | NoWait) != 0 ||
                 Send(fd, 0, IntPtr.Zero, ProcessGroup) != 0 && Marshal.GetLastPInvokeError() != NoGroup)
                 return null;
             var group = new LinuxDecoderGroup(fd);
-            leader.Exited += group.OnExit;
-            leader.EnableRaisingEvents = true;
+            owner.Exited += group.OnExit;
+            owner.EnableRaisingEvents = true;
             fd = null;
             return group;
         }
-        catch (EntryPointNotFoundException) { return null; }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
         finally { fd?.Dispose(); }
     }
 

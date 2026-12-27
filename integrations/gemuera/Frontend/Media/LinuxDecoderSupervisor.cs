@@ -37,7 +37,8 @@ internal static class LinuxDecoderSupervisor
         return pid;
     }
 
-    // The supervisor is the only process allowed to signal the group. It
+    // Only the supervisor signals a numeric process group. The host can
+    // retain a verified group pidfd if this supervisor dies unexpectedly. It
     // retains the leader (WNOWAIT) until after signalling, even on natural
     // exit, so the number cannot have been recycled by the kernel.
     private const string Watch = """

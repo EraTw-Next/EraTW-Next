@@ -32,7 +32,7 @@ internal sealed class DecoderProcess : IDisposable
         SupervisorId = decoderId.HasValue ? child.Id : null;
         Output = child.StandardOutput.BaseStream;
         Error = child.StandardError.BaseStream;
-        if (isolate) _group = LinuxDecoderGroup.Attach(child);
+        if (isolate || decoderId.HasValue) _group = LinuxDecoderGroup.Attach(child, decoderId);
     }
 
     private DecoderProcess(SafeFileHandle job, ProcessInfo info, Stream output, Stream error)
@@ -136,7 +136,7 @@ internal sealed class DecoderProcess : IDisposable
             if (supervised)
             {
                 child.StandardInput.Close();
-                child.WaitForExit(50);
+                if (child.WaitForExit(50)) group?.Stop();
                 return;
             }
             if (group?.Stop() == true)
