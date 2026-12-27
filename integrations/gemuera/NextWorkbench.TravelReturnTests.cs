@@ -971,6 +971,7 @@ public partial class NextWorkbench
             refreshedActor.Receipt == originalMap.Receipt, "Timed refresh dismissed the actor profile.");
         TapShortcut(Key.Escape);
         AssertNative(!W1Scroll.BetaProfileVisible && timedActor.HasFocus(), "Profile did not return to the clicked actor.");
+        GD.Print("ERATW_W1_TIMED_ACTOR:PASS sameNode=true dragCancelled=true heldMenu=true profile=true returnFocus=true noSubmission=true");
         await PressW1BoundChoiceAsync(refreshedActor, "100");
         var back = await WaitFor(f => f.SessionId == menu.SessionId && f.FunctionName == "MENU" &&
             f.RequestId > refreshedActor.RequestId);

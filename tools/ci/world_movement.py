@@ -109,6 +109,7 @@ def validate_movement_evidence(output: str, dense_atlas: bool) -> None:
         "ERATW_W1_DRAFT_AUDIENCE:PASS local=true concealed=true stale=3 calls=0 sameWait=true",
         "ERATW_W1_PEOPLE_INPUT:PASS guarded=2 cancelled=8 pointerRefusals=2",
         "ERATW_W1_CONVERSATION_REFUSAL:PASS nativeReceipt=true sameWait=true noHistory=true noRetry=true explicitReturn=true",
+        "ERATW_W1_TIMED_ACTOR:PASS sameNode=true dragCancelled=true heldMenu=true profile=true returnFocus=true noSubmission=true",
     ]
     if dense_atlas:
         required.append("ERATW_W1_FIXED_SHORTCUT:PASS cancel=true drag=true enterOnce=true sameWait=true")
