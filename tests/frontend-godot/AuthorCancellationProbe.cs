@@ -10,6 +10,9 @@ public partial class FrontendProbe
         internal readonly AuthorProject Project = new("/fixture", true, ["sample.story"], []);
         internal readonly AuthorStory Story = new("/fixture", "sample.story", "1", "utf-8", "原稿",
             new("ok", [], [], "", "", null));
+        internal readonly TaskCompletionSource<AuthorStory> Saved = new();
+        internal int Writes;
+        internal string? Submitted;
         private int _connections;
         public bool Connected { get; private set; }
         public Task<AuthorProject> ConnectAsync(string workspace)
@@ -18,9 +21,14 @@ public partial class FrontendProbe
             return ++_connections == 3 ? Reconnect.Task : Task.FromResult(Project);
         }
         public Task<AuthorStory> OpenAsync(string path) => _connections == 1 ? First.Task : Task.FromResult(Story);
-        public Task<AuthorAnalysis> ReviewAsync(AuthorStory original, string text) => Task.FromResult(Story.Analysis);
-        public Task<AuthorStory> SaveAsync(AuthorStory original, string text, string proposal) =>
-            throw new InvalidOperationException("Cancellation attempted a save.");
+        public Task<AuthorAnalysis> ReviewAsync(AuthorStory original, string text) =>
+            Task.FromResult(Story.Analysis with { Proposal = "checked", Diff = "+" + text });
+        public Task<AuthorStory> SaveAsync(AuthorStory original, string text, string proposal)
+        {
+            Writes++;
+            Submitted = proposal == "checked" && original == Story ? text : null;
+            return Saved.Task;
+        }
         public void Disconnect() => Connected = false;
         public Task DrainAsync() => Task.CompletedTask;
         public void Dispose() => Disconnect();
@@ -67,8 +75,32 @@ public partial class FrontendProbe
             "Cancelled reconnect lost the draft or enabled a stale service");
         connect.EmitSignal(BaseButton.SignalName.Pressed);
         Require(editor.Editable && panel.HasDraft && editor.Text == draft, "Retry did not preserve the draft");
+        var save = KeyButton("AuthorSave");
+        var confirm = KeyButton("AuthorConfirm");
+        save.EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        await Frame();
+        Require(confirm.IsVisibleInTree() && service.Writes == 0, "Save skipped review");
+        confirm.GrabFocus();
+        foreach (bool down in new[] { true, false })
+        {
+            using var key = new InputEventKey { Keycode = Key.Enter, Pressed = down };
+            GetViewport().PushInput(key, true);
+        }
+        await Frame();
+        Require(panel.Saving && !stop.Visible && save.Disabled && !editor.Editable &&
+            service.Writes == 1 && service.Submitted == draft, "Confirmed write was cancellable or changed");
+        panel.RequestClose();
+        Require(panel.IsVisibleInTree() && service.Connected, "Close interrupted a pending save");
+        panel.Suspend();
+        panel.Activate();
+        Require(panel.Saving && !stop.Visible && !editor.Editable, "Reopening exposed cancellation during save");
+        service.Saved.SetResult(service.Story with { Revision = "2", Text = draft });
+        await Frame();
+        Require(!panel.Saving && !panel.HasDraft && editor.Editable && editor.Text == draft &&
+            service.Writes == 1, "Save receipt did not settle exactly once");
         panel.QueueFree();
         await Frame();
-        GD.Print("ERATW_AUTHOR_CANCEL:PASS delayedRead=true delayedConnect=true undo=true retry=true");
+        GD.Print("ERATW_AUTHOR_CANCEL:PASS delayedRead=true delayedConnect=true undo=true retry=true protectedWrite=true");
     }
 }

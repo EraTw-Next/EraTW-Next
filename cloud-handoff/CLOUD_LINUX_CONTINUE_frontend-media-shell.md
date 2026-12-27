@@ -114,3 +114,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - Windows 发布配方显式复制可信场景到 runtime，Linux 临时目录真实调用该配方的工具暂存函数，独立加载门禁，正确宿主放行、三场景同时篡改拒绝。未生成 Windows 发布包。
 - 独立 CI 样本 smoke 在导入前和运行前限定仓内 apps/player 与固定 Player.tscn，误传宿主时零子进程。仅模拟样本进程。门禁、启动、作者和控制端点 64 项及 133 子项通过。
 - 新增独立红队记录，按可复现操作关联 ADR、验证基线与未覆盖的硬件检查。
+- 作者组件延迟服务覆盖确认写入期间关闭、隐藏及重开，取消读取入口保持隐藏，回读一次后才解除锁定。Godot --author-only 通过，使用模拟服务。
