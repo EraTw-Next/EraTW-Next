@@ -12,6 +12,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly LoadingLandscape _landscape = new();
     private readonly TitleNavigation _menu = new();
     private readonly Button _status = new(), _skip = new(), _settings = new(), _exit = new() { Name = "BootExit", Visible = false };
+    private int? _diagnosticsPad;
     private readonly Button _diagnostics = new() { Name = "BootDiagnostics", Visible = false, Text = "运行诊断" };
     private readonly ColorRect _pulse = new() { Color = new Color("e5b97b"), MouseFilter = MouseFilterEnum.Ignore };
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
@@ -89,6 +90,7 @@ internal sealed partial class BootTitleMediaShell : Control
             if (!_drawerOpen && !_hidden && Phase == BootPhase.Failed) DiagnosticsRequested?.Invoke();
         });
         _diagnostics.FocusMode = FocusModeEnum.All;
+        _diagnostics.FocusExited += () => _diagnosticsPad = null;
         AddCorner(_exit, "退出游戏 · Esc", Back);
         _exit.Text = "退出   Esc";
         AddChild(_pulse);
@@ -196,6 +198,7 @@ internal sealed partial class BootTitleMediaShell : Control
 
     public void ShowFailure(string message, bool sessionAvailable = false)
     {
+        _diagnosticsPad = null;
         _flow.Fail();
         _fade = 0;
         _film.Stop();
@@ -258,12 +261,14 @@ internal sealed partial class BootTitleMediaShell : Control
 
     public void SetDrawerOpen(bool open)
     {
+        if (open) _diagnosticsPad = null;
         _drawerOpen = open;
         _menu.Suspend(open || _hidden);
     }
 
     public void SetPrivacy(bool hidden)
     {
+        if (hidden) _diagnosticsPad = null;
         _hidden = hidden;
         _original.SetPaused(hidden);
         _film.SetPaused(hidden);
@@ -315,8 +320,25 @@ internal sealed partial class BootTitleMediaShell : Control
         }
         if (Phase == BootPhase.Failed && _diagnostics.Visible)
         {
-            if (input is InputEventKey { Keycode: Key.Tab, Pressed: true, Echo: false })
+            if (input is InputEventKey { Keycode: Key.Tab, Pressed: true, Echo: false } or
+                InputEventJoypadButton { Pressed: true, ButtonIndex: JoyButton.DpadUp or JoyButton.DpadDown or
+                    JoyButton.DpadLeft or JoyButton.DpadRight } or
+                InputEventJoypadMotion { Axis: JoyAxis.LeftX or JoyAxis.LeftY, AxisValue: > .6f or < -.6f })
+            {
                 _diagnostics.GrabFocus();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (input is InputEventJoypadButton pad && UiButtons.LocalPadAccept(pad))
+            {
+                GetViewport().SetInputAsHandled();
+                var held = _diagnosticsPad;
+                _diagnosticsPad = null;
+                if (!_diagnostics.HasFocus() || pad.IsCanceled()) return;
+                if (pad.Pressed) _diagnosticsPad = pad.Device;
+                else if (held == pad.Device) DiagnosticsRequested?.Invoke();
+                return;
+            }
             // Only the recovery control may receive activation on this screen.
             if (_diagnostics.HasFocus() && input.IsAction("ui_accept")) return;
         }

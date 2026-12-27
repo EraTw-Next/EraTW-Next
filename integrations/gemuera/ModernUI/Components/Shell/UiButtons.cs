@@ -5,6 +5,16 @@ namespace EraTW.Next.GEmuera;
 
 internal static class UiButtons
 {
+    // Preserve any project-specific controller mapping. Only fill the
+    // missing joypad binding on the modern surface which owns the gesture.
+    internal static bool LocalPadAccept(InputEventJoypadButton button)
+    {
+        if (button.ButtonIndex != JoyButton.A) return false;
+        foreach (var binding in InputMap.ActionGetEvents("ui_accept"))
+            if (binding is InputEventJoypadButton) return false;
+        return true;
+    }
+
     public static StyleBoxFlat Box(string fill, string stroke, int x = 10, int y = 5, int radius = 7, int width = 1)
     {
         var box = new StyleBoxFlat { BgColor = new Color(fill), BorderColor = new Color(stroke),

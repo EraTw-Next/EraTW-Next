@@ -124,6 +124,25 @@ public partial class NextWorkbench
         AssertNative(_boot.Phase == BootPhase.Failed && W1InView(recovery) &&
             !recovery.GetGlobalRect().Intersects(UiControl<Button>(_boot, "BootSettings").GetGlobalRect()),
             "Stopped session did not offer diagnostics.");
+        void RecoveryPad(JoyButton button)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var pad = new InputEventJoypadButton { ButtonIndex = button, Pressed = down };
+                GetViewport().PushInput(pad, true);
+            }
+        }
+        RecoveryPad(JoyButton.DpadRight);
+        AssertNative(recovery.HasFocus(), "Controller could not reach session recovery.");
+        RecoveryPad(JoyButton.A);
+        await WaitForLayout();
+        AssertNative(_diagnosticSheet.Visible && _overlays.Top == UiLayer.Diagnostic &&
+            !EmueraThread.instance.IsSessionActive, "Controller did not open stopped-session diagnostics.");
+        await CancelFromController();
+        AssertNative(!SheetOpen && recovery.HasFocus() && !EmueraThread.instance.IsSessionActive,
+            "Controller return lost the recovery button or restarted the session.");
+        GD.Print("ERATW_PAD_RECOVERY:PASS focus=true return=true stopped=true");
+        recovery.ReleaseFocus();
         TapShortcut(Key.Tab);
         AssertNative(recovery.HasFocus(), "Keyboard could not reach session recovery.");
         PushEnter();

@@ -15,7 +15,13 @@
 | 设置、老板键与作者 | 2be99c1 四入口验证改绑。867e538 验证断开再连接后草稿和撤销栈保留。c77bcf6 模拟设备掉线。d89e790 验批量恢复，12b29ef 验目录弹窗失效，4c29d28 隔离包内选图。 | 物理音频、Windows 输入法及显示器缩放须实机。 |
 | 启动与退出 | dcd5f32、f0912a7、6d0b581 复查导入与复用入口。02c9e60 在 Linux 暂停自有监护者后清组。3a6e8ed 覆盖继承管道，aa4466f 验启动失败页退出，a4ce526 验打包前入口，ba0df21 验暂停中断回收。 | 老内核、无 pidfd、Windows JobObject 分开验收。 |
 
-近期复核见红队记录第三十二至三十五轮。目录返回查 `ERATW_DIRECTORY_RESIZE`，同名指令和跨页问答查 `ERATW_DISTINCT_COMMANDS`。诊断退栈查 `ERATW_W1_DIAGNOSTICS`，临时游戏实际保存、覆盖、读回查 `ERATW_GALLERY_ROUNDTRIP`。存档返回与覆盖手势查 `CheckCheckpointReturnAsync`、`CheckOverwriteGesturesAsync`。跨刷新返回和权限转交查 `ERATW_W1_HELD_RETURN`、`ERATW_W1_RETURN_AUTHORITY`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
+近期复核见红队记录第四十五至四十八轮。人物速览查 `ERATW_W1_TIMED_ATLAS_PERSON`，改名和离场查 `TestW1VisibleNamesakesAsync`，延迟滚动查 `ERATW_W1_ATLAS_BROWSE_RETURN`。控制权转交查 `TestActionInterruption` 与 `TestDuplicateCommandsAsync`。设置直达与遮屏查 `ERATW_PRIVACY_RESUME`，真实挂载拒写后的停录、重试与冷恢复查 `ERATW_ACTIVE_LOG`，断线重选原工程查 `AuthorCancellationProbe`。
+
+在 `ERATW_TRACE_PROJECTION=1` 下，`ERATW_BOOT_SLICES` 依次列出构建阶段、同步毫秒、当前播放实例的累计欠载。-1 表示尚无 PCM 实例。分开记录 `ERATW_BOOT_PCM`、`ERATW_TITLE_PCM` 和 `ERATW_HOST_PCM_WINDOW`。采样窗内无新增欠载不能证明启动全程无欠载，Dummy 也不能证明扬声器听感。记录是否有并发构建。保持原频谱门槛，不丢弃失败样本。
+
+固定版 `fa3e082` 的四场 W1 共 153 条 80 ms 等待，43 条当次读到，100 条延后读到，10 条被替换，无归零或未知。其后 `213aafb` 新增真实 VM 先换轮、界面后重绘的返回用例，期间仅展示原绘卷，不允许提交。各版本证据分列在下方。
+
+目录返回查 `ERATW_DIRECTORY_RESIZE`，同名指令和跨页问答查 `ERATW_DISTINCT_COMMANDS`。诊断退栈查 `ERATW_W1_DIAGNOSTICS`，临时游戏实际保存、覆盖、读回查 `ERATW_GALLERY_ROUNDTRIP`。存档返回与覆盖手势查 `CheckCheckpointReturnAsync`、`CheckOverwriteGesturesAsync`。跨刷新返回和权限转交查 `ERATW_W1_HELD_RETURN`、`ERATW_W1_RETURN_AUTHORITY`，固定快捷键查 `ERATW_W1_FIXED_SHORTCUT`，静音联动查 `TestW1SessionGameAudioAsync`。作者离开再返回查 `AuthorCancellationProbe`，服务关闭查 `AuthoringHostChecks`。
 
 打开 `ERATW_TRACE_PROJECTION=1` 时，把同一进程、同一 revision 的 `ERATW_TIMED_BIND`、`ERATW_TIMED_ATTACHMENT` 和 `ERATW_TIMED_FOLLOWUP` 一起读。绑定时的 -1 表示当前没有可用时钟，不能记为超时。挂接记录中的 relativeMs 是相对绑定结束的时间，availableMs 是首次挂接时的剩余量。后续读到零仍要记录，按时序区分原因。进程重启后不跨日志拼接计时样本。
 
@@ -417,3 +423,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 阅读、历史、图文与场景分段挂载并预设存档主题。默认媒体双窗无新增欠载，单次启动服务时累计 53（上一版 147），标题前 77、绑定后 91，仍有欠载。四入口、14 处真实关闭、临时槽恢复通过。附第 48 轮红队发现。
 - 活动日志拒写已用真实配置锁复现。关闭输入分类与日志总开关后立刻停录，持久写入失败保留敏感项告警与重试关闭。解锁后只重写挂载副本，不重载记录器。临时用户目录冷恢复、暂停分类、刷新率与舞台设置回归通过。
 - 地图从人物页返回时，只有焦点仍在原恢复控件才应用延后书签。720×420 底部返回立即选顶部人物，四帧后持焦且可读。未干预的原书签、换尺寸、取消路线和 W1 密集冷恢复通过。
+- 会话停止后现代壳支持方向键、左摇杆聚焦诊断，缺少项目确认映射时与设置共用局部 A 键。真实原生停止、模拟十字键→A→B、焦点保持与未自动重启、键盘 Tab、显式重启和 80 ms 时钟专项通过。刷新顶部验收索引。

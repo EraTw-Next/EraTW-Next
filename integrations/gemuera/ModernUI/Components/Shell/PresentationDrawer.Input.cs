@@ -107,8 +107,7 @@ internal sealed partial class PresentationDrawer
         }
         // The host may have no controller accept binding. Keep the local A
         // gesture inside the drawer and leave the project action map alone.
-        if (input is InputEventJoypadButton { ButtonIndex: JoyButton.A } pad &&
-            !InputMap.ActionGetEvents("ui_accept").OfType<InputEventJoypadButton>().Any() &&
+        if (input is InputEventJoypadButton pad && UiButtons.LocalPadAccept(pad) &&
             owner is Button focused && _panel.IsAncestorOf(focused) && _order.Contains(focused))
         {
             viewport.SetInputAsHandled();
