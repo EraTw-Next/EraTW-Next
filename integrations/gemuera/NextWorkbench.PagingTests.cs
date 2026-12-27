@@ -439,6 +439,18 @@ public partial class NextWorkbench
         var choice = ScrollAnswerButtons(original).Single();
         AssertNative(choice.AccessibilityName.EndsWith("再看看对岸的灯。", StringComparison.Ordinal) && !choice.Disabled,
             "Original refresh choice is unavailable.");
+        choice.GrabFocus();
+        TapShortcut(Key.Key8);
+        var renewed = await WaitFor(f => f.DecisionId == original.DecisionId && f.RequestId > original.RequestId &&
+            f.Revision > original.Revision && _shown?.SameInput(f) == true && ScrollReady() &&
+            TimedInputWindow.Fresh(f.TimeoutMs, NextBridge.RemainingMs(f)));
+        TapShortcut(Key.Key1);
+        choice = ScrollAnswerButtons(renewed).Single();
+        AssertNative(_hotkeys.Digits == "81" && _hotkeys.PreviewIndex == 0 && choice.HasFocus() &&
+            renewed.Receipt == original.Receipt && NextBridge.Latest?.Receipt == original.Receipt,
+            $"Digit prefix lost across timed refresh: digits={_hotkeys.Digits}, preview={_hotkeys.PreviewIndex}.");
+        CancelShortcut();
+        original = renewed;
         // This command sheet owns a semantic intent while the script repeats TINPUT.
         choice.GrabFocus();
         var before = NextBridge.RemainingMs(original);

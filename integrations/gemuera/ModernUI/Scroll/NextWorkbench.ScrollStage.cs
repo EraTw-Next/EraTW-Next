@@ -279,6 +279,10 @@ public partial class NextWorkbench
             bool repeatPrompt = sameWait && _question is { TimeoutMs: > 0, ButtonSurface: null } previous &&
                 frame is { TimeoutMs: > 0, ButtonSurface: null } && KeyOf(previous).SameDecision(KeyOf(frame)) &&
                 IsNativeConfirmation(frame) && !AtlasMenu(frame) && !HomeMenu(frame);
+            bool resumeDigits = repeatPrompt && _question is { } priorQuestion &&
+                frame.RequestId > priorQuestion.RequestId && frame.Revision > priorQuestion.Revision &&
+                ReferenceEquals(_owner._choiceBinding, priorQuestion) && _owner._hotkeys.Digits.Length > 0 &&
+                !_owner.PresentationOwnsInput && !_owner._privacy && IsVisibleInTree();
             int previousStart = _answerStart;
             int focusedAnswer = repeatPrompt ? _confirmButtons.FindIndex(b => b.HasFocus()) : -1;
             if (HomeMenu(frame)) PrepareHomeStep(frame);
@@ -339,6 +343,15 @@ public partial class NextWorkbench
                 if (previousStart > 0 && previousStart < frame.Choices.Length)
                     LayoutAnswers(previousStart / _answerCapacity * _answerCapacity);
                 StyleActionButtons(_rows.Concat(_confirmButtons));
+                // Only carry the typed value. Button presses belong to the retired wait.
+                if (resumeDigits && _owner._hotkeys.Digits.Length > 0 && !_owner.PresentationOwnsInput &&
+                    !_veil.Visible && !_intent.Visible && !_notice.Visible && !OutsideDialog)
+                {
+                    _owner._choiceBinding = frame;
+                    _owner._hotkeys.RefreshChoices(ShortcutValues(frame), _answerStart);
+                    _owner._shortcuts.RefreshPreview();
+                    if (_owner._hotkeys.PreviewIndex >= 0) return;
+                }
             }
             else if (!RefreshTimedWorldRows()) Refresh();
             if (keepEntry && _allActions.IsVisibleInTree() && !_allActions.Disabled && !_owner.PresentationOwnsInput &&
