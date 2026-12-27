@@ -40,11 +40,10 @@ internal sealed class FfmpegMediaStream : IDisposable
         _run.Pump(sink, delta);
         if (!_run.MissingAudio || RecoveredVideoOnly) return;
         // A decoder with a missing audio stream can block both pipes. Its
-        // readers and watchdog belong to that attempt alone. Dispose before
+        // readers and watchdog belong to that attempt alone. Detach before
         // retrying once, before any texture or PCM reached the surface.
         RecoveredVideoOnly = true;
-        _run.Dispose();
-        _previous = _run.Completion;
+        _previous = _run.ShutdownAsync();
         _run = new DecoderRun(_path, _tools, true);
     }
 
@@ -52,8 +51,8 @@ internal sealed class FfmpegMediaStream : IDisposable
 
     public Task ShutdownAsync()
     {
-        Dispose();
-        return _previous.IsCompletedSuccessfully ? _run.Completion : Task.WhenAll(_previous, _run.Completion);
+        var current = _run.ShutdownAsync();
+        return _previous.IsCompletedSuccessfully ? current : Task.WhenAll(_previous, current);
     }
 }
 
@@ -91,6 +90,8 @@ internal sealed class DecoderRun : IDisposable
 {
     private readonly bool _videoOnly;
     private readonly Func<string, string[], DecoderProcess> _launch;
+    private readonly Action<DecoderProcess> _retire;
+    private Task _retiring = Task.CompletedTask;
     private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task Completion => _finished.Task;
     private readonly object _gate = new();
@@ -115,9 +116,10 @@ internal sealed class DecoderRun : IDisposable
     public int? DecoderId { get { lock (_gate) return _decoding ? _child?.Id : null; } }
 
     public DecoderRun(string path, string? toolsDirectory, bool videoOnly,
-        Func<string, string[], DecoderProcess>? launch = null)
+        Func<string, string[], DecoderProcess>? launch = null, Action<DecoderProcess>? retire = null)
     {
         _launch = launch ?? DecoderProcess.Start;
+        _retire = retire ?? (process => process.Dispose());
         _path = path;
         _tools = toolsDirectory;
         _videoOnly = videoOnly;
@@ -187,7 +189,14 @@ internal sealed class DecoderRun : IDisposable
             // Only the background video worker joins the pipe reader. A late
             // launch rejected by Start has also released its child by now.
             audioReader?.Join();
-            _finished.TrySetResult();
+            Task retiring;
+            lock (_gate) retiring = _retiring;
+            try
+            {
+                retiring.GetAwaiter().GetResult();
+                _finished.TrySetResult();
+            }
+            catch (Exception error) { _finished.TrySetException(error); }
         }
     }
 
@@ -266,7 +275,7 @@ internal sealed class DecoderRun : IDisposable
         finally { video.Release(); }
     }
 
-    private void Stop(string? failure)
+    private void Stop(string? failure, bool synchronous = false)
     {
         lock (_gate)
         {
@@ -277,11 +286,22 @@ internal sealed class DecoderRun : IDisposable
             _audio?.Close();
             _video = _audio = null;
             _info = null;
-            _child?.Dispose();
+            var child = _child;
             _child = null;
             _failure = failure;
+            if (child == null) return;
+            // Detach immediately. Platform process waits run off the presentation
+            // thread and remain part of Completion even if both readers exit first.
+            if (synchronous) _retire(child);
+            else _retiring = Task.Run(() => _retire(child));
         }
     }
 
-    public void Dispose() => Stop(null);
+    internal Task ShutdownAsync()
+    {
+        Stop(null);
+        return Completion;
+    }
+
+    public void Dispose() => Stop(null, synchronous: true);
 }

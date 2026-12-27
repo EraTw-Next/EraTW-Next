@@ -76,6 +76,31 @@ internal static class MediaStreamChecks
             $"Launch {target} did not drain: {run.Failure}, stdout={output?.IsClosed}, stderr={error?.IsClosed}");
     }
 
+    private static void CloseRegisteredDecoder(string clip)
+    {
+        using var detached = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        int caller = Environment.CurrentManagedThreadId;
+        bool offThread = false;
+        using var run = new DecoderRun(clip, null, false, retire: child =>
+        {
+            offThread = Environment.CurrentManagedThreadId != caller;
+            child.Dispose();
+            detached.Set();
+            if (!finish.Wait(8000)) throw new TimeoutException("Decoder retirement gate timed out");
+        });
+        try
+        {
+            Check(SpinWait.SpinUntil(() => run.DecoderId.HasValue, 8000), $"No decoder to detach: {run.Failure}");
+            using var process = Process.GetProcessById(run.DecoderId!.Value);
+            var shutdown = run.ShutdownAsync();
+            Check(detached.Wait(8000) && offThread && process.WaitForExit(2000) && run.DecoderId == null &&
+                !shutdown.IsCompleted && run.ShutdownAsync() == shutdown, "Shutdown blocked UI or lost process ownership");
+        }
+        finally { finish.Set(); }
+        Check(run.Completion.Wait(8000) && run.Failure == null, "Decoder did not complete after retirement");
+    }
+
     private static void StalledPcm(string clip)
     {
         if (!OperatingSystem.IsLinux()) return;
@@ -110,6 +135,7 @@ internal static class MediaStreamChecks
     public static void Run()
     {
         using var fixture = new MediaFixtures();
+        CloseRegisteredDecoder(fixture.Clip("mp4"));
         StalledPcm(fixture.Clip("mp4"));
         CloseDuringLaunch(fixture.Clip("mp4"), 1);
         CloseDuringLaunch(fixture.Clip("mp4"), 2);
