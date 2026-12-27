@@ -903,6 +903,20 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
     }
 
     internal Step Continue(NodeRef cursor) => Run(cursor, null, false);
+
+    // A full execution slice keeps its frames and leases. Only publish a
+    // player wait, a return or a fault to the native scheduler.
+    internal Step ToBoundary(Step step, Func<bool> stopping)
+    {
+        while (step.State == 0)
+        {
+            if (stopping()) throw new OperationCanceledException();
+            Thread.Yield();
+            step = Continue(step.Cursor);
+        }
+        return step;
+    }
+
     internal Step Resume(in Answer answer) => Waiting?.WaitId is RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait
         ? new(3, default, default, default, "INPUT_STALE") : Run(default, answer, false);
 

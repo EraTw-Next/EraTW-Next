@@ -120,6 +120,37 @@ internal static partial class Program
             DynamicRequests: 2, DynamicHits: 2, DynamicRegexConstructions: 0 }, "literal and dynamic cache counts");
     }
 
+    private static void ExecutionSlices()
+    {
+        var counter = new Local(1);
+        var image = Image(new()
+        {
+            [Root] = new Effect(0, [N(0)], 1, At(2)) { Entry = new(1, 1, [1]) },
+            [At(2)] = new Effect(0, [Op(1, counter, N(1))], 1, At(3)),
+            [At(3)] = new Branch([new(Op(6, counter, N(5000)), At(4)),
+                new(Op(6, counter, N(10000)), At(5))], At(2)),
+            [At(4)] = new Interact(7, 1, 0, Template.Empty, new Literal(default(Value)),
+                new Literal(default(Value)), [], At(2), default),
+            [At(5)] = new Return(1, counter)
+        }, [new(1, [], 1)]);
+        var route = new KojoRoute(1, uint.MaxValue, 0, 2, 3, 0);
+        var host = new TestHost();
+        var owner = new KojoSession(1, image, new RouteDispatch([new(route, Root)]),
+            new CompatDispatch([]), host, [], () => 1);
+        int slices = 0;
+        bool Stop() => ++slices > 4;
+        var start = owner.Start(route);
+        Assert(start.State == 0 && owner.Depth == 1 && owner.Waiting == null, "lost the first slice");
+        try { owner.ToBoundary(start, static () => true); throw new InvalidOperationException("ignored stop"); }
+        catch (OperationCanceledException) { }
+        var wait = owner.ToBoundary(start, Stop);
+        Assert(slices == 2 && wait.State == 1 && wait.Key == owner.Waiting?.Key &&
+            host.Accepted.Count == 0, "passed or replayed the player wait");
+        var done = owner.ToBoundary(owner.Resume(new(wait.Key, 0, default, 1)), Stop);
+        Assert(slices == 4 && done.State == 2 && done.Result == Value.I64(10000) &&
+            owner.Depth == 0 && host.Accepted.Count == 1, "resumed the wrong execution slice");
+    }
+
     private static void DepthLimit()
     {
         // One procedure Call, then cross-block recursive expression calls. Only
@@ -832,6 +863,7 @@ internal static partial class Program
             Assert(args.Length == 0, "Unknown arguments");
             Operators();
             PatternOrigins();
+            ExecutionSlices();
             ButtonSources();
             SenderRoots();
             FrameJoin();

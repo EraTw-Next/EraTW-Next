@@ -132,7 +132,7 @@ internal sealed partial class Process
 
     private Core.Step NextDispatchKojo(Core.Step step)
     {
-        try { return NextPublishKojo(step); }
+        try { return NextPublishKojo(NextKojo!.ToBoundary(step, static () => NextBridge.Stopping)); }
         catch
         {
             nextCoreRequest = -1;
@@ -287,8 +287,6 @@ internal sealed partial class Process
         }
         return step;
     }
-
-    internal Core.Step NextContinueKojo(Core.NodeRef cursor) => NextDispatchKojo(NextKojo!.Continue(cursor));
 
     // The old scheduler owns its own request during a public ERB. Never convert
     // such a submission into an answer for the suspended parent.

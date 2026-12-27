@@ -40,6 +40,7 @@ internal static class NextBridge
     public static Guid SessionId => Latest?.SessionId ?? Guid.Empty;
     public static bool IsRecording => Enabled && Volatile.Read(ref _recording) != 0;
     public static bool IsOwnerThread => Environment.CurrentManagedThreadId == Volatile.Read(ref _ownerThread);
+    internal static bool Stopping => Volatile.Read(ref _stopping) != 0;
 
     // VM-owner observations for this one output interval, never input rights.
     internal static long OutputStart { get; private set; }
@@ -227,7 +228,7 @@ internal static class NextBridge
     public static bool Submit(Guid session, long request, long revision, string value)
     {
         var frame = Latest;
-        if (!Enabled || Volatile.Read(ref _stopping) != 0 || frame is null || frame.Ended ||
+        if (!Enabled || Stopping || frame is null || frame.Ended ||
             frame.RequestId < 0 || session != frame.SessionId || request != frame.RequestId || revision != frame.Revision || frame.InputType == "Void" ||
             frame.InputType == "PrimitiveMouseKey") return false;
         return global::EmueraThread.instance.TrySubmitNext(session, request, revision, value);
@@ -254,7 +255,7 @@ internal static class NextBridge
     }
 
     public static bool Matches(Guid session, long request, long revision) =>
-        Enabled && Volatile.Read(ref _stopping) == 0 && Latest is { Ended: false } frame &&
+        Enabled && !Stopping && Latest is { Ended: false } frame &&
         frame.RequestId >= 0 && frame.SessionId == session && frame.RequestId == request && frame.Revision == revision;
 
     internal static void InputCompleted(NativeFrame before, Guid intent, string value, string origin, string outcome)
