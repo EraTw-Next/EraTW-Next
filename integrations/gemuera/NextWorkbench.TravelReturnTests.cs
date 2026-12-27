@@ -827,8 +827,10 @@ public partial class NextWorkbench
         AssertNative(_worldPage == WorldPage.Atlas && NextBridge.Latest?.Receipt == afterDeparture.Receipt,
             "A stale map shortcut opened a departed person or submitted another input.");
         await WaitForPresentationAsync(afterDeparture);
-        AssertNative(!GodotObject.IsInstanceValid(withdrawn) || !withdrawn.IsInsideTree(),
-            "A departed person still had an atlas entry.");
+        AssertNative((!GodotObject.IsInstanceValid(withdrawn) || !withdrawn.IsInsideTree()) &&
+            _worldRoster.ObservedDisplayName(people[1].Id) == null &&
+            _worldRoster.ObservedDisplayName(people[0].Id) == "Visitor",
+            "The atlas and roster did not apply the same observed departure.");
         LeaveW1WorldForReading();
         W1FixtureInput("611");
         var restored = await WaitFor(f => f.SessionId == session && f.RequestId > afterDeparture.RequestId &&

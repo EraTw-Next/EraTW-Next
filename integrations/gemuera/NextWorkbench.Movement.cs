@@ -307,7 +307,7 @@ public partial class NextWorkbench
                 c.Availability == "gate-accepted-at-sample" ? "可尝试此路线，是否通行及耗费以实际结果为准。" :
                 "这条路线的通行条件和耗费尚未确认。",
             HasObservedExitChoice(frame, c) ? $"native_{c.ChoiceIndex}" : null)).ToArray();
-        var roster = NextPeoplePanel.UniquePeople(observed.People.Select(p =>
+        var roster = new VisibleRoster(observed.People.Select(p =>
         {
             var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
                 (f.Indices[1] == 0 || f.Indices[1] == 1)).Select(f =>
@@ -318,12 +318,11 @@ public partial class NextWorkbench
             return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null,
                 detail.Length == 0 ? null : detail, ProjectObservedRelationships(p));
         }));
-        var ranks = NextPeoplePanel.NamesakeRanks(roster);
         // The atlas shares the roster's visibility filter, not its target.
         var named = observed.People.Where(p => !string.IsNullOrWhiteSpace(p.Name))
             .Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        var links = roster.Where(p => named.Contains(p.Id)).Take(2)
-            .Select(p => new AtlasPersonLink(p.Id, NextPeoplePanel.NamesakePrefix(p.Id, ranks) + p.Name)).ToArray();
+        var links = roster.People.Where(p => named.Contains(p.Id)).Take(2)
+            .Select(p => new AtlasPersonLink(p.Id, roster.NamesakePrefix(p.Id) + p.Name)).ToArray();
         var view = new MapView(observed.MapTitle ?? $"区域 {NativeNumber(position.Area)}",
             position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
             $"第 {NativeNumber(position.Day)} 日 · 时刻读数 {NativeNumber(position.Time)}",
@@ -331,7 +330,7 @@ public partial class NextWorkbench
             Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot,
             Current: position.Area is { } currentArea && position.Room is { } currentRoom
                 ? new MapPlace(NativeNumber(currentArea), currentRoom) : null,
-            PeopleLinks: links, OtherPeople: roster.Length - links.Length);
+            PeopleLinks: links, OtherPeople: roster.People.Count - links.Length);
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
             last.Region != view.Region || last.Location != view.Location || last.Current != view.Current ||
             last.Origin != view.Origin ||
