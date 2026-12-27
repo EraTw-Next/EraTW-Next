@@ -1595,6 +1595,7 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
             pending.append(loc)
 
     from . import w3_s16_boot_tail14 as tail
+    from .w3_ref_closure import _ROSTER_CALLS, _roster_loans
     from .compiler import TIER_OWNERS
     from .kojo_relink import SENDER, SENDER_SHA
     refused_edges = set()
@@ -2759,11 +2760,10 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                         and any(type(a) is Slot and writer_symbols.has_shared(a.bank) for a in call.args)
                                         and all(sources.get(x) for x in (path, dest))):
                                     origins = tuple(Source(x, sha256(sources[x]).hexdigest(), 'utf-8') for x in (path, dest))
-                                if unit.name == 'show_chara_list_dt' and call.name == 'make_chara_list':
-                                    from .w3_ref_closure import _roster_loans
-                                    # The first native bind can precede book metadata. Only the two
+                                if unit.name == 'show_chara_list_dt' and call.name in _ROSTER_CALLS:
+                                    # The first native bind can precede book metadata. Only
                                     # pinned public originals qualify; never fall back across scopes.
-                                    if (not sources or call is not op.value or any(
+                                    if (not sources or any(
                                             len(names[n]) != 1 or package.labels[n] != 1 for n in (unit.name, call.name))
                                             or (scopes is not None or public_actor_nos is not None) and any(
                                                 not scopes or scopes.get(p) != ('public', W3_PUBLIC_ACTOR)
@@ -2772,11 +2772,13 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                                         raise Invalid('ref-argument')
                                     src, dst = (Source(p, sha256(sources.get(p) or b'').hexdigest(), 'utf-8')
                                                 for p in (path, dest))
-                                    loans = _roster_loans(src, unit, op, dst, target, writer_symbols, sources=sources)
+                                    loans = _roster_loans(src, unit, op, call, dst, target, writer_symbols, sources=sources)
                                     if not loans:
                                         raise Invalid('ref-argument')
-                                    call.values_for(target.params)
-                                    fixed = {i: BorrowedIntVector(loan.bank) for i, loan in loans.items()}
+                                    if type(call) is Call:
+                                        call.values_for(target.params)
+                                    fixed = {i: (BorrowedTextVector if loan.text else BorrowedIntVector)(loan.bank)
+                                             for i, loan in loans.items()}
                                 else:
                                     fixed = _procedure_borrows(unit, target, call, refs, writer_symbols,
                                                                static_try=try_writer, origins=origins)

@@ -23,68 +23,155 @@ class _Loan:
     shared: str = ''     # exact ERH wire captured by a static specialization
 
 
-def _roster_loans(src, owner, op, dest, target, symbols, *, sources=None, inventory=None):
-    """One pinned CALL, checked first on bare syntax and again on linked identities."""
+_LIST_METHODS = {
+    'build_filter': ((346, 15094, 15192), 957, 'L_FILTER_TEMP',
+                     ('FILTER_TARGET', 'FILTER_OPR', 'FILTER_NUMBER', 'SORT_TARGET')),
+    'build_sortrule': ((353, 15286, 15347), 1016, 'L_SORT_RULE_TEMP', ('SORT_TARGET', 'SORT_IS_ASC')),
+}
+_ROSTER_CALLS = _LIST_METHODS.keys() | {'make_chara_list'}
+_ROSTER_HEADER = ('ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERH',
+                  '901d6e5e17b23117b6406a526361c046eb17f3c2d3a778d97f44b719045e2eef')
+
+
+def _roster_loans(src, owner, op, call, dest, target, symbols, *, sources=None, inventory=None):
+    """Check the same physical sites first on bare syntax and again on linked operands."""
     from hashlib import sha256
     from .binary_pack import _ERH, _ERH_HEADERS, _WRITABLE
-    from .symbols import Shared
-    from .terms import BareActuals, Builtin, TextChoice
-    from .w3_boot22_io_gfx import ROSTER, SOURCES
+    from .terms import BareActuals, Builtin, Literal, Parameter, TextChoice, TextStore
+    from .w3_boot22_io_gfx import ROSTER, ROSTER_FUNC, SOURCES
 
-    wire = 'erh.CHRLIST'
-    header = ('ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT.ERH',
-              '901d6e5e17b23117b6406a526361c046eb17f3c2d3a778d97f44b719045e2eef')
+    method = _LIST_METHODS.get(target.name)
+    expected = ((ROSTER_FUNC, SOURCES[ROSTER_FUNC][0]) if method else
+                ('ERB/CHARA_LIST.ERB', '2266472faeaf88cecc85611ef57e08ac655e800135aa377136e3c2e6b8dd51f7'))
     if (not src or not dest or (src.path, src.digest) != (ROSTER, SOURCES[ROSTER][0])
-            or (dest.path, dest.digest) != ('ERB/CHARA_LIST.ERB',
-                '2266472faeaf88cecc85611ef57e08ac655e800135aa377136e3c2e6b8dd51f7')
-            or (owner.source_name, owner.header.line) != ('SHOW_CHARA_LIST_DT', 51)
-            or (target.source_name, target.header.line) != ('MAKE_CHARA_LIST', 4)
-            or owner.name != 'show_chara_list_dt' or target.name != 'make_chara_list'
-            or any(u.author or u.method or u.issues or not u.ops for u in (owner, target))
-            or op.kind != 'call' or op.at != (254, 11277, 11390) or op.routes is not None
-            or op.exact_target is not None or type(op.value) is not Call or op.value.name != target.name
-            or [o for o in owner.ops if o.at == op.at] != [op]
+            or (dest.path, dest.digest) != expected or (owner.source_name, owner.header.line) != ('SHOW_CHARA_LIST_DT', 51)
+            or owner.name != 'show_chara_list_dt' or owner.method or target.name not in _ROSTER_CALLS
+            or call.name != target.name or any(u.author or u.issues or not u.ops for u in (owner, target))
+            or op.routes is not None or op.exact_target is not None or [o for o in owner.ops if o.at == op.at] != [op]
             or not symbols or not (symbols.game and symbols.native and symbols.engine_ordered and symbols.headers_known)
-            or symbols.macro_names is None or 'CHRLIST' in symbols.macro_names or symbols.readonly_integer('CHRLIST')):
+            or symbols.macro_names is None):
         return None
-    field = symbols.shared_decl('CHRLIST')
-    if (not field or field.source < 0 or field != Shared('CHRLIST', 'int', 310, False, field.source, 25)
-            or replace(field, source=-1) != _ERH.get(wire) or wire not in _WRITABLE or _ERH_HEADERS.get(wire) != header):
+    private = {key(d.name): d for d in owner.private}
+    refs = _formals(target)
+    if (len(private) != len(owner.private) or any(type(d) is PrivateRef for d in owner.private)
+            or not refs or len({key(d.name) for d in target.private}) != len(target.private)):
         return None
-    args = op.value.args
-    banks = ('L_LIST_CLASS', 'CHRLIST', 'L_CHRLIST_NUM')
-    if inventory is None:
-        if (not sources or sha256(sources.get(header[0]) or b'').hexdigest() != header[1]
-                or type(args) is not BareActuals or args.bare != {1, 2, 3} or args.indexed
-                or any(type(a) is not Slot for a in args[1:]) or args[1:] != tuple(Slot(n, (0,)) for n in banks)):
+    args = call.args
+    linked = inventory is not None
+    if not linked:
+        if (not sources or sha256(sources.get(_ROSTER_HEADER[0]) or b'').hexdigest() != _ROSTER_HEADER[1]
+                or type(args) is not BareActuals or args.indexed):
             return None
     else:
         manifest = inventory.manifest
         locs = ((src.path, owner.header.line), (dest.path, target.header.line))
-        if (not inventory.linked or src not in manifest or dest not in manifest or field.source >= len(manifest)
-                or (manifest[field.source].path, manifest[field.source].digest) != header
+        if (not inventory.linked or src not in manifest or dest not in manifest or type(args) is not tuple
                 or not inventory.scopes or not inventory.public_actor_nos
-                or any(inventory.scopes.get(p) != _PUBLIC or inventory.public_actor_nos.get(p) != _PUBLIC[1] for p in locs)
-                or type(args) is not tuple or args[1:] != tuple(BorrowedIntVector(n) for n in banks)):
+                or any(inventory.scopes.get(p) != _PUBLIC or inventory.public_actor_nos.get(p) != _PUBLIC[1] for p in locs)):
             return None
-    text = SharedTextSlot('L_LIST_TYPE', (0,))
-    refs = _formals(target)
-    if (args[0] != TextChoice(Builtin('STRLENS', (text,)), text, SharedTextSlot('ARG_LIST_TYPE', (0,)))
-            or not refs or set(refs) != {1, 2, 3} or len(target.params) != 4
-            or len({key(d.name) for d in target.private}) != len(target.private)
-            or tuple(p.dest.bank for p in target.params) != ('LIST_TYPE', 'L_ID', 'CHARA_LIST', 'CHARA_CNT')
-            or type(target.params[0].dest) is not SharedTextSlot or target.params[0].default is None
-            or any(d.text or d.rank != 1 or type(target.params[i].dest) is not Slot for i, d in refs.items())):
-        return None
-    private = {key(d.name): d for d in owner.private}
-    if (len(private) != len(owner.private) or 'CHRLIST' in private or any(type(d) is PrivateRef for d in owner.private)):
-        return None
-    for name, line in (('L_LIST_CLASS', 91), ('L_CHRLIST_NUM', 88)):
-        d = private.get(name)
-        if type(d) is not Private or d.at.line != line or d != Private(name, 1, False, d.at):
+
+    if method:
+        span, line, result, banks = method
+        tail = (SharedTextSlot('L_DTNAME', (0,)),) if target.name == 'build_filter' else ()
+        if (not target.method or target.returns != 'str' or target.source_name != target.name.upper()
+                or target.header.line != line or op.at != span or op.kind != 'string-store' or type(call) is not TextMethod
+                or type(op.value) is not TextStore or op.value.value is not call or op.value.dest != SharedTextSlot(result, (0,))
+                or set(refs) != set(range(len(banks))) or len(target.params) != len(banks) + len(tail)
+                or len(args) != len(target.params) or args[len(banks):] != tail
+                or not linked and args.bare != set(range(len(args)))
+                or tail and target.params[-1] != Parameter(SharedTextSlot('ARG_DTNAME', (0,)), Literal(''))):
             return None
-    return {1: _Loan(banks[0], False, (1,)), 2: _Loan(field.name, False, (field.size,), wire),
-            3: _Loan(banks[2], False, (1,))}
+        for name in (result, *(a.bank for a in tail)):
+            d = private.get(name)
+            initial = ('DATATABLE_SHOW_CHARA_LIST_DT',) if name == 'L_DTNAME' else ()
+            if type(d) is not PrivateText or d != PrivateText(name, 1, False, d.at, initial, False):
+                return None
+        actuals = dict(enumerate(banks))
+    else:
+        text = SharedTextSlot('L_LIST_TYPE', (0,))
+        if (target.method or (target.source_name, target.header.line) != ('MAKE_CHARA_LIST', 4)
+                or op.kind != 'call' or op.at != (254, 11277, 11390) or op.value is not call or type(call) is not Call
+                or len(target.params) != 4 or len(args) != 4 or not linked and args.bare != {1, 2, 3}
+                or args[0] != TextChoice(Builtin('STRLENS', (text,)), text, SharedTextSlot('ARG_LIST_TYPE', (0,)))
+                or set(refs) != {1, 2, 3} or tuple(p.dest.bank for p in target.params) != ('LIST_TYPE', 'L_ID', 'CHARA_LIST', 'CHARA_CNT')
+                or type(target.params[0].dest) is not SharedTextSlot or target.params[0].default is None):
+            return None
+        actuals = {1: 'L_LIST_CLASS', 2: 'CHRLIST', 3: 'L_CHRLIST_NUM'}
+
+    loans = {}
+    for pos, name in actuals.items():
+        ref = refs[pos]
+        text = bool(method) and name != 'SORT_IS_ASC'
+        slot = SharedTextSlot if text else Slot
+        loan = BorrowedTextVector if text else BorrowedIntVector
+        typ = loan if linked else slot
+        if (ref.rank != 1 or ref.text != text or type(target.params[pos].dest) is not slot
+                or method and ref.name != 'ARG_' + name or type(args[pos]) is not typ
+                or args[pos] != (loan(name) if linked else slot(name, (0,)))):
+            return None
+        if not method and pos != 2:
+            d = private.get(name)
+            if type(d) is not Private or d.at.line != (91 if pos == 1 else 88) or d != Private(name, 1, False, d.at):
+                return None
+            loans[pos] = _Loan(name, False, (1,))
+            continue
+        wire = 'erh.' + name
+        field = symbols.shared_decl(name)
+        if (name in private or name in symbols.macro_names or not field or field.source < 0
+                or field.kind != ('str' if text else 'int') or field.save or not text and symbols.readonly_integer(name)
+                or replace(field, source=-1) != _ERH.get(wire) or wire not in _WRITABLE or _ERH_HEADERS.get(wire) != _ROSTER_HEADER
+                or linked and (field.source >= len(manifest)
+                    or (manifest[field.source].path, manifest[field.source].digest) != _ROSTER_HEADER)):
+            return None
+        loans[pos] = _Loan(name, text, (field.size,), wire)
+    return loans
+
+
+def capture_fields(unit, captures, shapes, checked_erh):
+    """Erase only proved ERH formals. Keep all by-value and frame-bound positions in order."""
+    from .binary_pack import _ERH, _GAME_STATE, _WRITABLE, _bulk_bank
+    refs = _formals(unit)
+    roster = captures == ((2, 'erh.CHRLIST'),)
+    method = _LIST_METHODS.get(unit.name)
+    if (unit.author or not refs or not checked_erh or not shapes
+            or len(refs) != sum(type(d) is PrivateRef for d in unit.private)):
+        raise ValueError('CAPABILITY_DENIED: missing shared REF')
+    if method:
+        _, line, _, banks = method
+        if (not unit.method or unit.returns != 'str' or unit.source_name != unit.name.upper() or unit.header.line != line
+                or captures != tuple((i, 'erh.' + n) for i, n in enumerate(banks)) or len(refs) != len(banks)
+                or len(unit.params) != len(banks) + (unit.name == 'build_filter')):
+            raise ValueError('CAPABILITY_DENIED: unproved list capture')
+    elif roster:
+        if (unit.method or (unit.source_name, unit.header.line) != ('MAKE_CHARA_LIST', 4)
+                or shapes != {'L_ID': (1,), 'CHARA_LIST': (310,), 'CHARA_CNT': (1,)}
+                or tuple(d.name for d in unit.private if type(d) is PrivateRef) != ('L_ID', 'CHARA_LIST', 'CHARA_CNT')
+                or len(unit.params) != 4 or type(unit.params[0].dest) is not SharedTextSlot
+                or unit.params[0].dest != SharedTextSlot('LIST_TYPE', (0,)) or unit.params[0].default is None
+                or any(p.default is not None or type(p.dest) is not Slot or p.dest != Slot(n, (0,))
+                       for p, n in zip(unit.params[1:], ('L_ID', 'CHARA_LIST', 'CHARA_CNT')))):
+            raise ValueError('CAPABILITY_DENIED: unproved roster capture')
+    elif len(captures) != 1 or len(refs) != 1:
+        raise ValueError('CAPABILITY_DENIED: unproved shared REF tuple')
+
+    fields = {}
+    for pos, wire in captures:
+        ref = refs.get(pos)
+        field = _ERH.get('erh.' + wire if wire in _GAME_STATE else wire)
+        text = bool(method) and wire != 'erh.SORT_IS_ASC'
+        if (not ref or ref.rank != 1 or ref.text != text or not field or wire not in _WRITABLE or not checked_erh(wire)
+                or field.kind != ('str' if text else 'int') or field.chara or field.global_save
+                or field.const_values is not None or field.const_strings is not None
+                or field.second is not None or field.third is not None or not 1 <= field.size <= 1000
+                or shapes.get(key(ref.name)) != (field.size,)
+                or method and (ref.name != 'ARG_' + field.name or field.save)
+                or roster and (field.name, field.line, field.size, field.save) != ('CHRLIST', 25, 310, False)
+                or (method or roster) and _bulk_bank(field.name) != wire):
+            raise ValueError('CAPABILITY_DENIED: unbound shared REF')
+        fields[key(ref.name)] = wire
+    positions = dict(captures)
+    return replace(unit, params=tuple(p for i, p in enumerate(unit.params) if i not in positions),
+                   private=tuple(d for d in unit.private if type(d) is not PrivateRef or key(d.name) not in fields)), fields
 
 
 def _shared_loan(src, caller, dest, target, args, pos):
@@ -139,7 +226,7 @@ class _Proof:
         # Several nested methods can share a source span. Keep the exact
         # expression identity until relocation, never select by span alone.
         self.method_names, self.method_targets = defaultdict(dict), {}
-        self.shared = {}  # Logical entry -> (formal position, ERH wire), never a frame copy.
+        self.shared = {}  # Logical entry -> ordered (formal position, ERH wire) pairs.
     def get(self, block): return self.shapes.get(block)
     def frame_for(self, site, *, defaults, symbols=None, closed=None, checked_erh=None):
         _, u, cause = self.units[site[2]-1]
@@ -147,7 +234,7 @@ class _Proof:
         if closed is None:
             closed = self.closed(self.destinations[site], u, {x.name for _, x, _ in self.units}, True)
         dest = self.destinations[site]
-        if self.shared.get(dest) == (2, 'erh.CHRLIST') and site not in self.edges:
+        if self.shared.get(dest) == ((2, 'erh.CHRLIST'),) and site not in self.edges:
             raise ValueError('SPEC_CONFLICT: inactive roster borrow')
         frame = _frame_unit(closed, defaults=defaults, symbols=symbols, ref_shapes=self.variants[site],
                             checked_erh=checked_erh, method_names=self.method_names.get(dest),
@@ -222,7 +309,7 @@ class _Proof:
     def allows(self, caller, op, callee):
         _, owner, cause = self.units[self.origins.get(caller, caller)-1]
         site = caller, op.at, callee
-        if self.shared.get(self.destinations.get(site)) == (2, 'erh.CHRLIST'):
+        if self.shared.get(self.destinations.get(site)) == ((2, 'erh.CHRLIST'),):
             if op.kind != 'call' or op.exact_target is not None or type(op.value) is not Call or op.value.name != 'make_chara_list':
                 return False
         return not cause and not owner.issues and site in self.edges and op.routes is None and op.kind in _DIRECT
@@ -246,11 +333,11 @@ class _Proof:
                 raise ValueError('SPEC_CONFLICT: changed frame source')
             if call.name.casefold() != name.casefold() or call.args != raw:
                 raise ValueError('SPEC_CONFLICT: changed frame call')
-            capture = self.shared.get(self.destinations[block, op.at, child])
+            capture = dict(self.shared.get(self.destinations[block, op.at, child], ()))
             # Drop only the captured ERH position; surviving REF positions still
             # carry the proved vector identities, in the new parameter order.
             values = tuple(a if isinstance(a, (BorrowedIntVector, BorrowedTextVector)) else v
-                           for i, (a, v) in enumerate(zip(arguments, call.args)) if not capture or i != capture[0])
+                           for i, (a, v) in enumerate(zip(arguments, call.args)) if i not in capture)
             result.append(op._replace(value=Call(call.name, values)))
         return replace(unit, ops=tuple(result))
 
@@ -443,7 +530,7 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                 continue
             loans = {pos: _owner(u, decl[i], args[pos], args, pos, ref, defaults)
                      for pos, ref in formals.items()}
-            if u.name == 'show_chara_list_dt' and name == 'make_chara_list':
+            if u.name == 'show_chara_list_dt' and name in _ROSTER_CALLS:
                 # Unlike plain frame layouts, this capture must never be installed
                 # from a retired prefix, an unlinked inventory or a public fallback.
                 if (not local or scopes[i] != _PUBLIC or books[i] is not None or inventory is None
@@ -451,12 +538,13 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                         or units[i-1][2] or u.issues or units[child-1][2] or target.issues):
                     continue
                 src, dest = units[i-1][0], units[child-1][0]
-                loans = _roster_loans(src, u, op, dest, target, inventory.symbols, inventory=inventory)
+                loans = _roster_loans(src, u, op, call, dest, target, inventory.symbols, inventory=inventory)
                 if not loans:
                     continue
                 # No incoming REF or forwarding. Allocate this variant last so
                 # private callers retain their original static entry, not a clone.
-                roster_site = i, op.at, child
+                if not method:
+                    roster_site = i, op.at, child
             elif (local and scopes[i] == _PUBLIC and books[i] is None and len(formals) == 1
                     and counts[name] == counts[u.name] == 1
                     and not units[child-1][2] and not target.issues and steps is None
@@ -558,7 +646,7 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
             else:
                 site = caller, span, child
                 group = layouts[child]
-                shared = next(((pos, loan.shared) for pos, loan in loans.items() if loan.shared), None)
+                shared = tuple((pos, loan.shared) for pos, loan in loans.items() if loan.shared)
                 layout = shared, tuple(sorted(shape.items()))
                 if layout not in group:
                     block = child if not group else len(units) + len(proof.origins) + 1
@@ -581,7 +669,8 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                     name = label = call.name.casefold()
                     if dest != child or shared:
                         label = f'{name}\0{dest}'
-                        proof.method_names[caller][id(call)] = label, id(call.args[0]) if shared else None
+                        captures = tuple((pos, id(call.args[pos])) for pos, _ in shared)
+                        proof.method_names[caller][id(call)] = label, captures
                     proof.method_targets[caller, label] = name, dest
                     continue
                 proof.edges[site] = call.name, call.args, tuple(args)

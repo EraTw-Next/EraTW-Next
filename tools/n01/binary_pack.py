@@ -1010,36 +1010,14 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     loans = set()
     # A shared specialization closes over the real bank. Its lexical argument
     # is neither a cell read nor a frame handle and has no runtime payload.
-    captures = {arg for _, arg in (method_names or {}).values() if arg is not None}
-    roster = shared_ref == (2, 'erh.CHRLIST')
+    captures = {arg for _, pairs in (method_names or {}).values() for _, arg in pairs}
+    roster = shared_ref == ((2, 'erh.CHRLIST'),)
+    shared_fields = {}
+    list_method = False
     if shared_ref:
-        position, shared_wire = shared_ref
-        if not 0 <= position < len(unit.params):
-            raise ValueError('CAPABILITY_DENIED: missing shared REF')
-        shared_key = canonical_key(unit.params[position].dest.bank)
-        field = _ERH.get('erh.' + shared_wire if shared_wire in _GAME_STATE else shared_wire)
-        refs = [d for d in unit.private if type(d) is PrivateRef]
-        if (not field or not checked_erh or not checked_erh(shared_wire) or defaults is None or unit.author
-                or field.kind != 'int' or field.chara or field.global_save or field.const_values is not None
-                or field.second is not None or field.third is not None or not 1 <= field.size <= 1000
-                or shared_wire not in _WRITABLE or len(refs) != (3 if roster else 1)
-                or sum(canonical_key(d.name) == shared_key for d in refs) != 1
-                or any(d.text or d.rank != 1 for d in refs) or unit.params[position].default is not None
-                or (ref_shapes or {}).get(shared_key) != (field.size,)):
-            raise ValueError('CAPABILITY_DENIED: unbound shared REF')
-        if roster and (unit.method or (unit.source_name, unit.header.line) != ('MAKE_CHARA_LIST', 4)
-                or (field.name, field.line, field.size, field.save) != ('CHRLIST', 25, 310, False)
-                or _bulk_bank(field.name) != shared_wire
-                or ref_shapes != {'L_ID': (1,), 'CHARA_LIST': (310,), 'CHARA_CNT': (1,)}
-                or tuple(d.name for d in refs) != ('L_ID', 'CHARA_LIST', 'CHARA_CNT')
-                or len(unit.params) != 4 or type(unit.params[0].dest) is not SharedTextSlot
-                or unit.params[0].dest != SharedTextSlot('LIST_TYPE', (0,))
-                or unit.params[0].default is None or any(p.default is not None or type(p.dest) is not Slot
-                    or p.dest != Slot(d.name, (0,)) for p, d in zip(unit.params[1:], refs))):
-            raise ValueError('CAPABILITY_DENIED: unproved roster capture')
-        unit = replace(unit, params=unit.params[:position] + unit.params[position+1:],
-                       private=tuple(d for d in unit.private if type(d) is not PrivateRef
-                                     or canonical_key(d.name) != shared_key))
+        from .w3_ref_closure import _LIST_METHODS, capture_fields
+        list_method = unit.name in _LIST_METHODS
+        unit, shared_fields = capture_fields(unit, shared_ref, ref_shapes if defaults is not None else None, checked_erh)
     if defaults is not None and not unit.author:
         loans = {canonical_key(x.bank) for op in unit.ops for x in _private_terms(op.value)
                  if isinstance(x, (BorrowedIntVector, BorrowedTextVector)) and id(x) not in captures}
@@ -1487,7 +1465,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         shapes = {k: shape for k, (_, shape, _) in declarations.items()}
         if shared_ref:
             # The erased formal still denotes the authenticated ERH declaration.
-            shapes[shared_key] = ref_shapes[shared_key]
+            shapes.update((key, ref_shapes[key]) for key in shared_fields)
         shapes.update((k, (n,)) for k, n in extent.items() if n is not None)
         shapes.update((canonical_key(d.name), (d.size,)) for d in persistent)
         for k in ('ARG', 'ARGS'):
@@ -1582,9 +1560,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             if first.bank not in ('frame.d.i', 'frame.s.i'):
                 raise ValueError('SPEC_CONFLICT: DT_SELECT frame type')
             size = first.indices[1]
-        elif shared_ref and key == shared_key:
+        elif key in shared_fields and not list_method:
             # Preserve the exact authenticated alias; never resolve the formal as a global.
-            first, size = Slot(shared_wire, (0,)), ref_shapes[key][0]
+            first, size = Slot(shared_fields[key], (0,)), ref_shapes[key][0]
         else:
             bank = _bulk_bank(dest.bank)
             if (key in frame_names or not bank or bank == 'RESULT' or bank in _TEXT_READS
@@ -1891,7 +1869,14 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 if v.indices != (0,) or is_text(v) != (key == 'LIST_TYPE'):
                     raise ValueError('SPEC_CONFLICT: roster scratch cell')
                 return roster_cells[key]
-            if shared_ref and key == shared_key:
+            if key in shared_fields:
+                shared_wire = shared_fields[key]
+                if list_method:
+                    cell = SharedTextSlot if shared_wire in _TEXT_READS else Slot
+                    counter = Slot('CNT', (0,))
+                    if type(v) is not cell or v.indices != (Index(counter),):
+                        raise ValueError('SPEC_CONFLICT: list REF cell')
+                    return cell(shared_wire, (Index(rewrite(counter)),))
                 if type(v) is not Slot or len(v.indices) != 1:
                     raise ValueError('SPEC_CONFLICT: shared REF cell')
                 axis, = v.indices
@@ -1982,10 +1967,12 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if is_dataclass(v):
             if method_names and isinstance(v, Method) and id(v) in method_names:
                 # Keep the original expression in place (including lazy arms).
-                name, capture = method_names[id(v)]
-                if capture is not None and (not v.args or id(v.args[0]) != capture):
+                name, pairs = method_names[id(v)]
+                if any(pos >= len(v.args) or id(v.args[pos]) != identity for pos, identity in pairs):
                     raise ValueError('SPEC_CONFLICT: changed shared REF argument')
-                return replace(v, name=name, args=rewrite(v.args[1:] if capture is not None else v.args))
+                dropped = dict(pairs)
+                args = tuple(a for pos, a in enumerate(v.args) if pos not in dropped) if pairs else v.args
+                return replace(v, name=name, args=rewrite(args))
             return replace(v, **{f.name: rewrite(getattr(v, f.name)) for f in fields(v) if f.init})
         if isinstance(v, tuple):
             items = tuple(map(rewrite, v))
@@ -2093,6 +2080,16 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             window = windows.get(i)
             if op.kind == 'if' and window is None:
                 window = guarded_result(v)
+        if list_method and op.kind == 'array-shift':
+            # These shifts must mutate the caller's three filter columns in order.
+            head = v[0]
+            banks = _LIST_METHODS['build_filter'][3]
+            if (unit.name != 'build_filter' or not 978 <= op.at.line <= 980
+                    or shared_fields.get(head.bank) != 'erh.' + banks[op.at.line - 978]
+                    or type(head) is not BareTextSlot or v != (BareTextSlot(head.bank, (0,)), -1, Literal(''), Slot('CNT', (0,)))):
+                raise ValueError('SPEC_CONFLICT: list REF shift')
+            v = (head._replace(bank=banks[op.at.line - 978]), *v[1:])
+            op = op._replace(value=v)
         if (boot22 and op.kind in ('array-shift', 'swap-int', 'copy-array', 'split-text')
                 and w3_boot22_arrays.emit(op, sym=symbols, defaults=array_sizes, declarations=declarations,
                     hosted=hosted, vector=vector, checked_erh=checked_erh, rewrite=rewrite, save=save,
@@ -2192,7 +2189,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         # retain their identities and still require their own lowering/grant.
         if op.kind in ('clear-array', 'clear-text', 'fill', 'fill-row'):
             name = v.dest.bank if isinstance(v, RowFill) else v.bank if isinstance(v, Fill) else v
-            if roster and name == shared_key:
+            if roster and name in shared_fields:
                 if op.kind != 'clear-array' or op.at.line != 12:
                     raise ValueError('SPEC_CONFLICT: roster whole-bank clear')
                 bulk('set0', 'CHRLIST', (0,))
@@ -4384,7 +4381,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     roster_owners = {}
     if ref_layouts:
         for dest, capture in ref_layouts.shared.items():
-            if capture != (2, 'erh.CHRLIST'):
+            if capture != ((2, 'erh.CHRLIST'),):
                 continue
             owner = ref_layouts.entries[dest][0]
             roster_owners[dest] = owner

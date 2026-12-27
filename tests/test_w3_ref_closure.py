@@ -238,3 +238,73 @@ def test_full_layout_routes_two_extents_through_one_reborrow_without_counting_cl
     assert metrics['titleBound'] and metrics['units'] == metrics['compiledUnits'] == len(inv.units) == 3
     assert metrics['refSpecializedUnits'] == metrics['compiledRefExtraBlocks'] == 2
     verify_package(data, native=True, tables=())
+
+def test_original_roster_methods_share_live_columns_and_keep_the_dtname_value():
+    from hashlib import sha256
+    from tools.n01 import batch, binary_pack as bp, w3_ref_closure as ref
+    from tools.n01.kojo_candidate import FullInventory
+    from tools.n01.terms import BorrowedIntVector, calls
+    from tools.n01.w3_boot22_io_gfx import ROSTER, ROSTER_FUNC
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the 4.981 roster')
+    root = Path(root)
+    # Read the physical sites with the real headers and the libraries used by the menu.
+    make = 'ERB/CHARA_LIST.ERB'
+    scripts = {ROSTER, ROSTER_FUNC, make, 'ERB/COMMON.ERB', 'ERB/OBJ/GETOBJ.ERB', 'ERB/魔改内容/qol/qol_OBJ.ERB',
+               'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB', 'ERB/CHARALIST_DT/TEMP_CHARA_LIST_BY_DT_個別処理.ERB'}
+    raw = {p.relative_to(root).as_posix(): p.read_bytes() for p in batch.game_inputs(root)
+           if p.suffix.lower() != '.erb' or p.relative_to(root).as_posix() in scripts}
+    manifest = {p: batch.Source(p, sha256(b).hexdigest(), 'utf-8-sig' if b.startswith(batch.BOM_UTF8) else 'utf-8')
+                for p, b in raw.items()}
+    profile = replace(batch.Profile.native_rules(), load_order='emuera-enumerated-v1', baseline='phase-a-game-4981')
+    sy, package = batch.scan_game_symbols(manifest.values(), lambda s: raw[s.path], profile)
+    units = {u.name: u for p in (ROSTER, ROSTER_FUNC, make)
+             for u in lower(raw[p], author=False, aliases={}, symbols=sy, source_path=p)}
+    owner, make_list = units['show_chara_list_dt'], units['make_chara_list']
+    methods = (units['build_filter'], units['build_sortrule'])
+    assert not any(u.issues for u in (owner, make_list, *methods))
+    proc, first, second = [o for o in owner.ops if o.at.line in (254, 346, 353)]
+    old = ref._roster_loans(manifest[ROSTER], owner, proc, proc.value, manifest[make], make_list, sy, sources=raw)
+    assert [(l.shared, l.dimensions) for l in old.values()] == [('', (1,)), ('erh.CHRLIST', (310,)), ('', (1,))]
+
+    # Isolate the two call sites from unrelated menu dependencies, keeping both full implementations.
+    def bind(a=first, b=second, sources=raw):
+        files = {ROSTER: (replace(owner, ops=(a, b)),), ROSTER_FUNC: methods}
+        return batch.bind(files, package=package, sources=sources, writer_symbols=sy, engine_order=tuple(files))
+
+    linked = bind()
+    rows = [(manifest[p], u, None) for p, group in linked.items() for u in group]
+    assert not any(u.issues for _, u, _ in rows)
+    caller = rows[0][1]
+    filt, sort = [op.value.value for op in caller.ops]
+    columns = ('FILTER_TARGET', 'FILTER_OPR', 'FILTER_NUMBER', 'SORT_TARGET')
+    assert filt.args == (*map(BorrowedTextVector, columns), SharedTextSlot('L_DTNAME', (0,)))
+    assert sort.args == (BorrowedTextVector('SORT_TARGET'), BorrowedIntVector('SORT_IS_ASC'))
+    scopes = {(s.path, u.header.line): PUBLIC for s, u, _ in rows}
+    inv = FullInventory(tuple(manifest.values()), rows, [], {}, {}, {}, {}, {}, True, symbols=sy,
+                        scopes=scopes, public_actor_nos=dict.fromkeys(scopes, bp.PUBLIC))
+    proof = prove_ref_closure(rows, sy.sum_sizes, dict.fromkeys((1, 2, 3), PUBLIC),
+                              dict.fromkeys((1, 2, 3)), {}, inventory=inv)
+    def approved(wire):
+        path, digest = bp._ERH_HEADERS[wire]
+        return manifest[path].digest == digest
+    frame = proof.frame_for(proof.entries[2], defaults=sy.sum_sizes, symbols=sy, checked_erh=approved)
+    assert [op.value.limit for op in frame.ops if op.kind == 'for'] == [10, 1]
+    assert [op.kind for op in frame.ops if op.kind.startswith('bulk.')] == ['bulk.shift1.' + n for n in columns[:3]]
+    local = _frame_unit(caller, defaults=sy.sum_sizes, symbols=sy, checked_erh=approved, method_names=proof.method_names[1])
+    assert [len(c.args) for o in local.ops for c in calls(o.value)] == [1, 0]
+    _, counts, grants = bp.full_layout(inv, {'op': {}})
+    assert counts['compiledUnits'] == 3 and not inv.blocked and not counts['titleBound']
+    assert {g.name for g in grants if g.name.startswith('erh.')} == {'erh.' + n for n in (*columns, 'SORT_IS_ASC')}
+
+    # A single explicit element, a substituted column or a changed header invalidates the whole call.
+    call = first.value.value
+    for args in (BareActuals(call.args, range(1, 5), {0}),
+                 BareActuals((call.args[1], call.args[0], *call.args[2:]), range(5))):
+        altered = first._replace(value=first.value._replace(value=replace(call, args=args)))
+        assert bind(altered)[ROSTER][0].issues[0].code == 'ref-argument'
+    header = bp._ERH_HEADERS['erh.FILTER_TARGET'][0]
+    assert bind(sources=raw | {header: raw[header] + b' '})[ROSTER][0].issues[0].code == 'ref-argument'
+    with pytest.raises(ValueError, match='unbound shared REF'):
+        proof.frame_for(proof.entries[2], defaults=sy.sum_sizes, symbols=sy,
+                        checked_erh=lambda w: approved(w) and w != 'erh.FILTER_OPR')
