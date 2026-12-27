@@ -367,10 +367,10 @@ public partial class NextWorkbench
     public override void _Input(InputEvent @event)
     {
         if (_waitPress.HasValue && @event.IsPressed()) _waitPress = null;
-        // Settings, authoring and command sheets own input while visible. Cancel only
+        // The active overlay owns controller cancellation. Dismiss only
         // their top layer, never the waiting game or the title behind them.
-        if (@event is InputEventJoypadButton && (DrawerOpen || SheetOpen || AuthorOpen) &&
-            _overlays.Top is UiLayer.Settings or UiLayer.Confirmation or UiLayer.Tools or UiLayer.Authoring &&
+        if (@event is InputEventJoypadButton &&
+            _overlays.Top is UiLayer.Settings or UiLayer.Confirmation or UiLayer.Tools or UiLayer.Authoring or UiLayer.Map &&
             IsReadingPanelCancel(@event))
         {
             GetViewport().SetInputAsHandled();

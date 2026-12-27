@@ -295,6 +295,9 @@ public partial class NextWorkbench
             TapShortcut(Key.F10);
             await WaitForLayout();
             AssertNative(_privacy && !button.IsVisibleInTree() && AudioServer.IsBusMute(0), "Map leaked under privacy.");
+            await CancelFromController();
+            AssertNative(_privacy && MapNavigationOpen && _overlays.Top == UiLayer.Map,
+                "Concealed controller cancel closed the live map");
             TapShortcut(Key.F10);
             SendShortcut(Key.Enter, false);
             await WaitForLayout();
@@ -335,8 +338,11 @@ public partial class NextWorkbench
             AssertNative(attempts == 1 && MapNavigationOpen && _overlays.Top == UiLayer.Map &&
                 button.IsVisibleInTree() && button.HasFocus(),
                 $"Rejected travel closed or replayed the map: attempts={attempts} top={_overlays.Top}.");
-            TapShortcut(Key.Escape);
-            await WaitForLayout();
+            await CancelFromController();
+            AssertNative(!MapNavigationOpen && !_overlays.BlocksFloating &&
+                UiControl<Button>(_scroll!, "BetaAllActions").HasFocus() &&
+                NextBridge.Latest?.SameInput(frame) == true && NextBridge.Latest.Receipt == frame.Receipt,
+                "Controller map return did not restore the shortcut and original wait");
             await TestMountedMapAsync(frame);
             PhysicalClick(UiControl<Button>(_scroll!, "BetaAllActions"));
             await WaitForLayout();
