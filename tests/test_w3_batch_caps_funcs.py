@@ -13,7 +13,7 @@ from tools.n01.trace_sources import output_root, source_root
 from tools.n01 import terms as t
 from tools.n01.compiler import Op, Span, Unit
 from tools.n01.kojo_core import CoreLoweringError, lower_unit
-from tools.n01.symbols import Symbols
+from tools.n01.symbols import BUILTINS, Symbols
 from tools.n01.w3_batch_caps_funcs import CSV_HASH, SQL, SYNTAX, link_batch
 
 ROOT = source_root()
@@ -96,6 +96,32 @@ def test_closed_memory_query_binds_values_but_not_sql_or_identifiers():
     assert not bind(val,op='string-store',path=p,row=row+1,digest=digest)[1]
     other=t.Builtin(req.name,(req.args[0],t.Format(('SELECT DROP TABLE ',*sql.fragments[1:]))))
     assert not bind(val._replace(value=other),op='string-store',path=p,row=row,digest=digest)[1]
+
+
+@pytest.mark.parametrize('row,column', [(143, '%COL_NAME%'), (170, 'sales_mode'),
+                                        (211, 'sales_cond'), (445, 'shop_cond'), (478, 'types_cond')])
+def test_item_query_keeps_typed_fields_until_the_pinned_site_is_linked(row, column):
+    path = 'ERB/魔改内容/qol/qol_item.ERB'
+    digest, number, *_ = SQL[path, row]
+    symbols = Symbols(native=True, game=True, engine_ordered=True, builtins=BUILTINS, macro_names=set(),
+                      private={'COL_NAME': 1}, private_text={'COL_NAME': 'COL_NAME'})
+    template = f'@"SELECT {column} FROM QOL_ITEM_DB WHERE item_id = {{ARG}}"'
+
+    def link(query, **kw):
+        request = t.expression(f'SQL_P_EXECUTE_SCALAR_STRING("QOL_DISH_DB", {query})', symbols, actual=True)
+        return bind(request, op='text', path=path, row=row, digest=digest, **kw)
+
+    u, grants = link(template)
+    args = (t.Slot('ARG', (0,)),)
+    if row == 143:
+        args = (t.SharedTextSlot('COL_NAME', (0,)), *args)
+    name = f'qol.w52.sql{number}'
+    assert u.ops[0].value == t.Builtin(name, args)
+    assert [(g.name, g.parameters) for g in grants] == [(name, (2, 1) if row == 143 else (1,))]
+    assert not link(template, author=True)[1]
+    assert not link(template + ' + ""')[1]
+    assert not link(template.replace('{ARG}', '%ARGS%'))[1]
+    assert not link(template.replace(column, 'other_column'))[1]
 
 
 def test_sender_does_not_claim_unregistered_author_or_unknown_method():

@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 from .control_rules import ORDERED_SIZE_BANKS
 from .builtin_rules import ARRAY_QUERIES, ORDERED_BUILTINS, SCALARS
+from .w3_batch_caps_funcs import SQL_NAMES
 from .expression_rules import BOUND_ARITY, FOLD_MIN, GUARD_MAX
 from .format_rules import (ALIGNMENTS, FIELD_TYPES, INTEGER_CELL, MAX_WIDTH, MISPLACED_PREFIX,
                            OPEN_TEXT_CALL, TEXT_PARAMETER, WRAPPED_CELL)
@@ -2275,7 +2276,7 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
 
     decimals = 0
 
-    def parse(minimum: int, *, choice: bool = True, radix: bool = False) -> Operand:
+    def parse(minimum: int, *, choice: bool = True, radix: bool = False, query_template: bool = False) -> Operand:
         nonlocal pos, hex_point, decimals
         token = tokens[pos]
         if not token or token == ')':
@@ -2327,11 +2328,11 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
             form = formatted(token[2:-1] if token.startswith('@"') else token, symbols,
                              dialogue=symbols.dialogue_operands)
             parts = form.fragments if isinstance(form, Format) else (form,)
-            # Preserve a padded (or long) quoted form as one string operand.
-            # Do not flatten nested calls/widths into an eager concatenation.
+            # Query linking needs the original typed fields. Padded or long
+            # forms also stay intact to preserve evaluation order and widths.
             if (ordered and isinstance(form, Format) and token.startswith('@"')
-                    and (len(parts) > 16 or any(isinstance(p, (PaddedLiteral, PaddedInteger, PaddedText))
-                                               for p in parts)) and not _contains_node(form, _PriceSlot)):
+                    and (query_template or len(parts) > 16 or any(isinstance(p, (PaddedLiteral, PaddedInteger, PaddedText))
+                                                                 for p in parts)) and not _contains_node(form, _PriceSlot)):
                 if len(parts) > 256:
                     raise Unsupported('string-form')
                 left = form
@@ -2719,7 +2720,10 @@ def expression(text: str, symbols: Symbols | None = None, *, actual: bool = Fals
                             pos += 1
                         else:
                             start = pos
-                            arg = parse(1)
+                            query = (len(actual) == 1 and pure and builtin in SQL_NAMES and ordered
+                                     and symbols.game and not symbols.author_source
+                                     and tokens[pos].startswith('@"') and tokens[pos + 1] in (',', ')'))
+                            arg = parse(1, query_template=query)
                             if (ordered and symbols.game and pure and builtin in ('CHARATU', 'INRANGE')
                                     and tokens[pos] in ('++', '--') and tokens[pos+1] in (',', ')')):
                                 if (type(arg) is not Slot or is_text(arg) or arg.indices != (0,)
