@@ -15,6 +15,7 @@ internal sealed partial class PresentationDrawer
     private Control? _lastRow, _returnRow;
     private int _returnScroll;
     private int _positionRequest;
+    private (int Request, PanelContainer? Panel)? _pendingPosition;
 
     private void BuildDirectory(Container heading, Container pages)
     {
@@ -63,6 +64,7 @@ internal sealed partial class PresentationDrawer
         InterruptDrag();
         if (IsProcessing()) Save();
         ++_positionRequest;
+        _pendingPosition = null;
         _returnScroll = _port.ScrollVertical;
         _returnRow = _lastRow != null && ChoiceVisibility.Readable(_port, _lastRow) ? _lastRow : null;
         foreach (var (page, card, link) in _sections) link.Visible = page == CurrentPage && card.Visible;
@@ -101,7 +103,7 @@ internal sealed partial class PresentationDrawer
         return true;
     }
 
-    private async void LeaveDirectory(PanelContainer? panel)
+    private void LeaveDirectory(PanelContainer? panel)
     {
         int request = ++_positionRequest;
         _directory.Visible = false;
@@ -111,10 +113,19 @@ internal sealed partial class PresentationDrawer
         UpdateDirectoryButton();
         Status(PageHint);
         _port.GrabFocus();
+        _pendingPosition = (request, panel);
+        PositionAfterLayout(request);
+    }
+
+    private async void PositionAfterLayout(int request)
+    {
         // Unfolding a group changes its height and the scrollbar maximum.
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if (!IsInstanceValid(this) || !Visible || !_scrim.Visible || request != _positionRequest ||
-            !_port.HasFocus()) return;
+        if (!IsInstanceValid(this) || !IsInsideTree() || !Visible || !_scrim.Visible ||
+            request != _positionRequest || _pendingPosition is not { } pending || pending.Request != request) return;
+        _pendingPosition = null;
+        if (!_port.HasFocus()) return;
+        var panel = pending.Panel;
         int top = panel == null ? _returnScroll : ContentY(panel);
         if (panel == null)
         {

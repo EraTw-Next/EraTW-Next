@@ -154,6 +154,26 @@ public partial class NextWorkbench
             _mute.SetManual(manual);
             TapShortcut(Key.F2, ctrl: FocusOwner is LineEdit or TextEdit);
             await WaitForLayout(2);
+            if (i == 0)
+            {
+                _drawer.SelectPage(4);
+                await WaitForLayout(3);
+                TapShortcut(Key.G, ctrl: true);
+                await WaitForLayout(3);
+                var link = UiControl<Button>(_drawer, "SettingsJumpLogging");
+                link.GrabFocus();
+                TapShortcut(Key.Enter);
+                TapShortcut(Key.F10);
+                await WaitForLayout(3);
+                AssertNative(_privacy && _overlays.Concealed, "Directory jump escaped concealment.");
+                TapShortcut(Key.F10);
+                await WaitForLayout(6);
+                var logging = UiControl<Button>(_drawer, "BackendLogging");
+                var port = UiControl<ScrollContainer>(_drawer, "SettingsPort");
+                AssertNative(!_privacy && logging.HasFocus() && ChoiceVisibility.Readable(port, logging),
+                    $"Concealed jump lost its group: {FocusOwner?.Name} at {port.ScrollVertical}.");
+                GD.Print("ERATW_DIRECTORY_RESUME:PASS focus=true readable=true");
+            }
             _drawer.SelectPage(2);
             await WaitForLayout(2);
             var previousKey = (Button)_drawer.FindChild("PrivacyPrev", true, false)!;

@@ -149,6 +149,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         if ((uint)page >= _pages.Length) return;
         InterruptDrag();
         ++_positionRequest;
+        _pendingPosition = null;
         _lastRow = _returnRow = null;
         _directory.Visible = false;
         UpdateDirectoryButton();
@@ -188,6 +189,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         InterruptDrag();
         Save();
         ++_positionRequest;
+        _pendingPosition = null;
         _resume = null;
         Visible = false;
         if (_settings.SavePending && _scrim.Visible) NotifySaveFailure();
@@ -216,6 +218,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             Focusable(target) && target.FocusMode != Control.FocusModeEnum.None) target.GrabFocus();
         else FocusCurrentTab();
         _resume = null;
+        if (_pendingPosition is { } pending) PositionAfterLayout(pending.Request);
     }
 
     private void Back()

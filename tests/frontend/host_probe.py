@@ -148,7 +148,8 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
                 raise RuntimeError("The scene alias did not restore the 200% profile.")
             expected = scene[0] if scene else WORKBENCH
             required = [f"ERATW_MODERN_HOST_ENTRY:PASS scene={expected} ", "ERATW_TIMED_MEDIA:PASS waits=20 ",
-                        "ERATW_LIVE_REBIND:PASS", "ERATW_TYPE:PASS", "ERATW_DRAWER:PASS",
+                        "ERATW_LIVE_REBIND:PASS", "ERATW_DIRECTORY_RESUME:PASS focus=true readable=true",
+                        "ERATW_TYPE:PASS", "ERATW_DRAWER:PASS",
                         "ERATW_PAGE_SEARCH:PASS", "ERATW_BACKLOG:PASS", "ERATW_HOLDS:PASS", "ERATW_READING_ADVANCE:PASS",
                         "ERATW_READING_INTERRUPTS:PASS", "ERATW_FLOATING:PASS", "ERATW_INTERRUPTED:PASS",
                         "ERATW_IMAGE_MENU:PASS", "ERATW_DENSE_HITS:PASS", "ERATW_DENSE:PASS",
