@@ -98,7 +98,8 @@ def late_query(query, rewrite, take):
     name, bank = query.name, head.bank
     char = name in ('FINDCHARA', 'CMATCH')
     if ((name, bank) not in {('FINDCHARA', 'CFLAG'), ('FINDCHARA', 'TALENT'), ('CMATCH', 'NO'),
-                             ('MATCH', 'TARGET'), ('FINDELEMENT', 'TARGET')} or len(bounds) > 2
+                             ('MATCH', 'TARGET'), ('FINDELEMENT', 'TARGET'), ('FINDELEMENT', 'RESULT')}
+            or len(bounds) > 2
             or is_text(needle) or None in (needle, *bounds)):
         raise ValueError('unaudited lazy query')
     wire = f'query.{name}.{bank}.2'
@@ -114,7 +115,7 @@ def late_query(query, rewrite, take):
     def axes():
         return tuple(once(i.value if type(i) is Index else Slot(i, (0,)) if type(i) is str else i)
                      for i in ((0, *head.indices[1:]) if name == 'FINDCHARA' else head.indices))
-    size = Slot('CHARANUM', ()) if char else Builtin('query.VARSIZE.TARGET.0', ())
+    size = Slot('CHARANUM', ()) if char else Builtin(f'query.VARSIZE.{bank}.0', ())
     cols = axes() if name == 'FINDCHARA' else ()
     default = once(size) if name == 'FINDCHARA' and len(bounds) < 2 else None
     lo = once(bounds[0]) if bounds else 0

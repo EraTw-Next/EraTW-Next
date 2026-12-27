@@ -288,6 +288,60 @@ def test_original_map_family_becomes_checked_calls_only_in_selected_case():
     assert all(op.at.line == 55 for op in branches)
 
 
+def test_flag_infix_ref_rejects_indexed_owners_and_noncanonical_decimal_spellings():
+    raw = """@Starter
+#DIM DYNAMIC BufRows, 4
+CALLFORM Pick_{FLAG:3}_IDs(BufRows)
+RETURN 1
+@Pick_1_IDs(Vec)
+#DIM REF Vec
+Vec:1 = 92
+RETURN 1
+@Pick_01_IDs(Vect)
+#DIM REF Vect
+RETURN 1
+"""
+    units = script(raw)
+    assert not any(u.issues for u in units)
+    assert prove(units).shapes == {2: {'VEC': (4,)}}
+    assert not prove(script(raw.replace('(BufRows)', '(BufRows:0)'))).shapes
+    assert script(raw.replace('FLAG:3', 'FLAG:LOCAL'))[0].issues[0].code == 'dynamic'
+
+
+def test_original_party_binds_five_vectors_only_to_decimal_arms():
+    from tests.n01_linked import bind_public, original_scripts
+    from tools.n01 import batch, binary_pack as bp
+
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the 4.981 party routes')
+    root = Path(root)
+    folder = root / 'ERB/イベント関連/宴会'
+    paths = {p.relative_to(root).as_posix() for p in folder.glob('ENKAI_*.ERB')}
+    paths.update({'ERB/イベント関連/宴会.ERB', 'ERB/MOVEMENTS/物件関連/COMMON2.ERB'})
+    raw, manifest, sy, package = original_scripts(root, paths)
+    numbers = {1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12}
+    routes = {f'enkai_{n}_参加者設定' for n in numbers}
+    names = routes | {f'enkai_{n}_パラメータ補正' for n in numbers - {11, 12}}
+    names.update({'enkai_entry', 'enkai_entry_charalist', 'get_mapid',
+                  'enkai_10_主催者', 'enkai_8_主催者', 'enkai_8_住所不定キャラ'})
+    assert package.labels['enkai_xxx_参加者設定'] == 1
+    order = batch.engine_order(root, paths, sorted_mode=False)
+    files = {}
+    for path in order:
+        units = lower(raw[path], author=False, aliases={}, symbols=sy, source_path=path)
+        files[path] = tuple(u for u in units if u.name in names)
+    inv = bind_public(files, raw, manifest, sy, package, order)
+    assert {u.name for _, u, _ in inv.units} == names
+    caller, = (u for _, u, _ in inv.units if u.name == 'enkai_entry')
+    form, = (o for o in caller.ops if o.kind == 'call-form-args')
+    assert form.value.form.fragments == ('ENKAI_', Slot('FLAG', (30,)), '_参加者設定')
+    assert dict(form.routes) == dict.fromkeys(routes, ('borrow',) * 5)
+    _, counts, grants = bp.full_layout(inv, {'op': {}})
+    assert counts['compiledUnits'] == len(names) and not inv.blocked
+    assert {'frame.d.i.lend', 'frame.s.i.lend', 'frame.d.i.bind', 'host.call_missing',
+            'query.FINDELEMENT.RESULT.2', 'query.VARSIZE.RESULT.0'} <= {g.name for g in grants}
+
+
 def test_full_layout_routes_two_extents_through_one_reborrow_without_counting_clones():
     from hashlib import sha256
     from tools.n01.batch import Source

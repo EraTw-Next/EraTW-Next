@@ -5,6 +5,7 @@ REQUIRED_FORMS = {
     (('name', 'selector'), False): 'call-form',
     (('name', 'private-int'), False): 'call-form',
     (('name', 'offset'), False): 'call-form',
+    (('name', 'flag', 'name'), True): 'call-form',
     (('name', 'args', 'name'), True): 'call-form',
     (('name', 'args'), True): 'call-form',
     (('callback',), True): 'call-form',

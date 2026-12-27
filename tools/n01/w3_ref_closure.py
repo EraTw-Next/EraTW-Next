@@ -528,7 +528,10 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                         continue
                     if not form.fragments or not isinstance(form.fragments[0], str) or not form.fragments[0]:
                         continue
-                    candidates = tuple(_candidates(_template(folded, exact=True), index))
+                    # Match the linker's decimal spelling before assigning a
+                    # shape. A digit run like 01 can never be an integer key.
+                    candidates = tuple(n for n in _candidates(_template(folded, exact=True), index)
+                                       if may_name(folded, _fold(n)))
                     if len({_fold(n) for n in candidates}) != len(candidates):
                         continue
                     if retired:
@@ -536,8 +539,7 @@ def prove_ref_closure(units, defaults, scopes, books, events, *, inventory=None)
                         # its actual FORM, not just a prefix. A failed unrelated
                         # by-value arm cannot erase a different, unique REF owner.
                         for n in candidates:
-                            if (n in wanted and counts[n] == 1 and dispatch_name(n)
-                                    and may_name(folded, _fold(n))):
+                            if n in wanted and counts[n] == 1 and dispatch_name(n):
                                 yield op, Call(n, op.value.args), ()
                         continue
                     rows = []

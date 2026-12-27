@@ -1062,6 +1062,10 @@ def _required_form(parts, tail, symbols, private):
     def role(part):
         if isinstance(part, str) and NAME.fullmatch(part):
             return 'name'
+        if (symbols.game and not symbols.author_source and type(part) is Slot and part.bank in OFFSET_BANKS
+                and len(part.indices) == 1 and type(part.indices[0]) is int
+                and not _index_shadowed(part.bank, symbols)):
+            return 'flag'
         if isinstance(part, Slot) and part.indices == (0,):
             if part.bank in COMMAND_SELECTORS and not _index_shadowed(part.bank, symbols):
                 return 'selector'
