@@ -100,6 +100,16 @@ def write_backdrop_probe(root: Path) -> tuple[Path, Path]:
     return profile, watch
 
 
+def validate_transition_trace(stdout: str) -> None:
+    prefix = "ERATW_SESSION_TRANSITION "
+    phases = ("stop prepared stopped rebound",) + ("restart prepared stopped started rebound observed",) * 3
+    expected = [f"{prefix}id={index} phase={phase}"
+                for index, sequence in enumerate(phases, 1) for phase in sequence.split()]
+    actual = [line for line in stdout.splitlines() if line.startswith(prefix)]
+    if actual != expected:
+        raise RuntimeError(f"Unexpected native session transition order: {actual!r}")
+
+
 def execute(executable: str, project: Path, game: Path, expected: str,
             appearance: Path, appearance_mode: str) -> dict:
     verify_modern_entries(project)
@@ -135,7 +145,10 @@ def execute(executable: str, project: Path, game: Path, expected: str,
             raise RuntimeError("Failed project switch wrote to an author document.")
     print(result.stdout)
     print(result.stderr)
-    return validate_preview(result, expected, appearance_mode)
+    record = validate_preview(result, expected, appearance_mode)
+    if environment.get("ERATW_TRACE_PROJECTION") == "1":
+        validate_transition_trace(result.stdout)
+    return record
 
 
 def required_scroll_markers(appearance_mode: str) -> list[str]:

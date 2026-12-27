@@ -122,6 +122,7 @@ public partial class NextWorkbench
         AssertNative(await RestartAsync(), "Actual native restart failed.");
         frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
             Transcript(f).Contains(welcome));
+        TraceTransition("observed");
         AssertNative(Transcript(frame).Contains("NEXT_STATE:0:初始称呼"), "World state leaked across restart.");
         AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, old.Revision, "10"), "Prior-generation input accepted.");
         AssertNative(ReadEvents(archive).Any(e => e.Text.Contains("NEXT_TRANSIENT_A")),
@@ -131,6 +132,7 @@ public partial class NextWorkbench
         AssertNative(await RestartAsync(), "Restart while waiting for input failed.");
         frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
             Transcript(f).Contains(welcome));
+        TraceTransition("observed");
         AssertNative(Transcript(frame).Contains("NEXT_STATE:0:初始称呼"), "Repeated restart changed initial state.");
         GD.Print("ERATW_NATIVE_JOURNAL:PASS " + JsonSerializer.Serialize(new
         {
@@ -374,6 +376,7 @@ public partial class NextWorkbench
             AssertNative(await RestartAsync(), "Reading-scene fixture restart failed.");
             frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome) &&
                 f.SessionId != nextMenu.SessionId);
+            TraceTransition("observed");
             var initial = frame;
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             using var lateA = _backdropProfile is { } profile

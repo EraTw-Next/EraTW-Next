@@ -9,25 +9,45 @@ public partial class NextWorkbench
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private bool _transitioning, _closing;
 
+    private int _transitionNumber;
+
+    private void TraceTransition(string phase)
+    {
+        if (_traceProjection)
+            GD.Print($"ERATW_SESSION_TRANSITION id={_transitionNumber} phase={phase}");
+    }
+
     private async Task<bool> TransitionAsync(bool restart)
     {
         // Repeated UI restart clicks are one operation, not queued resets.
         if (_transitioning || _closing) return false;
         await _lifecycle.WaitAsync();
-        _transitioning = true;
-        EndTitle();
-        ObserveSceneMedia();
-        SyncPanelInput();
-        RenderChoices(); RenderInput();
         try
         {
-            if (restart) await _nativeMain.NextRestartAsync();
-            else await _nativeMain.NextStopAsync();
+            _transitioning = true;
+            ++_transitionNumber;
+            TraceTransition(restart ? "restart" : "stop");
+            EndTitle();
+            ObserveSceneMedia();
+            SyncPanelInput();
+            RenderChoices(); RenderInput();
+            TraceTransition("prepared");
+            if (restart)
+            {
+                await _nativeMain.NextRestartAsync(() => TraceTransition("stopped"));
+                TraceTransition("started");
+            }
+            else
+            {
+                await _nativeMain.NextStopAsync();
+                TraceTransition("stopped");
+            }
             return true;
         }
         catch (Exception error)
         {
-            _state.Text = "会话切换未完成，保留原宿主：" + error.Message;
+            TraceTransition("failed");
+            _state.Text = "会话切换未完成，请查看诊断信息：" + error.Message;
             _diagnostics.Show();
             GD.PushError(error.ToString());
             return false;
@@ -35,9 +55,16 @@ public partial class NextWorkbench
         finally
         {
             _transitioning = false;
-            SyncPanelInput();
-            RenderChoices(); RenderInput();
-            _lifecycle.Release();
+            try
+            {
+                SyncPanelInput();
+                RenderChoices(); RenderInput();
+                TraceTransition("rebound");
+            }
+            finally
+            {
+                _lifecycle.Release();
+            }
         }
     }
 

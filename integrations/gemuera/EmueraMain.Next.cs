@@ -26,9 +26,10 @@ public partial class EmueraMain
         working = false;
     }
 
-    internal async Task NextRestartAsync()
+    internal async Task NextRestartAsync(Action stopped)
     {
         await NextStopAsync();
+        stopped();
         if (!await StartLegacySessionAsync())
             throw new InvalidOperationException("Native restart failed; inspect the upstream startup error.");
         working = true;

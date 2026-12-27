@@ -3,7 +3,7 @@ import json
 import subprocess
 import unittest
 
-from tools.ci.native import required_scroll_markers, validate_map_input, validate_preview, validate_run
+from tools.ci.native import required_scroll_markers, validate_map_input, validate_preview, validate_run, validate_transition_trace
 
 
 class NativeResultTests(unittest.TestCase):
@@ -49,6 +49,18 @@ class NativeResultTests(unittest.TestCase):
                     validate_map_input(self.result(stdout=output.replace(row, changed)))
         with self.assertRaises(RuntimeError):
             validate_map_input(self.result(stdout=output, stderr="ERROR: late shutdown failure"))
+
+    def test_session_trace_requires_each_restart_in_order(self):
+        rows = ["unrelated diagnostic"]
+        for index in range(1, 5):
+            phases = ["stop", "prepared", "stopped", "rebound"] if index == 1 else [
+                "restart", "prepared", "stopped", "started", "rebound", "observed"]
+            rows.extend(f"ERATW_SESSION_TRANSITION id={index} phase={phase}" for phase in phases)
+        validate_transition_trace("\n".join(rows))
+        for changed in (rows[:-1], rows + rows[-1:], rows[:7] + rows[7:9][::-1] + rows[9:],
+                        rows[:-1] + [rows[-1].replace("observed", "failed")]):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                validate_transition_trace("\n".join(changed))
 
     def test_clean_run(self):
         self.assertEqual(validate_run(self.result()), {"expectedWelcome": "NEXT_READY"})
