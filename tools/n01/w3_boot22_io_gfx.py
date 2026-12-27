@@ -3,12 +3,13 @@ from functools import lru_cache
 from hashlib import sha256
 import re
 
-from .compiler import Op
+from .compiler import Op, TITLE_DIGEST
 from .terms import (Builtin, Choice, Expr, Format, Literal, Slot,
                     Store, TextStore, _index_shadowed, arguments, expression, formatted)
 
 # The game manifest owns these instructions; neither a basename nor a .story is sufficient.
 SOURCES = {
+    'ERB/TITLE.ERB': (TITLE_DIGEST, (19, 63, 75, 95, 111)),
     'ERB/CASINO/CASINO.ERB': ('54a7d73c623c6fa07ea5d6becf7725bd91deb98989661e1e863b8eee838ac702', (14,)),
     'ERB/DLC/魔法DLC/魔法相关函数.ERB': ('b86fe961dcbfd635636df2cc64bafdd88bf2fa9f8c7208852b0472a138dee650',(122,125)),
     'ERB/BBAS_MOB/MOB_SYSTEM_HELPERS.ERB': ('90929f7a9375189f11ab4fb938a14437624b807ee55b21dc6b5ba208b508b8a5', (527, 553, 554)),
@@ -47,12 +48,14 @@ TIMER = 'GETANIMETIMER'
 # Mirror Boot22Ui.Allows: multiple source rows may share one zero-argument effect.
 PINS = {wire: frozenset((path, SOURCES[path][0], row, start, stop) for path, row, start, stop in sites)
         for wire, sites in {
-    'host.boot22.center': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 741, 19339, 19357),),
+    'host.boot22.center': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 741, 19339, 19357),
+                           ('ERB/TITLE.ERB', 63, 1676, 1693), ('ERB/TITLE.ERB', 95, 3228, 3247)),
     'host.boot22.left': (('ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB', 745, 19440, 19456),
-                         ('ERB/fromEN/MISC.ERB', 199, 6165, 6180)),
+                         ('ERB/fromEN/MISC.ERB', 199, 6165, 6180),
+                         ('ERB/TITLE.ERB', 75, 2301, 2316), ('ERB/TITLE.ERB', 111, 3593, 3610)),
     'host.boot22.right': (('ERB/fromEN/MISC.ERB', 183, 5608, 5625),),
     'host.boot22.clearbox': (('ERB/DLC/开锁系统.ERB', 230, 10803, 10817),),
-    'host.boot22.resetbg': (('ERB/SHOP関連/TUTORIAL.ERB', 901, 78464, 78476),),
+    'host.boot22.resetbg': (('ERB/SHOP関連/TUTORIAL.ERB', 901, 78464, 78476), ('ERB/TITLE.ERB', 19, 303, 315)),
     SPRITE + '.child': (('ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB', 206, 6684, 6736),),
     SPRITE + '.mob': [('ERB/ステータス表示関連/モブ子表示.ERB', 159+i, 6714+52*i, 6764+52*i) for i in range(12)],
     SPRITE + '.shop': [('ERB/ステータス表示関連/モブ店員関連.ERB', 568+i, 21701+50*i, 21749+50*i) for i in range(6)],

@@ -9,7 +9,7 @@ from tools.n01 import binary_pack as bp, terms as t
 from tools.n01.compiler import Op, Span, Unit
 from tools.n01.kojo_core import CoreLoweringError, Interact, lower_unit, lower_expr
 from tools.n01.symbols import Symbols, Shared
-from tools.n01.w3_boot22_io_gfx import METHODS, SOURCES, SPRITES, descriptors, statement
+from tools.n01.w3_boot22_io_gfx import METHODS, PINS, SOURCES, SPRITES, descriptors, statement
 
 ROOT = source_root()
 
@@ -50,8 +50,12 @@ def test_original_presentations_require_the_right_sites_and_live_queries():
     with patch.dict(BATCH), patch.dict(bp._EFFECTS), patch.dict(bp._PURE):
         descriptors(bp._EFFECTS,bp._PURE)
         for f,row,kind in [('SEX_TATTOO.ERB',741,'center'),('MISC.ERB',183,'right'),('MISC.ERB',199,'left'),
+                           ('TITLE.ERB',19,'resetbg'),('TITLE.ERB',63,'center'),('TITLE.ERB',75,'left'),
+                           ('TITLE.ERB',95,'center'),('TITLE.ERB',111,'left'),
                            ('TUTORIAL.ERB',901,'resetbg'),('开锁系统.ERB',230,'clearbox')]:
             op, = original(f,row)
+            path, _, _ = source(f)
+            assert (path, SOURCES[path][0], row, op.at.start, op.at.stop) in PINS[op.kind]
             grants,_ = bp.native_policy({op.kind})
             unit=Unit('show',op.at,(op,Op('return',0,op.at)),(),source_name='show')
             assert lower_unit(unit,bindings=grants).nodes[0].value.capability == grants[0].id
@@ -62,6 +66,14 @@ def test_original_presentations_require_the_right_sites_and_live_queries():
             bp.native_policy({'GETKEYTRIGGERED'})
         rgb, = original('SHOW_PANTIES.ERB',114,sym(private=dict.fromkeys(('RED','GREEN','BLUE'),1)))
         assert rgb.value == t.Builtin('COLOR_FROMRGB',tuple(t.Slot(k,(0,)) for k in ('RED','GREEN','BLUE')))
+
+def test_title_alignment_requires_the_original_line_and_file():
+    path, raw, _ = source('TITLE.ERB')
+    op, = original('TITLE.ERB', 63)
+    assert original('TITLE.ERB', 63, author=True) is None
+    assert original('TITLE.ERB', 63, line='ALIGNMENT LEFT') is None
+    assert statement(path, raw + b' ', op.at, 'ALIGNMENT CENTER', sym(),
+                     author=False, method=False, release=True) is None
 
 def test_original_fixed_width_and_integer_magnitude_render_in_order():
     ops = original('DRUG_MENU.ERB',290)

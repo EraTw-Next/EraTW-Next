@@ -175,6 +175,7 @@ internal sealed partial class ErbLoader
     }
 
     private sealed class Boot22Ui(string n) : IAtomicHost, Host.IPinnedEffect {
+        private static readonly string TitleDigest = Host.TitleLoadSite.Pin.Digest.ToUpperInvariant();
         public bool Allows(DataRef src) {
             bool pin(string path, string hash, params (uint row, ulong start, ulong stop)[] spans) {
                 foreach (var (r,a,b) in spans)
@@ -191,10 +192,13 @@ internal sealed partial class ErbLoader
                 ListWire + "column" => pin(ListSave, SaveDigest, (875,27624,27768)),
                 ListWire + "attr" => pin(ListSave, SaveDigest, (876,27770,27915),(877,27917,28069),(878,28071,28225),(879,28227,28382)),
                 "qol.w52.boot22_sprite.child" => pin("ERB/DLC/CHILD_ACTOR/CHILD_ACTOR_APPEARANCE.ERB","0B58BA623F9020FE868C964094FB1AEE271ABCD82FDA77C14C50675E5D246B4D",(206,6684,6736)),
-                "host.boot22.center" => pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(741,19339,19357)),
-                "host.boot22.left" => pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(745,19440,19456)) || pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(199,6165,6180)),
+                "host.boot22.center" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (63,1676,1693), (95,3228,3247)) ||
+                    pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(741,19339,19357)),
+                "host.boot22.left" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (75,2301,2316), (111,3593,3610)) ||
+                    pin("ERB/DLC/SEX_TATTOO/SEX_TATTOO.ERB","F8CBD0782E2512F5D752F3AE064A9EE4024AF27DA8AE671B5634333F333617EF",(745,19440,19456)) || pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(199,6165,6180)),
                 "host.boot22.clearbox" => pin("ERB/DLC/开锁系统.ERB","C4998D8834EF6EF7554681060A732F2D91ABE468973CE84C3058F4AA0486A722",(230,10803,10817)),
-                "host.boot22.resetbg" => pin("ERB/SHOP関連/TUTORIAL.ERB","347FB282609423AE6AC9C19A55E371741DF3750557A7CAB53E04EFD3161ACDDF",(901,78464,78476)),
+                "host.boot22.resetbg" => pin(Host.TitleLoadSite.Pin.Path, TitleDigest, (19,303,315)) ||
+                    pin("ERB/SHOP関連/TUTORIAL.ERB","347FB282609423AE6AC9C19A55E371741DF3750557A7CAB53E04EFD3161ACDDF",(901,78464,78476)),
                 "host.boot22.right" => pin("ERB/fromEN/MISC.ERB","A49AB9A582FC16A9574FD2984F2E5479DC5C7E080EACE77EC3C30EC285E47B33",(183,5608,5625)),
                 "qol.w52.boot22_sprite.mob" => pin("ERB/ステータス表示関連/モブ子表示.ERB","BBEF87154FAEDA98D7FD83615CDC779BA0C7DD4A0A9CC45E3D32E085A720082D",(159,6714,6764),(160,6766,6816),(161,6818,6868),(162,6870,6920),(163,6922,6972),(164,6974,7024),(165,7026,7076),(166,7078,7128),(167,7130,7180),(168,7182,7232),(169,7234,7284),(170,7286,7336)),
                 "qol.w52.boot22_sprite.shop" => pin("ERB/ステータス表示関連/モブ店員関連.ERB","52D7D2912E27802FDFAFBDF38B13931731C1DC61E5277BE3FAA8E9FC6C01DB24",(568,21701,21749),(569,21751,21799),(570,21801,21849),(571,21851,21899),(572,21901,21949),(573,21951,21999)),
