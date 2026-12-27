@@ -194,3 +194,23 @@ for module in (launch, native_client, modern_entry, run_mounted_trial):
             build_host(project, "godot", "dotnet", native_pack=False)
         run.assert_called_once()
         self.assertTrue(run.call_args.args[0][1].endswith("compose_gemuera.py"))
+
+    def test_player_checks_changes_from_build_and_editor_before_next_launch(self):
+        for stage, count in (("dotnet", 2), ("godot", 3), (None, 3)):
+            with self.subTest(stage=stage):
+                project = self.project()
+
+                def step(args, **kwargs):
+                    if args[0] == stage:
+                        (project / "override.cfg").write_text(
+                            '[editor_plugins]\nenabled=PackedStringArray("res://addons/other/plugin.cfg")\n',
+                            encoding="utf8")
+
+                with patch("subprocess.run", side_effect=step) as run:
+                    if stage is None:
+                        build_host(project, "godot", "dotnet", native_pack=False)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "editor startup plugin"):
+                            build_host(project, "godot", "dotnet", native_pack=False)
+                    self.assertEqual(run.call_count, count)
+                    self.assertEqual(run.call_args_list[-1].args[0][0], "dotnet" if count == 2 else "godot")

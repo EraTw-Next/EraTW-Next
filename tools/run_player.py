@@ -27,8 +27,10 @@ def build_host(project: Path, godot: str, dotnet: str, *, native_pack: bool) -> 
     if native_pack and not any((project / "Next").glob("N01*.cs")):
         raise ValueError("N01 native host overlay is unavailable")
     subprocess.run([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], cwd=project, env=env, check=True)
+    verify_modern_entries(project)
     subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
                    cwd=project, env=env, check=True)
+    verify_modern_entries(project)
 
 
 def host_command(project: Path, godot: str, game: Path, render: list[str], options: list[str]) -> list[str]:
