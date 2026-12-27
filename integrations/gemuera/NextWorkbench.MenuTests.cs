@@ -149,6 +149,19 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(approve.IsVisibleInTree() && UiControl<Button>(panel, "AuthorCancel").HasFocus(),
             "Discarding a draft did not start on Cancel.");
+        await CancelFromController();
+        AssertNative(AuthorOpen && !approve.IsVisibleInTree() && panel.HasDraft && editor.HasFocus() &&
+            editor.GetCaretLine() == 1 && editor.GetCaretColumn() == 2,
+            "Controller dismissed the author tab instead of the draft question.");
+        await CancelFromController();
+        AssertNative(!AuthorOpen && origin.HasFocus() && panel.HasDraft && NextBridge.Latest?.SameInput(waiting) == true &&
+            NextBridge.Latest.Receipt == waiting.Receipt, "Controller lost draft, author opener or active wait");
+        origin.EmitSignal(BaseButton.SignalName.Pressed);
+        await WaitForLayout();
+        AssertNative(AuthorOpen && editor.HasFocus() && editor.Text == "\n" + document && editor.HasUndo() &&
+            editor.GetCaretLine() == 1 && editor.GetCaretColumn() == 2, "Resumed author tab lost draft history");
+        disconnect.EmitSignal(BaseButton.SignalName.Pressed);
+        await WaitForLayout();
         var hit = approve.GetGlobalRect().GetCenter();
         ReadingPointer(hit, true);
         foreach (var point in new[] { Vector2.Zero, hit })
