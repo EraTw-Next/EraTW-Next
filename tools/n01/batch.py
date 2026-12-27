@@ -1764,14 +1764,15 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
         # Event labels are a host-owned group, not one static procedure winner.
         # Resolve every exact declaration already certified as that event group;
         # ordinary calls continue through the W3 scope/public/shared resolver.
-        if name in event_groups:
-            return tuple(names[name])
+        # Preserve multiplicity until the scheduler checks required and
+        # optional entries. An ambiguous optional ABLUP is not absent.
+        if name in event_groups or scopes is None:
+            return tuple(names.get(name, ()))
         if name in ordered_winners:
             # Count declarations before selecting E's first non-event winner.
             # A scoped duplicate must still be visible in its entirety.
             locations = tuple(names.get(name, ()))
-            if scopes is not None and (scopes.get(caller) is None or any(
-                    scopes.get(p) != scopes[caller] for p in locations)):
+            if scopes.get(caller) is None or any(scopes.get(p) != scopes[caller] for p in locations):
                 return ()
             return locations
         return _w3_target_locations(
@@ -2610,18 +2611,17 @@ def bind(files: dict[str, tuple[Unit, ...]], *, package: PackageNames | None = N
                         entries = (('SHOW_JUEL', 'SHOW_ABLUP_SELECT', 'USERABLUP')
                                    + tuple(f'ABLUP{i}' for i in range(100)))
                         for entry in entries:
-                            matches = _w3_target_locations(
-                                entry.casefold(), loc, names, scopes=scopes, public_actor_nos=public_actor_nos,
-                                shared_edges=shared_edges, ordered_winners=ordered_winners)
-                            if package and (package.opaque or package.labels[entry.casefold()] != len(matches)):
+                            key = entry.casefold()
+                            matches = begin_targets(key, loc)
+                            if package and (package.opaque or package.labels[key] != len(matches)):
                                 fail(loc, Issue('begin-entry', op.at))
                                 continue
                             if not matches:
-                                if entry in ('SHOW_JUEL', 'SHOW_ABLUP_SELECT', 'USERABLUP'):
+                                if names.get(key) or entry in ('SHOW_JUEL', 'SHOW_ABLUP_SELECT', 'USERABLUP'):
                                     fail(loc, Issue('begin-entry', op.at))
                                 continue
-                            if scopes is None and entry.casefold() in ordered_winners:
-                                matches = [ordered_winners[entry.casefold()]]
+                            if key in ordered_winners and ordered_winners[key] in matches:
+                                matches = (ordered_winners[key],)
                             if len(matches) != 1:
                                 fail(loc, Issue('begin-entry', op.at))
                                 continue

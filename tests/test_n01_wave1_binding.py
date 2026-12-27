@@ -314,6 +314,17 @@ class Wave1BindingTests(unittest.TestCase):
             linked = bind({'a.erb': tuple(group), 'b.erb': units_of(extra)})
             event = next(u for u in linked['a.erb'] if u.source_name == 'EVENTEND')
             self.assertEqual(event.issues[0].code, 'begin-entry')
+            package = PackageNames()
+            for raw in (complete, extra):
+                builtin_conflicts(raw, package, erb=True)
+            files = {'a.erb': tuple(group), 'b.erb': units_of(extra)}
+            scopes = {(p, i): 'public' for p, units in files.items() for i in range(len(units))}
+            def scheduler():
+                ordered = bind(files, package=package, engine_order=('b.erb', 'a.erb'), scopes=scopes)
+                return next(u for u in ordered['a.erb'] if u.name == 'eventend')
+            self.assertFalse(scheduler().issues)
+            scopes['b.erb', 0] = 'other'
+            self.assertEqual(scheduler().issues[0].code, 'begin-entry')
         # Existing BEGIN rules stay intact.
         title = b'@SYSTEM_TITLE\nRETURN 0\n@EVENTEND\nWAIT\n'
         self.assertFalse(bind_begin(title, value='TITLE').issues)
