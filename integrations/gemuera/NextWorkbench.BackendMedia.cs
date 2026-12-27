@@ -91,11 +91,9 @@ public partial class NextWorkbench
                 view.SaveDrawerPreferences(index);
                 return;
             }
-            using var prefs = new ConfigFile();
-            var result = prefs.Load(ScrollPrefs);
-            if (result != Error.Ok && result != Error.FileNotFound) throw new System.IO.IOException("无法读取绘卷设置");
-            prefs.SetValue("appearance", "theme", BetaThemes[index].Id);
-            if (prefs.Save(ScrollPrefs) != Error.Ok) throw new System.IO.IOException("绘卷设置无法保存");
+            string path = ScrollPrefs;
+            if (SessionOnlyPreference(path)) throw new System.IO.IOException("绘卷设置无法保存");
+            SaveField(path, "appearance", "theme", BetaThemes[index].Id);
         }
 
         internal static void RegisterDrawerControls(BackendSettingsBridge b, Func<ScrollView?> get)

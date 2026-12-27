@@ -136,6 +136,10 @@ public partial class NextWorkbench
         string original = scroll + ".original";
         File.WriteAllText(original, "[extra]\nfuture=17\n");
         File.CreateSymbolicLink(scroll, original);
+        var launch = new BackendSettingsBridge();
+        ScrollView.RegisterDrawerControls(launch, () => null);
+        var theme = launch.Items.Single(item => item.Id == "ScrollTheme");
+        AssertNative(!launch.Select(theme, 1), "Launch gallery accepted a disposable theme.");
         var baseline = ReadDrawerLayout();
         var edited = baseline with { Points = baseline.Points + 1, Spacing = 8 };
         AssertNative(baseline.Scroll && !ApplyDrawerLayout(edited) && !ApplyDrawerLayout(edited) &&
@@ -143,6 +147,8 @@ public partial class NextWorkbench
             "Rejected scroll path was overwritten or reported saved on retry.");
         File.Delete(scroll);
         File.Move(original, scroll);
+        AssertNative(launch.Select(theme, 1) && ScrollView.DrawerTheme(null) == 1,
+            "Launch gallery failed to reload the recovered theme.");
         AssertNative(ApplyDrawerLayout(edited), "Repaired scroll preferences did not retry.");
         using var config = new ConfigFile();
         AssertNative(config.Load(scroll) == Error.Ok && config.GetValue("extra", "future").AsInt32() == 17 &&
