@@ -67,6 +67,14 @@ public partial class NextWorkbench
             AssertNative(keys[0].HasFocus() && body.Text.StartsWith(fullLabel, StringComparison.Ordinal) &&
                 body.GetVScrollBar().Value <= 1, "Reverse Tab left another action in the preview.");
             AssertPendingScroll(menu);
+            foreach (int index in new[] { 1, 0 })
+            {
+                PhysicalClick(keys[index]);
+                await WaitForLayout();
+                AssertPendingScroll(menu);
+                AssertNative(keys[index].HasFocus() && body.Text.StartsWith(menu.Choices[index].Label,
+                    StringComparison.Ordinal), $"Click did not reveal caption {index}.");
+            }
             for (int step = 0; step < 6 && !body.HasFocus(); step++) TapShortcut(Key.Tab);
             await WaitForLayout();
             var bar = body.GetVScrollBar();

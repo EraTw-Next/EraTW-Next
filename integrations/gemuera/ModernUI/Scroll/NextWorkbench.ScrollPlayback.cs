@@ -316,6 +316,9 @@ public partial class NextWorkbench
 
         internal bool RouteBetaInput(InputEvent input)
         {
+            // FocusEntered runs before ButtonDown. Identify the event that
+            // moved focus even when the global mouse snapshot is already up.
+            _answerPointerDown = input is InputEventMouseButton { Pressed: true } press ? press.ButtonIndex : null;
             if (input is InputEventMouseButton { Pressed: true } or InputEventKey { Pressed: true })
                 PauseDisplay();
             if (!IsVisibleInTree() || OutsideDialog) return false;

@@ -69,6 +69,7 @@ public partial class NextWorkbench
         private readonly List<Button> _confirmButtons = [];
         private Control _answers = null!, _interactionPrompt = null!;
         private Button? _pressedAnswer;
+        private MouseButton? _answerPointerDown;
         private int _answerStart, _answerCapacity, _revealedAnswer = -1;
         private string _questionText = "", _questionHeading = "", _answerBody = "";
         private double _questionOffset;
@@ -1053,9 +1054,9 @@ public partial class NextWorkbench
                     if (index < _answerStart || index >= _answerStart + _answerCapacity)
                         LayoutAnswers(index / _answerCapacity * _answerCapacity);
                     Reveal();
-                    if (!Godot.Input.IsMouseButtonPressed(MouseButton.Left) &&
-                        (surface is null || !Godot.Input.IsMouseButtonPressed(MouseButton.Middle) &&
-                        !Godot.Input.IsMouseButtonPressed(MouseButton.Right))) revealing = false;
+                    if (_answerPointerDown != MouseButton.Left &&
+                        (surface is null || _answerPointerDown is not (MouseButton.Middle or MouseButton.Right)))
+                        revealing = false;
                 };
                 key.ButtonDown += () => {
                     _pressedAnswer = null;
