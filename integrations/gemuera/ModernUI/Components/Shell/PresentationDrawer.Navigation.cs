@@ -131,6 +131,7 @@ internal sealed partial class PresentationDrawer
         {
             if (_returnRow != null && Focusable(_returnRow)) _returnRow.GrabFocus();
             _port.ScrollVertical = top;
+            RevealFocus();
             return;
         }
         var first = _order.FirstOrDefault(c => panel.IsAncestorOf(c) && Focusable(c) &&

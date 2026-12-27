@@ -355,6 +355,33 @@ public partial class NextWorkbench
         GD.Print("ERATW_MEDIA_PICKER:PASS guarded=true staleIgnored=true local=true linkRejected=true sameWait=true");
     }
 
+    private async Task TestDirectoryResizeAsync()
+    {
+        _drawer.SelectPage(4);
+        await WaitForLayout(3);
+        TapShortcut(Key.G, ctrl: true);
+        await WaitForLayout(3);
+        UiControl<Button>(_drawer, "SettingsJumpLogging").GrabFocus();
+        TapShortcut(Key.Enter);
+        await WaitForLayout(6);
+        var logging = UiControl<Button>(_drawer, "BackendLogging");
+        var port = UiControl<ScrollContainer>(_drawer, "SettingsPort");
+        AssertNative(logging.HasFocus() && ChoiceVisibility.Readable(port, logging),
+            $"Logging jump missed its row at {port.ScrollVertical}: {FocusOwner?.Name}");
+        TapShortcut(Key.G, ctrl: true);
+        await WaitForLayout(3);
+        TapShortcut(Key.F10);
+        await ResizeReadingFixtureAsync(new(720, 600));
+        TapShortcut(Key.F10);
+        await WaitForLayout(4);
+        TapShortcut(Key.Escape);
+        await WaitForLayout(6);
+        AssertNative(DrawerOpen && logging.HasFocus() && ChoiceVisibility.Readable(port, logging),
+            $"Directory return after resize: focus={FocusOwner?.Name} scroll={port.ScrollVertical} viewport={port.GetGlobalRect()} row={logging.GetGlobalRect()}");
+        await ResizeReadingFixtureAsync(new(1280, 720));
+        GD.Print("ERATW_DIRECTORY_RESIZE:PASS focus=true readable=true");
+    }
+
     private async Task TestFixedCanvasAsync()
     {
         try
@@ -408,6 +435,7 @@ public partial class NextWorkbench
             AssertNative(!_privacy && DrawerOpen && W1InView(panel) && panel.Size == wide &&
                 FocusOwner is { } owner && owner == settingsFocus && panel.IsAncestorOf(owner),
                 $"Restored settings privacy={_privacy} drawer={DrawerOpen} rect={panel.GetGlobalRect()} wide={wide} visible={W1InView(panel)} focus={FocusOwner?.Name}");
+            await TestDirectoryResizeAsync();
             AssertPendingScroll(frame);
             TapShortcut(Key.Escape);
             await WaitForLayout();
