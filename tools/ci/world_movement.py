@@ -365,6 +365,7 @@ ADDCHARA 0"""
             # activates self-input, readback, PNG writes or a headless driver.
             if gpu_baseline:
                 args.append("--next-w1-gpu-baseline")
+            verify_modern_entries(project)
             subprocess.run([*args, "--next-window-size=" + window], cwd=project, env=run_env, check=True)
             return
         def phase(flag, marker):
@@ -372,6 +373,7 @@ ADDCHARA 0"""
             captures = ["--next-w1-capture-dir=" + str(capture_dir)] if (
                 capture_dir is not None and flag == "--next-w1-movement-test") else []
             control = ["--next-control=" + str(root / "control.json")] if flag == "--next-w1-movement-test" else []
+            verify_modern_entries(project)
             completed = subprocess.run([*args, "--next-window-size=" + size, flag, *captures, *control],
                                        cwd=project, env=run_env, capture_output=True,
                                        text=True, encoding="utf-8", errors="replace", timeout=60)
@@ -425,6 +427,7 @@ ADDCHARA 0"""
 
         if dense_atlas and capture_dir is None:
             fallback_args = [arg for arg in args if not arg.startswith("--next-region=")]
+            verify_modern_entries(project)
             fallback = subprocess.run([*fallback_args, "--next-window-size=720x600", "--next-w1-world-fallback-test"],
                                       cwd=project, env=run_env, capture_output=True, text=True,
                                       encoding="utf-8", errors="replace", timeout=40)

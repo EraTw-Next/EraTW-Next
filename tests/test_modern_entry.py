@@ -119,6 +119,29 @@ class ModernEntryTest(unittest.TestCase):
             run.assert_not_called()
             popen.assert_not_called()
 
+    def test_repeated_launch_revalidates_after_the_first_process_exits(self):
+        from tools.ci import native, world_movement
+
+        for recovery in (True, False):
+            project = self.project()
+            fixture = project / "Next/fixture"
+            shutil.copytree(ROOT / "integrations/gemuera/fixture", fixture)
+
+            def first_process(args, **kwargs):
+                (project / "project.binary").write_bytes(b"unexpected")
+                if recovery:
+                    return subprocess.CompletedProcess(args, 2, "", "invalid_era_game_directory")
+                return subprocess.CompletedProcess(args, 0, "ERATW_W1_WORLD_FALLBACK:PASS simulated", "")
+
+            with self.subTest(recovery=recovery), patch.dict("os.environ", GODOT_BIN="godot"), \
+                    patch("subprocess.run", side_effect=first_process) as run:
+                with self.assertRaisesRegex(ValueError, "Binary project settings"):
+                    if recovery:
+                        native.exercise_startup_recovery("godot", project, fixture)
+                    else:
+                        world_movement.run(project, dense_atlas=True)
+                self.assertEqual(run.call_count, 1)
+
     def test_pro05_checks_post_build_plugins_before_editor_import(self):
         from tools.release.pro05 import verify_native
         project = self.project()

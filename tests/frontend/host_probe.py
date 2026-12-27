@@ -136,6 +136,7 @@ def main(host: Path, clips: Path, captures: Path | None) -> None:
             (game / "ERB" / "MAIN.ERB").write_text(script, encoding="utf-8-sig")
             cmd = [env["GODOT_BIN"], *driver, "--audio-driver", "Dummy", "--path", str(host), *scene,
                    "--", "--next-frontend-test", "--next-window-size=1280x720", "--game-root=" + str(game), *options]
+            verify_modern_entries(host)
             result = subprocess.run(cmd, cwd=host, env=env, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=300 if captures else 180)
             print("Entry", scene or options or "default")

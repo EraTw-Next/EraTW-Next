@@ -288,6 +288,7 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
         entry = [executable, "--headless", "--path", str(project), "res://Next/NextWorkbench.tscn",
                  "--", "--game-root=" + str(invalid)]
         def run_args(*options):
+            verify_modern_entries(project)
             return subprocess.run([*entry, *options], cwd=project, capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=30)
         normal = run_args()
