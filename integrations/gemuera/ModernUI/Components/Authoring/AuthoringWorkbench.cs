@@ -118,7 +118,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     public void RequestClose()
     {
-        if (_picker is { Visible: true }) { _picker.Hide(); return; }
+        if (_picker != null) { CancelPicker(); return; }
         if (_question.Visible) { FinishQuestion(false); return; }
         if (_saving || AwaitComposition()) return;
         Suspend();
@@ -130,7 +130,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _saveWanted = false;
         SetProcess(false);
         SetProcessInput(false);
-        _picker?.Hide();
+        CancelPicker();
         Hide();
     }
 
@@ -183,7 +183,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         SetProcess(false);
         SetProcessInput(false);
         Hide();
-        _picker?.Hide();
+        CancelPicker();
         _host?.Disconnect();
         _confirmed = _approvalPress = null;
         _question.Hide();
@@ -221,29 +221,43 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         // A review can still populate diagnostics, but its save prompt must
         // not compete with the new project selection or its draft guard.
         _saveWanted = false;
-        if (_picker == null)
+        CancelPicker();
+        var picker = _picker = new FileDialog
         {
-            _picker = new FileDialog
+            Title = "选择作者工程", FileMode = FileDialog.FileModeEnum.OpenDir,
+            Access = FileDialog.AccessEnum.Filesystem, UseNativeDialog = false
+        };
+        picker.Canceled += () =>
+        {
+            if (!ReferenceEquals(_picker, picker)) return;
+            CancelPicker();
+            if (IsVisibleInTree()) _browse.GrabFocus();
+        };
+        picker.DirSelected += directory =>
+        {
+            if (!ReferenceEquals(_picker, picker)) return;
+            CancelPicker();
+            if (_busy || _question.Visible || !IsVisibleInTree()) return;
+            // Choosing the same directory keeps the document, caret and undo history.
+            if (_story is { } current && SameDirectory(current.Root, directory))
             {
-                Title = "选择作者工程", FileMode = FileDialog.FileModeEnum.OpenDir,
-                Access = FileDialog.AccessEnum.Filesystem, UseNativeDialog = false
-            };
-            _picker.DirSelected += directory =>
-            {
-                if (_busy || _question.Visible || !IsVisibleInTree()) return;
-                // Selecting the active directory is not a project change. Keep the
-                // current document, caret, draft and undo history in this editor.
-                if (_story is { } current && SameDirectory(current.Root, directory))
-                {
-                    _editor.GrabFocus();
-                    return;
-                }
-                // A candidate is never the active path until the draft guard accepts it.
-                GuardDraft(() => { _path.Text = directory; LoadStory(null); });
-            };
-            AddChild(_picker);
-        }
-        _picker.PopupCenteredRatio(.8f);
+                _editor.GrabFocus();
+                return;
+            }
+            GuardDraft(() => { _path.Text = directory; LoadStory(null); });
+        };
+        AddChild(picker);
+        picker.PopupCenteredRatio(.8f);
+    }
+
+    internal void CancelPicker()
+    {
+        // Retire the operation before hiding. A late signal cannot be
+        // attributed to the next visit even when the panel is visible again.
+        var picker = _picker;
+        _picker = null;
+        picker?.Hide();
+        picker?.QueueFree();
     }
 
     private static bool SameDirectory(string root, string directory)

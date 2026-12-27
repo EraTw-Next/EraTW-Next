@@ -58,9 +58,7 @@ public partial class NextWorkbench
         if (_privacy) _cancelMediaPicker?.Invoke();
         if (AuthorOpen && _workbench != null)
         {
-            if (_privacy)
-                foreach (var popup in _workbench.FindChildren("*", "FileDialog", true, false))
-                    ((FileDialog)popup).Hide();
+            if (_privacy) _workbench.CancelPicker();
             _workbench.Visible = !_privacy;
         }
         _tools.SetProcessInput(!_privacy && !_confirm.Visible);

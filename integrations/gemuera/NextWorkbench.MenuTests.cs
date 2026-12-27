@@ -97,11 +97,11 @@ public partial class NextWorkbench
             picker.PushInput(down, true);
         SendShortcut(Key.F10, false);
         await WaitForLayout();
-        AssertNative(_privacy && !picker.Visible && !panel.IsVisibleInTree() && AudioServer.IsBusMute(0),
+        AssertNative(_privacy && !IsInstanceValid(picker) && !panel.IsVisibleInTree() && AudioServer.IsBusMute(0),
             "Author project picker escaped privacy.");
         TapShortcut(Key.F10);
         await WaitForLayout(3);
-        AssertNative(!_privacy && !picker.Visible && browse.HasFocus() && editor.Text == document &&
+        AssertNative(!_privacy && !IsInstanceValid(picker) && browse.HasFocus() && editor.Text == document &&
             !panel.HasDraft, $"Project picker lost return focus: {FocusOwner?.Name}");
         AssertPendingScroll(waiting);
         var disconnect = UiControl<Button>(panel, "AuthorDisconnect");
@@ -116,6 +116,10 @@ public partial class NextWorkbench
         var connect = UiControl<Button>(panel, "AuthorConnect");
         foreach (string candidate in new[] { active + "-missing", active + "-broken" })
         {
+            browse.EmitSignal(BaseButton.SignalName.Pressed);
+            await WaitForLayout(3);
+            picker = panel.FindChildren("*", "FileDialog", true, false).OfType<FileDialog>().Single();
+            AssertNative(picker.Visible, "Changing projects requires a fresh picker");
             picker.EmitSignal(FileDialog.SignalName.DirSelected, candidate);
             await WaitForLayout();
             AssertNative(approve.IsVisibleInTree(), "Project switch bypassed draft review.");

@@ -156,6 +156,13 @@ public partial class FrontendProbe
         service.PendingReview.SetResult(service.Story.Analysis with { Proposal = "checked", Diff = "+" + draft });
         await Frame();
         Require(picker.Visible && !confirm.IsVisibleInTree() && service.Writes == 0, "Review prompted behind picker");
+        panel.CancelPicker();
+        Shortcut(Key.O);
+        var fresh = panel.GetChildren().OfType<FileDialog>().Single(dialog => dialog.Visible);
+        picker.EmitSignal(FileDialog.SignalName.DirSelected, "/cancelled");
+        Require(fresh.Visible && !confirm.IsVisibleInTree() && editor.Text == draft && service.Writes == 0,
+            "A retired directory picker triggered a project switch");
+        picker = fresh;
         picker.Hide();
         var caret = (editor.GetCaretLine(), editor.GetCaretColumn());
         picker.EmitSignal(FileDialog.SignalName.DirSelected, service.Project.Root);
@@ -165,6 +172,7 @@ public partial class FrontendProbe
             "Choosing the active directory asked to discard the current draft or lost the editor");
         Shortcut(Key.O);
         await Frame();
+        picker = panel.GetChildren().OfType<FileDialog>().Single();
         Require(picker.Visible, "Cannot switch after choosing active directory");
         picker.Hide();
         picker.EmitSignal(FileDialog.SignalName.DirSelected, "/other");
