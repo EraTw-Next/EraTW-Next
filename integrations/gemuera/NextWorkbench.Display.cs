@@ -32,7 +32,7 @@ public partial class NextWorkbench
         if (_closing || AuthorOpen || _shortcuts.Covered || _overlays.Top == UiLayer.Confirmation) return;
         if (DrawerOpen) { _overlays.Back(); return; }
         if (_readingDialog is { Visible: true } || MediaPanelOpen) return;
-        if (OpenPanel(UiLayer.Settings, _drawer.Dismiss)) _drawer.Toggle();
+        if (OpenPanel(UiLayer.Settings, _drawer.Dismiss, focusFallback: _drawer.FocusCurrentTab)) _drawer.Toggle();
     }
 
     private void OnDrawerChanged(bool open)

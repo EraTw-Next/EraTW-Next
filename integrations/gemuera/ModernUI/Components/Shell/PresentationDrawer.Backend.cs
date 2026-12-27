@@ -113,8 +113,10 @@ internal sealed partial class PresentationDrawer
                     value.Text = current;
                     bool editable = item.Editable;
                     string reason = editable ? note : Restriction() ?? note;
+                    bool lostFocus = !editable && buttons.Any(button => button.HasFocus());
                     foreach (var button in buttons)
                         UiButtons.Availability(button, editable, button.AccessibilityName + " · " + current, reason);
+                    if (lostFocus) FocusCurrentTab();
                 }
                 SyncBackend += page => { if (item.Page == page) SyncValue(); };
                 if (item.Route != null)

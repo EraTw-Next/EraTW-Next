@@ -42,7 +42,29 @@ public partial class NextWorkbench
         await WaitForLayout();
         AssertNative(FocusOwner is { } active && _drawer.IsAncestorOf(active) && active.IsVisibleInTree(),
             "Title blocked drawer input");
-        TapShortcut(Key.Tab);
+        // Exercise the same focus loss as an output selector disappearing
+        // during review, without needing a physical device on the test host.
+        var opener = UiControl<Button>(_drawer, "SettingsReset");
+        var tabButton = UiControl<Button>(_drawer, $"SettingsPage{_drawer.CurrentPage}");
+        bool applied = false;
+        bool disabled = opener.Disabled;
+        try
+        {
+            opener.Disabled = false;
+            opener.GrabFocus();
+            ConfirmUi("检查设置", "仅检查焦点", "确定", () => applied = true);
+            await WaitForLayout();
+            AssertNative(_overlays.Top == UiLayer.Confirmation, "Missing settings confirmation.");
+            opener.Disabled = true;
+            TapShortcut(Key.Escape);
+            await WaitForLayout();
+            AssertNative(!applied && _overlays.Top == UiLayer.Settings && tabButton.HasFocus() &&
+                NextBridge.Latest?.Receipt == frame.Receipt, "Unavailable setting dropped focus or applied a change.");
+            TapShortcut(Key.Tab);
+            AssertNative(FocusOwner is { } next && next != tabButton && _drawer.IsAncestorOf(next),
+                "Tab did not continue inside settings after the opener was disabled.");
+        }
+        finally { opener.Disabled = disabled; }
         TapShortcut(Key.Escape);
         await WaitForLayout(1);
         WithinMenu("drawer close");

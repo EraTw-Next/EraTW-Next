@@ -194,6 +194,11 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         OpenChanged?.Invoke(false);
     }
 
+    internal void FocusCurrentTab()
+    {
+        if (_tabs[CurrentPage].IsVisibleInTree()) _tabs[CurrentPage].GrabFocus();
+    }
+
     public void Suspend(bool hidden)
     {
         if (hidden) _notice?.Hide();
@@ -207,8 +212,9 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         }
         _scrim.Visible = !hidden;
         if (hidden || !Visible) return;
-        if (_resume is { } target && target.IsVisibleInTree()) target.GrabFocus();
-        else _tabs[CurrentPage].GrabFocus();
+        if (_resume is { } target && IsInstanceValid(target) && !target.IsQueuedForDeletion() &&
+            Focusable(target) && target.FocusMode != Control.FocusModeEnum.None) target.GrabFocus();
+        else FocusCurrentTab();
         _resume = null;
     }
 
