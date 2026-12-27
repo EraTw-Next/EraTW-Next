@@ -91,6 +91,16 @@ internal static class TitleLoadSite
         1, 0, 1, "ERB/TITLE.ERB", "02df4fcf559b7eebd3e42c135d8a4e5930e2676f0847b3fb2e2bc6fa74e47eb5", 120, 3728, 3757);
 }
 
+internal static class TitleDemoSite
+{
+    internal const int Interval = 33, Frames = 6572;
+    internal static bool Matches((string Path, string Digest, uint First, uint Last, uint Occurrence,
+        ulong Start, ulong Stop) source, uint line) =>
+        source.Path == TitleLoadSite.Pin.Path && source.Digest == TitleLoadSite.Pin.Digest &&
+        source.First == line && source.Last == line && source.Occurrence == 1 &&
+        (line, source.Start, source.Stop) is (145, 4203, 4306) or (166, 5105, 5196) or (167, 5198, 5209);
+}
+
 // D1 11. Never infer a destination from package arguments or a label suffix.
 internal static class PhaseSite
 {
@@ -572,6 +582,21 @@ public sealed partial class PackageSession : IDisposable
         _ => 0
     };
 
+    private void CheckTitleDemo(Dictionary<NodeRef, Node> nodes, Effect play)
+    {
+        bool At(Node n, uint line) => n.Entry == null && n.Sources.Length == 1 &&
+            TitleDemoSite.Matches(ExecutedSource(n.Sources[0]), line);
+        bool Action(Node n, string name) => n is Effect { Capability: > 0, Destination: 0, Args.IsEmpty: true } e &&
+            Name(bindings[checked((int)e.Capability - 1)]) == name && At(e, 167);
+        Check(At(play, 145) && play.Destination == 0 && play.Args is [Literal { Value.Kind: 2, Value.Text: "BADAPPLE" }] &&
+            nodes[play.Next] is Interact { Kind: 1, Timing: 1, Prompt.Segments.IsEmpty: true, Options.IsEmpty: true,
+                Deadline: Literal { Value.Kind: 1, Value.Scalar: TitleDemoSite.Frames * TitleDemoSite.Interval },
+                DefaultValue: Literal { Value.Kind: 0 } } hold && At(hold, 166) &&
+            hold.Retry == default && hold.Refresh == default && hold.Expired == hold.Accepted &&
+            nodes[hold.Accepted] is Effect close && Action(close, "aa.close") &&
+            Action(nodes[close.Next], "host.stop_sound"), "PACK_CAPABILITY");
+    }
+
     private void CheckSystemEdges(Dictionary<NodeRef, Node> nodes, bool dispatchedGraph, NodeRef entry = default)
     {
         // The dynamic graph contains exactly the resolved target and its entire
@@ -591,12 +616,12 @@ public sealed partial class PackageSession : IDisposable
                 Check(!name.StartsWith("wide.", StringComparison.Ordinal) && QolFrameLine(name) == 0 &&
                     !LegacyBinding(binding) && !name.StartsWith("system.", StringComparison.Ordinal) &&
                     !name.StartsWith("qol.", StringComparison.Ordinal) && !name.StartsWith("host.tr_", StringComparison.Ordinal) &&
-                    name is not ("host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
+                    name is not ("aa.play" or "host.clear_memory" or "write.NO" or "write.erh.NEW_SAVE_MARK"), "PACK_CAPABILITY");
             }
             return;
         }
         bool wide = bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal));
-        if (!wide && !bindings.Any(b => Name(b).StartsWith("system.", StringComparison.Ordinal) || QolFrameLine(Name(b)) != 0 ||
+        if (!wide && !bindings.Any(b => Name(b) == "aa.play" || Name(b).StartsWith("system.", StringComparison.Ordinal) || QolFrameLine(Name(b)) != 0 ||
             b.Mode == 5 && Name(b) is RestoreSite.Character or RestoreSite.Mob or RestoreSite.Live or
                 SharpSite.First or SharpSite.Second)) return;
         var unsafeNodes = new HashSet<NodeRef>();
@@ -658,6 +683,12 @@ public sealed partial class PackageSession : IDisposable
             if (entry != default && node is Interact && !unsafeNodes.Contains(key)) systemWaits.Add(key);
             if (node is not Effect { Capability: > 0 } effect) continue;
             string service = Name(bindings[checked((int)effect.Capability - 1)]);
+            if (service == "aa.play")
+            {
+                Check(!unsafeNodes.Contains(key) && Index.Resolve(Title, out var root) &&
+                    (entry == default || root == entry), "PACK_CAPABILITY");
+                CheckTitleDemo(nodes, effect);
+            }
             if (service == "system.title-globals")
             {
                 var pin = TitleLoadSite.Pin;
@@ -1100,7 +1131,7 @@ public sealed partial class PackageSession : IDisposable
             if (dynamicRoots != null && !roots.Any()) CheckSystemEdges(nodes, true);
             else if (dynamicRoots == null) CheckSystemEdges(nodes, false, roots.Single());
             else if (bindings.Any(b => Name(b).StartsWith("wide.", StringComparison.Ordinal) ||
-                Name(b) == "system.title-globals" || QolFrameLine(Name(b)) != 0))
+                Name(b) is "system.title-globals" or "aa.play" || QolFrameLine(Name(b)) != 0))
                 CheckSystemEdges(nodes, false);
             if (dynamicRoots is { Count: > 0 })
             {

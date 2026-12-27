@@ -1870,6 +1870,9 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
             return name == "kojo.com-result" && sig.Parameters is [1] && sig.Result == 0;
         if (name.StartsWith("gfx.", StringComparison.Ordinal))
             return b is { Mode: 6, Permission: 4 } && sig.Result == 0 && GraphicsMethod(name, sig.Parameters.AsSpan()) != null;
+        if (name is "aa.show" or "aa.play" or "aa.close")
+            return b is { Mode: 6, Permission: 4 } && sig.Result == 0 &&
+                (name == "aa.close" ? sig.Parameters.IsEmpty : sig.Parameters is [2]);
         if (name.StartsWith("audio.", StringComparison.Ordinal))
             return b is { Mode: 6, Permission: 4 } && sig.Result == 0 && (name switch
             {

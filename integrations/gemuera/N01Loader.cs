@@ -117,10 +117,7 @@ namespace MinorShift.Emuera.GameProc
         private static Host.F002CharacterArtAdapter art;
 
         private static bool ApproveBinary(EraTW.Next.KojoCore.Binding b, string name, EraTW.Next.KojoCore.Signature sig) =>
-            Boot22Allows(b, name, sig) || W3BatchAllows(b, name, sig) || Host.CompatDispatch.Authorize(b, name, sig) ||
-            b is { Mode: 6, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } && b.SignatureId == sig.Id &&
-            sig is { Role: 8, Result: 0 } && (name == "aa.show" && sig.Parameters is [2] ||
-            name == "aa.close" && sig.Parameters.IsEmpty);
+            Boot22Allows(b, name, sig) || W3BatchAllows(b, name, sig) || Host.CompatDispatch.Authorize(b, name, sig);
 
         // The authority is the live mount + native root, never a grant or a
         // package argument. Only a fresh tail can be renamed, copied or removed.
@@ -610,27 +607,49 @@ namespace MinorShift.Emuera.GameProc
             }
         }
 
-        private sealed class BinaryArt(bool show) : Host.IArtEffect
+        private sealed class BinaryArt(string wire) : Host.IArtEffect
         {
-            public void Clear() => art?.Clear();
+            public void Clear()
+            {
+                art?.Clear();
+                Host.TitleDemo.Clear();
+            }
             public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
                 => new(1, default, "CAPABILITY_DENIED"); // Requires actual executing node and route.
             public EraTW.Next.KojoCore.ServiceResult Present(Host.PackageKey key, EraTW.Next.KojoCore.DataRef source,
                 object activation, ReadOnlySpan<EraTW.Next.KojoCore.Value> args)
             {
                 var origin = package.ExecutedSource(source);
+                if (key == package.Title && origin.Path == Host.TitleLoadSite.Pin.Path)
+                {
+                    try
+                    {
+                        if (wire == "aa.play" && args is [{ Kind: 2, Text: "BADAPPLE" }] &&
+                            Host.TitleDemoSite.Matches(origin, 145))
+                            Host.TitleDemo.Start(activation);
+                        else if (wire != "aa.close" || !args.IsEmpty ||
+                                 !Host.TitleDemoSite.Matches(origin, 167) || !Host.TitleDemo.End(activation))
+                            return new(1, default, "CAPABILITY_DENIED");
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+                        or ArgumentException or NotSupportedException or InvalidOperationException)
+                    {
+                        return new(2, default, "HOST_FAULT");
+                    }
+                    return new(0, default, "OK");
+                }
                 var route = package.RouteIdentity(key);
                 if (origin.Occurrence != 1 || origin.Path != Host.F002Archive.Source ||
                     !string.Equals(origin.Digest, Host.F002Archive.SourceSha, StringComparison.OrdinalIgnoreCase) ||
                     !(route.ActorNo == 49 && route.Author == "天空录觉" ||
                       route.Domain == "system" && route.ActorNo == uint.MaxValue && route.Author.Length == 0))
                     return new(1, default, "CAPABILITY_DENIED");
-                if (show && args is [{ Kind: 2, Text: not null }])
+                if (wire == "aa.show" && args is [{ Kind: 2, Text: not null }])
                     // System roots can call the private authored body. Its independently pinned file,
                     // SHA and real byte span establish the owner; the opaque execution activation
                     // separates even two calls from the same event. Never infer ARG from the page.
                     art.Show(activation, route.EventKey, origin.First, origin.Last, origin.Start, origin.Stop);
-                else if (!show && args.IsEmpty && origin.Last == origin.First &&
+                else if (wire == "aa.close" && args.IsEmpty && origin.Last == origin.First &&
                     (origin.First, origin.Start, origin.Stop) is (4982, 562973, 562981) or (5872, 671680, 671689))
                     art.End(activation);
                 else return new(1, default, "CAPABILITY_DENIED");
@@ -756,8 +775,8 @@ namespace MinorShift.Emuera.GameProc
                         reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));
                     else if (name is "host.wait_no_focus" or "host.wait_expiry_only" or "host.wait_one_text")
                         continue; // Core scheduler operations only.
-                    else if (grant.Mode == 6 && name is ("aa.show" or "aa.close"))
-                        reads.Add(new(grant, new BinaryArt(name == "aa.show")));
+                    else if (grant.Mode == 6 && name is ("aa.show" or "aa.play" or "aa.close"))
+                        reads.Add(new(grant, new BinaryArt(name)));
                     else if (grant.Mode == 6 && name is ("force-wait" or "wait-any-key"))
                         reads.Add(new(grant, new BinaryPorts.KeyMode(ports, name)));
                     else if (name is "host.wait_options" or "host.wait_display" or "host.wait_mouse_options")
@@ -787,6 +806,7 @@ namespace MinorShift.Emuera.GameProc
 
         internal static void CloseBinary()
         {
+            Host.TitleDemo.Clear();
             art?.Dispose(); art = null;
             BinaryQol.Close();
             BinaryTranslation.Close();

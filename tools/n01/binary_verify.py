@@ -479,6 +479,41 @@ class _Graph:
             else:
                 raise ValueError('PACK_DECODE: segment')
 
+    def title_demo(self, key):
+        """The title's single timed wait owns both exits and the audio teardown."""
+        from .binary_pack import _TITLE_LOAD
+
+        def check(ok):
+            _need(ok, 'PACK_CAPABILITY', 'title demo')
+
+        def site(ref, span, name=None):
+            check(ref in self.nodes)
+            block, row = ref
+            r = _Cursor(tuple(records(self.view.block(block)))[row-1])
+            check(r.u(1) == (5 if name else 4) and r.u(1) == 0 and r.u(2) == 1)
+            block, row = r.ref()
+            path, sha, first, last, occurrence, start, stop = SOURCE.unpack(tuple(records(self.view.block(block)))[row-1])
+            check((self.symbol(path, 7), sha.hex()) == _NATIVE_SITES[_TITLE_LOAD][2:4] and
+                  first == last and occurrence == 1 and (first, start, stop) == span)
+            if name:
+                check(getattr(self.bindings.get(r.u()), 'name', '') == name)
+            return r
+
+        play = site(key, (145, 4203, 4306), 'aa.play')
+        check(play.u() == 1 and play.u(1) == 2)
+        ref = play.ref()
+        self.data_ref(ref, 3)
+        check(ref != (0, 0) and tuple(records(self.view.block(ref[0])))[ref[1]-1] == b'BADAPPLE' and play.u() == 0)
+        wait = site(play.ref(), (166, 5105, 5196))
+        check(wait.u() and wait.u(1) == wait.u(1) == 1 and wait.u() == 0 and
+              wait.u(1) == 1 and wait.u(8) == 6572 * 33 and wait.u(1) == wait.u() == 0)
+        end = wait.ref()
+        check(wait.ref() == (0, 0) and wait.ref() == end and wait.ref() == (0, 0))
+        close = site(end, (167, 5198, 5209), 'aa.close')
+        check(close.u() == close.u() == 0)
+        stop = site(close.ref(), (167, 5198, 5209), 'host.stop_sound')
+        check(stop.u() == stop.u() == 0)
+
     def step(self, key):
         tag, data = self.nodes[key]
         r = _Cursor(data)
@@ -545,6 +580,8 @@ class _Graph:
                 _need(not self.pure)
                 b = self.bindings.get(cap)
                 _need(b and (b.mode != 5 or dispatch_signature(b.name)), 'PACK_CAPABILITY', 'scheduler binding')
+                if b.name == 'aa.play':
+                    self.title_demo(key)
                 if b.name == 'system.title-globals':
                     entry_tag, prefix = self.nodes[self.start]
                     _need(self.start == self.title and entry_tag == 5 and len(prefix) == 29 and

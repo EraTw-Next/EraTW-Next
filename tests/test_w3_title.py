@@ -13,7 +13,7 @@ from tools.n01.compiler import TR_INIT_PATH, TR_MAPS
 from tools.n01.kojo_candidate import FullInventory, _registered_pages
 
 
-def title_inventory(*, translation=False):
+def title_inventory(*, translation=False, demo=False):
     if not (root := os.getenv('PA_SOURCE')):
         pytest.skip('PA_SOURCE required for the original SYSTEM_TITLE')
     path = 'ERB/TITLE.ERB'
@@ -30,6 +30,9 @@ def title_inventory(*, translation=False):
         files[path] = (replace(title, ops=tuple(o for o in title.ops if o.at.line == 28)),)
         db, = batch.lower(raw[TR_INIT_PATH], author=False, aliases={}, symbols=symbols, source_path=TR_INIT_PATH)
         files[TR_INIT_PATH] = (replace(db, ops=tuple(o for o in db.ops if o.at.line >= 61)),)
+    elif demo:
+        show, = (u for u in units if u.name == 'badapple')
+        files[path] = (replace(title, ops=tuple(o for o in title.ops if o.at.line == 122)), show)
     linked = batch.bind(files, package=package, sources=raw, writer_symbols=symbols, engine_order=tuple(files))
     rows = [(manifest[p], u, None) for p, group in linked.items() for u in group]
     assert not any(u.issues for _, u, _ in rows)
@@ -108,15 +111,48 @@ def test_title_global_import_rejects_reordered_sources_without_qol_frames(startu
     invalid, _, _ = bp.full_layout(inv, {'op': {}})
     with pytest.raises(ValueError, match='PACK_CAPABILITY: title global source'):
         verify_package(invalid, native=True, tables=tables)
-    reference, altered = tmp_path / 'title.etw', tmp_path / 'reordered.etw'
+    check_title_import(tmp_path, identity, valid, [invalid])
+
+
+def check_title_import(tmp_path, identity, valid, rejected):
+    reference = tmp_path / 'title.etw'
     reference.write_bytes(valid)
-    altered.write_bytes(invalid)
+    altered = []
+    for i, data in enumerate(rejected):
+        path = tmp_path / f'invalid-{i}.etw'
+        path.write_bytes(data)
+        altered.append(str(path))
     repo = Path(__file__).resolve().parents[1]
     sdk = repo / '.local/win-wave1/sdk9/dotnet.exe'
     run = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(repo / 'tests/kojo-core-tests'),
-                          '--', '--title-globals', identity['hostAbiAndTablesSha256'], str(reference), str(altered)],
+                          '--', '--title-sites', identity['hostAbiAndTablesSha256'], str(reference), *altered],
                          capture_output=True, text=True, timeout=90)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_title_demo_requires_original_wait_and_shared_teardown(tmp_path):
+    inv = title_inventory(demo=True)
+    valid, counts, _ = bp.full_layout(inv, {'op': {}})
+    assert counts['compiledUnits'] == 2
+    tables = tuple(bp.runtime_tables(inv))
+    identity = verify_package(valid, native=True, tables=tables)
+    title, (src, unit, _) = inv.units
+    volume, sound, play, wait, close, stop, ret = unit.ops
+    rejected = []
+    for actions in (
+        (play._replace(at=play.at._replace(start=play.at.start+1)), wait, close, stop),
+        (play, wait._replace(value=(6572*33-1, 0)), close, stop),
+        (play, wait, close._replace(at=close.at._replace(stop=close.at.stop-1)), stop),
+        (play, wait, stop, close),
+    ):
+        changed = replace(unit, ops=(volume, sound, *actions, ret))
+        bad = replace(inv, blocked=[], units=[title, (src, changed, None)])
+        data, counts, _ = bp.full_layout(bad, {'op': {}})
+        assert counts['compiledUnits'] == 2
+        with pytest.raises(ValueError, match='PACK_CAPABILITY: title demo'):
+            verify_package(data, native=True, tables=tables)
+        rejected.append(data)
+    check_title_import(tmp_path, identity, valid, rejected)
 
 
 def test_title_global_slot_requires_the_entire_original_sequence(startup):

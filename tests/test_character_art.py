@@ -104,6 +104,33 @@ if ($p.Close(1, 'late') -or $p.Skip(1) -or $p.Text -cne '  page ') { throw 'stal
 if (!$p.Skip(2) -or $p.Show(2, 'F002', 1, 'late') -or $null -ne $p.Key) { throw 'resurrection' }
 $p.Dispose()
 if ($p.Show(3, 'BADAPPLE', 1, 'late')) { throw 'disposed' }
+if ($env:ERATW_MEDIA_ROOT) {
+    $demo = $assembly.GetType('EraTW.Next.GEmuera.TitleDemo', $true)
+    $flags = [Reflection.BindingFlags]'NonPublic,Static'
+    $start = $demo.GetMethod('Start', $flags)
+    $end = $demo.GetMethod('End', $flags)
+    $visible = $demo.GetProperty('Visible', $flags)
+    $a = [object]::new()
+    $b = [object]::new()
+    try {
+        $start.Invoke($null, @($a))
+        $first = $visible.GetValue($null)
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 20
+            $next = $visible.GetValue($null)
+        } until ($next.Failed -or $next.Number -gt $first.Number -or $timer.ElapsedMilliseconds -gt 3000)
+        if ($next.Failed -or $next.Number -le $first.Number) { throw 'frame clock' }
+        $rows = $next.Text.Split([char]10)
+        if ($rows.Length -ne 45 -or ($rows | Where-Object { $_.Length -ne 150 })) { throw 'grid' }
+        if (!$end.Invoke($null, @($a)) -or $null -ne $visible.GetValue($null)) { throw 'close' }
+        $start.Invoke($null, @($b))
+        if ($end.Invoke($null, @($a)) -or $visible.GetValue($null).Generation -le $first.Generation) { throw 'stale close' }
+        if (!$end.Invoke($null, @($b)) -or $end.Invoke($null, @($b))) { throw 'duplicate close' }
+    } finally {
+        $demo.GetMethod('Clear', $flags).Invoke($null, @())
+    }
+}
 '''
     subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-Command', script], check=True,
                    env={**os.environ, 'ART_PROBE_HOST': str(host.resolve(strict=True))})

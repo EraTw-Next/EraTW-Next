@@ -275,6 +275,8 @@ public partial class NextWorkbench : Control
 
     public override void _ExitTree()
     {
+        TitleDemo.Clear();
+        _demo.Dispose();
         _artPopup.Dispose();
         if (MediaEnabled) DisposeMedia();
         RestoreGameAudioOnExit();
@@ -376,6 +378,7 @@ public partial class NextWorkbench : Control
     public override void _Process(double delta)
     {
         RenderCharacterArt();
+        RenderTitleDemo();
         bool canSubmit = NextBridge.CanSubmitPlayer(_shown);
         if (canSubmit != _playerCanSubmit)
         {
