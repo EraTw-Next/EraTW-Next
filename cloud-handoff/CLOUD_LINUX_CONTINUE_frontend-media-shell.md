@@ -304,3 +304,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 原生探针使用受识别的空 bad/ 根目录，避免 MediaSourceRoot 继续采用 PA_SOURCE 或相邻素材。15 项 Python 检查、108 子例及隔离现代宿主四入口 ScrollView、IntValue、clip=False 通过。
 - 红队 26 · 长按 Tab 从文稿树进入 CodeEdit 新增回归先失败。工作台只消费 Tab 重复按下后 Godot author-only 通过，正文、撤销栈、草稿标记均不变，保留首次焦点迁移和输入法保护。
 - 红队 25 · 运行诊断改为独立现代命令浮层，支持实时状态、滚动与会话确认；终止错误仅自动弹出一次。W1 密集地图从系统入口经遮蔽、取消停止、Esc 回原焦点和同一回执通过，3 项回执校验及 62 子例通过。此前隔离批次 30 组、慢启动、组合 W1、四媒体入口通过，分阶段版本，不作本提交整轮签收。
+- 红队 26 · 地图无焦点时手柄方向首按只聚焦收起，不发出移动；显式处理 Tab 无焦点索引。Linux 真实等待原生地图、模组 Tab 和预览通过，Godot 地图组件构建零警告和输入专项通过。物理手柄留 Windows。

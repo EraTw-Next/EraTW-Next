@@ -473,8 +473,20 @@ internal sealed partial class MapNavigationOverlay : Control
 
     public override void _Input(InputEvent input)
     {
-        if (!_paper.IsVisibleInTree() || VisibilityLayer == 0 || input is not InputEventKey key) return;
+        if (!_paper.IsVisibleInTree() || VisibilityLayer == 0) return;
         var focus = GetViewport().GuiGetFocusOwner();
+        // Previewing a blocked card disarms travel and releases its old focus.
+        // Give controller navigation a safe origin without choosing a route.
+        if (focus == null && input is InputEventJoypadButton { Pressed: true } &&
+            (input.IsActionPressed("ui_up") || input.IsActionPressed("ui_down") ||
+             input.IsActionPressed("ui_left") || input.IsActionPressed("ui_right")))
+        {
+            GetViewport().SetInputAsHandled();
+            CancelGesture();
+            FocusClose();
+            return;
+        }
+        if (input is not InputEventKey key) return;
         if (focus == _search && _search.HasImeText()) { _searchPress = null; return; }
         // Moving focus on key-down can deliver repeats to a travel button.
         // A new filter, board or focus owner cancels the held search.
@@ -505,7 +517,7 @@ internal sealed partial class MapNavigationOverlay : Control
             order.Add(_favorite);
             order.Add(_close);
             order.RemoveAll(c => c is Button { Disabled: true });
-            int index = order.IndexOf(focus);
+            int index = focus == null ? -1 : order.IndexOf(focus);
             if (index < 0 && key.ShiftPressed) index = 0;
             order[(index + (key.ShiftPressed ? -1 : 1) + order.Count) % order.Count].GrabFocus();
         }

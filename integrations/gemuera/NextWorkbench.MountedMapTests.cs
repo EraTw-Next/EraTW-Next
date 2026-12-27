@@ -336,6 +336,17 @@ public partial class NextWorkbench
 
             // Hovering an unavailable card releases the previous travel target.
             button.ReleaseFocus();
+            foreach (bool down in new[] { true, false })
+            {
+                using var direction = new InputEventJoypadButton { ButtonIndex = JoyButton.DpadDown, Pressed = down };
+                GetViewport().PushInput(direction, true);
+            }
+            await WaitForLayout();
+            var close = UiControl<Button>(_mapNavigation, "MapClose");
+            AssertNative(close.HasFocus() && MapNavigationOpen && _overlays.Top == UiLayer.Map &&
+                NextBridge.Latest!.Receipt == frame.Receipt, "Controller navigation failed to recover disarmed travel.");
+            AssertPendingScroll(frame);
+            close.ReleaseFocus();
             TapShortcut(Key.F10);
             await WaitForLayout();
             AssertNative(_privacy && !button.IsVisibleInTree(), "Unfocused map was not hidden.");
