@@ -17,6 +17,11 @@ internal static class CommandChecks
             InteractionMap.TrainingGroup("301", packet, 1, true) == "交流" &&
             InteractionMap.TrainingGroup("368", packet, 1, false) == null &&
             InteractionMap.TrainingGroup("410", packet, 1, true) == "日常", "Training group placement changed");
+        var routes = new InteractionMap();
+        foreach (var label in new[] { "返回标题", "[100] 返回标题", "[100] - 返回标题" })
+            Check(routes.Route("COM604", label, "100", 2) is { Dangerous: true, Caption: "返回标题" },
+                "Travel prefix hid a destructive command.");
+        Check(!routes.Route("COM604", "[100] - 返回", "100", 2).Dangerous, "Normal return became destructive.");
         var wait = new PresentationWaitKey(Guid.NewGuid(), 4, 5, 6, 7, 8, "request");
         IHostCommandProxy proxy = new HostCommandProxy(() => wait);
         int calls = 0;

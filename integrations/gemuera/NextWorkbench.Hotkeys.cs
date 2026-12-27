@@ -63,6 +63,7 @@ public partial class NextWorkbench
             _workbench.Visible = !_privacy;
         }
         _tools.SetProcessInput(!_privacy && !_confirm.Visible);
+        _mapNavigation?.SetProcessInput(!_confirm.Visible && !_privacy);
         _drawer.SetProcessInput(!_privacy && !_confirm.Visible);
         _boot.SetPrivacy(_privacy);
         if (!_privacy) _overlays.Reveal();

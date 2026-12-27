@@ -131,6 +131,31 @@ public partial class NextWorkbench
                 negative.RequestId == signed.RequestId && negative.Revision == signed.Revision,
                 "Signed return did not match the original wait.");
             await AdvanceW1ReadingAsync(returned);
+            var risk = await WaitFor(f => f.FunctionName == "COM604" && f.Choices.Length == 2 &&
+                f.Choices[1].Value == "99");
+            await WaitForPresentationAsync(risk);
+            await WaitForLayout(5);
+            var title = UiControl<Button>(_mapNavigation, "MapTool_1");
+            title.GrabFocus();
+            TapShortcut(Key.Enter);
+            await WaitForLayout();
+            AssertNative(_overlays.Top == UiLayer.Confirmation && MapNavigationOpen &&
+                NextBridge.Latest?.Receipt == risk.Receipt, "Risky map tool bypassed confirmation.");
+            TapShortcut(Key.Escape);
+            await WaitForLayout();
+            AssertNative(_overlays.Top == UiLayer.Map && title.HasFocus() &&
+                NextBridge.Latest?.Receipt == risk.Receipt, "Confirmation cancellation escaped the map.");
+            PhysicalClick(title);
+            await WaitForLayout();
+            PhysicalClick(UiControl<Button>(_confirm, "ConfirmAction"));
+            returned = await WaitFor(f => f.FunctionName == "COM604" && f.RequestId != risk.RequestId &&
+                f.InputType is "EnterKey" or "AnyKey");
+            await WaitForPresentationAsync(returned);
+            AssertNative(!MapNavigationOpen && Transcript(returned).Contains("已返回 99") &&
+                returned.Receipt is { Outcome: "handled", Value: "99" } accepted &&
+                accepted.RequestId == risk.RequestId && accepted.Revision == risk.Revision,
+                "Confirmed map tool did not submit its original wait.");
+            await AdvanceW1ReadingAsync(returned);
             long lastRequest = -1;
             int observed = 0;
             for (int i = 0; i < 300 && observed < 3; i++)

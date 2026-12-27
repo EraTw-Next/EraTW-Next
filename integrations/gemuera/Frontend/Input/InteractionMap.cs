@@ -41,7 +41,8 @@ internal sealed class InteractionMap : IInteractionMap
         var caption = label.Trim();
         int end = caption.IndexOf(']');
         if (end > 1 && caption[0] == '[' && caption[1..end].Trim() == value &&
-            caption[(end + 1)..].TrimStart() is { Length: > 0 } body) caption = body;
+            caption[(end + 1)..].TrimStart() is { Length: > 0 } body) caption =
+                body.StartsWith("- ", StringComparison.Ordinal) && body.Length > 2 ? body[2..].TrimStart() : body;
         bool risk = caption is "退出游戏" or "返回标题" or "退出至标题" or "结束游戏" or "删除存档" or
             "清空缓存" or "重置默认" or "恢复默认" or "タイトルに戻る" or "ゲーム終了" or "Exit Game";
         CommandArea area = function.ToUpperInvariant() switch

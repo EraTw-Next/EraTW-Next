@@ -138,7 +138,10 @@ public partial class NextWorkbench
         CloseMapNavigation();
     }
 
-    private void ChooseMapDestination(MapNavigationData data, MapNode node)
+    private void ChooseMapDestination(MapNavigationData data, MapNode node) =>
+        ValidateMapDestination(data, node, null);
+
+    private void ValidateMapDestination(MapNavigationData data, MapNode node, PresentationWaitKey? approval)
     {
         if (_modernSlots.Overlays.Top != UiLayer.Map || !MapNavigationOpen || !ReferenceEquals(_mapNavigation.Data, data) ||
             !node.CanChoose || node.ChoiceIndex is not int index || _mapFrame is not { } frame ||
@@ -164,6 +167,9 @@ public partial class NextWorkbench
         // Keep the map as the input owner through the final WaitKey check.
         // Closing first loses focus and filters if the mailbox refuses.
         if (!SceneInputAvailable(frame) || !ScrollSafe(frame)) return;
+        if (approval is { } approved && approved != KeyOf(frame)) return;
+        if (approval is null && ConfirmTravelCommand(frame, choice,
+            () => ValidateMapDestination(data, node, KeyOf(frame)))) return;
         if (!QueuePlayerChoice(frame, choice.Value))
         {
             _mapNavigation.ReportRefusal();

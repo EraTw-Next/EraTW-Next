@@ -128,7 +128,14 @@ public partial class NextWorkbench
         ScrollOptionAllowed(f, choice) || tile is not null && f.DecisionId is { } id &&
         NativeDecision.Allows(f, id, choice.Value) && IsMapShortcut(f, choice, tile);
 
-    private void SendTravel(NativeFrame frame, NativeChoice selected, RegionTile? tile = null)
+    private bool ConfirmTravelCommand(NativeFrame frame, NativeChoice selected, Action accept)
+    {
+        if (ProjectCommand(frame, selected) is not { Dangerous: true } risk) return false;
+        ConfirmUi(risk.Caption + "？", "确认后执行该操作。", risk.Caption, accept);
+        return true;
+    }
+
+    private void SendTravel(NativeFrame frame, NativeChoice selected, RegionTile? tile = null, bool confirmed = false)
     {
         if (!ReferenceEquals(_boundScroll, frame) || !ScrollReady() || !(HomeMenu(frame) || TravelReady(frame)) ||
             !frame.Choices.Any(c => ReferenceEquals(c, selected)) || !TravelAllowed(frame, selected, tile))
@@ -137,6 +144,7 @@ public partial class NextWorkbench
                 _scroll?.ShowBetaMessage("当前无法确认该选项，请按绘卷重新选择。");
             return;
         }
+        if (!confirmed && ConfirmTravelCommand(frame, selected, () => SendTravel(frame, selected, tile, true))) return;
         _scroll!.SubmitChoice(frame, selected.Value, tile);
     }
 
