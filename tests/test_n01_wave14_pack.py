@@ -2039,6 +2039,20 @@ class Stage11Wave1Tests(unittest.TestCase):
         self.assertNotIn('GETMILLISECOND', [b.name for b in grants if b.mode == 1])
         self.assertEqual([b.mode for b, _ in effects if b.name == 'host.clock.ms'], [4, 4])
 
+    def test_statement_samples_once_then_writes_result_before_the_next_read(self):
+        unit, symbols = self.source(b'GETMILLISECOND\nGETMILLISECOND')
+        self.assertFalse(unit.issues, unit.issues)
+        program, grants, _ = self.compile_frame(unit, symbols=symbols)
+        for start, op in enumerate(unit.ops[:2], 1):
+            read = program.nodes[start - 1].value
+            write = program.nodes[read.next.node - 1].value
+            self.assertEqual(grants[read.capability - 1].name, 'host.clock.ms')
+            self.assertEqual(grants[write.capability - 1].name, 'write.RESULT')
+            index, sample = write.args
+            self.assertEqual((index.tag, index.value, sample.tag, sample.value), (1, 0, 5, read.destination))
+            self.assertEqual(write.next.node, start + 1)
+            self.assertIn(op.at, program.nodes[read.next.node - 1].sources)
+
     def test_swap_checks_both_vector_reads_before_writes(self):
         unit, _ = self.source(b'#DIM DYNAMIC MOVES, 225\nSWAP MOVES:LOCAL, MOVES:(LOCAL+1)')
         self.assertFalse(unit.issues, unit.issues)

@@ -58,6 +58,70 @@ def test_argument_search_refuses_unproved_operands():
             search('5', query)
 
 
+_PICK = b"""@SYSTEM_TITLE
+CALL Pick(7,4,"red","violet",1)
+RETURN RESULT
+@Pick(ARG:1, ARG:0=3, ARGS:1="", ARGS:0="", Axis=1)
+#DIM DYNAMIC Axis
+PRINTS ARGS:Axis
+ARG:Axis = ARG:0 + ARG:Axis
+ARGS:Axis '= ARGS:0
+PRINTS ARGS:1
+RETURN ARG:1 * 10 + FINDELEMENT(ARG, 11)
+"""
+
+
+@pytest.fixture
+def argument_sizes():
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the 4.981 ARG and ARGS extents')
+    return {'VariableSize.csv': (Path(root) / 'CSV/VariableSize.csv').read_bytes()}
+
+
+def test_live_argument_banks_share_fixed_reads_search_and_writes(tmp_path, argument_sizes):
+    from tests.n01_linked import linked_public_package, run_frame_packages
+    samples = [
+        _PICK,
+        _PICK.replace(b'7,4,"red","violet",1', b'9'),
+        _PICK.replace(b'PRINTS ARGS:Axis', b'VARSET ARG'),
+        b"""@SYSTEM_TITLE
+CALL Outer(5,"outer",0)
+RETURN RESULT
+@Outer(ARG, ARGS, Axis)
+#DIM DYNAMIC Axis
+IF ARG == 5
+    CALL Outer(8,"inner",0)
+ENDIF
+PRINTS ARGS:Axis
+RETURN ARG:Axis
+""",
+        _PICK.replace(b'"violet",1', b'"violet",-1'),
+        _PICK.replace(b'"violet",1', b'"violet",100'),
+        _PICK.replace(b'PRINTS ARGS:Axis', b'').replace(b'"violet",1', b'"violet",200'),
+    ]
+    packages = [linked_public_package(tmp_path / str(i), raw, tables=argument_sizes)
+                for i, raw in enumerate(samples)]
+    bindings, results = run_frame_packages(tmp_path, packages)
+    assert {'frame.d.i.get', 'frame.d.i.set', 'frame.d.i.find', 'frame.d.s.get', 'frame.d.s.set'} <= bindings[0].keys()
+    assert results[:4] == [dict(State=2, Code='OK', Scalar=value, Text=text) for value, text in
+                           [(111, 'redviolet'), (119, ''), (-1, 'violet'), (5, 'innerouter')]]
+    assert [(r['State'], r['Code']) for r in results[4:]] == [(3, 'CAPABILITY_DENIED')] * 3
+
+
+def test_live_arguments_require_pinned_sizes_and_contiguous_formals(tmp_path, argument_sizes):
+    from tests.n01_linked import public_inventory
+    from tools.n01.binary_pack import full_layout
+    for i, (sample, sizes, reason) in enumerate([
+            (_PICK, None, 'unproved argument bank'),
+            (_PICK.replace(b'ARG:1,', b'ARG:2,'), argument_sizes, 'unproved argument bank ARG'),
+            (_PICK.replace(b'#DIM DYNAMIC Axis', b'#DIM DYNAMIC Axis\n#DIM DYNAMIC ExtraA, 900\n#DIM DYNAMIC ExtraB, 900'),
+             argument_sizes, 'argument frame extent')]):
+        inv = public_inventory(tmp_path / str(i), sample, tables=sizes)
+        _, counts, _ = full_layout(inv, {'op': {}})
+        assert not counts['titleBound']
+        assert any(reason in message for _, _, message in inv.blocked), inv.blocked
+
+
 def test_original_sentinel_loops_compile_with_current_character_axes(tmp_path):
     from tests.n01_linked import linked_public_package
     if not (root := os.getenv('PA_SOURCE')):

@@ -1002,6 +1002,88 @@ class _SystemFrameSizes:
     arrays: dict
 
 
+def _argument_windows(unit, declarations, arg_end):
+    """Prove read-only argument ranges before choosing storage for either bank."""
+    from .compiler import Private
+    from .symbols import canonical_key
+    from .terms import Counted, Index, Method
+
+    def fixed_bound(value):
+        if type(value) is int:
+            return value
+        if type(value) is Slot and value.indices == (0,):
+            item = declarations.get(canonical_key(value.bank))
+            if item and type(item[0]) is Private and item[0].const and item[1] == (1,):
+                return item[0].initial[0]
+        if type(value) is Expr and value.op == '+' and len(value.args) == 2:
+            left, right = map(fixed_bound, value.args)
+            if left is not None and right is not None and 0 <= left <= left + right < 1 << 63:
+                return left + right
+        return None
+
+    def loop_bound(i, loop):
+        limit = fixed_bound(loop.limit)
+        if limit is not None:
+            return limit
+        # The initial FINDELEMENT stops at the first sentinel. A miss is
+        # replaced by the declared argument count. Keep both instructions
+        # and use the maximum solely to prove the indexed read in the loop.
+        count = loop.limit
+        if (i != 4 or not unit.method or type(count) is not Slot or count.bank != 'LOCAL'
+                or count == loop.counter or len(count.indices) != 1 or type(count.indices[0]) is not int):
+            return None
+        miss = Expr('-', (1,))
+        find = Builtin('FINDELEMENT', (Slot('ARG', (0,)), miss))
+        if tuple((o.kind, o.value) for o in unit.ops[:i]) == (
+                ('store', Store(count, find, '=')), ('if', Expr('==', (count, miss))),
+                ('store', Store(count, arg_end, '=')), ('end', None)):
+            return arg_end
+        return None
+
+    def guarded_result(test):
+        # In a left-associated OR chain only plain comparisons may intervene
+        # between the two rejecting guards and a RESULT-indexed argument read.
+        result = Slot('RESULT', (0,))
+        while type(test) is Expr and test.op == '||':
+            left, right = test.args
+            if left == Expr('<', (result, 0)) and type(right) is Expr and right.op == '>' and right.args[0] == result:
+                last = fixed_bound(right.args[1])
+                if last is not None:
+                    return result, 0, last + 1
+            if not (type(right) is Expr and right.op in ('==', '!=', '<', '>', '<=', '>=')
+                    and type(right.args[1]) in (int, Literal) and isinstance(right.args[0], Slot)
+                    and right.args[0].bank in ('ARG', 'ARGS') and right.args[0].indices in (('RESULT',), (Index(result),))):
+                break
+            test = left
+        return None
+
+    windows = {}
+    # Certify the entire back edge before using any loop-local fact. Even
+    # a write AFTER the last read could change the next iteration's index.
+    loop = None
+    for i, op in enumerate(unit.ops):
+        v = op.value
+        if op.kind == 'if' and (bounds := guarded_result(v)):
+            windows[i] = bounds
+        if op.kind == 'for' and isinstance(v, Counted):
+            loop = None
+            if (v.counter.bank == 'LOCAL' and len(v.counter.indices) == 1 and type(v.counter.indices[0]) is int
+                    and type(v.start) is int and v.step == 1 and (limit := loop_bound(i, v)) is not None):
+                loop = i, (v.counter, v.start, limit)
+        elif loop and op.kind == 'next':
+            windows.update(dict.fromkeys(range(loop[0] + 1, i), loop[1]))
+            loop = None
+        elif loop and (op.kind not in ('if', 'elseif', 'else', 'end', 'button', 'plain-format', 'format', 'line',
+                                       'text', 'newline', 'foreground', 'reset-foreground', 'store', 'text-store',
+                                       'string-store', 'throw', 'return', 'return-method', 'return-text-method')
+                       or isinstance(v, (Store, TextStore)) and v.dest.bank in ('LOCAL', 'ARG', 'ARGS')
+                       or any(isinstance(x, (Call, Method)) or isinstance(x, Expr) and x.op in ('++', '--')
+                              or isinstance(x, Builtin) and x.name.startswith('dispatch.')
+                              for x in _private_terms(v))):
+            loop = None
+    return windows
+
+
 def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_erh=None, method_names=None,
                 shared_ref=None):
     """Bind native host banks or relocate proved by-value cells for the W2 path."""
@@ -1013,7 +1095,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     from .symbols import canonical_key
     from .terms import (BareSlot, BareTextSlot, BorrowedIntVector, BorrowedTextVector, Choice, CopyArray, Counted,
                         Expr, Fill, Index, Method, PostIncrementIndex, RandomIndex, RandomRange, RemoveArray,
-                        SharedTextSlot, SplitText, TextChoice, is_text, stable_index)
+                        SharedTextSlot, SplitText, TextChoice, _index_shadowed, is_text, stable_index)
     from .w3_s16_split_tail import prepare_frame
     from . import w3_boot22_arrays
     boot22 = isinstance(defaults, _SystemFrameSizes)
@@ -1141,7 +1223,6 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     if target_loan and (not boot22 or unit.source_name != 'TARGETSET_CHECK' or unit.header != (543, 16038, 16058)
                         or array_sizes.get('TARGET') != 300 or len(declarations) >= 510):
         raise ValueError('SPEC_CONFLICT: TARGET loan owner')
-    bound_names = declarations.keys() | hosted.keys()
 
     def host_cell(key, indices):
         bank, number, shape = hosted[key]
@@ -1290,7 +1371,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
     def query(v):
         head, *args = v.args
         key = canonical_key(head.bank)
-        if key == 'ARG' and v.name == 'FINDELEMENT':
+        if key == 'ARG' and key not in hosted and v.name == 'FINDELEMENT':
             # ExecutionContext uses max(VariableSize, last declared ARG + 1).
             # These are activation-local values, never a global host array.
             size = defaults.get('ARG') if defaults is not None else None
@@ -1411,55 +1492,34 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             return Choice(Expr('==', (values[0], len(cells))), -1, values[0])
         return values[0]
 
-    def fixed_bound(value):
-        if type(value) is int:
-            return value
-        if type(value) is Slot and value.indices == (0,):
-            item = declarations.get(canonical_key(value.bank))
-            if item and type(item[0]) is Private and item[0].const and item[1] == (1,):
-                return item[0].initial[0]
-        if type(value) is Expr and value.op == '+' and len(value.args) == 2:
-            left, right = map(fixed_bound, value.args)
-            if left is not None and right is not None and 0 <= left <= left + right < 1 << 63:
-                return left + right
-        return None
-
-    def loop_bound(i, loop):
-        limit = fixed_bound(loop.limit)
-        if limit is not None:
-            return limit
-        # The initial FINDELEMENT stops at the first sentinel. A miss is
-        # replaced by the declared argument count. Keep both instructions
-        # and use the maximum solely to prove the indexed read in the loop.
-        count = loop.limit
-        if (i != 4 or not unit.method or type(count) is not Slot or count.bank != 'LOCAL'
-                or count == loop.counter or len(count.indices) != 1 or type(count.indices[0]) is not int):
-            return None
-        miss = Expr('-', (1,))
-        find = Builtin('FINDELEMENT', (Slot('ARG', (0,)), miss))
-        if tuple((o.kind, o.value) for o in unit.ops[:i]) == (
-                ('store', Store(count, find, '=')), ('if', Expr('==', (count, miss))),
-                ('store', Store(count, arg_end, '=')), ('end', None)):
-            return arg_end
-        return None
-
-    def guarded_result(test):
-        # In a left-associated OR chain only plain comparisons may intervene
-        # between the two rejecting guards and a RESULT-indexed argument read.
-        result = Slot('RESULT', (0,))
-        while type(test) is Expr and test.op == '||':
-            left, right = test.args
-            if left == Expr('<', (result, 0)) and type(right) is Expr and right.op == '>' and right.args[0] == result:
-                last = fixed_bound(right.args[1])
-                if last is not None:
-                    return result, 0, last + 1
-            if not (type(right) is Expr and right.op in ('==', '!=', '<', '>', '<=', '>=')
-                    and type(right.args[1]) in (int, Literal) and isinstance(right.args[0], Slot)
-                    and right.args[0].bank in ('ARG', 'ARGS') and right.args[0].indices in (('RESULT',), (Index(result),))):
-                break
-            test = left
-        return None
-
+    windows = {}
+    if indexed_args:
+        formals = {p.dest for p in unit.params if type(p.dest) is Slot and p.dest.bank in ('ARG', 'ARGS')
+                   and len(p.dest.indices) == 1 and type(p.dest.indices[0]) is int
+                   and type(p.default) is (Literal if p.dest.bank == 'ARGS' else int)}
+        windows = _argument_windows(unit, declarations, arg_end)
+        if boot22:
+            # A non-constant access outside a proved range needs live storage.
+            # Move the entire bank, including fixed reads, writes and searches.
+            # The ordinary parameter prologue below installs each actual once.
+            live = {x.bank for i, op in enumerate(unit.ops) if i not in windows
+                    for x in _private_terms(op.value) if isinstance(x, Slot) and x.bank in ('ARG', 'ARGS')
+                    and len(x.indices) == 1 and isinstance(x.indices[0], (str, Index))}
+            cells = sum(d.size * getattr(d, 'second', 1) for d, _, _ in declarations.values()
+                        if not getattr(d, 'const', False))
+            for number, bank in enumerate(sorted(live), len(declarations) + 3):
+                size = array_sizes.get(bank)
+                axes = sorted(v.indices[0] for v in formals if v.bank == bank)
+                if (type(size) is not int or size <= 0 or not axes or axes != list(range(len(axes)))
+                        or number >= 512 or len(axes) != sum(p.dest.bank == bank for p in unit.params)):
+                    raise ValueError('SPEC_CONFLICT: unproved argument bank ' + bank)
+                size = max(size, len(axes))
+                cells += size
+                if size > 1000 or cells > private_limit:
+                    raise ValueError('SPEC_CONFLICT: argument frame extent')
+                hosted[bank] = ('frame.d.s' if bank == 'ARGS' else 'frame.d.i', number, (size,))
+                frame_names.add(bank)
+    bound_names = declarations.keys() | hosted.keys()
     window = None
 
     def bulk_axes(head):
@@ -1854,7 +1914,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             if defaults is not None and not unit.author:
                 if (v.name in ('SUMCARRAY', 'MAXCARRAY', 'INRANGEARRAY', 'INRANGECARRAY')
                         and type(head) is Slot and canonical_key(head.bank) not in bound_names):
-                    from .terms import ERH_COLUMN_SUM, _index_shadowed
+                    from .terms import ERH_COLUMN_SUM
                     n = 2 if v.name.startswith('INRANGE') else 0
                     bounds = v.args[1+n:]
                     wire = f'query.{v.name}.{head.bank}.{len(bounds)}'
@@ -1879,7 +1939,6 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                         and isinstance(head, Slot) and canonical_key(head.bank) not in bound_names):
                     bounds = v.args[1 if v.name == 'SUMARRAY' else 2:]
                     if head.bank in CSV_NAME_BANKS:
-                        from .terms import _index_shadowed
                         if (type(head) is not SharedTextSlot or head.indices != (0,) or not symbols
                                 or _index_shadowed(head.bank, symbols) or _index_shadowed(v.name, symbols)):
                             raise ValueError('CAPABILITY_DENIED: unregistered name column')
@@ -1956,7 +2015,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                 if (key in ('C_IDS', 'MEMBERS') and (axis == 'LOCAL' or axis == Index(Slot('LOCAL', (0,))))):
                     return Slot(shared_wire, (Index(rewrite(Slot('LOCAL', (0,)))),))
                 raise ValueError('SPEC_CONFLICT: shared REF axis')
-            if (window and type(v) is Slot and v.bank in ('ARG', 'ARGS') and len(v.indices) == 1
+            if (window and type(v) is Slot and v.bank in ('ARG', 'ARGS') and v.bank not in hosted and len(v.indices) == 1
                     and isinstance(v.indices[0], (str, Index))):
                 axis, start, stop = window
                 if (v.indices[0] not in (Index(axis), axis.bank if axis.indices == (0,) else None)
@@ -2116,32 +2175,6 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             bound.append(param)
         params = tuple(bound)
 
-    if indexed_args:
-        formals = {p.dest for p in params if type(p.dest) is Slot and p.dest.bank in ('ARG', 'ARGS')
-                   and len(p.dest.indices) == 1 and type(p.dest.indices[0]) is int
-                   and type(p.default) is (Literal if p.dest.bank == 'ARGS' else int)}
-        # Certify the entire back edge before using any loop-local fact. Even
-        # a write AFTER the last read could change the next iteration's index.
-        windows = {}
-        loop = None
-        for i, op in enumerate(unit.ops):
-            v = op.value
-            if op.kind == 'for' and isinstance(v, Counted):
-                loop = None
-                if (v.counter.bank == 'LOCAL' and len(v.counter.indices) == 1 and type(v.counter.indices[0]) is int
-                        and type(v.start) is int and v.step == 1 and (limit := loop_bound(i, v)) is not None):
-                    loop = i, (v.counter, v.start, limit)
-            elif loop and op.kind == 'next':
-                windows.update(dict.fromkeys(range(loop[0] + 1, i), loop[1]))
-                loop = None
-            elif loop and (op.kind not in ('if', 'elseif', 'else', 'end', 'button', 'plain-format', 'format', 'line',
-                                           'text', 'newline', 'foreground', 'reset-foreground', 'store', 'text-store',
-                                           'string-store', 'throw', 'return', 'return-method', 'return-text-method')
-                           or isinstance(v, (Store, TextStore)) and v.dest.bank in ('LOCAL', 'ARG', 'ARGS')
-                           or any(isinstance(x, (Call, Method)) or isinstance(x, Expr) and x.op in ('++', '--')
-                                  or isinstance(x, Builtin) and x.name.startswith('dispatch.')
-                                  for x in _private_terms(v))):
-                loop = None
     def bulk(action, name, args, *others):
         wire = '.'.join(('bulk', action, name, *others))
         shape = _bulk_signature(wire)
@@ -2154,8 +2187,13 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         v = op.value
         if indexed_args:
             window = windows.get(i)
-            if op.kind == 'if' and window is None:
-                window = guarded_result(v)
+        if (op.kind == 'get-millisecond' and op == Op('get-millisecond', None, op.at)
+                and defaults is not None and not unit.author and w3_boot22_arrays.native(symbols)
+                and 'RESULT' not in bound_names and not _index_shadowed('RESULT', symbols)
+                and not _index_shadowed('GETMILLISECOND', symbols)):
+            # E's integer METHOD instruction assigns the sampled value to RESULT:0.
+            ops.append(Op('store', Store(Slot('RESULT', (0,)), Builtin('GETMILLISECOND', ())), op.at))
+            continue
         if list_method and op.kind == 'array-shift':
             # These shifts must mutate the caller's three filter columns in order.
             head = v[0]
@@ -3944,7 +3982,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     size_csv = [(s.path, s.digest) for s in inventory.manifest if s.path.casefold() == 'csv/variablesize.csv'] == [
         ('CSV/VariableSize.csv', 'b3fddc52f05987baa09cf868f5209801b29603d983cc32dcaf5b3c29fc13c787')]
     array_sizes = {}
-    if boot22_blocks and size_csv:  # VariableSize.csv:24,26,38,70
+    if boot22_blocks and size_csv:  # VariableSize.csv:24,26,38,70,121,122
         if not _index_shadowed('TARGET', table):
             array_sizes['TARGET'] = 300
         if not _index_shadowed('PLAYER', table):
@@ -3953,6 +3991,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             array_sizes['RESULT'] = 500
         if not _index_shadowed('RESULTS', table):
             array_sizes['RESULTS'] = 200
+        if table.sum_sizes.get('ARG') == 200 and not _index_shadowed('ARG', table):
+            array_sizes['ARG'] = 200
+        if not _index_shadowed('ARGS', table):
+            array_sizes['ARGS'] = 100
 
     def approved_bank(bank):
         table = getattr(inventory, 'symbols', None)
