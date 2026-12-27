@@ -2073,6 +2073,9 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         put(temp, rhs)
         return temp
 
+    def frame_scalar(cell):
+        return type(cell) is Slot and cell.indices == (0,) and canonical_key(cell.bank) in bound_names
+
     if hosted and unit.ops:
         # Keep the signature by value. Install seeds before copying the actuals
         # once, outside all source labels and loop back edges.
@@ -2178,6 +2181,22 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if (boot22 and op.kind == 'gdispose' and type(v) is Slot and canonical_key(v.bank) not in bound_names
                 and 'COUNT' not in bound_names and w3_boot22_arrays.bounded_disposal(unit.ops, i, checked_erh, symbols)):
             ops.append(op._replace(value=save(rewrite(v))))
+            continue
+        if (boot22 and op.kind == 'gdraw-sprite' and len(v) == 2 and frame_scalar(v[0])
+                and type(v[1]) is SharedTextSlot and canonical_key(v[1].bank) in hosted
+                and len(v[1].indices) == 1 and isinstance(v[1].indices[0], Index)
+                and frame_scalar(v[1].indices[0].value)):
+            # E checks the drawing mode and destination before fetching the
+            # indexed name. GCREATED has that same prefix and the same result
+            # for an absent image. No script callback may intervene.
+            gid = save(rewrite(v[0]))
+            created = save(Builtin('GCREATED', (gid,)))
+            ops.append(Op('if', created, op.at))
+            name = save(rewrite(v[1]))
+            ops.append(op._replace(value=(gid, name)))
+            ops.append(Op('else', None, op.at))
+            put(Slot('RESULT', (0,)), created)
+            ops.append(Op('end', None, op.at))
             continue
         if op.kind in GRAPHICS and graphics_operands(op.kind, v)[1].endswith('m'):
             matrix = v[-1]

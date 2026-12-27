@@ -1,9 +1,8 @@
 """Ordered media packets only. No graphics context, external files or host execution."""
-import json
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _pack, _rule_proof
 from tools.n01.terms import Slot
 
 
@@ -45,7 +44,10 @@ RETURNF LOCAL:1
             with self.subTest(label=name):
                 self.assertFalse(unit(built, name).issues, unit(built, name).issues)
         draft = built.draft('a.erb')
-        ops = json.loads(_pack(built))['units'][0]['ops']
+        # Cube is an editor declaration, absent from the trusted game layout.
+        with self.assertRaisesRegex(ValueError, 'no trusted storage layout'):
+            _pack(built)
+        ops = _rule_proof(built)['units'][0]['ops']
         self.assertEqual([o['kind'] for o in ops[:7]], [
             'graphics-clear', 'gdraw-sprite', 'gdraw-sprite', 'sprite-anime-create',
             'sprite-anime-add-frame', 'sprite-create', 'sprite-anime-add-frame'])

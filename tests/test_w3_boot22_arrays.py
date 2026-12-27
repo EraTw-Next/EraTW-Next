@@ -218,6 +218,43 @@ def test_results_copy_uses_a_bounded_prefix_of_the_original_bank(source, dest, s
         _frame_unit(u, defaults=defaults, symbols=replace(sym, macro_names={name}))
 
 
+def test_indexed_sprite_name_is_read_only_on_the_created_edge():
+    from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes
+    from tools.n01.compiler import lower
+
+    raw = b"""@SYSTEM_TITLE
+#DIM DYNAMIC GID
+#DIM DYNAMIC Cursor
+#DIMS DYNAMIC Layers, 3
+GID = 480
+Cursor = 3
+GDRAWSPRITE GID, Layers:Cursor
+RETURN RESULT
+"""
+    sym = syms()
+    unit, = lower(raw, author=False, aliases={}, symbols=sym)
+    assert not unit.issues
+    framed = _frame_unit(unit, defaults=_SystemFrameSizes({'LOCAL': 50, 'LOCALS': 50}, {}), symbols=sym)
+    grants = read_requirements([(1, framed)])
+    program = lower_unit(framed, bindings=grants)
+
+    def actions(number):
+        names = []
+        node = program.node(number)
+        while node.tag == 5:
+            if node.value.capability:
+                names.append(grants[node.value.capability-1].name)
+            node = program.node(node.value.next.node)
+        return names, node
+
+    prefix, branch = actions(1)
+    assert prefix == ['host.gcreated'] and branch.tag == 2
+    drawn, end = actions(branch.value.arms[0][1].node)
+    absent, other = actions(branch.value.otherwise.node)
+    assert drawn == ['frame.d.s.get', 'gfx.gdraw-sprite.is']
+    assert absent == ['write.RESULT'] and end == other and end.tag == 6
+
+
 def test_dispose_counted_matrix_checks_the_entire_back_edge():
     from tools.n01.binary_pack import _frame_unit, _SystemFrameSizes
     from tools.n01.compiler import lower
