@@ -178,7 +178,12 @@ internal sealed class PythonAuthoringWorkbenchHost(string? repoRoot = null) : IA
                 using var doc = JsonDocument.Parse(line);
                 var reply = doc.RootElement;
                 if (!reply.GetProperty("ok").GetBoolean())
-                    throw new InvalidOperationException($"{reply.GetProperty("code")}: {reply.GetProperty("error")}");
+                {
+                    string? code = reply.GetProperty("code").GetString();
+                    if (code is "conflict" or "WRITE_CONFLICT" or "conflict_after_publish")
+                        throw new AuthorRevisionConflictException();
+                    throw new InvalidOperationException($"{code}: {reply.GetProperty("error")}");
+                }
                 return reply.GetProperty("result").Deserialize<T>(Json)
                     ?? throw new InvalidDataException("作者服务未返回结果。");
             }

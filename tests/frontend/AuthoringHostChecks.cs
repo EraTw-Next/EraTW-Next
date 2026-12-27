@@ -54,7 +54,7 @@ internal static class AuthoringHostChecks
         File.WriteAllBytes(otherFile, original);
         await host.ConnectAsync(other.Root);
         try { await host.ReviewAsync(story, edited); throw new Exception("wrong workspace accepted"); }
-        catch (InvalidOperationException e) { Check(e.Message.Contains("conflict"), "wrong session refusal"); }
+        catch (AuthorRevisionConflictException) { }
         Check(File.ReadAllBytes(otherFile).SequenceEqual(original), "second project changed");
         await host.DrainAsync();
         Check(!host.Connected, "shutdown did not detach author process");

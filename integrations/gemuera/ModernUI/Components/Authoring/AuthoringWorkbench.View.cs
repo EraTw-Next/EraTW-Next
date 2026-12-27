@@ -117,7 +117,6 @@ internal sealed partial class AuthoringWorkbench
         _stopRead.TooltipText = "停止连接或读取，保留当前文稿";
         _disconnect.TooltipText = "断开本地服务并关闭文稿";
         _browse.TooltipText = "选择其他工程目录，取消时保留当前工程   Ctrl+O";
-        _save.TooltipText = "核对差异后保存   Ctrl+S";
         _filter.TooltipText = "按相对路径筛选文稿   Ctrl+F";
         Row(_body, _seal, _title, _service, Spacer(), _stopRead, _disconnect, _close);
         _body.AddChild(Rule());
@@ -274,7 +273,9 @@ internal sealed partial class AuthoringWorkbench
         _connect.Text = online || _story != null ? "重新连接" : "启动并连接";
         _filter.Editable = !_busy && online;
         _editor.Editable = !_busy && _story != null && online && _project!.Writable;
-        _save.Disabled = !_editor.Editable || !_dirty;
+        _save.Text = _conflict ? "核对磁盘" : "保存草稿";
+        _save.TooltipText = _conflict ? "读取磁盘版本，保留编辑内容   Ctrl+S" : "核对差异后保存   Ctrl+S";
+        _save.Disabled = !_editor.Editable || (!_dirty && !_conflict);
         _file.Text = _story == null ? "选择 .story 文稿" : (_dirty ? "● 未保存    " : "") + _story.Path;
         _file.AddThemeColorOverride("font_color", _dirty ? Rose : Ink);
         _encoding.Text = _story?.Encoding.ToUpperInvariant() ?? "";

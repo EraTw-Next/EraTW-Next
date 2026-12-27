@@ -4,6 +4,9 @@ using System.Threading.Tasks;
 
 namespace EraTW.Next.GEmuera;
 
+internal sealed class AuthorRevisionConflictException() : InvalidOperationException(
+    "磁盘版本或保存目标已变化。草稿已保留，按 Ctrl+S 核对磁盘内容。");
+
 internal sealed record AuthorProject(string Root, bool Writable, string[] Files, string[] Errors);
 internal sealed record AuthorIssue(string Path, int Line, string Severity, string Code, string Message, string Hint);
 internal sealed record AuthorScene(string Name, int Line);

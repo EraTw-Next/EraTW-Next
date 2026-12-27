@@ -19,7 +19,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     private Action? _confirmed, _approvalPress;
     private FileDialog? _picker;
     private bool _dirty, _busy, _checking, _filling, _saveWanted;
-    private bool _saving;
+    private bool _saving, _conflict;
     private string _observedText = "";
     private int _visit, _version;
     private double _debounce = -1;
@@ -303,11 +303,17 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
                 throw new InvalidOperationException("原工程或文稿不可用。草稿已保留，可复制到安全位置。");
             var disk = await _host.OpenAsync(baseline.Path);
             if (visit != _visit) return;
-            if (disk.Root != baseline.Root || disk.Path != baseline.Path || disk.Revision != baseline.Revision)
-                throw new InvalidOperationException("磁盘版本已变化。请先复制草稿，断开工程后重新打开核对。");
+            if (disk.Root != baseline.Root || disk.Path != baseline.Path)
+                throw new InvalidOperationException("工程或文稿路径不一致，已保留草稿。");
             _project = project;
-            _story = disk;
             PopulateTree();
+            if (disk.Revision != baseline.Revision)
+            {
+                MarkConflict();
+                return;
+            }
+            _story = disk;
+            _conflict = false;
             if (project.Writable)
             {
                 _debounce = 0;
@@ -486,7 +492,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     private void Display(AuthorStory? story)
     {
         _story = story;
-        _dirty = _saveWanted = _checking = false;
+        _conflict = _dirty = _saveWanted = _checking = false;
         _debounce = -1;
         _version++;
         _filling = true;
@@ -515,9 +521,9 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _dirty = text != _story.Text;
         _version++;
         _saveWanted = false;
-        _debounce = _dirty ? .32 : -1;
-        RenderAnalysis(_dirty ? null : _story.Analysis);
-        if (_dirty) Status("草稿已修改，正在等待检查…");
+        _debounce = _dirty && !_conflict ? .32 : -1;
+        RenderAnalysis(_dirty || _conflict ? null : _story.Analysis);
+        if (_dirty && !_conflict) Status("草稿已修改，正在等待检查…");
         Refresh();
     }
 
@@ -538,7 +544,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             if (reconnect) _connect.GrabFocus();
             return;
         }
-        if (_debounce < 0 || _checking) return;
+        if (_conflict || _debounce < 0 || _checking) return;
         _debounce -= delta;
         if (_debounce <= 0) Review();
     }
@@ -564,7 +570,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         }
         catch (Exception e)
         {
-            if (visit == _visit && version == _version) { _saveWanted = false; Error(e); }
+            if (visit == _visit && version == _version) HandleProposalFailure(e);
         }
         finally { if (visit == _visit) _checking = false; }
     }
@@ -648,11 +654,58 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _editor.CenterViewportToCaret();
     }
 
+    private void HandleProposalFailure(Exception error)
+    {
+        _saveWanted = false;
+        if (error is AuthorRevisionConflictException) MarkConflict();
+        else Error(error);
+    }
+
+    private void MarkConflict()
+    {
+        _conflict = true;
+        _debounce = -1;
+        _saveWanted = false;
+        RenderAnalysis(null);
+        Error(new AuthorRevisionConflictException());
+        Refresh();
+    }
+
+    private async void CheckDisk(AuthorStory original)
+    {
+        int visit = ++_visit;
+        _busy = true;
+        Refresh();
+        Status("正在读取磁盘版本…");
+        try
+        {
+            var disk = await _host.OpenAsync(original.Path);
+            if (visit != _visit) return;
+            if (disk.Root != original.Root || disk.Path != original.Path)
+                throw new InvalidOperationException("工程或文稿路径不一致，已保留草稿。");
+            Status("请核对磁盘内容。取消后可按 Ctrl+S 再次核对。");
+            Ask("核对磁盘版本   ·   保留当前编辑内容",
+                $"仅更新比较基准，不写入文件。\n{disk.Root}\n{disk.Path}\n\n{disk.Text}", "用此版本比较", () =>
+            {
+                _story = disk;
+                _conflict = false;
+                _dirty = _editor.Text != disk.Text;
+                _version++;
+                _debounce = _dirty ? 0 : -1;
+                RenderAnalysis(_dirty ? null : disk.Analysis);
+                Status(_dirty ? "草稿已保留。按 Ctrl+S 核对新差异后保存。" : "编辑内容与磁盘一致。");
+                Refresh();
+            });
+        }
+        catch (Exception e) { if (visit == _visit) Error(e); }
+        finally { if (visit == _visit) { _busy = false; Refresh(); } }
+    }
+
     private void RequestSave()
     {
         if (AwaitComposition()) return;
         Edited();
-        if (_busy || _picker is { Visible: true } || !_dirty || _story == null || _project?.Writable != true || _question.Visible ||
+        if (_busy || _picker is { Visible: true } || (!_dirty && !_conflict) || _story == null || _project?.Writable != true || _question.Visible ||
             !IsVisibleInTree()) return;
         if (_project.Root != _story.Root || _path.Text != _project.Root)
         {
@@ -660,6 +713,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             Status("工程路径已变化，已恢复连接目录。请核对文稿后重新保存。", true);
             return;
         }
+        if (_conflict) { CheckDisk(_story); return; }
         if (_analysis?.Proposal is not { } proposal)
         {
             _saveWanted = true;
@@ -693,7 +747,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             _editor.SetCaretColumn(column);
             Status(saved.Analysis.Diagnostics.Length == 0 ? "草稿已保存并回读。" : "草稿已保存，仍有诊断。");
         }
-        catch (Exception e) { if (visit == _visit) Error(e); }
+        catch (Exception e) { if (visit == _visit) HandleProposalFailure(e); }
         finally { if (visit == _visit) { _saving = _busy = false; Refresh(); } }
     }
 

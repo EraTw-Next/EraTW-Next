@@ -8,12 +8,12 @@ public partial class FrontendProbe
         internal readonly TaskCompletionSource<AuthorStory> First = new();
         internal readonly TaskCompletionSource<AuthorProject> Reconnect = new();
         internal readonly AuthorProject Project = new("/fixture", true, ["sample.story", "second.story"], []);
-        internal readonly AuthorStory Story = new("/fixture", "sample.story", "1", "utf-8", "原稿",
+        internal AuthorStory Story = new("/fixture", "sample.story", "1", "utf-8", "原稿",
             new("ok", [], [], "", "", null));
         internal readonly TaskCompletionSource<AuthorStory> Saved = new();
         internal TaskCompletionSource<AuthorAnalysis>? PendingReview;
         internal string? Reviewing;
-        internal int Writes;
+        internal int Writes, Conflicts;
         internal string? Submitted;
         private int _connections;
         public bool Connected { get; private set; }
@@ -25,11 +25,19 @@ public partial class FrontendProbe
         public Task<AuthorStory> OpenAsync(string path) => _connections == 1 ? First.Task : Task.FromResult(Story);
         public Task<AuthorAnalysis> ReviewAsync(AuthorStory original, string text)
         {
+            if (original != Story) throw new AuthorRevisionConflictException();
             Reviewing = text;
             return PendingReview?.Task ?? Task.FromResult(Story.Analysis with { Proposal = "checked", Diff = "+" + text });
         }
         public Task<AuthorStory> SaveAsync(AuthorStory original, string text, string proposal)
         {
+            if (Conflicts == 0)
+            {
+                Conflicts++;
+                Story = Story with { Revision = "external", Text = "外部修改" };
+                PendingReview = null;
+                throw new AuthorRevisionConflictException();
+            }
             Writes++;
             Submitted = proposal == "checked" && original == Story ? text : null;
             return Saved.Task;
@@ -141,7 +149,7 @@ public partial class FrontendProbe
         {
             foreach (bool down in new[] { true, false })
             {
-                using var key = new InputEventKey { Keycode = code, CtrlPressed = true, Pressed = down };
+                using var key = new InputEventKey { Keycode = code, CtrlPressed = code != Key.Enter, Pressed = down };
                 GetViewport().PushInput(key, true);
             }
         }
@@ -186,12 +194,34 @@ public partial class FrontendProbe
         await Frame();
         await Frame();
         Require(confirm.IsVisibleInTree() && service.Writes == 0, "Save skipped review");
-        confirm.GrabFocus();
-        foreach (bool down in new[] { true, false })
+        void Approve()
         {
-            using var key = new InputEventKey { Keycode = Key.Enter, Pressed = down };
-            GetViewport().PushInput(key, true);
+            confirm.GrabFocus();
+            Shortcut(Key.Enter);
         }
+        Approve();
+        await Frame();
+        Require(service.Conflicts == 1 && service.Writes == 0 && save.Text == "核对磁盘" &&
+            editor.Text == draft && editor.HasUndo() && editor.Editable, "Conflict lost the editable draft");
+        Shortcut(Key.S);
+        await Frame();
+        Require(confirm.IsVisibleInTree() && confirm.Text == "用此版本比较", "Conflict reused old proposal");
+        KeyButton("AuthorCancel").EmitSignal(BaseButton.SignalName.Pressed);
+        await Frame();
+        Shortcut(Key.S);
+        await Frame();
+        Require(confirm.Text == "用此版本比较" && service.Writes == 0, "Cancel silently accepted new baseline");
+        service.Reviewing = null;
+        Approve();
+        await Frame();
+        await Frame();
+        Require(service.Reviewing == draft && editor.HasUndo() && service.Writes == 0 &&
+            !confirm.IsVisibleInTree(), "Comparison skipped fresh review or submitted directly");
+        Shortcut(Key.S);
+        await Frame();
+        Require(confirm.IsVisibleInTree() && confirm.Text == "确认保存" && service.Writes == 0,
+            "Fresh proposal needs separate approval");
+        Approve();
         await Frame();
         Require(panel.Saving && !stop.Visible && save.Disabled && !editor.Editable &&
             service.Writes == 1 && service.Submitted == draft, "Confirmed write was cancellable or changed");
