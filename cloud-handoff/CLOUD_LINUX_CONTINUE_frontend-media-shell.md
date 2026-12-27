@@ -376,3 +376,4 @@ NuGet 可取得 Godot.NET.Sdk 4.7.0 时另跑 `dotnet build tests/frontend-godot
 - 场景媒体来源显示后台扫描结果。snake421 验证指定目录缺失时分别显示无素材或使用备用包，并核对实际解析对象，正常目录无误报。SnakeMediaChecks、PresentationChecks 通过。
 - keys422 原生冒烟和现代宿主构建通过，启用 ERATW_TRACE_PROJECTION 时按 revision 输出 WAIT_STATE_TIMING，并细分侧栏耗时。仅时长与阶段，不记录输入、资源路径和正文。
 - focus423 绘卷快捷设置按当前绑定显示 F6 用途。实际验证 F6 遮屏和恢复、切回默认键后重开提示、Mod 预览及地图操作，无额外游戏回执。
+- 固定版 e16e507 独立副本 suite414 完整串行通过。原生 5 轮、作者往返、现代启动恢复、真实设置与地图、前端 dotnet test 30 组、Godot 慢启动组件、W1 普通/密集/缓冲/组合四场及四入口媒体均通过。127 条 80 ms 绑定含 12 次替换和 1 次绑定中归零（密集图首入，同机另有专项构建），未将其计为硬实时通过。Windows 图形、物理音频、输入与 JobObject 仍待实机。
