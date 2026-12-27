@@ -4788,7 +4788,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 raise Unsupported('qol-parameters')
         return Op('store', Store(Slot('RESULT', (0,)), Builtin(wire, values)), at)
 
-    def ordered_frame_set(bank, index, operator, source, at, *, shared_guard=None):
+    def ordered_frame_set(bank, index, operator, source, at, *, shared=False):
         # The ordinary private/REF postinc path already has its own frame opcode.
         text = operator == "'="
         dest = _text_target(bank, '', symbols) if text else _write_slot(bank, symbols, update='=')
@@ -4796,7 +4796,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
         axis = _write_slot(index[:-2].strip(), symbols) if post else expression(index, symbols)
         if is_text(axis) or (not post and not isinstance(axis, (RandomIndex, RandomRange))):
             raise Unsupported('unstable-index')
-        rhs = call_value(source, symbols) if text else expression(source, symbols, float_set=shared_guard is None)
+        rhs = call_value(source, symbols) if text else expression(source, symbols, float_set=not shared)
         scratch = []
         def take(kind):
             # Non-source names, relocated as DYNAMIC scalars, never spare script LOCAL cells.
@@ -4808,7 +4808,7 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             return Slot(key, (0,))
         try:
             rows = ordered_store(dest, rhs, axis, at, take, private, post=post, operator=operator,
-                                 symbols=symbols, guard=shared_guard)
+                                 shared_symbols=symbols if shared else None)
         except ValueError as exc:
             raise Unsupported('unstable-index') from exc
         private.extend(scratch)
@@ -5471,12 +5471,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
             bank, axis, operator, source = live_set.groups()
             dst = canonical_key(bank)
             counter = canonical_key(axis.partition(':')[0].removesuffix('++').strip()) if axis.endswith('++') else 'RAND'
-            if (boot22 and single and not (method or paired or debug_statement) and operator == '='
-                    and axis.endswith('++') and ':' not in axis and ops and ops[-1].kind == 'if' and ops[-1].at == single
+            if (boot22 and not (method or paired or debug_statement) and operator == '='
+                    and axis.endswith('++') and ':' not in axis
+                    and (not single or ops and ops[-1].kind == 'if' and ops[-1].at == single)
                     and not {dst, counter}.intersection(symbols.macro_names)
+                    and dst not in symbols.private and counter not in symbols.private
                     and symbols.has_shared(dst) and symbols.has_shared(counter)):
-                # Keep all four steps inside this SIF, including the checked final write.
-                ordered_frame_set(bank, axis, operator, source, at, shared_guard=ops[-1].value)
+                ordered_frame_set(bank, axis, operator, source, at, shared=True)
                 return
             if (not {dst, counter}.intersection(symbols.macro_names)
                     and (operator == '=' and (dst == 'LOCAL' or type(symbols.private.get(dst)) is int
@@ -5547,23 +5548,25 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     if source and source[1] not in (params[0].dest.bank, params[1].dest.bank):
                         raise Invalid('ref-read')
                 post = re.fullmatch(r':\(\s*(\w+)\s*\+\+\s*\)', indices)
+                native_post = (post and symbols.game and not author and not aliases
+                               and symbols.headers_known and symbols.macro_names is not None)
                 if (post and symbols.engine_ordered and (not method and operator == '=' or
-                        operator == "'=" and symbols.game and not author and not aliases
-                        and symbols.headers_known and symbols.macro_names is not None)):
+                        native_post and (operator == "'=" or boot22 and operator == '='))):
                     # Like integer SET: preserve RHS-before-address and increment
                     # the writable frame counter exactly once, even under SIF.
                     local = {canonical_key(d.name): d for d in private
-                             if type(d) in (Private, PrivateText) and d.dynamic and not d.const
+                             if type(d) in (Private, PrivateText) and (d.dynamic or native_post and boot22) and not d.const
                              or not method and type(d) is PrivateRef and d.rank == 1}
                     dst, idx = canonical_key(bank), canonical_key(post[1])
                     dest, counter = local.get(dst), local.get(idx)
-                    if operator == "'=" and {dst, idx}.intersection(symbols.macro_names):
+                    if native_post and {dst, idx}.intersection(symbols.macro_names):
                         raise Invalid('postfix-destination')
                     if type(dest) is PrivateRef and dest.text and type(counter) is PrivateRef and not counter.text:
                         # Form and expression SET use the same bound REF cell.
                         target = SharedTextSlot(dest.name, (PostIncrementIndex(Slot(counter.name, (0,))),))
-                    elif (operator == "'=" and (type(dest) is PrivateText or type(dest) is PrivateRef and dest.text)
-                          and type(counter) is Private and counter.size == 1):
+                    elif (native_post and type(counter) is Private and counter.size == 1
+                          and (type(dest) is PrivateText and (operator == "'=" or boot22)
+                               or type(dest) is PrivateRef and dest.text and operator == "'=" and counter.dynamic)):
                         axis = Index(Expr('++', (_write_slot(post[1], symbols),)))
                         target = SharedTextSlot(_text_target(bank, '', symbols).bank, (axis,))
                     else:

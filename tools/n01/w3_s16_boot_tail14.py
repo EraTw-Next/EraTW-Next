@@ -39,7 +39,7 @@ def private_shape(directive, extents, symbols, *, system=False):
         raise ValueError('private frame extent')
     return tuple(shape)
 
-def ordered_store(dest, rhs, axis, at, take, private, *, post=False, operator='=', symbols=None, guard=None):
+def ordered_store(dest, rhs, axis, at, take, private, *, post=False, operator='=', shared_symbols=None):
     """After ordinary LHS permission/type checking, inside the source guard. take(bank) is a fresh local."""
     ds = {canonical_key(d.name): d for d in private}
     d = ds.get(canonical_key(dest.bank))
@@ -47,23 +47,23 @@ def ordered_store(dest, rhs, axis, at, take, private, *, post=False, operator='=
     if (operator != ("'=" if text else '=') or text != is_text(rhs) or not isinstance(dest, Slot)
             or dest.indices not in ((), (0,)) or dest.bank in ('CALLNAME', 'NICKNAME', 'MASTERNAME')):
         raise ValueError('unproved single assignment')
-    if guard is not None:
-        # Only a guarded append to a registered ERH vector with its own scalar.
-        # The packer still authenticates both header digests and write grants.
+    if shared_symbols is not None:
+        # A static ERH vector and counter from the same authenticated header.
+        # E increments even on a bad subscript. Keep the bounds check on
+        # the final write, after the RHS, address read and increment.
         from .binary_pack import _ERH, _WRITABLE
         from .terms import stable_index
         if (not post or text or type(axis) is not Slot or axis.indices != (0,) or not stable_index(rhs)
-                or dest.bank == axis.bank or symbols is None or symbols.author_source):
+                or dest.bank == axis.bank or shared_symbols.author_source):
             raise ValueError('unproved shared append')
-        vector, counter = symbols.shared_decl(dest.bank), symbols.shared_decl(axis.bank)
+        vector, counter = shared_symbols.shared_decl(dest.bank), shared_symbols.shared_decl(axis.bank)
         for field in (vector, counter):
             if (not field or field.source < 0 or field.kind != 'int' or field.chara or field.second or field.third
                     or field.const_values is not None or field.name in _WRITABLE or 'erh.' + field.name not in _WRITABLE
                     or replace(field, source=-1) != _ERH.get('erh.' + field.name)):
                 raise ValueError('unproved shared cell')
-        if (vector.source != counter.source or vector.size <= 1 or counter.size != 1
-                or guard != Expr('<', (axis, vector.size))):
-            raise ValueError('unproved shared guard')
+        if vector.source != counter.source or vector.size <= 1 or counter.size != 1:
+            raise ValueError('unproved shared pair')
     elif ((type(d) is not (PrivateText if text else Private) or d.const)
           and dest.bank not in (('RESULTS', 'LOCALS') if text else ('LOCAL',))):
         raise ValueError('unproved single assignment')

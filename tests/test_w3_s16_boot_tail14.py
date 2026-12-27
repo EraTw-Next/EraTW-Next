@@ -52,6 +52,57 @@ def test_postfix_assignment_snapshots_rhs_before_address_and_never_adds_a_write_
         ordered_store(dst, 1, live, at(3), fresh(), [], operator='+=')
 
 
+def test_postfix_in_static_string_method_stays_on_the_taken_edge(tmp_path):
+    from tests.test_w3_frame_join import _frame_output
+
+    raw = """@SYSTEM_TITLE
+RETURN SelectName(1) == "Alpha" && SelectName(0) == "Beta"
+@SelectName(Condition)
+#FUNCTIONS
+#DIM Condition
+#DIMS Options, 3
+#DIM CursorN
+CursorN = 0
+SIF Condition
+ Options:(CursorN++) = Alpha
+Options:(CursorN++) = Beta
+GOTO Pick
+Options:(CursorN++) = invalid
+$Pick
+RETURNF Options:0
+"""
+    grants, (outcome,) = _frame_output(tmp_path, [raw])
+    assert outcome == dict(State=2, Code='OK', Scalar=1, Text='')
+    assert {'frame.s.i.postinc', 'frame.s.s.set'} <= grants[0].keys()
+
+
+def test_real_game_score_appends_keep_typed_erh_pairs():
+    import os
+    from pathlib import Path
+    from tests.n01_linked import original_public, public_package
+    from tools.n01 import binary_pack as bp
+
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for original postfix counters')
+    entries = {
+        'ERB/fromEN/Custom_Commands/Add_CUSTOM_COM0 Game List.ERB': (
+            'add_game_default_calculation', 'add_game_default_calculation_with_values'),
+        'ERB/コマンド関連/COMF/依頼/一般依頼92_fairy_prank.ERB': ('irai_一般92_find_accomplices',),
+        'ERB/COMMON.ERB': ('get_targetnum', 'shirahu'),
+    }
+    inv = original_public(Path(root), entries, b'@SYSTEM_TITLE\nCALL ADD_GAME_DEFAULT_CALCULATION()\nRETURN 0\n')
+    _, _, grants = public_package(inv)
+    assert {'write.erh.' + name for name in (
+        'ADD_GAME_WINNERS', 'ADD_GAME_WINNER_COUNT', 'ADD_GAME_LOSERS', 'ADD_GAME_LOSER_COUNT',
+        'Add_ACCOMPLICES', 'Add_ACCOMPLICECOUNT')} <= {g.name for g in grants}
+    header = bp._ERH_HEADERS['erh.ADD_GAME_WINNERS'][0]
+    altered = tuple(replace(s, digest='0' * 64) if s.path == header else s for s in inv.manifest)
+    assert not bp.full_layout(replace(inv, manifest=altered, blocked=[]), {'op': {}})[1]['titleBound']
+    with pytest.raises(ValueError, match='shared pair'):
+        ordered_store(Slot('ADD_GAME_WINNERS', (0,)), 1, Slot('Add_ACCOMPLICECOUNT', (0,)),
+                      at(147), fresh(), [], post=True, shared_symbols=inv.symbols)
+
+
 def test_genuine_csv_frame_extents_and_non_integer_or_oversize_rejections():
     symbols = Symbols(native=True, game=True, engine_ordered=True, macro_names=set(), builtins={'VARSIZE'})
     symbols.table('CSV/VariableSize.csv', b'RELATION,301\nITEM,1200\n')

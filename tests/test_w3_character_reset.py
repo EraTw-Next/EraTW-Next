@@ -6,14 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.n01_linked import bind_public, original_scripts, public_package
-from tools.n01 import batch, binary_pack as bp
+from tests.n01_linked import original_public, public_package
+from tools.n01 import binary_pack as bp
 
-TRAITS = 'ERB/fromEN/Addition/ADD_EXTENDED_TRAITS.ERB'
 RESET = {
     'ERB/COMMON.ERB': ('is_male', 'is_futa', 'has_penis', 'is_doutei', 'ask_yn', 'reset_chara',
                        'set_futanari', 'set_loli', 'set_virgin', 'set_virgin_light', 'set_well_exp', 'set_yariman'),
-    TRAITS: (),
+    'ERB/fromEN/Addition/ADD_EXTENDED_TRAITS.ERB': lambda name: name.startswith('add_extended_trait'),
     'ERB/fromEN/MISC.ERB': ('is_child', 'clear_cevent', 'pc_vig_recover'),
     'ERB/fromEN/PREGNANCY/Add_PregnancyTypes.ERB': ('pregnancy_var_reset',),
     'ERB/NEWGAME/NEWGAME_CUSTOM.ERB': ('chara_validate',),
@@ -24,25 +23,11 @@ RESET = {
 }
 
 
-def reset_inventory(root):
-    raw, manifest, symbols, package = original_scripts(root, RESET)
-    title = 'ERB/ResetEntry.ERB'
-    raw[title] = b'@SYSTEM_TITLE\nCALL RESET_CHARA(1, 1)\nWAIT\nRETURN 0\n'
-    manifest[title] = batch.Source(title, sha256(raw[title]).hexdigest(), 'utf-8')
-    files = {}
-    for path, names in (RESET | {title: ('system_title',)}).items():
-        units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
-        files[path] = tuple(u for u in units if u.name in names or
-                            path == TRAITS and u.name.startswith('add_extended_trait'))
-    order = (title, *batch.engine_order(root, set(RESET), sorted_mode=False))
-    return bind_public(files, raw, manifest, symbols, package, order)
-
-
 @pytest.fixture(scope='module')
 def reset():
     if not (root := os.getenv('PA_SOURCE')):
         pytest.skip('PA_SOURCE required for original RESET_CHARA')
-    return reset_inventory(Path(root))
+    return original_public(Path(root), RESET, b'@SYSTEM_TITLE\nCALL RESET_CHARA(1, 1)\nWAIT\nRETURN 0\n')
 
 
 def test_reset_chara_links_all_real_traits_and_clear_row(reset):

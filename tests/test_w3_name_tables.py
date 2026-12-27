@@ -63,11 +63,9 @@ def test_result_search_preserves_the_missing_endpoint(tmp_path):
 
 
 def test_original_page_range_and_linked_method_search():
-    from hashlib import sha256
     import os
     from pathlib import Path
-    from tests.n01_linked import bind_public, original_scripts, public_package
-    from tools.n01 import batch
+    from tests.n01_linked import original_public, public_package
 
     if not (source := os.getenv('PA_SOURCE')):
         pytest.skip('PA_SOURCE required for the original text search callers')
@@ -86,17 +84,8 @@ def test_original_page_range_and_linked_method_search():
         'ERB/COMMON.ERB': ('get_targetnum', 'ask_yn'),
         'ERB/魔改内容/TRANSLATION/CSV.ERB': ('name_tr',),
     }
-    raw, manifest, symbols, package = original_scripts(root, entries)
-    title = 'ERB/LookupEntry.ERB'
-    raw[title] = b'@SYSTEM_TITLE\nCALL LIST_BY_DT_ADD_ANY_COLUMN(0)\nCALL GET_DISP_PAGE_RANGE(6)\nRETURN RESULT:1\n'
-    manifest[title] = batch.Source(title, sha256(raw[title]).hexdigest(), 'utf-8')
-    files = {}
-    for path, names in (entries | {title: ('system_title',)}).items():
-        units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
-        files[path] = tuple(u for u in units if u.name in names)
-        assert len(files[path]) == len(names)
-    order = (title, *batch.engine_order(root, set(entries), sorted_mode=False))
-    _, _, grants = public_package(bind_public(files, raw, manifest, symbols, package, order))
+    caller = b'@SYSTEM_TITLE\nCALL LIST_BY_DT_ADD_ANY_COLUMN(0)\nCALL GET_DISP_PAGE_RANGE(6)\nRETURN RESULT:1\n'
+    _, _, grants = public_package(original_public(root, entries, caller))
     assert {'bulk.FINDELEMENT0.ADD_SEX_MODULE_ACTION', 'SPLIT_ITEM'} <= {g.name for g in grants}
     assert not any('DISP_MEMO' in g.name for g in grants)
 

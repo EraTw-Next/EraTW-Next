@@ -30,6 +30,23 @@ def bind_public(files, raw, manifest, symbols, package, order):
     return _public_rows(tuple(manifest.values()), rows, symbols)
 
 
+def original_public(root, entries, caller):
+    """Bind one test caller to selected declarations in the unedited game sources."""
+    raw, manifest, symbols, package = original_scripts(root, entries)
+    title = 'ERB/TestEntry.ERB'
+    raw[title] = caller
+    manifest[title] = batch.Source(title, sha256(caller).hexdigest(), 'utf-8')
+    files = {}
+    for path, names in (entries | {title: ('system_title',)}).items():
+        units = batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path)
+        include = names if callable(names) else names.__contains__
+        files[path] = tuple(u for u in units if include(u.name))
+        if not callable(names):
+            assert sorted(u.name for u in files[path]) == sorted(names)
+    order = (title, *batch.engine_order(root, set(entries), sorted_mode=False))
+    return bind_public(files, raw, manifest, symbols, package, order)
+
+
 def _public_rows(manifest, rows, symbols):
     assert rows and all(system_source(s.path) and not u.issues and not u.author for s, u, _ in rows)
     scopes = {(s.path, u.header.line): ('public', PUBLIC) for s, u, _ in rows}
