@@ -66,10 +66,13 @@ public partial class NextWorkbench
             };
         }
 
-        private void TintModernHud()
+        private sealed record HudStyle(StyleBoxFlat Plain, StyleBoxFlat Selected, StyleBoxFlat Hover,
+            StyleBoxFlat Pressed, StyleBoxFlat Ring, StyleBoxFlat Disabled,
+            Color Paper, Color Ink, Color SealInk, Color HoverInk, Color Muted);
+        private HudStyle? _hudStyle;
+
+        private HudStyle MakeHudStyle(Palette p)
         {
-            var p = CurrentLook;
-            _footerRule.QueueRedraw();
             var paper = new Color(p.ChromeBg, 1f);
             var border = new Color(p.ChromeBorder, .72f);
             var ink = WorkbenchSurface.Legible(p.Ink, paper, 7);
@@ -91,20 +94,34 @@ public partial class NextWorkbench
             var disabled = Box(paper, new Color(border, .35f), 1, radius, 6, 3);
             var hoverInk = WorkbenchSurface.Legible(p.Ink, hoverFill, 7);
 
+            return new(plain, selected, hover, pressed, ring, disabled, paper, ink, sealInk, hoverInk, muted);
+        }
+
+        private void TintModernHud()
+        {
+            var palette = CurrentLook;
+            var style = _hudStyle ??= MakeHudStyle(palette);
+            _footerRule.QueueRedraw();
+
             void Paint(Button key, bool active = false)
             {
                 if (key.HasMeta("native_checked") || key.HasMeta("cost_label")) return;
                 active |= key.HasMeta("native_active");
-                key.AddThemeStyleboxOverride("normal", active ? selected : plain);
-                key.AddThemeStyleboxOverride("hover", hover);
-                key.AddThemeStyleboxOverride("pressed", pressed);
-                key.AddThemeStyleboxOverride("focus", ring);
-                key.AddThemeStyleboxOverride("disabled", disabled);
-                key.AddThemeColorOverride("font_color", active ? sealInk : ink);
-                key.AddThemeColorOverride("font_focus_color", active ? sealInk : ink);
-                key.AddThemeColorOverride("font_hover_color", hoverInk);
-                key.AddThemeColorOverride("font_pressed_color", sealInk);
-                key.AddThemeColorOverride("font_disabled_color", muted);
+                key.BeginBulkThemeOverride();
+                try
+                {
+                    key.AddThemeStyleboxOverride("normal", active ? style.Selected : style.Plain);
+                    key.AddThemeStyleboxOverride("hover", style.Hover);
+                    key.AddThemeStyleboxOverride("pressed", style.Pressed);
+                    key.AddThemeStyleboxOverride("focus", style.Ring);
+                    key.AddThemeStyleboxOverride("disabled", style.Disabled);
+                    key.AddThemeColorOverride("font_color", active ? style.SealInk : style.Ink);
+                    key.AddThemeColorOverride("font_focus_color", active ? style.SealInk : style.Ink);
+                    key.AddThemeColorOverride("font_hover_color", style.HoverInk);
+                    key.AddThemeColorOverride("font_pressed_color", style.SealInk);
+                    key.AddThemeColorOverride("font_disabled_color", style.Muted);
+                }
+                finally { key.EndBulkThemeOverride(); }
             }
 
             foreach (var key in _playbackKeys)
@@ -126,7 +143,7 @@ public partial class NextWorkbench
 
             foreach (var label in new[] { _mode, _hint, _rolePromptTitle })
             {
-                label.AddThemeColorOverride("font_outline_color", new Color(paper, .95f));
+                label.AddThemeColorOverride("font_outline_color", new Color(style.Paper, .95f));
                 label.AddThemeConstantOverride("outline_size", 3);
             }
         }

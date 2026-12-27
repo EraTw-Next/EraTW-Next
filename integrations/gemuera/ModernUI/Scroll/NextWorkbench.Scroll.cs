@@ -229,6 +229,7 @@ public partial class NextWorkbench
                     ActiveSealBg = panel
                 };
                 _actionStyles.Clear();
+                _hudStyle = null;
                 _paletteKey = key;
                 return _palette;
             }

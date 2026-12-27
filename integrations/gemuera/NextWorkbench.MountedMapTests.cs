@@ -27,7 +27,16 @@ public partial class NextWorkbench
                 b.RemoveMeta("cost_label");
                 StyleButton(b, Colors.Transparent, null, CurrentLook.Ink, CurrentLook.AccentText, underlineReset: true);
                 AssertNative(b.GetThemeStylebox("normal") != normal, "Selection reused plain button chrome.");
+                TintModernHud();
+                var selected = _hudPrivacy.GetThemeStylebox("normal");
+                var ordinary = _tripKey.GetThemeStylebox("normal");
+                TintModernHud();
+                AssertNative(selected != ordinary && _hudPrivacy.GetThemeStylebox("normal") == selected &&
+                    _tripKey.GetThemeStylebox("normal") == ordinary, "HUD did not reuse its two button states.");
                 _themeIndex = (original + 1) % BetaThemes.Length;
+                TintModernHud();
+                AssertNative(_hudPrivacy.GetThemeStylebox("normal") != selected &&
+                    _tripKey.GetThemeStylebox("normal") != ordinary, "HUD retained the previous theme.");
                 StyleButton(b, Colors.Transparent, null, CurrentLook.Ink, CurrentLook.AccentText);
                 AssertNative(b.GetThemeStylebox("normal") != normal &&
                     ((StyleBoxFlat)b.GetThemeStylebox("focus")).BorderColor == CurrentLook.FocusBorder,
@@ -36,7 +45,7 @@ public partial class NextWorkbench
             finally
             {
                 _themeIndex = original;
-                _ = CurrentLook;
+                TintModernHud();
                 a.Free();
                 b.Free();
             }
