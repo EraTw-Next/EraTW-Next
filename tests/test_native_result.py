@@ -34,6 +34,7 @@ class NativeResultTests(unittest.TestCase):
 
     def test_map_requires_each_real_surface_once(self):
         rows = [
+            "ERATW_MOD_PREVIEW:PASS quick=true reading=true modal=true sameWait=true",
             "ERATW_HOME_NOTICE:PASS mouse=true keyboard=true offset=true focus=true",
             "ERATW_SCROLL_MAP_PROJECTION:PASS neutral=true mountedN01=false realScrollView=true "
             "preferred=COM400,OTHERREGIONS fallback=true focus=true reopened=false sameWait=true",

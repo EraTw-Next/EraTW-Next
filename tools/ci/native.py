@@ -307,6 +307,14 @@ def exercise_startup_recovery(executable: str, project: Path, fixture: Path) -> 
         # modern recovery panel. No directory switch or VM start is valid.
         endpoint.write_bytes(b"existing owner")
         entry[-1] = "--game-root=" + str(reviewed_fixture)
+        watch = root / "watch.json"
+        watch.write_text("{}", encoding="utf-8")
+        malformed = run_args(probe, "--next-watch=" + str(watch))
+        if (malformed.returncode != 2 or
+                "ERATW_WATCH_FAILURE:PASS detail=true packageMessage=true" not in malformed.stdout or
+                "ERATW_STARTUP_SCOPED:PASS noReselect=true noHost=true" not in malformed.stdout):
+            raise RuntimeError("Observation failure lost its repair instructions or escaped scope.\n" +
+                               malformed.stdout[-1500:] + malformed.stderr[-1500:])
         occupied = run_args(probe, "--next-control=" + str(endpoint))
         if (occupied.returncode != 2 or endpoint.read_bytes() != b"existing owner" or
                 list(root.glob(".*.endpoint.tmp")) or

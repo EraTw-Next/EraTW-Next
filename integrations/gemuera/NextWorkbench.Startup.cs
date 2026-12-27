@@ -28,13 +28,16 @@ public partial class NextWorkbench
         }
     }
 
+    private static string PackageStartupMessage(string reason, string? detail) =>
+        string.IsNullOrWhiteSpace(detail) ? "游戏包无法启动 · " + reason : detail;
+
     private void ShowStartupRecovery(string reason, string? detailText = null)
     {
         if (MinorShift.Emuera.GameProc.ErbLoader.BinarySelected)
         {
             Console.Error.WriteLine($"Native player could not start: {reason} {detailText}");
             bool controlFailed = reason == "local_control_unavailable";
-            _boot.ShowFailure(controlFailed ? detailText! : "游戏包无法启动 · " + reason);
+            _boot.ShowFailure(PackageStartupMessage(reason, detailText));
             if (DisplayServer.GetName() == "headless") _ = CloseStartupAsync(controlFailed ? 2 : 1);
             return;
         }
@@ -116,7 +119,7 @@ public partial class NextWorkbench
         actions.AddChild(quit);
         (pick ?? quit).GrabFocus();
         ApplyRequestedWindowSize();
-        if (probe is not null) _ = ProbeStartupRecoveryAsync(probe[probePrefix.Length..], canReselect);
+        if (probe is not null) _ = ProbeStartupRecoveryAsync(probe[probePrefix.Length..], canReselect, reason, detail);
     }
 
     private static Label StartupLabel(string text, int size, Color ink)
@@ -128,13 +131,22 @@ public partial class NextWorkbench
         return label;
     }
 
-    private async Task ProbeStartupRecoveryAsync(string fixture, bool canReselect)
+    private async Task ProbeStartupRecoveryAsync(string fixture, bool canReselect, string reason, Label detail)
     {
         try
         {
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             AssertNative(_startupRecovery is { Visible: true } && _nativeMain is null && NextBridge.Journal is null,
                 "A rejected startup reached the native host.");
+            if (reason == "invalid_observation_profile")
+            {
+                AssertNative(detail.IsVisibleInTree() && detail.Text.Contains("请修正观察配置") &&
+                    detail.Text.Contains("watch.json") && PackageStartupMessage(reason, detail.Text) == detail.Text &&
+                    PackageStartupMessage("local_control_unavailable", "本地控制服务未启动") == "本地控制服务未启动" &&
+                    PackageStartupMessage("PACK_DECODE", null) == "游戏包无法启动 · PACK_DECODE",
+                    "Startup failure lost the actionable detail or package fallback.");
+                GD.Print("ERATW_WATCH_FAILURE:PASS detail=true packageMessage=true");
+            }
             if (!canReselect)
             {
                 AssertNative(_startupPicker is null && _startupRecovery!.FindChild("StartupChooseGame", true, false) is null,
