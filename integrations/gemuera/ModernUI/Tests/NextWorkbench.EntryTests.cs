@@ -31,6 +31,17 @@ public partial class NextWorkbench
             await WaitForLayout();
             AssertNative(_checkpointPanel.IsVisibleInTree() && _galleryClose.HasFocus(),
                 $"Checkpoint gallery via {method}: focus={FocusOwner?.Name}, top={_overlays.Top}, open={_checkpointPanel.Visible}, visible={_checkpointPanel.IsVisibleInTree()}, close={_galleryClose.IsVisibleInTree()}, profile={HasCheckpointProfile}.");
+            if (method == "mouse")
+            {
+                foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(720, 600) })
+                {
+                    await ResizeReadingFixtureAsync(size);
+                    AssertNative(W1InView(_gallerySurface) && W1InView(_galleryClose) && W1InView(_manualSlots[0]) &&
+                        W1InView(_manualSlots[19]) && W1InView(_saveCheckpoint) && W1InView(_checkpointSlot),
+                        $"Clipped checkpoint controls at {size}: panel={_gallerySurface.GetGlobalRect()}, " +
+                        $"last={_manualSlots[19].GetGlobalRect()}, slot={_checkpointSlot.GetGlobalRect()}.");
+                }
+            }
             if (method == "controller") await CancelFromController();
             else if (method == "escape") TapShortcut(Key.Escape);
             else

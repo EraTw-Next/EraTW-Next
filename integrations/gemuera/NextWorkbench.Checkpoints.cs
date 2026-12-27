@@ -115,8 +115,18 @@ public partial class NextWorkbench
 
         var pad = new MarginContainer { MouseFilter = MouseFilterEnum.Ignore };
         pad.SetAnchorsPreset(LayoutPreset.FullRect);
-        pad.AddThemeConstantOverride("margin_left", 28);
-        pad.AddThemeConstantOverride("margin_right", 28);
+        // Keep all five columns and the previous-version action visible at
+        // 720px. The grid needs 5 × 128 + 4 × 10 = 680px of usable width.
+        void FitGallery()
+        {
+            float width = Math.Clamp(_checkpointPanel.Size.X - 16, 704, 760);
+            int margin = Math.Min(28, (int)(width - 680) / 2);
+            _gallerySurface.CustomMinimumSize = new Vector2(width, 536);
+            pad.AddThemeConstantOverride("margin_left", margin);
+            pad.AddThemeConstantOverride("margin_right", margin);
+        }
+        _checkpointPanel.Resized += FitGallery;
+        FitGallery();
         pad.AddThemeConstantOverride("margin_top", 22);
         pad.AddThemeConstantOverride("margin_bottom", 20);
         _gallerySurface.AddChild(pad);
@@ -161,7 +171,7 @@ public partial class NextWorkbench
                 Text = $"{page * 20:00}–{page * 20 + 19:00}",
                 ToggleMode = true,
                 ButtonPressed = page == 0,
-                CustomMinimumSize = new Vector2(108, 32),
+                CustomMinimumSize = new Vector2(106, 32),
                 MouseDefaultCursorShape = CursorShape.PointingHand
             };
             btn.Pressed += () => {
@@ -173,7 +183,7 @@ public partial class NextWorkbench
         }
         // 仅在当前槽有备份时使用分页行右侧空位，不挤占底部主操作。
         _readPrevious = AddCheckpointAction(pageRow, "读取上一版", true, false, previous: true);
-        _readPrevious.CustomMinimumSize = new Vector2(108, 32);
+        _readPrevious.CustomMinimumSize = new Vector2(106, 32);
         _readPrevious.AddThemeFontSizeOverride("font_size", 14);
         _readPrevious.Visible = false;
 
@@ -192,7 +202,7 @@ public partial class NextWorkbench
                 Name = $"BetaSlot{slot:00}",
                 Text = $"槽位 {slot:00}",
                 AccessibilityName = $"手动槽 {slot:00}",
-                CustomMinimumSize = new Vector2(130, 50),
+                CustomMinimumSize = new Vector2(128, 50),
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 ToggleMode = true,
                 ButtonPressed = slot == 1,
