@@ -220,10 +220,11 @@ public partial class NextWorkbench : Control
 
     // A native timer may be attached after publication. Follow only this exact
     // binding, and do not attribute a new wait's deadline to the previous one.
-    private void TracePendingClock()
+    private void TracePendingClock(long frameEntry, long? entryRemaining)
     {
         if (_pendingClockSample is not { } sample) return;
         long? remaining = null;
+        var measuredAt = System.Diagnostics.Stopwatch.GetTimestamp();
         if (NextBridge.Latest is { } live && KeyOf(live) == sample.Wait)
         {
             remaining = NextBridge.RemainingMs(live);
@@ -235,12 +236,19 @@ public partial class NextWorkbench : Control
             }
         }
         _pendingClockSample = null;
-        double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(sample.Start).TotalMilliseconds;
-        GD.Print(FormattableString.Invariant($"ERATW_TIMED_FOLLOWUP revision={sample.Wait.Revision} remaining={remaining ?? -1} elapsed={elapsed:F1}"));
+        double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(sample.Start, measuredAt).TotalMilliseconds;
+        double entryAge = System.Diagnostics.Stopwatch.GetElapsedTime(sample.Start, frameEntry).TotalMilliseconds;
+        GD.Print(FormattableString.Invariant($"ERATW_TIMED_FOLLOWUP revision={sample.Wait.Revision} remaining={remaining ?? -1} elapsed={elapsed:F1} entryAge={entryAge:F1} entryRemaining={entryRemaining ?? -1}"));
     }
 
     public override void _Process(double delta)
     {
+        // A later poll at zero may already have expired before _Process
+        // started. Observe that boundary before touching any display controls.
+        long frameEntry = _traceProjection ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        long? entryRemaining = _traceProjection && _pendingClockSample is { } pendingClock &&
+            NextBridge.Latest is { } clockFrame && KeyOf(clockFrame) == pendingClock.Wait
+            ? NextBridge.RemainingMs(clockFrame) : null;
         RenderCharacterArt();
         if (_pendingDiagnostics && !_privacy && !_closing && _overlays.Top != UiLayer.Confirmation)
             ShowDiagnostics();
@@ -383,7 +391,7 @@ public partial class NextWorkbench : Control
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             // A short frame can still bind late if the journal was already behind.
             // A missing clock sample is not an expiry or a renewed input interval.
-            if (_traceProjection) TracePendingClock();
+            if (_traceProjection) TracePendingClock(frameEntry, entryRemaining);
             if (timedBinding != null && ReferenceEquals(timedBinding, _boundScroll))
             {
                 long? remaining = NextBridge.RemainingMs(timedBinding);

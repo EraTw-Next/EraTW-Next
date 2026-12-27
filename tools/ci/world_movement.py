@@ -51,19 +51,26 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
                 raise RuntimeError("Unexpected timer attachment")
             attachments[revision] = relative, available
         elif line.startswith("ERATW_TIMED_FOLLOWUP "):
-            match = re.fullmatch(r"ERATW_TIMED_FOLLOWUP revision=(\d+) remaining=(-?\d+) elapsed=\d+\.\d", line)
+            match = re.fullmatch(
+                r"ERATW_TIMED_FOLLOWUP revision=(\d+) remaining=(-?\d+) elapsed=(\d+\.\d)"
+                r"(?: entryAge=(\d+\.\d) entryRemaining=(-?\d+))?", line)
             if not match:
                 raise RuntimeError("Invalid clock follow-up")
-            revision, remaining = map(int, match.groups())
+            revision, remaining = map(int, match.group(1, 2))
+            entry = int(match[5]) if match[5] is not None else None
             if revision not in pending or remaining < -1:
                 raise RuntimeError("Unexpected clock follow-up")
             duration, before = pending.pop(revision)
             if remaining > (duration if before < 0 else before):
                 raise RuntimeError("Clock follow-up exceeded the original deadline")
             counts = totals[duration]
+            if entry is not None:
+                if (float(match[4]) > float(match[3]) or not -1 <= entry <= duration or
+                        entry >= 0 and (remaining > entry or before >= 0 and entry > before)):
+                    raise RuntimeError("Invalid follow-up frame entry")
             if revision in attachments:
                 relative, available = attachments.pop(revision)
-                if not 0 <= remaining <= available:
+                if not 0 <= remaining <= available or entry is not None and entry > available:
                     raise RuntimeError("Follow-up does not match the timer attachment")
                 if remaining == 0:
                     # Negative relative times mean the native timer was already
@@ -71,6 +78,9 @@ def timed_bindings(output: str) -> dict[int, dict[str, int]]:
                     reason = ("expired_on_attach" if available == 0 else
                               "expired_by_bind" if relative + available <= 0 else "expired_after_bind")
                     counts[reason] = counts.get(reason, 0) + 1
+                    if reason == "expired_after_bind" and entry is not None and entry >= 0:
+                        stage = "zero_at_frame_entry" if entry == 0 else "zero_during_frame"
+                        counts[stage] = counts.get(stage, 0) + 1
             counts["unknown"] -= 1
             counts["replaced" if remaining < 0 else "later" if remaining else "later_expired"] += 1
     if attachments:

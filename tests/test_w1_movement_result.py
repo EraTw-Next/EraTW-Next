@@ -64,6 +64,15 @@ class MovementResultTests(unittest.TestCase):
             counts = timed_bindings("\n".join(trace(relative, available)))[80]
             self.assertEqual((counts["later_expired"], counts[reason]), (1, 1))
         rows = trace(1, 70)
+        sample = "\n".join(rows)
+        for entry, stage in [(0, "zero_at_frame_entry"), (8, "zero_during_frame")]:
+            counts = timed_bindings(sample + f" entryAge=63.0 entryRemaining={entry}")[80]
+            self.assertEqual((counts["expired_after_bind"], counts[stage]), (1, 1))
+        for age, entry in [(101, 0), (63, -2), (63, 71)]:
+            with self.assertRaises(RuntimeError):
+                timed_bindings(sample + f" entryAge={age}.0 entryRemaining={entry}")
+        with self.assertRaises(RuntimeError):
+            timed_bindings("\n".join(trace(1, 70, 4)) + " entryAge=30.0 entryRemaining=3")
         for invalid in (rows[1:], rows[:2], [rows[0], rows[1], rows[1], rows[2]], trace(5, 81),
                         trace(1, 70, 71), trace(1, 70, -1), trace(1, -1)):
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
