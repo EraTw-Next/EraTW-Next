@@ -26,6 +26,28 @@ public partial class NextWorkbench
         _saveCheckpoint.GrabFocus();
         var stale = frame with { Revision = frame.Revision - 1 };
         int slot = (int)_checkpointSlot.Value;
+        var saveCenter = _saveCheckpoint.GetGlobalRect().GetCenter();
+        ReadingPointer(saveCenter, true);
+        AssertNative(_checkpointPress?.Button == _saveCheckpoint, "Save did not capture its initial wait");
+        _checkpointSlot.Value = slot == 1 ? 2 : 1;
+        ReadingPointer(saveCenter, false);
+        AssertNative(_checkpointAction == null && !_confirm.Visible, "Held save wrote a different slot");
+        _checkpointSlot.Value = slot;
+        ReadingPointer(saveCenter, true);
+        _checkpointPress = (_saveCheckpoint, stale, slot);
+        ReadingPointer(saveCenter, false);
+        AssertNative(_checkpointAction == null && !_confirm.Visible && _checkpointPress == null &&
+            _checkpointStatus.Text.StartsWith("未保存", StringComparison.Ordinal), "Held save crossed a native redraw");
+        ReadingPointer(saveCenter, true);
+        foreach (var position in new[] { Vector2.Zero, saveCenter })
+        {
+            using var drag = new InputEventMouseMotion { Position = position, GlobalPosition = position,
+                ButtonMask = MouseButtonMask.Left };
+            GetViewport().PushInput(drag, true);
+        }
+        ReadingPointer(saveCenter, false);
+        AssertNative(_checkpointAction == null && !_confirm.Visible && _checkpointPress == null,
+            "A drag back onto an empty slot saved without a new press");
         _checkpointStatus.Text = "已保存。";
         ConfirmCheckpoint("手动槽 01", false, false, () =>
         {

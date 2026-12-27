@@ -309,7 +309,7 @@ public partial class NextWorkbench
                 }
                 else _checkpointSlot.Value = slot;
                 RenderCheckpointPanel();
-                if (_checkpointSlot.Value != slot || !Click(action == "save" ? _saveCheckpoint : _readCheckpoint) ||
+                if (_checkpointSlot.Value != slot || !ActivateVisibleButton(action == "save" ? _saveCheckpoint : _readCheckpoint) ||
                     (_confirm.Visible && !ActivateVisibleButton(UiControl<Button>(_confirm, "ConfirmAction"))) ||
                     _checkpointAction is not { } pending)
                     return new { ok = false, reason = "checkpoint action unavailable" };

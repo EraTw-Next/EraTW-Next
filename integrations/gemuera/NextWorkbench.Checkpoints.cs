@@ -56,6 +56,7 @@ public partial class NextWorkbench
     private Color _galleryFoil = new("#DFC08366"), _galleryHi = new("#FFF0CE52"), _galleryLo = new("#09040399"), _galleryAccentCol = new("#C93B2B");
     private TouhouLocale _galleryLocale = TouhouLocale.Shrine;
     private int? _pendingSlot;
+    private (Button Button, NativeFrame Frame, int Slot)? _checkpointPress;
     private (Guid Session, long Revision)? _savingWait, _savedWait;
 
     private void BuildCheckpointPanel(HBoxContainer toolbar)
@@ -218,6 +219,7 @@ public partial class NextWorkbench
             grid.AddChild(tile);
         }
         _checkpointSlot.ValueChanged += value => {
+            _checkpointPress = null;
             if (value < 0) _checkpointSlot.GetLineEdit().Clear();
             RefreshSelectedSlot();
             for (int i = 0; i < _manualSlots.Length; ++i) _manualSlots[i].SetPressedNoSignal(i == (int)value);
@@ -250,6 +252,7 @@ public partial class NextWorkbench
         controls.AddChild(_checkpointStatus);
 
         _checkpointPanel.VisibilityChanged += () => {
+            _checkpointPress = null;
             if (!_checkpointPanel.Visible) _overlays.Closed(UiLayer.Secondary);
             if (_checkpointPanel.Visible)
             {
@@ -410,10 +413,20 @@ public partial class NextWorkbench
             MouseDefaultCursorShape = CursorShape.PointingHand
         };
         parent.AddChild(button);
+        UiButtons.GuardPress(button, () =>
+        {
+            _checkpointPress = !_privacy && !_confirm.Visible && _checkpointAction == null &&
+                _shown is { } current && !button.Disabled && button.IsVisibleInTree()
+                ? (button, current, (int)_checkpointSlot.Value) : null;
+        }, () => { if (_checkpointPress?.Button == button) _checkpointPress = null; });
         button.Pressed += () =>
         {
-            if (_checkpointAction is not null || _shown is not { } frame || button.Disabled || !_checkpointPanel.Visible) return;
-            int slot = (int)_checkpointSlot.Value;
+            var press = _checkpointPress;
+            _checkpointPress = null;
+            if (press is not { } held || held.Button != button || _privacy || _confirm.Visible ||
+                !button.IsVisibleInTree() || !CheckpointStillCurrent(held.Frame, button, held.Slot, load)) return;
+            var frame = held.Frame;
+            int slot = held.Slot;
             if (!automatic && (slot < 0 || slot < 100 && slot / 20 != _galleryPage)) return;
             DateTime? Stamp() => automatic ? null : EmueraThread.instance.NextManualTime(slot, previous);
             var stamp = Stamp();

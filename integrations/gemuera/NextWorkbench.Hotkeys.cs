@@ -132,6 +132,7 @@ public partial class NextWorkbench
     {
         _waitPress = null;
         _routePress = null;
+        _checkpointPress = null;
         _peoplePress = null;
         CancelShortcut();
         Array.Clear(_pressedChoices);
