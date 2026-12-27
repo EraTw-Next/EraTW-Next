@@ -91,6 +91,22 @@ internal static class DecoderProcessChecks
         }
     }
 
+    private static void CheckRejectedSupervisor()
+    {
+        using var child = Spawn("invalid-header", redirectAll: true);
+        using var witness = Process.GetProcessById(child.Id);
+        try
+        {
+            using var unexpected = DecoderProcess.AttachChild(child, supervise: true, isolate: false);
+            throw new InvalidOperationException("Invalid supervisor identity accepted.");
+        }
+        catch (InvalidDataException)
+        {
+            Check(witness.WaitForExit(1500), "Rejected supervisor survived the failed handshake.");
+        }
+        finally { StopTestProcess(witness); }
+    }
+
     private static void RunChild(string[] args)
     {
         switch (args[1])
@@ -107,6 +123,11 @@ internal static class DecoderProcessChecks
                 Console.Write("""{"streams":[{"codec_type":"video","width":16,"height":16}],"format":{"format_name":"gif"}}""");
                 return;
             case "no-header": return;
+            case "invalid-header":
+                Console.OpenStandardOutput().Write(new byte[4]);
+                // A failed starter may ignore the lifetime pipe entirely.
+                Thread.Sleep(30000);
+                return;
             case "sleep":
                 Thread.Sleep(30000);
                 break;
@@ -149,6 +170,7 @@ internal static class DecoderProcessChecks
                 if (OperatingSystem.IsLinux())
                 {
                     CheckFailedHandshake();
+                    CheckRejectedSupervisor();
                     CheckHelperPermissions();
                     if (LinuxDecoderSupervisor.Supported || LinuxDecoderSupervisor.CanExecute(LinuxDecoderSupervisor.Setsid))
                         CheckLinuxGroup();

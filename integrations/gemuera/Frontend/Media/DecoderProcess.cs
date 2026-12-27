@@ -102,7 +102,7 @@ internal sealed class DecoderProcess : IDisposable
         catch
         {
             // Process.Dispose leaves synchronous redirected readers to their caller.
-            try { Stop(child, supervise); }
+            try { Stop(child, supervise, failedHandshake: supervise); }
             finally
             {
                 output?.Dispose();
@@ -160,7 +160,8 @@ internal sealed class DecoderProcess : IDisposable
         }
     }
 
-    private static void Stop(Process child, bool supervised, LinuxDecoderGroup? group = null)
+    private static void Stop(Process child, bool supervised, LinuxDecoderGroup? group = null,
+        bool failedHandshake = false)
     {
         try
         {
@@ -169,7 +170,13 @@ internal sealed class DecoderProcess : IDisposable
                 try
                 {
                     child.StandardInput.Close();
-                    child.WaitForExit(50);
+                    if (!child.WaitForExit(50) && failedHandshake)
+                    {
+                        // No group identity was accepted. Terminate only the
+                        // process tree we started, never a PID from the header.
+                        child.Kill(entireProcessTree: true);
+                        child.WaitForExit(500);
+                    }
                 }
                 finally
                 {
