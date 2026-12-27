@@ -679,6 +679,17 @@ class _Graph:
                     elif action in ('join', 'joinrest'):
                         loan = self.loans.get(self.start, {}).get(number)
                         _need(not large and (not loan or loan[1][2] == 0), 'PACK_CAPABILITY', 'join vector')
+                    elif action == 'msort':
+                        _need(b.limit == 1000 and len(raw) >= 31 and raw[22] == 1,
+                              'PACK_CAPABILITY', 'paired sort literal')
+                        keys = unpack_from('<q', raw, 23)[0]
+                        layout = self.loans.get(self.start, {})
+                        key_shape = b.mode, 1, size
+                        _need(2 < number < 512 and 2 < keys < 512 and keys != number and
+                              self.banks.setdefault(keys, key_shape) == key_shape and
+                              all(n not in layout or layout[n] == (0, (t, size, 0))
+                                  for n, t in ((keys, 'i'), (number, element))),
+                              'PACK_CAPABILITY', 'paired sort vectors')
                     elif action in ('sort', 'sortrest'):
                         loan = self.loans.get(self.start, {}).get(number)
                         _need(b.limit == 1000 and (not loan or loan[1][2] == 0) and len(raw) >= 31 and

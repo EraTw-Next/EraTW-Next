@@ -860,10 +860,28 @@ internal static partial class Program
                     using var reader = PackageReader.Import(args[i+1], args[i], CompatDispatch.Authorize);
                     using var session = reader.OpenSession();
                     var host = new TestHost();
+                    // Commands such as ARRAYMSORT publish their return through
+                    // RESULT:0. Exercise both the call and the following store.
+                    Value cell = Value.I64(0);
+                    host.Service = (id, args, _) =>
+                    {
+                        string bank = session.Name(session.Grants[(int)id - 1]);
+                        if (bank == "write.RESULT" && args is [{ Kind: 1, Scalar: 0 }, { Kind: 1 } value])
+                        {
+                            cell = value;
+                            return new(0, default, "OK");
+                        }
+                        if (bank == "RESULT" && args is [{ Kind: 1, Scalar: 0 }]) return new(0, cell, "OK");
+                        throw new InvalidOperationException("unexpected frame service " + bank);
+                    };
+                    var resultCell = session.Grants.Where(g => session.Name(g) is "RESULT" or "write.RESULT")
+                        .Select(g => new KeyValuePair<Binding, IAtomicHost>(g, host));
                     var vm = new KojoSession(1, session.Enter(session.Title, out _), new RouteDispatch(session),
-                        new CompatDispatch([]), host, [], () => 1);
+                        new CompatDispatch([]), host, resultCell, () => 1);
                     var k = session.Title;
-                    var result = vm.Start(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+                    var start = vm.Start(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                    var result = vm.ToBoundary(start, () => deadline.IsCancellationRequested);
                     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
                         result.State, result.Code, result.Result.Scalar,
                         Text = string.Concat(host.Output.Select(t => t.Value.Text))

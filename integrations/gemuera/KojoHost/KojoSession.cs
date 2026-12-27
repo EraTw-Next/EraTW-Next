@@ -371,6 +371,12 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 if (kind != 2 || id <= 2 || size != 1 || index != 0 || args.Length != 3 ||
                     grant.Permission != 1 || !CurrentSystemFrame(capability)) return denied;
             }
+            else if (action == "msort")
+            {
+                if (grant is not { Permission: 2, Limit: 1000 } || id is <= 2 or >= 512 || id == index ||
+                    args is not [_, _, { Kind: 1, Scalar: > 2 and < 512 }] ||
+                    !origins.IsLiteral(0) || !origins.IsLiteral(1) || !origins.IsLiteral(2)) return denied;
+            }
             else if (action is "sort" or "sortrest")
             {
                 if (grant is not { Permission: 2, Limit: 1000 } || args[2] is not { Kind: 1, Scalar: 0 or 1 } ||
@@ -545,6 +551,23 @@ internal sealed class KojoSession : IAtomicHostWithOrigins, ICorePorts, ICoreDis
                 case "sort":
                 case "sortrest":
                     return Sort(cells, args);
+                case "msort":
+                {
+                    // ARRAYMSORT orders the nonzero key prefix and its paired
+                    // vector together. Like E, use the CLR sort with no tie-breaker.
+                    if (!banks.TryGetValue(index, out var keys)) return new(0, Value.I64(1), "OK");
+                    if (keys.Length != size || keys == cells) return denied;
+                    int length = 0;
+                    for (; length < size; ++length)
+                    {
+                        if (keys[length].Kind is not (0 or 1)) return denied;
+                        if (keys[length].Scalar == 0) break;
+                        if (cells[length].Kind != 0 && cells[length].Kind != kind) return denied;
+                    }
+                    keys.AsSpan(0, length).Sort(cells.AsSpan(0, length),
+                        static (a, b) => a.Scalar.CompareTo(b.Scalar));
+                    return new(0, Value.I64(1), "OK");
+                }
                 case "remove":
                 {
                     int start = (int)index;

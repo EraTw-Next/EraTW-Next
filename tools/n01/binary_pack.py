@@ -2361,6 +2361,19 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
                     bounds = (b,) if tail[0] is None else (b, tail[0])
                     bulk(('desc' if a == 'BACK' else 'asc') + str(len(bounds)), head.bank, (*axes, *bounds))
                 continue
+            if op.kind == 'sort-vectors' and any(canonical_key(n) in frame_names for n in v):
+                keys, values = map(canonical_key, v)
+                if (keys == values or any(k not in hosted or k in ref_positions for k in (keys, values))):
+                    raise ValueError('SPEC_CONFLICT: paired sort owner')
+                key_bank, source, key_shape = hosted[keys]
+                bank, target, shape = hosted[values]
+                # Same lifetime and extent, two owned vectors. A callee may
+                # have populated them through REF before this instruction.
+                if (key_bank != bank[:-1] + 'i' or len(shape) != 1 or shape != key_shape or not 1 <= shape[0] <= 1000
+                        or not 2 < source < 512 or not 2 < target < 512):
+                    raise ValueError('SPEC_CONFLICT: paired sort shape')
+                put(Slot('RESULT', (0,)), Builtin(bank + '.msort', (target, shape[0], source)))
+                continue
             if op.kind in ('copy-array', 'sort-vectors') and all(canonical_key(n) not in frame_names for n in v):
                 if isinstance(v, CopyArray):
                     bulk('copy', v.dest, (), v.source)

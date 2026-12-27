@@ -269,6 +269,7 @@ for _life, _mode in (('s', 3), ('d', 2)):
         FRAME_SERVICES[_bank + 'remove'] = ((I64,) * 4, VOID, _mode, 2)
         FRAME_SERVICES[_bank + 'sort'] = ((I64,) * 5, VOID, _mode, 2)
         FRAME_SERVICES[_bank + 'sortrest'] = ((I64,) * 4, VOID, _mode, 2)
+        FRAME_SERVICES[_bank + 'msort'] = ((I64,) * 3, I64, _mode, 2)
         FRAME_SERVICES[_bank + 'fill'] = ((I64, I64, I64, I64, _kind), VOID, _mode, 2)
         if _kind == TEXT:
             FRAME_SERVICES[_bank + 'split'] = ((I64, I64, TEXT, TEXT), VOID, _mode, 2)
@@ -686,7 +687,7 @@ class _Body:
                 return _PendingCall(self.service(name, 4, args, I64), args, I64)
             if value.name in FRAME_SERVICES and value.name.endswith((
                     '.postinc', '.postdec', '.preinc', '.predec', '.range', '.match', '.find', '.last',
-                    '.offset', '.qolexists', '.qolvalue', '.qolsort', '.join', '.joinrest', '.captures')):
+                    '.offset', '.qolexists', '.qolvalue', '.qolsort', '.msort', '.join', '.joinrest', '.captures')):
                 args = tuple(_integer(self.expr(a)) for a in value.args)
                 self.split = True
                 pending = _FrameRead if FRAME_SERVICES[value.name][3] == 1 else _PendingCall
@@ -1178,7 +1179,7 @@ WIDE_SERVICES = {'wide.' + n[6:]: (args, result, mode, 2)
                  for n, (args, result, mode, _) in FRAME_SERVICES.items()
                  if n.startswith('frame.d.i.') and not n.endswith(
                      ('.bind', '.lend', '.preinc', '.predec', '.postinc', '.postdec', '.join', '.joinrest',
-                      '.sort', '.sortrest', '.qolsort'))}
+                      '.sort', '.sortrest', '.qolsort', '.msort'))}
 
 
 def _compile(target, targets, grants, *, title_load=False, phase_sites=None, wide_frame=False, store_return=False):

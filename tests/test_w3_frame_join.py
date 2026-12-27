@@ -163,6 +163,91 @@ RETURN Bucket:1
     assert [(x['State'], x['Code'], x['Text']) for x in bad] == [(3, 'HOST_FAULT', '')] * 5
 
 
+def test_private_arraymsort_keeps_labels_with_keys_and_stops_at_first_zero(tmp_path):
+    # SHOW_TASTE calls CNT_SPLIT by reference before ordering the two local arrays.
+    text = """@SYSTEM_TITLE
+#DIM DYNAMIC Counts, 6
+#DIMS DYNAMIC Labels, 6
+CALL Populate(Counts, Labels)
+ARRAYMSORT Counts, Labels
+PRINTS STRJOIN(Counts, ",")
+PRINTS STRJOIN(Labels, ",")
+RETURN RESULT
+@Populate(Keys, Words)
+#DIM REF Keys
+#DIMS REF Words
+Keys:0 = 3
+Keys:1 = -1
+Keys:2 = 3
+Keys:3 = 1
+Keys:5 = -20
+Words:0 '= "a"
+Words:1 '= "b"
+Words:2 '= "c"
+Words:3 '= "d"
+Words:4 '= "e"
+Words:5 '= "f"
+RETURN 0
+"""
+    number = """@SYSTEM_TITLE
+#DIM Weights, 3
+#DIM Ids, 3
+Weights:0 = 3
+Weights:1 = 1
+Weights:2 = 2
+Ids:0 = 12
+Ids:1 = 22
+Ids:2 = 32
+ARRAYMSORT Weights, Ids
+PRINTS STRJOIN(Weights, ",")
+PRINTS STRJOIN(Ids, ",")
+RETURN RESULT
+"""
+    empty = """@SYSTEM_TITLE
+#DIM DYNAMIC Weights, 3
+#DIM DYNAMIC Ids, 3
+Ids:1 = 7
+ARRAYMSORT Weights, Ids
+PRINTS STRJOIN(Ids, ",")
+RETURN RESULT
+"""
+    grants, (labels, ids, none) = _frame_output(tmp_path, [text, number, empty])
+    assert {'frame.d.s.msort', 'frame.d.i.lend', 'frame.d.s.lend', 'write.RESULT'} <= grants[0].keys()
+    assert 'frame.s.i.msort' in grants[1] and 'frame.d.i.msort' in grants[2]
+    assert labels == dict(State=2, Code='OK', Scalar=1, Text='-1,1,3,3,0,-20b,d,a,c,e,f')
+    assert ids == dict(State=2, Code='OK', Scalar=1, Text='1,2,322,32,12')
+    assert none == dict(State=2, Code='OK', Scalar=1, Text='0,7,0')
+
+
+def test_private_arraymsort_rejects_aliases_and_mismatched_storage():
+    profile = Symbols(native=True, engine_ordered=True, game=True, macro_names=set(), builtins=BUILTINS)
+    raw = b'@SYSTEM_TITLE\n#DIM DYNAMIC Keys, 4\n#DIM DYNAMIC Ids, 4\nARRAYMSORT Keys, Ids\nRETURN 0\n'
+
+    def compile_frame(text):
+        unit, = lower(text, author=False, aliases={}, symbols=profile)
+        assert not unit.issues
+        return _frame_unit(unit, defaults={'LOCAL': 50, 'LOCALS': 50}, symbols=profile)
+
+    for alternate in (raw.replace(b'Keys, Ids', b'Keys, Keys'), raw.replace(b'Ids, 4', b'Ids, 3'),
+                      raw.replace(b'DYNAMIC Ids', b'Ids')):
+        with pytest.raises(ValueError, match='paired sort'):
+            compile_frame(alternate)
+    unit = compile_frame(raw)
+    grants = read_requirements([(1, unit)])
+    program = lower_unit(unit, bindings=grants)
+    origins = {program.block: {at: [('test.erb', sha256(raw).hexdigest(), at)]
+                               for n in program.nodes for at in n.sources}}
+    first, *rest = program.nodes
+    assert grants[first.value.capability - 1].name == 'frame.d.i.msort'
+    target, length, source = first.value.args
+    for bad in (target.value, 1, 512):
+        effect = first.value._replace(args=(target, length, replace(source, value=bad)))
+        altered = replace(program, nodes=(replace(first, value=effect), *rest))
+        blob = encode_programs([altered], origins, grants=grants)
+        with pytest.raises(ValueError, match='PACK_CAPABILITY: paired sort vectors'):
+            verify_package(blob, native=True, tables=())
+
+
 def test_frame_join_round_trip_and_live_bounds(tmp_path):
     raw = """@SYSTEM_TITLE
 #DIMS DYNAMIC Parts, 4

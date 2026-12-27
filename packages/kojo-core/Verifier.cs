@@ -472,6 +472,20 @@ public sealed class CoreProgram
                             Check(counterBank is > 2 and <= 512 && counterBank != number &&
                                   (banks.TryAdd(counterBank, scalar) || banks[counterBank] == scalar));
                         }
+                        else if (parts[3] == "msort")
+                        {
+                            if (binding is not { Mode: 2 or 3, Permission: 2, Limit: 1000 } ||
+                                Service(a.Capability) is not { Parameters: [1, 1, 1], Result: 1 } ||
+                                a.Args is not [_, _, Literal keys]) throw new CoreException("CAPABILITY_DENIED");
+                            long other = keys.Value.Scalar;
+                            var keyShape = (binding.Mode, (byte)1, size);
+                            Check(number is > 2 and < 512 && other is > 2 and < 512 && other != number &&
+                                  (banks.TryAdd(other, keyShape) || banks[other] == keyShape));
+                            // Both vectors may have been lent, never borrowed.
+                            if (Loans.TryGetValue(root, out var owned))
+                                Check((!owned.TryGetValue(number, out var values) || values is { Position: 0, Columns: 0 }) &&
+                                      (!owned.TryGetValue(other, out var source) || source is { Position: 0, Columns: 0 }));
+                        }
                         else if (parts[3] is "sort" or "sortrest")
                         {
                             var signature = Service(a.Capability);
