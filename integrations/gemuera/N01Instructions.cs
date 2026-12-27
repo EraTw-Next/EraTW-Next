@@ -177,17 +177,16 @@ internal sealed partial class ErbLoader
             if (args[0].Scalar is < 0 or > int.MaxValue || args.Length == 2 &&
                 (args[0].Scalar >= GlobalStatic.VEvaluator.CHARANUM || args[1].Scalar is < 0 or > int.MaxValue))
                 return new(1, default, "CAPABILITY_DENIED");
+            var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
             if ((EraTW.Next.GEmuera.CompatDispatch.CellWritable(bank) || EraTW.Next.GEmuera.CompatDispatch.Layout(bank, out _)) &&
-                !BinaryCell(GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false), bank,
-                    EraTW.Next.GEmuera.CompatDispatch.TextBank(bank), args.Length))
+                !BinaryCell(token, bank, EraTW.Next.GEmuera.CompatDispatch.TextBank(bank), args.Length))
                 return new(1, default, "CAPABILITY_DENIED");
             if ((bank is "A" or "I" or "V") && args[0].Scalar >= 200) return new(1, default, "CAPABILITY_DENIED");
-            if (EraTW.Next.GEmuera.CompatDispatch.CsvNameBank(bank) &&
-                !NameColumn(GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false), bank))
+            if (EraTW.Next.GEmuera.CompatDispatch.CsvNameBank(bank) && !NameColumn(token, bank))
                 return new(1, default, "CAPABILITY_DENIED");
             var value = args.Length == 2
-                ? EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar, args[1].Scalar)
-                : EraTW.Next.GEmuera.NativeRegion.ReadValue(bank, args[0].Scalar);
+                ? EraTW.Next.GEmuera.NativeRegion.ReadTerm(token, args[0].Scalar, args[1].Scalar)
+                : EraTW.Next.GEmuera.NativeRegion.ReadTerm(token, args[0].Scalar);
             if (EraTW.Next.GEmuera.CompatDispatch.TextBank(bank))
                 return value is string text ? new(0, EraTW.Next.KojoCore.Value.String(text), "OK") : new(1, default, "CAPABILITY_DENIED");
             return value is long n ? new(0, EraTW.Next.KojoCore.Value.I64(n), "OK") : new(1, default, "CAPABILITY_DENIED");

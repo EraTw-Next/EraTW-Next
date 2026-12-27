@@ -348,8 +348,20 @@ if ($Case -eq 'IntegerWorld') {
         }
         return ,$result
     }
+    $talents = [string[]]::new(2)
+    $talents[0] = 'selected'
+    $names[(IndexOf 'TALENTNAME')] = $talents
     $from = NewWorld
     $target = NewWorld
+    $readTerm = $assembly.GetType('EraTW.Next.GEmuera.NativeRegion', $true).GetMethod('ReadTerm', $flags)
+    $column = $from.GetSystemVariableToken('TALENTNAME')
+    if ($readTerm.Invoke($null, [object[]]@($column, [long[]]@(0))) -cne 'selected' -or
+        $readTerm.Invoke($null, [object[]]@($column, [long[]]@(1))) -cne '' -or
+        $null -ne $readTerm.Invoke($null, [object[]]@($column, [long[]]@(-1))) -or
+        $null -ne $readTerm.Invoke($null, [object[]]@($column, [long[]]@(2))) -or
+        $null -ne $talents[1]) {
+        throw 'An empty CSV name must evaluate to an empty string without authorizing invalid cells or changing storage.'
+    }
     AddCharacterDeclarations $from 'RATIO'
     AddCharacterDeclarations $target 'RATIO'
     $sourceStatics = AddStaticDeclarations $from 30
