@@ -66,7 +66,7 @@ public partial class NextWorkbench
             GrabFocus();
         }
 
-        private void ToggleIntent(bool open)
+        private void ToggleIntent(bool open, bool restoreFocus = true)
         {
             if (open && (_frame.TimeoutMs > 0 || IsNativeConfirmation(_frame))) return;
             if (open && AtlasMenu(_frame)) { OpenAtlas(); return; }
@@ -88,7 +88,7 @@ public partial class NextWorkbench
                 DialogueInput.PlaceholderText = _dialogueRecipient is null ? "自由发言（本地） · /编号或名称查行动" : "发给 AI · /指令仍离线";
                 DialogueInput.GrabFocus();
             }
-            else if (IsVisibleInTree()) GrabFocus();
+            else if (restoreFocus && IsVisibleInTree()) GrabFocus();
         }
 
         private IEnumerable<Button> QuestionNavigation()

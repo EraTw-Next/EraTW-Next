@@ -210,6 +210,39 @@ public partial class NextWorkbench
                     $"Timed map {observed}: open={MapNavigationOpen} atlas={_scroll!.AtlasPanel.Visible} top={_overlays.Top} receipt={tick.Receipt?.RequestId} expected={returned.RequestId}.");
             }
             AssertNative(observed == 3, $"Expected three timed map prompts, saw {observed}.");
+            var entry = UiControl<Button>(_scroll!, "BetaAllActions");
+            // Compare owner receipts to the same owner, not to the journal's
+            // deserialized world arrays. Capture once before any local gesture.
+            var idleReceipt = NextBridge.Latest!.Receipt;
+            AssertNative(idleReceipt?.RequestId == returned.RequestId, "Unexpected idle receipt.");
+            async Task NextEmptyTick()
+            {
+                var previous = _boundScroll!;
+                await UiWait(() => _boundScroll is { FunctionName: "COM604", TimeoutMs: 80, Choices.Length: 0 } now &&
+                    now.RequestId > previous.RequestId && ScrollReady(), "No new readable empty map wait.");
+                AssertNative(NextBridge.Latest?.Receipt == idleReceipt, "Local map browsing sent a command.");
+            }
+            entry.GrabFocus();
+            await NextEmptyTick();
+            AssertNative(entry.HasFocus(), "Timed redraw took focus from the map opener.");
+            PressW1Button(entry);
+            await WaitForLayout();
+            AssertNative(_overlays.Top == UiLayer.Menu && W1Scroll.AtlasPanel.IsVisibleInTree(),
+                $"Empty route was not inspectable. Top={_overlays.Top} map={MapNavigationOpen} atlas={W1Scroll.AtlasPanel.Visible} focus={FocusOwner?.Name}");
+            var collapse = UiControl<Button>(W1Scroll, "CloseUnlocatedAtlas");
+            collapse.GrabFocus();
+            await NextEmptyTick();
+            await NextEmptyTick();
+            AssertNative(collapse.HasFocus() && collapse.IsVisibleInTree(), "An empty map poll evicted the reader.");
+            PressW1Button(collapse);
+            await NextEmptyTick();
+            AssertNative(entry.HasFocus() && !_overlays.BlocksFloating, "Local collapse lost the map opener.");
+            PressW1Button(entry);
+            await NextEmptyTick();
+            TapShortcut(Key.Escape);
+            await NextEmptyTick();
+            AssertNative(entry.HasFocus() && !_overlays.BlocksFloating && !W1Scroll.AtlasPanel.Visible,
+                "Escape reopened the empty atlas or lost focus.");
             GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1");
             await CloseAsync(0);
         }

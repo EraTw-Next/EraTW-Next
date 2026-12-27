@@ -281,9 +281,32 @@ public partial class NextWorkbench
             return null;
         }
 
+        // A script polling an unlocated menu can publish a new request
+        // without offering a single command. Decision IDs can change each
+        // tick. Only retain local browsing at the same empty source line.
+        private static bool EmptyTravelPage(NativeFrame? frame) => frame is
+            { FunctionName: "COM604" or "OTHERREGIONS", Ended: false, Error: null, RequestId: >= 0,
+              TimeoutMs: > 0, InputType: "IntValue" or "StrValue", Choices.Length: 0,
+              Primitive: null, ButtonSurface: null } &&
+            (frame.Region is null or { Tiles.Length: 0, Candidates.Length: 0 } &&
+             frame.Region?.Current is null or { Area: null, Room: null, Name: null });
+
+        private static bool SameEmptyTravelPage(NativeFrame? before, NativeFrame next) =>
+            before != null && EmptyTravelPage(before) && EmptyTravelPage(next) &&
+            before.SessionId == next.SessionId && before.LoadEpoch == next.LoadEpoch &&
+            before.ContentEpoch == next.ContentEpoch && before.SourceLine > 0 &&
+            !string.IsNullOrEmpty(before.SourceFile) &&
+            before.FunctionName == next.FunctionName && before.SourceFile == next.SourceFile &&
+            before.SourceLine == next.SourceLine && before.InputType == next.InputType &&
+            before.TimeoutMs == next.TimeoutMs && before.AuthorShowsTimer == next.AuthorShowsTimer &&
+            next.RequestId > before.RequestId && next.Revision > before.Revision;
+
         private void OpenAtlas()
         {
             if (!_owner.ScrollReady()) return;
+            // Some profiles publish an all-null Current record. It cannot
+            // supply a destination or a usable current-position card.
+            if (EmptyTravelPage(_frame)) { BindAtlas(_frame, false); return; }
             if (_owner.OpenMapNavigation()) return;
             if (AtlasMenu(_frame)) { BindAtlas(_frame, HomeMenu(_frame) || _owner.TravelReady(_frame)); return; }
             if (_frame.Region?.Current is not null) BindAtlas(_frame, false);
@@ -334,7 +357,10 @@ public partial class NextWorkbench
                 Button? button=null;
                 button=AddButton(parent,ScrollText(text),0,0,154,50,()=>{
                     if (button==null || !_mapKeys.Contains(button) || !button.IsVisibleInTree() || button.Disabled || OutsideDialog) return;
-                    if (ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
+                    if (!travel && EmptyTravelPage(f) && (ReferenceEquals(f, _frame) || SameEmptyTravelPage(f, _frame)) &&
+                        _owner._overlays.Top == UiLayer.Menu && !_owner._privacy && !_owner._closing)
+                        action(); // Only collapse or display the current notice. No native choice.
+                    else if (ReferenceEquals(f,_frame) && _owner.ScrollReady()) action();
                     else if (AtlasMenu(f)) ShowBetaMessage("当前选择已刷新，请重新选择。");
                 },18);
                 button.MouseForcePassScrollEvents=parent==_travelRows;
@@ -414,9 +440,10 @@ public partial class NextWorkbench
                 }
                 _returnKey = Make(_atlas, "关闭", CloseOverlay);
             }
-            else if (region == null || here == null)
+            else if (region == null || here == null || EmptyTravelPage(f))
             {
                 _returnKey = Make(_atlas, "收起", CloseOverlay);
+                _returnKey.Name = "CloseUnlocatedAtlas";
                 _atlasNote.Text = "尚无位置资料，请收起绘卷查看本次提示。";
             }
             else

@@ -174,8 +174,14 @@ public partial class NextWorkbench
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw)
         {
             CancelGesture();
-            _veil.Hide(); _atlas.Hide();
-            _owner._overlays.Closed(UiLayer.Menu);
+            bool continued = SameEmptyTravelPage(_frame, frame);
+            bool keepEntry = continued && _allActions.HasFocus();
+            bool keepMap = continued && _atlas.Visible && _veil.Visible && _owner._overlays.Top == UiLayer.Menu;
+            if (!keepMap)
+            {
+                _veil.Hide(); _atlas.Hide();
+                _owner._overlays.Closed(UiLayer.Menu);
+            }
             _items.Clear();
             ClearButtons(_searchKeys);
             bool sameWait = _frame is not null && _frame.LoadEpoch == frame.LoadEpoch &&
@@ -200,7 +206,7 @@ public partial class NextWorkbench
                 if (_answer.HasImeText()) _answer.CancelIme();
                 if (DialogueInput.HasImeText()) DialogueInput.CancelIme();
                 _answer.Clear(); DialogueInput.Clear(); _localWords = "";
-                ToggleIntent(false);
+                ToggleIntent(false, restoreFocus: false);
             }
             bool keepDirectory = sameWait && _directoryView.IsVisibleInTree() &&
                 _group is ("全部" or "交流" or "日常" or "休憩") && NativeDecision.KeepsChoicePage(_frame, frame) &&
@@ -243,6 +249,12 @@ public partial class NextWorkbench
                     _catalogue[selected].IsVisibleInTree()) _catalogue[selected].GrabFocus();
                 return;
             }
+            if (keepMap)
+            {
+                _mode.Text = _storyMode = "地图选择" + (frame.AuthorShowsTimer ? " · 限时" : "");
+                _hint.Text = _storyHint = "收起后可从「" + _allActions.Text + "」重新查看";
+                return;
+            }
             if (repeatPrompt && ReferenceEquals(_question, frame))
             {
                 if (previousStart > 0 && previousStart < frame.Choices.Length)
@@ -250,6 +262,12 @@ public partial class NextWorkbench
                 StyleActionButtons(_rows.Concat(_confirmButtons));
             }
             else if (!RefreshTimedWorldRows()) Refresh();
+            if (keepEntry && _allActions.IsVisibleInTree() && !_allActions.Disabled && !_owner.PresentationOwnsInput &&
+                !_owner._privacy)
+            {
+                _allActions.GrabFocus();
+                return;
+            }
             if (!_owner.PresentationOwnsInput && IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {
                 if ((uint)focusedAnswer < (uint)_confirmButtons.Count && !_confirmButtons[focusedAnswer].Disabled)
