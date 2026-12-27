@@ -12,7 +12,7 @@ internal sealed partial class ReadingContextBar : Panel
     private readonly Button[] _rows = new Button[3];
     private readonly Button _all = UiButtons.Make("AllPresent", "全部", "打开同场人物手记");
     private ReadingContext? _data;
-    private ReadingContext? _pressed;
+    private (Button Button, ReadingContext? Data)? _pressed;
     internal event Action<ReadingContext, string>? InspectRequested;
 
     public ReadingContextBar()
@@ -29,17 +29,10 @@ internal sealed partial class ReadingContextBar : Panel
         _summary.AddThemeColorOverride("font_color", new Color("f3ce8c"));
         AddChild(_summary);
         UiButtons.Compact(_all);
-        _all.ButtonDown += () => _pressed = _data;
-        _all.Pressed += () =>
-        {
-            if (_all.IsVisibleInTree() && !_all.Disabled && _data != null && ReferenceEquals(_pressed, _data))
-                InspectRequested?.Invoke(_data, "");
-            _pressed = null;
-        };
+        BindInspection(_all, -1);
         AddChild(_all);
         for (int i = 0; i < _rows.Length; i++)
         {
-            int index = i;
             var row = _rows[i] = new Button { Name = "ContextPerson_" + i, ClipText = true,
                 Alignment = HorizontalAlignment.Left, MouseDefaultCursorShape = CursorShape.PointingHand,
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
@@ -49,15 +42,24 @@ internal sealed partial class ReadingContextBar : Panel
             background.SetCornerRadiusAll(6);
             background.SetContentMarginAll(5);
             row.AddThemeStyleboxOverride("normal", background);
-            row.ButtonDown += () => _pressed = _data;
-            row.Pressed += () =>
-            {
-                if (!row.Disabled && row.IsVisibleInTree() && _data != null && ReferenceEquals(_pressed, _data) &&
-                    index < _data.People.Length) InspectRequested?.Invoke(_data, _data.People[index].Id);
-                _pressed = null;
-            };
+            BindInspection(row, i);
             AddChild(row);
         }
+    }
+
+    private void BindInspection(Button button, int index)
+    {
+        void Cancel() { if (_pressed?.Button == button) _pressed = null; }
+        UiButtons.GuardPress(button, () => _pressed = (button, _data), Cancel);
+        button.VisibilityChanged += Cancel;
+        button.Pressed += () =>
+        {
+            var press = _pressed;
+            Cancel();
+            if (press is not { } held || held.Button != button || !button.IsVisibleInTree() ||
+                button.Disabled || _data == null || !ReferenceEquals(held.Data, _data) || index >= _data.People.Length) return;
+            InspectRequested?.Invoke(_data, index < 0 ? "" : _data.People[index].Id);
+        };
     }
 
     internal Button? Entry(string id)
@@ -73,7 +75,8 @@ internal sealed partial class ReadingContextBar : Panel
         int desired = data?.HeightFor(width, height) ?? 0;
         if (data == null || desired == 0)
         {
-            _pressed = _data = null;
+            _pressed = null;
+            _data = null;
             Hide();
             return;
         }

@@ -3,10 +3,48 @@ using EraTW.Next.GEmuera;
 
 public partial class FrontendProbe
 {
+    private async Task ProbeContextBar(SubViewport port)
+    {
+        var card = new ReadingContextBar();
+        port.AddChild(card);
+        var data = new ReadingContext("昼", [new("one", "一", false, null, false),
+            new("two", "二", false, null, false)]);
+        card.Present(data, 326, ReadingContext.Header + ReadingContext.Row);
+        await Frame();
+        var visits = new List<string>();
+        card.InspectRequested += (_, id) => visits.Add(id);
+        foreach (var id in new[] { "one", "" })
+        {
+            var point = card.Entry(id)!.GetGlobalRect().GetCenter();
+            void Click(bool down)
+            {
+                using var edge = new InputEventMouseButton { Position = point, GlobalPosition = point,
+                    ButtonIndex = MouseButton.Left, Pressed = down, ButtonMask = down ? MouseButtonMask.Left : 0 };
+                port.PushInput(edge, true);
+            }
+            Click(true);
+            foreach (var pos in new[] { point + Vector2.Right * 16, point })
+            {
+                using var drag = new InputEventMouseMotion { Position = pos, GlobalPosition = pos,
+                    Relative = pos - point, ButtonMask = MouseButtonMask.Left };
+                port.PushInput(drag, true);
+            }
+            Click(false);
+            Require(visits.Count == 0, "Returning drag opened the roster");
+            Click(true);
+            Click(false);
+            Require(visits.SequenceEqual([id]), "Fresh roster click lost the original actor");
+            visits.Clear();
+        }
+        card.QueueFree();
+        await Frame();
+    }
+
     private async Task ProbeReading()
     {
         var port = new SubViewport { Size = new(960, 540), RenderTargetUpdateMode = SubViewport.UpdateMode.Always };
         AddChild(port);
+        await ProbeContextBar(port);
         var label = new RichTextLabel { Size = new(640, 320), Threaded = true, BbcodeEnabled = false };
         // Match the modern shell instead of resolving a fallback font for every CJK glyph.
         label.AddThemeFontOverride("normal_font", FolioSkin.Body());
