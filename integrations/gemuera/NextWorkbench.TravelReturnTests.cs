@@ -479,8 +479,15 @@ public partial class NextWorkbench
         var zoom = W1Button("AtlasFocus");
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         var row = W1Button($"List_native_{route.ChoiceIndex}");
+        var originalStyle = row.GetThemeStylebox("normal");
+        var other = map.Region.Candidates.FirstOrDefault(c => c.Value == "23");
+        var neighbor = other is null ? null : W1Button($"List_native_{other.ChoiceIndex}");
+        var neighborStyle = neighbor?.GetThemeStylebox("normal");
         PressW1Button(zoom);
         PressW1Button(row);
+        AssertNative(!ReferenceEquals(originalStyle, row.GetThemeStylebox("normal")) &&
+            (neighbor is null || ReferenceEquals(row.GetThemeStylebox("hover"), neighbor.GetThemeStylebox("hover"))),
+            "Inspecting a route lost the shared atlas skin or failed to highlight the row.");
         AssertNative(_depart.IsVisibleInTree() && !_depart.Disabled && row.HasFocus() && zoom.ButtonPressed,
             "The original map did not start with an inspected route and nearby view.");
         long? initialTime = map.Region.Current?.Time;
@@ -492,6 +499,9 @@ public partial class NextWorkbench
             W1Refuses(KeyOf(map), route.Value) && !_depart.IsVisibleInTree() && _exitIntent is null &&
             _worldAtlas?.Selection is null,
             "The changed native clock should invalidate the queued-capable exit, not move or replay it.");
+        AssertNative(ReferenceEquals(originalStyle, row.GetThemeStylebox("normal")) &&
+            ReferenceEquals(neighborStyle, neighbor?.GetThemeStylebox("normal")),
+            "Refreshing the clock lost the original route border or restyled another exit.");
         AssertNative(ReferenceEquals(atlas, _worldAtlas) && zoom.ButtonPressed && row.HasFocus() &&
             status is not null && status.Text.Contains($"时刻读数 {initialTime + 1}", StringComparison.Ordinal),
             "Native time refresh rebuilt the map and lost view or focus instead of updating the header.");

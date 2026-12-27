@@ -43,11 +43,23 @@ public partial class NextRegionMap : VBoxContainer
     private readonly Dictionary<MapPlace, int> _mapNumbers = new();
     private Color _focusTint = WorkbenchSurface.WorldAccent;
 
+    private WorkbenchSurface.ButtonSkin? _mapSkin;
+    private readonly Dictionary<Color, StyleBoxFlat> _routeStyles = new();
+
+    private void PaintRoute(Button button, Color tone)
+    {
+        if (!_routeStyles.TryGetValue(tone, out var style))
+            _routeStyles.Add(tone, style = Surface(Ink, tone, 9));
+        if (!ReferenceEquals(button.GetThemeStylebox("normal"), style))
+            button.AddThemeStyleboxOverride("normal", style);
+    }
+
     internal void SetAccent(Color? custom)
     {
         var next = custom ?? Copper;
         if (_focusTint == next) return;
         _focusTint = next;
+        _mapSkin = null;
         if (_chartInk is null) return;
         if (_focusView is not null) PaintMapStates(_focusView);
         if (_originalRouteMenu is not null) PaintMapStates(_originalRouteMenu);
@@ -58,7 +70,7 @@ public partial class NextRegionMap : VBoxContainer
     }
 
     private void PaintMapStates(Button button) =>
-        new WorkbenchSurface.ButtonSkin(Ink, Paper, Mist, _focusTint, Grid, 9, 9).Apply(button);
+        (_mapSkin ??= new WorkbenchSurface.ButtonSkin(Ink, Paper, Mist, _focusTint, Grid, 9, 9)).Apply(button);
 
     private bool _nativeGeometry;
     private readonly Dictionary<MapPlace, Button> _markers = new();
@@ -344,7 +356,7 @@ public partial class NextRegionMap : VBoxContainer
         var button = new Button { Name = name, Text = label, AccessibilityName = $"{exit.Name}，{Title(exit.Access)}",
             Alignment = HorizontalAlignment.Left };
         PaintMapStates(button);
-        button.AddThemeStyleboxOverride("normal", Surface(Ink, Tone(exit.Access), 9));
+        PaintRoute(button, Tone(exit.Access));
         return button;
     }
 
@@ -384,12 +396,10 @@ public partial class NextRegionMap : VBoxContainer
     private void UpdateSelectionStyles()
     {
         foreach (var place in _destinations)
-            _markers[place.Key].AddThemeStyleboxOverride("normal",
-                Surface(Ink, place.Key == Selection ? Copper : Tone(RouteTone(place)), 9));
+            PaintRoute(_markers[place.Key], place.Key == Selection ? Copper : Tone(RouteTone(place)));
         foreach (var item in _visibleExits)
             if (item.CandidateId is { } id && _candidateRows.TryGetValue(id, out var row))
-                row.AddThemeStyleboxOverride("normal",
-                    Surface(Ink, id == _selection?.CandidateId ? Copper : Tone(item.Access), 9));
+                PaintRoute(row, id == _selection?.CandidateId ? Copper : Tone(item.Access));
         PlaceSelectedLandmark();
         _chartInk.QueueRedraw();
     }
