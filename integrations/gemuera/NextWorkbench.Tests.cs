@@ -64,7 +64,8 @@ public partial class NextWorkbench
     {
         await EmueraThread.AssertNextStopDoesNotHoldLifecycleGateAsync();
         var beforeRevocation = frame;
-        Guid revokedIntent = EmueraThread.instance.AssertNextQueuedRevocation(frame, RequestAgentPermit, DispatchAgentChoice);
+        Guid revokedIntent = EmueraThread.instance.AssertNextQueuedRevocation(
+            frame, RequestAgentPermit, DispatchAgentChoice, RevokePlanPermit);
         frame = await WaitFor(f => f.Receipt?.IntentId == revokedIntent);
         AssertNative(frame.Receipt is { Outcome: "stale-before-consumption", Progress: "rejected-or-failed" } &&
             frame.RequestId == beforeRevocation.RequestId &&

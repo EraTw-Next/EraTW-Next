@@ -74,5 +74,10 @@ public partial class NextWorkbench
         DispatchGesture(frame, index < 0 ? "" : frame.ButtonSurface!.Targets[index].Choice.Value,
             () => NextBridge.SubmitButton(frame, access, index, vk));
 
+    // Cancellation belongs to the permit, not the newly displayed wait.
+    // Never gate a revoked or abandoned view's cleanup on visible controls.
+    private static bool RevokePlanPermit(NativeAgentPermit permit) =>
+        NextBridge.RevokeAgent(permit.SessionId, permit.Id);
+
     private static void CancelPresentedGesture(Guid intent) => NextBridge.CancelGesture(intent);
 }

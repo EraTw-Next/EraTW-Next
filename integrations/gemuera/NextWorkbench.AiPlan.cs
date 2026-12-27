@@ -249,7 +249,7 @@ public partial class NextWorkbench
                 granted.InputControl is not { Owner: "agent", Pending: false } access || access.Permit != permit ||
                 !_owner.DispatchAgentChoice(granted, p.Current.Value, permit, p.Deadline))
             {
-                NextBridge.RevokeAgent(permit.SessionId, permit.Id);
+                RevokePlanPermit(permit);
                 EndPlan("原生入口拒绝提交，计划已停止。");
                 return;
             }
@@ -353,7 +353,7 @@ public partial class NextWorkbench
         private void EndPlan(string note)
         {
             if (_plan?.Pending is { } permit)
-                note += NextBridge.RevokeAgent(permit.SessionId, permit.Id) ? " 待发许可已撤回。" : " 不回滚已消费输入。";
+                note += RevokePlanPermit(permit) ? " 待发许可已撤回。" : " 不回滚已消费输入。";
             _plan = null;
             _planPress = null;
             _planNote = note;
@@ -369,7 +369,7 @@ public partial class NextWorkbench
                 EndPlan(p.Npc ? "未授予 NPC 许可，原生等待不变。" : "已接管，剩余步骤已取消。");
                 return;
             }
-            if (!NextBridge.RevokeAgent(permit.SessionId, permit.Id))
+            if (!RevokePlanPermit(permit))
             {
                 p.StopAfterReceipt = true;
                 RefreshAiPlanPage();
@@ -431,7 +431,7 @@ public partial class NextWorkbench
             });
             _stripCancel = PermitButton(_planStrip, "撤销", 806, 2, 90, TakeOverPlan, local: true);
             TreeExiting += () => {
-                if (_plan?.Pending is { } permit) NextBridge.RevokeAgent(permit.SessionId, permit.Id);
+                if (_plan?.Pending is { } permit) RevokePlanPermit(permit);
                 _plan = null;
                 _dayMark = _dayPreview = _dayPress = null;
             };

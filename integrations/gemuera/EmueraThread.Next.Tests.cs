@@ -10,7 +10,7 @@ public partial class EmueraThread
     // take it. The calling Godot test then awaits the native rejection receipt.
     internal Guid AssertNextQueuedRevocation(NativeFrame frame,
         Func<NativeFrame, string, NativeAgentPermit?> request,
-        Func<NativeFrame, string, NativeAgentPermit, long, bool> dispatch)
+        Func<NativeFrame, string, NativeAgentPermit, long, bool> dispatch, Func<NativeAgentPermit, bool> revoke)
     {
         lock (inputGate)
         {
@@ -41,7 +41,8 @@ public partial class EmueraThread
                 TrySubmitNextAgent(frame.DecisionId!, value, permission.Id))
                 throw new InvalidOperationException("Mailbox accepted a duplicate contender.");
             Input(value, true); // Native UI is not exempt from the occupied slot.
-            if (pendingInput?.NextIntent != intent || !RevokeNextAgent(frame.SessionId, permission.Id))
+            if (pendingInput?.NextIntent != intent || revoke(competing) ||
+                revoke(permission with { SessionId = Guid.Empty }) || !revoke(permission) || revoke(permission))
                 throw new InvalidOperationException("UI replaced the intent or revocation failed.");
             return intent;
         }

@@ -40,7 +40,7 @@ class ModernEntryTest(unittest.TestCase):
         proxy = OVERLAY / "NextWorkbench.CommandProxy.cs"
         views = [*OVERLAY.glob("NextWorkbench*.cs"), *(OVERLAY / "ModernUI").rglob("*.cs"),
                  *(OVERLAY / "Frontend").rglob("*.cs")]
-        direct = re.compile(r"\bNextBridge\s*\.\s*(?:Submit\w*|Choose\w*|GrantAgent|CancelGesture)\s*\(")
+        direct = re.compile(r"\bNextBridge\s*\.\s*(?:Submit\w*|Choose\w*|GrantAgent|RevokeAgent|CancelGesture)\s*\(")
         engine = re.compile(r"\b(?:EmueraThread|GlobalStatic|RandomNumberGenerator)\b|"
                             r"\b(?:GD\s*\.\s*Rand\w*|WaitKey)\s*\(|\bRandom\s*(?:\.|\()")
         for path in views:
