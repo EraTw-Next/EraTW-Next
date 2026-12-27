@@ -505,6 +505,14 @@ public partial class NextWorkbench
             }
         }
 
+        internal void StyleGallery()
+        {
+            var p = CurrentLook;
+            var token = BetaThemes[_themeIndex];
+            _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder,
+                p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);
+        }
+
         private void Refresh(ProjectionTrace? timing = null)
         {
             var p = CurrentLook;
@@ -614,8 +622,7 @@ public partial class NextWorkbench
             _rolePromptBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             timing?.Part("passage");
             TintProfile();
-            _owner.TintGallery(p.Ink, p.Muted, p.ChromeBg, p.AccentBar, p.ChromeBorder,
-                p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);
+            StyleGallery();
             timing?.Part("gallery");
             TintModernHud();
             timing?.Part("chrome");

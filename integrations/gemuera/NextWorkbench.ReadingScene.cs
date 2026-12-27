@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 using EraTW.Next.GEmuera;
 
@@ -135,7 +136,7 @@ public partial class NextWorkbench
         _openSettings.Visible = GetViewportRect().Size.X >= needed;
     }
 
-    private void BuildReadingScene(Control area)
+    private async Task<bool> BuildReadingSceneAsync(Control area)
     {
         _modern = new PanelContainer { Theme = _readingTheme };
         _modern.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
@@ -267,6 +268,7 @@ public partial class NextWorkbench
         };
         BuildDialoguePaper(column);
         BuildOfflineReview(heading, column);
+        if (!await YieldBootFrame(budgeted: true, probe: "passage")) return false;
         // Keep the reading surface and its anchor independent of badge width.
         // Reserve the heading's height even while following the latest output.
         heading.AddChild(_tail = new TranscriptFollower { Passage = _transcript });
@@ -358,6 +360,7 @@ public partial class NextWorkbench
         ApplyPalette();
         RenderChoices();
         RenderInput();
+        return true;
     }
 
     private void SyncLiveRoleToggle()

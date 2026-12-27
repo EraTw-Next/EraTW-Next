@@ -145,9 +145,10 @@ public partial class NextWorkbench : Control
         startup?.Mark("yieldStage");
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
         layout.AddChild(_hostArea);
-        BuildReadingScene(_hostArea);
+        if (!await BuildReadingSceneAsync(_hostArea)) return;
         BindReadingClicks();
         BuildPortrait(_readingColumn);
+        if (!await YieldBootFrame(budgeted: true, probe: "portrait")) return;
         if (MediaEnabled) AttachMedia();
         const string backgroundArg = "--next-background-map=";
         ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
@@ -159,6 +160,7 @@ public partial class NextWorkbench : Control
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldNavigationBuild");
         BuildHistory();
+        if (!await YieldBootFrame(budgeted: true, probe: "history")) return;
         BuildReadingSize();
         _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
         ApplyModernCanvas();
@@ -169,9 +171,15 @@ public partial class NextWorkbench : Control
         startup?.Mark("scroll");
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldScrollBuild");
+        // Style the hidden save grid before the first live title binding.
+        // Refresh still reapplies it if the player changes theme during boot.
+        _scroll!.StyleGallery();
+        if (!await YieldBootFrame(budgeted: true, probe: "gallery")) return;
         BuildCharacterArt();
         BuildReadingContextBar();
+        if (!await YieldBootFrame(budgeted: true, probe: "art")) return;
         BuildSceneMedia();
+        if (!await YieldBootFrame(budgeted: true, probe: "movie")) return;
         BuildPrimitiveInput();
         ProtectOverlays();
         MoveChild(_boot, -1);
