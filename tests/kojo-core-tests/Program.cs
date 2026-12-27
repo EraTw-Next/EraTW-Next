@@ -304,6 +304,14 @@ internal static partial class Program
                !CompatDispatch.Authorize(fieldRead, "frame.d.s.qolexists", fieldSig with { Parameters = [2] }),
                "QOL field role");
         var query = new Binding(1, 1, 1, 1, 1, 4);
+        var translation = new Signature(1, [2], 2);
+        foreach (string wire in new[] { "tr.csv", "tr.taste" })
+            Assert(CompatDispatch.Authorize(query, wire, translation) &&
+                   !CompatDispatch.Authorize(query with { Mode = 4 }, wire, translation) &&
+                   !CompatDispatch.Authorize(query, wire, translation with { Parameters = [1] }) &&
+                   !CompatDispatch.Authorize(query, wire, translation with { Parameters = [2, 2] }) &&
+                   !CompatDispatch.Authorize(query, wire, translation with { Result = 1 }), "translation signature");
+        Assert(!CompatDispatch.Authorize(query, "tr.sql", translation), "closed translation tables");
         var cell = query with { Permission = 1 };
         var text = new Signature(1, [1], 2);
         var titleWrite = cell with { Mode = 3, Scope = 4, Permission = 2 };

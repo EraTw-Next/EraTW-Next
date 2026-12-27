@@ -104,9 +104,9 @@ internal sealed partial class ErbLoader
             5 => "魔法之森", 6 => "三途之川～冥界", 7 => "妖怪之山·麓", 8 => "妖怪之山·顶",
             9 => "地底", 10 => "梦之世界～月", 11 => "魔界", _ => "迷之领域"
         };
-        string translated = TrSql.ExecuteScalarString("TR_DB", "SELECT v FROM CSV_MAP WHERE k = @0", [place]);
+        string translated = BinaryTranslation.Lookup(true, place);
         if (string.IsNullOrEmpty(translated))
-            translated = TrSql.ExecuteScalarString("TR_DB", "SELECT v FROM TASTE_MAP WHERE k = @0", [place]);
+            translated = BinaryTranslation.Lookup(false, place);
         if (!string.IsNullOrEmpty(translated)) place = translated;
         if (string.IsNullOrEmpty(clock) || master < 0 || master >= GlobalStatic.VEvaluator.CHARANUM ||
             EraTW.Next.GEmuera.NativeRegion.ReadValue("NAME", master) is not string player)
@@ -877,6 +877,8 @@ internal sealed partial class ErbLoader
             for (int i = 0; i < args.Length; i++) kinds[i] = args[i].Kind;
             byte result = EraTW.Next.GEmuera.CompatDispatch.PureResult(wire, kinds);
             if (result == 0) return new(1, default, "CAPABILITY_DENIED");
+            if (wire is "tr.csv" or "tr.taste")
+                return new(0, EraTW.Next.KojoCore.Value.String(BinaryTranslation.Lookup(wire == "tr.csv", args[0].Text)), "OK");
             if (name == "EXISTSOUND")
                 return new(0, EraTW.Next.KojoCore.Value.I64(BinaryAudioPath(args[0].Text) != null ? 1 : 0), "OK");
             if (name == "EXISTFUNCTION")
@@ -1176,6 +1178,15 @@ internal sealed partial class ErbLoader
     private sealed class BinaryTranslation(string name) : EraTW.Next.GEmuera.IPinnedEffect, EraTW.Next.KojoCore.IAtomicHostWithOrigins
     {
         private static bool connected;
+        internal static string Lookup(bool csv, string key)
+        {
+            // The pinned REPLACE + query pair supplies the original unescaped key.
+            if (!connected || key == null || key.Contains('\0'))
+                throw new EraTW.Next.KojoCore.CoreException("HOST_FAULT");
+            return TrSql.ExecuteScalarString("TR_DB", csv ? "SELECT v FROM CSV_MAP WHERE k = @0" :
+                "SELECT v FROM TASTE_MAP WHERE k = @0", [key]);
+        }
+
         internal static void Close()
         {
             if (connected) TrSql.Disconnect("TR_DB");

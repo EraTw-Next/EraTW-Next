@@ -1578,6 +1578,7 @@ i000 1460 - 19:QOL_DISH_POOL_SEQ
         if (wire == "format.text" && args is [2, 1, 1]) return 2;
         if (wire == "VARSIZE" && args is [2] || wire == "VARSIZE.si" && args is [2, 1]) return 1;
         if (wire == "debug.enabled" && args.IsEmpty) return 1;
+        if (wire is ("tr.csv" or "tr.taste") && args is [2]) return 2;
         if (wire == "text.mult.si" && args is [2, 1] || wire == "text.mult.is" && args is [1, 2]) return 2;
         int dot = wire.IndexOf('.');
         if (dot >= 0)
