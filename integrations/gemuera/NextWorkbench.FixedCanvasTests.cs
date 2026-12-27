@@ -49,26 +49,26 @@ public partial class NextWorkbench
             "Session mix controls diverged from stage state.");
         // Use a real loaded stream without starting the audio device.
         var scene = _sceneMusic;
-        using (var probe = new AudioStreamPlayer { Stream = _stageAudio["track.ogg"], Bus = PresentationBuses.Music })
+        var probe = new AudioStreamPlayer { Stream = _stageAudio["track.ogg"], Bus = PresentationBuses.Music };
+        var probeId = probe.GetInstanceId();
+        AddChild(probe);
+        _sceneMusic = probe;
+        try
         {
-            AddChild(probe);
-            _sceneMusic = probe;
-            try
-            {
-                TickSceneMusic();
-                float baseline = probe.VolumeDb;
-                AssertNative(bridge.Select(Find("Stagemusic"), 0) && _stageMix.Music == 0,
-                    "Stage music was not muted independently.");
-                TickSceneMusic();
-                AssertNative(baseline > -10 && Mathf.IsEqualApprox(probe.VolumeDb, baseline) &&
-                    bridge.Change(Find("Stagemusic"), 0), "Stage music suppressed scene music.");
-            }
-            finally
-            {
-                _sceneMusic = scene;
-                RemoveChild(probe);
-            }
+            TickSceneMusic();
+            float baseline = probe.VolumeDb;
+            AssertNative(bridge.Select(Find("Stagemusic"), 0) && _stageMix.Music == 0,
+                "Stage music was not muted independently.");
+            TickSceneMusic();
+            AssertNative(baseline > -10 && Mathf.IsEqualApprox(probe.VolumeDb, baseline) &&
+                bridge.Change(Find("Stagemusic"), 0), "Stage music suppressed scene music.");
         }
+        finally
+        {
+            _sceneMusic = scene;
+            probe.Free();
+        }
+        AssertNative(!IsInstanceIdValid(probeId), "Stage probe survived cleanup.");
         AssertNative(bridge.Change(voice, -1) && _stageMix.Voice == .95f, "Stage gain was not applied.");
         foreach (string file in new[] { path, PlayerSettingPath("next-backend.cfg") })
         {
