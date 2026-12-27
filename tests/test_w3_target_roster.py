@@ -5,10 +5,9 @@ import os
 from pathlib import Path
 import pytest
 
-from tests.n01_linked import original_scripts
+from tests.n01_linked import bind_public, original_scripts
 from tools.n01 import batch, binary_pack as bp
 from tools.n01.binary_verify import verify_package
-from tools.n01.kojo_candidate import FullInventory
 from tools.n01.w3_boot22_io_gfx import ROSTER, ROSTER_FUNC
 from tools.n01.w3_f0d1 import QOL
 from tools.n01.terms import BorrowedIntVector, Slot
@@ -57,12 +56,7 @@ def roster(root, selected=0, *, menu=False):
             files[path] = (replace(caller, ops=tuple(o for o in caller.ops if o.at.line == 254)),)
         assert {u.name for u in files[path]} == set(names)
     order = (title, *batch.engine_order(root, set(entries), sorted_mode=False))
-    linked = batch.bind(files, package=package, sources=raw, writer_symbols=symbols, engine_order=order)
-    rows = [(manifest[p], u, None) for p, group in linked.items() for u in group]
-    assert not any(u.issues for _, u, _ in rows)
-    scopes = {(s.path, u.header.line): PUBLIC for s, u, _ in rows}
-    return FullInventory(tuple(manifest.values()), rows, [], {}, {}, {}, {}, {}, True, symbols=symbols,
-                         scopes=scopes, public_actor_nos=dict.fromkeys(scopes, bp.PUBLIC))
+    return bind_public(files, raw, manifest, symbols, package, order)
 
 
 @pytest.fixture(scope='module')

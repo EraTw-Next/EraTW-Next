@@ -20,6 +20,20 @@ def original_scripts(root, scripts):
     return raw, manifest, sy, package
 
 
+def bind_public(files, raw, manifest, symbols, package, order):
+    """Link a selected set of physical system procedures in engine order."""
+    linked = batch.bind(files, package=package, sources=raw, writer_symbols=symbols, engine_order=order)
+    rows = [(manifest[p], u, None) for p, group in linked.items() for u in group]
+    return _public_rows(tuple(manifest.values()), rows, symbols)
+
+
+def _public_rows(manifest, rows, symbols):
+    assert rows and all(system_source(s.path) and not u.issues and not u.author for s, u, _ in rows)
+    scopes = {(s.path, u.header.line): ('public', PUBLIC) for s, u, _ in rows}
+    return FullInventory(manifest, rows, [], {}, {}, {}, {}, {}, True, symbols=symbols,
+                         scopes=scopes, public_actor_nos=dict.fromkeys(scopes, PUBLIC))
+
+
 def public_inventory(root, raw, *, tables=None, libraries=None):
     (root / 'ERB').mkdir(parents=True)
     (root / 'CSV').mkdir()
@@ -33,10 +47,7 @@ def public_inventory(root, raw, *, tables=None, libraries=None):
     profile = replace(Profile.native_rules(), load_order='emuera-enumerated-v1', baseline='phase-a-game-4981')
     build = Session().build(root, profile, native=True)
     rows = [(s, u, None) for s in build.manifest if s.kind == 'erb' for u in build.files[s.path]]
-    assert rows and all(system_source(s.path) and not u.issues and not u.author for s, u, _ in rows)
-    scopes = {(s.path, u.header.line): ('public', PUBLIC) for s, u, _ in rows}
-    return FullInventory(build.manifest, rows, [], {}, {}, {}, {}, {}, True, symbols=build.symbols,
-                         scopes=scopes, public_actor_nos=dict.fromkeys(scopes, PUBLIC))
+    return _public_rows(build.manifest, rows, build.symbols)
 
 
 def linked_public_package(root, raw, *, tables=None, libraries=None):

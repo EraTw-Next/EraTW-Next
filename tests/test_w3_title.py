@@ -6,11 +6,11 @@ import subprocess
 
 import pytest
 
-from tests.n01_linked import linked_public_package, original_scripts
+from tests.n01_linked import bind_public, linked_public_package, original_scripts
 from tools.n01 import batch, binary_pack as bp, launch
 from tools.n01.binary_verify import verify_package
 from tools.n01.compiler import TR_INIT_PATH, TR_MAPS
-from tools.n01.kojo_candidate import FullInventory, _registered_pages
+from tools.n01.kojo_candidate import _registered_pages
 
 
 def title_inventory(*, translation=False, demo=False):
@@ -33,12 +33,7 @@ def title_inventory(*, translation=False, demo=False):
     elif demo:
         show, = (u for u in units if u.name == 'badapple')
         files[path] = (replace(title, ops=tuple(o for o in title.ops if o.at.line == 122)), show)
-    linked = batch.bind(files, package=package, sources=raw, writer_symbols=symbols, engine_order=tuple(files))
-    rows = [(manifest[p], u, None) for p, group in linked.items() for u in group]
-    assert not any(u.issues for _, u, _ in rows)
-    scopes = {(s.path, u.header.line): ('public', bp.PUBLIC) for s, u, _ in rows}
-    return FullInventory(tuple(manifest.values()), rows, [], {}, {}, {}, {}, {}, True, symbols=symbols,
-                         scopes=scopes, public_actor_nos=dict.fromkeys(scopes, bp.PUBLIC))
+    return bind_public(files, raw, manifest, symbols, package, tuple(files))
 
 
 @pytest.fixture(scope='module')

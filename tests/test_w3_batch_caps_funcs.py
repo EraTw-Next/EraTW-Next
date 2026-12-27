@@ -162,6 +162,7 @@ def test_map_reader_pins_the_opener_slot_operation_and_column():
 
 
 def test_original_readers_only_pass_the_handle_and_return_the_selected_column_type():
+    from tests.n01_linked import original_scripts
     from tools.n01 import batch
 
     if not ROOT.is_dir():
@@ -188,20 +189,10 @@ def test_original_readers_only_pass_the_handle_and_return_the_selected_column_ty
     paths = {p for (p, _), (_, query, *_) in SQL.items() if query in queries}
     dependencies = {'ERB/COMMON.ERB', 'ERB/MOVEMENTS/物件関連/COMMON2.ERB', 'ERB/fromEN/MISC.ERB',
                     'ERB/魔改内容/TRANSLATION/DISH_TASTE.ERB', 'ERB/魔改内容/PRINT系/String_Layout_&_Format.ERB'}
-    files = {}
-    for item in batch.game_inputs(ROOT):
-        path = item.relative_to(ROOT).as_posix()
-        if path.lower().endswith('.erb') and path not in paths and path not in dependencies:
-            continue
-        raw = item.read_bytes()
-        encoding = 'utf-8-sig' if raw.startswith(b'\xef\xbb\xbf') else 'utf-8'
-        files[batch.Source(path, sha256(raw).hexdigest(), encoding)] = raw
-    profile = replace(batch.Profile.native_rules(), load_order='emuera-enumerated-v1', baseline='phase-a-game-4981')
-    sym, _ = batch.scan_game_symbols(files, files.__getitem__, profile)
+    files, manifest, sym, _ = original_scripts(ROOT, paths | dependencies)
     found = set()
-    for src, raw in files.items():
-        if src.path not in paths:
-            continue
+    for path in sorted(paths):
+        src, raw = manifest[path], files[path]
         doc = raw.splitlines()
         for u in batch.lower(raw, author=False, aliases={}, symbols=sym, source_path=src.path):
             if u.name not in routes:
@@ -210,7 +201,7 @@ def test_original_readers_only_pass_the_handle_and_return_the_selected_column_ty
             found.add(u.name)
             query, lines = routes[u.name]
             target = NS(unit=u)
-            inv = NS(linked=True, symbols=sym, manifest=files, units=[(src, u, None)])
+            inv = NS(linked=True, symbols=sym, manifest=manifest.values(), units=[(src, u, None)])
             grants = link_batch(inv, {1: target}, ())
             assert {g.name for g in grants} == {f'qol.w52.sql{query}', *(f'qol.w52.reader{query}.{n}' for n in lines)}
             for g in grants:
