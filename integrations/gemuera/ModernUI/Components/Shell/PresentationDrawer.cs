@@ -50,6 +50,9 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         _paper.ShadowSize = 20;
         _panel.Draw += DrawCorners;
         _panel.Resized += _panel.QueueRedraw;
+        // Wrapped text can briefly impose the old layout's minimum height.
+        // Clamp again when the final font and inspector widths settle.
+        _panel.MinimumSizeChanged += () => { if (Visible && _scrim.Visible) FitPanel(); };
         UpdateSkin();
         var stack = Column(_panel);
         var heading = Row(stack);
@@ -113,7 +116,9 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             inset.AddThemeConstantOverride("margin_right", small ? 5 : 12);
             _reset.CustomMinimumSize = new(small ? 134 : 224, small ? 34 : 40);
         };
-        _scrim.Resized += Arrange;
+        // Crossing the compact breakpoint restyles every settings row.
+        // Closed or concealed drawers can wait until their next reveal.
+        _scrim.Resized += () => { if (Visible && _scrim.Visible) Arrange(); };
         GetWindow().SizeChanged += QueueDisplayRefresh;
         TreeExiting += () => GetWindow().SizeChanged -= QueueDisplayRefresh;
         _port.Resized += RevealFocus;
@@ -144,12 +149,18 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         var room = _scrim.Size;
         bool small = room.X < 930 || room.Y < 580;
         if (_compact != small) { _compact = small; Fit?.Invoke(small); }
-        float inset = small ? 16 : 40;
         PlaceInspector(!small && room.Y >= 704);
+        FitPanel();
+        if (Visible && CurrentPage == 4) ReadDisplay();
+    }
+
+    private void FitPanel()
+    {
+        var room = _scrim.Size;
+        float inset = _compact == true ? 16 : 40;
         _panel.Size = new(Mathf.Min(room.X - inset, Mathf.Clamp(room.X * .86f, 980, 1280)),
             Mathf.Min(room.Y - inset, Mathf.Clamp(room.Y * .86f, 664, 920)));
         _panel.Position = ((room - _panel.Size) * .5f).Floor();
-        if (Visible && CurrentPage == 4) ReadDisplay();
     }
 
     private void Refresh(PresentationPreferences prefs)
@@ -193,6 +204,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         if (Visible) { Dismiss(); return; }
         if (!_scrim.Visible) return;
         _notice?.Hide();
+        Arrange();
         Visible = true;
         Refresh(_settings.Current);
         OpenChanged?.Invoke(true);
@@ -231,6 +243,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         }
         _scrim.Visible = !hidden;
         if (hidden || !Visible) return;
+        Arrange();
         QueueDisplayRefresh();
         if (_resume is { } target && IsInstanceValid(target) && !target.IsQueuedForDeletion() &&
             Focusable(target) && target.FocusMode != Control.FocusModeEnum.None) target.GrabFocus();

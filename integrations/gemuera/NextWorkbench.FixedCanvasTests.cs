@@ -388,6 +388,26 @@ public partial class NextWorkbench
             PhysicalClick(view.GetNode<Button>("ModeNavigation/ScrollSettings"));
             await WaitForLayout();
             AssertNative(DrawerOpen && !ScrollReady(), "Physical settings hit missed the scaled scroll.");
+            var panel = UiControl<PanelContainer>(_drawer, "SettingsPanel");
+            var wide = panel.Size;
+            AssertNative(wide.X > 720 && W1InView(panel), $"Wide settings clipped at {panel.GetGlobalRect()}");
+            TapShortcut(Key.Escape);
+            await ResizeReadingFixtureAsync(new(720, 600));
+            AssertNative(!DrawerOpen && panel.Size == wide, "Hidden settings relaid out on a reading resize");
+            TapShortcut(Key.F2);
+            await WaitForLayout(4);
+            AssertNative(DrawerOpen && W1InView(panel) && panel.Size.X < 720, "Reopened settings missed compact layout");
+            var compact = panel.Size;
+            var settingsFocus = FocusOwner;
+            TapShortcut(Key.F10);
+            await ResizeReadingFixtureAsync(new(1280, 720));
+            AssertNative(_privacy && panel.Size == compact && !panel.IsVisibleInTree(),
+                "Concealed settings relaid out during privacy");
+            TapShortcut(Key.F10);
+            await WaitForLayout(4);
+            AssertNative(!_privacy && DrawerOpen && W1InView(panel) && panel.Size == wide &&
+                FocusOwner is { } owner && owner == settingsFocus && panel.IsAncestorOf(owner),
+                $"Restored settings privacy={_privacy} drawer={DrawerOpen} rect={panel.GetGlobalRect()} wide={wide} visible={W1InView(panel)} focus={FocusOwner?.Name}");
             AssertPendingScroll(frame);
             TapShortcut(Key.Escape);
             await WaitForLayout();
