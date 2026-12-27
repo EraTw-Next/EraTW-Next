@@ -2518,17 +2518,21 @@ def _local_only_index(value, symbols: Symbols) -> bool:
 
 def _integer_vector_capacity(dest: Slot, symbols: Symbols) -> int | None:
     if (type(dest) is not Slot or is_text(dest) or not symbols.headers_known
-            or len(dest.indices) != 1 or type(dest.indices[0]) is not int or dest.indices[0] < 0):
+            or not dest.indices or type(dest.indices[-1]) is not int or dest.indices[-1] < 0):
         return None
     bank = dest.bank
-    if dest.indices[0] and (not (symbols.native and symbols.engine_ordered and symbols.game)
-                            or symbols.author_source or canonical_key(bank) in symbols.private and symbols.has_shared(bank)):
+    if (len(dest.indices) != 1 or dest.indices[-1]) and (
+            not (symbols.native and symbols.engine_ordered and symbols.game)
+            or symbols.author_source or canonical_key(bank) in symbols.private and symbols.has_shared(bank)):
         return None
     if bank in symbols.shared:
         decl = symbols.shared[bank]
-        if (decl.name == bank and decl.kind == 'int' and not decl.chara
+        if (decl.name == bank and decl.kind == 'int' and len(dest.indices) == 1 + decl.chara
+                and (not decl.chara or type(dest.indices[0]) is int and 0 <= dest.indices[0] < 2**31)
                 and decl.second is None and decl.const_values is None and decl.size >= 1):
             return decl.size
+        return None
+    if len(dest.indices) != 1:
         return None
     key = bank.upper()
     if (key in symbols.private_text or key in symbols.const_int
@@ -2563,7 +2567,7 @@ def _integer_row_capacity(dest: Slot, symbols: Symbols, private=()) -> int | Non
 def _integer_list_target(dest: Slot, symbols: Symbols, private=()) -> tuple[Slot, int] | None:
     capacity = _integer_vector_capacity(dest, symbols)
     if capacity is not None:
-        return dest, capacity - dest.indices[0]
+        return dest, capacity - dest.indices[-1]
     capacity = _integer_row_capacity(dest, symbols, private)
     if capacity is not None:
         return dest, capacity
@@ -2599,8 +2603,9 @@ def _ordered_integer_list(dest, fields, symbols, lengths, private=(), *, game=Fa
     values = tuple(fixed if (fixed := _static_integer(part, symbols)) is not None
                    else expression(part, symbols) for part in fields)
     if any(not (type(v) is int or type(v) is Slot and stable_index(v)
-                or type(v) is Builtin and (v.name in LIST_BUILTINS or game and v.name == 'LIMIT'
-                    and len(v.args) == 3 and not any(map(is_text, v.args))) and stable_index(v)
+                or type(v) is Builtin and (v.name in LIST_BUILTINS or game and not any(map(is_text, v.args))
+                    and (v.name == 'LIMIT' and len(v.args) == 3
+                         or v.name in ('MAX', 'MIN') and len(v.args) == 2)) and stable_index(v)
                 or type(v) is Expr and (v.op in LIST_OPERATORS or game and v.op in ('&', '>>'))
                    and len(v.args) == 2 and not is_text(v) and stable_index(v))
            for v in values):

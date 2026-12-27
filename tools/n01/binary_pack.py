@@ -2173,6 +2173,7 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
         if op.kind == 'integer-list-store' and hosted and not unit.author:
             dest, values = v
             key = canonical_key(dest.bank)
+            prefix = []
             if key in hosted:
                 bank, _, shape = hosted[key]
                 if not bank.endswith('.i') or not all(type(a) is int for a in dest.indices):
@@ -2184,19 +2185,25 @@ def _frame_unit(unit, *, defaults=None, symbols=None, ref_shapes=None, checked_e
             else:
                 bank = 'erh.' + dest.bank
                 field = _ERH.get(bank)
-                if (not field or field.kind != 'int' or field.chara or bank not in _WRITABLE
+                if (not field or field.kind != 'int' or bank not in _WRITABLE
                         or dest.bank in _WRITABLE or not checked_erh or not checked_erh(bank)):
                     raise ValueError('CAPABILITY_DENIED: unbound integer list ' + dest.bank)
+                if field.chara:
+                    # The character number is not part of the vector extent.
+                    # The ordinary cell port checks the live roster before use.
+                    if (not boot22 or field.second is not None or len(dest.indices) != 2
+                            or type(dest.indices[0]) is not int or not 0 <= dest.indices[0] < 2**31):
+                        raise ValueError('SPEC_CONFLICT: integer list character')
+                    prefix.append(dest.indices[0])
                 shape = tuple(n for n in (field.size, field.second, field.third) if n is not None)
-            if (type(dest) is not Slot or is_text(dest) or len(dest.indices) != len(shape)
+            if (type(dest) is not Slot or is_text(dest) or len(dest.indices) != len(shape) + len(prefix)
                     or type(shape[-1]) is not int or type(dest.indices[-1]) is not int or dest.indices[-1] < 0
                     or not 2 <= len(values) <= shape[-1] - dest.indices[-1]):
                 raise ValueError('SPEC_CONFLICT: integer list bounds')
             # SP_SET evaluates the complete RHS, then resolves the row once.
             # Write ordinary checked cells only, never grant a whole-bank port.
             items = [x if type(x) is int else save(rewrite(x)) for x in values]
-            prefix = []
-            for axis, length in zip(dest.indices[:-1], shape):
+            for axis, length in zip(dest.indices[len(prefix):-1], shape):
                 if type(axis) is int and 0 <= axis < length:
                     prefix.append(axis)
                 elif isinstance(axis, Index) and type(axis.value) is Slot and not is_text(axis.value):
