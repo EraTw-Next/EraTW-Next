@@ -636,7 +636,7 @@ public partial class NextWorkbench
             }
         }
 
-        private (Button Key, Rect2 Bounds)? _actionPress;
+        private (Button Key, Rect2 Bounds, long Epoch)? _actionPress;
 
         private void GuardAction(Button key, ScrollContainer? port, NativeFrame frame)
         {
@@ -645,8 +645,9 @@ public partial class NextWorkbench
             {
                 _actionPress = null;
                 if (ReferenceEquals(_frame, frame) && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
-                    !key.Disabled && key.IsVisibleInTree() && (port is null || ChoiceVisibility.EnsureReadable(port, key)))
-                    _actionPress = (key, key.GetGlobalRect());
+                    !key.Disabled && key.IsVisibleInTree() && (port is null || ChoiceVisibility.EnsureReadable(port, key)) &&
+                    PlayerGestureEpoch() is long epoch)
+                    _actionPress = (key, key.GetGlobalRect(), epoch);
             }, Cancel);
             key.VisibilityChanged += Cancel;
         }
@@ -657,7 +658,7 @@ public partial class NextWorkbench
             _actionPress = null;
             return ReferenceEquals(_frame, frame) && _owner.ScrollReady() && !OutsideDialog && !ScrollModal &&
                 !key.Disabled && key.IsVisibleInTree() && key.HasFocus() && key.GetGlobalRect() == press.Bounds &&
-                (port is null || ChoiceVisibility.Readable(port, key));
+                (port is null || ChoiceVisibility.Readable(port, key)) && PlayerGestureEpoch() == press.Epoch;
         }
 
         private void EnsureCatalogue(NativeFrame frame)

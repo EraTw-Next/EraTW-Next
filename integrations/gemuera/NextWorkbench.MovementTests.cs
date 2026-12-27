@@ -145,12 +145,20 @@ public partial class NextWorkbench
 
     private void TestActionInterruption(Button action, NativeFrame menu, string surface)
     {
+        var center = action.GetGlobalRect().GetCenter();
+        ReadingPointer(center, true);
+        var observed = NextBridge.Observe();
+        var permit = observed?.SameInput(menu) == true ? RequestAgentPermit(observed, "player") : null;
+        AssertNative(permit != null && RevokePlanPermit(permit) && action.HasFocus(),
+            $"Could not transfer and return control while holding {surface}");
         var original = _commands;
         int attempts = 0;
         _commands = new HostCommandProxy(() => { ++attempts; return null; });
         try
         {
-            var center = action.GetGlobalRect().GetCenter();
+            ReadingPointer(center, false);
+            AssertNative(attempts == 0 && NextBridge.Latest?.SameInput(menu) == true,
+                $"A stale {surface} press crossed a control handoff");
             ReadingPointer(center, true);
             AssertNative(action.HasFocus() && W1InView(action), $"Pointer missed {surface}");
             InterruptGesture();
