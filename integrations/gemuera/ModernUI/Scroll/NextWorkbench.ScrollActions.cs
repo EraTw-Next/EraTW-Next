@@ -809,17 +809,29 @@ public partial class NextWorkbench
             internal Label Count = null!;
         }
         private readonly List<SceneName> _sceneNames = [];
+        private (SceneName Slot, ulong Started, Rect2 Bounds, long Epoch)? _sceneNamePress;
 
         private SceneName CreateSceneName(RegionPerson actor, string label, int y)
         {
             var slot = new SceneName(actor);
-            ulong downAt = 0;
+            var port = _sceneList.GetParent<ScrollContainer>();
             var row = slot.Key = KeyButton(_sceneList, label, 0, y, 154, 44, () => {
-                if (!_sceneNames.Contains(slot)) return;
-                if (downAt > 0 && Time.GetTicksMsec() - downAt >= 460) OpenActorMenu(slot.Person);
+                if (_sceneNamePress is not { } press || press.Slot != slot) return;
+                _sceneNamePress = null;
+                if (!_sceneNames.Contains(slot) || !slot.Key.HasFocus() || PlayerGestureEpoch() != press.Epoch ||
+                    slot.Key.GetGlobalRect() != press.Bounds || !ChoiceVisibility.Readable(port, slot.Key)) return;
+                if (Time.GetTicksMsec() - press.Started >= 460) OpenActorMenu(slot.Person);
                 else FocusActor(slot.Person);
             }, 17, _rows);
-            row.ButtonDown += () => downAt = Time.GetTicksMsec();
+            void Cancel() { if (_sceneNamePress?.Slot == slot) _sceneNamePress = null; }
+            UiButtons.GuardPress(row, () =>
+            {
+                _sceneNamePress = null;
+                if (_owner.ScrollReady() && !OutsideDialog && !ScrollModal && !row.Disabled &&
+                    ChoiceVisibility.EnsureReadable(port, row) && PlayerGestureEpoch() is long epoch)
+                    _sceneNamePress = (slot, Time.GetTicksMsec(), row.GetGlobalRect(), epoch);
+            }, Cancel);
+            row.VisibilityChanged += Cancel;
             row.ClipText = true;
             row.TooltipText = label + " · 右键查看档案";
             row.MouseForcePassScrollEvents = true;
@@ -869,7 +881,7 @@ public partial class NextWorkbench
             }
             if (keepNames)
                 foreach (var slot in _sceneNames) _rows.Remove(slot.Key);
-            else _sceneNames.Clear();
+            else { _sceneNamePress = null; _sceneNames.Clear(); }
             _portraitPress = null;
             _portraitRows.Clear();
             ClearButtons(_rows);

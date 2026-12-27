@@ -938,7 +938,20 @@ public partial class NextWorkbench
             refreshedActor.Receipt == originalMap.Receipt, "COM400 replaced the focused actor during refresh.");
         var center = timedActor.GetGlobalRect().GetCenter();
         ReadingPointer(center, true);
+        foreach (var point in new[] { Vector2.Zero, center })
+        {
+            using var drag = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                ButtonMask = MouseButtonMask.Left, Relative = point == center ? -center : center };
+            GetViewport().PushInput(drag, true);
+        }
         var hold = Stopwatch.StartNew();
+        do { refreshedActor = await WaitForFreshW1TimedMapAsync(refreshedActor); }
+        while (hold.ElapsedMilliseconds < 460);
+        ReadingPointer(center, false);
+        AssertNative(!W1Scroll.W1ActorMenu && refreshedActor.Receipt == originalMap.Receipt,
+            "Dragging off and back revived a cancelled inspection.");
+        ReadingPointer(center, true);
+        hold.Restart();
         do { refreshedActor = await WaitForFreshW1TimedMapAsync(refreshedActor); }
         while (hold.ElapsedMilliseconds < 460);
         ReadingPointer(center, false);
