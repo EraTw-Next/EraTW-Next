@@ -188,6 +188,8 @@ internal static class SettingsBackendChecks
             }
             Check(muted && !output.Editable && bridge.Reset(1) && muted,
                 "An unlisted output released protection.");
+            Check(output.LockedReason!()!.Contains("保护静音") && output.LockedReason!()!.Contains("重新连接"),
+                "Stale output offered no protected recovery path.");
             active = "Default";
             var release = bridge.Review(output, 1);
             Check(release?.Route?.From == "Default" && bridge.Change(output, 1, release) && !muted,

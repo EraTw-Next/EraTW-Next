@@ -39,9 +39,8 @@ public partial class FrontendProbe
             var next = (Button)drawer.FindChild("BackendOutputDeviceNext", true, false);
             var row = next.GetParent();
             var timer = row.FindChildren("*", "Timer", true, false).OfType<Godot.Timer>().Single();
-            void Verify(bool locked)
+            void Verify(bool locked, string reason = "当前没有其他可用的音频输出")
             {
-                string reason = "当前没有其他可用的音频输出";
                 string copy = locked ? "受限 · " + reason : "本次有效 · 切换前核对目标设备与音量";
                 Require(!timer.IsStopped() && row.FindChildren("*", "Label", true, false).OfType<Label>()
                     .Any(label => label.IsVisibleInTree() && label.Text == copy), "output hotplug explanation");
@@ -61,6 +60,13 @@ public partial class FrontendProbe
             Verify(true);
             Require(enumerations == 2, "Output selector enumerated devices more than once per tick");
             Require(((Button)drawer.FindChild("SettingsPage1", true, false)).HasFocus(), "hotplug focus");
+            devices = ["USB", "HDMI"];
+            timer.EmitSignal(Godot.Timer.SignalName.Timeout);
+            Verify(true, "当前设备已断开，请重新连接或检查系统音频输出");
+            devices = ["Default", "USB"];
+            timer.EmitSignal(Godot.Timer.SignalName.Timeout);
+            Verify(false);
+            Require(enumerations == 4, "Reconnect polled devices repeatedly");
             drawer.Dismiss();
             Require(timer.IsStopped(), "hidden output selector polling");
         }

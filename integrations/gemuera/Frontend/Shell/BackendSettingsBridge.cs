@@ -124,10 +124,19 @@ internal sealed class BackendSettingsBridge : IBackendSettingsBridge
             string to = names[(index + Math.Sign(step) + names.Length) % names.Length];
             return new(from, to, $"将本次游戏的声音切换到「{Label(to)}」？请先确认设备音量。");
         }
+        string? Restriction()
+        {
+            if (driver() == "Dummy") return "当前驱动没有物理音频输出";
+            var names = Options();
+            if (!names.Contains(current(), StringComparer.Ordinal))
+                return guarded ? "保护静音中。请重新连接设备，待系统识别后确认解除静音" :
+                    "当前设备已断开，请重新连接或检查系统音频输出";
+            return guarded || names.Length > 1 ? null : "当前没有其他可用的音频输出";
+        }
         _items.Add(new BackendSetting(1, "音频与解码", "OutputDevice", "输出设备", "切换前核对目标设备与音量",
             BackendTiming.Session, () => driver() == "Dummy" ? "无物理输出" :
                 (guarded ? "保护静音 · " : "") + Label(current()),
-            LockedReason: () => Next(1) == null ? "当前没有其他可用的音频输出" : null)
+            LockedReason: Restriction)
         {
             Route = Next,
             Connect = route =>
