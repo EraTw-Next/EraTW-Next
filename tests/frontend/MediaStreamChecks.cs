@@ -36,9 +36,51 @@ internal static class MediaStreamChecks
         }
     }
 
+    private static void CloseDuringLaunch(string clip, int target)
+    {
+        using var launched = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int attempt = 0;
+        static SafeHandle Handle(Stream pipe) => pipe switch
+        {
+            System.IO.Pipes.PipeStream stream => stream.SafePipeHandle,
+            FileStream file => file.SafeFileHandle,
+            _ => throw new InvalidOperationException($"Unknown decoder pipe {pipe.GetType()}")
+        };
+        SafeHandle? output = null, error = null;
+        DecoderProcess Launch(string executable, string[] arguments)
+        {
+            var child = DecoderProcess.Start(executable, arguments);
+            if (++attempt != target) return child;
+            output = Handle(child.Output);
+            error = Handle(child.Error);
+            launched.Set();
+            if (!release.Wait(8000))
+            {
+                child.Dispose();
+                throw new TimeoutException("Decoder registration gate timed out");
+            }
+            return child;
+        }
+        using var run = new DecoderRun(clip, null, false, Launch);
+        try
+        {
+            Check(launched.Wait(8000), $"Launch {target} did not reach registration: {run.Failure}");
+            run.Dispose();
+            Check(!run.Completion.IsCompleted && output is { IsClosed: false } && error is { IsClosed: false },
+                "Shutdown completed while an unregistered child still owned pipes");
+        }
+        finally { release.Set(); }
+        Check(run.Completion.Wait(8000) && run.Failure == null && run.DecoderId == null &&
+            output is { IsClosed: true } && error is { IsClosed: true },
+            $"Launch {target} did not drain: {run.Failure}, stdout={output?.IsClosed}, stderr={error?.IsClosed}");
+    }
+
     public static void Run()
     {
         using var fixture = new MediaFixtures();
+        CloseDuringLaunch(fixture.Clip("mp4"), 1);
+        CloseDuringLaunch(fixture.Clip("mp4"), 2);
         var owned = new List<Process>();
         foreach (string extension in new[] { "gif", "mp4", "webm", "apng", "webp" })
         {
@@ -149,12 +191,14 @@ internal static class MediaStreamChecks
                 Until(stream, () => stream.Failure != null, () => stream.Pump(sink, .05), true);
             }
             stream.Dispose();
-            stream.Dispose();
+            Check(stream.ShutdownAsync().Wait(8000), "Media readers outlived shutdown");
             var last = sink.Index;
             stream.Pump(sink, 1);
             Check(sink.Index == last && stream.DecoderId == null, "stale frame/process after dispose");
         }
-        for (int i = 0; i < 10; i++) new FfmpegMediaStream(fixture.Clip("gif")).Dispose();
+        var closing = Enumerable.Range(0, 10)
+            .Select(_ => new FfmpegMediaStream(fixture.Clip("gif")).ShutdownAsync()).ToArray();
+        Check(Task.WaitAll(closing, 8000), "An immediately closed decoder did not drain");
         foreach (var proc in owned)
         {
             Check(proc.WaitForExit(2000), "surviving decoder");

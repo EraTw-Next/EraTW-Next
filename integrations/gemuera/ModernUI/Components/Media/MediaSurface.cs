@@ -154,7 +154,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     public void EndDecoding()
     {
         SetProcess(false);
-        _stream?.Dispose();
+        if (_stream != null) TrackRelease(_stream.ShutdownAsync());
         _stream = null;
     }
 
@@ -175,14 +175,19 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
         }
         if (_playback != null)
         {
-            var release = RetireAsync(_playback);
-            _retiring = _retiring.IsCompletedSuccessfully ? release : Task.WhenAll(_retiring, release);
+            TrackRelease(RetireAsync(_playback));
             _playback = null;
         }
         _generator?.Dispose();
         _generator = null;
         _submitted = 0;
         _clock = default;
+    }
+
+    private void TrackRelease(Task release)
+    {
+        if (!release.IsCompletedSuccessfully)
+            _retiring = _retiring.IsCompletedSuccessfully ? release : Task.WhenAll(_retiring, release);
     }
 
     private async Task RetireAsync(AudioStreamGeneratorPlayback playback)

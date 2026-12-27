@@ -3,6 +3,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace EraTW.Next.GEmuera;
 
@@ -20,6 +21,7 @@ internal sealed class FfmpegMediaStream : IDisposable
     private readonly string _path;
     private readonly string? _tools;
     private DecoderRun _run;
+    private Task _previous = Task.CompletedTask;
 
     public FfmpegMediaStream(string path, string? toolsDirectory = null)
     {
@@ -42,10 +44,17 @@ internal sealed class FfmpegMediaStream : IDisposable
         // retrying once, before any texture or PCM reached the surface.
         RecoveredVideoOnly = true;
         _run.Dispose();
+        _previous = _run.Completion;
         _run = new DecoderRun(_path, _tools, true);
     }
 
     public void Dispose() => _run.Dispose();
+
+    public Task ShutdownAsync()
+    {
+        Dispose();
+        return _previous.IsCompletedSuccessfully ? _run.Completion : Task.WhenAll(_previous, _run.Completion);
+    }
 }
 
 // Count accepted blocks, never guessed device progress. A slow video reader
@@ -79,6 +88,9 @@ internal struct PcmDelivery
 internal sealed class DecoderRun : IDisposable
 {
     private readonly bool _videoOnly;
+    private readonly Func<string, string[], DecoderProcess> _launch;
+    private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Task Completion => _finished.Task;
     private readonly object _gate = new();
     private readonly string _path;
     private readonly string? _tools;
@@ -100,8 +112,10 @@ internal sealed class DecoderRun : IDisposable
     public string? Failure => _failure;
     public int? DecoderId { get { lock (_gate) return _decoding ? _child?.Id : null; } }
 
-    public DecoderRun(string path, string? toolsDirectory, bool videoOnly)
+    public DecoderRun(string path, string? toolsDirectory, bool videoOnly,
+        Func<string, string[], DecoderProcess>? launch = null)
     {
+        _launch = launch ?? DecoderProcess.Start;
         _path = path;
         _tools = toolsDirectory;
         _videoOnly = videoOnly;
@@ -114,7 +128,7 @@ internal sealed class DecoderRun : IDisposable
         // Startup includes a Linux identity handshake. Never hold the UI's
         // cancellation gate while waiting for a newly scheduled process.
         if (_closed) return null;
-        var child = DecoderProcess.Start(executable, arguments);
+        var child = _launch(executable, arguments);
         lock (_gate)
         {
             if (!_closed) return _child = child;
@@ -125,6 +139,7 @@ internal sealed class DecoderRun : IDisposable
 
     private void Open()
     {
+        Thread? audioReader = null;
         try
         {
             if (_closed) return;
@@ -156,11 +171,22 @@ internal sealed class DecoderRun : IDisposable
                 _info = info;
             }
             if (pcm != null)
-                new Thread(() => ReadPcm(child, pcm)) { IsBackground = true, Name = "Media / PCM" }.Start();
+            {
+                var worker = new Thread(() => ReadPcm(child, pcm)) { IsBackground = true, Name = "Media / PCM" };
+                worker.Start();
+                audioReader = worker;
+            }
             while (video.ReadNext(child.Output))
                 Volatile.Write(ref _lastRead, Stopwatch.GetTimestamp());
         }
         catch (Exception ex) { Stop(ex.Message); }
+        finally
+        {
+            // Only the background video worker joins the pipe reader. A late
+            // launch rejected by Start has also released its child by now.
+            audioReader?.Join();
+            _finished.TrySetResult();
+        }
     }
 
     private void ReadPcm(DecoderProcess child, MediaBlocks pcm)
