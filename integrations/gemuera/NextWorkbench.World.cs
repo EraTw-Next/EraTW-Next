@@ -305,7 +305,7 @@ public partial class NextWorkbench
                 page == WorldPage.People && _fromReading == null ? "返回地图" : "返回阅读";
             _worldPeople.Visible = page == WorldPage.Atlas;
             _worldStatus.Text = _originalWorld ? "原创联验样例 · 仅查看；不代表游戏当前地点或人物。"
-                : TargetSelectionNotice() ?? ObservedWorldStatus(_shown?.Region, page);
+                : WorldPageStatus(_shown!);
             if (previous != page) _worldScroll.ScrollVertical = 0;
         }
         if (_worldAtlas is not null) _worldAtlas.Visible = page == WorldPage.Atlas;

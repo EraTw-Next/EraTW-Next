@@ -146,15 +146,19 @@ public partial class NextWorkbench
         if (!Exploring || _originalWorld) return;
         PresentObservedWorld(frame);
         RefreshWorldFallback();
-        _worldStatus.Text = IsObservedExitExpired(frame) ? "出发未受理，请查看当前路线。"
+        _worldStatus.Text = WorldPageStatus(frame);
+        UpdateDepartureControl();
+        UpdateTargetAction();
+    }
+
+    // Local page navigation must project the same receipt as a native redraw.
+    private string WorldPageStatus(NativeFrame frame) =>
+        IsObservedExitExpired(frame) ? "出发未受理，请查看当前路线。"
             : IsObservedConversationExpired(frame) ? "互动未受理，请查看当前人物。"
             : _worldSubmission is not null ? _worldPage == WorldPage.Atlas
                 ? EncounterRouteNotice(frame) ?? "正在处理出发请求…"
                 : "正在处理互动…"
             : TargetSelectionNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
-        UpdateDepartureControl();
-        UpdateTargetAction();
-    }
 
     // Presentation is recomputed from this wait. Never carry a route or an
     // expired receipt into a newly observed location.

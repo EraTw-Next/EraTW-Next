@@ -590,6 +590,11 @@ public partial class NextWorkbench
             _worldStatus.Text.Contains("出发未受理", StringComparison.Ordinal) &&
             refreshed.Receipt?.IntentId == intent && refreshed.Region?.Current == refused.Region?.Current,
             "A timed redraw erased the refusal or retried the route.");
+        PressW1Button(_worldPeople);
+        PressW1Button(_worldBack);
+        AssertNative(_worldPage == WorldPage.Atlas && _worldPeople.HasFocus() &&
+            _worldStatus.Text.Contains("出发未受理", StringComparison.Ordinal) &&
+            NextBridge.Latest?.Receipt?.IntentId == intent, "Atlas return lost the stale departure receipt.");
 
         LeaveW1WorldForReading();
         var backWait = await WaitForFreshW1TimedMapAsync(refreshed);

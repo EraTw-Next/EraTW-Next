@@ -1221,7 +1221,10 @@ public partial class NextWorkbench
             AssertNative(NextBridge.Latest?.RequestId == refusedTalk.RequestId &&
                 NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
                 "The displayed refusal submitted another native command automatically.");
+            PressW1Button(_worldBack);
+            PressW1Button(_worldPeople);
             AssertNative(_worldPage == WorldPage.People && _worldRoster?.IsVisibleInTree() == true &&
+                _worldHeading.HasFocus() && _worldStatus.Text.Contains("互动未受理", StringComparison.Ordinal) &&
                 NextBridge.Latest?.Receipt?.IntentId == refusedTalkId,
                 "Returning to the people page after a refusal consumed a choice.");
             PressW1Button(_worldRoster!.Entry(gardener.Id));
