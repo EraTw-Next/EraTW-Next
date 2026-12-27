@@ -97,6 +97,9 @@ public partial class NextWorkbench
             return new(plain, selected, hover, pressed, ring, disabled, paper, ink, sealInk, hoverInk, muted);
         }
 
+        private static bool UsesHudStyle(Button key) =>
+            !key.HasMeta("native_checked") && !key.HasMeta("cost_label");
+
         private void TintModernHud()
         {
             var palette = CurrentLook;
@@ -105,7 +108,7 @@ public partial class NextWorkbench
 
             void Paint(Button key, bool active = false)
             {
-                if (key.HasMeta("native_checked") || key.HasMeta("cost_label")) return;
+                if (!UsesHudStyle(key)) return;
                 active |= key.HasMeta("native_active");
                 key.BeginBulkThemeOverride();
                 try

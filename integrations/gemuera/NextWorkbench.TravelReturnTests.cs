@@ -1003,7 +1003,15 @@ public partial class NextWorkbench
         var point = returnKey.GetGlobalRect().GetCenter();
         ReadingPointer(point, true);
         AssertNative(returnKey.HasFocus() && W1InView(returnKey), "Pointer missed COM400 return");
+        var originalStyle = returnKey.GetThemeStylebox("normal");
+        var originalSize = returnKey.Size;
+        bool changedSkin = false;
+        void CheckSkin() => changedSkin |= returnKey.GetThemeStylebox("normal") != originalStyle;
+        returnKey.ThemeChanged += CheckSkin;
         var renewed = await WaitForFreshW1TimedMapAsync(backWait);
+        returnKey.ThemeChanged -= CheckSkin;
+        AssertNative(!changedSkin && returnKey.GetThemeStylebox("normal") == originalStyle &&
+            returnKey.Size == originalSize, "Held COM400 action temporarily changed skin or size");
         AssertNative(ReferenceEquals(returnKey, W1BoundButton(renewed, "100")) &&
             renewed.Receipt == backWait.Receipt, "COM400 replaced or submitted a held return");
         var riverside = W1BoundButton(renewed, "22");

@@ -148,7 +148,7 @@ public partial class NextWorkbench
             var p = CurrentLook;
             _tspText.AddThemeColorOverride("font_color",
                 NativeStatus.ReadNumber(_frame, "timeStopped") is > 0 ? p.AccentText : p.Ink);
-            StyleActionButtons(_rows);
+            StyleActionButtons(_rows, timedRows: true);
             StyleActionButtons(_items);
             TintModernHud();
             return true;

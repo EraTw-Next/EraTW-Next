@@ -358,12 +358,15 @@ public partial class NextWorkbench
             group.Clear();
         }
 
-        private void StyleActionButtons(System.Collections.Generic.IEnumerable<Button> buttons)
+        private void StyleActionButtons(System.Collections.Generic.IEnumerable<Button> buttons, bool timedRows = false)
         {
             var p = CurrentLook;
             var token = BetaThemes[_themeIndex];
             foreach (var b in buttons)
             {
+                // TintModernHud supplies the complete style for these rows.
+                // Avoid a temporary theme and layout invalidation while held.
+                if (timedRows && _right.IsAncestorOf(b) && UsesHudStyle(b)) continue;
                 bool? state = b == _auto ? BetaAutoEnabled :
                     b.HasMeta("native_checked") ? b.GetMeta("native_checked").AsBool() : null;
                 bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
