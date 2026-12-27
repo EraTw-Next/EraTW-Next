@@ -17,7 +17,12 @@ internal sealed class DecoderProcess : IDisposable
     private readonly LinuxDecoderGroup? _group;
     internal bool HasGroupHandle => _group != null;
     private readonly SafeFileHandle? _job;
-    private readonly SafeProcessHandle? _handle;
+    private sealed class ProcessExit : WaitHandle
+    {
+        public ProcessExit(nint process) => SafeWaitHandle = new SafeWaitHandle(process, ownsHandle: true);
+    }
+    private readonly ProcessExit? _handle;
+    private readonly RegisteredWaitHandle? _exitWatch;
     private int _disposed;
     internal int? SupervisorId { get; }
 
@@ -38,7 +43,20 @@ internal sealed class DecoderProcess : IDisposable
     private DecoderProcess(SafeFileHandle job, ProcessInfo info, Stream output, Stream error)
     {
         _job = job;
-        _handle = new SafeProcessHandle(info.Process, ownsHandle: true);
+        _handle = new ProcessExit(info.Process);
+        // A helper may inherit stdout and outlive the decoder. Close its job
+        // on leader exit so readers see buffered bytes and EOF before Dispose.
+        // Keep the process handle for WaitForExit and the original exit code.
+        try
+        {
+            _exitWatch = ThreadPool.RegisterWaitForSingleObject(_handle,
+                static (state, _) => ((SafeFileHandle)state!).Dispose(), job, Timeout.Infinite, executeOnlyOnce: true);
+        }
+        catch
+        {
+            _handle.Dispose();
+            throw;
+        }
         Id = info.ProcessId;
         Output = output;
         Error = error;
@@ -98,7 +116,7 @@ internal sealed class DecoderProcess : IDisposable
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(milliseconds, -1);
         if (_child != null) return _child.WaitForExit(milliseconds);
-        return WaitForSingleObject(_handle!, milliseconds) switch
+        return WaitForSingleObject(_handle!.SafeWaitHandle, milliseconds) switch
         {
             0 => true,
             258 => false, // WAIT_TIMEOUT
@@ -112,7 +130,7 @@ internal sealed class DecoderProcess : IDisposable
         {
             if (_child != null) return _child.ExitCode;
             if (!WaitForExit(0)) throw new InvalidOperationException("Decoder is still running.");
-            if (!GetExitCodeProcess(_handle!, out int code)) throw new Win32Exception();
+            if (!GetExitCodeProcess(_handle!.SafeWaitHandle, out int code)) throw new Win32Exception();
             return code;
         }
     }
@@ -123,12 +141,13 @@ internal sealed class DecoderProcess : IDisposable
         // Release writers first. A worker may be blocked in either synchronous pipe read.
         try
         {
+            _exitWatch?.Unregister(null);
             _job?.Dispose();
             // Closing the job requests termination. Give Windows a bounded chance to
             // release the source handle before the user reopens or replaces the clip.
             if (_handle != null)
             {
-                WaitForSingleObject(_handle, 50);
+                WaitForSingleObject(_handle.SafeWaitHandle, 50);
                 _handle.Dispose();
             }
             if (_child != null) Stop(_child, SupervisorId.HasValue, _group);
@@ -327,7 +346,7 @@ internal sealed class DecoderProcess : IDisposable
         nint threadAttributes, bool inherit, int flags, nint environment, nint directory,
         ref StartupInfoEx startup, out ProcessInfo info);
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern int WaitForSingleObject(SafeProcessHandle handle, int milliseconds);
+    private static extern int WaitForSingleObject(SafeWaitHandle handle, int milliseconds);
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetExitCodeProcess(SafeProcessHandle handle, out int exitCode);
+    private static extern bool GetExitCodeProcess(SafeWaitHandle handle, out int exitCode);
 }

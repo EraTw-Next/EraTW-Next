@@ -20,12 +20,12 @@ internal static class DecoderProcessChecks
         Path.GetFileNameWithoutExtension(Executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
             ? [Assembly.GetEntryAssembly()!.Location, .. args] : args;
 
-    private static Process Spawn(string role, bool redirectAll = false)
+    private static Process Spawn(string role, bool redirectAll = false, bool inheritOutput = false)
     {
         var info = new ProcessStartInfo(Executable)
         {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardInput = redirectAll, RedirectStandardError = redirectAll
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = !inheritOutput,
+            RedirectStandardInput = redirectAll || inheritOutput, RedirectStandardError = redirectAll
         };
         info.Environment[TestHost] = "1";
         foreach (var argument in Arguments(role)) info.ArgumentList.Add(argument);
@@ -114,6 +114,15 @@ internal static class DecoderProcessChecks
                     Thread.Sleep(30000);
                 }
                 break;
+            case "inherited-pipe":
+                using (var helper = Spawn("sleep", inheritOutput: true))
+                {
+                    Console.WriteLine(helper.Id);
+                    Console.Write("complete");
+                    Console.Out.Flush();
+                    Environment.Exit(17);
+                }
+                break;
             case "leave":
             case "tree":
                 using (var leaf = Spawn("sleep"))
@@ -127,6 +136,7 @@ internal static class DecoderProcessChecks
                 CheckMissing();
                 CheckPipes();
                 CheckDispose();
+                if (OperatingSystem.IsWindows() || LinuxDecoderSupervisor.Supported) CheckInheritedPipe();
                 if (OperatingSystem.IsLinux())
                 {
                     CheckFailedHandshake();
@@ -353,6 +363,22 @@ internal static class DecoderProcessChecks
         Check(bytes.SequenceEqual(new byte[] { 0, 255, 13, 10 }) && child.Output.ReadByte() == -1, "Invalid stdout.");
         child.Error.ReadExactly(bytes);
         Check(bytes.SequenceEqual(new byte[] { 254, 0, 10, 13 }) && child.Error.ReadByte() == -1, "Invalid stderr.");
+    }
+
+    private static void CheckInheritedPipe()
+    {
+        using var child = DecoderProcess.Start(Executable, Arguments("inherited-pipe"));
+        using var reader = new StreamReader(child.Output);
+        int leaf = int.Parse(ReadLine(reader)!);
+        string payload = reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        Check(payload == "complete" && child.WaitForExit(3000) && child.ExitCode == 17,
+            "Leader exit lost buffered bytes, EOF or status.");
+        try
+        {
+            using var helper = Process.GetProcessById(leaf);
+            Check(helper.WaitForExit(3000), "A helper kept the decoder pipe alive.");
+        }
+        catch (ArgumentException) { } // Already reaped.
     }
 
     private static void CheckDispose()
