@@ -145,13 +145,11 @@ public partial class NextWorkbench
     private void CancelShortcut()
     {
         _choiceBinding = null;
-        bool active = _hotkeys.PreviewIndex >= 0 || _hotkeys.Digits.Length > 0;
+        // Privacy and focus loss can reset the router before this callback.
+        // Clear the displayed suffix even when the numeric buffer is empty.
         _hotkeys.Reset();
-        if (active && _nativeMain != null)
-        {
-            UpdateChoiceReadHint();
-            _scroll?.ClearAnswerHint();
-        }
+        if (_nativeMain != null) UpdateChoiceReadHint();
+        _scroll?.ClearAnswerHint();
     }
 
     private string ShortcutHint => _hotkeys.Digits.Length == 0 ? "" :

@@ -298,6 +298,28 @@ public partial class NextWorkbench
         CancelShortcut();
         heading.GrabFocus();
         TapShortcut(Key.Ctrl);
+        foreach (bool conceal in new[] { true, false })
+        {
+            heading.GrabFocus();
+            TapShortcut(Key.Key1);
+            AssertNative(_hotkeys.Digits == "1" && heading.Text.Contains("待补全"), "Missing prefix before interruption");
+            if (conceal)
+            {
+                var boss = (Key)((long)Key.F1 + _preferences.Current.PrivacyKey - 1);
+                TapShortcut(boss);
+                AssertNative(_privacy, "Privacy shortcut did not conceal the prefix");
+                TapShortcut(boss);
+            }
+            else
+            {
+                _shortcuts.Notification((int)NotificationApplicationFocusOut);
+                _shortcuts.Notification((int)NotificationApplicationFocusIn);
+            }
+            AssertNative(!_privacy && _hotkeys.Digits.Length == 0 && !heading.Text.Contains("待补全"),
+                $"Interrupted numeric preview survived conceal={conceal}");
+            AssertPendingScroll(menu);
+        }
+        heading.GrabFocus();
         using (var icon = new PlaceholderTexture2D { Size = new Vector2(12, 12) })
         {
             view.ShowReadyIcon(_boundScroll!, 0, icon);
