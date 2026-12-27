@@ -1,4 +1,4 @@
-"""Exercise the 34 host contracts with short test bodies, independent of PA_SOURCE."""
+"""Exercise the 34 sender contracts against 4.981 and independent v1 fixtures."""
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -31,6 +31,80 @@ def _cases():
     yield (196, personal+'097 Seija [正邪]/OwO自制正邪/NO.1M_KOJO_K97_OwO_事件系.ERB', 1215, 'M_KOJO_EVENT_K97_12')
 
 
+def test_original_sender_signatures_buttons_and_unpublished_bodies():
+    """Exercise physical source and lowering independently of W1 admission."""
+    import pytest
+    from tests.n01_linked import original_scripts
+    from tools.n01 import w4_d_pack as daily
+    from tools.n01.binary_pack import full_layout
+    from tools.n01.compiler import lower
+    from tools.n01.kojo_candidate import FullInventory
+    from tools.n01.terms import Call, calls
+    from tools.n01.trace_sources import source_root
+
+    root = source_root()
+    if not root.is_dir():
+        pytest.skip('4.981 PA_SOURCE required')
+    default_path = 'ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/天空录觉/M_KOJO_K49_絶頂.ERB'
+    scripts = {p for _, p, _, _ in _cases()} | {c.SENDER, default_path} | daily._BUTTON_FILES.keys()
+    # Real method declarations used by the sender and these books. No route
+    # manifest, replacement method, or edited copy of the source is involved.
+    raw, manifest, sy, _ = original_scripts(root, scripts | {
+        'ERB/COMMON.ERB', 'ERB/魔改内容/Misc.ERB', 'ERB/衣服/PANTS.ERB',
+        'ERB/MOVEMENTS/物件関連/COMMON2.ERB', 'ERB/MOVEMENTS/物件関連/PLACE_拠点共通.ERB',
+        'ERB/イベント関連/AFTER_AFFAIR.ERB', 'ERB/魔改内容/qol/QOL_TIMESTOP.ERB',
+        'ERB/魔改内容/TRANSLATION/DISH_TASTE.ERB', 'ERB/ステータス計算関連/COUNTER/COUNTER_MESSAGE.ERB',
+        'ERB/口上・メッセージ関連/個人口上/049 Satori [さとり]/さとり/M_KOJO_K49_コマンド自動喘ぎ.ERB',
+    })
+    assert manifest[c.SENDER].digest == c.SENDER_SHA
+    units = {(p, u.header.line): u for p in scripts
+             for u in lower(raw[p], author=False, aliases={}, symbols=sy, source_path=p)}
+    sender = units[c.SENDER, 17]
+    assert sender.name == 'kojo_message_send' and not sender.issues
+    # The 35th call sends no values. The original declaration supplies ARG.
+    default = units[default_path, 1725]
+    assert default.name == 'm_kojo_message_palamcng_f_k49' and not default.issues
+    assert [op.kind for op in sender.ops if op.at.line == 498] == ['try-form']
+    assert Call(default.name, ()).values_for(default.params) == (0,)
+    sites = {o.at.line: o.value.args for o in sender.ops if o.kind == 'try-form-args'}
+    for path, spans in daily._BUTTON_SPANS.items():
+        choices = [o for (p, _), u in units.items() if p == path for o in u.ops if o.kind == 'w4-binput']
+        assert {o.at: o.value[0] for o in choices} == spans
+        assert all(daily.button_bound(manifest[path], o) for o in choices)
+
+    rows, owners, events, scopes = [], {}, {}, {}
+    for site, path, line, event in _cases():
+        loc = path, line
+        u, owner = units[loc], c.book(path)
+        assert not u.issues and u.source_name == _source_name(owner[0], event)
+        args = sites[site]
+        assert args == tuple(Slot(bank, (i,)) for bank, i in c.INPUTS[site])
+        assert tuple(Call(u.name, args).values_for(u.params)) == args
+        if any(any(calls(op.value)) for op in u.ops):
+            continue
+        rows.append((manifest[path], u, None))
+        owners[loc], scopes[loc] = owner[:2], owner
+        events[loc] = ('kojo', *owner[:2], 'event', event, '')
+
+    # The 13 leaves require no external calls. No parameterized body is
+    # published as an unqualified event when the sender proof is absent.
+    inv = FullInventory(tuple(manifest.values()), rows, [], owners, events, {}, {}, {}, True,
+                        symbols=sy, scopes=scopes)
+    data, metrics, _ = full_layout(inv, {'op': {}})
+    assert data is None and metrics['compiledUnits'] == len(rows) == 13
+    assert metrics['routedEvents'] == 0 and metrics['pendingRouteKeys'] == 13
+    loc, = [k for k, v in events.items() if v[4] == 'M_KOJO_EVENT_K49_21']
+    assert [o.at.line for o in units[loc].ops if o.kind == 'wait' and 4712 <= o.at.line <= 4717] == [4712, 4717]
+    for change in (dict(scopes={}), dict(owners={}), dict(events={}), dict(manifest=())):
+        altered = replace(inv, blocked=[], **change)
+        full_layout(altered, {'op': {}})
+        assert (*loc, 'SPEC_CONFLICT: unreachable core records') in altered.blocked
+
+
+def _source_name(actor, event):
+    return event.replace('M_KOJO_', 'M_KOJO_OwO_') if actor == 97 else event
+
+
 def _physical():
     source = SimpleNamespace(path=c.SENDER, digest=c.SENDER_SHA)
     def at(n):
@@ -55,7 +129,7 @@ def _physical():
     slot_types = tuple(v.type for v in inputs)
     for block, (line, path, header, event) in enumerate(_cases(), 3):
         actor, author, _ = c.book(path)
-        name = event.replace('M_KOJO_', 'M_KOJO_OwO_') if actor == 97 else event
+        name = _source_name(actor, event)
         key = ('kojo', actor, author, 'event', event, '')
         loc = path, header
         owners[loc] = (actor, author)

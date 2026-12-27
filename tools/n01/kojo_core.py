@@ -1168,7 +1168,7 @@ def _native_reachable(nodes, block, ops, labels, ref, *, single_entry):
         wait = node.value
         if not isinstance(wait, Interact) or NodeRef(block, i) in seen:
             continue
-        # Only the full linker can prove the sole entry of a public procedure.
+        # Only the full linker can prove the sole entry of a native procedure.
         # An ordinary WAIT/INPUT outside its complete CFG can never be parked.
         # Timers, buttons and host continuation sites retain their own identity.
         _check(single_entry and 1 <= wait.wait_id <= len(ops), 'unreachable core records')

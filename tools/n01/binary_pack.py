@@ -3864,7 +3864,7 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     from .pack import _anchor_projected_spans
     from .compiler import EVENTS, SYSTEM, SYSTEM_NUMBER
     from .control_rules import ABLUP_PROCEDURES
-    from .kojo_delta import BASE, PERSONAL
+    from .kojo_delta import BASE, PERSONAL, QUALIFIED
     from .symbols import canonical_key
     # Include failed declarations. A blocked target is a dependency, not an
     # absent optional TRY, and must not be replaced by another author's body.
@@ -3931,11 +3931,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     manifest = {s.path: s.digest for s in inventory.manifest if s.kind == 'erb' and s.digest}
     unique_paths = Counter(s.path.casefold() for s in inventory.manifest if s.kind == 'erb')
 
+    def native_source(src, caller):
+        return (unique_paths[src.path.casefold()] == 1
+                and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest
+                and not caller.author and not caller.issues)
+
     def system_unit(block, src, caller):
         loc = src.path, caller.header.line
-        return (system_source(src.path) and unique_paths[src.path.casefold()] == 1
-                and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest
-                and not caller.author and not caller.issues and books[block] is None and block not in event_routes
+        return (system_source(src.path) and native_source(src, caller)
+                and books[block] is None and block not in event_routes
                 and scope_by_loc is not None and scope_by_loc.get(loc) == ('public', PUBLIC)
                 and public_actor_nos.get(loc) == PUBLIC)
 
@@ -4156,17 +4160,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     system_requests = {}
     title_globals = title_first = None
     personal_cells = {}
+    event_headers = set()
     personal_root = (BASE / PERSONAL).as_posix() + '/'
     for block in host_bound:
         src, caller, _ = inventory.units[block-1]
         loc = src.path, caller.header.line
         book, scope = books[block], scope_by_block[block]
-        if (book and type(book[0]) is int and book[1] and not caller.author and not caller.issues
+        if (book and type(book[0]) is int and book[1] and native_source(src, caller)
                 and isinstance(scope, tuple) and len(scope) == 3 and scope[:2] == book
-                and src.path.startswith(personal_root) and unique_paths[src.path.casefold()] == 1
-                and src.digest and len(src.digest) == 64 and manifest.get(src.path) == src.digest):
-            # A native ERB in a numbered personal directory is not an author
-            # draft or a system caller. Only restore its own scalar SET/FOR.
+                and src.path.startswith(personal_root)):
             parts = src.path[len(personal_root):].split('/')
             old = parts[0].startswith('【')
             owner = parts[:1] if old else parts[:2]
@@ -4174,6 +4176,15 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
             if (tuple(owner) == scope[2] and len(parts) > len(owner) and number.isdecimal()
                     and int(number) == book[0] and (parts[0].partition('】')[2] if old else parts[1]) == book[1]
                     and all(p and p not in ('.', '..') and '\\' not in p for p in parts)):
+                # A canonical event and its sender adapter enter at the same
+                # header. This is only a CFG proof, independent of publication.
+                key = event_routes.get(block)
+                if (key and keys[key] == 1 and block not in origins and boot22_native(table)
+                        and key == ('kojo', *book, 'event', caller.source_name, '')
+                        and caller.name == caller.source_name.casefold()
+                        and (q := QUALIFIED.match(caller.name)) and int(q[3]) == book[0]):
+                    event_headers.add(block)
+                # Restore only the personal procedure's own scalar SET/FOR.
                 cells = {o.value.dest.bank for o in caller.ops if o.kind == 'store' and type(o.value) is Store}
                 cells.update(o.value.counter.bank for o in caller.ops if o.kind == 'for' and type(o.value) is Counted)
                 cells &= {'A', 'I'}
@@ -4670,9 +4681,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                            and t.unit.source_name in ABLUP_PROCEDURES and t.unit.name == t.unit.source_name.casefold())
             compiled[block] = _compile(t, resolved, allowed, wide_frame=block in wide_blocks,
                                        title_load='real_time_save' in resolved, phase_sites=phase_sites.get(block),
-                                       single_entry=(public_native and block in boot22_blocks and not t.unit.method
+                                       single_entry=(block in host_bound and not t.unit.method
                                                      and names[t.unit.name] == 1 and header_only
-                                                     and not phase_sites.get(block) and not system_requests.get(block)),
+                                                     and not phase_sites.get(block) and not system_requests.get(block)
+                                                     and (public_native and block in boot22_blocks or block in event_headers)),
                                        store_return=block in result_procedures)
         except (ValueError, RecursionError) as exc:
             failed[t.block] = str(exc)
