@@ -11,7 +11,30 @@ from tools.n01 import batch, binary_pack as bp
 from tools.n01.binary_verify import verify_package
 from tools.n01.kojo_candidate import FullInventory
 from tools.n01.symbols import BUILTINS, Symbols
-from tools.n01.terms import Slot
+from tools.n01.terms import Literal, Slot
+
+
+def test_set_ignores_only_the_final_expression_separator():
+    symbols = Symbols(native=True, engine_ordered=True, game=True, headers_known=True,
+                      macro_names=set(), builtins=BUILTINS)
+
+    def lower(statement):
+        unit, = batch.lower(f'@SYSTEM_TITLE\n{statement}\nRETURN 0\n'.encode(), author=False,
+                            aliases={}, symbols=symbols, source_path='ERB/Rows.ERB')
+        return unit
+
+    unit = lower("""LOCAL = 5,
+LOCAL:1 = 10,13,16,
+LOCALS '= @"a,b",
+LOCALS:1 = a,b,""")
+    assert not unit.issues
+    scalar, row, quoted, form = unit.ops[:4]
+    assert scalar.kind == 'store' and scalar.value.value == 5
+    assert row.value == (Slot('LOCAL', (1,)), (10, 13, 16))
+    assert quoted.value.value == Literal('a,b')
+    assert form.value.value == 'a,b,'
+    for line in ('LOCAL = ,', 'LOCAL = 7,,', 'LOCAL = 1,,2,', """LOCALS '= "x,",,"""):
+        assert lower(line).issues[0].code == 'missing-argument'
 
 
 def test_character_list_is_limited_to_the_declared_row():
@@ -39,10 +62,13 @@ def test_original_medical_rows_lower_to_checked_character_cells():
     med = 'ERB/DLC/MEDICINE/'
     scripts = {p.relative_to(root).as_posix() for p in (root / med).iterdir() if p.suffix.lower() == '.erb'}
     raw, manifest, symbols, _ = original_scripts(root, scripts | {'ERB/COMMON.ERB'})
-    names = {'drug_menu', 'special_skill', 'medical_bills', 'epreb', 'medical_satisfaction', 'mev', 'aid'}
+    names = {'drug_menu', 'drug_price', 'special_skill', 'medical_bills', 'epreb', 'medical_satisfaction', 'mev', 'aid'}
     units = {u.name: u for path in scripts for u in
              batch.lower(raw[path], author=False, aliases={}, symbols=symbols, source_path=path) if u.name in names}
     assert units.keys() == names and not any(u.issues for u in units.values())
+    prices = [op.value for op in units['drug_price'].ops if op.kind == 'integer-list-store']
+    assert [dest for dest, _ in prices] == [Slot('PRC', (i, 0)) for i in range(8)]
+    assert [len(row) for _, row in prices] == [13, 16, 17, 10, 13, 15, 19, 7]
     rows = [op for op in units['mev'].ops if op.kind == 'integer-list-store']
     assert [op.at.line for op in rows] == [71, 77, 78]
     assert rows[0].value == (Slot('EI_BASE', (52, 42)), (1, 0, 101, 19009, 1900, 1900, 100, 19000, 50, 100))

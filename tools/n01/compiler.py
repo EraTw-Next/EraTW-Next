@@ -892,6 +892,17 @@ def _source_arguments(tail: str) -> tuple[str, ...]:
     return items[:-1] if items and not items[-1] else items
 
 
+def _set_rhs(source: str) -> str:
+    # SP_SET uses ReduceArguments for numeric and quoted string assignments.
+    # It ignores one terminal separator but rejects every omitted operand.
+    tail = source.rstrip(' \t')
+    if not tail.endswith(','):
+        return source
+    if not all(_source_arguments(',' + tail)):
+        raise Invalid('missing-argument')
+    return tail[:-1]
+
+
 def _source_call_integer(item: str) -> int | None:
     # A whole ReadInt64 token only. Decimal leading zero is not octal.
     if re.fullmatch(r'0[0-9]{1,18}', item):
@@ -5469,6 +5480,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 text_set = _text_assignment(lhs[1] + line[lhs.end():], symbols)
             if text_set:
                 bank, indices, operator, rhs = text_set.groups()
+                if boot22 and operator == "'=":
+                    rhs = _set_rhs(rhs)
                 if symbols.engine_ordered:
                     bank = symbols.private_text.get(canonical_key(bank), bank)
                 # Only the pinned adjacent escape + lookup pair. The immutable
@@ -7470,6 +7483,9 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if author:
                     raise Invalid('assignment')
                 assign = _ORDERED_ASSIGN.fullmatch(assign[1] + '=' + assign[3])
+            source = assign[3] if assign else ''
+            if boot22 and assign and assign[2] == '=':
+                source = _set_rhs(source)
             step = STEP.fullmatch(statement_text)
             if (not assign and not step) or (author and key != 'SET'):
                 raise Invalid(classify(line))
@@ -7483,8 +7499,8 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                   and symbols.private.get(params[0].dest.bank.upper(), 0) is None
                   and (step or assign)[1].partition(':')[0] == params[0].dest.bank
                   and not (symbols.native and symbols.engine_ordered and symbols.game and not author
-                           and assign and assign[2] == '=' and ',' in assign[3]
-                           and len(arguments(',' + assign[3])) > 1)):
+                           and assign and assign[2] == '=' and ',' in source
+                           and len(arguments(',' + source)) > 1)):
                 # No general REF lvalue capability. finish seals the entire writer body.
                 target = (step or assign)[1]
                 vector = params[0].dest.bank
@@ -7497,12 +7513,13 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                 if step:
                     operator, rhs = step[2][0] + '=', 1
                 else:
-                    source = assign[3] if author else _writer_operand(assign[3].strip(' \t'), vector)
+                    if not author:
+                        source = _writer_operand(source.strip(' \t'), vector)
                     operator, rhs = assign[2], expression(source, symbols)
             elif step:
                 dest, operator, rhs = _write_slot(step[1], symbols), step[2][0] + '=', 1
             elif assign:
-                target, operator, source = assign.groups()
+                target, operator = assign[1], assign[2]
                 if symbols.native and not author and operator == '=':
                     target = symbols.assignment_target(_digit_cell(target, symbols))
                     source = _digit_cell(source, symbols)
