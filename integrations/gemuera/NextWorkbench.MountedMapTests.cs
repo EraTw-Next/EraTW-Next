@@ -9,6 +9,19 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
+        internal static void TestPortraitCandidates()
+        {
+            static RegionPerson Person(long index, long? number) =>
+                new($"actor-{index}-{number}", index, number, null, false, []);
+            RegionPerson[] people = [Person(0, 3), Person(1, 3), Person(2, null), Person(3, 0), Person(4, -1),
+                Person(5, 17), Person(6, 28), Person(7, 7), Person(8, 28), Person(9, 28), Person(10, 54), Person(7, 60)];
+            AssertNative(PortraitCandidates(people, 0, 7).SequenceEqual([people[7], people[11], people[5], people[10]]),
+                "Portrait identity collision or unstable focus ordering.");
+            AssertNative(PortraitCandidates(people, 5, null).SequenceEqual([people[7], people[10], people[11]]),
+                "Portrait selection included the player or reordered the source.");
+            AssertNative(PortraitCandidates([], null, null).Count == 0, "Empty scene retained a portrait.");
+        }
+
         internal void TestActionStyles()
         {
             var a = new Button();
@@ -62,6 +75,7 @@ public partial class NextWorkbench
             await WaitForPresentationAsync(frame);
             await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
             AssertModernTree();
+            ScrollView.TestPortraitCandidates();
             _scroll!.TestActionStyles();
             AssertNative(MapNavigationOpen && _overlays.Top == UiLayer.Map, "Map did not own the travel wait.");
             var button = UiControl<Button>(_mapNavigation, "MapDestination_0");

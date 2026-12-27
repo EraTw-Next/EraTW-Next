@@ -67,13 +67,35 @@ public partial class NextWorkbench
             old?.Dispose();
         }
 
+        private static List<RegionPerson> PortraitCandidates(ReadOnlySpan<RegionPerson> people,
+            long? master, long? focused)
+        {
+            // Count the player as a possible collision before filtering.
+            // A shared number cannot identify the owner of a portrait.
+            var unique = new Dictionary<long, bool>();
+            foreach (var person in people)
+                if (person.Number is long number && number > 0 && !unique.TryAdd(number, true))
+                    unique[number] = false;
+
+            var result = new List<RegionPerson>();
+            // Keep source order within both groups, including repeated indices.
+            var others = focused.HasValue ? new List<RegionPerson>() : result;
+            foreach (var person in people)
+            {
+                if (person.Index == master || person.Number is not long id || id <= 0 || !unique[id]) continue;
+                if (person.Index == focused) result.Add(person);
+                else others.Add(person);
+            }
+            if (focused.HasValue) result.AddRange(others);
+            return result;
+        }
+
         private void BindCast(NativeFrame frame)
         {
             var people = (frame.Region ?? UnmappedRegion).People;
             long? master = NativeStatus.ReadNumber(frame, "master");
-            var nearby = people.Where(p => p.Index != master && p.Number is > 0 &&
-                people.Count(other => other.Number == p.Number) == 1)
-                .OrderByDescending(p => p.Index == _focusPerson?.Index).ToArray();
+            List<RegionPerson> nearby = Lead.Texture is null && _owner._mediaPeople.Count == 0
+                ? [] : PortraitCandidates(people.AsSpan(), master, _focusPerson?.Index);
             string KeyOf(RegionPerson person) => person.Number!.Value.ToString(CultureInfo.InvariantCulture);
             var lead = nearby.FirstOrDefault(p => p.IsTarget && KeyOf(p) == _owner.MediaActorKey);
             _cast.Remove(Lead);
@@ -83,7 +105,7 @@ public partial class NextWorkbench
             {
                 var previous = _cast.GetValueOrDefault(layer);
                 _cast.Remove(layer);
-                while (next < nearby.Length)
+                while (next < nearby.Count)
                 {
                     var person = nearby[next++];
                     string key = KeyOf(person);

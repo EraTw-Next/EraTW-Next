@@ -1623,7 +1623,7 @@ public partial class NextWorkbench
 
         private void SyncStatusTools(NativeFrame frame)
         {
-            _owner.RenderInfo(frame);
+            // ApplyEvent already projected the player and target before binding this wait.
             bool home = HomeMenu(frame);
             bool atlas = AtlasMenu(frame);
             _allActions.Text = _allActions.AccessibilityName = !atlas ? PaperMenu ? "行动" : "全部选项" :
