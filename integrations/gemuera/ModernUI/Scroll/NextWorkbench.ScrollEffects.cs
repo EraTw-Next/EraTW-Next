@@ -79,6 +79,7 @@ public partial class NextWorkbench
             if (_message is null || !IsVisibleInTree()) return;
             float dt = (float)delta;
             if (_message.Visible && (_messageSeconds -= dt) <= 0) _message.Hide();
+            PaintAtlas();
             TickReading(dt);
             if (_previews.Count == 0) return;
             foreach (string effect in _previews.Keys)

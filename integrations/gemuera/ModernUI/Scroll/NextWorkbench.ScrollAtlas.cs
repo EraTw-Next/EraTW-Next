@@ -150,6 +150,19 @@ public partial class NextWorkbench
 
     private sealed partial class ScrollView
     {
+        private long? _atlasPaintRevision;
+
+        // Sample the VM paint cadence from the existing frame pump. Never
+        // rebuild the map here: focus, scroll and held gestures belong to it.
+        private void PaintAtlas()
+        {
+            if (!_atlas.IsVisibleInTree() || NextBridge.RefreshRevision(_frame) is not long next ||
+                _atlasPaintRevision == next) return;
+            _atlasPaintRevision = next;
+            _chart.QueueRedraw();
+            _atlasPaper.QueueRedraw();
+        }
+
         private Panel _atlas=null!;
         private Control _atlasRim=null!, _atlasTitle=null!, _atlasGrip=null!, _chart=null!;
         private Label _atlasNote=null!, _atlasHeadline=null!;
@@ -209,19 +222,7 @@ public partial class NextWorkbench
                 StretchMode=TextureRect.StretchModeEnum.KeepAspectCovered };
             _atlasPaper.SetMeta("map_source", _atlasOriginalName);
             _chart.AddChild(_atlasPaper); _atlasPaper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-            // The VM clock owns the cadence. Subscribe only to paint changes:
-            // rebuilding BindAtlas here would clear focus, scroll and gestures.
-            var paint = new Godot.Timer { WaitTime = 1.0 / 60, Autostart = true };
-            long revision = 0;
-            paint.Timeout += () =>
-            {
-                if (!_atlas.IsVisibleInTree() || NextBridge.RefreshRevision(_frame) is not long next ||
-                    revision == next) return;
-                revision = next;
-                _chart.QueueRedraw();
-                _atlasPaper.QueueRedraw();
-            };
-            _atlas.AddChild(paint);
+            _atlas.VisibilityChanged += () => _atlasPaintRevision = null;
             _atlasArtChoice=AddButton(_atlas,"插画：原样",0,14,120,42,()=>{
                 if (!_atlas.IsVisibleInTree() || !_owner.ScrollReady()) return;
                 _atlasArtMode=_atlasArtId switch { null => 1, 99 => 0, _ => 2 };
