@@ -225,12 +225,10 @@ public partial class NextWorkbench
             _commands = new HostCommandProxy(() => { ++attempts; return null; });
             try
             {
-                AssertNative(row.HasFocus(), "Residence focus was lost on reveal");
-                if (ChoiceVisibility.Readable(list, row))
-                {
-                    list.ScrollVertical = 360;
-                    await WaitForLayout();
-                }
+                AssertNative(row.HasFocus() && ChoiceVisibility.Readable(list, row),
+                    "Privacy restored residence focus outside the viewport");
+                list.ScrollVertical = 360;
+                await WaitForLayout();
                 AssertNative(!ChoiceVisibility.Readable(list, row), "Expected clipped residence before Enter");
                 TapShortcut(Key.Enter);
                 await WaitForLayout();

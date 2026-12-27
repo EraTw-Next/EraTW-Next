@@ -23,7 +23,16 @@ public partial class NextWorkbench
     {
         if (!CanReturnFocus(target)) return false;
         target.GrabFocus();
-        return target.HasFocus();
+        if (!target.HasFocus()) return false;
+        // Concealing a surface can leave keyboard focus on a scrolled-out
+        // row. GrabFocus on the same node emits no new FollowFocus signal.
+        if (target is BaseButton)
+        {
+            for (var parent = target.GetParentControl(); parent != null; parent = parent.GetParentControl())
+                if (parent is ScrollContainer { FollowFocus: true } port)
+                    ChoiceVisibility.EnsureReadable(port, target);
+        }
+        return true;
     }
 
     private void FocusCurrentWait()
