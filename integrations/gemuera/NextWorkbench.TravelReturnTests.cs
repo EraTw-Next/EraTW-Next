@@ -652,6 +652,37 @@ public partial class NextWorkbench
         Godot.GD.Print("ERATW_W1_EXPIRED_EXIT:PASS realReceipt=true noMove=true redrawStable=true explicitBack=true");
     }
 
+    private void TestPendingTimedScroll(Button key, NativeFrame wait)
+    {
+        // Reproduce the wheel/Enter race in a single input frame: the range
+        // already moved, while the last drawn button still looks clickable.
+        var port = key.GetParent<Control>().GetParent<ScrollContainer>();
+        var bar = port.GetVScrollBar();
+        var maximum = bar.MaxValue;
+        int offset = port.ScrollVertical;
+        var original = _commands;
+        int attempts = 0;
+        _commands = new HostCommandProxy(() => { ++attempts; return null; });
+        try
+        {
+            key.GrabFocus();
+            int top = Mathf.RoundToInt(key.Position.Y);
+            bar.MaxValue = Math.Max(maximum, top + 16 + bar.Page);
+            port.ScrollVertical = top + 8;
+            AssertNative(key.HasFocus() && !ChoiceVisibility.Readable(port, key) &&
+                port.GetGlobalRect().HasPoint(key.GetGlobalRect().GetCenter()), "Expected pending COM400 clipping");
+            W1Key(Key.Enter);
+            AssertNative(attempts == 0 && port.ScrollVertical == top && NextBridge.Latest?.Receipt == wait.Receipt,
+                $"Pending COM400 scroll dispatched or failed to reveal: attempts={attempts}, offset={port.ScrollVertical}/{top}");
+        }
+        finally
+        {
+            _commands = original;
+            bar.MaxValue = maximum;
+            port.ScrollVertical = offset;
+        }
+    }
+
     // Scope: successful scripted inputs in this original timed fixture.
     // A request merely different from the map-opening request can already
     // be about to expire once navigation and resizing have finished.
@@ -954,6 +985,7 @@ public partial class NextWorkbench
         EnsureW1Reading();
         var backWait = await WaitForFreshW1TimedMapAsync(backMenu);
         var cancelledKey = W1BoundButton(backWait, "100");
+        TestPendingTimedScroll(cancelledKey, backWait);
         var downPoint = cancelledKey.GetGlobalRect().GetCenter();
         ReadingPointer(downPoint, true);
         AssertNative(cancelledKey.HasFocus(), "Pointer missed interrupted return");
@@ -981,7 +1013,7 @@ public partial class NextWorkbench
             $"Renewed COM400 rows changed Tab order {tabOrder} -> {currentOrder}, indices {riverside.GetIndex()}/{returnKey.GetIndex()}");
         ReadingPointer(point, false);
         AssertNative(_submittedRevision == renewed.Revision, "Return did not use the refreshed wait");
-        GD.Print("ERATW_W1_HELD_RETURN:PASS interrupted=true rebound=true fresh=true");
+        GD.Print("ERATW_W1_HELD_RETURN:PASS interrupted=true rebound=true fresh=true pendingScroll=true");
         var back = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.RequestId != first.RequestId);
         await WaitForPresentationAsync(back);

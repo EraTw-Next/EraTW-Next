@@ -724,7 +724,7 @@ public partial class NextWorkbench
             UiButtons.GuardPress(key, () =>
             {
                 if (_owner.ScrollReady() && !OutsideDialog && !ScrollModal && !key.Disabled &&
-                    port.GetGlobalRect().HasPoint(key.GetGlobalRect().GetCenter()))
+                    ChoiceVisibility.EnsureReadable(port, key))
                     _sidePress = (key, option, key.GetGlobalRect());
             }, () => { if (_sidePress?.Key == key) _sidePress = null; });
             key.VisibilityChanged += () => { if (_sidePress?.Key == key) _sidePress = null; };
@@ -735,7 +735,7 @@ public partial class NextWorkbench
             if (_sidePress is not { } held || held.Key != key) return;
             _sidePress = null;
             if (key.Disabled || !key.HasFocus() || !key.IsVisibleInTree() || key.GetGlobalRect() != held.Bounds ||
-                !_targetList.GetParent<ScrollContainer>().GetGlobalRect().HasPoint(held.Bounds.GetCenter())) return;
+                !ChoiceVisibility.Readable(_targetList.GetParent<ScrollContainer>(), key)) return;
             var live = _options.FirstOrDefault(o => o.Index == held.Option.Index);
             if (live != null && live == held.Option) _owner.DispatchScroll(_frame, live.Choice);
         }
