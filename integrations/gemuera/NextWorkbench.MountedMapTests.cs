@@ -337,7 +337,8 @@ public partial class NextWorkbench
                 Exit(2, "sharedA", new(3, 3)), Exit(3, "sharedB", new(3, 3)),
                 Exit(4, "sharedC", new(3, 3)), Exit(5, "here", Vector2.Zero),
                 Exit(6, "unknown", null), Exit(7, "first", new(1, 1)),
-                Exit(8, "other", new(4, 4)), Exit(7, "second", new(1, 1)), Exit(8, "otherB", null)
+                Exit(8, "other", new(4, 4)), Exit(7, "second", new(1, 1)), Exit(8, "otherB", null),
+                .. Enumerable.Range(10, 30).Select(i => Exit(i, $"extra{i}", null))
             ];
             map.Build(new("区域", "当前位置", "", "", exits, Vector2.Zero, NativeGeometry: true,
                 Plot: new NativeAtlasPlot(new Rect2(0, 0, 5, 5), [])));
@@ -351,7 +352,7 @@ public partial class NextWorkbench
             map.CandidateSelected += id => selected = id;
             void Inspect(Button button)
             {
-                button.GrabFocus();
+                if (!button.HasFocus()) button.GrabFocus();
                 AssertNative(button.IsVisibleInTree() && button.HasFocus(), $"Map fixture could not focus {button.Name}");
                 foreach (bool down in new[] { true, false })
                 {
@@ -359,11 +360,35 @@ public partial class NextWorkbench
                     viewport.PushInput(input, true);
                 }
             }
+            var first = UiControl<Button>(map, "List_splitA");
+            var port = first.GetParent().GetParent<ScrollContainer>();
+            first.GrabFocus();
+            port.ScrollVertical = (int)port.GetVScrollBar().MaxValue;
+            await WaitForLayout();
+            AssertNative(first.HasFocus() && !ChoiceVisibility.Readable(port, first),
+                "The route fixture did not retain focus outside the viewport");
+            Inspect(first);
+            await WaitForLayout();
+            AssertNative(selected == null && map.Selection == null && ChoiceVisibility.Readable(port, first),
+                "Enter selected an unseen route instead of revealing it");
+            using (var down = new InputEventKey { Keycode = Key.Enter, Pressed = true })
+                viewport.PushInput(down, true);
+            port.ScrollVertical = (int)port.GetVScrollBar().MaxValue;
+            port.ScrollVertical = 0;
+            using (var up = new InputEventKey { Keycode = Key.Enter, Pressed = false })
+                viewport.PushInput(up, true);
+            AssertNative(selected == null, "Scrolling away and back revived a held route");
+            Inspect(first);
+            AssertNative(selected == "splitA", "Enter did not select the revealed route");
+            selected = null;
+            map.ClearSelection();
             Inspect(pins[1]);
             var unplaced = UiControl<Button>(map, "List_otherB");
             AssertNative(selected == null && map.Selection == null && pins[1].AccessibilityName.Contains("2 条路线") &&
                 UiControl<Button>(map, "List_other").HasFocus() && unplaced.Text.Contains("未标到地图"),
                 $"Ambiguous marker changed selection or focus: selected={selected}, focus={viewport.GuiGetFocusOwner()?.Name}");
+            unplaced.GrabFocus();
+            await WaitForLayout();
             Inspect(unplaced);
             AssertNative(selected == "otherB", "The unplaced route lost its explicit action");
         }

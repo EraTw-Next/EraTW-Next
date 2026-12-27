@@ -204,6 +204,10 @@ public partial class NextRegionMap : VBoxContainer
         _rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _rows.AddThemeConstantOverride("separation", 5);
         _scroll.AddChild(_rows);
+        _scroll.GetVScrollBar().ValueChanged += _ =>
+        {
+            if (_inspectionPress?.GetParent() == _rows) CancelInspectionPress();
+        };
         mark?.Invoke("layout");
         // Action identity is independent of geometry. Rows for missing or
         // repeated IDs remain visible, but they cannot be selected as actions.
@@ -250,7 +254,7 @@ public partial class NextRegionMap : VBoxContainer
                 ? $"{number:D2}  " : "";
             string unplaced = view.NativeGeometry && exit.Marker is null ? "  ·  未标到地图" : "";
             var row = Entry($"List_{id}", $"{prefix}{Title(exit.Access)}  ·  {exit.Name}{unplaced}", exit);
-            BindInspection(row, () => Select(exit));
+            BindInspection(row, () => Select(exit), _scroll);
             _rows.AddChild(row);
             _candidateRows.Add(id, row);
         }
@@ -428,16 +432,20 @@ public partial class NextRegionMap : VBoxContainer
     private Button? _inspectionPress;
     internal void CancelInspectionPress() => _inspectionPress = null;
 
-    private void BindInspection(Button button, Action inspect)
+    private void BindInspection(Button button, Action inspect, ScrollContainer? port = null)
     {
         void Cancel() { if (_inspectionPress == button) CancelInspectionPress(); }
-        UiButtons.GuardPress(button, () => _inspectionPress = button, Cancel);
+        // Before first layout there is no scroll range. Once the list can
+        // scroll, focusing a clipped row and choosing it are separate actions.
+        bool CanInspect() => port == null || !port.GetVScrollBar().Visible ||
+            ChoiceVisibility.EnsureReadable(port, button);
+        UiButtons.GuardPress(button, () => _inspectionPress = CanInspect() ? button : null, Cancel);
         button.VisibilityChanged += Cancel;
         button.Pressed += () =>
         {
             if (_inspectionPress != button) return;
             CancelInspectionPress();
-            inspect();
+            if (CanInspect()) inspect();
         };
     }
 
