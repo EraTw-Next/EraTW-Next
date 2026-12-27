@@ -8,7 +8,8 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private sealed record ExitIntent(PresentationWaitKey Wait, RegionPosition Origin, RegionCandidate Candidate)
+    private sealed record ExitIntent(PresentationWaitKey Wait, RegionPosition Origin, RegionCandidate Candidate,
+        bool Rejected = false)
     {
         public string Decision => Wait.Decision!;
     }
@@ -476,7 +477,7 @@ public partial class NextWorkbench
             var location = candidate.Area is null || candidate.Room is null ? " · 未标到地图" : "";
             string label = DisplayObservedOption(candidate.Label, candidate.Value) ?? "地图标记对应路线";
             _departureStatus.Text = $"{label}{location} · 通行与消耗以实际结果为准";
-            _depart.Text = "确认出发";
+            _depart.Text = _exitIntent.Rejected ? "未送达，再次确认" : "确认出发";
         }
     }
 
@@ -487,13 +488,25 @@ public partial class NextWorkbench
             ReadingHistory || EditingPalette || _transitioning || _closing) return;
 
         var latest = NextBridge.Latest;
-        if (latest is not { Region: { } data } || !MatchesExit(intent, latest) ||
-            !DispatchChoice(latest, intent.Decision, intent.Candidate.Value))
+        if (latest is not { Region: { } data } || !MatchesExit(intent, latest))
         {
             ClearExitInspection();
             UpdateDepartureControl();
             _worldStatus.Text = "未能出发，请重新查看当前路线。";
             _worldHeading.GrabFocus();
+            return;
+        }
+
+        if (!DispatchChoice(latest, intent.Decision, intent.Candidate.Value))
+        {
+            // A rejected enqueue never authorizes replay on a timed refresh.
+            if (NextBridge.Latest is { } live && MatchesExit(intent, live))
+                _exitIntent = intent with { Wait = KeyOf(live), Rejected = true };
+            else
+                ClearExitInspection();
+            UpdateDepartureControl();
+            if (_exitIntent is not null) _depart.GrabFocus();
+            else _worldStatus.Text = "未能出发，请重新查看当前路线。";
             return;
         }
 

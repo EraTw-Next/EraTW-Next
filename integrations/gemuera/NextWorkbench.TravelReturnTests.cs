@@ -522,7 +522,20 @@ public partial class NextWorkbench
         var route = map.Region!.Candidates.Single(c => c.Value == "22");
         PressW1Button(W1Button($"List_native_{route.ChoiceIndex}"));
         var selected = _exitIntent ?? throw new InvalidOperationException("Missing route inspection.");
-        var ready = await WaitForFreshW1TimedMapAsync(map);
+        int attempts = 0;
+        var original = _commands;
+        _commands = new HostCommandProxy(() => { ++attempts; return null; });
+        NativeFrame ready;
+        try
+        {
+            PressW1Button(_depart);
+            ready = await WaitForFreshW1TimedMapAsync(map);
+            AssertNative(attempts == 1 && _exitIntent is { Rejected: true } &&
+                _depart.HasFocus() && !_depart.Disabled && _depart.Text.Contains("未送达") &&
+                _worldSubmission is null && ready.Receipt == map.Receipt,
+                "A rejected departure lost focus, dropped the route or retried without confirmation.");
+        }
+        finally { _commands = original; }
         AssertNative(MatchesExit(selected, ready) && !MatchesExit(selected, ready with {
             ContentEpoch = ready.ContentEpoch + 1 }) && !MatchesExit(selected, ready with {
             LoadEpoch = ready.LoadEpoch + 1 }) && !MatchesExit(selected, ready with {
