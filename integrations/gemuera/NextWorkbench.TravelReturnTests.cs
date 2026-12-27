@@ -136,6 +136,14 @@ public partial class NextWorkbench
         internal Label W1Location => _locNameLabel;
         internal StyleBox W1NoticeThumb => _systemBody.GetVScrollBar().GetThemeStylebox("grabber");
         internal string W1Archive => _noticeBody.Text;
+        internal int W1CatalogueSize => _catalogue.Count;
+        internal string W1CatalogueTrace => string.Join(",", _catalogue.Select(card =>
+            $"{card.GetMeta("native_value", "?").AsString()}/{card.IsVisibleInTree()}/{card.Disabled}"));
+        internal bool W1CatalogueMatches(NativeFrame frame) =>
+            KeyOf(frame) == KeyOf(_frame) && _catalogue.Count == frame.Choices.Length &&
+            _catalogue.Select((card, i) => card.IsVisibleInTree() &&
+                card.GetMeta("native_value").AsString() == frame.Choices[i].Value &&
+                card.Disabled == (frame.Choices[i].Value is "53" or "99")).All(valid => valid);
         internal bool W1TripAvailable => _tripKey.Visible;
         internal StyleBox W1TopStyle => _topPanel.GetThemeStylebox("panel");
         internal TextureRect W1Sky => _sky;
@@ -846,6 +854,7 @@ public partial class NextWorkbench
             GetWindow().Size = size;
             await WaitForLayout(4);
             await WaitForFreshW1TimedMapAsync(originalMap);
+            AssertNative(W1Scroll.W1CatalogueSize == 0, "Timed redraw mounted hidden catalogue cards");
             AssertNative(!MapNavigationOpen, "Timed redraw stole focus for a read-only map");
             EnsureW1Reading();
             AssertNative(W1Scroll.W1NoticeThumb == noticeThumb && W1Notice.GetThemeStylebox("normal") == worldStyle,
@@ -868,6 +877,12 @@ public partial class NextWorkbench
         GetWindow().Size = oldSize;
         AssertNative(OpenMapNavigation() && MapNavigationOpen, "Manual map inspection unavailable");
         EnsureW1Reading();
+        var allActions = UiControl<Button>(W1Scroll, "BetaAllActions");
+        var inspected = await WaitForFreshW1TimedMapAsync(originalMap);
+        PressW1Button(allActions);
+        AssertNative(W1Scroll.W1CatalogueMatches(inspected), $"Timed catalogue lost route order or duplicate locks: bound={KeyOf(_boundScroll!) == KeyOf(inspected)} controls={W1Scroll.W1CatalogueTrace} focus={FocusOwner?.Name}");
+        W1Key(Key.Escape);
+        AssertNative(NextBridge.Latest?.Receipt == originalMap.Receipt, "Inspecting the catalogue sent a command");
         var alreadyRedisplayed = await WaitFor(f => f.SessionId == originalMap.SessionId &&
             f.DecisionId == originalMap.DecisionId && f.RequestId > originalMap.RequestId);
         var readyToDeliver = await WaitForFreshW1TimedMapAsync(originalMap);

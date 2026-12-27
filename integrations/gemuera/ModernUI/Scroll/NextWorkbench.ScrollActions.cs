@@ -42,6 +42,7 @@ public partial class NextWorkbench
                     key.GetSignalConnectionList(BaseButton.SignalName.Pressed).Count > 0;
                 var primary = BrowsingItems && _nav.Visible ? _categories[0] : _allActions;
                 if (!Menu || !Wired(primary) || !primary.IsVisibleInTree()) return _frame.Choices.Length;
+                EnsureCatalogue(_frame);
                 int covered = 0;
                 foreach (var option in _options)
                 {
@@ -578,7 +579,30 @@ public partial class NextWorkbench
                 string group = GroupOf(frame, choice, index, decoration is not null);
                 var option = new Option(choice, title, group == "交流", index, group, active, switched);
                 _options.Add(option);
-                if (AtlasMenu(frame)) continue;
+            }
+            // Timed local travel already exposes the live choices on the scroll.
+            // Don't mount a second, hidden set of buttons on every native tick.
+            if (PaperMenu || frame is not { FunctionName: "COM400", TimeoutMs: > 0 })
+                EnsureCatalogue(frame);
+            if (_training)
+            {
+                // Keep these states while browsing inventory. An empty filter
+                // must never issue the real return command just to show zero rows.
+                foreach (var tab in _categories.Where(t => t.Text is "交流" or "日常" or "休憩"))
+                {
+                    bool available = _options.Any(o => InCategory(o, tab.Text) && !_catalogue[o.Index].Disabled);
+                    UiButtons.Availability(tab, available, $"查看{tab.Text}指令", $"当前没有可用的{tab.Text}指令");
+                }
+            }
+        }
+
+        private void EnsureCatalogue(NativeFrame frame)
+        {
+            if (_catalogue.Count != 0 || AtlasMenu(frame)) return;
+            foreach (var option in _options)
+            {
+                var choice = option.Choice;
+                string title = option.Title;
                 var card = At(CardHost(option), new Button { Text = title, Visible = false, TooltipText = title,
                     AccessibilityName = title, AutowrapMode = TextServer.AutowrapMode.WordSmart,
                     MouseDefaultCursorShape = CursorShape.PointingHand, MouseForcePassScrollEvents = true }, 0, 0, 0, 0);
@@ -600,16 +624,6 @@ public partial class NextWorkbench
                     else _owner.DispatchScroll(frame, option.Choice);
                 };
                 _catalogue.Add(card);
-            }
-            if (_training)
-            {
-                // Keep these states while browsing inventory. An empty filter
-                // must never issue the real return command just to show zero rows.
-                foreach (var tab in _categories.Where(t => t.Text is "交流" or "日常" or "休憩"))
-                {
-                    bool available = _options.Any(o => InCategory(o, tab.Text) && !_catalogue[o.Index].Disabled);
-                    UiButtons.Availability(tab, available, $"查看{tab.Text}指令", $"当前没有可用的{tab.Text}指令");
-                }
             }
         }
 

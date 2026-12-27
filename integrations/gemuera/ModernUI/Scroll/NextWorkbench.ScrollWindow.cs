@@ -380,6 +380,7 @@ public partial class NextWorkbench
             if (AtlasMenu(_frame)) { OpenAtlas(); return; }
             _showingAdvice = false;
             if (PaperMenu && !popup) { ShowDirectory(caption, options, locate); return; }
+            if (!locate) EnsureCatalogue(_frame);
             ShowLayer(_windowPanel);
             if (PaperMenu && caption is "工具" or "物品检索")
                 _windowPanel.Position = new Vector2(Math.Max(0, 1904 - _windowPanel.Size.X),
