@@ -105,8 +105,26 @@ public partial class NextWorkbench
         var report = UiControl<Panel>(ui, "BetaReport");
         Button VisibleKey(string label) => ui.FindChildren("*", "Button", true, false).OfType<Button>()
             .Single(b => b.IsVisibleInTree() && b.AccessibilityName == label);
-        PressW1Button(UiControl<Button>(ui, "BetaSettingsKey"));
+        var original = _preferences.Current;
+        var settings = UiControl<Button>(ui, "BetaSettingsKey");
+        var hint = UiControl<Label>(ui, "QuickKeyHint");
+        _preferences.Update(original with { PrivacyKey = 6 }, persist: false);
+        PressW1Button(settings);
         await WaitForLayout();
+        AssertNative(hint.IsVisibleInTree() && hint.Text.Contains("F6 隐私遮屏") && !hint.Text.Contains("切换操作区"),
+            "Quick settings advertised navigation on the active privacy key.");
+        TapShortcut(Key.F6);
+        AssertNative(_privacy, "F6 did not conceal quick settings.");
+        TapShortcut(Key.F6);
+        AssertNative(!_privacy && ui.SettingsRestored(-1), "F6 did not restore quick settings.");
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertPendingScroll(wait);
+        _preferences.Update(original, persist: false);
+        PressW1Button(settings);
+        await WaitForLayout();
+        AssertNative(hint.Text.Contains("F6 切换操作区") && !hint.Text.Contains("F6 隐私遮屏"),
+            "Reopening quick settings retained the old privacy binding.");
         foreach (int page in new[] { -1, 1, 4 })
         {
             if (page == 1)

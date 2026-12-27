@@ -9,6 +9,7 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
+        private Label _quickKeys = null!;
         private Panel _profile = null!, _report = null!, _actorMenu = null!;
         private RegionPerson? _inspected, _profilePerson;
         private Button _profileClose = null!, _reportClose = null!;
@@ -141,7 +142,8 @@ public partial class NextWorkbench
             AddRule(_quickSettings, 32, 412, 876);
             ModPreviewButton(_quickSettings, 32, 446, 180, 48);
             _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
-            AddLabel(_quickSettings, "F6 切换操作区　　Ctrl+F 查找选项　　Esc 收起浮层", 32, 539, 876, 38, 18, _mutedLabels, true);
+            _quickKeys = AddLabel(_quickSettings, "", 32, 539, 876, 38, 18, _mutedLabels, true);
+            _quickKeys.Name = "QuickKeyHint";
             KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {
                 ShowLayer(_settings);
                 _checkpointSettings.Disabled = !HasCheckpointProfile;
@@ -234,6 +236,9 @@ public partial class NextWorkbench
 
         private void OpenSettings()
         {
+            string navigation = _owner._preferences.Current.PrivacyKey == 6
+                ? "F6 隐私遮屏　　Tab 移动焦点" : "返回主界面后 F6 切换操作区";
+            _quickKeys.Text = navigation + "　　Ctrl+F 查找选项　　Esc 收起浮层";
             ShowLayer(_quickSettings);
             _quickCheckpoint.Disabled = !HasCheckpointProfile;
             _quickSize.GrabFocus();
