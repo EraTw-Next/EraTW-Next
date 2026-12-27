@@ -132,6 +132,7 @@ public partial class NextWorkbench
             _actionKeys = At(_right, new Control { MouseFilter = MouseFilterEnum.Ignore }, 0, 0, 280, 582);
             BuildInventoryTabs();
             _targetList = ListArea(_right, 14, 60, 320, 418);
+            _targetList.GetParent<ScrollContainer>().GetVScrollBar().ValueChanged += _ => _sidePress = null;
             _menuHeading = AddLabel(_right, "", 22, 8, 220, 36, 22, _accentLabels);
             _menuHeading.AddThemeFontOverride("font", _bold);
             _optionCount = AddLabel(_right, "", 248, 8, 78, 36, 17, _mutedLabels, true, HorizontalAlignment.Right);

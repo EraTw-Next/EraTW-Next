@@ -923,6 +923,15 @@ public partial class NextWorkbench
         await WaitForPresentationAsync(backMenu);
         EnsureW1Reading();
         var backWait = await WaitForFreshW1TimedMapAsync(backMenu);
+        var cancelledKey = W1BoundButton(backWait, "100");
+        var downPoint = cancelledKey.GetGlobalRect().GetCenter();
+        ReadingPointer(downPoint, true);
+        AssertNative(cancelledKey.HasFocus(), "Pointer missed interrupted return");
+        InterruptGesture();
+        ReadingPointer(downPoint, false);
+        AssertNative(_submittedRevision != backWait.Revision && NextBridge.Latest?.Receipt == backWait.Receipt,
+            "An interrupted COM400 press submitted on release");
+        backWait = await WaitForFreshW1TimedMapAsync(backWait);
         var returnKey = W1BoundButton(backWait, "100");
         var point = returnKey.GetGlobalRect().GetCenter();
         ReadingPointer(point, true);
@@ -932,7 +941,7 @@ public partial class NextWorkbench
             renewed.Receipt == backWait.Receipt, "COM400 replaced or submitted a held return");
         ReadingPointer(point, false);
         AssertNative(_submittedRevision == renewed.Revision, "Return did not use the refreshed wait");
-        GD.Print("ERATW_W1_HELD_RETURN:PASS");
+        GD.Print("ERATW_W1_HELD_RETURN:PASS interrupted=true rebound=true fresh=true");
         var back = await WaitFor(f => f.SessionId == first.SessionId && f.RequestId >= 0 &&
             f.FunctionName == "MENU" && f.RequestId != first.RequestId);
         await WaitForPresentationAsync(back);
