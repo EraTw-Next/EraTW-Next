@@ -5503,13 +5503,16 @@ def lower(raw: bytes, *, author: bool, aliases: dict[str, int],
                     # Like integer SET: preserve RHS-before-address and increment
                     # the writable frame counter exactly once, even under SIF.
                     local = {canonical_key(d.name): d for d in private
-                             if type(d) in (Private, PrivateText) and d.dynamic and not d.const}
+                             if type(d) in (Private, PrivateText) and d.dynamic and not d.const
+                             or not method and type(d) is PrivateRef and d.text and d.rank == 1}
                     dst, idx = canonical_key(bank), canonical_key(post[1])
-                    if (type(local.get(dst)) is not PrivateText or type(local.get(idx)) is not Private
+                    if (type(local.get(dst)) not in (PrivateText, PrivateRef) or type(local.get(idx)) is not Private
                             or local[idx].size != 1 or {dst, idx}.intersection(symbols.macro_names)):
                         raise Invalid('postfix-destination')
                     counter = _write_slot(post[1], symbols)
-                    target = _text_target(bank, '', symbols)._replace(indices=(Index(Expr('++', (counter,))),))
+                    # The lexical destination is indexed even when resolving
+                    # its REF name alone would produce a bare loan operand.
+                    target = SharedTextSlot(_text_target(bank, '', symbols).bank, (Index(Expr('++', (counter,))),))
                 elif post and symbols.engine_ordered and not method and operator == '=':
                     refs = {canonical_key(d.name): d for d in private if isinstance(d, PrivateRef) and d.rank == 1}
                     dest_ref = refs.get(canonical_key(bank))

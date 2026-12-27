@@ -34,6 +34,50 @@ def frames(us, proof):
             for i, u in enumerate(us, 1)]
 
 
+def test_text_ref_postindex_captures_value_in_the_selected_branch():
+    raw = """@SYSTEM_TITLE
+#DIMS DYNAMIC PIECES, 4
+CALL COLLECT(PIECES)
+RETURN 0
+@COLLECT(ELEMENTS)
+#DIMS REF ELEMENTS
+#DIM DYNAMIC TAG_COUNT
+#DIMS DYNAMIC WORDS, 4
+SIF TAG_COUNT == 0
+    ELEMENTS:(TAG_COUNT++) '= WORDS:TAG_COUNT
+RETURN TAG_COUNT
+"""
+    units = script(raw)
+    assert not any(u.issues for u in units)
+    caller, helper = frames(units, prove(units))
+    grants = read_requirements([(1, caller), (2, helper)])
+    program = lower_units([caller, helper], bindings=grants)[1]
+    branch, = [n.value for n in program.nodes if n.tag == 2]
+    read, inc, write = [n.value for n in program.nodes if n.tag == 5 and n.value.capability and
+                        grants[n.value.capability-1].name in ('frame.d.s.get', 'frame.d.i.postinc', 'frame.d.s.set')]
+    index = program.node(branch.arms[0][1].node).value
+    assert program.node(index.next.node).value == read and read.args[-1].value == index.destination
+    assert program.node(read.next.node).value == inc and program.node(inc.next.node).value == write
+    assert [a.value for a in write.args[2:]] == [inc.destination, read.destination]
+    assert write.next == branch.otherwise
+    for invalid in ('#DIM TAG_COUNT', '#DIMS DYNAMIC TAG_COUNT', '#DIM DYNAMIC TAG_COUNT, 2',
+                    '#DIM CONST TAG_COUNT = 0'):
+        assert 'postfix-destination' in {i.code for i in script(raw.replace('#DIM DYNAMIC TAG_COUNT', invalid))[1].issues}
+
+
+def test_real_common_html_binds_the_text_output_and_count(tmp_path):
+    from tests.n01_linked import linked_public_package
+    if not (root := os.getenv('PA_SOURCE')):
+        pytest.skip('PA_SOURCE required for the 4.981 common HTML library')
+    root = Path(root)
+    _, _, grants = linked_public_package(
+        tmp_path, b'@SYSTEM_TITLE\nCALL AUTOMATIC_HTML_LINEBREAK("<b>x</b>", 32)\nRETURN 0\n',
+        tables={'VariableSize.csv': (root / 'CSV/VariableSize.csv').read_bytes()},
+        libraries={'COMMON_HTML.ERB': (root / 'ERB/COMMON_HTML.ERB').read_bytes()})
+    assert {'frame.d.s.bind', 'frame.d.i.bind', 'frame.d.i.postinc', 'frame.s.s.html',
+            'frame.d.s.set', 'html-print'} <= {g.name for g in grants}
+
+
 def test_real_coloredfield_borrows_both_arrays_from_literal_try_and_keeps_catch():
     root = os.getenv('PA_SOURCE')
     if not root:

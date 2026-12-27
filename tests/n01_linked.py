@@ -20,10 +20,12 @@ def original_scripts(root, scripts):
     return raw, manifest, sy, package
 
 
-def linked_public_package(root, raw, *, tables=None):
+def linked_public_package(root, raw, *, tables=None, libraries=None):
     (root / 'ERB').mkdir(parents=True)
     (root / 'CSV').mkdir()
     (root / 'ERB/Dispatch.ERB').write_bytes(raw)
+    for name, data in (libraries or {}).items():
+        (root / 'ERB' / name).write_bytes(data)
     if tables is None:
         tables = {'VariableSize.csv': b'LOCAL,50\nLOCALS,50\nARG,200\nARGS,200\n'}
     for name, data in tables.items():
