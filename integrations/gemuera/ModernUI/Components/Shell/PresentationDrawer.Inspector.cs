@@ -66,7 +66,7 @@ internal sealed partial class PresentationDrawer
             case 4:
                 _inspectorTitle.Text = "高级选项";
                 var items = _backend?.Items.Where(i => i.Page == CurrentPage).ToArray() ?? [];
-                int readOnly = items.Count(i => i.Write == null || i.Timing is BackendTiming.ReadOnly or BackendTiming.SaveBound);
+                int readOnly = items.Count(i => !i.SupportsChanges);
                 int editable = items.Count(i => i.Editable);
                 _summary.Text = $"可调整     {editable} 项\n只读         {readOnly} 项\n当前受限  {items.Length - readOnly - editable} 项";
                 break;

@@ -33,10 +33,10 @@ internal sealed partial class PresentationDrawer
                 _ => "即时 · "
             } + item.Note;
             string id = "Backend" + item.Id;
-            string? Restriction()
+            string? Restriction(bool available)
             {
                 if (item.LockedReason?.Invoke() is { } reason) return reason;
-                if (item.Available) return null;
+                if (available) return null;
                 return item.Id switch
                 {
                     "SceneMusic" => "当前没有可切换的场景配乐",
@@ -47,6 +47,16 @@ internal sealed partial class PresentationDrawer
                     "Stagevoice" or "Stagemusic" or "Stageambience" or "Stageeffect" => "本次会话未挂载演出分轨",
                     _ => item.Note
                 };
+            }
+            // Sample each capability only once per row. A device can disappear
+            // between two enumerations even within a single Godot frame.
+            (string Value, bool Editable, string Hint) ReadRow(Action<string?>? describe)
+            {
+                bool available = item.Available;
+                string? restriction = Restriction(available);
+                describe?.Invoke(restriction);
+                return (available ? item.Read() : "未启用", available && item.SupportsChanges && restriction == null,
+                    restriction ?? note);
             }
             void Adjust(int step)
             {
@@ -90,17 +100,18 @@ internal sealed partial class PresentationDrawer
             if (item.IsSwitch)
             {
                 bool mute = item.Page == 1 && item.Id == "Mute";
-                var row = mute ? _masterRow : Field(card, item.Title, note, Restriction);
+                Action<string?>? describe = null;
+                var row = mute ? _masterRow : Field(card, item.Title, note, out describe);
                 var toggle = ActionButton(row, id, "", () => Adjust(1), toggle: true);
                 toggle.AccessibilityName = item.Title;
                 toggle.CustomMinimumSize = new(mute ? 76 : 100, 36);
                 SyncBackend += page =>
                 {
                     if (item.Page != page) return;
-                    var current = item.Value;
+                    var (current, editable, reason) = ReadRow(describe);
                     toggle.Text = mute ? current switch { "已开启" => "已静音", "已关闭" => "静音", _ => current } : current;
                     toggle.SetPressedNoSignal(current == "已开启");
-                    UiButtons.Availability(toggle, item.Editable, note, Restriction() ?? note);
+                    UiButtons.Availability(toggle, editable, note, reason);
                 };
             }
             else if (item.Write != null || item.Route != null)
@@ -110,12 +121,8 @@ internal sealed partial class PresentationDrawer
                 var buttons = _order.Skip(start).OfType<Button>().ToArray();
                 void SyncValue()
                 {
-                    string current = item.Value;
+                    var (current, editable, reason) = ReadRow(describe);
                     value.Text = current;
-                    bool editable = item.Editable;
-                    string? limitation = editable ? null : Restriction();
-                    describe(limitation);
-                    string reason = limitation ?? note;
                     bool lostFocus = !editable && buttons.Any(button => button.HasFocus());
                     foreach (var button in buttons)
                         UiButtons.Availability(button, editable, button.AccessibilityName + " · " + current, reason);

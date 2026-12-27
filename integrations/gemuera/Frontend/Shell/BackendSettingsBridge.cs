@@ -23,8 +23,9 @@ internal sealed record BackendSetting(int Page, string Group, string Id, string 
     internal Action<BackendRoute>? Connect { get; init; }
     internal Func<int, bool>? SelectIndex { get; init; }
     public bool Available => Ready?.Invoke() != false;
-    public bool Editable => Available && (Write != null || Route != null) && Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound)
-        && LockedReason?.Invoke() == null;
+    internal bool SupportsChanges => (Write != null || Route != null) &&
+        Timing is not (BackendTiming.ReadOnly or BackendTiming.SaveBound);
+    public bool Editable => SupportsChanges && Available && LockedReason?.Invoke() == null;
     public string Value => Available ? Read() : "未启用";
 }
 

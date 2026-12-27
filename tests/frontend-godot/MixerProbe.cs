@@ -24,8 +24,8 @@ public partial class FrontendProbe
     {
         var bridge = new BackendSettingsBridge();
         string[] devices = ["Default"];
-        int writes = 0;
-        bridge.AudioOutput(() => "Test", () => devices, () => "Default",
+        int writes = 0, enumerations = 0;
+        bridge.AudioOutput(() => "Test", () => { enumerations++; return devices; }, () => "Default",
             _ => writes++, _ => { writes++; return true; });
         var drawer = new PresentationDrawer();
         AddChild(drawer);
@@ -51,6 +51,7 @@ public partial class FrontendProbe
                 Require(writes == 0, "hotplug poll wrote output state");
             }
             Verify(true);
+            enumerations = 0;
             devices = ["Default", "USB"];
             timer.EmitSignal(Godot.Timer.SignalName.Timeout);
             Verify(false);
@@ -58,6 +59,7 @@ public partial class FrontendProbe
             devices = ["Default"];
             timer.EmitSignal(Godot.Timer.SignalName.Timeout);
             Verify(true);
+            Require(enumerations == 2, "Output selector enumerated devices more than once per tick");
             Require(((Button)drawer.FindChild("SettingsPage1", true, false)).HasFocus(), "hotplug focus");
             drawer.Dismiss();
             Require(timer.IsStopped(), "hidden output selector polling");

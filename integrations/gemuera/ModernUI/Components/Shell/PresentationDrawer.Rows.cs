@@ -61,13 +61,8 @@ internal sealed partial class PresentationDrawer
         return list;
     }
 
-    private HBoxContainer Field(Container card, string title, string note, Func<string?>? lockedReason = null)
-    {
-        var row = Field(card, title, note, out var describe);
-        if (lockedReason != null)
-            SyncBackend += _ => { if (card.IsVisibleInTree()) describe(lockedReason()); };
-        return row;
-    }
+    private HBoxContainer Field(Container card, string title, string note) =>
+        Field(card, title, note, out _);
 
     private HBoxContainer Field(Container card, string title, string note, out Action<string?> describe)
     {
