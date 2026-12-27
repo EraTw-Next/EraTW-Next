@@ -256,7 +256,7 @@ public partial class NextWorkbench
         AssertNative(keys[16].AccessibilityName == menu.Choices[16].Label &&
             keys[16].AutowrapMode == TextServer.AutowrapMode.WordSmart && !keys[16].Disabled &&
             keys[16].Size.Y > 44, "Long route lost its source label or wrap room.");
-        PushEnter();
+        AssertNative(await TrialAction(menu, "choose", value: "117"), "Trial did not activate the visible paged answer.");
         var result = await WaitFor(f => f.SessionId == menu.SessionId && f.RequestId != menu.RequestId &&
             Transcript(f).Contains("NEXT_PAGED_ACTION_CHOSEN:117", StringComparison.Ordinal));
         AssertNative(result.Receipt is { Outcome: "handled", Value: "117" } receipt && receipt.RequestId == menu.RequestId &&

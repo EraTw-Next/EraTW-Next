@@ -84,6 +84,15 @@ public partial class NextWorkbench
         }
     }
 
+    private async Task<bool> TrialAction(NativeFrame frame, string action, int index = -1, string? value = null)
+    {
+        var command = JsonSerializer.SerializeToElement(new { action, request = frame.RequestId,
+            revision = frame.Revision, index, value });
+        var reply = JsonSerializer.SerializeToElement(await TrialAcceptanceOnUi(command));
+        await WaitForLayout();
+        return reply.GetProperty("ok").GetBoolean();
+    }
+
     private async Task TestHomeNoticeAsync(string function, string label, string choice, bool mouse)
     {
         var wait = await WaitFor(f => f.FunctionName == function && f.InputType == "IntValue");
@@ -163,18 +172,11 @@ public partial class NextWorkbench
                 NextBridge.Latest!.Receipt == frame.Receipt, "Unfocused map did not restore to close.");
             button.GrabFocus();
 
-            async Task<bool> Trial(string action, long revision)
-            {
-                var command = JsonSerializer.SerializeToElement(new { action, request = frame.RequestId, revision });
-                var reply = JsonSerializer.SerializeToElement(await TrialAcceptanceOnUi(command));
-                await WaitForLayout();
-                return reply.GetProperty("ok").GetBoolean();
-            }
-            AssertNative(!await Trial("reading", frame.Revision - 1) && MapNavigationOpen,
+            AssertNative(!await TrialAction(frame with { Revision = frame.Revision - 1 }, "reading") && MapNavigationOpen,
                 "A stale trial action closed the current map.");
-            AssertNative(await Trial("reading", frame.Revision) && !MapNavigationOpen &&
+            AssertNative(await TrialAction(frame, "reading") && !MapNavigationOpen &&
                 UiControl<Button>(W1Scroll, "BetaAllActions").HasFocus(), "Trial reading left a map over the scroll.");
-            AssertNative(await Trial("atlas", frame.Revision) && MapNavigationOpen,
+            AssertNative(await TrialAction(frame, "atlas") && MapNavigationOpen,
                 "Trial map could not use the visible scroll opener.");
             AssertPendingScroll(frame);
             button = UiControl<Button>(_mapNavigation, "MapDestination_0");
@@ -257,7 +259,7 @@ public partial class NextWorkbench
             await WaitForLayout();
             AssertNative(UiControl<Button>(_mapNavigation, "MapTool_1").HasFocus(),
                 "Canonical signed return did not remain an original command.");
-            TapShortcut(Key.Enter);
+            AssertNative(await TrialAction(signed, "move", 1), "Trial move missed the signed map tool.");
             var returned = await WaitFor(f => f.FunctionName == "COM604" && f.RequestId != signed.RequestId &&
                 f.InputType is "EnterKey" or "AnyKey");
             await WaitForPresentationAsync(returned);
@@ -389,6 +391,13 @@ public partial class NextWorkbench
                 UiControl<Button>(_mapNavigation, "MapDestination_0").HasFocus() &&
                 NextBridge.Latest?.Receipt == idleReceipt, "New routes inherited an empty map gesture.");
             AssertPendingScroll(routes);
+            AssertNative(!await TrialAction(routes, "move", 99), "Trial accepted an absent destination.");
+            AssertPendingScroll(routes);
+            AssertNative(await TrialAction(routes, "move", 1), "Trial could not activate the displayed route.");
+            var arrival = await WaitFor(f => f.RequestId != routes.RequestId && f.InputType is "EnterKey" or "AnyKey");
+            AssertNative(arrival.Receipt is { Outcome: "handled", Value: "46" } moved &&
+                moved.RequestId == routes.RequestId && moved.Revision == routes.Revision,
+                "Trial move changed the displayed destination or wait.");
             GD.Print("ERATW_MAP_LIVE:PASS privacy=true rejectedOnce=true restored=true value=23 plain=100 signed=-1");
             await CloseAsync(0);
         }

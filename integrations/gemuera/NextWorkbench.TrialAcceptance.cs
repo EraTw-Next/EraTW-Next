@@ -71,9 +71,10 @@ public partial class NextWorkbench
             node.EmitSignal(BaseButton.SignalName.Pressed);
             return true;
         }
-        bool ActivateAtlasButton(Button? node)
+        bool ActivateVisibleButton(Button? node)
         {
-            if (!Visible(node) || node!.Disabled) return false;
+            if (_privacy || _closing || _transitioning || !Visible(node) || node!.Disabled ||
+                node.IsQueuedForDeletion() || node.FocusMode == Control.FocusModeEnum.None) return false;
             node.GrabFocus();
             if (!node.HasFocus()) return false;
             W1Key(Godot.Key.Enter);
@@ -225,7 +226,7 @@ public partial class NextWorkbench
             case "key" when ScrollReady():
                 var named = Key(command.GetProperty("text").GetString()!);
                 return new { ok = named != null && _scroll!.AtlasPanel.IsAncestorOf(named)
-                    ? ActivateAtlasButton(named) : Click(named) };
+                    ? ActivateVisibleButton(named) : Click(named) };
             case "dismiss":
                 if (MapNavigationOpen && _overlays.Top == UiLayer.Map) CloseMapNavigation();
                 else if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
@@ -243,8 +244,7 @@ public partial class NextWorkbench
                     .FirstOrDefault(b => Visible(b) && !b.Disabled && b.HasMeta("native_value") &&
                         b.GetMeta("native_value").AsString() == value);
                 if (option is null) return new { ok = false, reason = "no enabled choice control" };
-                option.GrabFocus();
-                return new { ok = Click(option) && _submittedRevision == frame.Revision };
+                return new { ok = ActivateVisibleButton(option) && _submittedRevision == frame.Revision };
             case "choose":
                 return new { ok = false, reason = "native choice blocked by current surface", art = MediaPanelOpen,
                     atlas = Visible(_scroll?.AtlasPanel), checkpoint = _checkpointPanel.Visible };
@@ -257,7 +257,7 @@ public partial class NextWorkbench
                     return new { ok = _overlays.Top == (MapNavigationOpen ? UiLayer.Map : UiLayer.Menu) };
                 if (!ScrollReady() || _overlays.BlocksFloating) return new { ok = false };
                 var opener = _scroll!.FindChild(AtlasMenu(frame) ? "BetaAllActions" : "BetaMap", true, false);
-                return new { ok = ActivateAtlasButton(opener as Button) &&
+                return new { ok = ActivateVisibleButton(opener as Button) &&
                     (MapNavigationOpen || Visible(_scroll.AtlasPanel)) };
             case "reading":
                 if (_privacy || _closing || _transitioning) return new { ok = false };
@@ -273,17 +273,18 @@ public partial class NextWorkbench
                 int index = command.GetProperty("index").GetInt32();
                 if (MapNavigationOpen && _overlays.Top == UiLayer.Map)
                 {
-                    var destination = _mapNavigation.FindChild($"MapDestination_{index}", true, false) as Button;
+                    var destination = _mapNavigation.FindChild($"MapDestination_{index}", true, false) as Button
+                        ?? _mapNavigation.FindChild($"MapTool_{index}", true, false) as Button;
                     if (destination == null || !destination.IsVisibleInTree() || destination.Disabled)
                         return new { ok = false };
                     destination.GrabFocus();
                     await WaitForLayout(3);
                     if (!MapNavigationOpen || !ReferenceEquals(frame, _shown) || !IsInstanceValid(destination) ||
                         !destination.HasFocus()) return new { ok = false };
-                    return new { ok = ActivateAtlasButton(destination) && _submittedRevision == frame.Revision };
+                    return new { ok = ActivateVisibleButton(destination) && _submittedRevision == frame.Revision };
                 }
                 if (_scroll is { } scroll && Visible(scroll.AtlasPanel))
-                    return new { ok = ActivateAtlasButton(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
+                    return new { ok = ActivateVisibleButton(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
                         && _submittedRevision == frame.Revision };
                 var button = _worldAtlas?.FindChild($"List_native_{index}", true, false) as Button;
                 return new { ok = _worldPage == WorldPage.Atlas && Click(button) &&
