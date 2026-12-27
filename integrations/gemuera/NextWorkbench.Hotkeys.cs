@@ -127,6 +127,7 @@ public partial class NextWorkbench
     private void InterruptGesture()
     {
         _waitPress = null;
+        _routePress = null;
         CancelShortcut();
         Array.Clear(_pressedChoices);
         _inlineActivation = null;

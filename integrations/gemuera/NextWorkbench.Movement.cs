@@ -19,9 +19,26 @@ public partial class NextWorkbench
     private MapView? _lastObservedMap;
     private Guid _observedSession;
     private ExitIntent? _exitIntent;
+    private (Button Button, ExitIntent Route)? _routePress;
     private string? _submittedExit;
     private Button _depart = null!, _cancelDeparture = null!;
     private Label _departureStatus = null!;
+
+    private void BindRoutePress(Button button, Action activate)
+    {
+        UiButtons.GuardPress(button,
+            () => _routePress = _exitIntent is { } route ? (button, route) : null,
+            () => _routePress = null);
+        button.Pressed += () =>
+        {
+            var press = _routePress;
+            _routePress = null;
+            if (press is { } held && held.Button == button && _exitIntent is { } current &&
+                held.Route.Origin == current.Origin && held.Route.Candidate == current.Candidate &&
+                (held.Route.Wait == current.Wait || held.Route.Wait.SameDecision(current.Wait)))
+                activate();
+        };
+    }
 
     private void BuildMovementControls(VBoxContainer host)
     {
@@ -31,10 +48,10 @@ public partial class NextWorkbench
         bar.AddChild(_departureStatus);
         _cancelDeparture = new Button { Name = "CancelWorldExit", Text = "取消选路", Visible = false,
             TooltipText = "只取消当前选路，留在地图（Esc）。" };
-        _cancelDeparture.Pressed += () => CancelObservedExit();
+        BindRoutePress(_cancelDeparture, () => CancelObservedExit());
         bar.AddChild(_cancelDeparture);
         _depart = new Button { Name = "ConfirmWorldExit", Text = "确认出发", Disabled = true, Visible = false };
-        _depart.Pressed += ConfirmObservedExit;
+        BindRoutePress(_depart, ConfirmObservedExit);
         bar.AddChild(_depart);
         BuildTargetAction(bar);
         host.AddChild(bar);
@@ -43,6 +60,7 @@ public partial class NextWorkbench
 
     private void ResetMovementWorld()
     {
+        _routePress = null;
         _exitIntent = null;
         _submittedExit = null;
         _recentExitSubmission = null;
@@ -427,6 +445,7 @@ public partial class NextWorkbench
 
     private void SelectObservedExit(string? id)
     {
+        _routePress = null;
         _exitIntent = null;
         if (_shown is { DecisionId: not null, Region: { Status: "observed", Current: { } place } data } frame &&
             data.Candidates.FirstOrDefault(c => $"native_{c.ChoiceIndex}" == id && c.Kind == "exit") is { } candidate &&
@@ -455,6 +474,7 @@ public partial class NextWorkbench
 
     private void ClearExitInspection()
     {
+        _routePress = null;
         _exitIntent = null;
         if (!_originalWorld) _worldAtlas?.ClearSelection();
     }
@@ -515,6 +535,7 @@ public partial class NextWorkbench
         _submittedExit = intent.Decision;
         _recentExitSubmission = new(latest.SessionId, latest.RequestId, latest.Revision,
             intent.Decision, intent.Origin, intent.Candidate, ObservedExitPlace(data, intent.Candidate));
+        _routePress = null;
         _exitIntent = null;
         _worldSubmission = (latest, intent.Candidate.Value);
         _submittedRevision = latest.Revision;

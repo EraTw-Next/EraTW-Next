@@ -528,6 +528,25 @@ public partial class NextWorkbench
         NativeFrame ready;
         try
         {
+            await WaitForLayout();
+            foreach (var button in new[] { _depart, _cancelDeparture })
+            {
+                var center = button.GetGlobalRect().GetCenter();
+                ReadingPointer(center, true);
+                AssertNative(_routePress?.Button == button, "Route button missed pointer down.");
+                foreach (var point in new[] { Vector2.Zero, center })
+                {
+                    using var drag = new InputEventMouseMotion { Position = point, GlobalPosition = point,
+                        ButtonMask = MouseButtonMask.Left, Relative = point == center ? -center : center };
+                    GetViewport().PushInput(drag, true);
+                }
+                ReadingPointer(center, false);
+                ReadingPointer(center, true);
+                InterruptGesture();
+                ReadingPointer(center, false);
+                AssertNative(attempts == 0 && _exitIntent?.Candidate == route && _routePress is null,
+                    "A cancelled gesture submitted or cleared the route.");
+            }
             PressW1Button(_depart);
             ready = await WaitForFreshW1TimedMapAsync(map);
             AssertNative(attempts == 1 && _exitIntent is { Rejected: true } &&
