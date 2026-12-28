@@ -90,7 +90,10 @@ public partial class NextWorkbench
         private Control _answers = null!, _interactionPrompt = null!;
         private Button? _pressedAnswer;
         private MouseButton? _answerPointerDown;
-        private int _answerStart, _answerCapacity, _answerColumns, _revealedAnswer = -1;
+        // Remember the source item, never a rounded page boundary. Reflow
+        // can then change column count in either direction without drift.
+        private int _answerAnchor, _answerCapacity = 1, _answerColumns, _revealedAnswer = -1;
+        private int _answerStart => _answerAnchor / _answerCapacity * _answerCapacity;
         private string _questionText = "", _questionHeading = "", _answerBody = "";
         private Control _baseEdit = null!;
         private readonly Label[] _baseText = new Label[2];
@@ -865,13 +868,15 @@ public partial class NextWorkbench
             }
         }
 
-        private void LayoutAnswers(int start, bool resizing = false)
+        private void LayoutAnswers(int anchor, bool resizing = false)
         {
             if (_question is not { } frame) return;
             CancelAnswerPress();
             if (!resizing) _revealedAnswer = -1;
-            bool turning = start != _answerStart;
-            _answerStart = start;
+            int priorStart = _answerStart;
+            _answerAnchor = anchor;
+            int start = _answerStart;
+            bool turning = priorStart != start;
             var page = _confirmButtons;
             _confirmTitle.Text = _questionHeading;
             if (page.Total > page.Capacity)
@@ -986,7 +991,6 @@ public partial class NextWorkbench
             // Only generated choices and page controls are disposable.
             if (_answerKeys.Remove(_sendAnswer)) _buttons.Add(_sendAnswer);
             RetireAnswers(0);
-            _answerStart = 0;
             _question = IsNativeConfirmation(frame) ? frame : null;
             bool interaction = _question is not null && ReferenceEquals(frame, _owner._characterPrompt);
             // One set of controls and one dispatch path. A verified character
@@ -1087,8 +1091,6 @@ public partial class NextWorkbench
                 return;
             }
             int count = frame.Choices.Length;
-            int focused = resizing ? _answerKeys.FindIndex(key => key.HasFocus()) : -1;
-            int anchor = (uint)focused < (uint)count ? focused : _answerStart;
             if (_answerKeys.Count != count + (paged ? 2 : 0) + (search ? 1 : 0))
             {
                 RetireAnswers(count);
@@ -1107,7 +1109,7 @@ public partial class NextWorkbench
             }
             // Each page has at most 312 px of rows and a 52 px answer editor.
             // Keep off-page controls in native order, outside the clipped port.
-            _answerStart = anchor / _answerCapacity * _answerCapacity;
+            int currentPage = _answerAnchor / _answerCapacity;
             for (int i = 0; i < count; i++)
             {
                 var key = _answerKeys[i];
@@ -1116,10 +1118,10 @@ public partial class NextWorkbench
                     key.RemoveMeta("answer_short");
                     key.AddThemeFontSizeOverride("font_size", font);
                 }
-                int offset = i / _answerCapacity - _answerStart / _answerCapacity;
+                int offset = i / _answerCapacity - currentPage;
                 if (offset != 0) key.Position = new Vector2(0, offset * (312 + 52));
             }
-            LayoutAnswers(_answerStart, resizing);
+            LayoutAnswers(_answerAnchor, resizing);
         }
 
         private void BindAnswerKeys(NativeFrame frame)
@@ -1214,8 +1216,8 @@ public partial class NextWorkbench
                     if (!ReferenceEquals(frame, _question)) return;
                     // One reveal path for native Tab, directional navigation,
                     // source-number preview and the editable answer lookup.
-                    if (!_confirmButtons.Includes(index))
-                        LayoutAnswers(index / _answerCapacity * _answerCapacity);
+                    if (_confirmButtons.Includes(index)) _answerAnchor = index;
+                    else LayoutAnswers(index);
                     Reveal(entering: true);
                     if (_answerPointerDown != MouseButton.Left &&
                         (surface is null || _answerPointerDown is not (MouseButton.Middle or MouseButton.Right)))

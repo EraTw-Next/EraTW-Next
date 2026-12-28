@@ -197,7 +197,7 @@ public partial class NextWorkbench
         _transcript.AddThemeConstantOverride("line_separation", spacing);
         SetReadingMargins(_readingMargins, gutter);
         if (_scroll != null) StyleScrollPassage(_scroll.Passage);
-        ApplyHistoryTypography();
+        if (ReadingHistory) ApplyHistoryTypography();
     }
 
     private void ApplyHistoryTypography()

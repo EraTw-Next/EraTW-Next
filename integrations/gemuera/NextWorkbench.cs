@@ -156,7 +156,6 @@ public partial class NextWorkbench : Control
         BuildHistory();
         if (!await YieldBootFrame(budgeted: true, probe: "history")) return;
         BuildReadingSize();
-        _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
         ApplyModernCanvas();
         startup?.Mark("history");
         if (!await YieldBootFrame(budgeted: true)) return;

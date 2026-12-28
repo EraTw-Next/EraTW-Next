@@ -47,6 +47,21 @@ public partial class NextWorkbench
         center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _historyPanel = new PanelContainer { Name = "HistoryPanel" };
         center.AddChild(_historyPanel);
+        _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
+        _historyWindow.Resized += () => { if (ReadingHistory) ReflowHistory(); };
+        _showHistoryPerformancePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview");
+        // Player review reads the active journal. Only the session chooser
+        // needs to enumerate and sort archived journals from previous runs.
+        if (!_showHistoryPerformancePreview) return;
+        Directory.CreateDirectory(NextBridge.HistoryDirectory);
+        foreach (string path in Directory.EnumerateFiles(NextBridge.HistoryDirectory, "*.etnlog").OrderBy(File.GetLastWriteTimeUtc))
+            AddHistoryPath(path);
+    }
+
+    private void BuildHistoryReader()
+    {
+        // The shell owns overlay exclusion from startup. Create the search,
+        // text and navigation controls once, on the first permitted visit.
         var layout = new VBoxContainer();
         layout.AddThemeConstantOverride("separation", 8);
         _historyPanel.AddChild(layout);
@@ -60,6 +75,7 @@ public partial class NextWorkbench
             AccessibilityName = "历史会话", ClipText = true, FitToLongestItem = false,
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
+        foreach (string path in _historyPaths) _historySessions.AddItem(Path.GetFileNameWithoutExtension(path));
         _historySessions.ItemSelected += index => _ = RenderHistoryAsync(firstOverride: 0, originOverride: 0);
         var filters = new HBoxContainer();
         layout.AddChild(filters);
@@ -71,7 +87,6 @@ public partial class NextWorkbench
         };
         _historyTechnical.Toggled += _ => ApplyHistoryView();
         filters.AddChild(_historyTechnical);
-        _showHistoryPerformancePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview");
         _historyPerformancePreview = new CheckButton
         {
             Name = "HistoryPerformancePreview", Text = "演出预览", Visible = _showHistoryPerformancePreview,
@@ -127,18 +142,13 @@ public partial class NextWorkbench
         };
         _historyTabs = [_historySessions, _historyTechnical, _historyPerformancePreview, .. _backlog.Tabs, _historyText, _historyPrevious, _historyNext,
             _historyLatest, back];
-        // ShowHistoryPage always sizes the panel before making it visible.
-        GetWindow().SizeChanged += () => { if (ReadingHistory) ReflowHistory(); };
-        Directory.CreateDirectory(NextBridge.HistoryDirectory);
-        foreach (string path in Directory.EnumerateFiles(NextBridge.HistoryDirectory, "*.etnlog").OrderBy(File.GetLastWriteTimeUtc))
-            AddHistoryPath(path);
     }
 
     private void AddHistoryPath(string path)
     {
         if (_historyPaths.Contains(path)) return;
         _historyPaths.Add(path);
-        _historySessions.AddItem(Path.GetFileNameWithoutExtension(path));
+        _historySessions?.AddItem(Path.GetFileNameWithoutExtension(path));
     }
 
     private void AddHistorySession(PresentationJournal journal) => AddHistoryPath(journal.Path);
@@ -157,6 +167,7 @@ public partial class NextWorkbench
             _scroll?.ObserveHistoryTurn();
         }
         if (!ReadingHistory && !OpenPanel(UiLayer.History, CloseHistory)) return;
+        if (_historyTabs.Length == 0) BuildHistoryReader();
         _historyOpened = _shown;
         _historyFocus = GetViewport().GuiGetFocusOwner();
         if (index >= 0) _historySessions.Select(index);

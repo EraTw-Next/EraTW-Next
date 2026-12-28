@@ -331,7 +331,6 @@ public partial class NextWorkbench
             var previousPreview = previousBody?.Text;
             var previousOffset = previousBody?.GetVScrollBar().Value ?? 0;
             int revealed = _revealedAnswer;
-            int previousStart = _answerStart;
             int focusedAnswer = repeatPrompt ? _answerKeys.FindIndex(b => b.HasFocus()) : -1;
             if (HomeMenu(frame)) PrepareHomeStep(frame);
             ObserveChoice(frame);
@@ -353,6 +352,9 @@ public partial class NextWorkbench
             timing?.Part("commands");
             ResetReading(speaker, raw);
             timing?.Mark("options");
+            // Rebind fresh permissions, but lay out just the reader's current
+            // page on a repeated timed prompt. A different question starts over.
+            if (!repeatPrompt || _answerAnchor >= frame.Choices.Length) _answerAnchor = 0;
             SyncStatusTools(frame);
             timing?.Part("tools");
             BindWorldHud(frame);
@@ -414,8 +416,6 @@ public partial class NextWorkbench
             }
             if (repeatPrompt && ReferenceEquals(_question, frame))
             {
-                if (previousStart > 0 && previousStart < frame.Choices.Length)
-                    LayoutAnswers(previousStart / _answerCapacity * _answerCapacity);
                 StyleActionButtons(_rows.Concat(_confirmButtons.Where(key => !UsesHudStyle(key))));
                 TintModernHud(timedRefresh: true);
                 if (_confirmBody == previousBody && previousText == _answerBody &&
