@@ -40,7 +40,11 @@ public partial class NextWorkbench
         if (!open) _overlays.Closed(UiLayer.Settings);
         _boot.SetDrawerOpen(open);
         InterruptGesture();
-        if (open) _scroll?.PauseForGesture();
+        if (open)
+        {
+            _drawer.SetAuthorAvailable(AuthoringAvailable);
+            _scroll?.PauseForGesture();
+        }
         else _scroll?.RefreshVolumeLabel();
         if (_nativeMain == null) return;
         SyncPanelInput();

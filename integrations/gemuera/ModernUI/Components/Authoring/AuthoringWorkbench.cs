@@ -26,6 +26,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     public event Action? CloseRequested;
     internal event Action? PrivacyRequested;
+    internal event Action<string?, bool>? DocumentChanged;
 
     private readonly Func<bool> _composing;
     private readonly Func<LineEdit, bool> _fieldComposing;
@@ -88,6 +89,8 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private bool AwaitComposition()
     {
+        if (IsVisibleInTree() && GetViewport().GuiGetFocusOwner() is LineEdit field &&
+            IsAncestorOf(field) && _fieldComposing(field)) return true;
         if (_story == null || !_composing()) return false;
         _saveWanted = false;
         if (IsVisibleInTree())
@@ -98,14 +101,14 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         return true;
     }
     public bool Saving => _saving;
-    internal string? Document => _story?.Path;
+    private string? Document => _story?.Path;
 
     public void Activate(bool fromTitle = false, bool fromSettings = false, int privacyKey = 10)
     {
         _title.Text = fromSettings ? "设置  /  作者工作台" : "作者工作台";
         _close.Text = fromSettings ? "返回设置" : fromTitle ? "返回标题" : "返回游玩";
         _hide.Text = $"遮屏 · F{privacyKey} 恢复";
-        _hide.TooltipText = $"遮住工作台与游戏并静音，单按 F{privacyKey} 恢复";
+        _hide.TooltipText = $"编辑时按 Ctrl+F{privacyKey} 遮屏并静音，单按 F{privacyKey} 恢复";
         Show();
         SetProcessInput(true);
         SetProcess(true);
@@ -135,6 +138,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     public void Suspend()
     {
+        Edited();
         _saveWanted = false;
         SetProcess(false);
         SetProcessInput(false);
@@ -201,6 +205,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     public override void _ExitTree()
     {
+        DocumentChanged = null;
         Shutdown();
         // Normal shutdown already awaited DrainAsync. A forced tree removal
         // must not synchronously wait for a pending save on the Godot thread.
@@ -540,7 +545,6 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         // review may offer its diff only once the workspace is visible again.
         if (_saveWanted && !_checking && _analysis?.Proposal != null)
         {
-            _saveWanted = false;
             RequestSave();
             return;
         }
@@ -691,6 +695,11 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             if (visit != _visit) return;
             if (disk.Root != original.Root || disk.Path != original.Path)
                 throw new InvalidOperationException("工程或文稿路径不一致，已保留草稿。");
+            if (!IsVisibleInTree() || AwaitComposition())
+            {
+                Status("已保留草稿。准备好后按 Ctrl+S 重新核对磁盘版本。");
+                return;
+            }
             Status("请核对磁盘内容。取消后可按 Ctrl+S 再次核对。");
             Ask("核对磁盘版本   ·   保留当前编辑内容",
                 $"仅更新比较基准，不写入文件。\n{disk.Root}\n{disk.Path}\n\n{disk.Text}", "用此版本比较", () =>
@@ -708,6 +717,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     private void RequestSave()
     {
         if (AwaitComposition()) return;
+        _saveWanted = false;
         Edited();
         if (_busy || _picker is { Visible: true } || (!_dirty && !_conflict) || _story == null || _project == null || !_host.Connected || _question.Visible ||
             !IsVisibleInTree()) return;
@@ -725,7 +735,6 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             if (!_checking) _debounce = 0;
             return;
         }
-        _saveWanted = false;
         string text = _observedText;
         var original = _story;
         int count = _analysis.Diagnostics.Length;

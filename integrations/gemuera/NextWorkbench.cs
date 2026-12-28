@@ -427,6 +427,7 @@ public partial class NextWorkbench : Control
         {
             if (_traceProjection) panelsMs = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             SyncTitle();
+            if (worked && DrawerOpen) _drawer.SetAuthorAvailable(AuthoringAvailable);
             ObserveSceneMedia();
             RenderTimedInputNotice();
             PlaceFloatingWindows();

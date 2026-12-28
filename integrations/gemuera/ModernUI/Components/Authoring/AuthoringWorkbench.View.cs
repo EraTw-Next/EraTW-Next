@@ -139,9 +139,20 @@ internal sealed partial class AuthoringWorkbench
         next.Pressed += () => FindText(false);
         done.Pressed += CloseFind;
         right.AddChild(_editor);
+        _editor.Resized += () =>
+        {
+            if (_story == null || !_editor.IsVisibleInTree() || !_editor.HasFocus() && !_editor.HasSelection()) return;
+            // Godot counts a partially clipped last line as visible. Keep a
+            // search hit readable when the inspector takes back its rows.
+            int bottom = _editor.GetPosAtLineColumn(_editor.GetCaretLine(), _editor.GetCaretColumn()).Y;
+            if (bottom < _editor.GetLineHeight() || bottom > _editor.Size.Y - 5)
+                _editor.CenterViewportToCaret();
+        };
         right.AddChild(_tabs);
         _tabs.AddChild(_issues);
         _tabs.AddChild(_outline);
+        _issues.Resized += _issues.EnsureCurrentIsVisible;
+        _outline.Resized += _outline.EnsureCurrentIsVisible;
         _tabs.AddChild(_preview);
         _tabs.SetTabTitle(2, "对白预览");
         _preview.TooltipText = "仅展示字面对白，不执行条件和调用。";
@@ -171,9 +182,11 @@ internal sealed partial class AuthoringWorkbench
     internal void SetSkin((FolioSkin Skin, Theme Theme) appearance)
     {
         var (skin, theme) = appearance;
-        if (Theme == theme) return;
+        if (_skin == skin && Theme != null) return;
         _skin = skin;
-        Theme = theme;
+        // The editor scales its default size independently. Share fonts and
+        // styles without changing the settings or command sheets on resize.
+        Theme = (Theme)theme.Duplicate();
         Color paper = skin.Solid, ink = skin.Ink, gold = skin.Gold;
         Color selected = paper.Lerp(skin.Accent, .38f);
         _foundation.BgColor = paper;
@@ -238,7 +251,10 @@ internal sealed partial class AuthoringWorkbench
         _help.Visible = Size.X >= Px(1120);
         _position.TooltipText = "当前行与列";
         _encoding.Visible = !compact;
-        _position.Visible = Size.X >= 740;
+        _position.Visible = Size.X >= 600;
+        // Keep two selectable rows below the tab bar at the smallest window.
+        // Taller windows give the remaining space to the manuscript.
+        _tabs.CustomMinimumSize = new Vector2(0, Px(compact ? 116 : 148));
         _foundation.ContentMarginLeft = _foundation.ContentMarginRight = compact ? 8 : Px(18);
         _foundation.ContentMarginTop = _foundation.ContentMarginBottom = compact ? 5 : Px(12);
         _body.AddThemeConstantOverride("separation", compact ? 4 : Px(7));
@@ -344,6 +360,7 @@ internal sealed partial class AuthoringWorkbench
         ShowTools();
         _encoding.Text = _story?.Encoding.ToUpperInvariant() ?? "";
         _file.TooltipText = _story?.Path ?? "";
+        DocumentChanged?.Invoke(Document, _dirty || _conflict);
         if (returnFromRead && !_question.Visible && _picker is not { Visible: true })
             FocusWorkspace();
     }
@@ -363,8 +380,7 @@ internal sealed partial class AuthoringWorkbench
         bool workspaceKey = key.Keycode is Key.Tab or Key.F6 ||
             shortcut && key.Keycode is Key.S or Key.F or Key.O or Key.Key1 or Key.Key2 or Key.Key3;
         // A filter or path composition belongs to that field, never to the manuscript.
-        if (workspaceKey && (GetViewport().GuiGetFocusOwner() is LineEdit field && _fieldComposing(field) ||
-            AwaitComposition()))
+        if (workspaceKey && AwaitComposition())
         {
             GetViewport().SetInputAsHandled();
             return;

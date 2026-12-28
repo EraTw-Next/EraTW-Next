@@ -22,12 +22,30 @@ internal sealed partial class PresentationDrawer
         var tab = _tabs[^1];
         tab.Text = (_compact == true ? "" : "　　  ") + (draft ? "作者工作台 ●" : "作者工作台");
         tab.AccessibilityDescription = (draft ? "未保存 · " : "") + (path ?? "打开本地故事工程");
-        tab.TooltipText = $"作者工作台   Ctrl + 6\n{tab.AccessibilityDescription}";
+        AuthorHint(tab);
+    }
+
+    private static void AuthorHint(Button tab) => tab.TooltipText =
+        (tab.Disabled ? "请先完成当前操作，再进入作者工作台" : "作者工作台   Ctrl + 6") + "\n" + tab.AccessibilityDescription;
+
+    internal void SetAuthorAvailable(bool available)
+    {
+        var tab = _tabs[^1];
+        if (tab.Disabled == !available) return;
+        tab.Disabled = !available;
+        AuthorHint(tab);
+        if (!available && tab.HasFocus()) FocusCurrentTab();
+        UpdateDirectoryButton();
     }
 
     private void EnterCategory(int index, bool focusPage = false)
     {
-        if (index == _pages.Length) { AuthorRequested?.Invoke(); return; }
+        if (index == _pages.Length)
+        {
+            if (_tabs[^1].Disabled) Status("请先完成当前操作，再进入作者工作台。");
+            else AuthorRequested?.Invoke();
+            return;
+        }
         SelectPage(index);
         if (focusPage) FocusPage();
     }
@@ -53,7 +71,8 @@ internal sealed partial class PresentationDrawer
     private void UpdateDirectoryButton()
     {
         _keys.Text = _directory.Visible ? "方向键选择    Enter 定位    Esc 返回" :
-            _compact == true ? "Tab 切换焦点" : "Ctrl + 1–5 切页    Ctrl + 6 创作    Tab 移动";
+            _compact == true ? "Tab 切换焦点" : _tabs[^1].Disabled ? "Ctrl + 1–5 切页    Tab 移动" :
+            "Ctrl + 1–5 切页    Ctrl + 6 创作    Tab 移动";
         _index.SetPressedNoSignal(_directory.Visible);
         _index.Text = _directory.Visible ? "返回列表" : _compact == true ? "分组直达" : "分组直达   Ctrl + G";
     }
