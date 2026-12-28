@@ -30,8 +30,6 @@ internal sealed partial class FloatingArtWindow : Control
         FocusMode = FocusModeEnum.None;
         MouseFilter = MouseFilterEnum.Stop;
         MouseForcePassScrollEvents = false;
-        Theme = new Theme { DefaultFont = new SystemFont
-            { FontNames = ["Noto Sans CJK SC", "Microsoft YaHei UI", "PingFang SC", "sans-serif"] } };
 
         var panel = new Panel { MouseFilter = MouseFilterEnum.Ignore };
         var ink = new StyleBoxFlat { BgColor = new Color("0f1923"), BorderColor = new Color("ac8656") };

@@ -82,7 +82,14 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
     internal void SetPaused(bool paused)
     {
         _paused = paused;
-        if (_player?.Stream != null) _player.StreamPaused = paused;
+        SyncPlayback();
+    }
+
+    // Let FFmpeg fill both bounded queues while the first texture is
+    // pending. The mixer must not consume the opening before it can be seen.
+    private void SyncPlayback()
+    {
+        if (_player?.Stream != null) _player.StreamPaused = _paused || FrameIndex < 0;
     }
 
     public override void _Process(double delta)
@@ -108,7 +115,9 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
             _image.SetData(info.Width, info.Height, false, Image.Format.Rgba8, pixels);
             _texture!.Update(_image);
         }
+        bool first = FrameIndex < 0;
         FrameIndex = index;
+        if (first) SyncPlayback();
     }
 
     bool IMediaSink.PushPcm(ReadOnlySpan<byte> pcm)
@@ -125,6 +134,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
                 { MixRate = MediaInfo.SampleRate, BufferLength = .12f };
             _player.VolumeLinear = _muted ? 0 : _gain;
             _player.Play();
+            SyncPlayback();
             _playback = (AudioStreamGeneratorPlayback)_player.GetStreamPlayback();
             // Godot 4.7's playback keeps a raw generator pointer. Stop schedules
             // one last mix, so the generator must live as long as the playback.

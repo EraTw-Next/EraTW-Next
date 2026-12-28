@@ -53,6 +53,7 @@ public partial class NextWorkbench
             _betaScene.AddChild(_landscape = new LoadingLandscape { Name = "UnmappedLandscape" });
             _sky = MediaLayer(-8, -8, 1936, 1096, true);
             BuildCast();
+            if (!await owner.YieldBootFrame(budgeted: true)) return false;
             BuildEffects();
             BuildLocationCard();
             startup?.Part("scene");

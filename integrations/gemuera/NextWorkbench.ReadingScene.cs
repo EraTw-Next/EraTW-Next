@@ -63,8 +63,7 @@ public partial class NextWorkbench
 
     private async Task<bool> BuildSceneToolbarAsync(VBoxContainer layout)
     {
-        _readingTheme = CreateReadingTheme();
-        ConfigureReadingFonts();
+        if (!await ConfigureReadingFontsAsync()) return false;
         SetThemeRoles(_readingTheme, CurrentPalette);
         layout.AddThemeConstantOverride("separation", 0);
         _toolbarShell = new PanelContainer { Theme = _readingTheme };
@@ -194,11 +193,7 @@ public partial class NextWorkbench
             ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             MouseFilter = MouseFilterEnum.Ignore };
         _frameTextLabels.Add(_stageTitle);
-        _stageTitle.AddThemeFontOverride("font", new SystemFont
-        {
-            FontNames = ["Noto Serif CJK SC", "Songti SC", "SimSun", "serif"],
-            AllowSystemFallback = true
-        });
+        _stageTitle.AddThemeFontOverride("font", _serifTypeface.Font);
         masthead.AddChild(_stageTitle);
         _stageStatus = new PanelContainer
         {

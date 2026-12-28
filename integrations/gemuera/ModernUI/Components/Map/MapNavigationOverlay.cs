@@ -65,8 +65,6 @@ internal sealed partial class MapNavigationOverlay : Control
         Visible = false;
         MouseFilter = MouseFilterEnum.Stop;
         MouseForcePassScrollEvents = false;
-        Theme = new Theme { DefaultFont = new SystemFont
-            { FontNames = ["Noto Sans CJK SC", "Microsoft YaHei UI", "PingFang SC", "sans-serif"] } };
         AddChild(new ColorRect { Name = "MapShade", Color = new Color("071717bb"), MouseFilter = MouseFilterEnum.Ignore });
         GetChild<Control>(0).SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(_paper);

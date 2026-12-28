@@ -39,8 +39,6 @@ internal sealed partial class SceneMediaWindow : Control, IWindowMediaPlayer<Sna
         SetProcess(false);
         TooltipText = "拖动浮窗，靠近边缘停靠 · 滚轮缩放";
         MouseDefaultCursorShape = CursorShape.Move;
-        Theme = new Theme { DefaultFont = new SystemFont
-            { FontNames = ["Noto Sans CJK SC", "Microsoft YaHei UI", "PingFang SC", "sans-serif"] } };
         var header = new Panel { MouseFilter = MouseFilterEnum.Ignore };
         var paper = new StyleBoxFlat { BgColor = new Color("161e2c"), BorderColor = new Color("b88557"), BorderWidthTop = 2, CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3 };
         header.AddThemeStyleboxOverride("panel", paper);

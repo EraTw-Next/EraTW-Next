@@ -23,8 +23,8 @@ public partial class NextWorkbench
         private bool _manualAnswerExpanded;
         private (Key Key, NativeFrame Frame, string Query)? _lookupPress;
         private string _original = "", _localWords = "", _storyMode = "", _storyHint = "";
-        private readonly record struct PagePress(Control Surface, NativeFrame? Frame,
-            Key? Key = null, (int Device, JoyButton Button)? Pad = null, Vector2 Origin = default);
+        private readonly record struct PagePress(Control Surface, NativeFrame Frame,
+            Key? Key = null, (int Device, JoyButton Button)? Pad = null, Vector2 Origin = default, long? Epoch = null);
         private PagePress? _armed;
         private float _wheelTravel;
         private (NativeFrame Frame, string Text)? _answerPress;
@@ -667,7 +667,7 @@ public partial class NextWorkbench
             // Keep its identity until release so inertia cannot turn the page.
             if (_armed is { } held)
             {
-                _armed = held with { Frame = null };
+                _armed = held with { Epoch = null };
                 return true;
             }
             bool up = wheel.ButtonIndex == MouseButton.WheelUp;
@@ -734,16 +734,19 @@ public partial class NextWorkbench
             }
             else return;
             if (!passageClick) surface.AcceptEvent();
-            var press = _armed;
-            CancelPagePress();
-            if (e.IsCanceled()) return;
             if (e.IsPressed())
             {
-                if (press == null) _armed = stroke;
+                // A fresh deliberate press takes ownership. Its release can
+                // advance once even while the previous device is still held.
+                _wheelTravel = 0;
+                _armed = e.IsCanceled() ? null : stroke with { Epoch = PlayerGestureEpoch() };
                 return;
             }
-            if (press is { } start && start.Surface == surface && ReferenceEquals(start.Frame, _frame) &&
-                start.Key == stroke.Key && start.Pad == stroke.Pad &&
+            if (_armed is not { } start || start.Surface != surface ||
+                start.Key != stroke.Key || start.Pad != stroke.Pad) return;
+            CancelPagePress();
+            if (!e.IsCanceled() && ReferenceEquals(start.Frame, _frame) &&
+                start.Epoch is long epoch && PlayerGestureEpoch() == epoch &&
                 start.Origin.DistanceTo(stroke.Origin) < PageDragThreshold)
                 TurnPage(passageClick);
         }

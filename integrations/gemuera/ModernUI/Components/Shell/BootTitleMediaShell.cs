@@ -8,7 +8,8 @@ namespace EraTW.Next.GEmuera;
 internal sealed partial class BootTitleMediaShell : Control
 {
     private readonly BootFlow _flow = new();
-    private readonly MediaSurface _film = new();
+    // Pump the first texture before applying this frame's fade and gain.
+    private readonly MediaSurface _film = new() { ProcessPriority = -1 };
     private readonly LoadingLandscape _landscape = new();
     private readonly TitleNavigation _menu = new();
     private readonly Button _status = new(), _skip = new(), _settings = new(), _exit = new() { Name = "BootExit", Visible = false };

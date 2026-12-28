@@ -30,6 +30,10 @@ public partial class NextWorkbench
         _modernSlots = new(Slot("Play"), Slot("Hud"), Slot("Media"), Slot("Panels", 84), Slot("Privacy", 120),
             new HostCommandProxy(CurrentCommandWait), _overlays, new MapNavigationPresenter(),
             CreateBackendSettings, () => new PythonAuthoringWorkbenchHost(), MountSceneMediaWindow);
+        // Resolve one system face for the map and both floating windows.
+        // Their colors and sizes stay independent of the reading palette.
+        _readingTheme = CreateReadingTheme();
+        _modernSlots.Media.Theme = _modernSlots.Panels.Theme = new Theme { DefaultFont = _readingTheme.DefaultFont };
         _commands = _modernSlots.Commands;
         _modernSlots.Play.Resized += FitScroll;
     }

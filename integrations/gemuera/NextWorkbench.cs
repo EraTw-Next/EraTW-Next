@@ -148,6 +148,7 @@ public partial class NextWorkbench : Control
         ConfigureBackdrop(OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(backgroundArg, StringComparison.Ordinal))
             ?[backgroundArg.Length..]);
         startup?.Mark("reading");
+        if (!await YieldBootFrame(budgeted: true)) return;
         BuildWorldNavigation(_hostArea,
             _test || (!explicitGameRoot && OS.GetCmdlineUserArgs().Contains("--next-w1-original")));
         startup?.Mark("navigation");
