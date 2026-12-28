@@ -99,7 +99,8 @@ public partial class NextWorkbench
             _settingTabs[_settingIndex].GrabFocus();
             if (_settingIndex == 4) RefreshAiConnectionPage();
             if (_settingIndex == 5) { RefreshAiPlanPage(); RefreshAiMemoryPage(); }
-            StyleActionButtons(_buttons.Where(b => b.IsVisibleInTree() && _settings.IsAncestorOf(b)));
+            foreach (var key in _buttons)
+                if (key.IsVisibleInTree() && _settings.IsAncestorOf(key)) StyleActionButton(key);
             RefreshSettingsLabels();
         }
 

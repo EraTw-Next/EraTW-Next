@@ -106,7 +106,6 @@ public partial class NextWorkbench
                 key.MouseForcePassScrollEvents = false;
                 key.AccessibilityName = label;
                 key.Hide();
-                _buttons.Add(key);
                 return key;
             }
             _toolsKey = Tab("工具", 1640, 76, 126);
@@ -142,7 +141,6 @@ public partial class NextWorkbench
             _moveTab = _categories[^1];
             _inventoryStop = AddButton(this, "", 1640, 168, 264, 40, StopInventorySwitch, 17);
             _inventoryStop.Hide();
-            _buttons.Add(_inventoryStop);
             GetWindow().FocusExited += StopInventorySwitch;
             VisibilityChanged += () => { if (!Visible) StopInventorySwitch(); };
         }

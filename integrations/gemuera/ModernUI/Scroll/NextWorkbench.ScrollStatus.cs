@@ -892,11 +892,7 @@ public partial class NextWorkbench
                 for (int i = 0; i < page.Total; ++i) _answerKeys[i].Position -= scroll;
             }
             if (!page[start].HasMeta("answer_short")) ArrangeAnswerGrid(frame, page, editor);
-            if (turning && !resizing)
-            {
-                StyleActionButtons(page.Where(key => !UsesHudStyle(key)));
-                TintModernHud(timedRefresh: true);
-            }
+            if (turning && !resizing) TintModernHud();
             float height = page[page.End - 1].GetRect().End.Y;
             if (editor)
             {
@@ -989,7 +985,7 @@ public partial class NextWorkbench
             _pointerPad = null;
             // The persistent editor owns its submit button across redraws.
             // Only generated choices and page controls are disposable.
-            if (_answerKeys.Remove(_sendAnswer)) _buttons.Add(_sendAnswer);
+            _answerKeys.Remove(_sendAnswer);
             RetireAnswers(0);
             _question = IsNativeConfirmation(frame) ? frame : null;
             bool interaction = _question is not null && ReferenceEquals(frame, _owner._characterPrompt);
@@ -1086,7 +1082,6 @@ public partial class NextWorkbench
                 _answers.Size = new Vector2(width, buttons == 0 ? 46 : 94);
                 FitQuestion();
                 _confirmBody.ScrollToParagraph(_promptParagraph);
-                _buttons.Remove(_sendAnswer);
                 _answerKeys.Add(_sendAnswer);
                 return;
             }

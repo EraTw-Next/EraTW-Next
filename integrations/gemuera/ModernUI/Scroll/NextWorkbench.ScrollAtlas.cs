@@ -199,6 +199,7 @@ public partial class NextWorkbench
                 if (_tripKey.IsVisibleInTree()) ShowOptions("出行","仅显示当前可选的出行指令。",TripCommands());
             });
             _tripKey.Hide();
+            _buttons.Remove(_tripKey);
             _atlas=CreateChrome(_veil,428,126,1064,724,out _atlasRim);
             _atlas.Hide(); _atlas.MouseForcePassScrollEvents=false;
             _atlasTitle=At(_atlas,new Control {MouseDefaultCursorShape=CursorShape.Move},14,8,850,55);

@@ -242,9 +242,30 @@ public partial class NextWorkbench
             _owner._overlays.Closed(UiLayer.Menu);
         }
 
+        private void RetireWait()
+        {
+            CancelBetaAdvice();
+            PlayBetaEffect("clear");
+            _message.Hide();
+            _focusPerson = null;
+            _chosenPersonId = null;
+            ClearButtons(_rows);
+            _lastCommon = -1;
+            _group = "";
+            _folded = false;
+            _actorActions.GetParent<ScrollContainer>().ScrollVertical = 0;
+            _selfActions.GetParent<ScrollContainer>().ScrollVertical = 0;
+            _targetList.GetParent<ScrollContainer>().ScrollVertical = 0;
+            _manualAnswerExpanded = false;
+            if (_answer.HasImeText()) _answer.CancelIme();
+            if (DialogueInput.HasImeText()) DialogueInput.CancelIme();
+            _answer.Clear(); DialogueInput.Clear(); _localWords = "";
+            if (_intent.Visible) ToggleIntent(false, restoreFocus: false);
+        }
+
         internal void Present(NativeFrame frame, bool menu, string speaker, string raw, ProjectionTrace? timing)
         {
-            bool renewSide = menu && RenewSide(frame);
+            bool renewSide = _frame != null && menu && RenewSide(frame);
             var inspecting = BetaProfileVisible ? _profilePerson : _actorMenu.IsVisibleInTree() ? _inspected : null;
             var inspectedSlot = renewSide && inspecting != null && _owner._overlays.Top == UiLayer.Menu
                 ? _sceneNames.Find(slot => ReferenceEquals(slot.Person, inspecting)) : null;
@@ -269,7 +290,7 @@ public partial class NextWorkbench
             }
             // Only the same read-only page can retain an in-flight local click.
             if (keepMap) CancelReadingGesture();
-            else
+            else if (_frame != null || _veil.Visible)
             {
                 CancelGesture(renewSide);
                 if (!keepCatalogue && inspectedSlot is null)
@@ -284,27 +305,8 @@ public partial class NextWorkbench
             bool sameWait = _frame is not null && _frame.LoadEpoch == frame.LoadEpoch &&
                 _frame.ContentEpoch == frame.ContentEpoch && (NativeDecision.KeepsTextDraft(_frame, frame) ||
                 NativeDecision.KeepsChoicePage(_frame, frame));
-            if (!sameWait || _frame!.Region?.Current?.Room != frame.Region?.Current?.Room ||
-                _frame.Region?.Current?.Area != frame.Region?.Current?.Area)
-            {
-                CancelBetaAdvice();
-                PlayBetaEffect("clear");
-                _message.Hide();
-                _focusPerson = null;
-                _chosenPersonId = null;
-                ClearButtons(_rows);
-                _lastCommon = -1;
-                _group = "";
-                _folded = false;
-                _actorActions.GetParent<ScrollContainer>().ScrollVertical = 0;
-                _selfActions.GetParent<ScrollContainer>().ScrollVertical = 0;
-                _targetList.GetParent<ScrollContainer>().ScrollVertical = 0;
-                _manualAnswerExpanded = false;
-                if (_answer.HasImeText()) _answer.CancelIme();
-                if (DialogueInput.HasImeText()) DialogueInput.CancelIme();
-                _answer.Clear(); DialogueInput.Clear(); _localWords = "";
-                if (_intent.Visible) ToggleIntent(false, restoreFocus: false);
-            }
+            if (_frame != null && (!sameWait || _frame.Region?.Current?.Room != frame.Region?.Current?.Room ||
+                _frame.Region?.Current?.Area != frame.Region?.Current?.Area)) RetireWait();
             timing?.Part("retire");
             bool keepDirectory = sameWait && _directoryView.IsVisibleInTree() &&
                 _group is ("全部" or "交流" or "日常" or "休憩") && NativeDecision.KeepsChoicePage(_frame, frame) &&
@@ -416,8 +418,7 @@ public partial class NextWorkbench
             }
             if (repeatPrompt && ReferenceEquals(_question, frame))
             {
-                StyleActionButtons(_rows.Concat(_confirmButtons.Where(key => !UsesHudStyle(key))));
-                TintModernHud(timedRefresh: true);
+                TintModernHud();
                 if (_confirmBody == previousBody && previousText == _answerBody &&
                     _confirmBody.IsVisibleInTree() && !_owner.PresentationOwnsInput &&
                     !_veil.Visible && !_intent.Visible && !_notice.Visible && !OutsideDialog)
@@ -481,40 +482,31 @@ public partial class NextWorkbench
             group.RemoveRange(start, group.Count - start);
         }
 
-        private void StyleActionButtons(System.Collections.Generic.IEnumerable<Button> buttons, bool timedRows = false)
+        private void StyleActionButton(Button b)
         {
             var p = CurrentLook;
             var token = BetaThemes[_themeIndex];
-            foreach (var b in buttons)
+            bool? state = b.HasMeta("native_checked") ? b.GetMeta("native_checked").AsBool() : null;
+            bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName ||
+                state == true || b == _agent && _suggestions is { Length: > 0 } || b.HasMeta("native_active");
+            b.BeginBulkThemeOverride();
+            try
             {
-                if (!b.IsVisibleInTree() && _settings.IsAncestorOf(b)) continue;
-                // TintModernHud supplies the complete style for these rows.
-                // Avoid a temporary theme and layout invalidation while held.
-                if (timedRows && _right.IsAncestorOf(b) && UsesHudStyle(b)) continue;
-                bool? state = b == _auto ? BetaAutoEnabled :
-                    b.HasMeta("native_checked") ? b.GetMeta("native_checked").AsBool() : null;
-                bool marked = b == _settingTabs[_settingIndex] || b.Text == BetaThemeName || _categories.Contains(b) && b.Text == _group ||
-                    state == true || b == _agent && _suggestions is { Length: > 0 } ||
-                    b == _answerToggle && _manualAnswerExpanded || b.HasMeta("native_active");
-                b.BeginBulkThemeOverride();
-                try
+                StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
+                if (state is bool on) SwitchInk(b, p, on);
+                else if (_paperActions.IsAncestorOf(b))
                 {
-                    StyleButton(b, Colors.Transparent, null, marked ? p.AccentText : p.Ink, p.AccentText, 0, token.Radius, marked);
-                    if (state is bool on) SwitchInk(b, p, on);
-                    else if (_categories.Contains(b) || _paperActions.IsAncestorOf(b) || PaperMenu && b == _allActions)
-                    {
-                        Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
-                        Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
-                        b.AddThemeStyleboxOverride("normal", Box(fill, marked ? p.AccentBar : p.ChromeBorder,
-                            marked ? 2 : 1, token.Radius, 6, 3));
-                        b.AddThemeColorOverride("font_color", ink);
-                        b.AddThemeColorOverride("font_focus_color", ink);
-                        b.AddThemeColorOverride("font_hover_color", WorkbenchSurface.Legible(p.AccentText, p.HoverBg));
-                        b.AddThemeColorOverride("font_pressed_color", WorkbenchSurface.Legible(p.AccentText, p.PressedBg));
-                    }
+                    Color fill = new(marked ? p.ActiveSealBg : p.ChromeBg, 1);
+                    Color ink = WorkbenchSurface.Legible(marked ? p.ActiveText : p.Ink, fill, 7);
+                    b.AddThemeStyleboxOverride("normal", Box(fill, marked ? p.AccentBar : p.ChromeBorder,
+                        marked ? 2 : 1, token.Radius, 6, 3));
+                    b.AddThemeColorOverride("font_color", ink);
+                    b.AddThemeColorOverride("font_focus_color", ink);
+                    b.AddThemeColorOverride("font_hover_color", WorkbenchSurface.Legible(p.AccentText, p.HoverBg));
+                    b.AddThemeColorOverride("font_pressed_color", WorkbenchSurface.Legible(p.AccentText, p.PressedBg));
                 }
-                finally { b.EndBulkThemeOverride(); }
             }
+            finally { b.EndBulkThemeOverride(); }
         }
 
         internal void StyleGallery()
@@ -596,9 +588,9 @@ public partial class NextWorkbench
             if (_question is { } ask && _confirmBody.GetThemeFontSize("normal_font_size") != PromptFont)
                 SizeQuestion(ask, resizing: true);
             timing?.Part("labels");
-            // TintModernHud supplies the full style for ordinary answers.
-            StyleActionButtons(_buttons.Concat(_rows).Concat(_items).Concat(_directoryItems)
-                .Concat(_confirmButtons.Where(key => !UsesHudStyle(key))));
+            foreach (var key in _buttons)
+                if (key.IsVisibleInTree() || !_settings.IsAncestorOf(key)) StyleActionButton(key);
+            foreach (var key in _items) StyleActionButton(key);
             timing?.Part("buttons");
             // These controls sit over illustrated scenery rather than on a panel.
             foreach (var tab in new[] { _toolsKey, _itemLookup, _inventoryStop })

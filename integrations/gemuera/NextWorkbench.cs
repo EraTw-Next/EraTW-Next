@@ -515,8 +515,8 @@ public partial class NextWorkbench : Control
                     _choiceOffset = 0;
                     _choiceScroll.ScrollVertical = 0;
                     if (_choiceButtons.Any(button => button.HasFocus())) _actionHeading.GrabFocus();
+                    CancelShortcut();
                 }
-                if (!SameVisibleDecision(_shown, frame)) CancelShortcut();
                 if (_waitPress is { } press && !press.Wait.SameInput(frame)) _waitPress = null;
                 // Atlas rows can outlive the native decision even when no
                 // route is selected yet. Keep presses only on equivalent polls.

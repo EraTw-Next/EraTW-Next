@@ -542,8 +542,10 @@ public partial class NextWorkbench
             _directoryView.Hide();
             _common.Show();
             BindInventory(frame);
+            bool atlas = AtlasMenu(frame);
+            bool question = IsNativeConfirmation(frame);
             _shop = Menu && ShopMenu(frame);
-            _training = !_shop && Menu && !AtlasMenu(frame) && !IsNativeConfirmation(frame) &&
+            _training = !_shop && Menu && !atlas && !question &&
                 frame.InputType is "IntValue" or "StrValue" && frame.DecisionId is not null &&
                 frame.Choices.Any(c => c.Source is { Function: "SHOW_USERCOM", File.Length: > 0, Line: > 0 });
             _partner = _training && NativeStatus.ReadNumber(frame, "master") is long master &&
@@ -553,10 +555,15 @@ public partial class NextWorkbench
                 { 0 => "355", 1 => "999", _ => null }) : null;
             _mindEntry = _training ? ShortcutChoice(frame, "666") : null;
             ClearButtons(_catalogue);
-            _moveEntry = !AtlasMenu(frame) && !IsNativeConfirmation(frame) ? MovementEntry() : null;
+            _moveEntry = !atlas && !question ? MovementEntry() : null;
             _moveTab.Disabled = _moveEntry is null;
             _moveTab.TooltipText = _moveEntry is null ? "当前无法移动" : ChoiceCaption(frame, _moveEntry);
-            if (IsNativeConfirmation(frame) || AtlasMenu(frame) && !HomeMenu(frame)) return;
+            if (!question && (!atlas || HomeMenu(frame)) && !frame.Choices.IsEmpty)
+                CollectMenuOptions(frame);
+        }
+
+        private void CollectMenuOptions(NativeFrame frame)
+        {
             var switchContext = ReadChoiceSwitchContext(frame);
             List<int>? abbreviated = null;
             for (int index = 0; index < frame.Choices.Length; ++index)
@@ -620,10 +627,9 @@ public partial class NextWorkbench
                 RestoreDistinctKeys(abbreviated, _options.Count,
                     i => (_options[i].Title, _options[i].Choice.Value),
                     (i, title) => _options[i] = _options[i] with { Title = title });
-            // Timed local travel already exposes the live choices on the scroll.
-            // Don't mount a second, hidden set of buttons on every native tick.
-            if (PaperMenu || frame is not { FunctionName: "COM400", TimeoutMs: > 0 })
-                EnsureCatalogue(frame);
+            // Embedded categories consult the native cards immediately. Other
+            // menus already have live rows and build the catalogue in ShowOptions.
+            if (PaperMenu) EnsureCatalogue(frame);
             if (_training)
             {
                 // Keep these states while browsing inventory. An empty filter
@@ -856,12 +862,50 @@ public partial class NextWorkbench
 
         private void FillSides(bool renewSide = false, ProjectionTrace? timing = null)
         {
+            _sideFade?.Kill();
+            _sideFade = null;
+            _paperActions.Visible = PaperMenu && !_folded;
+            bool standalone = _question is not null || AtlasMenu(_frame);
+            if (Menu && !standalone)
+            {
+                FillMenuSides(renewSide, timing);
+                return;
+            }
+
+            // A prompt still retires every press and row from the old menu.
+            // It needs neither character projection nor a new action grid.
+            _sidePress = null;
+            _timedRows.Clear();
+            RetireSideRows(timing);
+            if (!standalone && !_still && (_left.Visible || _right.Visible))
+            {
+                _sideFade = CreateTween().SetParallel(true);
+                foreach (var side in new[] { _left, _right })
+                    _sideFade.TweenProperty(side, "modulate:a", .12f, .20);
+                _sideFade.Chain().TweenCallback(Callable.From(() => { _left.Hide(); _right.Hide(); }));
+            }
+            else { _left.Hide(); _right.Hide(); }
+        }
+
+        private void RetireSideRows(ProjectionTrace? timing, bool keepNames = false)
+        {
+            if (keepNames)
+                foreach (var slot in _sceneNames) _rows.Remove(slot.Key);
+            else { _sceneNamePress = null; _sceneNames.Clear(); }
+            _portraitPress = null;
+            _portraitRows.Clear();
+            ClearButtons(_rows);
+            SyncInventoryTabs();
+            timing?.Part("clearRows");
+        }
+
+        private void FillMenuSides(bool renewSide, ProjectionTrace? timing)
+        {
             var focus = IsInsideTree() ? GetViewport().GuiGetFocusOwner() as Button : null;
             int restore = focus is not null && _rows.Contains(focus) && focus.HasMeta("native_index")
                 ? focus.GetMeta("native_index").AsInt32() : -1;
             var frame = _frame;
-            bool timedSide = Menu && !PaperMenu && !BrowsingItems && !AtlasMenu(frame) &&
-                !IsNativeConfirmation(frame) && frame is { FunctionName: "COM400", TimeoutMs: > 0 };
+            bool timedSide = !PaperMenu && !BrowsingItems && frame is { FunctionName: "COM400", TimeoutMs: > 0 };
             bool keepRows = renewSide && timedSide && CanKeepTimedRows();
             // Retain only the physical controls. No old permit, frame or command is replayed.
             var held = renewSide && timedSide && !keepRows ? _sidePress : null;
@@ -886,30 +930,7 @@ public partial class NextWorkbench
                     slot.Person.Index == actor.Index && slot.Person.Number == actor.Number &&
                     slot.Person.IsTarget == actor.IsTarget && _rows.Contains(slot.Key) && slot.Key.Text == ActorLabel(actor);
             }
-            if (keepNames)
-                foreach (var slot in _sceneNames) _rows.Remove(slot.Key);
-            else { _sceneNamePress = null; _sceneNames.Clear(); }
-            _portraitPress = null;
-            _portraitRows.Clear();
-            ClearButtons(_rows);
-            SyncInventoryTabs();
-            timing?.Part("clearRows");
-            _sideFade?.Kill();
-            _sideFade = null;
-            _paperActions.Visible = PaperMenu && !_folded;
-            if (IsNativeConfirmation(frame) || AtlasMenu(frame)) { _left.Hide(); _right.Hide(); return; }
-            if (!Menu)
-            {
-                if (!_still && (_left.Visible || _right.Visible))
-                {
-                    _sideFade = CreateTween().SetParallel(true);
-                    foreach (var side in new[] { _left, _right })
-                        _sideFade.TweenProperty(side, "modulate:a", .12f, .20);
-                    _sideFade.Chain().TweenCallback(Callable.From(() => { _left.Hide(); _right.Hide(); }));
-                }
-                else { _left.Hide(); _right.Hide(); }
-                return;
-            }
+            RetireSideRows(timing, keepNames);
             _left.Modulate = _right.Modulate = Colors.White;
             _left.Visible = people.Length != 0;
             _changeTarget.Visible = true;

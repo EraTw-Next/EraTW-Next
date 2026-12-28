@@ -54,8 +54,8 @@ public partial class NextWorkbench
                 RefreshAiConnectionPage();
                 ApplyStageLight();
                 FillSides();
-                StyleActionButtons(_rows.Append(_agent), timedRows: true);
-                TintModernHud(timedRefresh: true);
+                StyleActionButton(_agent);
+                TintModernHud();
             }
         }
 

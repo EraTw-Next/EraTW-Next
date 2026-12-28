@@ -18,6 +18,13 @@ public partial class NextWorkbench
             // of the reading paper use its own origin, 786 pixels below the stage.
             _playbackKeys = [_historyKey, _auto, _revealText, _hideTextKey, _audioKey, _allActions];
             _footerKeys = [_playerKey, _actorKey, _noticeKey, _artKey, _intentKey, _answerToggle];
+            // The HUD owns every state for these keys. Leave the mute switch
+            // with the general switch painter, including its checked state.
+            foreach (var key in _playbackKeys)
+                if (key != _audioKey) _buttons.Remove(key);
+            foreach (var key in _footerKeys) _buttons.Remove(key);
+            foreach (var key in new[] { _showText, _sendAnswer, _directory, _changeTarget, _intentAction, _hudPrivacy })
+                _buttons.Remove(key);
             _intentKey.Position = _answerToggle.Position;
             _revealText.Text = _revealText.AccessibilityName = "显文";
             _revealText.TooltipText = "立即显示本页余文";
@@ -97,20 +104,21 @@ public partial class NextWorkbench
             return new(plain, selected, hover, pressed, ring, disabled, paper, ink, sealInk, hoverInk, muted);
         }
 
-        private static bool UsesHudStyle(Button key) =>
-            !key.HasMeta("native_checked") && !key.HasMeta("cost_label");
-
-        private void TintModernHud(bool timedRefresh = false)
+        private void TintModernHud()
         {
             var palette = CurrentLook;
             // CurrentLook invalidates all style resources on palette changes.
-            bool samePalette = timedRefresh && _hudStyle != null;
+            bool samePalette = _hudStyle != null;
             var style = _hudStyle ??= MakeHudStyle(palette);
             if (!samePalette) _footerRule.QueueRedraw();
 
             void Paint(Button key, bool active = false)
             {
-                if (!UsesHudStyle(key)) return;
+                if (key.HasMeta("native_checked") || key.HasMeta("cost_label"))
+                {
+                    StyleActionButton(key);
+                    return;
+                }
                 active |= key.HasMeta("native_active");
                 var normal = active ? style.Selected : style.Plain;
                 // Only this painter owns these two resources. New rows and
@@ -139,7 +147,10 @@ public partial class NextWorkbench
             foreach (var key in _footerKeys) Paint(key, key == _answerToggle && _manualAnswerExpanded);
             foreach (var key in _categories) Paint(key, key.Text == _group);
             foreach (var key in _rows)
+            {
                 if (_paperActions.IsAncestorOf(key) || _right.IsAncestorOf(key)) Paint(key);
+                else StyleActionButton(key);
+            }
             foreach (var key in _directoryItems) Paint(key);
             foreach (var key in _confirmButtons)
                 if (key != _sendAnswer) Paint(key);
