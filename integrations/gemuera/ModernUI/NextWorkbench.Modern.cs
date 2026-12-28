@@ -77,7 +77,6 @@ public partial class NextWorkbench
         _worldShell.Visible = Exploring;
         _hostArea.GetParent<Control>().Visible = Exploring;
         RefreshExploreEntry();
-        UpdateExplorationReturn();
         SyncPanelInput();
     }
 

@@ -18,6 +18,16 @@ public partial class NextWorkbench
     private MarginContainer _readingMargins = null!, _previewMargins = null!;
     private RichTextLabel _readingSample = null!;
 
+    private void LoadReadingPreferences()
+    {
+        using var settings = new ConfigFile();
+        if (settings.Load(PlayerSettingPath("next-reading.cfg")) != Error.Ok) return;
+        _readingPoints = ReadLayoutValue(settings, "points", ReadingSizes, _readingPoints);
+        _readingSpacing = ReadLayoutValue(settings, "spacing", ReadingSpacings, _readingSpacing);
+        _readingGutter = ReadLayoutValue(settings, "gutter", ReadingGutters, _readingGutter);
+        _readingLayoutTheme = ReadLayoutValue(settings, "theme", ReadingThemes, _readingLayoutTheme);
+    }
+
     private void BuildReadingSize()
     {
         _readingDialog = new ConfirmationDialog
@@ -29,6 +39,12 @@ public partial class NextWorkbench
         {
             if (!_readingDialog.Visible && _readingSize.IsVisibleInTree()) _readingSize.GrabFocus();
         };
+        ApplyReadingLayout(_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme);
+    }
+
+    [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_readingPicker))]
+    private void BuildReadingPickers()
+    {
         // Keep the platform's Apply/Cancel row outside the scrollable preview.
         var port = new ScrollContainer
         {
@@ -59,18 +75,8 @@ public partial class NextWorkbench
             CustomMinimumSize = new Vector2(300, 100)
         };
         _previewMargins.AddChild(_readingSample);
-        string path = PlayerSettingPath("next-reading.cfg");
-        using var settings = new ConfigFile();
-        if (settings.Load(path) == Error.Ok)
-        {
-            _readingPoints = ReadLayoutValue(settings, "points", ReadingSizes, _readingPoints);
-            _readingSpacing = ReadLayoutValue(settings, "spacing", ReadingSpacings, _readingSpacing);
-            _readingGutter = ReadLayoutValue(settings, "gutter", ReadingGutters, _readingGutter);
-            _readingLayoutTheme = ReadLayoutValue(settings, "theme", ReadingThemes, _readingLayoutTheme);
-        }
         _readingDialog.Confirmed += () => SaveReadingLayout(_readingPicker.GetSelectedId(),
             _spacingPicker.GetSelectedId(), _gutterPicker.GetSelectedId(), _themePicker.GetSelectedId());
-        ApplyReadingLayout(_readingPoints, _readingSpacing, _readingGutter, _readingLayoutTheme);
         var exchange = new HBoxContainer();
         controls.AddChild(exchange);
         AddReadingFileAction(exchange, "导入预览", FileDialog.FileModeEnum.OpenFile, file =>
@@ -142,6 +148,7 @@ public partial class NextWorkbench
 
     private void OpenReadingSize()
     {
+        if (_readingPicker == null) BuildReadingPickers();
         _readingPicker.Select(System.Array.IndexOf(ReadingSizes, _readingPoints));
         _spacingPicker.Select(System.Array.IndexOf(ReadingSpacings, _readingSpacing));
         _gutterPicker.Select(System.Array.IndexOf(ReadingGutters, _readingGutter));

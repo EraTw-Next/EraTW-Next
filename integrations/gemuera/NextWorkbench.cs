@@ -18,7 +18,7 @@ public partial class NextWorkbench : Control
     private Label _state = null!, _page = null!, _source = null!;
     private GridContainer _choices = null!;
     private LineEdit _input = null!;
-    private Button _send = null!, _restart = null!, _stop = null!, _newGame = null!, _legacyLoad = null!;
+    private Button _send = null!, _restart = null!, _stop = null!;
     private NativeFrame? _shown;
     private LocalRoutes? _localRoutes;
     private NativeControl? _control;
@@ -121,7 +121,7 @@ public partial class NextWorkbench : Control
         else if (Directory.Exists(GensokyoArtRoot)) ConfigureMedia(GensokyoArtRoot);
         layout.Visible = false;
         startup?.Mark("configure");
-        BuildSceneToolbar(layout);
+        if (!await BuildSceneToolbarAsync(layout)) return;
         startup?.Mark("toolbar");
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldToolbarBuild");
@@ -131,12 +131,6 @@ public partial class NextWorkbench : Control
         startup?.Mark("yieldSlotsBuild");
         BuildInfoPanels(_sceneToolbar);
         BuildRoutePanel(_sceneToolbar);
-        _newGame = new Button { Text = "开始新游戏", Visible = false };
-        _legacyLoad = new Button { Text = "读取原生档", Visible = false };
-        _newGame.Pressed += () => SubmitTitle(false);
-        _legacyLoad.Pressed += () => SubmitTitle(true);
-        _sceneToolbar.AddChild(_newGame);
-        _sceneToolbar.AddChild(_legacyLoad);
         BuildStage(layout);
         startup?.Mark("stage");
         int stageSkips = _traceProjection ? _boot.PcmSkips ?? -1 : -1;
@@ -176,7 +170,6 @@ public partial class NextWorkbench : Control
         _scroll!.StyleGallery();
         if (!await YieldBootFrame(budgeted: true, probe: "gallery")) return;
         BuildCharacterArt();
-        BuildReadingContextBar();
         if (!await YieldBootFrame(budgeted: true, probe: "art")) return;
         BuildSceneMedia();
         if (!await YieldBootFrame(budgeted: true, probe: "movie")) return;
@@ -343,7 +336,6 @@ public partial class NextWorkbench : Control
                 _showLiveRoles = _startWithLiveRoles;
                 SyncLiveRoleToggle();
                 ResetMovementWorld();
-                UpdateExplorationReturn();
                 PresentReadingPlace(null);
                 ObserveBackdrop(null);
                 _tail.Reset();
@@ -547,7 +539,6 @@ public partial class NextWorkbench : Control
                     _worldRoster?.ResetInspection();
                     _worldSession = Guid.Empty;
                     _atlasBrowseReturn = null;
-                    _explorationReturn = null;
                     _worldSubmission = null;
                     Array.Clear(_pressedChoices);
                 }
@@ -565,7 +556,6 @@ public partial class NextWorkbench : Control
                 trace?.Mark("role");
                 ObserveMovementWorld(frame);
                 trace?.Mark("world");
-                UpdateExplorationReturn();
                 PresentReadingPlace(frame);
                 trace?.Mark("place");
                 ObserveBackdrop(frame);
@@ -660,8 +650,6 @@ public partial class NextWorkbench : Control
         SyncReadingActions();
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
-        _newGame.Visible = waiting && NativeDecision.BuiltInTitleInput(_shown, false) is not null;
-        _legacyLoad.Visible = _newGame.Visible;
         RenderRoutePanel();
     }
 
@@ -737,12 +725,6 @@ public partial class NextWorkbench : Control
             RenderChoices(); RenderInput();
         }
         return queued;
-    }
-
-    private void SubmitTitle(bool load)
-    {
-        if (_shown is { } frame && NativeDecision.BuiltInTitleInput(frame, load) is { } original)
-            Submit(frame, original);
     }
 
     public override void _UnhandledKeyInput(InputEvent @event)

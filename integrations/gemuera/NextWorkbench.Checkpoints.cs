@@ -47,7 +47,8 @@ public partial class NextWorkbench
     private bool _checkpointReading, _readingPrevious, _hasPrevious;
     private Button _readPrevious = null!;
     private GridContainer _manualGrid = null!;
-    private readonly Button[] _manualSlots = new Button[100];
+    private const int SlotsPerPage = 20;
+    private readonly Button[] _manualSlots = new Button[SlotsPerPage];
     private readonly Button[] _galleryPages = new Button[5];
     private int _galleryPage;
     private Panel _gallerySurface = null!;
@@ -165,12 +166,12 @@ public partial class NextWorkbench
         var pageRow = new HBoxContainer();
         pageRow.AddThemeConstantOverride("separation", 8);
         controls.AddChild(pageRow);
-        for (int p = 0; p < 5; p++)
+        for (int p = 0; p < _galleryPages.Length; p++)
         {
             int page = p;
             var btn = new Button
             {
-                Text = $"{page * 20:00}–{page * 20 + 19:00}",
+                Text = $"{page * SlotsPerPage:00}–{(page + 1) * SlotsPerPage - 1:00}",
                 ToggleMode = true,
                 ButtonPressed = page == 0,
                 CustomMinimumSize = new Vector2(106, 32),
@@ -189,33 +190,30 @@ public partial class NextWorkbench
         _readPrevious.AddThemeFontSizeOverride("font_size", 14);
         _readPrevious.Visible = false;
 
-        // 槽位网格（每页显示 5×4 = 20 格，全部 100 节点保留在场景树内兼容测试探针）
+        // One grid, rebound to absolute slot numbers when the page changes.
         var grid = _manualGrid = new GridContainer { Columns = 5, SizeFlagsVertical = SizeFlags.ExpandFill };
         grid.AddThemeConstantOverride("h_separation", 10);
         grid.AddThemeConstantOverride("v_separation", 10);
 
-        // Enter the tree in small batches. Building the buttons off-tree
-        // defers nearly all theme work to one blocking hundred-slot mount.
         controls.AddChild(grid);
         for (int index = 0; index < _manualSlots.Length; index++)
         {
-            int slot = index;
+            int cell = index;
+            int? heldSlot = null;
             var tile = new Button
             {
-                Name = $"BetaSlot{slot:00}",
-                Text = $"槽位 {slot:00}",
-                AccessibilityName = $"手动槽 {slot:00}",
                 CustomMinimumSize = new Vector2(128, 50),
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 ToggleMode = true,
-                ButtonPressed = slot == 1,
-                Visible = slot < 20,
                 MouseDefaultCursorShape = CursorShape.PointingHand
             };
+            tile.ButtonDown += () => heldSlot = GallerySlot(cell);
+            tile.ButtonUp += () => heldSlot = null;
             tile.Pressed += () =>
             {
-                _checkpointSlot.Value = slot;
-                tile.SetPressedNoSignal(true);
+                int slot = GallerySlot(cell);
+                if (heldSlot == null || heldSlot == slot) _checkpointSlot.Value = slot;
+                tile.SetPressedNoSignal(slot == (int)_checkpointSlot.Value);
             };
             _manualSlots[index] = tile;
             grid.AddChild(tile);
@@ -227,8 +225,10 @@ public partial class NextWorkbench
             _checkpointPress = null;
             if (value < 0) _checkpointSlot.GetLineEdit().Clear();
             RefreshSelectedSlot();
-            for (int i = 0; i < _manualSlots.Length; ++i) _manualSlots[i].SetPressedNoSignal(i == (int)value);
-            if (value is >= 0 and < 100 && (int)value / 20 != _galleryPage) SelectGalleryPage((int)value / 20);
+            int page = (int)value / SlotsPerPage;
+            if (value >= 0 && page < _galleryPages.Length && page != _galleryPage) SelectGalleryPage(page);
+            else for (int i = 0; i < _manualSlots.Length; ++i)
+                _manualSlots[i].SetPressedNoSignal(GallerySlot(i) == (int)value);
         };
 
         _galleryFooterRule = new ColorRect { CustomMinimumSize = new Vector2(0, 1), MouseFilter = MouseFilterEnum.Ignore };
@@ -261,7 +261,7 @@ public partial class NextWorkbench
             if (!_checkpointPanel.Visible) _overlays.Closed(UiLayer.Secondary);
             if (_checkpointPanel.Visible)
             {
-                for (int slot = 0; slot < _manualSlots.Length; slot++) RefreshManualTile(slot);
+                RefreshGalleryPage();
                 RefreshSelectedSlot();
             }
             if (_scroll is not { Visible: true } ui || _closing || !IsInsideTree()) return;
@@ -273,17 +273,22 @@ public partial class NextWorkbench
 
     private void SelectGalleryPage(int page)
     {
-        _galleryPage = Math.Clamp(page, 0, 4);
+        bool changed = _galleryPage != page;
+        _galleryPage = page;
         for (int p = 0; p < _galleryPages.Length; p++)
             _galleryPages[p].SetPressedNoSignal(p == _galleryPage);
-        for (int i = 0; i < _manualSlots.Length; i++)
-            _manualSlots[i].Visible = i / 20 == _galleryPage;
+        if (changed && _checkpointPanel.Visible) RefreshGalleryPage();
+    }
+
+    private int GallerySlot(int cell) => _galleryPage * SlotsPerPage + cell;
+
+    private void RefreshGalleryPage()
+    {
+        for (int i = 0; i < _manualSlots.Length; i++) RefreshManualTile(i);
     }
 
     private void OpenCheckpointModal()
     {
-        int slot = (int)_checkpointSlot.Value;
-        if (slot is >= 0 and < 100) SelectGalleryPage(slot / 20);
         if (!_checkpointPanel.Visible && !OpenPanel(UiLayer.Secondary, _checkpointPanel.Hide,
             focusFallback: () => _galleryClose.GrabFocus())) return;
         MoveChild(_checkpointPanel, -1);
@@ -346,7 +351,7 @@ public partial class NextWorkbench
         raised.BorderWidthBottom = 2;
         raised.BorderColor = bevelHi;
 
-        // Build off-tree so the 100 slots inherit a single theme change.
+        // All cells inherit the same style and selection colors.
         var slots = new Theme();
         slots.SetStylebox("normal", "Button", recessed);
         slots.SetStylebox("hover", "Button", hovered);
@@ -382,10 +387,14 @@ public partial class NextWorkbench
         }
     }
 
-    private void RefreshManualTile(int slot)
+    private void RefreshManualTile(int cell)
     {
+        int slot = GallerySlot(cell);
         var when = EmueraThread.instance.NextManualTime(slot)?.ToLocalTime();
-        var tile = _manualSlots[slot];
+        var tile = _manualSlots[cell];
+        tile.Name = $"BetaSlot{slot:00}";
+        tile.Text = when is null ? $"槽位 {slot:00} · 空" : $"槽位 {slot:00} ✓";
+        tile.SetPressedNoSignal(slot == (int)_checkpointSlot.Value);
         tile.TooltipText = tile.AccessibilityName = when is null ? $"手动槽 {slot:00} · 空" :
             $"手动槽 {slot:00} · {when:yyyy-MM-dd HH:mm:ss}";
     }
@@ -405,7 +414,8 @@ public partial class NextWorkbench
         var previous = EmueraThread.instance.NextManualTime(slot, true)?.ToLocalTime();
         _readPrevious.Visible = _hasPrevious = previous.HasValue;
         _readPrevious.TooltipText = $"读取手动槽 {slot:00} 上一版 {previous:yyyy-MM-dd HH:mm:ss}，不会替换当前存档。";
-        _galleryTitle.Text = $"手动存档 · {slot:00}";
+        _galleryTitle.Text = primary is null ? $"手动存档 · {slot:00} · 空槽" :
+            $"手动存档 · {slot:00} · {primary:yyyy-MM-dd HH:mm}";
         _galleryTitle.TooltipText = (primary is null ? "空槽" : $"当前存档 {primary:yyyy-MM-dd HH:mm:ss}") +
             (_hasPrevious ? $"\n上一版 {previous:yyyy-MM-dd HH:mm:ss}" : "");
     }
@@ -434,7 +444,8 @@ public partial class NextWorkbench
                 !button.IsVisibleInTree() || !CheckpointStillCurrent(held.Frame, button, held.Slot, load)) return;
             var frame = held.Frame;
             int slot = held.Slot;
-            if (!automatic && (slot < 0 || slot < 100 && slot / 20 != _galleryPage)) return;
+            if (!automatic && (slot < 0 || slot / SlotsPerPage < _galleryPages.Length &&
+                slot / SlotsPerPage != _galleryPage)) return;
             DateTime? Stamp() => automatic ? null : EmueraThread.instance.NextManualTime(slot, previous);
             var stamp = Stamp();
             if (load && !automatic && stamp is null)
@@ -500,11 +511,7 @@ public partial class NextWorkbench
                     ? (restored.SessionId, restored.Revision) : _savingWait;
             if (success && _pendingSlot is int slot)
             {
-                if (slot < _manualSlots.Length)
-                {
-                    if (!_readingPrevious) _manualSlots[slot].Text = $"槽位 {slot:00} ✓";
-                    RefreshManualTile(slot);
-                }
+                if (slot / SlotsPerPage == _galleryPage) RefreshManualTile(slot % SlotsPerPage);
                 RefreshSelectedSlot();
                 if (!_readingPrevious && EmueraThread.instance.LastManualNode is { } node &&
                     EmueraThread.instance.NextManualTime(slot) is { } written)

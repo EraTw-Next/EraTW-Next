@@ -32,7 +32,7 @@ public partial class NextWorkbench
         private TouhouLocale _locale = TouhouLocale.Shrine;
         private TouhouEmblem _emblem = TouhouEmblem.YinYang;
         private bool _night, _still;
-        private int _type = 21;
+        private int _type { get => _owner._scrollPoints; set => _owner._scrollPoints = value; }
 
         private readonly record struct Palette(
             Color ChromeBg, Color ChromeBorder, Color ChromeInner, Color ChromeShadow,
@@ -290,7 +290,7 @@ public partial class NextWorkbench
         private Label AddLabel(Control parent, string text, float x, float y, float w, float h, int size,
             List<Label> group, bool latin = false, HorizontalAlignment align = HorizontalAlignment.Left)
         {
-            var l = At(parent, new Label
+            var l = new Label
             {
                 Text = text,
                 MouseFilter = MouseFilterEnum.Ignore,
@@ -298,28 +298,28 @@ public partial class NextWorkbench
                 VerticalAlignment = VerticalAlignment.Center,
                 ClipText = true,
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
-            }, x, y, w, h);
+            };
             l.AddThemeFontOverride("font", latin ? _sans : _song);
             l.AddThemeFontSizeOverride("font_size", Math.Max(12, size - 2));
             group.Add(l);
-            return l;
+            return At(parent, l, x, y, w, h);
         }
 
         private Button AddButton(Control parent, string label, float x, float y, float w, float h,
             Action action, int size = 20, HorizontalAlignment align = HorizontalAlignment.Center, string? tooltip = null)
         {
-            var b = At(parent, new Button
+            var b = new Button
             {
                 Text = label,
                 ClipText = true,
                 Alignment = align,
                 MouseDefaultCursorShape = CursorShape.PointingHand,
                 TooltipText = tooltip ?? ""
-            }, x, y, w, h);
+            };
             b.AddThemeFontOverride("font", _sans);
             b.AddThemeFontSizeOverride("font_size", Math.Max(12, size - 2));
             b.Pressed += action;
-            return b;
+            return At(parent, b, x, y, w, h);
         }
 
         private static StyleBoxFlat Box(Color bg, Color? border = null, int borderWidth = 0,

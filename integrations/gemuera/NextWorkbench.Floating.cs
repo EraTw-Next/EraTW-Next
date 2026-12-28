@@ -64,7 +64,6 @@ public partial class NextWorkbench
     // FramePreDraw also covers the final deferred Container sort on a resize.
     private void PlaceFloatingWindows()
     {
-        UpdateReadingContextBar();
         if (_artPanel == null || _mediaWindow == null || !_artPopup.IsVisible && !_mediaWindow.NeedsSpace) return;
         bool art = _artPopup.IsVisible && FloatingAllowed;
         bool clip = _mediaWindow.NeedsSpace && FloatingAllowed;
@@ -75,27 +74,7 @@ public partial class NextWorkbench
             return;
         }
         _floating.Begin(this);
-        _floating.Protect(_sceneToolbar);
-        _floating.Protect(_diagnostics);
-        _floating.Protect(_readingInputKind);
-        _floating.Protect(_input);
-        _floating.Protect(_send);
-        _floating.Protect(_readingActions);
-        _floating.Protect(_choiceScroll);
-        _floating.Protect(_actionHeading);
-        _floating.Protect(_pager);
         _floating.Protect(_timedInputNotice);
-        _floating.Protect(_tail);
-        _floating.Protect(_dialoguePaper);
-        _floating.Protect(_storyHeading);
-        _floating.Protect(_inlineNativeNotice);
-        if (_scroll is not { Visible: true })
-        {
-            _floating.Protect(_stageCaption);
-            if (_readingContextBar != null) _floating.Protect(_readingContextBar);
-        }
-        _floating.Protect(_newGame);
-        _floating.Protect(_legacyLoad);
         _scroll?.ProtectControls(_floating);
         var prefs = _preferences.Current;
         var free = _floating.Solve(art ? prefs.ArtLayout : null, clip ? prefs.MediaLayout : null);

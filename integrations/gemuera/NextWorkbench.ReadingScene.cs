@@ -61,7 +61,7 @@ public partial class NextWorkbench
         return box;
     }
 
-    private void BuildSceneToolbar(VBoxContainer layout)
+    private async Task<bool> BuildSceneToolbarAsync(VBoxContainer layout)
     {
         _readingTheme = CreateReadingTheme();
         ConfigureReadingFonts();
@@ -95,7 +95,9 @@ public partial class NextWorkbench
         _historyOpen = new Button { Name = "HistoryOpen", Text = "历史" };
         _historyOpen.Pressed += ShowHistory;
         readingTools.AddChild(_historyOpen);
+        if (!await YieldBootFrame(budgeted: true)) return false;
         BuildPaletteDrawer(layout, readingTools);
+        if (!await YieldBootFrame(budgeted: true)) return false;
 
         toolbar.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
         var utilities = new HBoxContainer { Name = "ReadingUtilities" };
@@ -125,6 +127,7 @@ public partial class NextWorkbench
         _diagnostics.AddChild(_source);
         _diagnostics.AddChild(row);
         _diagnosticSheet.BindPanel("运行诊断", "宿主请求与来源 · 会话操作需再次确认", _diagnostics, _stop, _restart);
+        return true;
     }
 
     private void FitSettingsButton()

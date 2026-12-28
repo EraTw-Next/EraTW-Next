@@ -123,7 +123,6 @@ public partial class NextWorkbench
             (frame.TrialScrollInput || frame.InputType == "Void"))
         {
             _worldSubmission = null;
-            _explorationReturn = null;
             GoToWorld(WorldPage.Reading, focus: false);
             return;
         }

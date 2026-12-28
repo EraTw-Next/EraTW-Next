@@ -9,9 +9,6 @@ public partial class NextWorkbench
 {
     private enum WorldPage { Reading, Atlas, People }
     private WorldPage _worldPage;
-    private sealed record ExplorationReturn(WorldPage Page, Guid Session, long Request, string? Decision,
-        bool ReviewConversation = false, Button? ReturnFocus = null);
-    private ExplorationReturn? _explorationReturn;
     private (NativeFrame Frame, string Value)? _worldSubmission;
     private sealed record AtlasBrowseReturn(NextRegionMap Atlas, Guid Session, string Decision, Vector2I Window,
         int Scroll, Button? ReturnFocus);
@@ -33,7 +30,7 @@ public partial class NextWorkbench
     }
     private HBoxContainer _explorationTabs = null!, _explorationActions = null!;
     private PanelContainer _worldShell = null!;
-    private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!, _worldOriginalMenu = null!;
+    private Button _worldOpen = null!, _worldBack = null!, _worldPeople = null!;
     private PanelContainer _worldFallback = null!;
     private Button _worldFallbackNative = null!;
     private Label _worldFallbackTitle = null!, _worldFallbackDetail = null!;
@@ -74,9 +71,6 @@ public partial class NextWorkbench
             FocusMode = FocusModeEnum.All };
         _worldHeading.AddThemeColorOverride("font_color", new Color("#e6b87c"));
         tabs.AddChild(_worldHeading);
-        var originalMenu = _worldOriginalMenu = new Button { Name = "WorldOriginal", Text = "返回游玩", Visible = false };
-        originalMenu.Pressed += () => OpenOriginalFromExploration(originalMenu);
-        tabs.AddChild(originalMenu);
         _worldStatus = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _worldStatus.AddThemeColorOverride("font_color", new Color("#cddbd7"));
         content.AddChild(_worldStatus);
@@ -125,7 +119,6 @@ public partial class NextWorkbench
         _worldFallback.Visible = missing;
         _worldScroll.Visible = !missing;
         _worldStatus.Visible = !missing;
-        _worldOriginalMenu.Visible = false;
         if (!missing) return;
         bool people = _worldPage == WorldPage.People;
         _worldFallbackTitle.Text = people ? "尚未取得人物资料" : "尚未取得地图和出口资料";
@@ -198,36 +191,10 @@ public partial class NextWorkbench
         return label.Length == 0 || label == value ? null : label;
     }
 
-    private void OpenOriginalFromExploration(Button? returnFocus)
-    {
-        if (Exploring) GoToWorld(WorldPage.Reading, true);
-    }
-
-    private void UpdateExplorationReturn()
-    {
-        if (_explorationReturn is { } saved && (_shown is null || _shown.Ended || _shown.SessionId != saved.Session))
-            _explorationReturn = null;
-    }
-
     private bool _peopleFromScroll;
 
-    private sealed record ReadingReturn(PresentationWaitKey Wait, string Person);
-    private ReadingReturn? _fromReading;
-
-    private void BackFromWorld()
-    {
-        var origin = _fromReading;
-        GoToWorld(_worldPage == WorldPage.People && !_peopleFromScroll && origin == null
-            ? WorldPage.Atlas : WorldPage.Reading, true);
-        if (origin == null || _worldPage != WorldPage.Reading) return;
-        long version = _worldNavigationVersion;
-        Callable.From(() =>
-        {
-            if (_worldNavigationVersion != version || !FloatingAllowed || CurrentCommandWait() != origin.Wait) return;
-            UpdateReadingContextBar();
-            if (_readingContextBar?.Entry(origin.Person) is { } entry) ReturnFocus(entry);
-        }).CallDeferred();
-    }
+    private void BackFromWorld() => GoToWorld(_worldPage == WorldPage.People && !_peopleFromScroll
+        ? WorldPage.Atlas : WorldPage.Reading, true);
 
     private void OpenAtlasPerson(NextRegionMap atlas, string id, Button entry)
     {
@@ -276,8 +243,7 @@ public partial class NextWorkbench
         _worldScroll.ScrollVertical = saved.Scroll;
     }
 
-    private void GoToWorld(WorldPage page, bool focus, Button? atlasReturnFocus = null,
-        ReadingReturn? fromReading = null)
+    private void GoToWorld(WorldPage page, bool focus, Button? atlasReturnFocus = null)
     {
         if (page != WorldPage.Reading && (OpeningWait || ReadingHistory || EditingPalette ||
             _transitioning || _closing || _shown is not { Ended: false })) return;
@@ -288,14 +254,12 @@ public partial class NextWorkbench
         if (previous != page)
         {
             _worldNavigationVersion++;
-            _fromReading = page == WorldPage.People && previous == WorldPage.Reading ? fromReading : null;
+            _peopleFromScroll = page == WorldPage.People && previous == WorldPage.Reading && _scroll is { Visible: true };
             _atlasBrowseReturn = previous == WorldPage.Atlas && page == WorldPage.People
                 ? RememberAtlasScroll(atlasReturnFocus) : null;
         }
         if (previous == WorldPage.Atlas && page != WorldPage.Atlas && _exitIntent is not null)
             ClearExitInspection();
-        if (previous != page)
-            _peopleFromScroll = page == WorldPage.People && previous == WorldPage.Reading && _scroll is { Visible: true };
         _worldPage = page;
         if (Exploring && _scroll is { Visible: true }) SyncScrollView();
         trace?.Mark("leave");
@@ -306,7 +270,7 @@ public partial class NextWorkbench
             trace?.Mark("observe");
             _worldHeading.Text = page == WorldPage.Atlas ? "区域图志" : "人物手记";
             _worldBack.Text = _peopleFromScroll ? "返回绘卷" :
-                page == WorldPage.People && _fromReading == null ? "返回地图" : "返回阅读";
+                page == WorldPage.People ? "返回地图" : "返回阅读";
             _worldPeople.Visible = page == WorldPage.Atlas;
             _worldStatus.Text = _originalWorld ? "原创联验样例 · 仅查看；不代表游戏当前地点或人物。"
                 : WorldPageStatus(_shown!);

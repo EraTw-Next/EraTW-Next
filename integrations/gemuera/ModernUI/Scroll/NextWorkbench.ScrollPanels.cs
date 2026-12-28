@@ -26,7 +26,6 @@ public partial class NextWorkbench
         private RichTextLabel _profileText = null!, _reportText = null!;
         private readonly ColorRect[] _profileBars = new ColorRect[4];
         private readonly Label[] _metrics = new Label[4];
-        private static string ScrollPrefs => PlayerSettingPath("next-scroll.cfg");
 
         private void LoadScrollPreferences()
         {
@@ -35,7 +34,6 @@ public partial class NextWorkbench
             {
                 string id = prefs.GetValue("appearance", "theme", "").AsString();
                 _themeIndex = Math.Max(0, Array.FindIndex(BetaThemes, entry => entry.Id == id));
-                _type = Math.Clamp(prefs.GetValue("appearance", "size", 21).AsInt32(), 16, 42);
                 _rate = Math.Clamp(prefs.GetValue("appearance", "rate", 36).AsInt32(), 0, 90);
                 _still = prefs.GetValue("appearance", "still", _still).AsBool();
                 _useTab = prefs.GetValue("control", "tab", true).AsBool();
@@ -43,16 +41,11 @@ public partial class NextWorkbench
                 _sansReading = prefs.GetValue("appearance", "sans", false).AsBool();
                 _autoPace = Math.Clamp(prefs.GetValue("appearance", "pace", 30).AsInt32(), 15, 60);
                 if (prefs.HasSectionKey("sound", "mute"))
-                {
                     _rememberedMute = prefs.GetValue("sound", "mute").AsBool();
-                    _owner.TrySetGameMute(_rememberedMute.Value);
-                }
             }
             SyncReducedMotion();
             (_locale, _night) = (BetaThemes[_themeIndex].Locale, BetaThemes[_themeIndex].Night);
         }
-
-        private bool _savedAppearance = true;
 
         private void SyncReducedMotion()
         {
@@ -67,8 +60,8 @@ public partial class NextWorkbench
             var theme = BetaThemes[index];
             (_locale, _night) = (theme.Locale, theme.Night);
             Refresh();
-            _savedAppearance = TryUpdatePlayerProfile(ScrollPrefs, prefs => WriteScrollPreferences(prefs, theme.Id));
-            if (!_savedAppearance) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
+            _owner._savedScrollAppearance = TryUpdatePlayerProfile(ScrollPrefs, prefs => WriteScrollPreferences(prefs, theme.Id));
+            if (!_owner._savedScrollAppearance) ShowBetaMessage("未能保存偏好，仅在本次游戏生效。");
         }
 
         private void WriteScrollPreferences(ConfigFile prefs, string themeId)

@@ -82,7 +82,7 @@ public partial class NextWorkbench
         private void SaveDrawerPreferences(int index)
         {
             ApplyScrollPreferences(index);
-            if (!_savedAppearance) throw new System.IO.IOException("绘卷设置无法保存");
+            if (!_owner._savedScrollAppearance) throw new System.IO.IOException("绘卷设置无法保存");
         }
 
         private static void ChooseDrawerTheme(ScrollView? view, int index)

@@ -69,6 +69,8 @@ public partial class NextWorkbench
             // The visible panel owns its rectangle. The layer itself has no hit area.
             _veil = new Control { Name = "BetaVeil", MouseFilter = MouseFilterEnum.Ignore,
                 MouseForcePassScrollEvents = false, Visible = false, Size = new Vector2(1920, 1080) };
+            // Inherit the live theme a page at a time, between media pumps.
+            AddChild(_veil);
             _veil.VisibilityChanged += () => {
                 CancelGesture();
                 if (!_veil.Visible) _reportReturn = null;
@@ -76,29 +78,20 @@ public partial class NextWorkbench
                 if (AtlasMenu(_frame)) _allActions.Visible = !_veil.Visible;
                 if (!_veil.Visible && _profileArt is not null) _profileArt.Texture = null;
             };
-            // Build the hidden subtree before inheriting the live theme.
-            try
-            {
-                BuildWindow();
-                startup?.Part("window");
-                BuildAtlas(folder);
-                startup?.Part("atlas");
-                if (!await owner.YieldBootFrame(budgeted: true, probe: "atlas")) return false;
-                BuildQuickSettings();
-                if (!await owner.YieldBootFrame(budgeted: true)) return false;
-                if (!await BuildScrollSettingsAsync(owner)) return false;
-                _settings.Name = "AdvancedSettings";
-                startup?.Part("settings");
-                if (!await owner.YieldBootFrame(budgeted: true, probe: "settings")) return false;
-                BuildBetaPanels();
-                startup?.Part("panels");
-                if (!await owner.YieldBootFrame(budgeted: true)) return false;
-                AddChild(_veil);
-            }
-            finally
-            {
-                if (_veil.GetParent() == null) _veil.Free();
-            }
+            BuildWindow();
+            startup?.Part("window");
+            BuildAtlas(folder);
+            startup?.Part("atlas");
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "atlas")) return false;
+            BuildQuickSettings();
+            if (!await owner.YieldBootFrame(budgeted: true)) return false;
+            if (!await BuildScrollSettingsAsync(owner)) return false;
+            _settings.Name = "AdvancedSettings";
+            startup?.Part("settings");
+            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings")) return false;
+            BuildBetaPanels();
+            startup?.Part("panels");
+            if (!await owner.YieldBootFrame(budgeted: true)) return false;
             // The launch drawer can change the theme while this hidden
             // view is being built. Do not replay unrelated audio preferences.
             _themeIndex = DrawerTheme(null, _themeIndex);

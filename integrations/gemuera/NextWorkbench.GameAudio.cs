@@ -102,15 +102,6 @@ public partial class NextWorkbench
         _sceneMusic.VolumeDb = Mathf.LinearToDb(.55f);
     }
 
-    private static float LegacyMasterLevel()
-    {
-        if (!OS.GetCmdlineUserArgs().Contains("--next-scroll")) return 1f;
-        using var prefs = new ConfigFile();
-        if (prefs.Load(PlayerSettingPath("next-scroll.cfg")) != Error.Ok || !prefs.HasSectionKey("sound", "volume"))
-            return 1f;
-        return Math.Clamp(prefs.GetValue("sound", "volume").AsInt32(), 0, 100) / 100f;
-    }
-
     private Button _gameMute = null!;
     private IPresentationMute _mute = null!;
     private bool? _beforeAudioPreview, _lastGameMuteWrite;

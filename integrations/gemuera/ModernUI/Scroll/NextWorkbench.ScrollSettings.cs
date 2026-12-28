@@ -43,6 +43,7 @@ public partial class NextWorkbench
                 _settingPages[i] = At(_settings, new Control { Visible = false, MouseFilter = MouseFilterEnum.Stop },
                     278, 126, 860, 424);
             }
+            if (!await owner.YieldBootFrame(budgeted: true)) return false;
             BuildDisplayPage(_settingPages[0]);
             if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-display")) return false;
             BuildReadingPage(_settingPages[1]);
@@ -52,6 +53,7 @@ public partial class NextWorkbench
             BuildSoundPage(_settingPages[3]);
             if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-sound")) return false;
             BuildAiConnectionPage(_settingPages[4]);
+            if (!await owner.YieldBootFrame(budgeted: true)) return false;
             BuildAiNarration(At(_settingPages[4], new Control(), 0, 328, 860, 96));
             if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-connection")) return false;
             BuildAiPlanPage(_settingPages[5]);
