@@ -24,7 +24,8 @@ from tools.authoring.file_lock import document_lock
 from tools.compose_gemuera import PIN
 
 
-SLOT = re.compile(r'(?:sav/)?(?:global|save[0-9]{2})\.sav')
+# E formats the Native menu's slots 0..1000 with a minimum width of two.
+SLOT = re.compile(r'(?:sav/)?(?:global|save(?:[1-9]?[0-9]{2}|1000))\.sav')
 DIGEST = re.compile('[0-9a-f]{64}')
 # CPython workspace names from this and previous launches. Only explicit recovery
 # inspects these directories; ordinary continuation reads the current pointer.

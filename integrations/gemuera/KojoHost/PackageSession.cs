@@ -879,8 +879,9 @@ public sealed partial class PackageSession : IDisposable
     internal IEnumerable<(string Name, int Order, bool Priority, bool Later, PackageKey Key)> SceneEntries()
     {
         var entries = new List<(string Name, int Order, bool Priority, bool Later, PackageKey Key)>();
-        if (!bindings.Any(b => b.Mode == 5 && PhaseSite.IsBegin(Name(b))))
-            return entries;
+        bool begin = bindings.Any(b => b.Mode == 5 && PhaseSite.IsBegin(Name(b)));
+        bool load = bindings.Any(b => b.Mode == 5 && Name(b) == RestoreSite.Live);
+        if (!begin && !load) return entries;
         var seen = new HashSet<NodeRef>();
         Check(reader.Index.Resolve(Title, out var title), "PACK_ROUTE");
         reader.Index.Walk((key, target) =>
@@ -888,7 +889,8 @@ public sealed partial class PackageSession : IDisposable
             if (key.EventClass != Title.EventClass || key.Domain != Title.Domain || key == Title ||
                 key.ActorNo != uint.MaxValue || key.Author != 0) return;
             string name = Symbol(key.EventKey, 4);
-            if (name == "SYSTEM_LOADEND") return;
+            // E calls the optional post-load scene after a successful live restore.
+            if (name == "SYSTEM_LOADEND" ? !load : !begin) return;
             Check(reader.Kind(target.Block) == 1 && seen.Add(target) && title != target, "PACK_ROUTE");
             int order = 0;
             bool grouped = name is "EVENTFIRST" or "EVENTSHOP" or "EVENTBUY" or "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" or "EVENTEND";

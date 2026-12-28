@@ -946,6 +946,7 @@ namespace MinorShift.Emuera.GameProc
             {
                 string phase = name switch
                 {
+                    "SYSTEM_LOADEND" => Host.RestoreSite.Live,
                     "EVENTFIRST" => Host.PhaseSite.First,
                     "EVENTEND" => phases.FirstOrDefault(Host.PhaseSite.IsAfter) ?? throw new Host.PackageException("PACK_ROUTE", name),
                     "SHOW_SHOP" or "USERSHOP" or "SYSTEM_AUTOSAVE" or "SAVEINFO" or "EVENTSHOP" or "EVENTBUY" => Host.PhaseSite.Shop,
