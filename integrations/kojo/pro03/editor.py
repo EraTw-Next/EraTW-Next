@@ -11,37 +11,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from tools.authoring.document import AuthoringError
-from tools.authoring.editor_service import EditorService
+from tools.authoring.editor_service import EditorService, buffer_edits, literal_preview
 from tools.authoring import editor_translation as translation
-
-
-def buffer_edits(document: dict, replacement: str) -> list[dict]:
-    """Map common prefix/suffix to checked byte offsets, not Tk character indices."""
-    original = document["text"]
-    if original == replacement:
-        return []
-    encoding = document["encoding"]
-    boms = {"utf-8": b"\xef\xbb\xbf", "utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}
-    bom = boms.get(encoding, b"") if document["bom_length"] else b""
-    try:
-        source = bom + original.encode(encoding)
-        if len(bom) != document["bom_length"] or sha256(source).hexdigest() != document["revision"]:
-            raise AuthoringError("encoding", "原始字节不能精确重建；使用旧稿兼容路径或另存规范稿。")
-        prefix = 0
-        while prefix < min(len(original), len(replacement)) and original[prefix] == replacement[prefix]:
-            prefix += 1
-        suffix = 0
-        while (suffix < min(len(original), len(replacement)) - prefix
-               and original[-suffix - 1] == replacement[-suffix - 1]):
-            suffix += 1
-        end = len(original) - suffix
-        new = replacement[prefix:len(replacement) - suffix]
-        new.encode(encoding)
-        return [{"start": len(bom) + len(original[:prefix].encode(encoding)),
-                 "end": len(bom) + len(original[:end].encode(encoding)),
-                 "expected": original[prefix:end], "replacement": new}]
-    except UnicodeError as error:
-        raise AuthoringError("encoding", "当前编码不能表示编辑内容；请另存 UTF-8 规范稿。") from error
 
 
 def manifest_template(kind: str) -> dict:
@@ -67,11 +38,6 @@ def manifest_from_fields(fields: dict[str, str]) -> dict:
         return {key: json.loads(value) if key in structured else value for key, value in fields.items()}
     except ValueError as error:
         raise AuthoringError("manifest", "JSON 字段格式无效；请修改依赖、能力或入口字段。") from error
-
-
-def literal_preview(text: str) -> str:
-    """Visual-only preview of literal lines; deliberately not execution."""
-    return "\n".join(line.strip()[2:] for line in text.splitlines() if line.strip().startswith("说 "))
 
 
 class AuthorEditor:

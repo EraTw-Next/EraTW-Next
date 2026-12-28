@@ -14,9 +14,8 @@ if __name__ == "__main__" and not __package__:
     # Started by absolute filename with Python isolated mode, never from the draft tree.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from integrations.kojo.pro03.editor import buffer_edits, literal_preview
 from tools.authoring.document import AuthoringError
-from tools.authoring.editor_service import EditorService
+from tools.authoring.editor_service import EditorService, buffer_edits, literal_preview
 from tools.n01.compiler import lower
 from tools.n01.trace_sources import SOURCE_DEFAULT
 

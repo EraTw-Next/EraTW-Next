@@ -707,6 +707,8 @@ def compose(upstream: Path, own: Path) -> None:
     desired[project] = replace_once(host, '</Project>', '''  <ItemGroup>
     <Compile Remove="Next/kojo-core/**;Next/**/bin/**;Next/**/obj/**" />
     <ProjectReference Include="Next/kojo-core/EraTW.Next.KojoCore.csproj" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="2.88.8" GeneratePathProperty="true" Condition=" '$(GodotTargetPlatform)' == 'linuxbsd' " />
+    <EmbeddedResource Condition=" '$(GodotTargetPlatform)' == 'linuxbsd' " Include="$(PkgSkiaSharp_NativeAssets_Linux)/LICENSE.txt;$(PkgSkiaSharp_NativeAssets_Linux)/THIRD-PARTY-NOTICES.txt" Link="Notices/SkiaSharp/%(Filename)%(Extension)" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.ML.Tokenizers" Version="1.0.2" GeneratePathProperty="true" />
     <EmbeddedResource Include="$(PkgMicrosoft_ML_OnnxRuntime)/LICENSE;$(PkgMicrosoft_ML_OnnxRuntime)/ThirdPartyNotices.txt" Link="Notices/OnnxRuntime/%(Filename)%(Extension)" />

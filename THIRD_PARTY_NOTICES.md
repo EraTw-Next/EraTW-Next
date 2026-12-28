@@ -17,6 +17,7 @@
 
 - [上游说明](https://github.com/wwwXiaoHan17/gEmuera/blob/ff3ce7e090f33c8f935878765e345e9cf1b8904c/readme/README.md?plain=1#L183-L191) 称从 Emuera 移植、沿用原许可；XEmuera 和 uEmuera 列作参考实现。该提交根目录未见独立许可全文。
 - [gdUnit4 的 MIT 文本](https://github.com/wwwXiaoHan17/gEmuera/blob/ff3ce7e090f33c8f935878765e345e9cf1b8904c/addons/gdUnit4/LICENSE#L1-L13) 署名 Mike Schulze，属于测试插件，**不是引擎的许可证**。
+- Linux 宿主为上游 SkiaSharp 2.88.8 补齐同版本 [SkiaSharp.NativeAssets.Linux](https://www.nuget.org/packages/SkiaSharp.NativeAssets.Linux/2.88.8)。包内 MIT 许可和第三方声明随宿主程序集的 `Notices/SkiaSharp` 资源交付。
 - 🔴 需要将实际移植的文件对应到原版和各派生来源，核实适用条款及修改记录。不能用下方 EraCore 的文本替 gEmuera 补证；若携带插件，另核对其版权和许可声明是否一并保留。
 
 ### EraCore · 备选运行时
