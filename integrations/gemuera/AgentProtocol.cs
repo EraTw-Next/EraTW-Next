@@ -30,6 +30,7 @@ internal abstract record AgentCommand
     internal sealed record Portrait(string Id) : AgentCommand;
     internal sealed record Bgm(string Id) : AgentCommand;
     internal sealed record Effect(string Id) : AgentCommand;
+    internal sealed record Vector(VectorSketch Sketch) : AgentCommand;
     // Original observed indices only. Delegate proposes a step; it never grants a permit.
     internal sealed record Candidate(int Index) : AgentCommand;
     internal sealed record Delegate(int Index) : AgentCommand;
@@ -50,7 +51,16 @@ internal static class AgentProtocol
         string raw = (reply ?? "").TrimEnd();
         int start = raw.IndexOf("<agent", StringComparison.OrdinalIgnoreCase);
         int end = raw.IndexOf("</agent", StringComparison.OrdinalIgnoreCase);
-        if (start < 0 && end < 0) return new(raw, null, AgentCode.NoCommand);
+        if (start < 0 && end < 0)
+        {
+            // An output limit may split the opening marker itself. Only drop
+            // a stand-alone truncated suffix, never search ordinary prose for JSON.
+            int line = raw.LastIndexOf('\n');
+            if (line > 0 && raw.Length > line + 1 &&
+                Open.AsSpan().StartsWith(raw.AsSpan(line + 1), StringComparison.OrdinalIgnoreCase))
+                return new(raw[..line].TrimEnd(), null, AgentCode.InvalidSchema);
+            return new(raw, null, AgentCode.NoCommand);
+        }
         int cut = start < 0 ? end : end < 0 ? start : Math.Min(start, end);
         string text = raw[..cut].TrimEnd();
         if (text.Length == 0 || start < 1 || raw[start - 1] != '\n' ||
@@ -157,6 +167,7 @@ internal static class AgentProtocol
             ("portrait", 3) when id is not null => new AgentCommand.Portrait(id),
             ("bgm", 3) when id is not null => new AgentCommand.Bgm(id),
             ("effect", 3) when id is not null => new AgentCommand.Effect(id),
+            ("vector", 7) when VectorSketch.Decode(fields) is { } sketch => new AgentCommand.Vector(sketch),
             ("candidate", 3) when Int("index") is int index => new AgentCommand.Candidate(index),
             ("delegate", 3) when Int("index") is int index => new AgentCommand.Delegate(index),
             ("read", 3) when id is not null => new AgentCommand.Read(id),

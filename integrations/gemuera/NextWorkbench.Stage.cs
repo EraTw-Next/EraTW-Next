@@ -156,6 +156,7 @@ public partial class NextWorkbench
 
     private void RenderStage(bool skip = false)
     {
+        if (skip) _scroll?.StopVector();
         if (_stageTimeline is null || _stageSubtitle is null || _stageSkip is null) return;
         bool stageVisible = !_transitioning && !_closing && !_historyWindow.Visible;
         var current = stageVisible ? NextBridge.Latest : null;

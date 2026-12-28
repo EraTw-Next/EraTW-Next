@@ -12,12 +12,12 @@ public partial class NextWorkbench
         private Label _hint = null!, _mode = null!, _answerLabel = null!;
         private LineEdit _answer = null!, DialogueInput = null!;
         private RegionPerson? _dialogueRecipient;
-        private sealed record Audience(RegionPerson Actor, long Connection, bool IncludeMemory);
+        private sealed record Audience(RegionPerson Actor, long Connection, bool IncludeMemory, bool Full);
         private Audience? _draftAudience;
 
         private Audience? DialogueAudience() =>
             _aiEnabled && _aiShare && !_veil.Visible && _dialogueRecipient is { } actor && actor == VisibleAiActor()
-                ? new(actor, _connectionVersion, _aiCarry) : null;
+                ? new(actor, _connectionVersion, _aiCarry, _sendFull) : null;
         private Label _recipientName = null!;
         private Button _sendAnswer = null!, DialogueSend = null!, _commandSearch = null!, _returnStory = null!, _answerToggle = null!;
         private bool _manualAnswerExpanded;
@@ -74,7 +74,7 @@ public partial class NextWorkbench
             };
             _answerToggle.Hide();
 
-            DialogueInput = At(_intent, new LineEdit { Name = "DialogueInput", MaxLength = 220, ClearButtonEnabled = true,
+            DialogueInput = At(_intent, new LineEdit { Name = "DialogueInput", ClearButtonEnabled = true,
                 PlaceholderText = "自由发言（本地） · /编号或名称查行动", AccessibilityName = "本地发言与离线指令检索",
                 MouseForcePassScrollEvents = false }, 12, 12, 412, 42);
             _recipientName = AddLabel(_intent, "", 12, 12, 146, 42, 17, _accentLabels);
@@ -298,7 +298,7 @@ public partial class NextWorkbench
             {
                 var wait = _frame;
                 string draft = DialogueInput.Text;
-                string memory = audience.IncludeMemory ? "，并附带已允许的本地记忆" : "";
+                string memory = !audience.IncludeMemory ? "" : audience.Full ? "，并附带已允许的摘要与完整记录" : "，并附带已允许的摘要";
                 _owner.ConfirmUi("将已有草稿发给 AI？",
                     $"发送范围已变化。将向当前 AI 服务发送本句、角色「{audience.Actor.Name}」和最近两轮对话{memory}。取消可保留草稿。",
                     "确认发送", () =>

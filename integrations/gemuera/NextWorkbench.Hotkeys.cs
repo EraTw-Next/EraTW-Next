@@ -25,6 +25,7 @@ public partial class NextWorkbench
         BindOverlayInput();
         _shortcuts.CancelPreview += CancelShortcut;
         _shortcuts.FocusLost += InterruptGesture;
+        _shortcuts.FocusLost += () => _scroll?.SuspendAi();
         _shortcuts.Preview += PreviewShortcut;
         _shortcuts.HoldStarted += () =>
         {
@@ -40,7 +41,7 @@ public partial class NextWorkbench
     private void SyncCurtain(PresentationPreferences prefs)
     {
         // Hiding the full editor must never expose the game underneath it.
-        bool solid = _privacy && (AuthorOpen || prefs.PrivacyCurtain);
+        bool solid = _privacy && (AuthorOpen || prefs.PrivacyCurtain || _scroll?.AiPrivate == true);
         if (_shortcuts.Covered != _privacy) _shortcuts.Covered = _privacy;
         _shield.Apply(_privacy, solid);
     }
@@ -50,6 +51,7 @@ public partial class NextWorkbench
         if (_privacy && concealOnly) return;
         if (!_privacy) _overlays.Conceal(FocusOwner);
         _privacy = !_privacy;
+        if (_privacy) _scroll?.SuspendAi();
         InterruptGesture();
         _mute.SetPrivacy(_privacy);
         SyncCurtain(_preferences.Current);

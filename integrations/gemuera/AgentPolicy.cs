@@ -43,6 +43,7 @@ internal readonly record struct AgentPolicy(AgentMode Mode, bool DeveloperConfir
             AgentCommand.Portrait c when Key(c.Id) => AgentMode.Director,
             AgentCommand.Bgm c when Key(c.Id) => AgentMode.Director,
             AgentCommand.Effect c when Key(c.Id) => AgentMode.Director,
+            AgentCommand.Vector { Sketch: not null } => AgentMode.Director,
             AgentCommand.Candidate { Index: >= 0 } or AgentCommand.Delegate { Index: >= 0 } => AgentMode.Director,
             AgentCommand.Read c when Key(c.Id) => AgentMode.Developer,
             AgentCommand.Write c when Key(c.Id) => AgentMode.Developer,

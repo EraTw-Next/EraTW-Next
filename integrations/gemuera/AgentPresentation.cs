@@ -29,14 +29,16 @@ public partial class NextWorkbench
                     yield return ("m" + id++, stream);
         }
 
-        private string AgentPresentationIds(BetaTicket ticket)
+        private string AgentPresentationIds(BetaTicket ticket) =>
+            AgentPresentationIds(ticket.Choices.Where(i => AgentChoice(ticket, i)).ToArray());
+
+        private string AgentPresentationIds(int[] choices)
         {
             static string List(string op, IEnumerable<string> ids)
             {
                 string items = string.Join(",", ids);
                 return items.Length == 0 ? "" : $" {op}(id={items})";
             }
-            var choices = ticket.Choices.Where(i => AgentChoice(ticket, i)).ToArray();
             return List("background", AgentPictures(false).Select(p => p.Id)) +
                 List("portrait", AgentPictures(true).Select(p => p.Id)) + List("bgm", AgentTracks().Select(t => t.Id)) +
                 (_still ? "" : List("effect", BetaEffects)) + (choices.Length == 0 ? "" :
@@ -46,19 +48,21 @@ public partial class NextWorkbench
         private bool AgentChoice(BetaTicket ticket, int index) => ticket.Choices.Contains(index) &&
             FreePlanWait(ticket.Observed, false) && PlanChoiceAllowed(ticket.Observed, ticket.Observed.Choices[index]);
 
-        private bool AgentCanPresent(BetaTicket ticket, AgentCommand command) => command switch
+        private bool AgentCanPresent(AgentRequest request, AgentCommand command) => command switch
         {
             AgentCommand.Background c => AgentPictures(false).Any(p => p.Id == c.Id),
             AgentCommand.Portrait c => AgentPictures(true).Any(p => p.Id == c.Id),
             AgentCommand.Bgm c => AgentTracks().Any(t => t.Id == c.Id),
             AgentCommand.Effect c => !_still && IsBetaEffect(c.Id),
-            AgentCommand.Candidate c => AgentChoice(ticket, c.Index),
-            AgentCommand.Delegate c => _plan is null && AgentChoice(ticket, c.Index),
+            AgentCommand.Vector => VectorLive(request),
+            AgentCommand.Candidate c => AgentChoice(request.Ticket, c.Index),
+            AgentCommand.Delegate c => _plan is null && AgentChoice(request.Ticket, c.Index),
             _ => false
         };
 
-        private AgentResult PresentAgent(BetaTicket ticket, AgentCommand command)
+        private AgentResult PresentAgent(AgentRequest request, AgentCommand command)
         {
+            var ticket = request.Ticket;
             if (!BetaTicketLive(ticket)) return new(AgentCode.Stale);
             switch (command)
             {
@@ -66,6 +70,10 @@ public partial class NextWorkbench
                     return new(UpdateSuggestions(ticket.Observed, c.Index) ? AgentCode.Applied : AgentCode.Stale);
                 case AgentCommand.Delegate d:
                     return new(OfferAiPlan(ticket.Observed, [d.Index]) ? AgentCode.PendingConfirmation : AgentCode.Stale);
+                case AgentCommand.Vector draw:
+                    if (!VectorLive(request)) return new(AgentCode.Stale);
+                    PlayVector(request, draw.Sketch);
+                    break;
                 case AgentCommand.Effect effect:
                     PlayBetaEffect(effect.Id);
                     break;

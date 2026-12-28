@@ -150,6 +150,8 @@ public partial class NextWorkbench
             AddRule(_quickSettings, 32, 412, 876);
             ModPreviewButton(_quickSettings, 32, 446, 180, 48);
             _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
+            KeyButton(_quickSettings, "AI 连接", 428, 446, 130, 48, OpenAiSettings);
+            KeyButton(_quickSettings, "矢量排演", 574, 446, 138, 48, () => OpenAiPreview(vector: true));
             _quickKeys = AddLabel(_quickSettings, "", 32, 539, 876, 38, 18, _mutedLabels, true);
             _quickKeys.Name = "QuickKeyHint";
             KeyButton(_quickSettings, "更多设置", 728, 446, 180, 48, () => {

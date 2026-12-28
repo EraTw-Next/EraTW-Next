@@ -15,13 +15,14 @@ public partial class NextWorkbench
         private (Guid Session, long Boundary) _scoreBoundary;
         private Label _message = null!;
         private float _messageSeconds;
-        internal bool BetaEffectActive => _previews.Count != 0 || _scoreEffects.Count != 0;
+        internal bool BetaEffectActive => _temporarySketch.HasValue || _previews.Count != 0 || _scoreEffects.Count != 0;
 
         private void BuildEffects()
         {
             _effects = At(this, new Control { Name = "BetaEffects", MouseFilter = MouseFilterEnum.Ignore,
                 Visible = false }, 0, 0, 1920, 1080);
             _effects.Draw += () => {
+                DrawVector();
                 foreach (var sample in _scoreEffects.Values) DrawEffect(sample.Value, sample.Progress, sample.OffsetMs / 1000f);
                 foreach (var (effect, progress) in _previews) DrawEffect(effect, progress, progress * EffectDuration(effect));
             };
@@ -43,6 +44,7 @@ public partial class NextWorkbench
 
         internal void PlayBetaEffect(string effect)
         {
+            StopVector();
             if (effect is "clear" or "")
             {
                 foreach (var pair in _scoreEffects) _dismissedCues[pair.Key] = pair.Value.StartMs;
@@ -58,6 +60,7 @@ public partial class NextWorkbench
         // sample at progress=1; unlike a pose, an overlay must disappear then.
         internal void SampleEffects(StageView view)
         {
+            if (view.History || !view.AtEnd) StopVector();
             if (_scoreBoundary != (view.Session, view.Boundary))
             {
                 _scoreBoundary = (view.Session, view.Boundary);
@@ -81,6 +84,7 @@ public partial class NextWorkbench
             if (_message.Visible && (_messageSeconds -= dt) <= 0) _message.Hide();
             PaintAtlas();
             TickReading(dt);
+            if (_temporarySketch.HasValue) TickVector();
             if (_previews.Count == 0) return;
             foreach (string effect in _previews.Keys)
             {

@@ -8,6 +8,8 @@ namespace EraTW.Next.GEmuera;
 
 internal sealed record PresentationPreferences
 {
+    public const long DefaultContextTokens = 500_000;
+    public long ContextTokens { get; init; } = DefaultContextTokens;
     public WindowMediaLayout MediaLayout { get; init; } = WindowMediaLayout.Default;
     public WindowMediaLayout ArtLayout { get; init; } = new(.14f, .16f, 1, 1, DockEdge.None);
     public int PrivacyKey { get; init; } = 10;
@@ -25,6 +27,7 @@ internal sealed record PresentationPreferences
 
     internal PresentationPreferences Normalized() => this with
     {
+        ContextTokens = ContextTokens > 0 ? ContextTokens : DefaultContextTokens,
         MediaLayout = MediaLayout.Normalized(),
         ArtLayout = ArtLayout.Normalized(),
         SettingsPage = SettingsPage is >= 0 and < 5 ? SettingsPage : 0,

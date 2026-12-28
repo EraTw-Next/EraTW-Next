@@ -22,6 +22,17 @@ public partial class NextWorkbench
         _drawer.BackRequested += () => _overlays.Back();
         _drawer.ConfirmRequested += ConfirmUi;
         _drawer.OpenChanged += OnDrawerChanged;
+        _drawer.AiRequested += () =>
+        {
+            if (_privacy || _overlays.Top != UiLayer.Settings || _scroll == null) return;
+            if (BootOwnsInput || _shown is not { TimeoutMs: <= 0 } || !_scroll.IsVisibleInTree())
+            {
+                _scroll.OpenAiPreview();
+                return;
+            }
+            _overlays.Back();
+            if (ScrollReady()) _scroll.OpenAiSettings();
+        };
         _boot.SettingsRequested += ToggleSettings;
         BuildCommandSheets();
         InstallAuthoring();

@@ -8,6 +8,7 @@ namespace EraTW.Next.GEmuera;
 
 internal sealed partial class AuthoringWorkbench
 {
+    internal event Action? RecallRequested;
     private FolioSkin _skin;
     private readonly VBoxContainer _body = new(), _question = new() { Visible = false };
     private readonly Label _title = new() { Text = "作者工作台", ThemeTypeVariation = "FolioTitle" }, _service = new() { Name = "AuthorConnection" },
@@ -108,7 +109,10 @@ internal sealed partial class AuthoringWorkbench
         shelf.AddThemeConstantOverride("separation", 7);
         _library.AddChild(shelf);
         var label = new Label { Text = "工程文稿", ThemeTypeVariation = "FolioSection" };
-        Row(shelf, label, Spacer(), _count);
+        var memo = Button("AuthorRecall", "记忆预览");
+        memo.TooltipText = "隔离草稿、角色可见范围与 RiverFix 校准。不会写入文稿或玩家记忆。";
+        memo.Pressed += () => RecallRequested?.Invoke();
+        Row(shelf, label, Spacer(), _count, memo);
         shelf.AddChild(_filter);
         shelf.AddChild(_empty);
         shelf.AddChild(_files);
@@ -172,7 +176,7 @@ internal sealed partial class AuthoringWorkbench
         _editor.AddThemeFontOverride("font", new SystemFont
             { FontNames = ["Sarasa Mono SC", "Consolas", "Noto Sans Mono CJK SC", "monospace"] });
         _editor.AddThemeConstantOverride("line_spacing", 4);
-        _order = [_path, _browse, _connect, _filter, _files, _editor, _findKey, _find, previous, next,
+        _order = [_path, _browse, _connect, memo, _filter, _files, _editor, _findKey, _find, previous, next,
             done, _fold, _save, bar, _issues, _outline, _preview, _hide, _stopRead, _disconnect, _close,
             _details, _cancel, _confirm];
         foreach (var item in _order) item.FocusMode = FocusModeEnum.All;

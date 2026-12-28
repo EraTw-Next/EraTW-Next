@@ -42,6 +42,11 @@ public partial class NextWorkbench
             _workbench.Bind(_modernSlots.Authoring());
             _workbench.CloseRequested += () => { if (_overlays.Top == UiLayer.Authoring) _overlays.Back(); };
             _workbench.PrivacyRequested += () => TogglePrivacy(false);
+            _workbench.RecallRequested += () =>
+            {
+                if (AuthoringAvailable && AuthorOpen && !_privacy && _overlays.Top == UiLayer.Authoring)
+                    _scroll?.OpenAiPreview(author: true);
+            };
         }
         _workbench.SetSkin(_drawer.Appearance);
         _authorLayer.Show();

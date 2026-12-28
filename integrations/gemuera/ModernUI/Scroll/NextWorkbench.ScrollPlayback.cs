@@ -47,7 +47,11 @@ public partial class NextWorkbench
             _auto.Name = "BetaAuto";
             _auto.TooltipText = "自动滚读本页正文。纯系统播报会独立继续。";
             GetWindow().FocusExited += PauseDisplay;
-            _revealText = KeyButton(_reading, "快进", 1504, -36, 67, 36, () => { RevealPassage(); GrabFocus(); });
+            _revealText = KeyButton(_reading, "快进", 1504, -36, 67, 36, () => {
+                if (_temporarySketch.HasValue) { StopVector(); return; }
+                RevealPassage();
+                GrabFocus();
+            });
             _hideTextKey = KeyButton(_reading, "隐藏", 1573, -36, 67, 36, () => SetReadingVisible(false));
             _showText = KeyButton(this, "显示正文", 1580, 932, 127, 40, () => SetReadingVisible(true));
             _showText.Hide();

@@ -14,11 +14,17 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
-        // Nothing on this page is serialized. The meter belongs to the process, not a save.
+        // Only the numeric token preference is durable. The meter belongs to this process.
         private static int _aiUsed;
         private LineEdit _aiUrl = null!, _aiModel = null!, _aiSecret = null!, _aiLimit = null!;
         private Button _aiConnect = null!, _aiSpeech = null!, _aiMemorySend = null!, _aiProbe = null!;
-        private Label _aiStatus = null!;
+        private Label _aiStatus = null!, _aiBudget = null!;
+        private LineEdit _aiWindow = null!;
+        private AiTokens _tokens = AiTokens.Estimate;
+        private long WindowPreference => _owner._preferences.Current.ContextTokens;
+        private string AiModel => _aiModel.Text.Trim();
+        private AiWindow NewWindow(string model, int output = AiContext.ReplyTokens) =>
+            AiWindow.For(model, WindowPreference, output);
         private long _connectionVersion;
         private bool _aiEnabled, _aiShare, _aiCarry, _aiSendTitles;
         private Button _aiTitles = null!;
@@ -59,22 +65,42 @@ public partial class NextWorkbench
             });
             _aiSpeech = KeyButton(page, "发言", 360, 88, 254, 38, () => {
                 if (!_aiEnabled) return;
-                CancelAiDialogue();
+                RevokeRecall();
                 _aiShare = !_aiShare;
-                _aiCarry = false;
                 RefreshAiConnectionPage();
             });
             _aiMemorySend = KeyButton(page, "记忆", 622, 88, 236, 38, () => {
                 if (!_aiShare || !_keepRecall) return;
-                CancelAiDialogue();
-                _recallConsentActor = _aiCarry ? null : MemoryActor(_frame);
-                if (!_aiCarry && _recallConsentActor is null) ShowBetaMessage("请先选择可确认身份的在场角色。");
-                _aiCarry = _recallConsentActor is not null;
+                bool grant = !_aiCarry;
+                RevokeRecall();
+                if (grant)
+                {
+                    _recallConsentActor = MemoryActor(_frame);
+                    _aiCarry = _recallConsentActor is not null;
+                    if (!_aiCarry) ShowBetaMessage("请先选择可确认身份的在场角色。");
+                }
                 RefreshAiConnectionPage();
             });
-            AddLabel(page, "建议发候选编号及互动标记（CLI 含角色编号）；测试发 OK 探针。可能计费，不发原文、答案或存档。", 0, 132, 858, 28, 18, _mutedLabels);
-            AddLabel(page, "勾选发言后，发送或回车会外发本句、可见角色和本等待最近两轮；另勾记忆才携带本地摘要。", 0, 162, 858, 28, 18, _mutedLabels);
-            AddLabel(page, "仅本次运行 · 含失败与测试 · 单次请求 ≤16 KiB，输出请求上限 256 tokens · 实际费用未知", 0, 192, 858, 28, 18, _mutedLabels);
+            AddLabel(page, "上下文窗口（tokens）", 0, 134, 184, 38, 18, _inkLabels);
+            _aiWindow = At(page, new LineEdit { Name = "ContextTokens", AccessibilityName = "上下文窗口（tokens）",
+                Text = WindowPreference.ToString(CultureInfo.InvariantCulture), MouseForcePassScrollEvents = false },
+                185, 134, 177, 38);
+            _aiWindow.TextChanged += _ => RefreshWindow();
+            _aiWindow.TextSubmitted += _ => ApplyWindow();
+            _aiWindow.FocusExited += () => ApplyWindow();
+            KeyButton(page, "恢复默认", 372, 134, 127, 38, () => {
+                _aiWindow.Text = PresentationPreferences.DefaultContextTokens.ToString(CultureInfo.InvariantCulture);
+                ApplyWindow();
+            }, 18);
+            KeyButton(page, "离线预检", 509, 134, 157, 38, () => {
+                if (ApplyWindow()) OpenAiPreview();
+            }, 19).TooltipText = "使用实际业务组装器计算本轮来源与预算。不会发出请求或消耗次数。";
+            KeyButton(page, "本地模型与分词", 676, 134, 182, 38, () => {
+                if (ApplyWindow()) OpenAiPreview(models: true);
+            }, 18);
+            _aiBudget = AddLabel(page, "", 0, 176, 858, 50, 17, _mutedLabels, true);
+            _aiBudget.Name = "AiTokenBudget";
+            _aiBudget.TooltipText = "仅窗口偏好存盘。建议发送候选编号与互动标记，CLI 含角色编号。测试只发 OK 探针。失败和探针也可能计费。";
             _aiProbe = KeyButton(page, "测试连接", 0, 230, 180, 40, () => _ = TestAiConnection());
             KeyButton(page, "停止并撤权", 202, 230, 192, 40, StopAiConnection);
             KeyButton(page, "清空连接与临时对话", 416, 230, 270, 40, () => {
@@ -84,20 +110,62 @@ public partial class NextWorkbench
             _aiTitles = KeyButton(page, "外发行动名", 695, 230, 163, 40, () => {
                 if (!_aiEnabled) return;
                 CancelBetaAdvice();
+                InvalidateAiPreview();
                 _aiSendTitles = !_aiSendTitles;
                 RefreshAiConnectionPage();
             });
             _aiTitles.TooltipText = "启用后，点击建议时会附带当前行动名称，便于模型按行动内容规划。";
-            _aiStatus = AddLabel(page, "", 0, 278, 858, 42, 18, _accentLabels, true);
+            _aiStatus = AddLabel(page, "", 0, 274, 858, 50, 17, _accentLabels, true);
             page.VisibilityChanged += () => { if (!page.IsVisibleInTree()) _aiTest?.Cancel(); };
+        }
+
+        private long TypedWindow
+        {
+            get
+            {
+                string value = _aiWindow.Text.Trim().Replace('，', ',');
+                if (value.Contains(','))
+                {
+                    string[] groups = value.Split(',');
+                    if (groups[0].Length is < 1 or > 3 || groups.Skip(1).Any(g => g.Length != 3)) return 0;
+                    value = string.Concat(groups);
+                }
+                return long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : 0;
+            }
+        }
+
+        private void RefreshWindow()
+        {
+            if (_aiBudget is null) return;
+            var window = AiWindow.For(AiModel, TypedWindow, AiContext.ReplyTokens);
+            _aiBudget.Text = window.Preference <= 0 ? "请输入大于零的整数，尚未更改窗口。" :
+                $"{window.Limits} · 有效窗口 {window.Effective:N0}\n" +
+                $"预留输出 {window.Output} · 可用输入 {window.Available:N0} · {_tokens.For(window).Method}";
+        }
+
+        private bool ApplyWindow()
+        {
+            long value = TypedWindow;
+            if (value == 0) { RefreshWindow(); return false; }
+            if (WindowPreference != value)
+            {
+                CancelBetaAdvice();
+                _aiTest?.Cancel();
+                InvalidateAiPreview();
+                var prefs = _owner._preferences;
+                prefs.Update(prefs.Current with { ContextTokens = value });
+                _aiNotice = prefs.SavePending ? "窗口仅本次生效" : "窗口已保存";
+            }
+            _aiWindow.Text = value.ToString(CultureInfo.InvariantCulture);
+            RefreshAiConnectionPage();
+            return true;
         }
 
         private void ResetAiConnection()
         {
-            ++_connectionVersion;
             RevokeAgentConsent();
-            _aiEnabled = _aiShare = _aiCarry = _aiSendTitles = false;
-            CancelAiDialogue();
+            _aiEnabled = _aiShare = _aiSendTitles = false;
+            RevokeRecall();
             if (_narrationDraft is not null)
             {
                 _narrationDraft = null;
@@ -132,14 +200,16 @@ public partial class NextWorkbench
             }
             Mark(_aiConnect, _aiEnabled, "启用模型建议与测试");
             Mark(_aiSpeech, _aiShare, "允许外发私密发言与近两轮");
-            Mark(_aiMemorySend, _aiCarry, "允许附带本地记忆");
+            Mark(_aiMemorySend, _aiCarry, _sendFull ? "记忆含完整记录" : "附带本角色摘要");
             _aiProbe.Disabled = !_aiEnabled || _aiTest is not null || _aiUsed >= AiLimit;
             _aiSpeech.Disabled = !_aiEnabled;
             _aiMemorySend.Disabled = !_aiShare || !_keepRecall;
-            _aiMemorySend.TooltipText = _keepRecall ? "只发送当前角色的近期对话摘要。" : "请先在委托与记忆页开启本地记忆。";
+            _aiMemorySend.TooltipText = _keepRecall ? "选取当前角色的较早摘要。完整记录须在委托与记忆页另行授权。" : "请先在委托与记忆页开启本地记忆。";
             _aiTitles.Disabled = !_aiEnabled;
             Mark(_aiTitles, _aiSendTitles, "外发行动名");
-            _aiStatus.Text = $"{mode} · 已用 {_aiUsed}/{AiLimit} 次 · {_aiNotice}";
+            RefreshWindow();
+            _aiStatus.Text = $"{mode} · 已用 {_aiUsed}/{AiLimit} 次 · {_aiNotice}\n" +
+                "仅手动调用，测试和失败可能计费。发言含角色与本等待近两轮，较早记忆另需授权。";
         }
 
         private Uri? AiEndpoint()
@@ -159,47 +229,81 @@ public partial class NextWorkbench
             if (!_aiEnabled || _aiTest is not null) return;
             using var stop = new CancellationTokenSource();
             _aiTest = stop;
-            var reply = await RequestAi([new("user", "Reply OK.")], stop.Token, test: true);
+            var job = new AiJob(AiModel, NewWindow(AiModel, AiContext.ProbeTokens), _tokens, null, () => "Reply OK.");
+            var reply = await RequestAi(job, stop.Token);
             if (!GodotObject.IsInstanceValid(this)) return;
             _aiTest = null;
             if (!stop.IsCancellationRequested && reply is not null) _aiNotice = "连接成功 · " + _aiNotice;
             RefreshAiConnectionPage();
         }
 
-        private sealed record AiMessage(string role, string content);
-
-        // Main-thread reservation before the first await. Never refund a possibly billed attempt.
-        private async Task<string?> RequestAi(AiMessage[] messages, CancellationToken stop, ushort port = 0,
-            bool test = false, AgentRequest? agent = null)
+        private AiJob BusinessJob(AgentRequest request, string task, Func<string> input)
         {
+            string model = request.Channel == AgentChannel.Cli ? "local" : AiModel;
+            return new(model, NewWindow(model), _tokens, AgentSystem(request, task), input);
+        }
+
+        private async Task<string?> RequestAi(AiJob job, CancellationToken stop, AgentRequest? agent = null, ushort port = 0)
+        {
+            long version = _connectionVersion;
             var url = port != 0 ? new Uri($"http://127.0.0.1:{port}/v1/chat/completions") : _aiEnabled ? AiEndpoint() : null;
-            if (url is null || stop.IsCancellationRequested) return null;
-            string model = port != 0 ? "local" : _aiModel.Text.Trim();
-            string secret = port != 0 ? "" : _aiSecret.Text;
-            if (!test)
+            bool Live() => !stop.IsCancellationRequested && GodotObject.IsInstanceValid(this) && IsInsideTree() &&
+                version == _connectionVersion && !_owner._privacy && !_owner._closing &&
+                job.Window.Preference == WindowPreference && GetWindow().HasFocus() &&
+                (agent is null ? _aiTest?.Token == stop && _aiEnabled && job.System is null :
+                    job.System is not null && LiveAgentRequest(agent) &&
+                    (port == 0 ? _aiEnabled && job.Model == AiModel : _betaLocalPort == port && agent.Channel == AgentChannel.Cli));
+            if (url is null || !Live()) return null;
+
+            void Notice(string message)
             {
-                if (agent is null || !BetaTicketLive(agent.Ticket) || messages[0].role != "system") return null;
-                messages[0] = new("system", AgentSystem(agent, messages[0].content));
-            }
-            byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { model, stream = false, max_tokens = test ? 8 : 256, messages });
-            if (_aiUsed >= AiLimit || body.Length > 16384)
-            {
-                _aiNotice = "次数用尽或输入过长，未发出";
+                _aiNotice = message;
                 RefreshAiConnectionPage();
+                if (agent is not null) ShowBetaMessage(message);
+            }
+            if (_aiUsed >= AiLimit) { Notice("次数已用尽，未发出"); return null; }
+            AiPrepared prepared;
+            try { prepared = await Task.Run(() => AiContext.Prepare(job, stop), stop); }
+            catch (OperationCanceledException) { return null; }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or
+                System.IO.InvalidDataException or System.IO.IOException or JsonException or OverflowException)
+            {
+                if (Live()) Notice("本地预检失败，未发出。请检查上下文或本地模型。");
                 return null;
             }
+            // Resume on the Godot thread. Reserve once, after revalidating the
+            // snapshot and immediately before sending those very same bytes.
+            if (!Live() || agent is { Vector: true } && !VectorLive(agent)) return null;
+            if (prepared.Body is null)
+            {
+                Notice($"必需输入 {prepared.Used:N0}，可用 {job.Window.Available:N0}。请调整窗口或提示词。\n" + prepared.Sources.TrimEnd());
+                return null;
+            }
+            if (_aiUsed >= AiLimit) { Notice("次数已用尽，未发出"); return null; }
             if (agent is { Channel: not AgentChannel.Dialogue } &&
                 !_aiAdviceSent.TryReserve(agent.Ticket.Observed, agent.Channel == AgentChannel.Narration)) return null;
             if (agent is not null) { _agentFeedback.Remove(agent.Channel); _agentSending = true; }
             ++_aiUsed;
-            _aiNotice = "已发出 · 用量未知";
+            _aiNotice = $"已发出 · 输入预计 {prepared.Used:N0} tokens";
             RefreshAiConnectionPage();
+
+            var result = await PostAi(url, port != 0 ? "" : _aiSecret.Text, prepared.Body, stop);
+            if (stop.IsCancellationRequested || !GodotObject.IsInstanceValid(this)) return null;
+            if (agent is not null) _agentSending = false;
+            if (!Live()) return null;
+            if (result.Reply is null)
+            {
+                if (agent is not null) _agentFeedback[agent.Channel] = AgentCode.Failed;
+                Notice(result.Message);
+            }
+            else { _aiNotice = result.Message; RefreshAiConnectionPage(); }
+            return result.Reply;
+        }
+
+        private static async Task<(string? Reply, string Message)> PostAi(Uri url, string secret, byte[] body, CancellationToken stop)
+        {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-            const int timeoutMs = 8000;
-            long started = System.Environment.TickCount64;
-            deadline.CancelAfter(timeoutMs);
-            string? reply = null;
-            string usage = "用量未知";
+            deadline.CancelAfter(8000);
             try
             {
                 using var client = new System.Net.Http.HttpClient(new SocketsHttpHandler {
@@ -208,29 +312,38 @@ public partial class NextWorkbench
                 if (secret.Length != 0) client.DefaultRequestHeaders.Authorization = new("Bearer", secret);
                 using var content = new ByteArrayContent(body);
                 content.Headers.ContentType = new("application/json");
-                using var response = await client.PostAsync(url, content, deadline.Token);
-                response.EnsureSuccessStatusCode();
-                using var envelope = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token),
+                using var response = await client.PostAsync(url, content, deadline.Token).ConfigureAwait(false);
+                if (response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout)
+                    return (null, "上游超时，未重发");
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                    return (null, "上游限流或配额不足，未重发");
+                if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+                    return (null, "上游拒绝请求大小，未重发");
+                if (!response.IsSuccessStatusCode)
+                {
+                    string reason = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+                    if (new[] { "context_length_exceeded", "maximum context", "too many tokens", "input token limit",
+                        "context window", "max_tokens_exceeded", "上下文超限" }.Any(x => reason.Contains(x, StringComparison.OrdinalIgnoreCase)))
+                        return (null, "上游上下文超限，请调低窗口或更换模型。未重发");
+                    return (null, $"上游拒绝请求（HTTP {(int)response.StatusCode}），未重发");
+                }
+                using var envelope = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false),
                     new JsonDocumentOptions { MaxDepth = 16 });
                 var root = envelope.RootElement;
+                string usage = "用量未知";
                 if (root.TryGetProperty("usage", out var meter) && meter.ValueKind == JsonValueKind.Object &&
                     meter.TryGetProperty("total_tokens", out var total) && total.ValueKind == JsonValueKind.Number &&
-                    total.TryGetInt32(out int tokens) && tokens > 0) usage = $"上次报告 {tokens} tokens";
+                    total.TryGetInt64(out long tokens) && tokens > 0) usage = $"上次报告 {tokens} tokens";
                 if (root.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0 &&
-                    choices[0].TryGetProperty("message", out var message) && message.TryGetProperty("content", out var value))
-                    reply = value.GetString()?.Trim();
+                    choices[0].TryGetProperty("message", out var message) && message.TryGetProperty("content", out var value) &&
+                    value.GetString()?.Trim() is { Length: > 0 } reply &&
+                    (secret.Length == 0 || !reply.Contains(secret, StringComparison.Ordinal)) && !deadline.IsCancellationRequested)
+                    return (reply, usage);
             }
             catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException or
                 InvalidOperationException or System.IO.IOException or ArgumentException or FormatException)
-            { /* Never display provider errors, headers, or response bodies. */ }
-            if (stop.IsCancellationRequested || !GodotObject.IsInstanceValid(this)) return null;
-            if (agent is not null) _agentSending = false;
-            if (deadline.IsCancellationRequested || System.Environment.TickCount64 - started >= timeoutMs ||
-                string.IsNullOrEmpty(reply) || secret.Length != 0 && reply.Contains(secret, StringComparison.Ordinal)) reply = null;
-            if (reply is null && agent is not null && BetaTicketLive(agent.Ticket)) _agentFeedback[agent.Channel] = AgentCode.Failed;
-            _aiNotice = (reply is null ? "失败或超时 · " : "") + usage;
-            RefreshAiConnectionPage();
-            return reply;
+            { /* No provider text, credential, URL or header in a diagnostic. */ }
+            return (null, deadline.IsCancellationRequested ? "请求超时，未重发" : "连接或回包失败，未重发");
         }
     }
 }

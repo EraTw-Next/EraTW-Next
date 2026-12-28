@@ -45,8 +45,7 @@ public partial class NextWorkbench
             _chosenPersonId = actor.Id;
             if (_focusPerson != actor)
             {
-                CancelAiDialogue();
-                _aiCarry = false;
+                RevokeRecall();
                 _suggestions = null;
                 _focusPerson = actor;
                 if (!_cast.ContainsValue(actor)) BindCast(_frame);
@@ -148,13 +147,13 @@ public partial class NextWorkbench
             // A portrait is optional. Never substitute a different person when art or identity disappears.
             var focus = people.FirstOrDefault(p => p.Index != master &&
                 (_chosenPersonId is null ? p.IsTarget : p.Id == _chosenPersonId));
-            if (_focusPerson is not null && _focusPerson.Id != focus?.Id) CancelAiDialogue();
+            if (_focusPerson is not null && (focus is null || _focusPerson.Id != focus.Id || _focusPerson.Number != focus.Number ||
+                _focusPerson.Index != focus.Index || _focusPerson.Name != focus.Name)) RevokeRecall();
             _focusPerson = focus;
             _actorKey.Disabled = focus is null;
             if (_aiCarry && (_recallConsentActor is null || MemoryActor(frame) != _recallConsentActor))
             {
-                _aiCarry = false;
-                CancelAiDialogue();
+                RevokeRecall();
                 RefreshAiConnectionPage();
             }
         }

@@ -63,7 +63,8 @@ public partial class EmueraThread
     private AgentPolicy LiveAgentPolicy(NativeFrame frame) => nextAgentPolicy.Allows(AgentMode.Developer) &&
         nextDeveloperBranch != (frame.SessionId, frame.LoadEpoch, frame.ContentEpoch) ? default : nextAgentPolicy;
 
-    private static RegionPerson? AgentTarget(NativeFrame frame)
+    // Pure eligibility over the already published frame; no VM read or grant.
+    internal static RegionPerson? AgentTarget(NativeFrame frame)
     {
         if (frame.Region is not { Status: "observed" } region ||
             region.People.Where(p => p.IsTarget).Take(2).ToArray() is not [var target] ||

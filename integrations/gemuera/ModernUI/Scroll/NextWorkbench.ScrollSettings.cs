@@ -60,6 +60,13 @@ public partial class NextWorkbench
             return true;
         }
 
+        internal void OpenAiSettings()
+        {
+            ShowLayer(_settings);
+            _checkpointSettings.Disabled = !HasCheckpointProfile;
+            SelectSettingsPage(4);
+        }
+
         private void EnsureSettingsPage(int index)
         {
             var page = _settingPages[index];
@@ -236,6 +243,8 @@ public partial class NextWorkbench
             {
                 SwitchInk(_localRecall, p, _keepRecall);
                 SwitchInk(_slotRecall, p, _saveRecall);
+                SwitchInk(_longRecall, p, _keepFull);
+                SwitchInk(_shareFull, p, _sendFull);
             }
         }
 
@@ -246,7 +255,7 @@ public partial class NextWorkbench
             var panel = _quickSettings.Visible ? _quickSettings : _settings;
             foreach (var key in _buttons)
                 if (key.IsVisibleInTree() && panel.IsAncestorOf(key)) StyleActionButton(key);
-            if (_aiUrl.IsVisibleInTree()) StyleInputs(p, _aiUrl, _aiModel, _aiSecret, _aiLimit);
+            if (_aiUrl.IsVisibleInTree()) StyleInputs(p, _aiUrl, _aiModel, _aiSecret, _aiLimit, _aiWindow);
             void Setting(Button key, string label, bool on)
             {
                 key.Text = key.AccessibilityName = label + " · " + SwitchState(on);

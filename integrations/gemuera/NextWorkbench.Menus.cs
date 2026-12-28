@@ -10,7 +10,7 @@ public partial class NextWorkbench
     private readonly CommandSheet _diagnosticSheet = new() { Name = "RuntimeDiagnostics", Layer = 95 };
     private readonly CommandSheet _confirm = new() { Name = "Confirmation", Layer = 98 };
     private readonly UiConfirmation _intentGate = new();
-    private bool SheetOpen => _tools.Visible || _diagnosticSheet.Visible || _confirm.Visible;
+    private bool SheetOpen => _tools.Visible || _diagnosticSheet.Visible || _confirm.Visible || _scroll?.AiPreviewOpen == true;
 
     private void BuildCommandSheets()
     {
@@ -37,7 +37,8 @@ public partial class NextWorkbench
 
     private void SyncSheetInput()
     {
-        bool enabled = !_privacy && !_confirm.Visible;
+        bool enabled = !_privacy && !_confirm.Visible && _scroll?.AiPreviewOpen != true;
+        _workbench?.SetProcessInput(enabled);
         _drawer.Suspend(_privacy || AuthorOpen);
         _drawer.SetProcessInput(enabled && !AuthorOpen);
         _mapNavigation?.SetProcessInput(enabled);

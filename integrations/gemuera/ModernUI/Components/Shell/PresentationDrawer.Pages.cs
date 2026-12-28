@@ -7,6 +7,7 @@ namespace EraTW.Next.GEmuera;
 internal sealed partial class PresentationDrawer
 {
     private Label _resolution = null!, _factor = null!, _sound = null!, _tools = null!;
+    internal event Action? AiRequested;
     private bool _checking;
     private HBoxContainer _masterRow = null!;
 
@@ -74,6 +75,8 @@ internal sealed partial class PresentationDrawer
         Badge(Field(reading, "加快显示", "按住快进，松开恢复"), "Ctrl / 右键", 96);
         Badge(Field(reading, "预览选项", "按 Enter 确认"), "数字 / 方向键", 96);
 
+        ActionButton(Field(Card(4, "AI 连接"), "上下文与角色记忆", "本地预检、外发授权与导演模式"),
+            "OpenAiConnection", "AI 连接", () => AiRequested?.Invoke());
         var display = Card(4, "运行状态");
         ActionButton(Field(display, "本地检查", "只检查显示、声音和媒体工具"), "SettingsCheck", "重新检测", CheckDisplay);
         _resolution = Badge(Field(display, "窗口尺寸", "当前窗口的像素宽高"), "", 120);
