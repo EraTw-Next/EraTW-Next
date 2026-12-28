@@ -33,6 +33,11 @@
 - [包元数据](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/package.json#L2-L6) 和 [上游说明](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/README.md?plain=1#L121-L124) 对应 0.4.3、`GPL-3.0-or-later`；[许可全文](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/LICENSE)。版本选择来自包声明，不是从 GPL 正文标题推定。
 - 🔴 [T03](https://github.com/Derstedt/EraTW-Next/blob/a96b5c82dd46d52f502f7b3662f1fea35b8b941e/docs/reports/T03_KOJO_PROBE.md) 的跨进程联动不决定分发许可。若随包提供上游或修改版，先按交付形式核对 [GPL 第 4–6 节](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/LICENSE#L195-L341) 的声明、修改标识和对应源码提供方式。字体另查 [Nordwand Mono Air](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/packages/app/public/fonts/LICENSE-FONT.txt#L1-L6) 与 [OpenMono](https://github.com/Poboking/kojo-editor/blob/c05f563c640c898f8db07a15d36d52934668fddb/packages/app/public/fonts/LICENSE-OpenMono.txt#L1-L7) 的 SIL OFL 1.1 声明。
 
+## 现代宿主的本地语义检索
+
+- [IEITYuan/Yuan-embedding-2.0-zh](https://huggingface.co/IEITYuan/Yuan-embedding-2.0-zh/tree/fb4ab1ed9d3447b64c79e305c8913340327668b5) 按模型卡采用 Apache-2.0。由官方 safetensors 导出 ONNX 并对编码器矩阵做动态 INT8 量化。随 `Next/media/yuan` 提供[许可](tools/yuan/LICENSE-Apache-2.0.txt)、[修改声明](tools/yuan/NOTICE.txt)和[校验清单](tools/yuan/manifest.json)。权重由[构建资源流程](tools/yuan/README.md)还原。
+- [Microsoft.ML.OnnxRuntime 1.23.2](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.23.2)（Microsoft Corporation，MIT）和 [Microsoft.ML.Tokenizers 1.0.2](https://www.nuget.org/packages/Microsoft.ML.Tokenizers/1.0.2)（.NET Foundation and Contributors，MIT）通过 NuGet 引入。两个包的许可与第三方声明作为 `Notices/OnnxRuntime`、`Notices/Tokenizers` 资源嵌入宿主程序集。
+
 ## 不在候选锁内的内容
 
 - 🔴 [材料审计](https://github.com/Derstedt/EraTW-Next/blob/a96b5c82dd46d52f502f7b3662f1fea35b8b941e/docs/research/SOURCE_AUDIT.md) 中的 4.910 / CH2024.01 是历史样本；包摘要不能反推出 #1 指定的上游提交。脚本、口上、补丁原文、图像、字体、声音与 EXE 分别核对来源和权限，不随本清单提供。

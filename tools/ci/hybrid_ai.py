@@ -18,6 +18,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
+from tools.ci.native import probe_environment
 # Reuse only the original wire-response fixture, not its native unit double.
 sys.path.insert(0, str(ROOT / "tests"))
 from test_ai_hybrid import http_reply, ProviderTests
@@ -76,6 +78,7 @@ class Sidecar:
 
 def run(project: Path):
     project = project.resolve()
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="next-ai-native-") as name:
         folder = Path(name)
         game = folder / "game"
@@ -106,7 +109,8 @@ def run(project: Path):
                 "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
                 "--next-control=" + str(endpoint), "--next-watch=" + str(watch),
                 "--next-npc-points=" + str(points)],
-                cwd=project, stdout=output, stderr=subprocess.STDOUT)
+                cwd=project, env=probe_environment(folder),
+                stdout=output, stderr=subprocess.STDOUT)
         native, sidecar = None, None
         evidence = {"actualVm": True, "model": "local HTTP fixture, not a cloud LLM",
                     "scenarios": [], "sourceUnchanged": False}

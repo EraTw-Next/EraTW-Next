@@ -27,18 +27,21 @@ public partial class NextWorkbench
 
     private void RenderRoutePanel()
     {
-        _routesButton.Visible = !_legacy && (_localRoutes is not null || _shown?.Region is not null);
-        bool active = _routesButton.Visible && _playerCanSubmit && !_transitioning && !_closing &&
+        bool offered = (_localRoutes != null || _shown?.Region != null) &&
+            _shown?.FunctionName is not ("COM400" or "OTHERREGIONS");
+        bool active = offered && _playerCanSubmit && !_transitioning && !_closing &&
             _presentationFailure is null && _shown is { } current && _submittedRevision != current.Revision;
         if (ReferenceEquals(_renderedRouteFrame, _shown) && _renderedRouteAuthority == active) return;
         _renderedRouteFrame = _shown;
         _renderedRouteAuthority = active;
         foreach (Node node in _routeList.GetChildren()) { _routeList.RemoveChild(node); node.QueueFree(); }
         var frame = _shown;
-        (NativeChoice Choice, long Area, long Room)[] exits = frame is null ? [] :
+        (NativeChoice Choice, long Area, long Room)[] exits = !offered || frame is null ? [] :
             frame.Region is not null ? LocalRoutes.NativeExits(frame) :
             _localRoutes?.Exits(frame).Select(exit => (exit.Choice, exit.Route.ToArea, exit.Route.ToRoom)).ToArray() ?? [];
-        _routesButton.Disabled = exits.Length == 0;
+        _routesButton.Visible = offered && exits.Length != 0;
+        UiButtons.Availability(_routesButton, active && exits.Length != 0, "查看当前位置的已知出口", "当前等待无法选择出口");
+        if (!_routesButton.Visible && _routesDialog.Visible) _routesDialog.Hide();
         foreach (var exit in exits)
         {
             var button = new Button {

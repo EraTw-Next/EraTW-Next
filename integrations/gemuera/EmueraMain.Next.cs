@@ -6,6 +6,8 @@ using EraTW.Next.GEmuera;
 // Reuse upstream's canary lifecycle and cleanup; do not copy its reset list.
 public partial class EmueraMain
 {
+    internal string? NextStartupStatus { get; private set; }
+
     internal async Task NextStopAsync()
     {
         NextBridge.SuspendInput();
@@ -20,12 +22,12 @@ public partial class EmueraMain
         else if (legacySessionBackend is not null)
             await legacySessionBackend.StopLegacyBaselineAsync();
         legacySessionBackend = null;
+        ModernGameAudio.Current?.Reset();
         working = false;
     }
 
-    internal async Task NextRestartAsync()
+    internal async Task NextStartAsync()
     {
-        await NextStopAsync();
         if (!await StartLegacySessionAsync())
             throw new InvalidOperationException("Native restart failed; inspect the upstream startup error.");
         working = true;

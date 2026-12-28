@@ -5,17 +5,55 @@ using Godot;
 
 public partial class NextWorkbench
 {
+    private async Task CancelFromController()
+    {
+        foreach (bool down in new[] { true, false })
+        {
+            using var input = new InputEventJoypadButton { ButtonIndex = JoyButton.B, Pressed = down };
+            GetViewport().PushInput(input, true);
+        }
+        await WaitForLayout(3);
+    }
+
+    private async Task TestSettingsControllerAsync(NativeFrame waiting)
+    {
+        var original = _preferences.Current;
+        var directory = UiControl<Button>(_drawer, "SettingsDirectory");
+        directory.GrabFocus();
+        PushEnter();
+        await WaitForLayout(3);
+        AssertNative(directory.ButtonPressed, "Controller test did not open settings directory");
+        TogglePrivacy(true);
+        await CancelFromController();
+        AssertNative(_privacy && directory.ButtonPressed, "Concealed cancel dismissed the directory");
+        TogglePrivacy(false);
+        await WaitForLayout(2);
+        await CancelFromController();
+        AssertNative(!directory.ButtonPressed && _overlays.Top == UiLayer.Settings &&
+            FocusOwner is { } focus && _drawer.IsAncestorOf(focus), "Controller skipped directory return");
+
+        var reset = UiControl<Button>(_drawer, "SettingsReset");
+        reset.GrabFocus();
+        PushEnter();
+        await WaitForLayout(3);
+        AssertNative(_overlays.Top == UiLayer.Confirmation, "Missing reset review for controller");
+        TogglePrivacy(true);
+        await CancelFromController();
+        AssertNative(_privacy && _overlays.Top == UiLayer.Confirmation, "Concealed cancel dismissed review");
+        TogglePrivacy(false);
+        await WaitForLayout(2);
+        await CancelFromController();
+        AssertNative(_overlays.Top == UiLayer.Settings && reset.HasFocus() && _preferences.Current == original,
+            "Controller changed settings or lost reset focus");
+        await CancelFromController();
+        AssertNative(!DrawerOpen && !SheetOpen && NextBridge.Latest?.SameInput(waiting) == true &&
+            NextBridge.Latest?.Receipt == waiting.Receipt && _preferences.Current == original,
+            "Controller settings return consumed a wait or applied reset");
+        GD.Print("ERATW_CONTROLLER_SETTINGS:PASS directory=true reset=true privacy=true sameWait=true");
+    }
+
     private async Task TestControllerPanelReturnAsync(NativeFrame waiting)
     {
-        async Task CancelFromController()
-        {
-            using var down = new InputEventJoypadButton { ButtonIndex = JoyButton.B, Pressed = true };
-            using var up = new InputEventJoypadButton { ButtonIndex = JoyButton.B, Pressed = false };
-            GetWindow().PushInput(down, true);
-            GetWindow().PushInput(up, true);
-            for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-
         await ResizeReadingFixtureAsync(new Vector2I(720, 420));
         _historyOpen.GrabFocus();
         PushEnter();

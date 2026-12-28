@@ -32,7 +32,7 @@ public partial class NextWorkbench
         _confirmConversation = new Button { Name = "ConfirmObservedConversation", Text = "执行原生对话",
             Visible = false, Disabled = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             CustomMinimumSize = new Vector2(140, 0) };
-        _confirmConversation.Pressed += ConfirmObservedConversation;
+        BindPeoplePress(_confirmConversation, ConfirmObservedConversation);
         bar.AddChild(_confirmConversation);
         BuildConversationHistoryAction(bar);
     }
@@ -47,7 +47,7 @@ public partial class NextWorkbench
         bool lostConversationFocus = _shownConversation is null && _confirmConversation.HasFocus();
         _confirmConversation.Visible = _shownConversation is not null;
         if (lostConversationFocus && _worldPage == WorldPage.People && _worldHeading.IsVisibleInTree() &&
-            !ReadingHistory && !EditingPalette && !NativeSurfaceActive)
+            !ReadingHistory && !EditingPalette)
             _worldHeading.GrabFocus();
         _confirmConversation.Disabled = _shownConversation is null ||
             _shownConversation.Decision == _submittedConversation?.Decision ||
@@ -72,15 +72,15 @@ public partial class NextWorkbench
 
     private void ConfirmObservedConversation()
     {
-        if (_worldSubmission is not null || _worldPage != WorldPage.People || _shownConversation is not { } intent ||
+        if (PresentationOwnsInput || _worldSubmission is not null || _worldPage != WorldPage.People || _shownConversation is not { } intent ||
             _submittedConversation?.Decision == intent.Decision || _submittedTarget?.Decision == intent.Decision ||
-            NativeSurfaceActive || ReadingHistory || EditingPalette || _closing || _transitioning) return;
+            ReadingHistory || EditingPalette || _closing || _transitioning) return;
 
         var latest = NextBridge.Latest;
         var journal = NextBridge.Journal;
         long offset = journal?.Count ?? 0;
         if (latest is null || BindObservedConversation(latest, _worldRoster?.InspectedId) != intent ||
-            !NextBridge.Choose(intent.Decision, intent.Choice.Value))
+            !DispatchChoice(latest, intent.Decision, intent.Choice.Value))
         {
             _shownConversation = null;
             _confirmConversation.Disabled = true;

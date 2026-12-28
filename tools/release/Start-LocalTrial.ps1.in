@@ -1,0 +1,39 @@
+# Generated for one prebuilt private trial. Validate before creating any user data.
+param([switch]$CheckOnly)
+$ErrorActionPreference = 'Stop'
+$entries = @{
+@@ENTRY_HASHES@@
+}
+$blocked = @(
+@@BLOCKED_PATHS@@
+)
+foreach ($relative in $blocked) {
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot $relative)) {
+        throw "Unexpected project override: $relative. Rebuild this trial from the modern host."
+    }
+}
+foreach ($relative in $entries.Keys) {
+    $path = $PSScriptRoot
+    foreach ($part in $relative.Split('/')) {
+        $path = Join-Path $path $part
+        $item = Get-Item -Force -LiteralPath $path
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Redirected entry: $relative"
+        }
+    }
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entries[$relative]) {
+        throw "Changed entry: $relative. Rebuild this trial from the modern host."
+    }
+}
+if ($CheckOnly) { exit 0 }
+
+Set-Location -LiteralPath $PSScriptRoot
+$env:APPDATA = Join-Path $PSScriptRoot 'profile/Roaming'
+$env:LOCALAPPDATA = Join-Path $PSScriptRoot 'profile/Local'
+[void][IO.Directory]::CreateDirectory($env:APPDATA)
+[void][IO.Directory]::CreateDirectory($env:LOCALAPPDATA)
+$engine = Join-Path $PSScriptRoot '@@ENGINE@@'
+$project = Join-Path $PSScriptRoot 'host'
+$game = Join-Path $PSScriptRoot 'game'
+& $engine --path $project 'res://Next/NextWorkbench.tscn' '--' "--game-root=$game" --next-content-checkpoints
+exit $LASTEXITCODE

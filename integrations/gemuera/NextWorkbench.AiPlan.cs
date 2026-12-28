@@ -48,9 +48,7 @@ public partial class NextWorkbench
         private Button _npcPrev = null!, _npcNext = null!, _npcConfirm = null!;
 
         private static bool SamePlanWait(NativeFrame a, NativeFrame b) =>
-            a.SessionId == b.SessionId && a.LoadEpoch == b.LoadEpoch && a.ContentEpoch == b.ContentEpoch &&
-            a.DecisionId is { Length: > 0 } && a.DecisionId == b.DecisionId && a.InputActor == b.InputActor &&
-            a.RequestId == b.RequestId && a.Revision == b.Revision;
+            a.DecisionId is { Length: > 0 } && a.SameInput(b) && a.InputActor == b.InputActor;
 
         private static bool FreePlanWait(NativeFrame frame, bool npc) =>
             frame is { Ended: false, Error: null, RequestId: >= 0, AtBuiltInTitle: false, TimeoutMs: <= 0,
@@ -239,7 +237,7 @@ public partial class NextWorkbench
             }
 
             string decision = live.DecisionId!;
-            var permit = NextBridge.GrantAgent(decision, npc ? "npc" : "player");
+            var permit = _owner.RequestAgentPermit(live, npc ? "npc" : "player");
             if (permit is null)
             {
                 EndPlan("本次许可未取得，未提交。");
@@ -249,9 +247,9 @@ public partial class NextWorkbench
                 permit.Epoch != live.InputControl!.Epoch + 1 || System.Environment.TickCount64 >= p.Deadline ||
                 NextBridge.Observe() is not { } granted || !SamePlanWait(live, granted) ||
                 granted.InputControl is not { Owner: "agent", Pending: false } access || access.Permit != permit ||
-                !NextBridge.ChooseAgent(decision, p.Current.Value, permit.Id, p.Deadline))
+                !_owner.DispatchAgentChoice(granted, p.Current.Value, permit, p.Deadline))
             {
-                NextBridge.RevokeAgent(permit.SessionId, permit.Id);
+                RevokePlanPermit(permit);
                 EndPlan("原生入口拒绝提交，计划已停止。");
                 return;
             }
@@ -355,7 +353,7 @@ public partial class NextWorkbench
         private void EndPlan(string note)
         {
             if (_plan?.Pending is { } permit)
-                note += NextBridge.RevokeAgent(permit.SessionId, permit.Id) ? " 待发许可已撤回。" : " 不回滚已消费输入。";
+                note += RevokePlanPermit(permit) ? " 待发许可已撤回。" : " 不回滚已消费输入。";
             _plan = null;
             _planPress = null;
             _planNote = note;
@@ -371,7 +369,7 @@ public partial class NextWorkbench
                 EndPlan(p.Npc ? "未授予 NPC 许可，原生等待不变。" : "已接管，剩余步骤已取消。");
                 return;
             }
-            if (!NextBridge.RevokeAgent(permit.SessionId, permit.Id))
+            if (!RevokePlanPermit(permit))
             {
                 p.StopAfterReceipt = true;
                 RefreshAiPlanPage();
@@ -428,12 +426,12 @@ public partial class NextWorkbench
             _npcConfirm.ButtonDown += ArmPlan;
             _stripOpen = KeyButton(_planStrip, "查看计划", 658, 2, 137, 38, () => {
                 ShowLayer(_settings);
-                _checkpointSettings.Disabled = !EmueraThread.instance.NextHasCheckpointProfile;
+                _checkpointSettings.Disabled = !HasCheckpointProfile;
                 SelectSettingsPage(5);
             });
             _stripCancel = PermitButton(_planStrip, "撤销", 806, 2, 90, TakeOverPlan, local: true);
             TreeExiting += () => {
-                if (_plan?.Pending is { } permit) NextBridge.RevokeAgent(permit.SessionId, permit.Id);
+                if (_plan?.Pending is { } permit) RevokePlanPermit(permit);
                 _plan = null;
                 _dayMark = _dayPreview = _dayPress = null;
             };
@@ -497,7 +495,7 @@ public partial class NextWorkbench
             _planBody.Text = "";
             if (p is null || npc) return;
             _planHeading.Text = $"行动计划 · 第 {p.Index + 1}/{p.Choices.Length} 步 · 目标 {NativeStatus.ReadNumber(p.Wait, "target")?.ToString() ?? "未指定"} · " +
-                (!pending && _planConfirm.Disabled ? "仅建议，请回原生菜单操作" : status);
+                (!pending && _planConfirm.Disabled ? "仅建议，请从当前行动中选择" : status);
             _planBody.Text = string.Join("\n", p.Choices.Select((choice, i) =>
                 $"{(i < p.Index ? "已回执" : i == p.Index ? "▶ 当前" : "待复核")}  {i + 1}.  {choice.Label}"));
             _planBody.ScrollToLine(p.Index);

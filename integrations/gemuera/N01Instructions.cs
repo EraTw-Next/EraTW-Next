@@ -1856,7 +1856,9 @@ internal sealed partial class ErbLoader
                 return new(0, default, "OK");
             }
         }
-        private bool admitted;
+        // The launcher creates one private workspace per child process. Returning
+        // to the title replaces the VM and ports, not the launcher's receipt.
+        private static string admittedWorkspace;
         private ulong invocation;
         public ulong NextInvocationId() => checked(++invocation);
         public int Draw(uint site, int count) => checked((int)GlobalStatic.VEvaluator.GetNextRand(count));
@@ -1954,14 +1956,18 @@ internal sealed partial class ErbLoader
                 if (!output.NextAccepts(input.ID)) throw new EraTW.Next.KojoCore.CoreException("CHECKPOINT_NOT_STABLE");
             }
             else if (step.State != 2) throw new EraTW.Next.KojoCore.CoreException(step.Code);
-            if (!admitted)
+            if (admittedWorkspace == null)
             {
-                using var receipt = new System.IO.FileStream(System.IO.Path.Combine(workspace, "admitted.identity"),
-                    System.IO.FileMode.CreateNew, System.IO.FileAccess.Write, System.IO.FileShare.None);
-                receipt.Write(System.Text.Encoding.ASCII.GetBytes(Wire));
-                receipt.Flush(true);
-                admitted = true;
+                using (var receipt = new System.IO.FileStream(System.IO.Path.Combine(workspace, "admitted.identity"),
+                    System.IO.FileMode.CreateNew, System.IO.FileAccess.Write, System.IO.FileShare.None))
+                {
+                    receipt.Write(System.Text.Encoding.ASCII.GetBytes(Wire));
+                    receipt.Flush(true);
+                }
+                admittedWorkspace = workspace;
             }
+            else if (admittedWorkspace != workspace)
+                throw new EraTW.Next.GEmuera.PackageException("PACK_DIGEST", "admission workspace changed");
             if (step.State == 2)
             {
                 output.PrintFlush(false);

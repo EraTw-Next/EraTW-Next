@@ -15,6 +15,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
+from tools.ci.native import probe_environment
 from tools.native_client import NativeClient
 from tools.content.catalog import Catalog, build
 from tools.authoring.document import SourceDocument
@@ -81,6 +83,7 @@ def fragments(records):
 
 
 def run_one(project: Path, enabled: bool, *, exercise_ai: bool = False):
+    verify_modern_entries(project)
     with tempfile.TemporaryDirectory(prefix="next-kojo-") as name:
         folder = Path(name)
         game, originals, profile, watch = prepare(project, folder, enabled)
@@ -94,7 +97,8 @@ def run_one(project: Path, enabled: bool, *, exercise_ai: bool = False):
             host = subprocess.Popen([os.environ["GODOT_BIN"], "--headless", "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root="+str(game),
                 "--next-control="+str(endpoint), "--next-watch="+str(watch),
-                "--next-region="+str(profile), *review_args], cwd=project, stdout=output, stderr=subprocess.STDOUT)
+                "--next-region="+str(profile), *review_args], cwd=project, env=probe_environment(folder),
+                stdout=output, stderr=subprocess.STDOUT)
         client = None
         try:
             started = time.monotonic()

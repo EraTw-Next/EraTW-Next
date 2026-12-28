@@ -8,21 +8,41 @@ public partial class EmueraThread
 {
     // Revoke an envelope in the ACTUAL mailbox before the owner worker can
     // take it. The calling Godot test then awaits the native rejection receipt.
-    internal Guid AssertNextQueuedRevocation(NativeFrame frame)
+    internal Guid AssertNextQueuedRevocation(NativeFrame frame,
+        Func<NativeFrame, string, NativeAgentPermit?> request,
+        Func<NativeFrame, string, NativeAgentPermit, long, bool> dispatch, Func<NativeAgentPermit, bool> revoke)
     {
         lock (inputGate)
         {
-            var permission = GrantNextAgent(frame.DecisionId!, "player")
+            var observed = ObserveNextInput()!;
+            var competing = GrantNextAgent(frame.DecisionId!, "player")
                 ?? throw new InvalidOperationException("Could not delegate test decision.");
+            if (request(observed, "player") != null || ObserveNextInput()?.InputControl?.Permit != competing ||
+                !RevokeNextAgent(frame.SessionId, competing.Id) || request(observed, "player") != null)
+                throw new InvalidOperationException("Plan adopted a competing permit or reused a released epoch.");
+            var free = ObserveNextInput()!;
+            if (request(free with { SourceLine = free.SourceLine + 1 }, "player") != null)
+                throw new InvalidOperationException("Plan ignored a changed source.");
+            var permission = request(free, "player")
+                ?? throw new InvalidOperationException("Could not grant a fresh observed plan.");
             string value = frame.Choices[0].Value;
-            if (!TrySubmitNextAgent(frame.DecisionId!, value, permission.Id) || pendingInput is null)
+            if (TrySubmitNextAgent(frame.DecisionId!, value, permission.Id, Environment.TickCount64) ||
+                pendingInput is not null || GrantNextAgent(frame.DecisionId!, "player") != permission)
+                throw new InvalidOperationException("Expired intent occupied the mailbox or consumed its permit.");
+            var stale = frame with { Revision = frame.Revision + 1 };
+            if (dispatch(stale, value, permission, long.MaxValue) ||
+                TrySubmitNextAgent(frame.DecisionId!, value, permission.Id, expected: stale) ||
+                dispatch(frame, value, permission, Environment.TickCount64) || pendingInput is not null)
+                throw new InvalidOperationException("A superseded plan or expired deadline reached the mailbox.");
+            if (!dispatch(frame, value, permission, long.MaxValue) || pendingInput is null)
                 throw new InvalidOperationException("Could not queue test intent.");
             Guid intent = pendingInput.NextIntent;
             if (TrySubmitNext(frame.SessionId, frame.RequestId, frame.Revision, value) ||
                 TrySubmitNextAgent(frame.DecisionId!, value, permission.Id))
                 throw new InvalidOperationException("Mailbox accepted a duplicate contender.");
             Input(value, true); // Native UI is not exempt from the occupied slot.
-            if (pendingInput?.NextIntent != intent || !RevokeNextAgent(frame.SessionId, permission.Id))
+            if (pendingInput?.NextIntent != intent || revoke(competing) ||
+                revoke(permission with { SessionId = Guid.Empty }) || !revoke(permission) || revoke(permission))
                 throw new InvalidOperationException("UI replaced the intent or revocation failed.");
             return intent;
         }

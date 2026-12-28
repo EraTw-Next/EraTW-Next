@@ -13,7 +13,7 @@ internal sealed record WaitTime(long? Remaining, long Period, long Delay);
 internal sealed class WaitClock
 {
     private sealed record Armed(WaitStamp Frame, WaitKey Key, long? Deadline, long Period,
-        long NextTick, long RefreshRevision);
+        long NextTick, long RefreshRevision, long AttachedAt);
     private Armed? armed;
     private long period, nextTick;
     private long? restoredDeadline;
@@ -40,7 +40,8 @@ internal sealed class WaitClock
         // to the renderer's frame pump. Never treat deadline as a paint period.
         if (!same && period == 0 && wait is { Timing: 2 or 3 }) period = -1;
         var next = new Armed(frame, key, deadline, same ? previous!.Period : period,
-            same ? previous!.NextTick : nextTick, same ? previous!.RefreshRevision : 0);
+            same ? previous!.NextTick : nextTick, same ? previous!.RefreshRevision : 0,
+            same && previous!.Deadline.HasValue ? previous.AttachedAt : now);
         period = nextTick = 0;
         restoredDeadline = null;
         Volatile.Write(ref armed, next);
@@ -91,16 +92,27 @@ internal sealed class WaitClock
         return default;
     }
 
+    // Diagnostic only. Preserve the first attachment across redraws so a late
+    // renderer observation cannot be mistaken for a late native timer.
+    internal (long AttachedAt, long Deadline)? Attachment(WaitStamp shown)
+    {
+        var current = Volatile.Read(ref armed);
+        return current?.Deadline is long deadline && current.Frame == shown
+            ? (current.AttachedAt, deadline) : null;
+    }
+
     internal long? RemainingMs(WaitStamp shown, long now)
     {
         var current = Volatile.Read(ref armed);
         return current?.Deadline is long deadline && current.Frame == shown ? Math.Max(0L, deadline - now) : null;
     }
 
-    internal long? RefreshRevision(WaitStamp shown, long renderFrame)
+    internal long? RefreshRevision(WaitStamp shown, long renderFrame, long? now = null)
     {
         var current = Volatile.Read(ref armed);
-        if (current == null || current.Frame != shown || current.Period == 0) return null;
+        // The UI samples the deadline and revision from one publication.
+        // Clock diagnostics may inspect the last revision even after expiry.
+        if (current == null || current.Frame != shown || current.Period == 0 || current.Deadline <= now) return null;
         return current.Period < 0 ? renderFrame : current.RefreshRevision;
     }
 }

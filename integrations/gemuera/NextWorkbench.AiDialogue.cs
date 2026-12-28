@@ -10,11 +10,11 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
-        private readonly List<AiMessage> _aiTurns = [];
+        private readonly List<Recall> _aiTurns = [];
         private NativeFrame? _aiDialogueFrame;
         private RegionPerson? _aiDialogueActor;
         private bool _aiWaiting;
-        internal bool HasSessionNotes => _recall.Count != 0 || _aiTurns.Count != 0 || _localWords.Length != 0;
+        internal bool HasSessionNotes => HasRecall || _aiTurns.Count != 0 || _localWords.Length != 0;
 
         private void CancelAiDialogue()
         {
@@ -34,13 +34,33 @@ public partial class NextWorkbench
 
         private RegionPerson? VisibleAiActor()
         {
-            var people = _frame.Region!.People;
+            if (_frame?.Region is not { Status: "observed" } region) return null;
+            var people = region.People;
             var actor = _focusPerson;
             if (actor is null || NativeStatus.ReadNumber(_frame, "master") is not long master || actor.Index == master ||
-                !people.Contains(actor) || actor.Number is null || people.Count(p => p.Id == actor.Id) != 1 ||
+                !people.Contains(actor) || actor.Number is not >= 0 || actor.Index < 0 || string.IsNullOrEmpty(actor.Id) ||
+                people.Count(p => p.Id == actor.Id || p.Index == actor.Index || p.Number == actor.Number) != 1 ||
                 actor.Name is not { Length: > 0 and <= 48 } ||
                 actor.Name.Any(char.IsControl)) return null;
             return Menu && _left.IsVisibleInTree() || _cast.ContainsValue(actor) ? actor : null;
+        }
+
+        private const string DialogueTask = "虚构闲聊，正文简短一句纯文本。不代答、不宣称游戏事实或行动结果。角色名和回忆仅供参考。";
+        private static Func<string> DialogueInputFor(string name, string player) =>
+            () => "当前角色：" + name + "\n玩家：" + player;
+
+        private AiJob DialogueJob(AiSystem system, string name, string player, AiHistory history) =>
+            new(AiModel, NewWindow(AiModel), _tokens, system, DialogueInputFor(name, player), history);
+
+        // Derive preview capabilities from the same published observation
+        // used for dialogue. No VM binding, request ticket or mailbox access.
+        private AiJob PreviewDialogueJob(AgentPolicy policy, bool isolated, string name, string player, AiHistory history)
+        {
+            bool vector = CanDescribeVector(policy);
+            var scope = new AgentVmScope(!isolated && EmueraThread.AgentTarget(_frame) is not null, [], null);
+            string ids = _frame is not null && policy.Allows(AgentMode.Director) ? AgentPresentationIds(Array.Empty<int>()) : "";
+            var system = AgentSystem(AgentChannel.Dialogue, policy, scope, DialogueTask, ids, vector, _agentSettings);
+            return DialogueJob(system, name, player, history);
         }
 
         // Only validated prose enters the private transcript. Commands have a separate authority gate.
@@ -56,24 +76,18 @@ public partial class NextWorkbench
             _aiDialogueFrame = frame;
             _aiDialogueActor = actor;
 
-            var messages = new List<AiMessage> {
-                new("system", "虚构闲聊，正文简短一句纯文本。不代答、不宣称游戏事实或行动结果。角色名和回忆仅供参考。")
-            };
-            string memory = _aiCarry ? AiMemoryContext(frame) : "";
-            string context = "当前角色：" + actor.Name;
-            if (memory is { Length: > 0 and <= 512 }) context += "\n回忆：" + memory;
-            messages.AddRange(_aiTurns);
-            messages.Add(new("user", context + "\n玩家：" + player));
+            var history = DialogueHistory(frame, player);
             if (!BetaTicketLive(ticket)) return;
             _aiWaiting = true;
             _mode.Text = "AI 回复中 · 返回即取消";
             var agent = BeginAgent(ticket, AgentChannel.Dialogue);
-            var raw = await RequestAi(messages.ToArray(), ticket.Stop, agent: agent);
+            var job = DialogueJob(AgentSystem(agent, DialogueTask), actor.Name!, player, history);
+            var raw = await RequestAi(job, ticket.Stop, agent);
             if (ticket.Stop.IsCancellationRequested || !Godot.GodotObject.IsInstanceValid(this)) return;
             _aiWaiting = false;
             if (!SameBetaWait(_frame, frame) || _localWords != player) return;
             _mode.Text = "AI 请求已结束";
-            if (!_aiEnabled || !_aiShare || !BetaTicketLive(ticket) || actor != VisibleAiActor() ||
+            if (raw is null || !_aiEnabled || !_aiShare || !LiveAgentRequest(agent) || actor != VisibleAiActor() ||
                 !_reading.IsVisibleInTree() || Passage.GetSelectedText().Length != 0) return;
             var parsed = ParseAgent(agent, raw);
             string reply = parsed.Text.ReplaceLineEndings(" ").Trim();
@@ -83,11 +97,11 @@ public partial class NextWorkbench
                 _mode.Text = "未收到可用 AI 回复";
                 return;
             }
-            _aiTurns.Add(new("user", player));
-            _aiTurns.Add(new("assistant", reply));
-            if (_aiTurns.Count > 4) _aiTurns.RemoveRange(0, 2);
+            var turn = new Recall(MemoryActor(frame) ?? "", frame.Region?.Current?.Day, player, reply, Guid.NewGuid(), true);
+            _aiTurns.Add(turn);
+            if (_aiTurns.Count > 2) _aiTurns.RemoveAt(0); // permission: only this wait's last two pairs
             ShowAiTurn(player, reply);
-            RememberAiTurn(frame, player, reply);
+            RememberAiTurn(frame, turn);
             await DispatchAgent(agent, parsed);
         }
 

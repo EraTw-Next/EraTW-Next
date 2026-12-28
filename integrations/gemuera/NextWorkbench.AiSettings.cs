@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text.Json;
+using System.Threading.Tasks;
 using EraTW.Next.GEmuera;
 using Godot;
 
@@ -82,12 +83,23 @@ public partial class NextWorkbench
             {
                 Name = "AgentSettingsDialog", Title = "Agent 设置", OkButtonText = "保存",
                 DialogHideOnOk = false, Exclusive = true, Transient = true,
-                MinSize = new Vector2I(900, 700)
+                MinSize = new Vector2I(900, 640)
             };
             _settings.AddChild(_agentDialog);
             _agentDialog.Visible = false;
             _agentDialog.AddCancelButton("关闭");
+            // Restore the actual policy at launch, but only construct the
+            // editor and developer tools when the player opens this dialog.
+            KeyButton(_settings, "Agent 设置", 866, 26, 174, 44, () =>
+            {
+                if (_agentText == null) BuildAgentEditor(settingPath);
+                RefreshAgentSettings();
+                _agentDialog.PopupCentered();
+            }, 20);
+        }
 
+        private void BuildAgentEditor(string settingPath)
+        {
             var scroll = new ScrollContainer
             {
                 Name = "AgentSettingsScroll", CustomMinimumSize = new Vector2(840, 540),
@@ -108,7 +120,8 @@ public partial class NextWorkbench
             tierRow.AddThemeConstantOverride("separation", 10);
             body.AddChild(tierRow);
             _agentTierText = AgentButton(tierRow, "纯文本", 132, () => ApplyMode(AgentMode.TextOnly));
-            _agentTierDirector = AgentButton(tierRow, "演出", 132, () => ApplyMode(AgentMode.Director));
+            _agentTierDirector = AgentButton(tierRow, "导演模式", 150, () => ApplyMode(AgentMode.Director));
+            _agentTierDirector.TooltipText = "允许已列出的演出与候选。合适的对话可附带一幅临时线绘，可随时跳过。";
             _agentTierDeveloper = AgentButton(tierRow, "开发", 168, () =>
             {
                 if (!_agentPendingDeveloper)
@@ -233,7 +246,7 @@ public partial class NextWorkbench
                 _agentSettings = _agentSettings with { Mode = mode };
                 SetAgentConsent(mode, false);
                 _agentStatus.Text = mode == AgentMode.Director
-                    ? "已切到演出：在纯文本基础上加入舞台切换与已授权候选。"
+                    ? "导演模式已开启。对话可带一幅临时线绘，点「跳过」清除。减少动态或限时等待时不自动播放。"
                     : "已切到纯文本：仅文本与受控奖励（好感±1、白名单道具）。";
                 _agentStatus.AddThemeColorOverride("font_color", AgentBlue);
                 RefreshAgentSettings();
@@ -262,48 +275,68 @@ public partial class NextWorkbench
                 }
             }
 
-            bool Save()
+            int generation = 0;
+            async Task Save()
             {
+                var ok = _agentDialog.GetOkButton();
+                if (ok.Disabled || !_agentDialog.Visible) return;
+                var current = _agentSettings;
                 string addon = _agentText.Text;
-                string temp = settingPath + ".tmp";
+                if (_aiSecret.Text.Length > 0 && addon.Contains(_aiSecret.Text, StringComparison.Ordinal))
+                {
+                    _agentStatus.Text = "附加词中含有会话密钥，请移除后再保存。";
+                    _agentStatus.AddThemeColorOverride("font_color", AgentRisk);
+                    return;
+                }
+                ok.Disabled = true;
+                string temp = settingPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                int edit = generation;
+                bool Current() => GodotObject.IsInstanceValid(this) && IsInsideTree() && !_owner._privacy &&
+                    !_owner._closing && _agentDialog.Visible && edit == generation;
                 try
                 {
-                    string? folder = System.IO.Path.GetDirectoryName(settingPath);
-                    if (!string.IsNullOrEmpty(folder)) System.IO.Directory.CreateDirectory(folder);
-                    string json = JsonSerializer.Serialize(new Dictionary<string, string>
+                    await Task.Run(() =>
                     {
-                        ["mode"] = _agentSettings.Mode.ToString(),
-                        ["placement"] = _agentSettings.Placement.ToString(),
-                        ["addon"] = addon
-                    }, new JsonSerializerOptions { WriteIndented = true });
-                    System.IO.File.WriteAllText(temp, json, new System.Text.UTF8Encoding(false));
+                        string? folder = System.IO.Path.GetDirectoryName(settingPath);
+                        if (!string.IsNullOrEmpty(folder)) System.IO.Directory.CreateDirectory(folder);
+                        using var stream = System.IO.File.Open(temp, System.IO.FileMode.CreateNew,
+                            System.IO.FileAccess.Write, System.IO.FileShare.None);
+                        JsonSerializer.Serialize(stream, new { mode = current.Mode.ToString(),
+                            placement = current.Placement.ToString(), addon }, new JsonSerializerOptions { WriteIndented = true });
+                    });
+                    if (!Current()) return;
+                    if (current != _agentSettings || addon != _agentText.Text)
+                    {
+                        _agentStatus.Text = "编辑内容已变化，请重新保存。";
+                        return;
+                    }
                     System.IO.File.Move(temp, settingPath, true);
-                    _agentSettings = _agentSettings with { Addon = addon };
-                    _agentRestoreMode = _agentSettings.Mode;
-                    _agentRestorePlacement = _agentSettings.Placement;
+                    _agentSettings = current with { Addon = addon };
+                    _agentRestoreMode = current.Mode;
+                    _agentRestorePlacement = current.Placement;
+                    InvalidateAiPreview();
                     _agentStatus.Text = "已保存到本机设置文件。";
                     _agentStatus.AddThemeColorOverride("font_color", AgentGreen);
-                    RefreshAgentSettings();
-                    return true;
+                    _agentDialog.Hide();
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or
+                    ArgumentException or JsonException or NotSupportedException)
                 {
-                    try
-                    {
-                        if (System.IO.File.Exists(temp)) System.IO.File.Delete(temp);
-                    }
-                    catch (Exception)
-                    {
-                        // A leftover temp file is harmless; the old settings file stays intact.
-                    }
-                    _agentStatus.Text = "保存失败（" + ex.GetType().Name + "）：原设置文件保持不变，弹窗与编辑内容已保留。";
+                    if (!Current()) return;
+                    _agentStatus.Text = "保存失败，原设置文件保持不变，已保留编辑内容。";
                     _agentStatus.AddThemeColorOverride("font_color", AgentRisk);
-                    return false;
+                }
+                finally
+                {
+                    if (GodotObject.IsInstanceValid(ok)) ok.Disabled = false;
+                    try { System.IO.File.Delete(temp); }
+                    catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
                 }
             }
 
             void Dismiss()
             {
+                ++generation;
                 _agentPendingDeveloper = false;
                 if (_agentSettings.Mode == AgentMode.Developer && _agentRestoreMode != AgentMode.Developer)
                 {
@@ -376,20 +409,15 @@ public partial class NextWorkbench
             _agentDialog.Confirmed += () =>
             {
                 _agentPendingDeveloper = false;
-                if (Save()) _agentDialog.Hide();
+                _ = Save();
             };
             _veil.VisibilityChanged += () => { if (!_veil.Visible) Dismiss(); };
 
-            KeyButton(_settings, "Agent 设置", 866, 26, 174, 44, () =>
-            {
-                RefreshAgentSettings();
-                _agentDialog.PopupCentered();
-            }, 20);
-            RefreshAgentSettings();
         }
 
         private void RefreshAgentSettings()
         {
+            if (_agentText == null) return;
             AgentMode effective = _frame is { } frame ? CurrentAgentPolicy(frame).EffectiveMode : AgentMode.TextOnly;
             bool custom = !string.IsNullOrWhiteSpace(_agentSettings.Addon);
             bool fallback = !string.IsNullOrWhiteSpace(AgentPrompt.DefaultAddon);
@@ -403,7 +431,7 @@ public partial class NextWorkbench
             _agentTierCaption.Text = effective switch
             {
                 AgentMode.Developer => "当前生效：「开发」（受限，本局授权）",
-                AgentMode.Director => "当前生效：「演出」",
+                AgentMode.Director => "当前生效：「导演模式」",
                 _ => "当前生效：「纯文本」"
             };
             _agentTierCaption.AddThemeColorOverride("font_color", effective switch
@@ -413,7 +441,7 @@ public partial class NextWorkbench
                 _ => AgentBlue
             });
             _agentTierText.Text = (_agentSettings.Mode == AgentMode.TextOnly ? "● " : "") + "纯文本";
-            _agentTierDirector.Text = (_agentSettings.Mode == AgentMode.Director ? "● " : "") + "演出";
+            _agentTierDirector.Text = (_agentSettings.Mode == AgentMode.Director ? "● " : "") + "导演模式";
             _agentTierDeveloper.Text = _agentPendingDeveloper
                 ? "再次点击确认开发"
                 : (_agentSettings.Mode == AgentMode.Developer ? "● 开发" : "开发");

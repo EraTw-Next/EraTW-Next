@@ -11,7 +11,8 @@ from tools.compat.w1_compare import MAX_BYTES, compare_documents
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools/compat/w1_compare.py"
-REPORT = ROOT / "docs/reports/h04-original-samples.json"
+# Original neutral captures from before the docs archive (7755047^).
+REPORT = ROOT / "tests/fixtures/h04-original-samples.json"
 
 
 def edit(document, path, value):

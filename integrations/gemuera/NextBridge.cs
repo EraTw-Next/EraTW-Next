@@ -21,8 +21,10 @@ internal static class NextBridge
     private static NativeFrame? _publishingSurface;
     internal static NativeFrame? SurfaceFor(NativeFrame shown)
     {
-        if (Latest is { } live && live.SameInput(shown)) return live;
-        return Volatile.Read(ref _publishingSurface) is { } next && next.SameInput(shown) ? next : null;
+        // Publication installs Latest before clearing the transient slot.
+        // Read in this order so a handoff between the two loads cannot hide both.
+        if (Volatile.Read(ref _publishingSurface) is { } next && next.SameInput(shown)) return next;
+        return Latest is { } live && live.SameInput(shown) ? live : null;
     }
     private static NativeInputReceipt? _lastInput;
     public static NativeInputReceipt? LastInput => Volatile.Read(ref _lastInput);
@@ -108,18 +110,17 @@ internal static class NextBridge
     internal static void ScheduleRefresh(long delay, long period) =>
         _clock.Schedule(Environment.TickCount64, delay, period);
 
-    private static void ObserveTimer(EmueraConsole console, NativeFrame frame)
+    internal static void ObserveTimer(EmueraConsole console, NativeFrame frame)
     {
         var wait = MinorShift.Emuera.GlobalStatic.Process?.NextOwnedWait(frame.RequestId);
         long now = Environment.TickCount64;
-        long? native = console.NextTimerDeadline(frame.RequestId);
-        _clock.Bind(Stamp(frame), now,
-            native is long due ? now + (due - MinorShift._Library.WinmmTimer.TickCount) : null, wait);
+        long? remaining = console.NextTimerRemaining(frame.RequestId, MinorShift._Library.WinmmTimer.TickCount);
+        _clock.Bind(Stamp(frame), now, now + remaining, wait);
     }
 
     internal static long? RefreshRevision(NativeFrame shown) =>
         Latest is { } live && live.SameInput(shown)
-            ? _clock.RefreshRevision(Stamp(shown), (long)Godot.Engine.GetProcessFrames()) : null;
+            ? _clock.RefreshRevision(Stamp(shown), (long)Godot.Engine.GetProcessFrames(), Environment.TickCount64) : null;
 
     // Cancellation is a submission for the observed key, not a reset of the
     // current wait. A stale dispatcher must not cancel the subsequent request.
@@ -127,6 +128,9 @@ internal static class NextBridge
         IsOwnerThread && MinorShift.Emuera.GlobalStatic.Process is { } process
             ? process.NextResumeKojo(request, new(key, 0, default, 3))
             : new(3, default, default, default, "INPUT_STALE");
+
+    internal static (long AttachedAt, long Deadline)? TimerAttachment(NativeFrame shown) =>
+        _clock.Attachment(Stamp(shown));
 
     internal static long? RemainingMs(NativeFrame shown)
     {
@@ -179,17 +183,17 @@ internal static class NextBridge
         _lastState = identity.State;
         // Screen mutations already have their own events; do not serialize the
         // entire accumulated screen again at every input boundary.
-        bool surface = frame.Primitive is not null || frame.ButtonSurface is not null;
+        bool surface = frame.ScrollTargets || frame.ValueEntry is not null ||
+            frame.Primitive is not null || frame.ButtonSurface is not null;
         if (surface) Volatile.Write(ref _publishingSurface, frame);
         try
         {
             Record("state", state: frame with { Lines = ImmutableArray<string>.Empty },
                 kojo: NativeKojo.Boundary(frame), barrier: console.NextDisplayBarrier(frame));
-            global::EmueraThread.instance.PublishNextInput(frame);
+            global::EmueraThread.instance.PublishNextInput(frame, console);
             TrialInteractionTiming.Mark(frame, TrialInteractionTiming.Stage.Published);
         }
         finally { if (surface) Volatile.Write(ref _publishingSurface, null); }
-        ObserveTimer(console, frame);
     }
 
     // Runs on the VM owner after the original save reader returns successfully.
@@ -218,12 +222,13 @@ internal static class NextBridge
         displayed is not null && global::EmueraThread.instance.CanSubmitNextPlayer(displayed);
 
     public static NativeFrame? Observe() => global::EmueraThread.instance.ObserveNextInput();
-    public static NativeAgentPermit? GrantAgent(string context, string role) =>
-        global::EmueraThread.instance.GrantNextAgent(context, role);
+    public static NativeAgentPermit? GrantAgent(string context, string role, NativeFrame? expected = null) =>
+        global::EmueraThread.instance.GrantNextAgent(context, role, expected);
     public static bool RevokeAgent(Guid session, Guid permit) =>
         global::EmueraThread.instance.RevokeNextAgent(session, permit);
-    public static bool ChooseAgent(string context, string value, Guid permit, long? deadline = null) =>
-        global::EmueraThread.instance.TrySubmitNextAgent(context, value, permit, deadline);
+    public static bool ChooseAgent(string context, string value, Guid permit, long? deadline = null,
+        NativeFrame? expected = null) =>
+        global::EmueraThread.instance.TrySubmitNextAgent(context, value, permit, deadline, expected);
 
     public static bool Submit(Guid session, long request, long revision, string value)
     {

@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import struct
 import zlib
@@ -28,7 +29,10 @@ DISPLAY_IMAGE = "Scripts/Emuera/GameView/ConsoleImagePart.cs"
 DISPLAY_SHAPE = "Scripts/Emuera/GameView/ConsoleShapePart.cs"
 DISPLAY_BOX = "Scripts/Emuera/GameView/ConsoleDivPart.cs"
 HOST = "Scripts/EmueraMain.cs"
+LAUNCHER = "Scripts/FirstWindow.cs"
 SURFACE = "Scripts/EmueraContent.cs"
+CANVAS = "Scripts/EmueraContent.Canvas.cs"
+ENGINE_UI = "Scripts/GenericUtils.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
 SAVE = "Scripts/Emuera/GameData/Variable/VariableEvaluator.cs"
@@ -140,6 +144,55 @@ def patch_thread(text: str) -> str:
         }
 \t}
 """)
+    return text
+
+
+def session_host(text: str) -> str:
+    """Retain the pinned session lifecycle. No console, overlays, or UI event sink."""
+    for statement in ("RuntimeDiagnosticsPanel.AttachFloatingTo(this);",
+                      "EmueraDebugDialogPanel.AttachTo(this);", "CreateStartupOverlay();",
+                      "ResolutionHelper.Apply();", "HideStartupOverlay();"):
+        text = replace_once(text, statement, "")
+    text = replace_between(text, "\t\t// Sprite debug viewer", '\t\tUpdateStartupStatus("Starting game...");', "")
+    text = replace_once(text, "ApplyLauncherDebugSettings();",
+                        "ApplyLauncherDebugSettings();\n\t\tdebugShowWindowOverride = false;")
+    return replace_once(text, "if (startupStatusLabel != null)\n\t\t\tstartupStatusLabel.Text = status;",
+                        "NextStartupStatus = status;")
+
+
+def game_audio(text: str) -> str:
+    """Reuse the pinned host's audio code, including channel notification semantics.
+
+    Extract only the nonvisual sound service into a Node. The old console cannot
+    be used as a sound player, even if its viewport is invisible.
+    """
+    def section(begin: str, end: str) -> str:
+        if text.count(begin) != 1 or text.count(end) != 1 or text.index(end) <= text.index(begin):
+            raise ValueError("Upstream audio service boundaries changed")
+        return text[text.index(begin):text.index(end)]
+
+    fields = section("\tAudioStreamPlayer bgmPlayer;", "\t// Rendered line indexes.")
+    reset = section("\tvoid ClearSessionAudioState()", "\tvoid ClearHtmlIslandControls()")
+    play = section("\tpublic void PlaySoundFile(string path, bool loop, int channel)", "\t// Drop unused CBG nodes")
+    play = replace_once(play, "StopContentInertia();", "")
+    play = replace_once(play, "bgmPlayer = new AudioStreamPlayer();",
+                        "bgmPlayer = new AudioStreamPlayer { Bus = EraTW.Next.GEmuera.PresentationBuses.Music };")
+    play = replace_once(play, "ResourceLoader.LoadThreadedRequest(resolved);",
+                        "ResourceLoader.LoadThreadedRequest(resolved, cacheMode: ResourceLoader.CacheMode.Ignore);")
+    publish = section("\tvoid PublishAudioPlaybackPositions()", "\t// Continue pointer tracking outside")
+    return ("using System;\nusing System.Collections.Generic;\nusing Godot;\nusing MinorShift.Emuera;\n"
+            "internal sealed partial class ModernGameAudio : Node\n{\n"
+            + fields + reset + play + publish + "}\n")
+
+
+def route_audio(text: str) -> str:
+    for method in ("PlaySoundFile", "StopSounds", "PlayBgmFile", "StopBgm", "SetSoundVolume",
+                   "SetBgmVolume", "PauseSoundChannel", "StopSoundChannel", "SetSoundChannelSpeed",
+                   "PauseBgm", "SetBgmSpeed"):
+        site = "EmueraContent.instance?." + method + "("
+        if site not in text:
+            raise ValueError("Upstream audio dispatch changed: " + method)
+        text = text.replace(site, "ModernGameAudio.Current?." + method + "(")
     return text
 
 
@@ -340,8 +393,28 @@ def fixture_image() -> bytes:
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 
-def digest(data: bytes) -> str:
+def digest(data: bytes | Path) -> str:
+    if isinstance(data, Path):
+        with data.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
     return hashlib.sha256(data).hexdigest()
+
+
+def yuan_assets(folder: Path) -> dict[str, str]:
+    """Only the frozen, fully verified model directory can enter the overlay."""
+    manifest = folder / "manifest.json"
+    expected = "d684cd9adc88adabb5ae7296c87aedc378afb6c7c27926f88c1ad3f1c3ec822b"
+    if folder.is_symlink() or manifest.is_symlink() or not manifest.is_file() or digest(manifest) != expected:
+        raise ValueError("Restore the pinned Yuan payload before packaging (tools/yuan).")
+    files = {name: data["sha256"] for name, data in json.loads(manifest.read_bytes())["files"].items()}
+    files[manifest.name] = expected
+    if {item.name for item in folder.iterdir()} != files.keys():
+        raise ValueError("Only the pinned model, tokenizer and notices may be packaged.")
+    for name, checksum in files.items():
+        path = folder / name
+        if path.is_symlink() or not path.is_file() or digest(path) != checksum:
+            raise ValueError(f"Invalid Yuan payload: {name}")
+    return files
 
 
 N01_PATHS = tuple("Scripts/Emuera/" + path for path in (
@@ -492,9 +565,9 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, ENGINE_UI, CONTENT, VARIABLE, UTILS, READER, SURFACE, CANVAS, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
     }
-    desired: dict[str, bytes] = {}
+    desired: dict[str, bytes | Path] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
         if path == PRINT_INSTRUCTIONS:
@@ -536,7 +609,12 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == PRINT:
             text = patch_print(text)
         elif path == SURFACE:
+            desired["Next/ModernUI/Host/ModernGameAudio.Code.g.cs"] = game_audio(text).encode("utf-8")
             text = patch_surface(text)
+        elif path == CANVAS:
+            pass  # Restore any previously composed grid changes.
+        elif path == ENGINE_UI:
+            text = route_audio(text)
         elif path == CONTENT:
             text = patch_content(text)
         elif path == SAVE:
@@ -571,6 +649,10 @@ def compose(upstream: Path, own: Path) -> None:
             body = replace_once(body, 'EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);',
                                 'installMods();\n            EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);')
             text = text[:start] + body + text[end:]
+        elif path == LAUNCHER:
+            # Keep only the upstream session configuration API. The launcher is
+            # not patched or mounted, including when an old scene URL is used.
+            pass
         elif path == VARIABLE:
             text = patch_variable(text)
         elif path == UTILS:
@@ -588,6 +670,7 @@ def compose(upstream: Path, own: Path) -> None:
                 "stream = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);",
                 "stream = new FileStream(uEmuera.Utils.ResolveExistingFilePath(filepath), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);")
         else:
+            text = session_host(text)
             marker = "bool useSessionIsolation = GenericUtils.GetRuntimeDiagnosticsConfig()?.MigrationSessionIsolationEnabled == true;"
             text = replace_once(text, marker,
                 "bool useSessionIsolation = EraTW.Next.GEmuera.NextBridge.Enabled || "
@@ -598,6 +681,20 @@ def compose(upstream: Path, own: Path) -> None:
             fence = "\t\tvoid setWait()\n\t\t{\n\t\t\tconsole.ReadAnyKey();"
             text = replace_once(text, fence, fence + "\n\t\t\tconsole.NextMarkActionEnd();")
         desired[path] = text.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
+    # Every supported route and both historic scene URLs resolve to a single
+    # workbench. Do not mount an upstream scene even for the initial frame.
+    for scene in ("project.godot", "first_window.tscn", "main.tscn"):
+        originals[scene] = subprocess.check_output(["git", "show", f"{PIN}:{scene}"], cwd=upstream)
+        if scene == "project.godot":
+            settings = replace_once(originals[scene].decode("utf-8"),
+                'run/main_scene="res://first_window.tscn"',
+                'run/main_scene="res://Next/NextWorkbench.tscn"')
+            # Import the composed player without starting upstream editor services.
+            desired[scene] = replace_once(settings,
+                'enabled=PackedStringArray("res://addons/gdUnit4/plugin.cfg", "res://addons/godot_mcp/plugin.cfg")',
+                'enabled=PackedStringArray()').encode("utf-8")
+        else:
+            desired[scene] = (own / "integrations/gemuera/NextWorkbench.tscn").read_bytes()
     project = 'gemuera-c#.csproj'
     originals[project] = subprocess.check_output(['git', 'show', f'{PIN}:{project}'], cwd=upstream)
     host = originals[project].decode('utf-8')
@@ -610,6 +707,10 @@ def compose(upstream: Path, own: Path) -> None:
     desired[project] = replace_once(host, '</Project>', '''  <ItemGroup>
     <Compile Remove="Next/kojo-core/**;Next/**/bin/**;Next/**/obj/**" />
     <ProjectReference Include="Next/kojo-core/EraTW.Next.KojoCore.csproj" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="1.0.2" GeneratePathProperty="true" />
+    <EmbeddedResource Include="$(PkgMicrosoft_ML_OnnxRuntime)/LICENSE;$(PkgMicrosoft_ML_OnnxRuntime)/ThirdPartyNotices.txt" Link="Notices/OnnxRuntime/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(PkgMicrosoft_ML_Tokenizers)/LICENSE;$(PkgMicrosoft_ML_Tokenizers)/THIRD-PARTY-NOTICES.TXT" Link="Notices/Tokenizers/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>''').encode('utf-8')
     desired['Next/kojo-core/' + core_project.name] = core_bytes
@@ -618,13 +719,20 @@ def compose(upstream: Path, own: Path) -> None:
         if file.is_file() and not {'bin', 'obj'}.intersection(relative.parts):
             desired['Next/kojo-core/' + relative.as_posix()] = file.read_bytes()
     overlay = own / "integrations/gemuera"
+    # Restoration is a build operation. Players never locate or fetch a model.
+    # A source-only checkout can still run the ordinary literal fallback.
+    yuan = overlay / "media/yuan"
+    assets = yuan_assets(yuan) if yuan.exists() or yuan.is_symlink() else {}
+    for name in assets:
+        desired["Next/media/yuan/" + name] = yuan / name
     desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(overlay / 'agent.md')
     for file in sorted(overlay.rglob("*"), key=lambda p: p.relative_to(overlay).as_posix()):
         rel = file.relative_to(overlay)
         if not file.is_file() or {'bin', 'obj'}.intersection(rel.parts):
             continue
         relative = rel.as_posix()
-        if relative == 'agent.md' or (rel.parts[0] in ('KojoHost', 'N01Compat') and file.suffix != '.cs'):
+        if (relative.startswith('media/yuan/') or relative == 'agent.md' or
+                (rel.parts[0] in ('KojoHost', 'N01Compat') and file.suffix != '.cs')):
             continue
         data = file.read_bytes()
         if relative.startswith("fixture/"):
@@ -637,26 +745,31 @@ def compose(upstream: Path, own: Path) -> None:
         if not (name in originals or (name.startswith("Next/") and ".." not in Path(name).parts)):
             raise ValueError("Invalid managed build path.")
         path = upstream / name
-        if path.is_symlink() or not path.is_file() or digest(path.read_bytes()) != expected:
+        if path.is_symlink() or not path.is_file() or digest(path) != expected:
             raise ValueError(f"Managed source was edited; refusing to overwrite: {name}")
     for name in desired:
         path = upstream / name
         if name not in previous and path.exists():
             if name not in originals or path.read_bytes() != originals[name]:
                 raise ValueError(f"Unmanaged source would be overwritten: {name}")
+    hashes = {name: assets[data.name] if isinstance(data, Path) else digest(data)
+              for name, data in desired.items()}
     # Every hook and every prior managed file is validated before the first write.
     for name, data in desired.items():
         path = upstream / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists() or path.read_bytes() != data:
+        if isinstance(data, Path):
+            if previous.get(name) != hashes[name]:
+                shutil.copyfile(data, path)
+                if digest(path) != hashes[name]:
+                    raise ValueError(f"Model changed during staging: {name}")
+        elif not path.exists() or path.read_bytes() != data:
             path.write_bytes(data)
     for name in previous.keys() - desired.keys():
         (upstream / name).unlink()
-    marker.write_text(json.dumps({"upstream": PIN, "files": {
-        name: digest(data) for name, data in desired.items()
-    }}, sort_keys=True, indent=2), encoding="utf-8")
+    marker.write_text(json.dumps({"upstream": PIN, "files": hashes}, sort_keys=True, indent=2), encoding="utf-8")
     print(json.dumps({"upstream": PIN, "overlay": "integrations/gemuera",
-        "modifiedUpstreamFiles": list(originals), "idempotent": True,
+        "modifiedUpstreamFiles": list(originals), "idempotent": True, "yuan": bool(assets),
         "note": "Parser, world state, timers, saves and canary lifecycle remain upstream-owned."}))
 
 

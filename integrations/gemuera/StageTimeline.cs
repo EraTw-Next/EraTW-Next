@@ -194,13 +194,16 @@ internal sealed class StageTimeline(Guid session)
         return true;
     }
 
+    internal static int PositionAt(int position, int elapsedMs, int durationMs, bool skip) =>
+        skip ? durationMs : Math.Clamp(elapsedMs, position, durationMs);
+
     // Absolute segment time, not the game's timeout. A stale frame cancels the
     // whole projection, including loops. Skip never advances a native wait.
     internal StageView Sample(NativeFrame? current, int elapsedMs, IReadOnlySet<string> available,
         StageMix mix, bool skip = false)
     {
         if (_active is not { } clip || !clip.Matches(current)) return Stop();
-        _position = skip ? clip.DurationMs : Math.Clamp(elapsedMs, _position, clip.DurationMs);
+        _position = PositionAt(_position, elapsedMs, clip.DurationMs, skip);
         return clip.Project(_position, available, mix, false, false, _suppressed);
     }
 

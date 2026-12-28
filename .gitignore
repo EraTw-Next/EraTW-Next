@@ -1,5 +1,9 @@
 # Local copyrighted game data and personal material
 /.local/
+# Restored, signed-off local model payload (never source-controlled).
+/integrations/gemuera/media/yuan/
+/tools/yuan/*.onnx
+/tools/yuan/*.safetensors
 /game_root/
 /resources/
 /private-corpus/

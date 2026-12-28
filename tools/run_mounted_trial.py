@@ -105,6 +105,35 @@ def check_watch(path: Path) -> None:
         raise ValueError(f"请检查观察配置 {path}：{error}") from error
 
 
+def mounted_presentation(content: Path, preflight: bool, *, binary=False, media: Path | None = None) -> list[str]:
+    # Absent artwork is normal. The scroll resolves partial indexes and draws
+    # its paper scene for missing assets. Existing paths still require validation.
+    options = ["--next-region=n01-tw-a-4910"]
+    if not binary:
+        options.append("--next-h07-live-preview")
+    media = media or content / "mount/media"
+    if not os.path.lexists(media):
+        return options
+    media = checked(content, media)
+    if not media.is_dir():
+        raise ValueError(f"Expected a mounted media directory: {media}")
+    indexes = ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png")
+    present = [checked(media, media / index) for index in indexes if os.path.lexists(media / index)]
+    # A movie-only pack must not displace the built-in illustrated stage.
+    if binary and not present:
+        return options
+    options.append(f"--next-media={media}")
+    if binary:
+        return options  # Do not grant an observation profile from a content bundle.
+    watch = media / "watch.json"
+    if os.path.lexists(watch):
+        watch = checked(content, watch)
+        if preflight:
+            check_watch(watch)
+        options.append(f"--next-watch={watch}")
+    return options
+
+
 def register_candidate(bundle: Path, game: Path, pack: Path) -> dict:
     """Stage data only, into a fresh mount. Never replace an existing release or engine."""
     import tempfile
@@ -295,18 +324,13 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     if missing:
         raise ValueError("启动组件不完整：" + ", ".join(missing) + "。请将同版完整包解压到新目录，保留原玩家数据。")
     host = checked(root, root / "host")
+    from tools.modern_entry import verify_modern_entries
+    verify_modern_entries(host)
     binary = checked(root, host / ".godot/mono/temp/bin/Debug/gemuera-c#.dll")
     exe = checked(root, root / "engine/Godot_v4.7-stable_mono_win64.exe")
     if sha256(binary) != stamp.get("host_sha256") or sha256(exe) != stamp.get("engine_sha256"):
         raise ValueError("Staged binaries do not match the candidate receipt. Re-extract the original host and engine.")
-    if not binary_pack:
-        media = checked(content, content / "mount/media")
-        watch = checked(content, media / "watch.json")
-        if args.check:
-            check_watch(watch)
-        for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
-            if not checked(media, media / index).is_file():
-                raise ValueError(f"Missing mounted playtest artwork index: {index}")
+    presentation = mounted_presentation(content, args.check, binary=binary_pack)
     startup_status = os.environ.get("ERATW_STARTUP_STATUS") == "1" and not args.check
     if startup_status:
         print("ERATW_STARTUP:preparing-session", flush=True)
@@ -324,6 +348,8 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
                   f"History: {history or 'temporary'}")
             return 0
         env = {**session.env, "ERATW_N01_LOCAL_LARGE_PACK": "384"}
+        if binary_pack and (content / "mount/resources.pak").is_file():
+            env["ERATW_MEDIA_ROOT"] = str(checked(content, content / "mount/resources.pak"))
         if history is not None:
             history.mkdir(mode=0o700, parents=True, exist_ok=True)
             env["ERATW_N01_HISTORY"] = str(checked(data, history))
@@ -361,9 +387,7 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
                 raise
         command = [str(exe), "--path", str(host), "res://Next/NextWorkbench.tscn",
                    "--", f"--game-root={session.game}", f"--next-n01-checkpoint-root={checkpoints}"]
-        if not binary_pack:
-            command.extend([f"--next-media={media}", f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
-                            "--next-h07-live-preview", "--next-scroll"])
+        command.extend(presentation)
         if startup_status:
             print("ERATW_STARTUP:starting-godot", flush=True)
         result = session.run(command, cwd=host, env=env)

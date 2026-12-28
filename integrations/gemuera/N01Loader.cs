@@ -22,12 +22,14 @@ public partial class NextWorkbench
         else tree.Quit(0);
     }
 
-    internal static void RejectN01()
+    internal static void RejectN01(string reason)
     {
         var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
-        int code = MinorShift.Emuera.GameProc.ErbLoader.BinarySelected ? 1 : 2;
-        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(code);
-        else tree.Quit(code);
+        bool binary = MinorShift.Emuera.GameProc.ErbLoader.BinarySelected;
+        if (tree.CurrentScene is not NextWorkbench workbench) { tree.Quit(binary ? 1 : 2); return; }
+        if (binary)
+            workbench.ShowStartupRecovery("title", "游戏包标题加载失败 · " + reason);
+        else _ = workbench.ExitPlayerAsync(2);
     }
 }
 
@@ -990,6 +992,9 @@ namespace MinorShift.Emuera.GameProc
             if (fence.IsError || !noError || ParserMediator.HasWarning) throw new Host.PackageException("PACK_DECODE", source);
             binaryServices = Host.CompatDispatch.BindNative(package, BinaryOperation,
                 beginTitleLoad: parentProcess.NextBeginTitleLoad);
+            // Observe only labels installed from this validated package. Never
+            // borrow the source IDs or annotations of a legacy IR build.
+            Host.NativeRegion.BindVerifiedN01([source], BinaryIdentity.PackageSha256);
             BinaryFence = fence;
             installed = true;
             return true;
@@ -2245,7 +2250,8 @@ namespace MinorShift.Emuera.GameProc
                 if (BinarySelected) Console.Error.WriteLine($"Native player could not start: file={PackPath} phase=title cause={e.Message}");
                 else Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}; unit={unitIndex}; op={packageOpIndex}");
                 // The loader can run on the native worker. Only the scene owner may stop it.
-                Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
+                string reason = e.Message;
+                Godot.Callable.From(() => NextWorkbench.RejectN01(reason)).CallDeferred();
                 return false;
             }
             finally

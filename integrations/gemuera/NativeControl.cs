@@ -39,10 +39,10 @@ internal sealed class NativeControl : IDisposable
         _endpointFile = Path.GetFullPath(endpointFile);
         _lifecycle = lifecycle;
         _trialAcceptance = trialAcceptance;
-        _listener.Start();
         string staging = Path.Combine(Path.GetDirectoryName(_endpointFile)!, "." + Guid.NewGuid().ToString("N") + ".endpoint.tmp");
         try
         {
+            _listener.Start();
             var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
             if (!OperatingSystem.IsWindows())
                 options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;

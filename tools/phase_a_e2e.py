@@ -270,9 +270,11 @@ def compare(scene, seed, steps, left, right, identity, preset, pools, actors, ra
 
 def main(argv=None):
     if argv is None and sys.argv[1:2] == ["--native-instance"]:
+        from tools.modern_entry import verify_modern_entries
         from tools.n01.launch import prepare
         from tools.run_player import host_command
         host, game, package, store = map(Path, sys.argv[2:])
+        verify_modern_entries(host)
         with prepare(game, package, store/"saves") as session:
             options = ["--next-control=" + str(store/"control"), "--next-trial-acceptance"]
             return session.run(host_command(host, os.environ["GODOT_BIN"], session.game, [], options), cwd=host, env=session.env)

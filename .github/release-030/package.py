@@ -16,9 +16,18 @@ OLD = 'EraTW-Next-v0.2.2-win-x64'
 NAME = 'EraTW-Next-v0.3.0-win-x64'
 PIN = 'ff3ce7e090f33c8f935878765e345e9cf1b8904c'
 OLD_REVISION = 'a321b18b5c2be9c4e6e87a28f9baac16e9417c30'
-RUNTIME_TOOLS = ('run_mounted_trial.py','native_client.py','compose_gemuera.py','mod_vm_hooks.py',
+RUNTIME_TOOLS = ('run_mounted_trial.py','modern_entry.py','native_client.py','compose_gemuera.py','kojo_regex_overlay.py','mod_vm_hooks.py',
                  'n01/launch.py','n01/rule_profile.py','authoring/document.py',
                  'authoring/file_lock.py','authoring/preview_diff.py')
+
+def stage_runtime_tools(source, put):
+    for name in RUNTIME_TOOLS:
+        put(source/'tools'/name, 'runtime/tools/'+name)
+    # The verifier is imported from the extracted runtime. Its reference
+    # scene must be independent of all three host files under inspection.
+    scene = 'integrations/gemuera/NextWorkbench.tscn'
+    put(source/scene, 'runtime/'+scene)
+
 
 def recipe():
     os.environ['SOURCE_SHA'] = os.environ['GITHUB_SHA']
@@ -34,9 +43,11 @@ def smoke(bundle, scratch, engine, require):
     sys.path.insert(0, str(bundle/'runtime'))
     from tools.n01 import launch
     from tools.native_client import NativeClient
+    from tools.modern_entry import verify_modern_entries
     data = scratch/'native-smoke'
     data.mkdir()
     mount, host = bundle/'mount', bundle/'host'
+    verify_modern_entries(host)
     media, runtime, endpoint = mount/'media', bundle/'runtime/dotnet', data/'endpoint.json'
     with launch.prepare(mount/'tables', mount/'n01/native.json', data/'saves') as staged:
         staged.verify()
@@ -46,7 +57,7 @@ def smoke(bundle, scratch, engine, require):
         child.pop('ERATW_N01_MOD_COMMUNITY', None)
         cmd = [str(bundle/engine), '--headless', '--path', str(host), 'res://Next/NextWorkbench.tscn', '--',
                f'--game-root={staged.game}', f'--next-media={media}', f'--next-watch={media/"watch.json"}',
-               '--next-region=n01-tw-a-4910', '--next-h07-live-preview', '--next-scroll',
+               '--next-region=n01-tw-a-4910', '--next-h07-live-preview',
                '--next-trial-acceptance', f'--next-control={endpoint}']
         log_path = data/'host.log'
         with log_path.open('wb') as log, subprocess.Popen(cmd, cwd=host, env=child, stdout=log, stderr=subprocess.STDOUT) as proc:
@@ -161,8 +172,7 @@ def assemble(old, rc, build, source, output):
         require(digest(host/old.DLL)==digest(build/old.DLL) and digest(host/deps)==digest(build/deps),
                 'Wrong managed build output')
         put(Path(os.environ['NEW_LAUNCHER']),'EraTW-Next.exe')
-        for name in RUNTIME_TOOLS:
-            put(source/'tools'/name,'runtime/tools/'+name)
+        stage_runtime_tools(source, put)
         mods={}
         for rel in git('ls-files','--','mods/official').splitlines():
             p=source/rel

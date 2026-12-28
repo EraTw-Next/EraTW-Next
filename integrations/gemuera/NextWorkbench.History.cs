@@ -22,13 +22,15 @@ public partial class NextWorkbench
     private OptionButton _historySessions = null!;
     private CheckButton _historyTechnical = null!, _historyPerformancePreview = null!;
     private bool _showHistoryPerformancePreview;
-    private (string Narrative, string Trace, string Preview)? _historyViews;
+    private (string Narrative, string Trace, string Preview, long Through)? _historyViews;
     private RichTextLabel _historyText = null!;
     private Label _historyLocation = null!;
     private readonly List<string> _historyPaths = new();
     private long _historyOffset;
     private int _historyPageOrigin;
     private long _historyRequest;
+    // Journal reads and developer navigation use record offsets. The player
+    // sees completed paragraphs, whose batch size is a presentation preference.
     private const int HistoryPageSize = 64;
 
     private void BuildHistory()
@@ -45,17 +47,35 @@ public partial class NextWorkbench
         center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _historyPanel = new PanelContainer { Name = "HistoryPanel" };
         center.AddChild(_historyPanel);
+        _historyWindow.VisibilityChanged += HistoryVisibilityChanged;
+        _historyWindow.Resized += () => { if (ReadingHistory) ReflowHistory(); };
+        _showHistoryPerformancePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview");
+        // Player review reads the active journal. Only the session chooser
+        // needs to enumerate and sort archived journals from previous runs.
+        if (!_showHistoryPerformancePreview) return;
+        Directory.CreateDirectory(NextBridge.HistoryDirectory);
+        foreach (string path in Directory.EnumerateFiles(NextBridge.HistoryDirectory, "*.etnlog").OrderBy(File.GetLastWriteTimeUtc))
+            AddHistoryPath(path);
+    }
+
+    private void BuildHistoryReader()
+    {
+        // The shell owns overlay exclusion from startup. Create the search,
+        // text and navigation controls once, on the first permitted visit.
         var layout = new VBoxContainer();
         layout.AddThemeConstantOverride("separation", 8);
         _historyPanel.AddChild(layout);
         _historyTitle = new Label { Text = "演出历史 · 仅本机" };
         _historyTitle.AddThemeFontSizeOverride("font_size", 18);
-        layout.AddChild(_historyTitle);
+        var header = new HBoxContainer();
+        layout.AddChild(header);
+        header.AddChild(_historyTitle);
         _historySessions = new OptionButton
         {
             AccessibilityName = "历史会话", ClipText = true, FitToLongestItem = false,
             SizeFlagsHorizontal = SizeFlags.ExpandFill
         };
+        foreach (string path in _historyPaths) _historySessions.AddItem(Path.GetFileNameWithoutExtension(path));
         _historySessions.ItemSelected += index => _ = RenderHistoryAsync(firstOverride: 0, originOverride: 0);
         var filters = new HBoxContainer();
         layout.AddChild(filters);
@@ -67,7 +87,6 @@ public partial class NextWorkbench
         };
         _historyTechnical.Toggled += _ => ApplyHistoryView();
         filters.AddChild(_historyTechnical);
-        _showHistoryPerformancePreview = OS.GetCmdlineUserArgs().Contains("--next-h07-history-preview");
         _historyPerformancePreview = new CheckButton
         {
             Name = "HistoryPerformancePreview", Text = "演出预览", Visible = _showHistoryPerformancePreview,
@@ -84,6 +103,7 @@ public partial class NextWorkbench
             AutowrapMode = TextServer.AutowrapMode.WordSmart, AccessibilityName = "演出记录正文"
         };
         layout.AddChild(_historyText);
+        BuildBacklog(header, layout);
         _historyText.GetVScrollBar().ValueChanged += top =>
         {
             if (_playerHistory && top <= _readingType * 2 && !_historyLoading)
@@ -114,20 +134,21 @@ public partial class NextWorkbench
         back.Pressed += CloseHistory;
         row.AddChild(_historyPrevious); row.AddChild(_historyNext);
         row.AddChild(_historyLatest); row.AddChild(back);
-        _historyTabs = [_historySessions, _historyTechnical, _historyPerformancePreview, _historyText, _historyPrevious, _historyNext,
+        _backlog.Result.VisibilityChanged += () =>
+        {
+            bool browsing = !_backlog.Result.IsVisibleInTree();
+            _historyLocation.Visible = _historyPrevious.Visible = browsing;
+            _historyNext.Visible = _historyLatest.Visible = browsing && !_playerHistory;
+        };
+        _historyTabs = [_historySessions, _historyTechnical, _historyPerformancePreview, .. _backlog.Tabs, _historyText, _historyPrevious, _historyNext,
             _historyLatest, back];
-        GetWindow().SizeChanged += ReflowHistory;
-        ReflowHistory();
-        Directory.CreateDirectory(NextBridge.HistoryDirectory);
-        foreach (string path in Directory.EnumerateFiles(NextBridge.HistoryDirectory, "*.etnlog").OrderBy(File.GetLastWriteTimeUtc))
-            AddHistoryPath(path);
     }
 
     private void AddHistoryPath(string path)
     {
         if (_historyPaths.Contains(path)) return;
         _historyPaths.Add(path);
-        _historySessions.AddItem(Path.GetFileNameWithoutExtension(path));
+        _historySessions?.AddItem(Path.GetFileNameWithoutExtension(path));
     }
 
     private void AddHistorySession(PresentationJournal journal) => AddHistoryPath(journal.Path);
@@ -144,9 +165,11 @@ public partial class NextWorkbench
             index = liveIndex;
             if (_shown is { TimeoutMs: > 0 }) return;
             _scroll?.ObserveHistoryTurn();
-            _historyOpened = _shown;
-            _historyFocus = GetViewport().GuiGetFocusOwner();
         }
+        if (!ReadingHistory && !OpenPanel(UiLayer.History, CloseHistory)) return;
+        if (_historyTabs.Length == 0) BuildHistoryReader();
+        _historyOpened = _shown;
+        _historyFocus = GetViewport().GuiGetFocusOwner();
         if (index >= 0) _historySessions.Select(index);
         _historyTitle.Text = _playerHistory ? "回顾" : "演出历史 · 仅本机";
         _historySessions.Visible = _historyTechnical.Visible = !_playerHistory;
@@ -163,6 +186,7 @@ public partial class NextWorkbench
             scroll.StyleHistory(_historyWindow, _historyPanel, _historyText, _historyTabs);
             _historyText.AddThemeConstantOverride("line_separation", scroll.Passage.GetThemeConstant("line_separation"));
         }
+        ApplyHistoryTypography();
         ReflowHistory();
         _historyTechnical.SetPressedNoSignal(false);
         _historyPerformancePreview.SetPressedNoSignal(false);
@@ -186,6 +210,7 @@ public partial class NextWorkbench
     {
         if (!ReadingHistory) return;
         _historyWindow.Hide();
+        _backlog.Reset();
         ++_historyRequest; // A result from the closed view cannot overwrite another branch.
         _historyLoading = false;
         var from = _historyReturnFocus;
@@ -206,14 +231,18 @@ public partial class NextWorkbench
         }
         else if (from is not null && GodotObject.IsInstanceValid(from) && from.IsVisibleInTree())
             from.GrabFocus();
+        else if (priorFocus == _input && _input.Editable && _input.IsVisibleInTree() &&
+            opened != null && NextBridge.Latest?.SameInput(opened) == true)
+            _input.GrabFocus();
         else _historyOpen.GrabFocus();
+        _overlays.Closed(UiLayer.History);
     }
 
     private void HistoryVisibilityChanged()
     {
         SyncInlinePlaceStrip();
         Array.Clear(_pressedChoices);
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         RenderChoices();
         RenderInput();
     }
@@ -221,18 +250,36 @@ public partial class NextWorkbench
     private void RouteHistoryInput(InputEvent @event)
     {
         var viewport = GetViewport();
+        if (_playerHistory && viewport.GuiGetFocusOwner() is Button button &&
+            _historyPanel.IsAncestorOf(button) && _shortcuts.RouteLocalButton(@event, button))
+        {
+            viewport.SetInputAsHandled();
+            return;
+        }
         if (IsReadingPanelCancel(@event))
         {
-            if (!@event.IsEcho()) CloseHistory();
+            if (!@event.IsEcho())
+            {
+                if (_backlog.Query.HasFocus() && _backlog.Query.HasImeText()) _backlog.Query.CancelIme();
+                else if (!_overlays.Back()) CloseHistory();
+            }
             viewport.SetInputAsHandled();
             return;
         }
         if (@event is not InputEventKey { Pressed: true } key) return;
-        if (_playerHistory && _historyText.HasFocus() && !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed &&
+        if (_backlog.HandleKey(key))
+        {
+            viewport.SetInputAsHandled();
+            return;
+        }
+        var reader = _backlog.VisibleText;
+        if ((_playerHistory || reader == _backlog.Result) && reader.HasFocus() &&
+            !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed &&
             key.Keycode is Key.Up or Key.Down or Key.Pageup or Key.Pagedown or Key.Home or Key.End)
         {
-            var bar = _historyText.GetVScrollBar();
-            if (!_historyLoading && key.Keycode == Key.Home && _historyOffset > 0 && _historyText.GetSelectedText().Length == 0)
+            var bar = reader.GetVScrollBar();
+            if (reader == _historyText && !_historyLoading && key.Keycode == Key.Home &&
+                _historyOffset > 0 && reader.GetSelectedText().Length == 0)
                 ShowParagraphs(0, true);
             bar.Value = key.Keycode switch {
                 Key.Home => 0, Key.End => bar.MaxValue, Key.Up => bar.Value - _readingType,
@@ -264,6 +311,7 @@ public partial class NextWorkbench
             _showHistoryPerformancePreview && _historyPerformancePreview.ButtonPressed ? views.Preview : views.Narrative;
         if (_scroll is not null) _historyText.Text = ScrollText(_historyText.Text);
         _historyText.ScrollToLine(0);
+        BindSessionBacklog(views.Through);
     }
 
     private static bool IsReviewedVoice(KojoVoice role) =>
@@ -425,6 +473,8 @@ public partial class NextWorkbench
             return;
         }
         if (entry.State is not { } frame) return;
+        if (ReadingHistory && _historyOpened is { } opened && !SameHistoryBranch(opened, frame))
+            CloseHistory();
         if (!GenericHistoryFrame(frame))
         {
             _readingOutput.Clear();
@@ -1023,6 +1073,7 @@ public partial class NextWorkbench
         double height = _historyText.GetContentHeight();
         _historyOffset = first;
         _historyPrevious.Disabled = first == 0;
+        _historyPrevious.TooltipText = first == 0 ? "已到最早记录" : $"再读取 {Math.Min(first, DrawerHistoryRows)} 段";
         _historyText.Text = _paragraphs.Count == 0 ? "还没有可回顾的内容" :
             string.Join("\n\n", _paragraphs.Skip(first).Select((p, i) =>
                 p.Role is { } role && (i == 0 || _paragraphs[first + i - 1].Role != role)
@@ -1035,16 +1086,17 @@ public partial class NextWorkbench
 
     private void EarlierParagraphs()
     {
-        if (_historyLoading || _historyOffset <= 0 || !_playerHistory || !ReadingHistory ||
+        if (_historyLoading || _historyOffset <= 0 || !_playerHistory || !ReadingHistory || !_historyText.Visible ||
             _historyText.GetSelectedText().Length != 0) return;
         _historyLoading = true;
-        try { ShowParagraphs((int)Math.Max(0, _historyOffset - HistoryPageSize), true); }
+        try { ShowParagraphs(PlayerHistoryPaging.Start((int)_historyOffset, DrawerHistoryRows), true); }
         finally { _historyLoading = false; }
     }
 
     private async Task ReadPlayerHistoryAsync(long request, long? bookmark)
     {
-        _historyLocation.Text = _historyLocation.TooltipText = "";
+        _historyLocation.Text = "回顾仅收录已完成的剧情片段。";
+        _historyLocation.TooltipText = "";
         _historyPrevious.Disabled = _historyNext.Disabled = _historyLatest.Disabled = true;
         _historyText.Text = "还没有可回顾的内容";
         if (NextBridge.Journal is not { } journal || _historyOpened is not { } branch ||
@@ -1073,28 +1125,32 @@ public partial class NextWorkbench
             _historyDispatch = dispatch;
             _historyTurns.RemoveRange(0, turns.Length);
         }
-        int first = Math.Max(0, _paragraphs.Count - HistoryPageSize);
-        if (bookmark is { } offset)
-        {
-            int index = _paragraphs.FindIndex(p => p.Sequence > offset);
-            if (index >= 0) first = Math.Min(first, index);
-        }
-        ShowParagraphs(first, false);
+        int anchor = bookmark is { } offset ? _paragraphs.FindIndex(p => p.Sequence > offset) : -1;
+        ShowParagraphs(PlayerHistoryPaging.Start(_paragraphs.Count, DrawerHistoryRows, anchor), false);
+        BindPlayerBacklog();
     }
 
     private async Task RenderHistoryAsync(bool latest = false, long? firstOverride = null, int? originOverride = null)
     {
         long request = ++_historyRequest;
         _historyLoading = true;
+        _backlog.Reset();
         _historyViews = null;
         if (_playerHistory)
         {
-            try { await ReadPlayerHistoryAsync(request, firstOverride); }
+            try
+            {
+                await ReadPlayerHistoryAsync(request, firstOverride);
+                if (request == _historyRequest && IsInsideTree()) BindCurrentReading();
+            }
             catch (Exception)
             {
                 if (request != _historyRequest || !IsInsideTree()) return;
                 if (SameHistoryBranch(_historyOpened, NextBridge.Latest))
-                    ShowParagraphs(Math.Max(0, _paragraphs.Count - HistoryPageSize), false);
+                {
+                    ShowParagraphs(PlayerHistoryPaging.Start(_paragraphs.Count, DrawerHistoryRows), false);
+                    BindPlayerBacklog();
+                }
                 _historyLocation.Text = "回顾暂时无法读取 · 返回游戏";
             }
             finally { if (request == _historyRequest) _historyLoading = false; }
@@ -1116,6 +1172,7 @@ public partial class NextWorkbench
         int origin = originOverride ?? _historyPageOrigin;
         bool showPreview = _showHistoryPerformancePreview;
         bool scrollHistory = _scroll is not null;
+        long presented = live?.Path != path ? long.MaxValue : ReferenceEquals(live, _stream) ? _cursor : 0;
         try
         {
             var result = await Task.Run(() =>
@@ -1131,13 +1188,9 @@ public partial class NextWorkbench
                     .Take((int)Math.Min(HistoryPageSize, count - offset)).ToArray();
                 // The reading view shows what was printed, including text later
                 // removed. It is not a replay of the final on-screen state.
-                var printed = page.Where(e => e.Kind == "append" && (!scrollHistory || !MapOutput(e.Source?.Function)));
-                string narrative = string.Join("\n", printed.Select(e => e.Text));
-                string preview = showPreview ? string.Join("\n", printed.Select(RenderVerifiedKojoLine)) : narrative;
-                string trace = string.Join("\n", page.Select(e =>
-                    $"#{e.Sequence} {e.Kind} {e.Source?.File}:{e.Source?.Line} {e.Source?.Function}" +
-                    (e.Count > 0 ? $" · {e.Count} 行" : "") + $"\n{e.Text}" +
-                    (e.State is null ? "" : $"请求 {e.State.RequestId} · {e.State.InputType}")));
+                string narrative = HistoryPageText(page, scrollHistory, false, false);
+                string preview = showPreview ? HistoryPageText(page, scrollHistory, false, true) : narrative;
+                string trace = HistoryPageText(page, scrollHistory, true, false);
                 return (Offset: offset, Origin: pageOrigin, Count: count, Length: page.Length,
                     Narrative: narrative, Trace: trace, Preview: preview);
             });
@@ -1152,7 +1205,8 @@ public partial class NextWorkbench
                 string.IsNullOrWhiteSpace(result.Narrative)
                     ? "本页没有正文，可翻页或查看技术记录。" : result.Narrative,
                 result.Length == 0 ? "尚无记录。" : result.Trace,
-                string.IsNullOrWhiteSpace(result.Preview) ? "本页没有正文，可翻页或查看技术记录。" : result.Preview);
+                string.IsNullOrWhiteSpace(result.Preview) ? "本页没有正文，可翻页或查看技术记录。" : result.Preview,
+                Math.Min(result.Count, presented));
             ApplyHistoryView();
         }
         catch (Exception error)

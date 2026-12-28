@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -8,16 +9,39 @@ using Godot;
 
 public partial class NextWorkbench
 {
-    private sealed record ExitIntent(Guid Session, string Decision, long Request, long Revision, RegionPosition Origin, RegionCandidate Candidate);
+    private sealed record ExitIntent(PresentationWaitKey Wait, RegionPosition Origin, RegionCandidate Candidate,
+        bool Rejected = false)
+    {
+        public string Decision => Wait.Decision!;
+    }
     private sealed record ExitSubmission(Guid Session, long Request, long Revision, string Decision,
         RegionPosition Origin, RegionCandidate Candidate, string? ObservedPlace);
     private ExitSubmission? _recentExitSubmission;
     private MapView? _lastObservedMap;
     private Guid _observedSession;
     private ExitIntent? _exitIntent;
+    private (Button Button, ExitIntent Route, long? Epoch)? _routePress;
     private string? _submittedExit;
     private Button _depart = null!, _cancelDeparture = null!;
     private Label _departureStatus = null!;
+
+    private void BindRoutePress(Button button, Action activate)
+    {
+        UiButtons.GuardPress(button,
+            () => _routePress = _exitIntent is { } route
+                ? (button, route, button == _depart ? PlayerGestureEpoch(_shown, timedRoute: true) : null) : null,
+            () => _routePress = null);
+        button.Pressed += () =>
+        {
+            var press = _routePress;
+            _routePress = null;
+            if (press is { } held && held.Button == button && _exitIntent is { } current &&
+                held.Route.Origin == current.Origin && held.Route.Candidate == current.Candidate &&
+                (held.Route.Wait == current.Wait || held.Route.Wait.SameDecision(current.Wait)) &&
+                (button == _cancelDeparture || held.Epoch is long epoch && PlayerGestureEpoch(_shown, timedRoute: true) == epoch))
+                activate();
+        };
+    }
 
     private void BuildMovementControls(VBoxContainer host)
     {
@@ -27,10 +51,10 @@ public partial class NextWorkbench
         bar.AddChild(_departureStatus);
         _cancelDeparture = new Button { Name = "CancelWorldExit", Text = "取消选路", Visible = false,
             TooltipText = "只取消当前选路，留在地图（Esc）。" };
-        _cancelDeparture.Pressed += () => CancelObservedExit();
+        BindRoutePress(_cancelDeparture, () => CancelObservedExit());
         bar.AddChild(_cancelDeparture);
         _depart = new Button { Name = "ConfirmWorldExit", Text = "确认出发", Disabled = true, Visible = false };
-        _depart.Pressed += ConfirmObservedExit;
+        BindRoutePress(_depart, ConfirmObservedExit);
         bar.AddChild(_depart);
         BuildTargetAction(bar);
         host.AddChild(bar);
@@ -39,6 +63,7 @@ public partial class NextWorkbench
 
     private void ResetMovementWorld()
     {
+        _routePress = null;
         _exitIntent = null;
         _submittedExit = null;
         _recentExitSubmission = null;
@@ -83,39 +108,21 @@ public partial class NextWorkbench
     {
         AdvanceConversationHistory(frame);
         ObserveTargetSelection(frame);
-        _inlineNativeNotice.Text = frame.Region?.Movement?.Progress == "in-progress"
-            ? EncounterRouteNotice(frame) ?? "途中 · 请完成当前选择"
-            : IsObservedExitExpired(frame) ? "出发未开始，请重新选择路线。"
-            : IsObservedConversationExpired(frame) ? "对话未开始，可返回人物页。"
-            : TimedNativeMapNotice(frame) ??
-                "请先在场景中完成当前操作。";
         if (_exitIntent is { } old)
         {
-            if (old.Session != frame.SessionId || old.Decision != frame.DecisionId ||
-                frame is not { Ended: false, Region: { Status: "observed", Current: { } current } region } ||
-                current.Area != old.Origin.Area || current.Room != old.Origin.Room ||
-                !region.Candidates.Contains(old.Candidate) || !HasObservedExitChoice(frame, old.Candidate))
-                ClearExitInspection();
-            else if (old.Request != frame.RequestId || old.Revision != frame.Revision)
-            {
-                // Timed redisplay of the same observed route is not a new selection.
-                // Confirmation still requires the exact latest request and revision.
-                if (frame is { FunctionName: "COM400", TimeoutMs: > 0, RequestId: >= 0 })
-                    _exitIntent = old with { Request = frame.RequestId, Revision = frame.Revision };
-                else
-                    ClearExitInspection();
-            }
+            if (!MatchesExit(old, frame)) ClearExitInspection();
+            else if (old.Wait != KeyOf(frame)) _exitIntent = old with { Wait = KeyOf(frame) };
         }
         if (frame.DecisionId != _submittedExit) _submittedExit = null;
-        // A timed successor can also arrive while merely browsing. Relinquish
-        // exploration now; let the journal finish projecting this question
-        // before SyncScrollView binds it. Do not synthesize a travel receipt.
+        // A local map's timed redraw still belongs to the current inspection.
+        // A timed question outside that map must take the player back to the scroll.
         if (Exploring && !_originalWorld && frame is { TimeoutMs: > 0, Ended: false,
             Error: null, RequestId: >= 0 } && MountedScroll(frame) &&
-            (frame.TrialScrollInput || frame.InputType == "Void") && !NeedsNativePresentation(frame))
+            frame is not { FunctionName: "COM400", InputType: "IntValue" or "StrValue",
+                Region: { Status: "observed", MapMode: "LOCAL", Current: { Area: not null, Room: not null } } } &&
+            (frame.TrialScrollInput || frame.InputType == "Void"))
         {
             _worldSubmission = null;
-            _explorationReturn = null;
             GoToWorld(WorldPage.Reading, focus: false);
             return;
         }
@@ -131,12 +138,6 @@ public partial class NextWorkbench
                     ack.Revision == before.Revision && ack.DecisionId == before.DecisionId && ack.Value == pending.Value))
             {
                 _worldSubmission = null;
-                if (NeedsNativePresentation(frame) || frame.TimeoutMs > 0 && !MountedScroll(frame))
-                {
-                    _explorationReturn = new(_worldPage, before.SessionId, before.RequestId, before.DecisionId);
-                    SetSurfaceMode(SurfaceMode.InlineNative, focusNative: true, automatic: true);
-                    return;
-                }
                 if (!IsObservedExitExpired(frame) && !IsObservedConversationExpired(frame))
                 {
                     GoToWorld(WorldPage.Reading, true);
@@ -147,15 +148,28 @@ public partial class NextWorkbench
         if (!Exploring || _originalWorld) return;
         PresentObservedWorld(frame);
         RefreshWorldFallback();
-        _worldStatus.Text = IsObservedExitExpired(frame) ? "出发未受理，请查看当前路线。"
+        _worldStatus.Text = WorldPageStatus(frame);
+        UpdateDepartureControl();
+        UpdateTargetAction();
+    }
+
+    // Local page navigation must project the same receipt as a native redraw.
+    private string WorldPageStatus(NativeFrame frame) =>
+        IsObservedExitExpired(frame) ? "出发未受理，请查看当前路线。"
             : IsObservedConversationExpired(frame) ? "互动未受理，请查看当前人物。"
             : _worldSubmission is not null ? _worldPage == WorldPage.Atlas
                 ? EncounterRouteNotice(frame) ?? "正在处理出发请求…"
                 : "正在处理互动…"
             : TargetSelectionNotice() ?? ObservedWorldStatus(frame.Region, _worldPage);
-        UpdateDepartureControl();
-        UpdateTargetAction();
-    }
+
+    // Presentation is recomputed from this wait. Never carry a route or an
+    // expired receipt into a newly observed location.
+    private string? ObservedWorldNotice(NativeFrame frame) =>
+        frame.Region?.Movement?.Progress == "in-progress"
+            ? EncounterRouteNotice(frame) ?? "途中 · 请完成当前选择"
+            : IsObservedExitExpired(frame) ? "出发未开始，请重新选择路线。"
+            : IsObservedConversationExpired(frame) ? "对话未开始，可返回人物页。"
+            : TimedNativeMapNotice(frame);
 
     private static string? TimedNativeMapNotice(NativeFrame frame)
     {
@@ -254,7 +268,7 @@ public partial class NextWorkbench
         return actors is [var actor] ? actor.Id : null;
     }
 
-    private void PresentObservedWorld(NativeFrame frame)
+    private void PresentObservedWorld(NativeFrame frame, ProjectionTrace? trace = null)
     {
         if (frame.Region is not { Status: "observed", Current: { } position } observed)
         {
@@ -268,21 +282,32 @@ public partial class NextWorkbench
         Vector2? Marker(long? area, long? room, string? value)
         {
             if (area is null || room is null || nativeTiles.IsDefaultOrEmpty) return null;
-            var coordinates = nativeTiles.Where(t => t.Area == area && t.Room == room &&
-                (value is null || t.Value == value)).Select(t => (t.Column, t.Row)).Distinct().Take(2).ToArray();
-            if (coordinates.Length != 1) return null;
-            var (col, row) = coordinates[0];
-            return new((float)col, (float)row);
+            // Compare original integer cells before rounding to screen coordinates.
+            RegionTile? match = null;
+            foreach (var tile in nativeTiles)
+            {
+                if (tile.Area != area || tile.Room != room || value != null && tile.Value != value) continue;
+                if (match != null && (match.Column != tile.Column || match.Row != tile.Row)) return null;
+                match = tile;
+            }
+            return match == null ? null : new Vector2(match.Column, match.Row);
         }
 
-        var landmarks = nativeTiles.Select(t => new MapLandmark(new(NativeNumber(t.Area), t.Room),
-            new((float)t.Column, (float)t.Row), t.Name)).Distinct().ToArray();
         NativeAtlasPlot? plot = null;
-        if (landmarks.Length > 0)
+        if (!nativeTiles.IsDefaultOrEmpty)
         {
-            var first = new Vector2(landmarks.Min(p => p.Cell.X), landmarks.Min(p => p.Cell.Y));
-            var farCell = new Vector2(landmarks.Max(p => p.Cell.X), landmarks.Max(p => p.Cell.Y));
-            plot = new(new Rect2(first, farCell - first), landmarks);
+            var seen = new HashSet<MapLandmark>();
+            var landmarks = new List<MapLandmark>(nativeTiles.Length);
+            Rect2 bounds = default;
+            foreach (var tile in nativeTiles)
+            {
+                var landmark = new MapLandmark(new(NativeNumber(tile.Area), tile.Room),
+                    new(tile.Column, tile.Row), tile.Name);
+                if (!seen.Add(landmark)) continue;
+                bounds = landmarks.Count == 0 ? new Rect2(landmark.Cell, Vector2.Zero) : bounds.Expand(landmark.Cell);
+                landmarks.Add(landmark);
+            }
+            plot = new(bounds, landmarks);
         }
 
         var exits = observed.Candidates.Where(c => c.Kind == "exit").Select(c => new MapExit(
@@ -295,8 +320,10 @@ public partial class NextWorkbench
                 c.Availability == "gate-accepted-at-sample" ? "可尝试此路线，是否通行及耗费以实际结果为准。" :
                 "这条路线的通行条件和耗费尚未确认。",
             HasObservedExitChoice(frame, c) ? $"native_{c.ChoiceIndex}" : null)).ToArray();
-        var roster = NextPeoplePanel.UniquePeople(observed.People.Select(p =>
+        var roster = new VisibleRoster(observed.People.Select(p =>
         {
+            if (_worldPage != WorldPage.People)
+                return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null, null);
             var states = p.Fields.Where(f => f.Variable == "BASE" && f.Value is not null && f.Indices.Length == 2 &&
                 (f.Indices[1] == 0 || f.Indices[1] == 1)).Select(f =>
                     $"{(f.Indices[1] == 0 ? "体力" : "精神")}：{Convert.ToString(f.Value, CultureInfo.InvariantCulture)}");
@@ -306,12 +333,11 @@ public partial class NextWorkbench
             return new SeenPerson(p.Id, p.Name ?? $"人物 {p.Index}", null,
                 detail.Length == 0 ? null : detail, ProjectObservedRelationships(p));
         }));
-        var ranks = NextPeoplePanel.NamesakeRanks(roster);
         // The atlas shares the roster's visibility filter, not its target.
         var named = observed.People.Where(p => !string.IsNullOrWhiteSpace(p.Name))
             .Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        var links = roster.Where(p => named.Contains(p.Id)).Take(2)
-            .Select(p => new AtlasPersonLink(p.Id, NextPeoplePanel.NamesakePrefix(p.Id, ranks) + p.Name)).ToArray();
+        var links = roster.People.Where(p => named.Contains(p.Id)).Take(2)
+            .Select(p => new AtlasPersonLink(p.Id, roster.NamesakePrefix(p.Id) + p.Name)).ToArray();
         var view = new MapView(observed.MapTitle ?? $"区域 {NativeNumber(position.Area)}",
             position.Name ?? (position.Room is null ? "未确认" : $"地点 {NativeNumber(position.Room)}"),
             $"第 {NativeNumber(position.Day)} 日 · 时刻读数 {NativeNumber(position.Time)}",
@@ -319,7 +345,8 @@ public partial class NextWorkbench
             Marker(position.Area, position.Room, null), NativeGeometry: true, Plot: plot,
             Current: position.Area is { } currentArea && position.Room is { } currentRoom
                 ? new MapPlace(NativeNumber(currentArea), currentRoom) : null,
-            PeopleLinks: links, OtherPeople: roster.Length - links.Length);
+            PeopleLinks: links, OtherPeople: roster.People.Count - links.Length);
+        trace?.Mark("model");
         if (_worldAtlas is null || _observedSession != frame.SessionId || _lastObservedMap is not { } last ||
             last.Region != view.Region || last.Location != view.Location || last.Current != view.Current ||
             last.Origin != view.Origin ||
@@ -330,18 +357,21 @@ public partial class NextWorkbench
                 // A rebuilt list can reuse the same choice index for a
                 // different route. Hand keyboard focus to stable map chrome,
                 // never to an uninspected replacement row.
-                if (_worldPage == WorldPage.Atlas && !NativeSurfaceActive &&
+                if (_worldPage == WorldPage.Atlas &&
                     oldAtlas.IsVisibleInTree() && _worldHeading.IsVisibleInTree() &&
                     GetViewport().GuiGetFocusOwner() is { } owner && oldAtlas.IsAncestorOf(owner))
                     _worldHeading.GrabFocus();
                 WorldPages.RemoveChild(oldAtlas);
                 oldAtlas.QueueFree();
             }
+            trace?.Mark("retire");
             _worldAtlas = new NextRegionMap { Name = "WorldAtlas", SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill, Visible = _worldPage == WorldPage.Atlas };
             WorldPages.AddChild(_worldAtlas);
+            trace?.Mark("mount");
             _worldAtlas.SetAccent(ChosenAccent);
-            _worldAtlas.Build(view);
+            _worldAtlas.Build(view, trace == null ? null : trace.Part);
+            trace?.Mark("build");
             _worldAtlas.CandidateSelected += SelectObservedExit;
             var atlas = _worldAtlas;
             atlas.PersonFocusWithdrawn += () => _worldHeading.GrabFocus();
@@ -349,11 +379,10 @@ public partial class NextWorkbench
             atlas.ReturnToGameRequested += entry =>
             {
                 if (!ReferenceEquals(atlas, _worldAtlas) || _worldPage != WorldPage.Atlas ||
-                    !entry.IsVisibleInTree() || entry.Disabled || NativeSurfaceActive ||
+                    !entry.IsVisibleInTree() || entry.Disabled ||
                     _shown is not { Ended: false, RequestId: >= 0,
                         Region: { Status: "observed", Current: not null } } shown ||
-                    NextBridge.Latest is not { Ended: false } live || live.SessionId != shown.SessionId ||
-                    live.RequestId != shown.RequestId || live.Revision != shown.Revision)
+                    NextBridge.Latest is not { Ended: false, Error: null } live || !SameRouteWait(KeyOf(shown), live))
                     return;
                 GoToWorld(WorldPage.Reading, true);
             };
@@ -366,6 +395,12 @@ public partial class NextWorkbench
             _worldAtlas.UpdateObservedContext(view);
         }
         _lastObservedMap = view;
+        if (_worldPage != WorldPage.People)
+        {
+            _worldRoster?.SyncIdentities(frame.SessionId, roster);
+            ShareExplorationBackdrop(_localBackdrop.Texture);
+            return;
+        }
         if (_worldRoster is null)
         {
             _worldRoster = new NextPeoplePanel { Name = "WorldPeopleView", PortraitAssets = _originalPortraitAssets,
@@ -420,30 +455,45 @@ public partial class NextWorkbench
             NativeRegion.Resolve(choice.Source) == candidate.Source;
     }
 
+    // The journal and the owner can observe the same timed redraw in either
+    // order. Never carry an inspection across a load or content replacement.
+    private static bool SameRouteWait(PresentationWaitKey before, NativeFrame live)
+    {
+        var now = KeyOf(live);
+        return before == now || live is { FunctionName: "COM400", TimeoutMs: > 0 } &&
+            before.SameDecision(now) && now.Request > before.Request && now.Revision > before.Revision;
+    }
+
+    private static bool MatchesExit(ExitIntent intent, NativeFrame frame) =>
+        frame is { Ended: false, Error: null, RequestId: >= 0,
+            Region: { Status: "observed", Current: { } current } region } &&
+        SameRouteWait(intent.Wait, frame) && current.Area == intent.Origin.Area &&
+        current.Room == intent.Origin.Room && region.Candidates.Contains(intent.Candidate) &&
+        HasObservedExitChoice(frame, intent.Candidate);
+
     private void SelectObservedExit(string? id)
     {
+        _routePress = null;
         _exitIntent = null;
-        if (_shown is { DecisionId: { } decision, Region: { Status: "observed", Current: { } place } data } frame &&
+        if (_shown is { DecisionId: not null, Region: { Status: "observed", Current: { } place } data } frame &&
             data.Candidates.FirstOrDefault(c => $"native_{c.ChoiceIndex}" == id && c.Kind == "exit") is { } candidate &&
             HasObservedExitChoice(frame, candidate) &&
             candidate.Availability is "not-evaluated" or "gate-accepted-at-sample")
-            _exitIntent = new(frame.SessionId, decision, frame.RequestId, frame.Revision, place, candidate);
+            _exitIntent = new(KeyOf(frame), place, candidate);
         UpdateDepartureControl();
     }
 
     private bool CancelObservedExit()
     {
         if (_originalWorld || _worldPage != WorldPage.Atlas || _exitIntent is not { } inspected ||
-            NativeSurfaceActive || ReadingHistory || EditingPalette || _transitioning || _closing)
+            ReadingHistory || EditingPalette || _transitioning || _closing)
             return false;
 
         ClearExitInspection();
         UpdateDepartureControl();
         // A timer redraw can preserve the same decision; a changed menu may
         // reuse a list index, so do not restore focus by index alone.
-        if (NextBridge.Latest is { Ended: false, Region: { Status: "observed" } region } live &&
-            live.SessionId == inspected.Session && live.DecisionId == inspected.Decision &&
-            region.Candidates.Contains(inspected.Candidate) &&
+        if (NextBridge.Latest is { } live && MatchesExit(inspected, live) &&
             _worldAtlas?.FocusExitRow($"native_{inspected.Candidate.ChoiceIndex}") == true)
             return true;
         _worldHeading.GrabFocus();
@@ -452,6 +502,7 @@ public partial class NextWorkbench
 
     private void ClearExitInspection()
     {
+        _routePress = null;
         _exitIntent = null;
         if (!_originalWorld) _worldAtlas?.ClearSelection();
     }
@@ -459,6 +510,11 @@ public partial class NextWorkbench
     private void UpdateDepartureControl()
     {
         bool selected = !_originalWorld && _worldPage == WorldPage.Atlas && _exitIntent is not null;
+        // The toolbar is outside the atlas subtree. A withdrawn route can
+        // remove its focused controls even when no map rows were rebuilt.
+        if (!selected && !_privacy && _worldPage == WorldPage.Atlas &&
+            (_depart.HasFocus() || _cancelDeparture.HasFocus()) && _worldHeading.IsVisibleInTree())
+            _worldHeading.GrabFocus();
         _departureStatus.Visible = selected;
         _cancelDeparture.Visible = selected;
         _depart.Visible = selected;
@@ -469,22 +525,18 @@ public partial class NextWorkbench
             var location = candidate.Area is null || candidate.Room is null ? " · 未标到地图" : "";
             string label = DisplayObservedOption(candidate.Label, candidate.Value) ?? "地图标记对应路线";
             _departureStatus.Text = $"{label}{location} · 通行与消耗以实际结果为准";
-            _depart.Text = "确认出发";
+            _depart.Text = _exitIntent.Rejected ? "未送达，再次确认" : "确认出发";
         }
     }
 
     private void ConfirmObservedExit()
     {
-        if (_worldSubmission is not null || _worldPage != WorldPage.Atlas ||
+        if (PresentationOwnsInput || _worldSubmission is not null || _worldPage != WorldPage.Atlas ||
             _exitIntent is not { } intent || _submittedExit == intent.Decision ||
-            ReadingHistory || EditingPalette || NativeSurfaceActive || _transitioning || _closing) return;
+            ReadingHistory || EditingPalette || _transitioning || _closing) return;
 
         var latest = NextBridge.Latest;
-        if (latest is not { Ended: false, RequestId: >= 0, Region: { Status: "observed", Current: { } from } data } ||
-            latest.SessionId != intent.Session || latest.DecisionId != intent.Decision ||
-            latest.RequestId != intent.Request || latest.Revision != intent.Revision ||
-            !HasObservedExitChoice(latest, intent.Candidate) || from.Area != intent.Origin.Area || from.Room != intent.Origin.Room ||
-            !data.Candidates.Contains(intent.Candidate) || !NextBridge.Choose(intent.Decision, intent.Candidate.Value))
+        if (latest is not { Region: { } data } || !MatchesExit(intent, latest))
         {
             ClearExitInspection();
             UpdateDepartureControl();
@@ -493,12 +545,25 @@ public partial class NextWorkbench
             return;
         }
 
+        if (!DispatchChoice(latest, intent.Decision, intent.Candidate.Value))
+        {
+            // A rejected enqueue never authorizes replay on a timed refresh.
+            if (NextBridge.Latest is { } live && MatchesExit(intent, live))
+                _exitIntent = intent with { Wait = KeyOf(live), Rejected = true };
+            else
+                ClearExitInspection();
+            UpdateDepartureControl();
+            if (_exitIntent is not null) _depart.GrabFocus();
+            else _worldStatus.Text = "未能出发，请重新查看当前路线。";
+            return;
+        }
+
         // Queueing is transport only. Preserve the native wait and use
         // observations, not the requested destination, for later display.
         _submittedExit = intent.Decision;
         _recentExitSubmission = new(latest.SessionId, latest.RequestId, latest.Revision,
             intent.Decision, intent.Origin, intent.Candidate, ObservedExitPlace(data, intent.Candidate));
-        _exitIntent = null;
+        ClearExitInspection();
         _worldSubmission = (latest, intent.Candidate.Value);
         _submittedRevision = latest.Revision;
         UpdateDepartureControl();

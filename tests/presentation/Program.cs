@@ -220,6 +220,21 @@ try
         authority.Observe(frame with { DecisionId = "following-wait" });
         Check(authority.PlayerMaySubmit(frame with { DecisionId = "following-wait" }), "Next native wait stayed locked.");
     });
+    Test("stale_envelope_releases_only_its_unstarted_permit", () =>
+    {
+        var authority = new NativeInputAuthority();
+        var first = ChoiceFrame() with { DecisionId = "repeated" };
+        var permit = authority.Grant(first, "repeated", "player")!;
+        authority.Submit(first, permit.Id);
+        var next = first with { RequestId = first.RequestId + 1, Revision = first.Revision + 1 };
+        authority.Observe(next);
+        Check(authority.Revoke(first.SessionId, permit.Id) && authority.PlayerMaySubmit(next),
+            "An expired queued intent kept the next player wait locked.");
+        var fresh = authority.Grant(next, "repeated", "player")!;
+        Check(!authority.Revoke(first.SessionId, permit.Id) && authority.Submit(next, fresh.Id) != null &&
+            authority.BeginConsume(next, fresh.Id, fresh.Epoch) && !authority.Revoke(next.SessionId, fresh.Id),
+            "Late completion revoked a newer or started intent.");
+    });
     Test("native_authority_revoke_and_restart_do_not_revive_pending_input", () =>
     {
         var authority = new NativeInputAuthority();
@@ -432,6 +447,52 @@ try
             Thread.Sleep(1);
         }
         Check(cursor.Position == 5001 && tail.Text == "later", "New tail was skipped.");
+    });
+    Test("idle_cursors_prefetch_on_publish_without_an_extra_ui_poll", () =>
+    {
+        using var log = New();
+        using var a = new PresentationCursor(log);
+        using var b = new PresentationCursor(log);
+        var discarded = new PresentationCursor(log);
+        Check(!a.TryTake(out _) && !b.TryTake(out _) && !discarded.TryTake(out _), "Empty cursor advanced.");
+        discarded.Dispose();
+        var tail = log.WaitForAppend(0);
+        Check(!tail.IsCompleted && ReferenceEquals(tail, log.WaitForAppend(0)), "Lost shared wake-up.");
+        int ui = Environment.CurrentManagedThreadId;
+        log.Append("state", state: ChoiceFrame());
+        Check(tail.IsCompletedSuccessfully && log.WaitForAppend(0).IsCompletedSuccessfully,
+            "Subscription race lost an already committed prompt.");
+        Check(SpinWait.SpinUntil(() => a.LastReadThreadId != 0 && b.LastReadThreadId != 0, 5000) &&
+            a.LastReadThreadId != ui && b.LastReadThreadId != ui, "Idle publication waited for another UI frame.");
+        foreach (var cursor in new[] { a, b })
+        {
+            NativeEvent entry = null!;
+            Check(SpinWait.SpinUntil(() => cursor.TryTake(out entry), 5000) &&
+                entry.State is { TimeoutMs: 80 } && entry.Sequence == 1 && !cursor.TryTake(out _),
+                "Missing or duplicated prompt after tail wake-up.");
+        }
+    });
+    Test("cursor_prefetches_split_prompt_before_ui_drains_text", () =>
+    {
+        using var log = New();
+        using var cursor = new PresentationCursor(log);
+        log.Append("append", "intro");
+        Check(SpinWait.SpinUntil(() => cursor.BufferedCount == 1, 5000), "Text not buffered.");
+        var prompt = ChoiceFrame();
+        log.Append("state", state: prompt);
+        Check(SpinWait.SpinUntil(() => cursor.BufferedCount == 2, 5000), "Prompt waited for UI.");
+        for (int i = 0; i < 130; i++) log.Append("append", i.ToString());
+        Check(SpinWait.SpinUntil(() => cursor.BufferedCount == 128, 5000) && cursor.Position == 0,
+            "Read-ahead exceeded one page or advanced UI.");
+        Check(cursor.TryTake(out var text) && text.Text == "intro" &&
+            cursor.TryTake(out var state) && state.State?.SameInput(prompt) == true,
+            "Split prompt changed identity or order.");
+        for (int i = 0; i < 130; i++)
+        {
+            NativeEvent next = null!;
+            Check(SpinWait.SpinUntil(() => cursor.TryTake(out next), 5000) && next.Text == i.ToString(),
+                "Lost buffered event under back pressure.");
+        }
     });
     Test("cursor_failure_is_observable_not_an_empty_page", () =>
     {

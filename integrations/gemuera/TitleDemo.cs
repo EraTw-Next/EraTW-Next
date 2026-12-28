@@ -11,9 +11,13 @@ namespace EraTW.Next.GEmuera;
 internal sealed class TitleDemo
 {
     private const int Interval = TitleDemoSite.Interval;
-    internal sealed record Frame(long Generation, int Number, string Text, bool Failed = false);
+    internal sealed record Frame(long Generation, int Number, string[] Rows, bool Failed = false)
+    {
+        public string Text => Failed ? "标题字符画资源读取失败" : string.Join('\n', Rows);
+    }
     private static long serial;
     private static TitleDemo? active;
+    private static Task playback = Task.CompletedTask;
     private readonly object activation;
     private readonly long generation = Interlocked.Increment(ref serial);
     private Frame frame;
@@ -26,6 +30,8 @@ internal sealed class TitleDemo
 
     internal static Frame? Visible => Volatile.Read(ref active) is { } live ? Volatile.Read(ref live.frame) : null;
     internal static void Clear() => Interlocked.Exchange(ref active, null);
+    // Called after the VM has stopped creating new activations.
+    internal static Task DrainAsync() => playback;
 
     internal static bool End(object activation)
     {
@@ -47,13 +53,14 @@ internal sealed class TitleDemo
             if (Interlocked.CompareExchange(ref active, demo, null) != null)
                 throw new InvalidOperationException("Title demo already active.");
             long start = Environment.TickCount64;
-            _ = Task.Run(() => demo.Play(source, start));
+            var next = Task.Run(() => demo.Play(source, start));
+            playback = playback.IsCompletedSuccessfully ? next : Task.WhenAll(playback, next);
         }
         catch { source.Dispose(); throw; }
     }
 
     private Frame Read(BadAppleSource source, int number) =>
-        new(generation, number, string.Join('\n', source.ReadFrame(number)));
+        new(generation, number, source.ReadFrame(number));
 
     private async Task Play(BadAppleSource source, long start)
     {
@@ -72,7 +79,7 @@ internal sealed class TitleDemo
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
                 or NotSupportedException or ArgumentException)
             {
-                Volatile.Write(ref frame, new(generation, frame.Number, "标题字符画资源读取失败", true));
+                Volatile.Write(ref frame, new(generation, frame.Number, [], true));
             }
         }
     }
